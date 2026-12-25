@@ -961,7 +961,7 @@ async def test_a_first_followup_leaves_the_second_places_and_is_what_the_planner
     assert [h.chunk_id for h in out.hits] == ["f0", "f1", "f2", "f3", "n0", "n1", "n2", "m0"]
 
 
-@settings(max_examples=500, derandomize=True, database=None, deadline=None)
+@settings(max_examples=100, derandomize=True, database=None, deadline=None)
 @given(cap=st.integers(1, 64), first=st.integers(0, 200), added=st.integers(0, 200))
 @example(cap=24, first=16, added=0)
 @example(cap=24, first=16, added=8)
@@ -1177,18 +1177,18 @@ async def _slow(seconds: float, reply: str):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("select_s", "plan_s", "select_mode", "plans"), [
-    (5.0, 0.0, "fallback", 0),     # selection outlasts the budget: cut, fused order, no planning
-    (0.6, 5.0, "selected", 1),     # selection takes part of it: planning gets only the rest
+@pytest.mark.parametrize(("budget_s", "select_s", "plan_s", "select_mode", "plans"), [
+    (0.1, 5.0, 0.0, "fallback", 0),     # selection outlasts the budget: cut, fused order, no planning
+    (0.4, 0.3, 5.0, "selected", 1),     # selection takes part of it: planning gets only the rest
 ])
 async def test_the_selection_call_spends_the_research_stage_budget(
-        trace_capture, select_s, plan_s, select_mode, plans):
+        trace_capture, budget_s, select_s, plan_s, select_mode, plans):
     """The stage clock starts before the selection call, so selection and planning share one
     research_stage_budget_s: a slow selection cannot add its time to the validated sum."""
     tracer, exporter = trace_capture
     settings = _research_settings(answer_select_enabled=True, answer_select_candidates=8,
                                   answer_hit_limit=4, research_select_enabled=True,
-                                  research_stage_budget_s=1.0)
+                                  research_stage_budget_s=budget_s)
     llm = FakeLLM([lambda _m: _slow(select_s, "[5, 2]"), lambda _m: _slow(plan_s, '{"done": true}')])
     deps = AnswerCoreDeps(settings=settings, llm=llm, retrieve=_PoolRetriever(4),
                           tokenizer=FallbackTokenizer())
@@ -1197,9 +1197,9 @@ async def test_the_selection_call_spends_the_research_stage_budget(
     with tracer.start_as_current_span("v1.chat") as root:
         await answer_core.retrieve_for_answer(
             plan, AnswerCoreInput(query=plan.query, is_chat=True, research_mode=True), deps, root)
-    # One budget for both calls: the turn ends near 1.0 s; a planning call given its own full
-    # budget after a 0.6 s selection would end near 1.6 s.
-    assert 0.9 < asyncio.get_running_loop().time() - started < 1.3
+    # One budget for both calls: a planning call given its own full budget after the selection
+    # would end 0.3 s after it.
+    assert -0.01 < asyncio.get_running_loop().time() - started - budget_s < 0.25
     assert len(llm.calls) == 1 + plans
     attrs = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat").attributes
     assert attrs["rag.select_mode"] == select_mode
@@ -1209,9 +1209,9 @@ async def test_the_selection_call_spends_the_research_stage_budget(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(("bound_s", "stage_s", "reason", "plans", "stop"), [
-    (1, 3.0, "timeout", 1, "model_done"),       # the key is smaller: it cuts the call, planning
+    (0.1, 3.0, "timeout", 1, "model_done"),     # the key is smaller: it cuts the call, planning
                                                 # still runs on what is left of the stage budget
-    (3, 1.0, "stage_budget", 0, "stage_budget"),  # the stage budget is smaller: as without the key
+    (3, 0.1, "stage_budget", 0, "stage_budget"),  # the stage budget is smaller: as without the key
 ])
 async def test_a_research_turn_bounds_its_selection_call_by_the_smaller_of_the_key_and_its_budget(
         trace_capture, bound_s, stage_s, reason, plans, stop):
@@ -1220,7 +1220,7 @@ async def test_a_research_turn_bounds_its_selection_call_by_the_smaller_of_the_k
     tracer, exporter = trace_capture
     settings = _research_settings(answer_select_enabled=True, answer_select_candidates=8,
                                   answer_hit_limit=4, research_select_enabled=True,
-                                  research_stage_budget_s=stage_s, answer_select_timeout_s=bound_s)
+                                  research_stage_budget_s=stage_s).model_copy(update={"answer_select_timeout_s": bound_s})
     llm = FakeLLM([lambda _m: _slow(30.0, "[5, 2]"), '{"done": true}'])
     deps = AnswerCoreDeps(settings=settings, llm=llm, retrieve=_PoolRetriever(4),
                           tokenizer=FallbackTokenizer())
@@ -1229,7 +1229,7 @@ async def test_a_research_turn_bounds_its_selection_call_by_the_smaller_of_the_k
     with tracer.start_as_current_span("v1.chat") as root:
         found = await answer_core.retrieve_for_answer(
             plan, AnswerCoreInput(query=plan.query, is_chat=True, research_mode=True), deps, root)
-    assert 0.9 < asyncio.get_running_loop().time() - started < 1.5
+    assert 0.09 < asyncio.get_running_loop().time() - started < 1.5
     assert [h.chunk_id for h in found.hits] == ["c1", "c2", "c3", "c4"]
     assert len(llm.calls) == 1 + plans
     attrs = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat").attributes

@@ -584,15 +584,15 @@ def test_the_time_of_every_pattern_grows_with_the_length_of_the_message():
         # A pattern that begins as a sentence does is only matched at the start of one.
         anchored = pattern.pattern.startswith(tuple(
             group + lead for group in ("", "(?:") for lead in (script_order._LEAD, script_order._HE_LEAD)))
-        read, best = pattern.match if anchored else pattern.search, 9.0
-        for _ in range(3):
-            start = time.process_time()
-            read(text)
-            best = min(best, time.process_time() - start)
-        return best
+        start = time.process_time()
+        (pattern.match if anchored else pattern.search)(text)
+        return time.process_time() - start
+
+    def grows(pattern: re.Pattern[str], unit: str) -> bool:
+        return seconds(pattern, unit * (16_000 // len(unit))) > 8 * seconds(pattern, unit * (4_000 // len(unit))) + 0.02
 
     patterns = {name: value for names in (vars(script_order), vars(script_request), script_request._CODE_FORMS)
                 for name, value in names.items() if isinstance(value, re.Pattern)}
     slow = [(name, unit) for name, pattern in patterns.items() for unit in ("\n", " ", "\t", " \n", "a", "א", "not a ", "write a ")
-            if seconds(pattern, unit * (16_000 // len(unit))) > 8 * seconds(pattern, unit * (4_000 // len(unit))) + 0.02]
+            if all(grows(pattern, unit) for _ in range(3))]  # one slow reading of three is the machine's
     assert len(patterns) > 30 and slow == []

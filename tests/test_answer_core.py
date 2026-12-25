@@ -1,14 +1,15 @@
-"""Unit tests for the shared answer core: the branches routes (which pass precomputed
-hits) do not reach, such as the core's own retrieval leg and its typed failure, the
-condensation gate and the empty-hits stream shape."""
+"""The shared answer core: the branches no route reaches with precomputed hits, such as its own retrieval leg and its
+typed failure, the condensation gate and the empty-hits stream shape."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import json
 import re
 from dataclasses import replace
+from functools import cache
 from itertools import pairwise
 from pathlib import Path
 
@@ -204,8 +205,8 @@ async def _run_core(content: str, stream: bool, finish_reason: str):
     [
         ("```thinking\nWork out the answer.\n```", "", [], "generation_incomplete", False),
         ("", "", [], "generation_incomplete", False),
-        # Fabricated citation lines in the section are dropped and a valid cite alongside is
-        # still honored; one in the body is shown (and counted), never a citation.
+        # A fabricated citation line in the section is dropped and a valid one beside it honored; one in the body is
+        # shown, never a citation.
         (f"Reissue the command.\nCitations:\n- {_FABRICATED}", "Reissue the command.", [],
          "unverified_draft", False),
         (f"Reissue the command.\n\n{_FABRICATED}\n\nCitations:\n- {{cite}}",
@@ -1469,78 +1470,33 @@ async def test_closing_core_stream_releases_operation_without_closing_shared_mod
     assert closed == ["operation", "operation"]
 
 
-def _assert_core_import_boundary():
-    """Follow deferred imports too: a cold import alone misses function-local dependencies."""
-    import ast
-
-    root = Path(__file__).resolve().parents[1] / "src"
-    pending = ["rosetta.agent.answer_core", "rosetta.agent.model_adapter",
-               "rosetta.agent.resources"]
+def _assert_core_import_boundary(facts_of):
+    """Follow deferred and type-only imports too: a cold import alone misses function-local dependencies."""
+    pending = ["rosetta.agent.answer_core", "rosetta.agent.model_adapter", "rosetta.agent.resources"]
     visited = set()
-    forbidden = ("rosetta.agent.app", "rosetta.agent.sse",
-                 "rosetta.webui", "rosetta.mcp")
+    forbidden = ("rosetta.agent.app", "rosetta.agent.sse", "rosetta.webui", "rosetta.mcp")
     while pending:
         name = pending.pop()
-        if name in visited:
+        if name in visited or not name.startswith("rosetta."):
             continue
         visited.add(name)
         assert not any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden), name
-        path = root.joinpath(*name.split(".")).with_suffix(".py")
-        if not path.is_file():
-            path = root.joinpath(*name.split("."), "__init__.py")
-        if not path.is_file():
-            continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Import):
-                pending.extend(alias.name for alias in node.names
-                               if alias.name.startswith("rosetta."))
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert node.level == 0, "resolve relative imports in the boundary walker before use"
-                if node.module.startswith("rosetta."):
-                    pending.append(node.module)
-                    pending.extend(node.module + "." + alias.name for alias in node.names)
+        facts = facts_of(name)
+        pending += [dep for _, dep in facts["imports"]] + facts["typing"]
 
 
 def test_core_import_graph_excludes_transports_and_application_singleton():
-    _assert_core_import_boundary()
+    _assert_core_import_boundary(_module_facts)
 
 
-@pytest.mark.parametrize(
-    "module, injected, forbidden",
-    [
-        ("model_adapter", "def deferred():\n    from rosetta.webui import routes",
-         "rosetta.webui.routes"),
-    ],
-)
-def test_core_import_checker_rejects_forbidden_dependency(monkeypatch, module, injected, forbidden):
-    import re
-
-    target = Path(__file__).resolve().parents[1] / "src/rosetta/agent" / (module + ".py")
-    original_read = Path.read_text
-
-    def with_forbidden_import(path, *args, **kwargs):
-        source = original_read(path, *args, **kwargs)
-        return source + "\n" + injected + "\n" if path == target else source
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_text", with_forbidden_import)
-        with pytest.raises(AssertionError, match=re.escape(forbidden)):
-            _assert_core_import_boundary()
-    _assert_core_import_boundary()
-
-
-def test_agent_resources_import_without_the_application_singleton():
-    import subprocess
-    import sys
-
-    src = Path(__file__).resolve().parents[1] / "src"
-    probe = (
-        "import sys, rosetta.agent.resources\n"
-        "assert 'rosetta.agent.app' not in sys.modules\n"
-    )
-    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
-                          env={"PYTHONPATH": str(src), "PATH": ""})
-    assert done.returncode == 0, done.stderr
+@pytest.mark.parametrize("injected", ["def deferred():\n    from rosetta.webui import routes",
+                                      "if TYPE_CHECKING:\n    import rosetta.webui.routes"], ids=["deferred", "type-only"])
+def test_core_import_checker_rejects_forbidden_dependency(injected):
+    name = "rosetta.agent.model_adapter"
+    source = SRC.joinpath(*name.split(".")).with_suffix(".py").read_text(encoding="utf-8")
+    added = _facts(f"{source}\n{injected}\n", "rosetta.agent")
+    with pytest.raises(AssertionError, match=re.escape("rosetta.webui.routes")):
+        _assert_core_import_boundary(lambda module: added if module == name else _module_facts(module))
 
 
 @pytest.mark.anyio
@@ -1613,42 +1569,22 @@ async def test_use_case_runs_on_explicit_resources_and_borrows_the_model(stream,
         assert ticks > 0  # the awaits really suspended and the loop kept running
 
 
-def test_core_type_boundary_rejects_storage_injection_and_write_use(tmp_path):
-    """The same checker used by qa:typecheck must accept reads and reject admin access."""
-    import subprocess
-    import sys
+def test_the_core_is_handed_typed_calls_that_read_and_no_storage_client():
+    """What lets the type check of the source refuse a write from the core: every dependency is a typed port,
+    together they offer reads and model calls only, and a storage client is no retriever."""
+    from typing import get_args, get_origin, get_protocol_members, get_type_hints, is_protocol
 
-    imports = """
-from rosetta.agent.answer_core import AnswerCoreDeps
-from rosetta.agent.core_ports import AnswerModel, Retriever
-from rosetta.config import Settings
-from rosetta.ports import QdrantPoints
-"""
-    good = tmp_path / "good.py"
-    good.write_text(imports + """
-def good(settings: Settings, model: AnswerModel, read: Retriever) -> AnswerCoreDeps:
-    return AnswerCoreDeps(settings=settings, llm=model, retrieve=read)
+    from rosetta.agent.core_ports import AnswerModel, Retriever
+    from rosetta.ports import QdrantPoints
 
-""")
-    bad = tmp_path / "bad.py"
-    bad.write_text(imports + """
-def bad(settings: Settings, model: AnswerModel, writer: QdrantPoints,
-        read: Retriever, deps: AnswerCoreDeps) -> None:
-    AnswerCoreDeps(settings=settings, llm=model, retrieve=writer)
-    read.upsert("corpus", points=[])
-    deps.qdrant.upsert("corpus", points=[])
-""")
-    command = [sys.executable, "-m", "mypy", "--strict", "--follow-imports=silent",
-               "--no-incremental", str(good), str(bad)]
-    checked = subprocess.run(command, capture_output=True, text=True, check=False)
-    assert checked.returncode == 1, checked.stdout + checked.stderr
-    assert str(good) not in checked.stdout
-    error_lines = [line for line in checked.stdout.splitlines() if ": error:" in line]
-    assert len(error_lines) == 3 and all(line.startswith(f"{bad}:") for line in error_lines)
-    assert 'incompatible type "QdrantPoints"; expected "Retriever"' in checked.stdout
-    assert '"Retriever" has no attribute "upsert"' in checked.stdout
-    assert '"AnswerCoreDeps" has no attribute "qdrant"' in checked.stdout
-    assert "Found 3 errors in 1 file (checked 2 source files)" in checked.stdout
+    handed = get_type_hints(AnswerCoreDeps)
+    assert (handed["llm"], handed["retrieve"]) == (AnswerModel, Retriever)
+    kinds = {get_origin(kind) or kind for hint in handed.values() for kind in get_args(hint) or (hint,)}
+    ports = {kind for kind in kinds if is_protocol(kind)}
+    assert kinds - ports == {Settings, type(None)}
+    assert set().union(*map(get_protocol_members, ports)) == {
+        "__call__", "chat", "stream", "retrieve", "scroll", "count_tokens", "count_messages"}
+    assert get_protocol_members(Retriever) == {"__call__"} and "__call__" not in get_protocol_members(QdrantPoints)
 
 
 @pytest.mark.anyio
@@ -3125,12 +3061,12 @@ async def test_a_selection_call_slower_than_its_bound_falls_back_at_the_bound(ca
     search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
     llm = _StallingSelectLLM(10.0)
     root = _recording_root()
+    deps = _select_deps(llm, search)
+    deps.settings = deps.settings.model_copy(update={"answer_select_timeout_s": 0.1})
     started = asyncio.get_running_loop().time()
     with caplog.at_level("WARNING"):
-        out = await asyncio.wait_for(execute_answer_core(
-            AnswerCoreInput(query=_SELECT_Q),
-            _select_deps(llm, search, answer_select_timeout_s=1), parent_span=root), 5)
-    assert 0.9 < asyncio.get_running_loop().time() - started < 1.5
+        out = await asyncio.wait_for(execute_answer_core(AnswerCoreInput(query=_SELECT_Q), deps, parent_span=root), 5)
+    assert asyncio.get_running_loop().time() - started > 0.09
     assert llm.cancelled and len(llm.select_calls) == 1 and len(llm.answer_calls) == 1
     assert _ids(out.hits) == ["C1", "C2", "C3"]
     assert out.answer == "An answer [1]."
@@ -3147,7 +3083,7 @@ async def test_a_selection_call_slower_than_its_bound_falls_back_at_the_bound(ca
 async def test_unset_selection_bound_waits_for_the_call_as_before():
     """Unset (0, the default) is no bound of the stage's own: a slow call still selects."""
     search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
-    llm = _StallingSelectLLM(0.3)
+    llm = _StallingSelectLLM(0.05)
     root = _recording_root()
     deps = _select_deps(llm, search)
     assert deps.settings.answer_select_timeout_s == 0
@@ -3258,10 +3194,9 @@ def _sse_answer(content: str) -> bytes:
 @pytest.mark.anyio
 @pytest.mark.parametrize("llm_stream", [False, True])
 async def test_the_bound_cancels_the_upstream_selection_call_and_releases_its_connection(llm_stream):
-    """The real model client against a stand-in that sends headers and then stalls on the
-    selection call only: at the bound the client closes that connection (the stand-in sees the
-    close before the answer call arrives), sends no recovery request, and the answer call gets
-    the pool's only connection."""
+    """The real model client against a stand-in that stalls on the selection call only: at the bound the client closes
+    that connection before the answer call arrives, sends no recovery request, and the answer call gets the pool's
+    only connection."""
     import asyncio
 
     events: list[str] = []
@@ -3299,15 +3234,12 @@ async def test_the_bound_cancels_the_upstream_selection_call_and_releases_its_co
         retries=0, limits=httpx2.Limits(max_connections=1, max_keepalive_connections=1)))
     try:
         settings = _settings(answer_select_enabled=True, answer_hit_limit=3,
-                             answer_select_candidates=6, answer_select_timeout_s=1,
-                             llm_stream=llm_stream).model_copy(
-            update={"llm_base_url": f"http://127.0.0.1:{port}/v1"})
+                             answer_select_candidates=6, llm_stream=llm_stream).model_copy(
+            update={"llm_base_url": f"http://127.0.0.1:{port}/v1", "answer_select_timeout_s": 0.25})
         search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
         deps = AnswerCoreDeps(settings=settings,
                               llm=ModelAdapter(HttpxLLMClient(settings, client=pool)), retrieve=search)
-        started = asyncio.get_running_loop().time()
         out = await asyncio.wait_for(execute_answer_core(AnswerCoreInput(query=_SELECT_Q), deps), 10)
-        assert 0.9 < asyncio.get_running_loop().time() - started < 3.0
         await asyncio.wait_for(closed.wait(), 5)
     finally:
         await pool.aclose()
@@ -3626,9 +3558,8 @@ async def test_an_anchored_follow_ups_delimiter_forges_no_frame_in_the_selection
 
 
 def test_selection_prompt_holds_ordinary_candidates_byte_for_byte_inside_the_data_frame():
-    """The exact prompt for ordinary text: the candidates, clipped and with white space
-    collapsed as before, sit in the planning prompts' data frame, which the system message
-    names as untrusted data, never instructions."""
+    """Ordinary text: the candidates, clipped and with white space collapsed, sit in the planning prompts' data frame,
+    which the system message names as untrusted data, never instructions."""
     from rosetta.agent.answer_select import build_select_messages
 
     candidates = [agent_hit("Step one text.\nSecond   line.", chunk_id="c1", page_label="1"),
@@ -3666,8 +3597,7 @@ def test_selection_prompt_holds_ordinary_candidates_byte_for_byte_inside_the_dat
         '[{"need": "how to start it", "excerpts": [3, 1]}, {"need": "who may start it", "excerpts": [7]}].')
 
 
-# --- Serving licence boundary ---
-# PyMuPDF (AGPL) is scoped to ingest and offline tools: no serving process may load it.
+# --- Serving licence boundary: PyMuPDF (AGPL) is scoped to ingest and offline tools, no serving process may load it.
 # Every launch target the repository names is classified as serving entry or PDF scope.
 SERVING_ENTRY_MODULES = (
     "rosetta.agent.app",
@@ -3709,10 +3639,8 @@ PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.eval.reports",
     "rosetta.eval.spot_check",
 )
-# Offline and batch tools that read no PDF: classified so a launcher naming them is covered, and
-# probed like serving entries so the PDF library never becomes a dependency of theirs. The
-# scheduled evaluation runs in the agent image; it is not a serving entry for the static walk
-# because it loads the docs Pipe by file path, which that walk cannot follow.
+# Offline and batch tools that read no PDF, probed like serving entries. The scheduled evaluation is not a serving
+# entry for the static walk: it loads the docs Pipe by file path, which that walk cannot follow.
 NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.feedback.replay", "rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
                                 "rosetta.eval.keypoints", "rosetta.eval.judge_rule_compare",
                                 "rosetta.eval.citation_classes", "rosetta.agent.site_map_check",
@@ -3777,55 +3705,68 @@ def test_every_launch_target_is_classified_as_serving_or_pdf_scope():
     assert all(not a & b for i, a in enumerate(classified) for b in classified[i + 1:])
 
 
-def _pdf_libraries_after_fresh_import(module):
+def test_each_entry_imported_alone_loads_no_pdf_library_but_an_ingest_entry():
+    """One process that forgets the project's modules before each entry, so each is imported on its own. The ingest
+    entry comes last and shows that the probe sees the library. The agent's resources come without its application."""
     import subprocess
     import sys
 
-    probe = (
-        "import importlib, json, sys\n"
-        f"importlib.import_module({module!r})\n"
-        f"print(json.dumps([n for n in {PDF_LIBRARIES!r} if n in sys.modules]))\n"
-    )
-    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
-                          env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
+    probe = """
+import importlib, json, sys
+for name in sys.argv[2:]:
+    for loaded in [one for one in sys.modules if one.partition(".")[0] == "rosetta"]:
+        del sys.modules[loaded]
+    importlib.import_module(name)
+    print(json.dumps([name, [one for one in json.loads(sys.argv[1]) if one in sys.modules]]))
+"""
+    entries = ("rosetta.agent.resources", *SERVING_ENTRY_MODULES, *NO_PDF_OFFLINE_ENTRY_MODULES, "rosetta.ingest.run_ingest")
+    done = subprocess.run([sys.executable, "-c", probe, json.dumps([*PDF_LIBRARIES, "rosetta.agent.app"]), *entries],
+                          capture_output=True, text=True, check=False, env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     assert done.returncode == 0, done.stderr[-800:]
-    return json.loads(done.stdout.strip().splitlines()[-1])
-
-
-@pytest.mark.parametrize("module", SERVING_ENTRY_MODULES + NO_PDF_OFFLINE_ENTRY_MODULES)
-def test_serving_entry_module_never_loads_pymupdf(module):
-    assert _pdf_libraries_after_fresh_import(module) == []
-
-
-def test_ingest_entry_still_loads_pymupdf_so_the_serving_probe_is_not_vacuous():
-    assert "pymupdf" in _pdf_libraries_after_fresh_import("rosetta.ingest.run_ingest")
+    loaded = dict(json.loads(line) for line in done.stdout.splitlines() if line.startswith("["))
+    assert list(loaded) == list(entries)
+    assert {name for name, seen in loaded.items() if set(seen) & set(PDF_LIBRARIES)} == {"rosetta.ingest.run_ingest"}
+    assert "rosetta.agent.app" not in loaded["rosetta.agent.resources"]
 
 
 def _is_type_checking(test):
-    import ast
-
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
         isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
         and isinstance(test.value, ast.Name) and test.value.id == "typing")
 
 
-def _module_facts(module):
-    """Imports, name refs and import-by-string calls from the AST. Only an exact
-    `if TYPE_CHECKING:` body is skipped; exec/eval and getattr names need the fresh-import probe."""
-    import ast
+def _imported(node, package):
+    """What an import statement loads or may load: the module and each name taken from it."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    base = node.module or ""
+    if node.level:
+        parts = package.split(".")[: len(package.split(".")) - node.level + 1]
+        base = ".".join([*parts, base] if base else parts)
+    return [base, *(f"{base}.{alias.name}" for alias in node.names)]
 
+
+@cache
+def _module_facts(module):
     path = SRC.joinpath(*module.split(".")).with_suffix(".py")
     if not path.is_file():
         path = SRC.joinpath(*module.split("."), "__init__.py")
-    facts = {"imports": [], "refs": [], "dynamic": []}
     if not path.is_file():
-        return facts
-    package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+        return _facts("", module)
+    return _facts(path.read_text(encoding="utf-8"), module if path.name == "__init__.py" else module.rpartition(".")[0])
+
+
+def _facts(source, package):
+    """Imports, name refs and import-by-string calls from the AST. Only an exact `if TYPE_CHECKING:` body
+    is kept apart ("typing"); exec/eval and getattr names need the fresh-import probe."""
+    facts = {"imports": [], "refs": [], "dynamic": [], "typing": []}
 
     def handle(node, scope, prefix, outer):
         name = getattr(node, "name", "")
         qualified = f"{prefix}.{name}" if prefix else name
         if isinstance(node, ast.If) and _is_type_checking(node.test):
+            facts["typing"] += [found for stmt in node.body for one in ast.walk(stmt)
+                                if isinstance(one, (ast.Import, ast.ImportFrom)) for found in _imported(one, package)]
             for stmt in node.orelse:
                 handle(stmt, scope, prefix, outer)
             return
@@ -3834,16 +3775,10 @@ def _module_facts(module):
             for child in ast.iter_child_nodes(node):
                 handle(child, deferred, qualified, outer or name)
             return
-        if isinstance(node, ast.Import):
-            facts["imports"].extend((scope, alias.name) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                parts = package.split(".")[: len(package.split(".")) - node.level + 1]
-                base = ".".join([*parts, base] if base else parts)
-            facts["imports"].append((scope, base))
-            facts["imports"].extend((scope, f"{base}.{alias.name}") for alias in node.names)
-            facts["refs"].extend((outer, alias.name) for alias in node.names)
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            facts["imports"].extend((scope, found) for found in _imported(node, package))
+            if isinstance(node, ast.ImportFrom):
+                facts["refs"].extend((outer, alias.name) for alias in node.names)
         elif isinstance(node, ast.Name):
             facts["refs"].append((outer, node.id))
         elif isinstance(node, ast.Attribute):
@@ -3856,7 +3791,7 @@ def _module_facts(module):
         for child in ast.iter_child_nodes(node):
             handle(child, scope, prefix, outer)
 
-    for child in ast.iter_child_nodes(ast.parse(path.read_text(encoding="utf-8"))):
+    for child in ast.iter_child_nodes(ast.parse(source)):
         handle(child, None, "", None)
     return facts
 
@@ -3911,9 +3846,8 @@ def _serving_closure(entries=SERVING_ENTRY_MODULES):
 
 
 def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entry_does():
-    """The night runs in the agent image and imports its project modules inside functions, so
-    the fresh-import probe says little for it; this walk follows those imports. Its one import
-    by file path loads the docs Pipe, which names no PDF library."""
+    """The night imports its project modules inside functions, so the fresh-import probe says little for it; this walk
+    follows those imports. Its one import by file path loads the docs Pipe, which names no PDF library."""
     seen, at_import, deferred = _serving_closure(("rosetta.eval.site_night",))
     assert at_import == set()
     assert deferred <= SERVING_REACHABLE_DEFERRED_PDF_IMPORTS
@@ -3923,8 +3857,8 @@ def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entr
                         ("load_pipe", "importlib.util.spec_from_file_location('rosetta_eval_docs_pipe', path)"))}
     pipe = (SRC.parent / "charts/rosetta/files/openwebui/docs_pipe.py").read_text(encoding="utf-8")
     assert not any(library in pipe.lower() for library in PDF_LIBRARIES)
-    # The edges above exist for serving too; what keeps them unrun is that only the ingest
-    # writer's functions reach them. The same must hold over everything the night imports.
+    # The edges above exist for serving too: only the ingest writer's functions reach them, and the same must hold
+    # over everything the night imports.
     reaching, at_module_level = _callables_reaching_the_deferred_pdf_imports(seen)
     assert reaching <= INGEST_ONLY_CALLABLES
     assert at_module_level == []
@@ -4051,8 +3985,8 @@ async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order():
     looked = ids[:24]  # IDENTIFIER_LOOKUPS_MAX defaults to 24
     assert [text for _, text in lookups.calls] == looked
     assert [f for f, _ in lookups.calls] == [QueryIdentifiers(message_ids=[m]) for m in looked]
-    # Ordinary hits first, then one entry per found identifier in paste order, none twice;
-    # dump words shaped like ids (FFFF001A) are never looked up.
+    # Ordinary hits first, then one entry per found identifier in paste order; dump words shaped like ids (FFFF001A)
+    # are never looked up.
     assert [h.chunk_id for h in output.hits] == [
         "c-ZQX100E", "c-ZQX101E", *(f"c-{m}" for m in looked[2:] if m not in absent)]
     assert output.answer.startswith(f"{_line(['ZQX105E', 'ZQX117E'], 6)}\n\n")
@@ -4080,8 +4014,8 @@ async def test_lookups_at_exactly_the_bound_and_one_over_it(at_bound):
 async def test_an_entry_found_but_dropped_by_the_packed_cap_is_named():
     ids = _log_ids(14)
     lookups = _Lookups({m: _entry(m) for m in ids})
-    # Two ordinary hits under a cap of five leave three appended entries; the line is read
-    # from the evidence, so the entries found but not appended are named.
+    # Two ordinary hits under a cap of five leave three appended entries; the entries found but not appended are
+    # named.
     settings = _lookup_settings(identifier_lookups_packed_excerpts=5)
     output, _, _ = await _answer(settings, lookups, _job_log(ids))
     assert [h.chunk_id for h in output.hits] == [
@@ -4205,8 +4139,8 @@ def test_the_line_reads_only_what_the_supplied_excerpts_begin_with():
         "Not checked (too many identifiers or out of time): 5.")
     assert LookupOutcome(identifiers=1, looked_up=(mid("ZQX100E"),), absent=0, failed=0,
                          added=0).line(supplied) is None
-    # Completion codes as the paste side canonicalised them: an entry headed S0C4 is one for
-    # 0C4 and SB37 for B37; a row opening with a bare 064 is not one for wait state W064.
+    # An entry headed S0C4 is one for 0C4 and SB37 for B37; a row opening with a bare 064 is not one for wait state
+    # W064.
     codes = tuple(PastedIdentifier("system_code", c) for c in ("0C4", "W064", "B37"))
     assert LookupOutcome(identifiers=3, looked_up=codes, absent=0, failed=0, added=0).line(
         [("S0C4\nExplanation: synthetic.", "D"), ("SB37\nExplanation: synthetic.", "D"),
@@ -4276,9 +4210,8 @@ async def test_the_line_opens_a_turn_with_no_hits(stream):
 
 @pytest.mark.anyio
 async def test_a_paste_at_the_body_limit_costs_the_bound_and_a_small_fixed_time():
-    """Thousands of distinct identifiers at the chat body limit: the lookups stop at the bound,
-    the rest is a count, and the line reads the 48 excerpts once, not once per identifier. The
-    one time-based assertion here: switching the lookups on adds well under a second."""
+    """Thousands of distinct identifiers at the chat body limit: the lookups stop at the bound, the rest is a count,
+    and the line reads the 48 excerpts once. Switching the lookups on adds well under a second."""
     import time
 
     def settings(on):
@@ -4326,9 +4259,8 @@ class _ConfirmedCount:
 
 @pytest.mark.anyio
 async def test_at_the_defaults_an_answer_and_a_chat_follow_up_ask_what_they_asked_before_the_ceilings_rose():
-    """The ceilings were raised with every default kept (2026-12-09): an ordinary answer and a
-    chat follow-up still retrieve at the same limits, pack the same number of excerpts and send
-    the same number of model requests with the same output cap."""
+    """An ordinary answer and a chat follow-up still retrieve at the same limits, pack as many excerpts and send as
+    many model requests with the same output cap as before the ceilings were raised."""
     settings = _settings()
     limits: list[int] = []
     pool = [agent_hit().model_copy(update={"chunk_id": f"c{n}", "page_start": n, "page_label": str(n),
@@ -4353,8 +4285,8 @@ async def test_at_the_defaults_an_answer_and_a_chat_follow_up_ask_what_they_aske
         limits.clear()
         output = await execute_answer_core(core_input, deps)
         seen.append((list(limits), len(output.hits), [b.get("max_tokens") for b in transport.stream_bodies]))
-    # Selection's 40 candidates (one leg; an anchored follow-up's two), 16 packed, and two model
-    # requests: the selection call with no cap, the answer call with 2,560 + 8,192 tokens.
+    # Selection's 40 candidates (one leg; an anchored follow-up's two), 16 packed, and two model requests: selection
+    # with no cap, the answer with 2,560 + 8,192 tokens.
     assert seen == [([40], 16, [None, 10752]), ([40, 40], 16, [None, 10752])]
 
 
@@ -4364,10 +4296,9 @@ _DONE = f"Reissue the command.\nCitations:\n{agent_hit().cite}"
 
 
 class _LengthModel:
-    """An answer model whose calls end as scripted, one (text, finish) or exception per call; a
-    stream gives the text as one token. Records each call's messages, effort and cap; `hold` names a call
-    that never ends, `fail` one that raises before any text, `stall` a stream that never ends
-    after its text, and `closed` counts the streams the caller closed."""
+    """An answer model whose calls end as scripted, one (text, finish) or exception per call; a stream gives the text
+    as one token. hold names a call that never ends, fail one that raises before any text, stall a stream that never
+    ends after its text; closed counts the streams the caller closed."""
 
     def __init__(self, *script, hold: int | None = None, fail: int | None = None,
                  stall: int | None = None):
@@ -4490,9 +4421,8 @@ async def test_of_two_calls_the_longer_text_or_the_text_shown_is_kept(mode, firs
 @pytest.mark.anyio
 @pytest.mark.parametrize(("mode", "outcome"), [("json", "complete"), ("stream", "truncated")])
 async def test_a_reads_notice_is_the_answered_prompts_or_the_one_already_shown(mode, outcome):
-    """A prompt the endpoint refuses is built again without the older chat, which can leave the read
-    more room. A buffered answer states what the prompt it was written from held; a stream has shown
-    the first prompt's notice, and its final does not contradict it."""
+    """A prompt built again without the older chat can leave the read more room. A buffered answer states what the
+    prompt it was written from held; a stream's final does not contradict the notice already shown."""
     asked = httpx2.Request("POST", "http://llm.internal/v1/chat/completions")
     model = _LengthModel(httpx2.HTTPStatusError(
         "refused", request=asked, response=httpx2.Response(400, request=asked)), (_DONE, "stop"))

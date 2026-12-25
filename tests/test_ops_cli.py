@@ -193,13 +193,14 @@ def jrun(agent: FakeAgent, *argv: str, env: dict[str, str] | None = None):
     return code, (json.loads(out) if out.strip() else None), err
 
 
-def cli_process(*argv: str) -> subprocess.CompletedProcess:
+def cli_process(*argv: str) -> tuple[int, str, str]:
     """Run the installed module entry in a real process against the fake server."""
-    return subprocess.run(
+    proc = subprocess.run(
         [sys.executable, "-m", "rosetta.ops", *argv],
         capture_output=True, text=True, timeout=120, check=False,
         env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[2])},
     )
+    return proc.returncode, proc.stdout, proc.stderr
 
 
 def healthy(agent: FakeAgent) -> None:
@@ -626,7 +627,7 @@ def test_oversize_body_is_refused(agent, monkeypatch):
     assert code == 6 and doc["error"]["code"] == "malformed_response"
 
 
-def test_connection_refused_and_timeout_exit_5_then_recover(agent):
+def test_connection_refused_and_timeout_exit_5_then_recover(agent, monkeypatch):
     dead = FakeAgent()
     dead_url = dead.url
     dead.close()
@@ -635,7 +636,8 @@ def test_connection_refused_and_timeout_exit_5_then_recover(agent):
     assert "127.0.0.1" not in out + err
     healthy(agent)
     agent.on("GET", "/healthz", Reply(body={}, delay_s=3.0))
-    code, doc, _ = jrun(agent, "health", "--timeout", "1")
+    monkeypatch.setattr(cli, "MIN_TIMEOUT_S", 0.1)
+    code, doc, _ = jrun(agent, "health", "--timeout", "0.1")
     assert code == 5 and doc["error"]["code"] == "timeout"
     healthy(agent)
 
@@ -878,17 +880,17 @@ def test_tls_verification_is_enforced_and_ca_file_is_honoured(tmp_path):
 # ---------------------------------------------------------------- packaging
 
 
-def test_entry_point_is_declared_and_module_runs():
+def test_entry_point_is_declared_and_the_help_names_the_exit_codes(capsys):
     pyproject = (REPO / "pyproject.toml").read_text()
     assert '[project.scripts]\nrosetta-ops = "rosetta.ops.cli:main"' in pyproject
-    proc = cli_process("--help")
-    assert proc.returncode == 0 and "Exit codes" in proc.stdout
+    assert run(["--help"])[0] == 0 and "Exit codes" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("field,value,stream", [
     ("script", "missing", False), ("verification_state", {"secret": "upstream"}, True),
 ])
-def test_cli_process_malformed_nullable_and_enum_fields_have_fixed_error(agent, field, value, stream):
+def test_malformed_nullable_and_enum_fields_have_fixed_error(agent, field, value, stream):
+    """The streamed case runs the module in a real process: its exit code and its two streams."""
     body = answer_json()
     if value == "missing":
         body.pop(field)
@@ -904,26 +906,26 @@ def test_cli_process_malformed_nullable_and_enum_fields_have_fixed_error(agent, 
         agent.on("POST", "/v1/answer", Reply(ctype="text/event-stream", chunks=[sse.format_sse_event("final", final).encode()]))
     else:
         agent.on("POST", "/v1/answer", Reply(body=body))
-    proc = cli_process("answer", "q", "--base-url", agent.url, "--format", "json",
-                       *(["--stream"] if stream else []))
-    assert proc.returncode == cli.EXIT_BAD_RESPONSE
-    assert json.loads(proc.stdout)["error"]["code"] == "malformed_response"
-    assert "Traceback" not in proc.stderr and "upstream" not in proc.stdout
+    argv = ["answer", "q", "--base-url", agent.url, "--format", "json"]
+    code, out, err = cli_process(*argv, "--stream") if stream else run(argv)
+    assert code == cli.EXIT_BAD_RESPONSE
+    assert json.loads(out)["error"]["code"] == "malformed_response"
+    assert "Traceback" not in err and "upstream" not in out
     agent.on("POST", "/v1/answer", Reply(body=answer_json()))
     assert jrun(agent, "answer", "q")[0] == 0
 
 
 @pytest.mark.parametrize("reference", ["ep1.exact:/ whitespace\tµ", "absent"])
-def test_search_cli_process_preserves_optional_exact_reference(agent, reference):
+def test_search_preserves_optional_exact_reference(agent, reference):
     body = SearchResponse(request_id="request", query_kind="identifier", hits=[hit().model_dump()]).model_dump()
     if reference == "absent":
         body["hits"][0].pop("reference")
     else:
         body["hits"][0]["reference"] = reference
     agent.on("POST", "/v1/search", Reply(body=body))
-    proc = cli_process("search", "q", "--base-url", agent.url, "--format", "json")
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["data"]["hits"][0]["reference"] == (None if reference == "absent" else reference)
-    assert json.loads(proc.stdout)["data"]["hits"][0]["text"] == hit().text
+    code, doc, err = jrun(agent, "search", "q")
+    assert code == 0, err
+    assert doc["data"]["hits"][0]["reference"] == (None if reference == "absent" else reference)
+    assert doc["data"]["hits"][0]["text"] == hit().text
 
 
