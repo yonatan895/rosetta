@@ -201,6 +201,22 @@ def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(t
     assert [(one.source, one.target, one.age_s is not None) for one in held.readings] == [("zos", f"SYSA:{name}", True)]
 
 
+def test_a_job_whose_end_was_not_seen_offers_the_order_for_its_result(tools, site):  # noqa: F811
+    site.system.run = lambda *_: None
+    text, final = _shown(_post_as(tools, ["builders"], _chat_payload("disassemble M of A.LOAD on SYSA"))[0], True)
+    name = text.split()[2].removeprefix("SYSA:").rstrip(":")
+    assert f"no sign yet that it ended. Ask: result of {name}." in text and final["orders"] == [f"result of {name} on SYSA"]
+
+
+@pytest.mark.parametrize("sentences, orders", [
+    ("- result: `result of task 3f9a1c2b`\n- stop: `stop task 3f9a1c2b`\n- a reply: `answer task 3f9a1c2b`", ["result of task 3f9a1c2b", "stop task 3f9a1c2b"]),
+    ("Write `agree 3f9a1c2b`, not `agree 3f9a1c2b` twice, and never `stop program on SYS@`.", ["agree 3f9a1c2b"]),
+    ("Name one, for example: `agree 0123456789ab on SYS@`. Then `stop program 0123456789ab on SYS@`.", ["stop program 0123456789ab on SYS@"]),
+])
+def test_an_order_is_offered_once_with_its_code_and_never_as_an_example(sentences, orders):
+    assert job_orders.offered(sentences) == orders
+
+
 @pytest.mark.parametrize("groups, says, secret", [
     (["readers"], job_orders.NOT_OPEN, None), (None, job_orders.NOT_OPEN, None),
     (["others"], "SYSA is not a system on which you may run jobs", None), (["builders"], job_orders.NOT_OPEN, "another-secret_" + "5" * 30),
@@ -210,7 +226,8 @@ def test_only_the_jobs_permission_of_that_system_orders_reads_or_deletes(tools, 
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", secret or app_mod.settings.zowe_mcp_pipe_secret)
     somewhere = groups == ["others"]
     for message, reads in (("disassemble M of A.LOAD on SYSA", says), ("result of J1AA0001 on SYSA", says if somewhere else None),
-                           ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None)):
+                           ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None),
+                           *([] if somewhere else [("my tasks", None)])):
         with caplog.at_level("INFO"):
             response, prompts = _post_as(tools, groups, _chat_payload(message))
         assert (reads in _shown(response, True)[0] and prompts == []) if reads else prompts

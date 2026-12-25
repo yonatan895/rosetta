@@ -22,7 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
-from rosetta.agent import job_orders, program_orders
+from rosetta.agent import job_orders, my_tasks, program_orders
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
 from rosetta.coding_loop.languages import language
@@ -62,6 +62,7 @@ REQUEST = "Add the numbers in IN."
 MINE = "\n".join(proposal.write(Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30)))
 CODE = Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30).code
 DRAFT = "Here are the tests.\n```\n" + MINE.partition("tests:\n")[2] + "\n```"
+GOES_ON = [f"result of program {CODE} on SYSA", f"stop program {CODE} on SYSA"]  # what fits while it is at work
 
 
 @pytest.fixture(autouse=True)
@@ -232,11 +233,15 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert (drafted, proposed, form) == (program_orders.DRAFTED, texts.PROPOSED, f"```text\n{MINE}\n```")
     assert "test B, held back" in form and "at most 6 versions, 40 jobs and 8 answers of the model, within 30 minutes" in limits
     assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
+    assert chat.final["orders"] == [f"agree {CODE} on SYSA"]
     # A model that may read all of this starts nothing, and neither does a word that names no code.
     assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
-    assert system.jobs == [] and gateway.calls == []
+    assert system.jobs == [] and gateway.calls == [] and chat.final["orders"] == [f"agree {CODE} on SYSA"]
+    assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and "orders" not in chat.final  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
+    assert chat.final["orders"] == GOES_ON
     done = chat.until("passes the 2 agreed tests")
+    assert "orders" not in chat.final
     mark, end, means, _, program, _, evidence, _, agreed = done.split("\n\n", 8)
     assert agreed == f"```text\n{MINE}\n```"
     assert re.fullmatch(r"\[z/OS observation\] SYSA:programs: read from z/OS, acquired_at 20[-0-9T:]+Z, outcome: complete\.", mark)
@@ -318,10 +323,12 @@ def test_a_running_program_is_stopped_and_only_one_of_a_user_is_at_work(chat, ga
     chat.says(MINE)
     chat.says(f"agree {CODE} on SYSA")
     chat.until("1 of 40 jobs")
+    assert chat.final["orders"] == GOES_ON
     code = program_orders._OFFERED.search(chat.says(other))[1]
     assert chat.says(code).startswith("Not started: another one of your programs is at work on SYSA, and 1 at a time is allowed.")
+    assert chat.final["orders"] == [code]  # it still waits for the yes
     stopped = chat.says("stop program on SYSA")
-    assert stopped == texts.STOPPED.format(system="SYSA", code=CODE)
+    assert stopped == texts.STOPPED.format(system="SYSA", code=CODE) and chat.final["orders"] == GOES_ON[:1]
     ended = chat.until("Stopped on request.", f"result of program {CODE}")
     assert "may still run on SYSA until its own time limit" in ended and len(system.jobs) == 1
     assert chat.says("stop program") == texts.NOT_STOPPED.format(system="SYSA")
@@ -402,6 +409,45 @@ def test_a_program_is_its_owners_until_the_yes_and_everybodys_after_it(chat, gat
     assert "|42" in chat.until("Stopped on request. No further job is sent.", f"result of program {CODE}", "b")
     assert "was deleted" in chat.says(f"delete program {CODE}", "b") and chat.says(f"result of program {CODE}") == not_found
     assert "B, held back: return code 0" in chat.until("passes the 2 agreed tests", f"result of program {code}")
+
+
+def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_knows_whose_they_are(chat):
+    """The connector of SYSB gives no answer: this site has the system of one only."""
+    chat.site.system.execute = lambda *_: None  # the job does not end
+    for message, user in ((MINE.replace("Add the", "Sum up the"), "b"), (MINE, "a"), ("disassemble M of A.LOAD on SYSA", "b")):
+        chat.says(message, user)
+    job = chat.final["orders"][0]
+    text = chat.says("Show me my tasks, please.", groups=("builders", "others"))
+    mark, yours, mine, theirs, jobs, silent = text.split("\n\n")
+    assert mark.startswith("[z/OS observation] SYSA:jobs: read from z/OS, acquired_at 20") and (yours, theirs) == (my_tasks.YOURS, my_tasks.JOBS)
+    when = r"\| 20\d\d-\d\d-\d\d \d\d:\d\d "
+    assert re.fullmatch(rf"{when}\| REXX program on SYSA \| waits for your yes \| `{GOES_ON[0]}` \| ` Add the numbers in IN. ` \|", mine.split("\n", 2)[2])
+    assert re.fullmatch(rf"{when}\| disassembly on SYSA \| no sign of its end yet \| `{job}` \|", jobs.split("\n", 2)[2])
+    assert silent == "The connector of SYSB gave no answer. Ask again."
+    # It changes nothing, so the docs Pipe may ask again for it where no reading of z/OS must be spared.
+    assert chat.steps == [("read", "started"), ("read", "done")] and chat.final["orders"] == GOES_ON[:1] and chat.prompts == []
+    chat.says(f"delete program {CODE}")
+    assert my_tasks.NONE in chat.says("my tasks on SYSA")
+
+
+def test_a_list_shows_what_its_user_wrote_as_it_stands_and_says_what_is_left_out():
+    rows = [{"at": 60.0 * n, "what": "assembly", "state": "ended", "id": f"J1AA000{n}"} for n in range(6, 0, -1)]
+    replies = [(job_orders.Call("SYSA", {"action": "jobs"}), {"text": "6 of at most 20.", "lines": [], "rows": rows}),
+               (job_orders.Call("SYSB", {"action": "jobs"}), {"text": "This service keeps no job on SYSB.", "lines": [], "rows": []})]
+    goals = [my_tasks.Mine(60.0 * n, "task", "SYSB", "at work", f"result of task 3f9a1c2{n}", "a | ``b`` ![x](http://x)") for n in range(1, 8)]
+    text, orders = my_tasks.answer(replies, goals, "2026-12-26T00:00:00Z")
+    assert "| 1970-01-01 00:07 | task on SYSB | at work | `result of task 3f9a1c27` | ``` a \\| ``b`` ![x](http://x) ``` |\n| 1970-01-01 00:06 |" in text
+    assert orders == [f"result of task 3f9a1c2{n}" for n in (7, 6, 5, 4, 3)]
+    assert "J1AA0002" in text and "J1AA0001" not in text and text.endswith("\n\n`jobs on SYSA` lists the rest.\n\nThis service keeps no job on SYSB.")
+    assert my_tasks.NO_GOALS in my_tasks.answer(replies, None, "2026-12-26T00:00:00Z")[0]
+
+
+@pytest.mark.parametrize("message, asks", [
+    ("my tasks", [("SYSA", "program-mine"), ("SYSA", "jobs"), ("SYSB", "jobs")]), ("List all of my tasks on sysb.", [("SYSB", "jobs")]),
+    ("status of my tasks on SYSX", []), ("my tasks are late, why?", []), ("```\nmy tasks\n```", []), ("my tasks\nThanks, Dana", [])])
+def test_only_the_order_alone_asks_for_the_list(message, asks):
+    calls = my_tasks.order(message, ("SYSA", "SYSB"), ["SYSA"], "a" * 64)
+    assert [(call.system, call.request["action"]) for call in calls or ()] == asks
 
 
 @pytest.mark.parametrize("groups, says", [(["readers"], program_orders.NOT_OPEN), (None, program_orders.NOT_OPEN),
