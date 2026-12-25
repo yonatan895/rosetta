@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
@@ -78,15 +78,17 @@ class NotReady(Exception):
 
 class RunJobs:
     """The run jobs of one test system, over connections that `connect` opens, for programs in these `languages`. The runs have a `prefix`
-    of their own. `sysname` is the name that the system has for itself, by which each job finds out whether it is there.
+    of their own. `sysname` is the name that the system has for itself, by which each job finds out whether it is there. `paths` are the
+    settings that a language needs besides (`PATHS` of `zos_jobs/form.py`), and each stands under its name in capitals in a job.
     `JobStatementError` for a JOB statement that could run a program twice or lose its result."""
 
     def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], prefix: str, sysname: str,
-                 languages: Sequence[Language], proof: Proof | None = None) -> None:
+                 languages: Sequence[Language], proof: Proof | None = None, paths: Mapping[str, str] | None = None) -> None:
         self.system = system
         self.connect = connect
         self.prefix = prefix
         self.sysname = sysname
+        self.paths = {name.upper(): path for name, path in (paths or {}).items()}
         self.languages = {one.name: one for one in languages}
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
         system.job_statement.require_one_run(spool=system.results == "spool")
@@ -101,8 +103,9 @@ class RunJobs:
         program, parameter = language.call(trial.start, trial.argument)
         steps = self.proof.frame.around(language).render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
-            "PARM": parameter, "ARGUMENT": trial.argument, "FAILED": tuple(f"({most},LT,{step})" for step, most in language.makes.items()),
-            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries})
+            "PARM": parameter, "ARGUMENT": trial.argument, "START": trial.start, **self.paths,
+            "FAILED": tuple(f"({most},LT,{step})" for step, most in language.makes.items()),
+            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries, "CALLLIBS": system.call_libraries})
         return [*system.job_statement.render(system.job_name(run_id), run_id),
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
 

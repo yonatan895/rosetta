@@ -951,7 +951,7 @@
                 "type": "object",
                 "additionalProperties": false,
                 "description": "Assemble and disassemble on one system of this entry (ADR-0027, docs/deploy.md#zos-jobs); absent: no jobs. The fields have the names of the systems file and reach the bridge as one line of JSON.",
-                "required": ["system", "groups", "prefix", "volume", "job_prefix", "job_card", "code_page", "results", "macro_libraries", "step_libraries", "volume_hints", "max_kept"],
+                "required": ["system", "groups", "prefix", "volume", "job_prefix", "job_card", "code_page", "results", "macro_libraries", "step_libraries", "call_libraries", "volume_hints", "max_kept"],
                 "properties": {
                   "system": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" },
                   "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^,]+$" } },
@@ -963,6 +963,7 @@
                   "results": { "type": "string", "enum": ["data_sets", "spool"] },
                   "macro_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
                   "step_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
+                  "call_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
                   "volume_hints": { "type": "object", "maxProperties": 12, "additionalProperties": { "type": "string", "maxLength": 160 } },
                   "max_kept": { "type": "integer", "minimum": 1, "maximum": 200 },
                   "programs": {
@@ -978,7 +979,9 @@
                       "gateway_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
                       "prefix": { "type": "string", "maxLength": 26, "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7})+$" },
                       "tasks_a_day": { "type": "integer", "minimum": 1, "maximum": 1000 },
-                      "keep_days": { "type": "integer", "minimum": 1, "maximum": 3650 }
+                      "keep_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+                      "java_sdk": { "type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,59}$" },
+                      "java_directory": { "type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,59}$" }
                     }
                   }
                 }

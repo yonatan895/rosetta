@@ -374,6 +374,12 @@ the question after the excerpts; `chat_first` is described [below](#chat-first).
 - Only the excerpts left in the final prompt may be [cited](#5-citation-validation). Earlier answers of a chat are
   conversation, not evidence. The example citation in the closing instruction is an invented one.
 
+<a id="listing-titles"></a>
+**A page break inside a listing** (proposed 2026-12-25). Manuals print the chapter's title, often with the topic's, at the foot
+of a page. The stored text keeps both, so a program that runs over a page break holds them, and a model copies what it is shown.
+Between lines of code the model is therefore not shown the title of the passage's chapter, nor the topic's title beside it. A
+topic's title alone stays, because it can be a statement. Stored text, search, citations and positions do not change.
+
 **The budget.** A prompt may take `LLM_MAX_MODEL_LEN` less `LLM_RESERVED_OUTPUT_TOKENS`, less the thinking reserve for the
 question's [complexity](#query-complexity), less 128 tokens. A larger reserve therefore leaves less room for excerpts and chat.
 
@@ -665,6 +671,12 @@ run, and no model is called.
 - *Records.* The log line counts `script_checks` and `script_findings`. Citations, `verification_state`, `script` and
   `script_review_required` do not change. When the check itself fails, the answer has no section and the log has
   `script check failed (<type>)`.
+
+**The repair of the form** (`agent/script_repair.py`) puts HLASM, REXX and JCL right without a model: lines in; lines out, in words
+what was changed, and what the check still finds. It starts only at a finding of the check or at a line of more than 80 characters,
+so every other text stays as it is, and it changes only what can be read in one way. It moves an operand, a remark, a mark in
+column 72 or a comment, divides a line, and adds an `EQU` for a register name. What the text says stays the same. Everything else
+stays a finding. The [coding loop](adr/0028-coding-loop.md) uses it. In an answer of the chat no script is changed.
 
 ## 6. Lifespan, pools, timeouts
 
@@ -2114,7 +2126,7 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 | A user writes | What happens |
 |---|---|
-| `new rexx program on SYST`, or `clist`, `hlasm` or `jcl` in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `new rexx program on SYST`, or `clist`, `hlasm`, `cobol`, `jcl` or `java` in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
 | `agree CODE on SYST` | the work begins |
 | `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
 | `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run; for JCL also how to run it in a job of your own |
@@ -2122,6 +2134,8 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 - **Only the line with the code starts anything.** The code is the beginning of the checksum of all that was shown. A bare "yes" is answered with the line to write. No model has a tool for any of this.
 - **The language is always named.** Without one, or with one that is not set for this system, the answer says which there are.
+- **Java** is Java 8. A program reads the test's input from `System.in` and writes to `System.out`; its exit status is the return code. The compiler's errors are a finding like any other. If the user of the
+  jobs has no access to z/OS UNIX, or the directory or the SDK is missing, the task stops after one job and says which. That is no fault of the program: [an operator sets it up](deploy.md#zos-programs).
 - **The model's tests** come from one call of the kind `program_tests`, and from one more if code finds a fault in the first ones. The answer says that a model wrote them.
 - **As for [jobs](#zos-jobs):** the same groups, checked at every order; only the newest message of a streaming question from the docs Pipe; the answer is the service's own text and holds
   the mark of a z/OS reading once it shows what was read there. **Other than for jobs:** a proposal is its owner's until the yes, a test that is held back is shown to nobody from then until the end, an order may leave out the only

@@ -33,7 +33,7 @@ from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
 from rosetta.coding_loop.store import Damaged, Run, TaskStore, Why, WorkerHeld, Yes
 from rosetta.config import Settings
 from rosetta.zos_jobs.connection import LINK_ERRORS, JobConnection, NotSent, log
-from rosetta.zos_jobs.form import check_programs
+from rosetta.zos_jobs.form import PATHS, check_programs
 from rosetta.zos_jobs.system import JobSystem
 
 # How a part of an answer is shown, and its lines: a sentence of ours ("say"), our text form in a block ("form"), what was read from the
@@ -301,7 +301,8 @@ class Programs:
 
 def programs_of(system: JobSystem, held: Mapping[str, Any], connect: Callable[[JobSystem], JobConnection]) -> Programs:
     """The programs of a jobs block that has them. `KeyError`, `TypeError` or `ValueError` for a block that cannot be used."""
+    paths = {name: held[name] for name in PATHS if name in held}
     check_programs(prefix=held["prefix"], sysname=held["sysname"], languages=held["languages"], results=system.results,
-                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"])
-    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [language(name) for name in held["languages"]])
+                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"], paths=paths)
+    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [language(name) for name in held["languages"]], paths=paths)
     return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]))

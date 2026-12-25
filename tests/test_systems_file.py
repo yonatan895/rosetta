@@ -87,11 +87,12 @@ JOBS = _BEFORE + "    jobs:\n" + _BLOCK.replace("    #  ", "     ")
     ("prefix: DEMO.WORK", "prefix: DEMO", "prefix: DEMO", "connectors.test.jobs.prefix must be a data set name of two or more qualifiers"),
     ("job_prefix: DEMO ", "job_prefix: LONGER ", "job_prefix", "must be the first one to four characters of a job name"),
     ("MACLIB, ", "MACLIB(X), ", "macro_libraries", "connectors.test.jobs.macro_libraries must hold data set names"),
+    ("enabled: true", "enabled: true\n      call_libraries: [CEE.X(Y)]", "call_libraries", "connectors.test.jobs.call_libraries must hold data set names"),
     ("results: data_sets", "results: tape", "results", "connectors.test.jobs.results must be one of: data_sets, spool"),
     ("        // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
     ("[SYST]", "[SYST, SYSU]", "enabled: true", "must set system: this entry speaks for several, and jobs run on one of them"),
     ("enabled: true", "enabled: true\n      system: SYSA", "system: SYSA", "jobs.system must be one of the systems of this entry"),
-], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "results", "job-card", "which-system", "another-system"])
+], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "library-of-calls", "results", "job-card", "which-system", "another-system"])
 def test_a_jobs_block_is_judged_by_the_job_librarys_rules_and_the_line_is_named(tmp_path, old, new, at, says):
     _refused_at(tmp_path, JOBS, "jobs:", old, new, at, says)
 
@@ -115,11 +116,13 @@ PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("     
     ("tasks_a_day: 10", "rounds: 10", "rounds", "a field that connectors.test.jobs.programs does not take (docs/deploy.md#zos-programs"),
     ("        key_secret: zos-programs-key ", "        # none ", "enabled: true", "connectors.test.jobs.programs must set key_secret"),
     ("languages: [rexx] ", "languages: [rexx, basic] ", "languages", "jobs.programs.languages must be a list with one or more of: "),
+    ("languages: [rexx] ", "languages: [rexx, java] ", "enabled: true", "jobs.programs.java_sdk must be a path in z/OS UNIX that begins with / and"),
+    ("tasks_a_day: 10", "java_directory: /u/$USER", "java_directory", "jobs.programs.java_directory must be a path in z/OS UNIX"),
     ("sysname: SYST ", "sysname: syst.example ", "sysname", "jobs.programs.sysname must be the system's own name, 1 to 8 characters in upper case"),
     ("gateway_ip: 192.0.2.40", "gateway_ip: [192.0.2.40, 192.0.2.0/24]", "gateway_ip", "gateway_ip must be an IPv4 address without a prefix length, or a list of at most 4"),
     ("prefix: DEMO.RUNS", "prefix: DEMO.WORK.PROGRAMS.OF.USERS", "prefix: DEMO.WORK.P", "jobs.programs.prefix must be a data set name of two"),
     ("tasks_a_day: 10", "tasks_a_day: 0", "tasks_a_day", "jobs.programs.tasks_a_day must be a whole number from 1 to 1000"),
-], ids=["a-field", "no-key", "language", "system", "address", "prefix", "a-day"])
+], ids=["a-field", "no-key", "language", "no-sdk", "directory", "system", "address", "prefix", "a-day"])
 def test_a_programs_block_is_judged_by_the_rules_of_what_runs_them(tmp_path, old, new, at, says):
     _refused_at(tmp_path, PROGRAMS, "programs:", old, new, at, says)
 
@@ -298,6 +301,15 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     # In a dry run no program goes on.
     dry = _objects(_values(tmp_path, PROGRAMS, **_GATEWAY, ZOS_READ_DRY_RUN="true"))
     assert "zos-programs-key" not in json.dumps(list(dry.values())) and ("PersistentVolumeClaim", name) not in dry
+
+
+def test_the_paths_that_java_needs_reach_the_service_and_are_shown_to_the_operator(tmp_path):
+    paths = {"java_sdk": "/usr/lpp/java/J8.0_64", "java_directory": "/u/" + "x" * 57}
+    text = PROGRAMS.replace("languages: [rexx] ", "languages: [rexx, java] ").replace("tasks_a_day: 10", "\n        ".join(f"{name}: {path}" for name, path in paths.items()))
+    held = json.loads(_env(_objects(_values(tmp_path, text, **_GATEWAY))["Deployment", "rag-mcp-ftp-test"])["MCP_JOBS"].replace("$$", "$"))["programs"]
+    assert held == {"path": "/data/programs.sqlite3", "languages": ["rexx", "java"], "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30, **paths}
+    told = f"zos-programs-key; java_sdk /usr/lpp/java/J8.0_64; java_directory {paths['java_directory']}"
+    assert told in "\n".join(systems_file.describe(_selected(tmp_path, text)))
 
 
 def test_an_operator_whose_programs_could_come_to_any_system_is_told(tmp_path):

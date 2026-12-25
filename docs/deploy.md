@@ -2682,7 +2682,7 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 | `system` | the entry's only system | With several systems, the one that `ftp.host` or `zosmf.host` reaches |
 | `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which the connection must be able to read. Choose it [over z/OSMF](#zosmf-jobs) |
 | `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets an assembly takes up to 56 tracks of the work volume for a day, a disassembly 97 |
-| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where the assembler and disassembler are, if not in the link list |
+| `macro_libraries`, `step_libraries`, `call_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none; `CEE.SCEELKEX` and `CEE.SCEELKED` | For orders that name no macro library; where assembler, disassembler and COBOL compiler are, if not in the link list; where the binder finds what a COBOL program calls |
 | `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
 - **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
@@ -2716,7 +2716,8 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: a list of `rexx`, `clist`, `hlasm` and `jcl`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl` and `java`. `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
@@ -2724,10 +2725,15 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | `tasks_a_day` | 10 | for each user. One task asks the model for a program 8 times at most |
 | `keep_days` | 30 | how long a task is kept with its programs and results |
 
+- **`cobol`** (proposed 2026-12-25) needs Enterprise COBOL and Language Environment. What is not in the link list must be in `step_libraries`, `SCEERUN` and `SCEERUN2` included, else the
+  self-test says that its job ended without the copy, and the job's log has code S806. From release 5 on the compiler needs a region of 200 MB, so let the job class allow it.
 - **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy) too, because OpenShift matches a rule against the Service's pods. The self-test shows a
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
+- **Java** needs more of the jobs' user: a UID that is not 0, a default group with a GID, and `java_directory` for it alone, best a small file system. The 64-bit SDK needs a
+  MEMLIMIT of about 1200 MB. The self-test says whether access, directory or SDK is missing. Tried so far: the shell commands with a Java 8 for Linux (OpenJ9), and the REXX
+  with stand-ins under MVS 3.8; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
 - **Over [z/OSMF](#zosmf-jobs) too** (proposed 2026-12-25), and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program

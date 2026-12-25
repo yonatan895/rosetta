@@ -71,6 +71,9 @@ class Language:
     how: str  # what the model that writes a program is told of how it runs
     wrote: str  # begins what a program wrote besides OUT, after the lines of `ended`
     copies: tuple[str, ...]  # a program that writes its input as it is, for the self-test
+    # The lines of an answer with their form put right, as far as that is certain. This is the program from then on: it is stored, run and
+    # shown. What stays wrong is for `fault` to say.
+    repair: Callable[[Sequence[str]], Sequence[str]] = lambda lines: lines
     # Asked when a program ended, with its return code, or None after an abnormal end: what the job left that says where and why. It stands in
     # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
     ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()
@@ -79,3 +82,7 @@ class Language:
     refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
     errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain
+    region: str = "64M"  # of the step GO
+    # Asked when a program did not start and nothing was said against it: what the system lacks for every program of this language, in a
+    # sentence for a person, without its full stop. It ends the task and counts against no version. Empty when the job found no such thing.
+    lacks: Callable[[Left], str] = lambda left: ""

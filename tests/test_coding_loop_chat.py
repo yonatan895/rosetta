@@ -43,11 +43,13 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
 )
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
     HELD,
+    MAKERS,
     OTHERS,
     PREFIX,
     PROGRAMS,
     SHOWN,
     STATEMENT,
+    UNIX_PATHS,
     Mainframe,
     behind_zosmf,
     certs,
@@ -116,7 +118,7 @@ def asked(message, *before, systems=("SYST",)):
     ("new rexx program", ["SYST"], "Write under the line `new rexx program on SYST` what the program is to do"),
     (f"new rexx program on SYST: {'x' * 9000}", ["SYST"], "Nothing was proposed: the request must have 1 to "),
     ("new program on SYST\nadd the numbers", ["SYST"], "On SYST programs can be written in: rexx. Write it again and name one, for example: `new rexx program on SYST`."),
-    ("new COBOL program on SYST:\nadd the numbers", ["SYST"], "In which language? Nothing was done."),
+    ("new Python program on SYST:\nadd the numbers", ["SYST"], "In which language? Nothing was done."),
     ("new batch program on SYST fails, why?", ["SYST"], None),  # no language, and more than the order
     ("new program", ["SYST", "SYSU"], "name one, for example: `new rexx program on SYST`. You may use: SYST, SYSU."),
     (f"agree {CODE} on SYST\nThanks, Dana", ["SYST"], f"Write the order alone, for example: `agree {CODE} on SYST`"),
@@ -588,6 +590,20 @@ def test_the_self_test_says_what_a_program_would_meet(operator, monkeypatch, wro
     wrong(system)
     told = ask("self-test", within_s=20).json()
     assert not told["ok"] and told["text"].endswith(f"\na run of a MADE program: failed: {says}\na run of a REXX program: {next_one}")
+
+
+@pytest.mark.parametrize("lacks, says", [
+    ([], "ok, on SYSA"),
+    (["ROSETTA ACCESS"], ("failed: its job J00T0000, JOB00002, ended before its program started. The user of these jobs has no access to z/OS UNIX, "
+                          "and Java needs it"))], ids=["nothing", "access"])
+def test_the_self_test_says_what_java_lacks_on_a_system(gateway, tmp_path, monkeypatch, lacks, says):
+    for name in ("java", "rexx"):
+        monkeypatch.setitem(PROGRAMS, language(name).copies[1], PROGRAMS["COPIES"])
+    monkeypatch.setitem(MAKERS, "JAVAC", ("IN", "", lambda source, name: (lacks, 8 if lacks else 0)))
+    system = Mainframe()
+    with contextlib.closing(system):
+        told = connector(system, tmp_path, block(tmp_path, languages=["java", "rexx"], **UNIX_PATHS))[1]("self-test").json()
+    assert told["text"].endswith(f"\na run of a Java program: {says}\na run of a REXX program: ok, on SYSA") and told["ok"] is not bool(lacks)
 
 
 @pytest.mark.parametrize("chat", [{"path": "claim/programs.sqlite3"}], indirect=True)
