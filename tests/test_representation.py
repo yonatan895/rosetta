@@ -21,6 +21,7 @@ from rosetta.ingest.representation import (
 from rosetta.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 from tests.helpers_ingest_local import hash_settings as _settings
+from tests.helpers_logging import stderr_actions as _stderr_actions
 
 # These tests cover the builder against a fixed collection (tests/helpers_builder.py).
 pytestmark = pytest.mark.usefixtures("staging_builder")
@@ -229,20 +230,6 @@ def test_model_revision_env_override_recorded(monkeypatch):
     assert s.embed_model_revision == "opaque-rev-7"
     assert build_manifest(s, RULES).embed_model_revision == "opaque-rev-7"
     assert manifest_digest(s, RULES) != manifest_digest(_settings(), RULES)
-
-
-def _stderr_actions(capsys) -> list[dict]:
-    actions = []
-    for line in capsys.readouterr().err.splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and "action" in obj:
-            actions.append(obj)
-    return actions
 
 
 def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypatch):
