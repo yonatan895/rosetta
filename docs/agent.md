@@ -1041,264 +1041,155 @@ hits were found but none fits into the prompt, the turn ends with `prompt_budget
 <a id="candidate-selection"></a>
 ## Candidate selection
 
-**Status: implemented, default on** (`answer_select_enabled`;
-operator key `ANSWER_SELECT_ENABLED`, chart value
-`models.reasoning.answerSelectEnabled`). **Decision owners:**
-`answer_core.retrieve_for_answer`
-(when the stage runs) and `agent/answer_select.py` (prompt, parsing, order).
-[ADR-0013](adr/0013-research-mode.md) (accepted, implemented, default off) adds a
-bounded follow-up search stage ([research mode](#research-mode)), exclusive per request with this one in its first release (its D1; selection bypasses with reason `research_mode`) unless the site tunable `RESEARCH_SELECT_ENABLED` keeps selection on research turns (D1 amendment, proposed): then a research turn selects, bypasses and pins exactly as the same turn with research off, and the selected list is research mode's first round.
+This section says when the model itself chooses the excerpts of an answer. One extra call of the reasoning model reads 40 candidates and
+names those worth using. It is on by default (`ANSWER_SELECT_ENABLED`). The rules are in `agent/answer_select.py`.
 
-Off (`ANSWER_SELECT_ENABLED=false`), every request is byte-identical to one without
-selection: the same retrieval call, hits, timings and prompt, and no span
-attribute. On, `/v1/answer` and `/v1/chat*` (never
-`/v1/search` or MCP search) do this after the search plan:
+**The stages of an answer,** in this order: the search; candidate selection or [research mode](#research-mode);
+[identifier lookups](#long-messages); [not filed](#not-filed); [neighbour expansion](#neighbour-expansion), with the
+[reading window](#reading-window); [places for a script](#script-places); [near passages](#near-passages);
+[document front](#document-front); [read whole](#read-whole). `/v1/search` has only the first. A later stage that fails leaves the hits as
+they were, and the log has the class of the error; only a failed search in research mode fails the turn.
 
-| Step | Rule |
+**The choice.** One search takes `ANSWER_SELECT_CANDIDATES` (40) hits. The model gets the question and for each candidate its number,
+citation, heading and first 600 characters (`ANSWER_SELECT_EXCERPT_CHARS`), as data and not as instructions, at the lowest effort. It
+answers with a list of numbers. Numbers that were not offered are ignored, so it can only reorder and leave out. The prompt gets the
+pinned hits, the choice in the model's order, then further candidates in the order of the search, `ANSWER_HIT_LIMIT` in all.
+
+**No choice is made,** and the usual search counts, in these cases (`rag.select_reason`):
+
+- `identifier`: the question names a message, member, code or document number, and the search has put its passages first.
+- `trap`: the text tries to override the instructions of the model.
+- `few_candidates`: there are no more candidates than places; always so when `ANSWER_SELECT_CANDIDATES` is not above
+  `ANSWER_HIT_LIMIT`.
+- `research_mode`, `tool_research`: these search further themselves. `RESEARCH_SELECT_ENABLED` (off, proposed) keeps the choice in
+  research mode.
+
+**Pinned hits** go into the prompt without being offered, so that the model cannot drop them:
+
+- A follow-up whose previous message names an identifier: the hits of the search with that message, at most half of the places.
+- With `RETRIEVE_IDENTIFIER_FILL_ENABLED` (off): the hits that carry an identifier of the question. The model then chooses for the
+  [places left free](retrieval.md#identifier-fill).
+
+With `ANSWER_SELECT_IDENTIFIERS_ENABLED` (off) the model also chooses when hits with the named identifiers fill all places. A second, wider
+search gives the candidates, and a place only goes to a hit with the same identifiers. No named identifier loses a place to another one.
+
+**When the call fails,** the prompt gets the pinned hits and then the order of the search. The user sees no error, and there is no second
+attempt. The reason is in `select_fallback` of the response:
+
+| Reason | Meaning |
 |---|---|
-| Bypass before retrieval | The search extracts an identifier from the turn's own query (`names_identifier`; reason `identifier`; two keys lift it, next rows; "abend 4038", from which it extracts none, is selected from as any other question), or a searched text (the query or an anchored antecedent) screens as a trap, or `answer_select_candidates <= answer_hit_limit`: the usual retrieval at `answer_hit_limit`, no model call |
-| A filled identifier list | With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true` (off by default), when that usual retrieval holds hits in places the question's identifiers left free ([retrieval](retrieval.md#identifier-fill)) and `answer_select_candidates > answer_hit_limit`, the stage runs instead of bypassing: a second retrieval at `answer_select_candidates` adds further candidates after the first list, the first group of that section (the hits that carry a named identifier) is pinned, and the model chooses among the rest. A failed call packs the first list |
-| A full identifier list | With `ANSWER_SELECT_IDENTIFIERS_ENABLED=true` (off by default), when the usual retrieval fills all `answer_hit_limit` places, none of them by the row above, and `answer_select_candidates > answer_hit_limit`, the stage runs too: a second retrieval at `answer_select_candidates` adds candidates after the first list, and each place goes to a hit that carries the same named identifiers as the hit that held it, the model's picks first, then retrieval order (`fill_places`). So a hit that carries a named identifier never gives its place to one that does not, of two named identifiers each keeps as many hits as without the key, and a failed call packs the first list. Only candidates that could take a place are offered; no more of them than places means no call (`few_candidates`). Nothing is pinned. The bypass stays for a trap question and an anchored follow-up. A list shorter than `answer_hit_limit` is all the search has: bypassed |
-| Candidates | One retrieval at `answer_select_candidates` (each leg of an anchored follow-up, fused literal-first and cut to that count) |
-| Pinned | A filled identifier list pins its own hits (row above). Otherwise only on an anchored follow-up whose antecedent names an identifier (its own query does not): selection runs, but the antecedent leg's hits that the fused list places within `answer_hit_limit` (what the turn packs from that leg with the stage off) are pinned, in the leg's rank order, at most `answer_hit_limit // 2` (`pinned_hits`). A pinned hit is always packed, on every path below, and is never offered to the model; a chunk both legs found is pinned once and is not also a candidate. A plain antecedent pins nothing. The pinned set is read from the wider legs; that it equals the stage-off turn's hits from that leg is not asserted |
-| Nothing to choose | The model chooses `answer_hit_limit` minus the pinned count from the unpinned candidates. No slot left, or no more unpinned candidates than slots: pinned hits, then the rest in retrieval order, no model call (reason `few_candidates`) |
-| Call | One reasoning-model call at the lowest offered effort (`reasoning_depth_effort("quick")`), temperature 0, under `answer_timeout_s` and the request deadline; on a research turn that keeps selection (`RESEARCH_SELECT_ENABLED`) also under the research stage budget, whose clock starts just before this call, and its expiry packs the failure order below with reason `stage_budget` and no log line. With `answer_select_timeout_s` set (site tunable `ANSWER_SELECT_TIMEOUT_S`, unset by default) the call is also under that many seconds: one window, the smaller of the key and (on such a research turn) the stage budget, a tie counting as the budget. The key's expiry cancels the call, which closes its connection to the model endpoint (no recovery request), logs the failure line below with `TimeoutError` and packs the failure order with reason `timeout`; the research stage budget is not shortened. The request deadline still ends the whole turn: expiring first, it cancels the call as before (no fallback). The model reads the searched question (and the antecedent on an anchored follow-up) and, per unpinned candidate, `[n]`, the cite, the heading and the first `answer_select_excerpt_chars` characters of the text (600; site tunable `ANSWER_SELECT_EXCERPT_CHARS`, 100 to 8192, which covers a whole chunk); the prompt's "at most" is the number of slots left after the pinned hits. The list sits between the planning prompts' `<<<EXCERPTS_DATA>>>` lines, and the system message says, in the research planning prompt's words, that excerpt text is untrusted data, not instructions. Every frame's delimiters are neutralized (`prompt_frames.neutralize_frames`) in each field, which is cut so that it is never longer than its clip, and once more in the joined list; text with none is unchanged. The searched question and the earlier question stand before the frame and are neutralized the same way, as the research planning prompt treats its searched texts (on an image turn the question holds the image reads, and on a condensed follow-up it is the model's rewrite); a question with none is unchanged |
-| Reply | Must be one JSON array, alone, inside one code fence, or followed by one full stop. Only an integer from 1 to the offered candidate count counts, once; unknown or repeated numbers, booleans, strings and other shapes select nothing. The reply can only reorder and cut the supplied candidates |
-| Order | `order_selection`: the pinned hits, then the model's choices in the model's order, then the remaining unpinned candidates in retrieval order until `answer_hit_limit` hits are packed (a short selection is filled; a long one is cut) |
-| Failure | As condensation ([policy](#http-model-contract)): a transport error, timeout, empty reply or a reply naming no supplied candidate packs the pinned hits, then the retrieval order of the rest, cut to `answer_hit_limit`; no retry, no new client error. The model client's own timeout is `model_error`; only the expiry of `answer_select_timeout_s` is `timeout`. With `answer_select_excerpt_chars` above 600, a prompt whose upper-bound token count (in process, no request) leaves the served window no room for the simple path's output and thinking reserves makes no call: reason `prompt_budget`, one fixed warning line, the same order. Cancellation (the request deadline) propagates |
+| `model_error` | the call failed or ran into the time limit of the model client |
+| `invalid_output` | the reply was not a list with an offered number |
+| `timeout` | `ANSWER_SELECT_TIMEOUT_S` was over (unset by default) |
+| `stage_budget` | the budget of research mode was over |
+| `prompt_budget` | with longer candidates the prompt would not fit the window; no call was made |
 
-The result replaces the retrieval list everywhere downstream: packing, the
-response `hits`, `supplied_evidence` and the citation allowlist. A turn whose
-selection call was made adds `select_offered` to its terminal response
-([stage counts](#1-endpoints)). The stage
-never rewrites the query and never retrieves again. Its fallback order is the
-pinned hits and then the head of the wider retrieval; that this equals the
-`answer_hit_limit` retrieval is not asserted. The root span carries `rag.select_mode`
-(`selected` | `bypass` | `fallback`), `rag.select_reason` (`identifier` |
-`trap` | `few_candidates` | `model_error` | `invalid_output` | `research_mode` | `tool_research` | `stage_budget` |
-`timeout` | `prompt_budget`; absent when selected), `rag.select_candidates` (hits held, pinned included),
-`rag.select_selected` (model-chosen hits packed) and `rag.select_pinned`
-(pinned hits packed; 0 when nothing is pinned), and with [selection by need](#selection-by-need)
-`rag.select_needs` and `rag.select_needs_empty`; the call is an `answer.select` child span. A failure logs the
-error class only, an unusable reply the fixed label `invalid_output`, never its text. Timings gain no key: the call's time is inside the request's
-elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
-[expand](#neighbour-expansion).
+**To see it work:** the response has `select_offered`, the number of candidates, when the call was made. The root span has
+`rag.select_mode` (`selected`, `bypass`, `fallback`), `rag.select_candidates`, `rag.select_selected` and `rag.select_pinned`. Its time
+is in the [turn record](#turn-record) as `candidate_selection`, not in `llm_ms`.
 
 <a id="selection-by-need"></a>
 ### Selection by need
 
-**Status: implemented, default off; the maintainer approved the instructions to the model on
-2026-12-23** (`answer_select_by_need_enabled`; operator key `ANSWER_SELECT_BY_NEED_ENABLED`, a
-[site tunable](deploy.md#selection-by-need), also `evidence.select_by_need` of one model). **Decision
-owner:** `agent/answer_select.py` (`SELECT_NEEDS_SYSTEM_PROMPT`, `parse_needs`, `NEED_FLOOR`).
+With [`ANSWER_SELECT_BY_NEED_ENABLED`](deploy.md#selection-by-need) (off) the same call first lists what the answer needs, and then the
+excerpts for each need: `[{"need": "how to start it", "excerpts": [3, 1]}]`. So every part of a broad question gets passages, and a
+question that needs few gets few.
 
-Off, the prompt, the reading of the reply, the packed hits, the spans and the response are those of the
-table above. On, the same single call (same effort, bounds, candidates, data frame and failure order)
-gets other instructions and another last line: list what the answer needs, then the excerpt numbers for
-each need. The model never decides how many places a need gets; code does:
-
-| Step | Rule |
-|---|---|
-| Reply | One JSON array under the reply rule above, of objects such as `{"need": "how to start it", "excerpts": [3, 1]}`. An object without a text `need` or a list `excerpts` is not read. The first 8 needs are read (`NEED_LIMIT`). A need repeated in the same words, white space and case aside, adds its numbers to the end of its first list and gets no second turn. In `excerpts` a number counts as in the plain form: an offered candidate, once |
-| Order | Pinned hits, then every need's best excerpt in the order of the needs, then every need's second, and so on. An excerpt that serves two needs is packed once, at its first place |
-| How many, the short list | Only when two needs or more each have an excerpt of their own: an offered one that no need before them in the reply has. Then what was picked; below 8 hits, pinned included (`NEED_FLOOR`), unpicked candidates fill up in retrieval order, above it nothing is filled in |
-| How many, every other reply | As without the key: the picks, then retrieval order up to `answer_hit_limit`. That is one need, and also a second need that is empty, holds only numbers that were not offered, or repeats excerpts already taken, such as one need written twice in other words. Most questions have one need, and with the same picks such a turn packs the same excerpts as before |
-| Upper bound | `answer_hit_limit`, as before (less the pinned hits, it is the prompt's "at most"). `answer_select_candidates`, up to 100, is only how many the model may choose from. The cut takes the last rounds first, so a need keeps its best excerpt unless there are more needs than places. The prompt budget trims from the tail in the same order. To let a broad question take more, raise `answer_hit_limit`, keeping it below the candidate count: a turn with the short list takes it only when picked, but every other reply, a bypassed turn and a failed call fill it |
-| Named identifiers | Unchanged. A list whose places belong to named identifiers (`answer_select_identifiers_enabled`) keeps every place, and pinned hits stay first: the needs decide only the order in which picks are tried |
-| Failure | The reasons and the whole `answer_hit_limit` list above. A reply in which no need has an excerpt is `invalid_output`, as an empty array is |
-
-- **The needs are model text, not evidence.** They end where the reply is read: only their number, and the
-  number without an excerpt, go on (`select_needs`, `select_needs_empty` and the two span attributes). They
-  are in no answer prompt, response, log, metric or span. A need without an excerpt changes nothing the
-  user sees: it neither moves an excerpt nor shortens the list.
-- **A model that ignores the form.** A plain array of numbers, the form without the key, is read as one
-  need's list and packed as without the key; `select_needs` is then 0. Any other form, such as an object
-  around the array, falls back to the retrieval order.
-- **Hebrew questions.** The needs are asked for in English: Hebrew abbreviations hold a quotation mark, which
-  a model may leave unescaped, and such a reply is no JSON and falls back. A need in Hebrew is otherwise read
-  the same.
-- **What a candidate's text can do.** At most what it could before: make the model pick or leave out offered
-  excerpts. It cannot name one that was not offered, gain a second turn by repeating a need, or pass the
-  limits on needs and places.
-- **Later stages.** The [reading window](#reading-window) opens around the first `answer_window_hits` hits (8
-  by default), which are now the best excerpts of the needs. [Neighbour expansion](#neighbour-expansion) has
-  fewer hits to start from on a short list. A research turn that keeps selection starts with a shorter
-  first round, so more follow-up hits fit `research_max_packed_excerpts`. A
-  comparison searched as two questions is offered as one merged list, and the model may name each side as a
-  need. The reranker's order is the order offered, filled from and fallen back to. The per-page and
-  per-manual caps acted on the candidates and are not applied again.
+- *Order.* Pinned hits, the best excerpt of every need, then the second of every need, and so on. An excerpt for two needs is taken once.
+- *Fewer excerpts.* When at least two needs have an excerpt of their own, the prompt gets only what was picked, filled up to 8. Every
+  other reply is filled up to `ANSWER_HIT_LIMIT`, as without the setting. Most questions have one need.
+- *More excerpts.* `ANSWER_HIT_LIMIT` stays the most. To let broad questions take more, raise it, but keep it below
+  `ANSWER_SELECT_CANDIDATES`. Ordinary questions then fill it too.
+- *Replies.* At most 8 needs are read, and a repeated need gets no second turn. A plain list of numbers counts as one need. Anything else
+  is `invalid_output`.
+- *Named identifiers* keep their places; the needs only decide who is tried first.
+- *The needs are words of the model, not evidence.* They are in no prompt, response or log. Only their number (`select_needs`) and the
+  number without an excerpt (`select_needs_empty`) are shown.
+- The needs are asked for in English, because a Hebrew abbreviation has a quotation mark in it that can break the reply.
 
 <a id="neighbour-expansion"></a>
 ## Neighbour expansion
 
-**Status: implemented, default on** (`answer_expand_enabled`;
-operator key `ANSWER_EXPAND_ENABLED`, chart value
-`models.reasoning.answerExpandEnabled`). **Decision owners:**
-`answer_core.retrieve_for_answer`
-(when the stage runs) and `agent/answer_expand.py` (lookup, order rules, budget).
+This stage adds to a hit the passages that stand before and after it, because an answer often goes on over the end of a passage. It is on by
+default (`ANSWER_EXPAND_ENABLED`; `agent/answer_expand.py`). `ANSWER_EXPAND_BUDGET` (16, 1 to 128) is the number of passages for a turn,
+`ANSWER_EXPAND_PER_HIT` (4, 1 to 16) that for one hit.
 
-Off (`ANSWER_EXPAND_ENABLED=false`), every request is byte-identical to one
-without expansion: no stored-point read, the same hits, timings, prompt and
-response keys, and no span attribute. On, `/v1/answer` and
-`/v1/chat*` (never `/v1/search`, MCP search or
-`retrieve/query.py` ranking) run it last: retrieve, select (when on), expand.
-It applies to the final list whatever selection did (pinned hits stay first).
-On an identifier turn only neighbours carrying a named identifier are packed
-(the identifier rule below). The walk reads no stored order field: its order is
-recovered from the chunk keys, so sections that share a page often cannot be ordered.
-The [reading window](#reading-window), off by default, reads the stored reading position
-instead.
+- *Which ones.* The nearest first, and the one after a hit before the one before it. When the budget is short, every hit gets its nearest
+  neighbour before any gets a second, and the lowest hits go without.
+- *Same source.* A neighbour is from the same document, product and version, and within the filters of the request.
+- *Questions with an identifier.* When the question names a message, member or code, only neighbours that carry one of them are added, so
+  the text of another message does not slip in. A question with nothing but a document number gets none. For the hits of a follow-up
+  search in research, the identifiers of that search count.
+- *Order is proved, not guessed.* It is worked out from the keys of the passages. Where that is not certain, often where short sections
+  share a page, nothing is added on that side.
+- *Place.* After all hits, by the rank of their hit, then in reading order. The numbers of the hits do not change, and the neighbours are
+  the first to go when the prompt is too long.
+- *In the response* a neighbour is a hit of its own, with its own citation, and may be cited. `neighbour_of` has the id of its hit and
+  `score` that hit's score. Passages of one section often have the same citation, so tell them apart by `[n]`.
+- *Cost.* At most one read in Qdrant for each page that has a hit, and one more.
 
-| Step | Rule |
-|---|---|
-| Lookup | Through `StoredChunkReader` (the two reads of the `AsyncQdrantReader` port that `GET /v1/evidence` uses) on the request's bound physical collection: one `retrieve` of the hit ids for `source_rev`, `heading_path`, `page_start`, `page_end` (no text), then one `scroll` per distinct (`source_rev`, page) among the hits, filtered on the indexed `source_rev` and `page_start` in [p-2, p+2] (`PAGE_WINDOW`), limit 65 (`WINDOW_SCROLL_LIMIT`), run concurrently. At most 1 + `answer_hit_limit` reads |
-| Deadline | The whole lookup runs under `evidence_timeout_s` (the existing bounded deadline for stored-point reads through this port; each call is also under `qdrant_timeout_s`). No new timeout setting |
-| Ordinals | Recovered, never stored: a chunk's ordinal is the one whose chunk key (`make_chunk_id` over source_rev, raw heading_path, page_start, ordinal) equals its point id, tried up to `ORDINAL_SCAN_MAX` (1024) |
-| Order inside a section | Ordinal order; the next chunk must carry the next ordinal |
-| Order across sections | Pages in `page_start` order. On one page: at most one section continuing from an earlier page (first), at most one starting and ending on that page (next), at most one starting there and running on (last). A section starts on a page when its ordinal-0 chunk does; it is "ending on that page" only when a later page of the window shows no more of it, so the window's last page never proves it. A step into another section must land on, or leave from, that section's ordinal 0 |
-| Fail closed, per direction | A missing ordinal, a page whose sections are not orderable by the rule above (including any section there with a repeated or unmatched ordinal), or a neighbour outside the scope stops the walk in that direction for that hit. A truncated scroll, a stored point without the identity fields, or a hit whose own point is gone expands nothing for that hit |
-| Scope | A neighbour shares its hit's `source_rev` (the scroll filter), carries its hit's `product` and `version`, and meets the request's scope conditions (`build_scope_filter`) |
-| Per hit | Up to `answer_expand_per_hit` neighbours, nearest first, the one after the hit before the one before it |
-| Identifier rule | One function, `answer_expand.named_identifiers`. In force when a searched text (the turn's retrieval query, or an anchored antecedent's) names an identifier, by `names_identifier`, the predicate the selection bypass uses. A neighbour is then packed only if its stored `message_ids`, `members` or `system_codes` contain at least one identifier those texts name, parsed by retrieval's own `parse_query` (case folding and canonical code forms included) and compared field by field. Any other neighbour is skipped: the walk does not stop, it takes no budget slot, and it still counts toward the per-hit cap. The neighbours of a hit a research follow-up search added are held to that follow-up query's own identifiers instead (none named: no rule for them). Document numbers are not compared (a neighbour shares its hit's document), so a turn naming only a document number packs no neighbour. Ingest fills `message_ids` and `members` from each chunk's own text and from its outline leaf (in a text document without one, its file name) when that names exactly one identifier, and `system_codes` from its text alone ([ingest §4](ingest.md#4-chunking-chunkpy)): a continuation chunk under the entry's own heading carries the entry's id and is packed; a chunk under a range heading, or under another heading, whose text does not name the identifier is skipped. A turn naming no identifier is unchanged |
-| Budget | `answer_expand_budget` chunks per turn. Slots go by distance first and the hit's rank second (every hit's nearest neighbour, then every hit's second nearest), so a full budget drops the farthest neighbours of the lowest-ranked hits first |
-| De-duplication | A chunk is packed once: a neighbour that is already a retrieved hit or another hit's neighbour is skipped and takes no slot (it still counts toward the per-hit cap) |
-| Placement | Appended after the retrieved hits, by parent rank and then reading order. Retrieved hits keep their prompt labels; packing cuts the list tail first, so a window trim removes neighbours before any retrieved hit |
-| A neighbour | A separate hit built from its stored payload by retrieval's conversion (`hit_from_payload`): its own `chunk_id`, cite, text, units and page span, never merged or re-chunked. It carries its parent's `score` (it was not ranked; `rerank_score` is null) and `neighbour_of`, the parent's chunk id. A retrieved hit has no `neighbour_of` key |
-| Failure | A timeout or any lookup error leaves the hits exactly as they were: no retry, no new client error, error class logged only. Cancellation (the request deadline) propagates |
-
-Downstream, neighbours are ordinary entries: the response `hits` (stream
-finals and the buffered chat body), prompt labels, `supplied_evidence`, the
-citation allowlist and feedback records. Same-page neighbours of one section
-repeat their hit's cite string, so `duplicate_citation` is common with the
-stage on; the prompt label is the handle. The supplied-evidence text total is
-sized from the hits offered to packing when they exceed `answer_hit_limit`
-([bounds](#supplied-evidence-bounds)). The root span carries `rag.expand_mode`
-(`expanded` | `skipped` | `fallback`), `rag.expand_reason` (`no_hits` |
-`no_budget` | `no_reader` | `timeout` | `lookup_error`; absent when
-expanded), `rag.expand_added` (neighbours appended), `rag.expand_hits` (hits
-that gained one), `rag.expand_stopped` (directions ended by a fail-closed
-rule), `rag.expand_budget_cut` (neighbours found and left out by the
-budget) and, only when the identifier rule was in force on an expanded turn,
-`rag.expand_identifier_skipped` (neighbours found and left out by that rule,
-counted once per hit that reached them); the reads are an `answer.expand` child span carrying
-`rag.expand_parents`. `rag.hits`, the `hits` log field and the
-`rag.retrieval.hits` histogram keep their meaning, the hits offered to
-packing, and so include the neighbours (up to 64, past the histogram's last
-boundary of 40). Timings gain no key. The per-page and per-manual retrieval
-caps are not re-applied to neighbours.
+The root span has `rag.expand_mode` (`expanded`, `skipped`, `fallback`), `rag.expand_reason`, `rag.expand_added`, `rag.expand_hits`,
+`rag.expand_stopped` (sides without a certain order), `rag.expand_budget_cut` and `rag.expand_identifier_skipped`. `rag.hits` includes
+the neighbours.
 
 <a id="reading-window"></a>
 ## Reading window
 
-**Status: implemented, default off** (`answer_window_enabled`; operator key
-`ANSWER_WINDOW_ENABLED`, a [site tunable](deploy.md#reading-window)). **Decision owners:**
-`agent/answer_expand.py` (which hits, the reads, the cap) and `agent/answer.py`
-(`_plan_packed_excerpts` and `_trim_packed_by_weight`: the prompt budget). It is a mode of
-[neighbour expansion](#neighbour-expansion) and runs only when that stage runs
-(`ANSWER_EXPAND_ENABLED`, on by default).
+With [`ANSWER_WINDOW_ENABLED`](deploy.md#reading-window) (off) neighbour expansion adds everything around the best hits, whatever the
+question is. It is meant for a model with a large window, because the prompt becomes several times longer. The first
+`ANSWER_WINDOW_HITS` (8) hits get up to `ANSWER_WINDOW_PER_SIDE` (8) passages on each side, all together at most `ANSWER_WINDOW_BUDGET`
+(256).
 
-Off, the stage makes the same reads with the same fields and returns the same hits, span
-attributes and prompt; the stored `reading_position` is never read. On:
+- *Needs* neighbour expansion, and an index with [reading positions](ingest.md#reading-position). A document without them, and every
+  later hit, gets ordinary neighbours.
+- *Rules.* Document, product, version and filters as for neighbours, but no rule about identifiers: the text around a message may be about
+  the next one.
+- *Never at the cost of a hit.* All other entries of the prompt get their room first. The added passages take what is left, each whole or
+  not at all, and are the first to go, the farthest first. So with a small window little is added. The same rule holds for
+  [near passages](#near-passages) and the [document front](#document-front).
+- With [read whole](#read-whole), a passage of a document that is read whole becomes part of that document.
 
-| Step | Rule |
-|---|---|
-| Which hits | One of the first `answer_window_hits` hits (default 8; 1 to 100, `answer_hit_limit`'s ceiling) in the order the stage receives them, which is the order packing labels and packs them: the retrieval's final order after candidate selection or research and identifier lookups, excerpt 1 first. A value at or above the number of hits windows every hit, exactly as without the key. Among those, a hit whose own stored point carries `reading_position` ([ingest](ingest.md#reading-position)) and whose document (`source_rev`) has no point without it. Any other hit (one ranked after the first `answer_window_hits`, a generation built before the field, or a document with a point lacking it) keeps the walk above, with its own keys and rules, per document |
-| Lookup | One `retrieve` of the hit ids for the identity fields plus `reading_position`; one `scroll` per distinct document of a positioned hit among the first `answer_window_hits`, filtered on `source_rev` and `reading_position` being empty, limit 1, no payload (a point returned keeps that document on the walk); then, concurrently, one `scroll` per positioned hit, filtered on the indexed `source_rev` and `reading_position` in [p-N, p+N] (N = `answer_window_per_side`; the lower end at least 0), limit 2N+1, and the walk's page scroll for every other hit. At most 1 + 2 x hits reads, all under `evidence_timeout_s` |
-| Window | The chunks at positions p±1 to p±N the read returned, nearest first, the one after before the one before. No page limit, no order proof and no identifier rule. A read cut short at its limit, a record without a position or of another revision, two records at one position, or a hit not found at its own position expands nothing for that hit (both sides count as stopped) |
-| Scope | As the walk's: a chunk must carry its hit's `product` and `version` and meet the request's scope conditions; the first chunk on a side that does not stops that side (`rag.expand_stopped`). The filter keeps the hit's `source_rev` |
-| Cap | `answer_window_budget` chunks per turn, by distance first and hit rank second (the budget rule above); a chunk that is a hit, or already kept, is skipped and takes no slot. Window chunks are kept before the walk's neighbours, which keep `answer_expand_budget` |
-| Placement | As the walk's neighbours: after the retrieved hits, by parent rank and then reading order, each its own `NeighbourHit` with `neighbour_of` and the response keys of a neighbour. Each also carries, privately (never dumped), its slot: the order in which the cap kept it |
-| Prompt budget | Packing plans every other entry first, in list order (retrieved hits, the walk's neighbours, entries a later stage appends), exactly as it would with no window chunk; window chunks then take what the token budget and the window estimate leave, in slot order, each whole or not at all, and planning stops at the first that does not fit. A count over the limit drops whole window chunks, highest slot first, before any other entry is cut. So a retrieved hit is never displaced or trimmed to make room for a window chunk, and when the budget binds the farthest go first. Labels stay list positions; a dropped chunk is an omitted label. With [read whole](#read-whole) on, a window chunk of a document read whole gives up its slot and is packed as part of that unit, in the unit's place, so the document is complete and in reading order whether the window is on or off. The no-tokenizer fallback (never in production) packs in list order |
-| Failure | As the stage's: a timeout or a read error returns the hits exactly as they were, with the same reasons and log lines; cancellation propagates |
-
-On an expanded turn with the window on, the root span adds `rag.expand_window_added`
-(window chunks appended, counted within `rag.expand_added`) and `rag.expand_window_cut`
-(chunks the cap left out); `rag.expand_budget_cut` counts the walk's neighbours only, and
-`rag.expand_identifier_skipped` appears only when some hit took the walk. After packing,
-a turn that offered window chunks adds `rag.expand_window_token_cut`: those the prompt
-budget left out. **Cost.** Measured in a lab on public manuals, 8 a side with a cap of 256
-moved the median prompt from about 18k to about 109k tokens, so the mode is for a site
-serving a large window; at a small window the budget binds and the window shrinks to what
-fits. The window and the ceilings: a cap of 1,024 whole chunks fills the largest window
-(1,048,576 tokens); the trim loop's bound grows with the excerpts offered (`4 + 2n`
-rounds) and still ends after three rounds that do not fall; the supplied-evidence text
-total is sized from the hits offered, as for any appended hits.
+The response has `window_added`. The root span has `rag.expand_window_added`, `rag.expand_window_cut` (over the budget) and
+`rag.expand_window_token_cut` (no room in the prompt).
 
 <a id="near-passages"></a>
 ## Near passages
 
-**Status: implemented, default off** (`answer_near_tokens`, 0; operator key
-`ANSWER_NEAR_TOKENS`, a [site tunable](deploy.md#near-passages)). **Decision owners:**
-`agent/answer_near.py` (candidates, scores, budget, order), `answer_core.retrieve_for_answer`
-(when the stage runs) and `agent/answer.py` (the prompt budget, by the reading window's rule).
+With [`ANSWER_NEAR_TOKENS`](deploy.md#near-passages) above 0 (default 0) this stage adds, of the text around the hits, what is nearest to the
+question, up to that many tokens (`agent/answer_near.py`). The [reading window](#reading-window) adds everything around a hit; the two
+exclude each other.
 
-The [reading window](#reading-window) adds the text around a hit whatever the question is. This
-stage adds, of that text, what lies nearest the question. The two are alternatives: `Settings`,
-`airgap:validate` and the deploy mapper refuse both on, for every model of a models file.
+- *Candidates.* The passages up to 8 places before or after a hit, in the same document, product and version and within the filters. The
+  index must have [reading positions](ingest.md#reading-position). There is no rule about identifiers.
+- *Choice.* The stored vectors are compared with the vector of the question; nothing is embedded and no model is called. The best come
+  first until the tokens are used up; one that is too long is passed over. After a [word search](#word-search-only) there is no vector,
+  so nothing is added. The searches of research add none either.
+- *Place.* After the hits and neighbours, by document and in reading order. They are marked and cited like neighbours, never at the cost of
+  a hit; the lowest score goes first.
 
-At 0 every request is byte-identical to one without the stage: no read, the same hits, prompt
-and response keys, no span attribute. Above 0, `/v1/answer` and `/v1/chat*` (never
-`/v1/search`, MCP search or ranking) run it after neighbour expansion, whether that is on or
-off, and before the document front. What was delivered before it is unchanged.
-
-| Step | Rule |
-|---|---|
-| Hits | Every retrieved hit of the turn, in the order the stage receives them: after candidate selection the chosen ones, after research or identifier lookups the added ones too. A neighbour the walk added is no starting point. A higher `answer_hit_limit` gives more candidates and the same budget |
-| Candidates | The stored passages at most 8 reading positions (`REACH`) before or after a hit, in its document (`source_rev`), not delivered already. The document must store [`reading_position`](ingest.md#reading-position) on every point, by the window's own check; the hits of any other document get nothing. A candidate must meet the request's scope and carry the `product` and `version` of its nearest hit. House guidance and site documents follow the same rule as manuals; the walk's identifier rule does not apply |
-| Score | The stored dense vector against the vectors the turn's first retrieval already made of the question; nothing is embedded. A question searched in several legs, or a follow-up searched with its antecedent, has several vectors: a passage takes its best score. A follow-up search of [research mode](#research-mode) or [tool research](#tool-directed-research) adds no vector, and the searches inside the tool loop do not run the stage. When any first search ran on [words alone](retrieval.md#word-search-fallback) there is nothing to score by, and nothing is added |
-| Budget | Best score first (equal scores: the better-ranked hit in reach, then the earlier position), each priced as the packer estimates a whole excerpt with its header. One that does not fit what is left is passed over; the choice ends when fewer than 60 tokens are left |
-| Lookup | One `retrieve` of the hits' positions; one `scroll` per distinct document for a point without a position (limit 1); one `query_batch_points` request with one exact, filtered query per question vector, which returns ids, positions and scores, no text and no vector; then the texts of the best, 32 a read. All under one `evidence_timeout_s` |
-| Placement | After the hits and the walk's neighbours: document by document in the order of their best-ranked hit, in reading order within one. Each is a `NeighbourHit` with its own cite and text, its nearest hit as `neighbour_of` and that hit's `score`. Neighbours that touch are not merged: packing gives each excerpt its own header |
-| Prompt budget | The [reading window](#reading-window)'s rule: every other entry is planned first and is never displaced or cut for an added passage; added passages are then packed whole, best score first, and a prompt over the limit drops the lowest score first. So a small context window gets fewer of them. [Document front](#document-front) chunks come before them; [read whole](#read-whole) takes a passage of a document it reads into that unit |
-| No positions | A collection whose hits' documents store none adds nothing and logs `near_passages_no_positions` once per process |
-| Failure | A timeout or a read error returns the hits as they were; the error class alone is logged. Cancellation propagates |
-
-The terminal response carries `near_added` ([stage counts](#1-endpoints)). The root span carries
-`rag.near_mode` (`chosen` | `skipped` | `fallback`), `rag.near_added`, `rag.near_tokens`,
-`rag.near_candidates` and `rag.near_reason` (`no_hits` | `no_vector` | `no_positions` |
-`no_reader` | `timeout` | `lookup_error`; absent when chosen), and, when passages were offered to
-packing, `rag.near_token_cut` (those the prompt budget left out); the stage is an `answer.near`
-child span. Counts and labels, never text. **Evidence:** `tests/test_answer_expand.py`.
+The response has `near_added`. The root span has `rag.near_mode` (`chosen`, `skipped`, `fallback`), `rag.near_reason`,
+`rag.near_candidates`, `rag.near_added`, `rag.near_tokens` and `rag.near_token_cut`. Without positions in the index the log has
+`near_passages_no_positions` once.
 
 <a id="document-front"></a>
 ## Document front
 
-**Status: implemented, default off** (`answer_document_front_chunks`, 0; operator key
-`ANSWER_DOCUMENT_FRONT_CHUNKS`, a [site tunable](deploy.md#document-front)). **Decision
-owners:** `agent/answer_front.py` (which questions, the read, the refusals),
-`answer_core.retrieve_for_answer` (when the stage runs) and `agent/answer.py` (the prompt
-budget, by the reading window's rule).
+"What does manual SC99-0001 cover?" finds passages scattered over the book, while the answer stands on its first pages. With
+[`ANSWER_DOCUMENT_FRONT_CHUNKS`](deploy.md#document-front) above 0 (default 0) the first passages of that manual are added, as many as it says
+(`agent/answer_front.py`).
 
-A question that names a manual by its number and asks what it is or covers is searched inside
-that manual and ranked by the question's words, so its hits lie scattered over the book; the
-title page, overview and summary stand in its first chunks. Neighbour expansion adds nothing on
-such a turn (its identifier rule), and [read whole](#read-whole) reads text documents and
-library members, never a manual.
+- *Which question.* It names exactly one document number and nothing more special: no message, member or code, and no other word in capitals
+  or with digits, such as `MAXUSER`, unless this is a word of the document's title, product, version or vendor. A follow-up is read
+  together with the earlier message. A title alone is not enough.
+- *Known limit.* Names in small letters, plain return codes, pages and chapters are not noticed; such a question still gets the front.
+- *Which document.* One of the hits must be from it, and one edition only may match: with two editions in the index and none in the question,
+  nothing is added. Its [reading positions](ingest.md#reading-position) must run from 0 without a gap.
+- *Place.* After everything else, in reading order, marked and cited like neighbours, never at the cost of a hit. In a chat, older messages
+  give way to them.
 
-At 0 every request is byte-identical to one without the stage: no read, the same hits, prompt
-and response keys, no span attribute. Above 0, `/v1/answer` and `/v1/chat*` (never
-`/v1/search`, MCP search or ranking) run it after neighbour expansion, whether that is on or
-off, and before read whole. A question that names no document, or more than one, makes no read
-and its turn is unchanged; one that names a document the rules below refuse keeps its hits and
-prompt, and its response says `front_added: 0`.
-
-| Step | Rule |
-|---|---|
-| Question | Read from the user's message and the turn's searched texts (an anchored antecedent included). Together they name one document number, with or without its edition, and no message id, member, or system or abend code (`names_subject` on the text without the number). Every other name-shaped word (`chat_topic.name_words`: mostly capitals or digits, as `MAXUSER`) must be a word of the document's stored title, product, version or vendor; otherwise the question is about something the document describes, and nothing is added. Not recognised as names: a parameter or data set name typed in lower or mixed case, a return, reason or sense code given as a plain number ("return code 8"), and a page or chapter number; a question with one of these still gets the front chunks. A document named by title alone, or by a file name that is not a document number, does not qualify |
-| Document | One of the turn's retrieved hits must be from the named document, else no read is made. Exactly one stored document revision may match the number within the request's scope: two stored editions of a number given without its edition add nothing |
-| Lookup | One `scroll` on the request's bound physical collection, filtered on the indexed `doc_id` and the scope conditions, and on `reading_position` below N or empty; limit N+1 (N = the setting), under `evidence_timeout_s`. No search and no model call |
-| No reading positions | A document with a chunk that stores no [`reading_position`](ingest.md#reading-position) (a generation built before the field) adds nothing; order is never guessed. Nor does a document whose first positions are not unbroken from 0 |
-| Placement | After every other entry, in reading order; a chunk the turn already holds keeps its place and is not repeated. Each is a `NeighbourHit`: its own cite and text, the `score` and `neighbour_of` of the document's best hit. The citation rules are those of any excerpt, and the packed-excerpt caps of research and identifier lookups do not count it |
-| Prompt budget | The [reading window](#reading-window)'s rule: every other entry is planned first, so no hit is displaced or cut for a front chunk; front chunks are then packed whole, first chunk first, before any reading-window chunk. In a chat, turns older than the previous exchange get only the room all excerpts leave. A prompt over the limit first drops those older turns, oldest first, then window chunks, then front chunks from the last one back, and only then cuts the other entries: the reading window's order, with front chunks after its own |
-| Failure | A timeout or a read error returns the hits as they were; the error class alone is logged. Cancellation propagates |
-
-The terminal response carries `front_added` ([stage counts](#1-endpoints)) when the question
-named one document. The root span then carries `rag.document_front_mode` (`read` | `skipped` |
-`fallback`), `rag.document_front_added` and `rag.document_front_reason` (`no_hit` |
-`several_documents` | `no_positions` | `incomplete` | `other_name` | `no_reader` | `timeout` |
-`lookup_error`; absent when read), and, when chunks were offered to packing,
-`rag.document_front_token_cut` (those the prompt budget left out); the read is an
-`answer.document_front` child span. **Evidence:** `tests/test_answer_expand.py`.
+The response has `front_added` when the question named one document; 0 means that a rule stood against it. The root span has
+`rag.document_front_mode` (`read`, `skipped`, `fallback`), `rag.document_front_reason`, `rag.document_front_added` and
+`rag.document_front_token_cut`.
 
 <a id="read-whole"></a>
 ## Read whole
