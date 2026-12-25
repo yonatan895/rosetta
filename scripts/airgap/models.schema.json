@@ -372,7 +372,11 @@
         "jes_spool_read",
         "splunk_explore",
         "dataset_list",
-        "dataset_lines"
+        "dataset_lines",
+        "search_code",
+        "list_repository_tree",
+        "list_pipelines",
+        "list_pipeline_jobs"
        ]
       }
      },

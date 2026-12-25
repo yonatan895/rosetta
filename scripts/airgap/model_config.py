@@ -836,7 +836,7 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
         "GITLAB_GATEWAY_SECRET": secret, "GITLAB_GATEWAY_CONFIG_FILE": config_file,
         "GITLAB_GATEWAY_CA_FILE": ca_file, "GITLAB_GATEWAY_EGRESS_CIDRS": gitlab_cidrs,
         # The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none.
-        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, "read_file", "read_job_log"),
+        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, *GITLAB_TOOLS),
         "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
         "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
         "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
@@ -1403,8 +1403,10 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
                               "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
                               "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk",
-                              "dataset_list": "zos", "dataset_lines": "zos"}
+                              "dataset_list": "zos", "dataset_lines": "zos", "search_code": "gitlab",
+                              "list_repository_tree": "gitlab", "list_pipelines": "gitlab", "list_pipeline_jobs": "gitlab"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
+GITLAB_TOOLS = tuple(tool for tool, source in TOOL_RESEARCH_TOOL_SOURCES.items() if source == "gitlab")
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
 TOOL_RESEARCH_QUALIFIED_TOOLS = tunables.QUALIFIED_TOOLS
@@ -1801,25 +1803,25 @@ def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
 
 
 def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
-    """ADR-0017 D4's render guards of read_file and read_job_log, in the chart helper's order:
+    """ADR-0017 D4's render guards of the GitLab tools, in the chart helper's order:
     the agent is the GitLab gateway's second caller (ADR-0014 D4 as amended), with a bearer
     Secret of its own, closed caller paths and listed sign-in roles. Who may use the tools is
     GITLAB_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
-    remove = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+    first, last = ", ".join(GITLAB_TOOLS[:-1]), GITLAB_TOOLS[-1]
+    names, remove = f"TOOL_RESEARCH_TOOLS names {first} or {last}", f"or remove {first} and {last} from TOOL_RESEARCH_TOOLS"
     if not parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without GITLAB_GATEWAY_ENABLED=true: the "
+        raise ValueError(f"{names} without GITLAB_GATEWAY_ENABLED=true: the "
                          "tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
                          f"GITLAB_GATEWAY_ENABLED=true, {remove}")
     paths = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
              f"guard (c)); change it, {remove}")
     policy_enabled, policy_namespaces = network_policy(values)
     if not policy_enabled:
-        raise ValueError(f"TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY=false: {paths}")
+        raise ValueError(f"{names} with AGENT_NETWORK_POLICY=false: {paths}")
     if policy_namespaces:
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log with "
-                         f"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
+        raise ValueError(f"{names} with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
     if not secret:
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without TOOL_RESEARCH_GITLAB_SECRET: the "
+        raise ValueError(f"{names} without TOOL_RESEARCH_GITLAB_SECRET: the "
                          "agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "
                          f"D4). Create the Secret (key agent-secret) and set it, {remove}")
     others = ("GITLAB_GATEWAY_SECRET", "TOOL_RESEARCH_SPLUNK_SECRET", "TOOL_RESEARCH_PIPE_SECRET",
@@ -1831,7 +1833,7 @@ def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
                          "z/OS read Secret: the agent's gateway secret has its own Secret, rotation and readers")
     allowed = [role.strip() for role in values.get("OPENWEBUI_OIDC_ALLOWED_ROLES", "").split(",") if role.strip()]
     if not allowed:
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without OPENWEBUI_OIDC_ALLOWED_ROLES: no "
+        raise ValueError(f"{names} without OPENWEBUI_OIDC_ALLOWED_ROLES: no "
                          "listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). "
                          f"Set the sign-in roles, {remove}")
 
@@ -1891,8 +1893,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     that owner first. A name outside the closed list is refused whatever the switch says.
     A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
     one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
-    splunk_search's guards are the gateway's caller rules (_tool_research_splunk), and
-    read_file's and read_job_log's the GitLab gateway's (_tool_research_gitlab).
+    splunk_search's guards are the gateway's caller rules (_tool_research_splunk), and the
+    GitLab tools' the GitLab gateway's (_tool_research_gitlab).
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
     pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")

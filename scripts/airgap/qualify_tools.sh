@@ -4,7 +4,8 @@
 #
 #   sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--model-id ID] [--calibration]
 #   (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status,
-#   jes_spool_read, splunk_explore, dataset_list or dataset_lines, each once)
+#   jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree,
+#   list_pipelines or list_pipeline_jobs, each once)
 #
 # It runs "python3 -m rosetta.eval.tool_qualification" in one agent pod
 # (deploy/rag-agent, container agent) with the pod's own configuration, so the site's reasoning
@@ -32,7 +33,7 @@ set -eu
 # First, as in every stage: a retired key, or a tunable named on the Task command line.
 refuse_retired_keys
 
-usage="usage: $0 [--tools TOOL[,TOOL...]] [--repeats N] [--model-id ID] [--calibration] [--help|-h] (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list or dataset_lines, each once)"
+usage="usage: $0 [--tools TOOL[,TOOL...]] [--repeats N] [--model-id ID] [--calibration] [--help|-h] (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines or list_pipeline_jobs, each once)"
 TOOLS=""
 REPEATS=""
 MODEL_ID=""
@@ -59,7 +60,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 tools_refused() {
-    echo "FAIL: --tools lists dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list and dataset_lines only, each once; $usage" >&2
+    echo "FAIL: --tools lists dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines and list_pipeline_jobs only, each once; $usage" >&2
     exit 2
 }
 case "$TOOLS" in
@@ -67,7 +68,7 @@ case "$TOOLS" in
 esac
 seen=,
 for tool in $(printf '%s' "$TOOLS" | tr ',' ' '); do
-    case "$tool" in dataset_read|manuals_search|splunk_search|read_file|read_job_log|member_list|job_status|jes_spool_read|splunk_explore|dataset_list|dataset_lines) ;; *) tools_refused ;; esac
+    case "$tool" in dataset_read|manuals_search|splunk_search|read_file|read_job_log|member_list|job_status|jes_spool_read|splunk_explore|dataset_list|dataset_lines|search_code|list_repository_tree|list_pipelines|list_pipeline_jobs) ;; *) tools_refused ;; esac
     case "$seen" in *",$tool,"*) tools_refused ;; esac
     seen="$seen$tool,"
 done

@@ -420,7 +420,8 @@ zosRead:
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search,
-  # splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines.
+  # splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines,
+  # search_code, list_repository_tree, list_pipelines, list_pipeline_jobs.
   tools: []
   pipeSecret:
     # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
@@ -457,8 +458,9 @@ toolResearch:
     # to the second below route.timeoutSeconds (decided 2026-12-10), and renders with
     # any tool list.
     pacedCheck: false
-  # read_file and read_job_log: the agent as the GitLab gateway's second caller
-  # (ADR-0017 D4). Rendered only while either tool is listed.
+  # read_file, read_job_log, search_code, list_repository_tree, list_pipelines and
+  # list_pipeline_jobs: the agent as the GitLab gateway's second caller
+  # (ADR-0017 D4). Rendered only while one of them is listed.
   gitlab:
     # The agent's own bearer Secret, data key agent-secret (>= 32 chars of
     # A-Za-z0-9_-); both rag-agent and rag-gitlab-gateway reference it. Never

@@ -4707,7 +4707,7 @@ def _agent_only_values(source: str, tools: tuple[str, ...], **gateway) -> dict:
 
 
 @pytest.mark.parametrize(("source", "tool"), [
-    ("splunk", "splunk_search"), ("gitlab", "read_file"), ("gitlab", "read_job_log")])
+    ("splunk", "splunk_search"), ("gitlab", "read_file"), ("gitlab", "list_repository_tree")])
 def test_a_gateway_without_a_team_model_has_the_agent_as_its_one_caller(owui_chart, source, tool):
     """Open WebUI renders exactly as with no gateway (no tool server, model connection, key, egress
     or grant script), and the gateway admits agent pods only."""
@@ -4761,7 +4761,8 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); tool names are not shown")
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
+                   "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                    "zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NOT_REGISTERED = (
@@ -5094,7 +5095,8 @@ _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object
                lambda tool: _splunk_tool_values(tools=("splunk_search", tool), gateway={"config": _splunk_config(catalogue={})})
                if tool == "splunk_explore" else _splunk_tool_values(tools=(tool,))),
     "gitlab": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-                 "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true"),),
+                 ("toolResearch.tools names read_file, read_job_log, search_code, list_repository_tree, list_pipelines or "
+                  "list_pipeline_jobs without teamTools.gitlab.enabled=true")),),
                lambda tool: _gitlab_tool_values(tools=(tool,))),
 }
 
@@ -5144,7 +5146,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" "dataset_lines" -}}'
+    listed = '"dataset_lines" "search_code" "list_repository_tree" "list_pipelines" "list_pipeline_jobs" -}}'
     before = helpers.read_text(encoding="utf-8")
     helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
     assert helpers.read_text(encoding="utf-8") != before
@@ -5356,10 +5358,11 @@ def test_splunk_search_refusals_are_fixed_messages(owui_chart, values, want):
         assert value not in shown, value
 
 
-# --- read_file and read_job_log: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+# --- the GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
 
 GITLAB_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-gitlab", "key": "agent-secret"}}
-_GITLAB_TOOL_REMOVE = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+_GITLAB_TOOL_NAMED = "read_file, read_job_log, search_code, list_repository_tree, list_pipelines or list_pipeline_jobs"
+_GITLAB_TOOL_REMOVE = f"or remove {_GITLAB_TOOL_NAMED.replace(' or ', ' and ')} from TOOL_RESEARCH_TOOLS"
 _GITLAB_TOOL_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; "
                       f"ADR-0012 D3 guard (c)); change it, {_GITLAB_TOOL_REMOVE}")
 _GITLAB_READS = ("manuals_search", "read_file", "read_job_log")
@@ -5440,19 +5443,19 @@ def test_gitlab_reads_not_listed_render_their_values_nowhere(owui_chart):
 
 
 @pytest.mark.parametrize(("values", "want"), [
-    pytest.param(lambda: _gitlab_tool_values(tools=("read_job_log",), gateway={"enabled": False}),
-                 "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true: the tools "
+    pytest.param(lambda: _gitlab_tool_values(tools=("list_pipeline_jobs",), gateway={"enabled": False}),
+                 f"toolResearch.tools names {_GITLAB_TOOL_NAMED} without teamTools.gitlab.enabled=true: the tools "
                  "read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Deploy the gateway "
                  f"(GITLAB_GATEWAY_ENABLED=true in airgap.env), {_GITLAB_TOOL_REMOVE}", id="the gateway off, one read"),
     pytest.param(lambda: {**_gitlab_tool_values(), "networkPolicy": {"enabled": False, "allowedNamespaces": []}},
-                 "toolResearch.tools names read_file or read_job_log with networkPolicy.enabled=false "
+                 f"toolResearch.tools names {_GITLAB_TOOL_NAMED} with networkPolicy.enabled=false "
                  f"(AGENT_NETWORK_POLICY): {_GITLAB_TOOL_PATHS}", id="the agent NetworkPolicy off"),
     pytest.param(lambda: {**_gitlab_tool_values(), "networkPolicy": {"enabled": True, "allowedNamespaces": ["staff"]}},
-                 "toolResearch.tools names read_file or read_job_log with networkPolicy.allowedNamespaces set "
+                 f"toolResearch.tools names {_GITLAB_TOOL_NAMED} with networkPolicy.allowedNamespaces set "
                  f"(AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): {_GITLAB_TOOL_PATHS}",
                  id="another namespace admitted to the agent"),
     pytest.param(lambda: _gitlab_tool_values(secret=None),
-                 "toolResearch.tools names read_file or read_job_log without toolResearch.gitlab.secretName: the agent "
+                 f"toolResearch.tools names {_GITLAB_TOOL_NAMED} without toolResearch.gitlab.secretName: the agent "
                  "calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create "
                  "the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), "
                  + _GITLAB_TOOL_REMOVE, id="no agent Secret"),
