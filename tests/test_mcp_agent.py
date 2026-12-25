@@ -15,6 +15,7 @@ import pytest
 from rosetta.agent import gitlab_tool, live_state
 from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
 from rosetta.agent.read_list import ReadList
+from rosetta.agent.tools import TOOLS
 from rosetta.agent.zowe_mcp import (
     JOB_REPLY_S,
     HttpZoweMCP,
@@ -188,8 +189,8 @@ def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limi
         client = HttpZoweMCP(settings)
 
         def read() -> tuple[str | None, str]:
-            seen = live_state.read_named_dataset(
-                settings, client, "req-1", live_state.dataset_request({"dataset": "A.B"}), "a" * 64, step=1)
+            seen = live_state.read_named(
+                settings, client, "req-1", live_state.ZosObservation, live_state.dataset_request({"dataset": "A.B"}), "a" * 64, step=1)
             return seen.code, seen.outcome
 
         try:
@@ -526,9 +527,9 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     # chat stream alone, and the live call it makes is the one audited read.
     assert app_source.count("_attach_tool_research(") == 2  # its definition and the chat stream
     assert stream.count("await _attach_tool_research(") == 1
-    assert referencing("read_named_dataset") == ["agent/app.py", "agent/live_state.py"]
-    assert app_source.count("read_named_dataset") == 2  # its import and the stage's read
-    assert "read_named_dataset" in inspect.getsource(app_mod._attach_tool_research)
+    assert referencing("read_named") == ["agent/app.py", "agent/live_state.py", "agent/site_map_check.py"]
+    assert app_source.count("read_named") == 2  # its import and the stage's read
+    assert "read_named" in inspect.getsource(app_mod._attach_tool_research)
     assert app_source.count("observe_docs_question") == 3  # its import and `_attach_zos_observation`
     assert inspect.getsource(app_mod._attach_zos_observation).count("observe_docs_question") == 2
     # The chat preparation (the local checks and all the remote work before the answer)
@@ -863,17 +864,15 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
     obs = live_state.observe_docs_question(settings, client, "req-1", "Read USER.TEST.DATA", tag)
     assert obs is not None and obs.outcome == "complete"
     # Every other way to the bridge, with and without a shorter timeout.
-    live_state.read_named_dataset(
-        settings, client, "req-1", live_state.dataset_request({"dataset": "USER.TEST.DATA"}), tag, step=1, timeout_s=5.0)
-    for job in (live_state.job_request({"job_id": "JOB00123"}),
-                live_state.spool_request({"job_id": "JOB00123", "ddname": "JESMSGLG"})):
-        live_state.read_named_job(settings, client, "req-1", job, tag, step=1)
-    for timeout_s in (None, 5.0):
-        for listed in (live_state.library_request({"library": "USER.LIB"}), live_state.pattern_request({"pattern": "USER.**"})):
-            live_state.list_named(settings, client, "req-1", listed, tag, step=1, max_rows=5,
-                                  max_chars=500, timeout_s=timeout_s)
-    live_state.read_named_lines(
-        settings, client, "req-1", live_state.lines_request({"dataset": "USER.TEST.DATA", "find": ["AB"]}), tag, step=1)
+    for tool, args, timeout_s in (
+        ("dataset_read", {"dataset": "USER.TEST.DATA"}, 5.0), ("job_status", {"job_id": "JOB00123"}, None),
+        ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}, None),
+        ("member_list", {"library": "USER.LIB"}, None), ("dataset_list", {"pattern": "USER.**"}, None),
+        ("member_list", {"library": "USER.LIB"}, 5.0), ("dataset_list", {"pattern": "USER.**"}, 5.0),
+        ("dataset_lines", {"dataset": "USER.TEST.DATA", "find": ["AB"]}, None),
+    ):
+        live_state.read_named(settings, client, "req-1", TOOLS[tool].kind, TOOLS[tool].check(args, (), {}), tag, step=1,
+                              timeout_s=timeout_s)
     client.close()
     meta = b',"_meta":{"rosetta/audit-tag":"' + b"ab" * 32 + b'"}' if carried else b""
     assert sent[0] == (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dataset_read",'

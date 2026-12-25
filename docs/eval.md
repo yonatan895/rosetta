@@ -650,7 +650,7 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
   service. They ask about one passage each and so favour shallow depth. `--questions` is your own private
   JSONL outside git, one object per line: `question` with `chunk_id`, or with `doc_id` and `page` (PDF
   page, from 1) or `page_label` (the printed page). If one expected passage is not in the index, the whole
-  file is refused and the line named.
+  file is refused and the numbers of those questions are named.
 - **Settings.** From rerank off and from each depth of `--depths` (50,100,200,300), one value moves at a
   time: chunks per page (`--per-page` 1,2,3), per document (`--per-doc` 3,5,10), blend weight
   (`--alphas` 1,0.7,0.5), identifier questions reranked or not. `d100-page1-doc5-a1-ident` names depth, caps, blend
@@ -658,8 +658,8 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
 - **Result.** For all questions, and for identifier, comparative and other ones: the share with the right
   passage in the first 16 and the first 40, the mean reciprocal rank, the paired difference from rerank off
   with its 95 % interval, and the rerank requests and seconds per question. The best setting is chosen on
-  half of the questions and reported on the other half. `NOT SEPARATED` means that the printed
-  `airgap.env` lines are no reason to change anything.
+  half of the questions and reported on the other half. With `NOT SEPARATED` no
+  `airgap.env` lines are printed: nothing shows that a change helps.
 - **Load.** One request at a time, `--pause` 1 second, at most `--max-requests` 5000 and `--minutes` 120,
   a stop after `--stop-after` 3 failures in a row, and `--max-questions` 200. At depth 300 a question
   costs about 10 rerank requests with the default batch of 32.

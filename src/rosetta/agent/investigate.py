@@ -50,7 +50,6 @@ from rosetta.agent.answer_tools import (
     Action,
     InFlight,
     ManualsSearch,
-    Observation,
     ToolLedger,
     ToolStopReason,
     _Admitted,
@@ -71,7 +70,7 @@ from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
-from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.member_references import Reference
 from rosetta.agent.prompt_frames import (
     EXCERPTS_DATA,
@@ -89,14 +88,15 @@ from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TOOL
 from rosetta.agent.splunk_tool import SplunkOffer
-from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance
-from rosetta.agent.tools import TOOLS
+from rosetta.agent.tool_guidance import Guidance
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
+from rosetta.tool_names import JOB_TOOLS
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import split_system
 from rosetta.zos_systems import TurnSystems

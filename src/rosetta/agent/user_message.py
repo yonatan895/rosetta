@@ -24,6 +24,8 @@ from rosetta.retrieve.filters import (
     find_query_system_codes,
     member_text,
     parse_query,
+    without_data_set_names,
+    without_step_names,
 )
 from rosetta.zos_names import names_apart
 
@@ -61,6 +63,8 @@ _PASTED_OPENING_RE = re.compile(
     r"|(?:\d{1,4}\s+)?[a-z$#@]{2}[a-z0-9$#@]*(?:\d{3}|\d{2}[a-z]\b))",
     re.IGNORECASE | re.ASCII,
 )
+# The id of the message that a question opens with. In a console log a time stamp, a job id or a "+" stands before it.
+_ASKED_ABOUT_RE = re.compile(r"\A\s*\$?" + MSG_RE.pattern + r"(?=[\s,:-])", re.IGNORECASE)
 _EDGE_PUNCTUATION = "\"'’“”()[]{}<>.,;:!?"
 
 
@@ -89,9 +93,10 @@ def is_prose_line(line: str) -> bool:
         return True
     # A line that asks counts the letters of a script without case against the capitals too: a
     # Hebrew question naming RACF is not console output.
-    if _ASKS_RE.search(line) is None or _PASTED_OPENING_RE.match(line) is not None:
+    asked = _ASKED_ABOUT_RE.sub("", line)
+    if _ASKS_RE.search(asked) is None or _PASTED_OPENING_RE.match(asked) is not None:
         return False
-    return 2 * upper <= sum(1 for ch in line if ch.isalpha()) and _mostly_words(tokens, _ASKING_WORD)
+    return 2 * upper <= sum(1 for ch in line if ch.isalpha()) and _mostly_words(asked.split(), _ASKING_WORD)
 
 
 def _mostly_words(tokens: list[str], word: re.Pattern[str]) -> bool:
@@ -136,12 +141,12 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
     ASCII only: a non-ASCII digit the patterns' digit class accepts, or a letter that upper-casing
     folds into ASCII (a ligature), never makes an identifier here."""
     seen: dict[PastedIdentifier, None] = {}
-    for line in message.splitlines():
+    for line in without_step_names(message).splitlines():
         if is_hex_line(line):
             continue
         found = (
             *(PastedIdentifier("message_id", v)
-              for v in _first_seen(line.translate(_ASCII_UPPER), MSG_RE)),
+              for v in _first_seen(without_data_set_names(line).translate(_ASCII_UPPER), MSG_RE)),
             *(PastedIdentifier("system_code", v) for v in find_query_system_codes(line)),
             *(PastedIdentifier("member", v) for v in _first_seen(member_text(line), MEMBER_RE)),
             *(PastedIdentifier("doc_number", v) for v in _first_seen(names_apart(line), DOCNO_RE)),
@@ -167,14 +172,14 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     have = parse_query(prose)
     # Every member-shaped name, a record type's too: one the prose holds is not added again.
     known = {*have.message_ids, *have.system_codes, *find_members_folded(prose), *have.doc_ids}
-    upper = message.upper()
+    named = without_data_set_names(message)
     terms: list[str] = []
-    for message_id in _first_seen(upper, MSG_RE):
+    for message_id in _first_seen(named.upper(), MSG_RE):
         if message_id not in known:
             terms.append(message_id)
     terms.extend(_code_term(c) for c in find_query_system_codes(message) if c not in known)
     # Case-sensitive pattern: the folded one admits every `step01` token of a listing.
-    terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)
+    terms.extend(m for m in _first_seen(named, MEMBER_RE) if m not in known)
     terms.extend(d for d in _first_seen(names_apart(message), DOCNO_RE) if d not in known)
     return list(dict.fromkeys(terms))[:MAX_DERIVED_IDENTIFIERS]
 
@@ -216,6 +221,14 @@ def _select_prose(lines: list[str], room: int) -> str:
     return " ".join(lines[i] for i in sorted(chosen))
 
 
+def _prose_lines(message: str) -> list[str]:
+    """The message's sentences. Where only the paste shows that a name is a job step's ("//S010 EXEC"),
+    a sentence says "step" for it: without the paste it would name completion code 010."""
+    return [" ".join((line if find_query_system_codes(line) == find_query_system_codes(named) else named).split())
+            for line, named in zip(message.splitlines(), without_step_names(message).splitlines(), strict=True)
+            if is_prose_line(line)]
+
+
 def derive_retrieval_query(message: str, settings: Settings) -> str:
     """The message itself within `query_max_chars`; else prose plus identifiers, or its head.
 
@@ -224,7 +237,7 @@ def derive_retrieval_query(message: str, settings: Settings) -> str:
     if len(message) <= settings.query_max_chars:
         return message
     limit = retrieval_query_limit(settings)
-    lines = [" ".join(line.split()) for line in message.splitlines() if is_prose_line(line)]
+    lines = _prose_lines(message)
     terms = _identifier_terms(message, " ".join(lines))
     suffix = " ".join(terms)[:limit].rstrip()
     if not lines and not suffix:

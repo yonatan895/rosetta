@@ -14,7 +14,6 @@ from rosetta.agent.splunk_tool import (
     SiteOffer,
     SplunkObservation,
     SplunkOffer,
-    failed,
     observation_from_result,
     template_named,
 )
@@ -39,12 +38,12 @@ async def search(
         return await _explore(gateway, read, tag, timeout_s, investigation=investigation)
     offer, arguments = template_named(read.sent["template"], offers), read.sent["parameters"]
     if offer is None or gateway is None:
-        return failed(read, "invalid_arguments")
+        return SplunkObservation.failed(read, "invalid_arguments")
     tool = offer.name if isinstance(offer, SiteOffer) else offer.tool
     try:
         result = await gateway.call(tool, arguments, tag, timeout_s, investigation=investigation)
     except GatewayCallError as exc:
-        return failed(read, exc.code, utc_now())
+        return SplunkObservation.failed(read, exc.code, utc_now())
     lag = offer.lag_s if isinstance(offer, SiteOffer) and offer.lags_into(arguments["latest"]) else None
     counted = isinstance(offer, SiteOffer) and offer.counts_indexed
     return observation_from_result(read, result, lag, counted)
@@ -55,9 +54,9 @@ async def _explore(
 ) -> SplunkObservation:
     """One general search: its request, as the gateway's one argument."""
     if gateway is None:
-        return splunk_explore.failed(read, "invalid_arguments")
+        return splunk_explore.ExploreObservation.failed(read, "invalid_arguments")
     try:
         result = await gateway.call(read.tool, read.sent, tag, timeout_s, investigation=investigation)
     except GatewayCallError as exc:
-        return splunk_explore.failed(read, exc.code, utc_now())
+        return splunk_explore.ExploreObservation.failed(read, exc.code, utc_now())
     return splunk_explore.observation_from_result(read, result)

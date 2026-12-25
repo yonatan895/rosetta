@@ -159,6 +159,7 @@ The packages below `src/rosetta/`. Each module begins with a sentence about its 
 | `mcp/` | z/OS bridge (FTP, z/OSMF, test stand-in) and the knowledge adapter | [agent](agent.md#source-observations), [evidence](evidence-contract.md#mcp-adapter) |
 | `gateways/` | Splunk and GitLab gateways | [team tools](team-tools.md) |
 | `zos_jobs/` | assemble and disassemble on a test system, off by default | [ADR-0027](adr/0027-jobs-on-a-test-system.md) |
+| `coding_loop/` | a model writes a program and corrects it against agreed tests, in the jobs' connector, off by default | [ADR-0028](adr/0028-coding-loop.md) |
 | `eval/` | measurement | [eval](eval.md) |
 | `serve/`, `ops/`, `tools/` | local model sizes; a read-only command-line client; converters and checks for documents | [install and operations](install_and_ops.md) |
 

@@ -21,11 +21,12 @@ from typing import Any
 import httpx2
 import pytest
 
-from rosetta.agent import answer_tools, read_findings, splunk_explore, splunk_tool, tool_guidance
+from rosetta.agent import answer_tools, read_findings, splunk_explore, splunk_tool
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import MAX_LINE_CHARS, parse_line
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_gateway import search
+from rosetta.agent.tools import TOOLS
 from rosetta.gateways import splunk, splunk_compose, splunk_draft
 from rosetta.gateways.config_file import GatewayConfigError
 from rosetta.gateways.splunk_catalogue import catalogue_from_doc
@@ -868,7 +869,7 @@ async def test_a_refusal_after_a_count_in_splunk_is_a_call_made_and_no_correctio
     assert read is not None
     found = await search(client, offers, read, TAG, 20.0)  # type: ignore[arg-type]
     assert len(fake.queries) == 1 and "it would read 2500000 events" in found.ledger_line()
-    assert found.code == "refused_after_count" and found.code not in tool_guidance.UNSENT["splunk_explore"]
+    assert found.code == "refused_after_count" and found.code not in TOOLS["splunk_explore"].unsent
 
 
 @pytest.mark.anyio

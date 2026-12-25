@@ -1042,7 +1042,7 @@ How a run uses its machine, how it ends and what it writes down.
   switch branches during a run: `spawn` imports the code again.
 - **Exit code:** 1 when any document failed or was empty, with `--dry-run` too, else 0.
 - **Logs** are JSON lines with ids, counts and times, never text or keys. Workers write to the same
-  output, without `httpx2`'s line per request.
+  output. The lines per request of `httpx2` and, for the store, `httpx` are left out.
 
 <a id="refused-before-embedding"></a>
 ### Refused before embedding

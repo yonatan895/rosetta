@@ -111,6 +111,8 @@ class Zos:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self):
+        with contextlib.suppress(OSError):
+            self._listener.shutdown(socket.SHUT_RDWR)  # else the connection that accept() waits for still gets through
         self._listener.close()
 
     def _accept(self):
@@ -821,6 +823,7 @@ def test_the_operator_prints_the_jcl_and_runs_the_self_test_through_the_running_
     assert operate.main(["jcl", "disassemble"]) == 0 and zos.logons == 0
     first, card, *_ = capsys.readouterr().out.splitlines()
     assert first == "The job as SYSA would get it now, with an example id. Nothing was sent." and card.startswith("//DEMO0000 JOB ")
+    assert operate.main(["jcl", "program"]) == 2 and "no programs are written for this connector" in capsys.readouterr().out
     assert operate.main(["self-test"]) == 0 and capsys.readouterr().out.splitlines()[-1] == "Output deleted: ok"
     zos.replies = {"PASS": "530 PASS command failed"}  # [UG 100]
     assert operate.main(["self-test"]) == 1 and "Logon: failed: the logon was refused" in capsys.readouterr().out
@@ -896,8 +899,16 @@ def test_a_job_statement_that_is_more_or_less_than_one_is_refused_with_its_line(
     assert refused.value.line == line and str(refused.value).startswith(f"job statement, line {line}: ")
 
 
+@pytest.mark.parametrize("on_job, behind, names", [
+    (",SYSTEM=(SY1,SY2)", "", True), (",SCHENV=TEST", "", True), (",SYSTEM=ANY", "", False),
+    ("", "//*MAIN FAILURE=CANCEL,\n//*SYSTEM=SY1", True), ("", "//* SYSTEM=SY1", False)])
+def test_a_job_statement_tells_whether_it_names_a_system(on_job, behind, names):
+    assert JobStatement.parse(f"{ONE_LINE}{on_job}\n{behind}").names_system is names
+
+
 def test_the_example_of_a_job_statement_is_one():
     example = JobStatement.parse((TEMPLATE_DIR / "job-statement.example").read_text())
+    assert example.names_system
     assert example.render("DEMOJOBA", "J7KAAAAA")[0] == "//DEMOJOBA JOB (ACCOUNT),'J7KAAAAA',CLASS=A,MSGCLASS=X,"
     # Values are the site's, a comment behind the parameters too.
     JobStatement.parse("//@JOB@ JOB (1),'IT''S @ID@',MSGCLASS=X, first\n// CLASS=NONE second")

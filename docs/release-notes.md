@@ -4281,6 +4281,18 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-25 A model writes a REXX program and tests it on a z/OS test system, off by default (proposed 2026-12-24)
+
+- **New, for a site that allows it.** A user writes "new rexx program on SYST" and under it what the program is to do. The answer shows the tests, and the user agrees to them or changes them.
+  Then a model writes the program, each version runs on the test system once for each test, and the model corrects it by what was found, until all tests pass or a limit ends the work.
+- **You do nothing if you do not want it.** Without `programs` in the `jobs` block of the systems file nothing changes, on z/OS or in any prompt, answer or object.
+- **To try it:** follow the [first set-up](deploy.md#zos-programs). It needs [jobs](deploy.md#zos-jobs) that work, a gateway key of its own and a claim of 1 GiB.
+- **What you should know first:** programs that nobody has read run with every right of the jobs' z/OS user, so its profile is the only fence. "Passes" speaks of the agreed tests and of nothing else.
+  It was tested with a stand-in, never with a real z/OS system.
+- To turn it off: `enabled: false` under `programs`, and deploy. The claim stays.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job
 
 For sites with tool research or investigations on. No key is added.
@@ -4431,5 +4443,23 @@ Nothing is removed from the extension surface.
 When Qdrant is away, a short command such as the listing of generations could rarely end with exit code 134 instead of its own, or
 with a library's warning behind its message. It now keeps both. The library's version warnings no longer appear: a release brings
 client and server together, and deploy checks the image.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 The names of the live tools stand in one file
+
+You do nothing: keys, defaults, refusals and rendered objects are as before. For the GitLab fork:
+`src/rosetta/tool_names.py` runs on the bastion, so it is on the protected list
+(`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Pasted JCL and dumps are read right; a password in a model address is refused (proposed 2026-12-24)
+
+- **Chat.** A step named `S010` in pasted JCL is no completion code; the codes of a pasted dump are read.
+- **Check first:** a model address in `airgap.env` that holds a user name or password is refused.
+- An ingest no longer logs each request to the store.
+
+No key, default or index changes.
 
 Nothing is removed from the extension surface.

@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.helpers_eval_local import free_port
+
 ROOT = Path(__file__).resolve().parent.parent
 DIR = ROOT / "scripts" / "openwebui"
 
@@ -1575,9 +1577,7 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
         subprocess.run(cmd, check=True, capture_output=True)
     token = "lane-token-" + "7" * 30
     (pki / "token").write_text(token)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     server = subprocess.Popen(
         [sys.executable, str(ROOT / "scripts" / "ci" / "fake_splunk_mcp_server.py"), "--port", str(port),
          "--cert", str(pki / "tls.crt"), "--key", str(pki / "tls.key"), "--module-dir", str(ROOT / "tests")],
@@ -1994,7 +1994,7 @@ def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_deni
     assert read["isError"] is False
     result = live_state.LiveResult(route="live", texts=(read["content"][0]["text"],), tools_used=("dataset_read",),
                                    targets=(ZOS_TARGET,), acquired_at="t")
-    observation = live_state._observation(ZOS_TARGET, result)
+    observation = live_state.ZosObservation.of(live_state.dataset_request({"dataset": ZOS_TARGET}), result)
     assert observation.outcome == "complete"
     assert observation.byte_count == len(fixtures[checks.zos_fixture_key(items, ZOS_TARGET)].encode())
     denied = server._run_tool("dataset_read", {"dataset": ZOS_DENIED}, config, connect)

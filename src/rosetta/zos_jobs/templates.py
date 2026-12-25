@@ -2,7 +2,8 @@
 
 A value goes in only in the form of its name below, so JCL comes from a template and the JOB statement only: source text
 never enters one, and a finished line never passes column 71. A placeholder that holds libraries stands on a DD line of its own,
-which is written once for each library, the later ones without the DD name, and left out when there is none.
+which is written once for each library, the later ones without the DD name, and left out when there is none. One that holds tests of
+COND stands on a line of its own too.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from rosetta.zos_jobs.jobstatement import JCL_LAST_COLUMN
-from rosetta.zos_names import MVS_QUALIFIER
+from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, ZOS_SYSTEM
 
 TEMPLATE_DIR = Path(__file__).with_name("templates")
 
@@ -22,8 +23,15 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     "WORK": _DSN,
     "VOL": r"[A-Z0-9#$@]{1,6}",
     "LIBRARY": _DSN,
+    # Of a run of a program under test (rosetta.coding_loop): what stands between apostrophes holds none, and no ampersand, which would
+    # start a symbol.
+    "PGM": MVS_MEMBER,
+    "PARM": r"[ -%(-~]{0,100}",
+    "NONCE": r"[0-9A-F]{16}",
+    "SYSNAME": ZOS_SYSTEM,
 }.items()}
-_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS")}
+_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS")} | {
+    "FAILED": re.compile(rf"\([0-9]{{1,4}},LT,{MVS_MEMBER}\)")}
 _PLACE_RE = re.compile(r"@([A-Z]+)@")
 FINISHED = "ROSETTA DONE @ID@"
 RETURN_CODE_0 = "ROSETTA OK @ID@"  # written by a step that runs only after return code 0
