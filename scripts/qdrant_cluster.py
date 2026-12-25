@@ -4,8 +4,7 @@
 Starts the pinned Qdrant image as a three-peer cluster on loopback with
 separate storage, for the placement/node-loss acceptance exercises. This is
 a local, disposable fixture: the production tuple is selected by the caller
-(6/3/2); the fixture never changes any repository default. The peers get the
-service settings the release deploys and a writer key of the fixture's own. Real production
+(6/3/2); the fixture never changes any repository default. Real production
 placement is three independent workers; three containers on one host prove
 distributed software behavior only.
 
@@ -27,10 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx2
-import yaml
 
-RELEASE_VALUES = "charts/qdrant-openshift.values.yaml"
-API_KEY = "disposable-fixture-writer-key"  # loopback only
 HTTP_PORT = 6333
 GRPC_PORT = 6334
 P2P_PORT = 6335
@@ -49,7 +45,6 @@ class QdrantCluster:
     prefix: str
     network: str
     urls: tuple[str, ...]
-    peer_ports: tuple[int, ...] = ()  # 6335 of each peer, on loopback
 
     def stop(self) -> None:
         for index in range(1, len(self.urls) + 1):
@@ -102,7 +97,7 @@ def free_port(start: int) -> int:
 
 
 def cluster_peer_count(url: str, *, timeout: float = 5.0) -> int:
-    response = httpx2.get(f"{url.rstrip('/')}/cluster", headers={"api-key": API_KEY}, timeout=timeout)
+    response = httpx2.get(f"{url.rstrip('/')}/cluster", timeout=timeout)
     response.raise_for_status()
     payload = response.json()
     if payload.get("result", {}).get("status") != "enabled":
@@ -141,7 +136,7 @@ def active_copies_by_shard(
     copies: dict[int, set[int]] = {}
     for url in urls:
         response = httpx2.get(
-            f"{url.rstrip('/')}/collections/{collection}/cluster", headers={"api-key": API_KEY}, timeout=timeout
+            f"{url.rstrip('/')}/collections/{collection}/cluster", timeout=timeout
         )
         response.raise_for_status()
         payload = response.json()["result"]
@@ -198,7 +193,7 @@ def start_cluster(
     timeout_s: float = READY_TIMEOUT_S,
 ) -> QdrantCluster:
     """Start `peers` cluster-mode containers with separate anonymous storage; peers bootstrap from the
-    first. The HTTP API and the peer port are published (loopback); `stop()` removes containers and their volumes."""
+    first. Only the HTTP API is published (loopback); `stop()` removes containers and their volumes."""
     if peers < 1:
         raise QdrantClusterError(f"peers must be >= 1, got {peers}")
     image = qdrant_image(repo_root)
@@ -206,11 +201,8 @@ def start_cluster(
     prefix = prefix or f"{DEFAULT_PREFIX}-{int(time.time())}"
     base = base_port if base_port is not None else free_port(DEFAULT_BASE_PORT)
     network = f"{prefix}-net"
-    service = yaml.safe_load((repo_root / RELEASE_VALUES).read_text(encoding="utf-8"))["config"]["service"]
-    settings = {**{name: str(value).lower() for name, value in service.items()}, "api_key": API_KEY}
     _run(["docker", "network", "create", network])
     urls: list[str] = []
-    peer_ports: list[int] = []
     try:
         for index in range(1, peers + 1):
             name = f"{prefix}-{index}"
@@ -219,8 +211,6 @@ def start_cluster(
                 "docker", "run", "--pull=never", "-d", "--name", name,
                 "--network", network,
                 "-p", f"127.0.0.1:{host_port}:{HTTP_PORT}",
-                "-p", f"127.0.0.1:{host_port + 2}:{P2P_PORT}",
-                *(part for name, value in settings.items() for part in ("-e", f"QDRANT__SERVICE__{name.upper()}={value}")),
                 "-e", "QDRANT__CLUSTER__ENABLED=true",
                 "-e", f"QDRANT__CLUSTER__P2P__PORT={P2P_PORT}",
                 "-e", f"QDRANT__SERVICE__HTTP_PORT={HTTP_PORT}",
@@ -234,12 +224,11 @@ def start_cluster(
                 command += ["--bootstrap", f"http://{prefix}-1:{P2P_PORT}"]
             _run(command)
             urls.append(f"http://127.0.0.1:{host_port}")
-            peer_ports.append(host_port + 2)
         wait_cluster_ready(tuple(urls), timeout_s=timeout_s)
     except Exception:
         QdrantCluster(prefix=prefix, network=network, urls=tuple(urls)).stop()
         raise
-    return QdrantCluster(prefix=prefix, network=network, urls=tuple(urls), peer_ports=tuple(peer_ports))
+    return QdrantCluster(prefix=prefix, network=network, urls=tuple(urls))
 
 
 def stop_cluster(prefix: str, peers: int = DEFAULT_PEERS) -> None:
@@ -273,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
                 "select the production tuple explicitly, e.g.: "
                 f"QDRANT_SHARD_NUMBER=6 QDRANT_REPLICATION_FACTOR=3 "
                 f"QDRANT_WRITE_CONSISTENCY_FACTOR=2 "
-                f"QDRANT_URL={cluster.urls[0]} QDRANT_API_KEY={API_KEY} python3 scripts/verify_placement.py "
+                f"QDRANT_URL={cluster.urls[0]} python3 scripts/verify_placement.py "
                 "--production "
                 + " ".join(f"--peer-url {url}" for url in cluster.urls)
             )

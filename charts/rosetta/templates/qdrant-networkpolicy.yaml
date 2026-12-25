@@ -37,7 +37,7 @@ spec:
           port: 6333
         - protocol: TCP
           port: 6334
-    # Between peers: 6335 carries consensus and shard traffic, with the writer
+    # Between peers: 6335 carries consensus and shard traffic and asks for no
     # key; a shard transfer by snapshot downloads from the sending peer on 6333.
     - from:
         - podSelector:

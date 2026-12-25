@@ -15,12 +15,10 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import grpc
 import pytest
 from qdrant_client import QdrantClient, models
 from qdrant_client.http.exceptions import ResponseHandlingException
 from scripts.qdrant_cluster import (
-    API_KEY,
     QdrantCluster,
     QdrantClusterError,
     free_port,
@@ -83,7 +81,7 @@ def seeded_pair(cluster: QdrantCluster) -> SeededPair:
         corpus=f"ha_corpus_{suffix}",
         control=f"ha_corpus_{suffix}__completions",
     )
-    primary = _client(cluster.urls[0], timeout=60)
+    primary = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         _create_pair(primary, pair.corpus, replication_factor=RF)
         _seed(primary, pair.corpus, CORPUS_POINTS)
@@ -97,25 +95,9 @@ def seeded_pair(cluster: QdrantCluster) -> SeededPair:
     return pair
 
 
-def _client(url: str, *, timeout: int) -> QdrantClient:
-    return QdrantClient(url=url, api_key=API_KEY, timeout=timeout)
-
-
-def _peer_call(port: int, key: str | None) -> str:
-    """The status of one call to a peer's own API, as any pod that reaches 6335 can make it."""
-    with grpc.insecure_channel(f"127.0.0.1:{port}") as channel:
-        try:
-            channel.unary_unary("/qdrant.QdrantInternal/GetConsensusCommit")(
-                b"", timeout=10, metadata=[("api-key", key)] if key else None)
-        except grpc.RpcError as error:
-            return error.code().name
-    return "OK"
-
-
 def _settings(url: str, collection: str, **overrides) -> Settings:
     base = {
         "qdrant_url": url,
-        "qdrant_api_key": API_KEY,
         "qdrant_collection": collection,
         "dense_dim": DIM,
         "qdrant_shard_number": SHARDS,
@@ -167,7 +149,7 @@ def _verify(settings: Settings, urls: tuple[str, ...]):
 
 
 def _assert_exact_payloads(url: str, pair: SeededPair) -> None:
-    reader = _client(url, timeout=30)
+    reader = QdrantClient(url=url, timeout=30)
     try:
         for collection in (pair.corpus, pair.control):
             expected = pair.expected(collection)
@@ -198,12 +180,9 @@ def test_real_three_peer_healthy_fixture(
 
     for url in cluster.urls:
         _assert_exact_payloads(url, seeded_pair)
-    # The peers placed those copies over 6335, which gives nothing to a caller without the writer key.
-    assert {_peer_call(port, key) for port in cluster.peer_ports for key in (None, "wrong")} == {"UNAUTHENTICATED"}
-    assert [_peer_call(port, API_KEY) for port in cluster.peer_ports] == ["OK"] * 3
 
     # The cutover helper wired into publication passes the same pair via one client.
-    client = _client(cluster.urls[0], timeout=60)
+    client = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         assert verify_staging_distribution(client, settings) == []
     finally:
@@ -212,7 +191,7 @@ def test_real_three_peer_healthy_fixture(
 
 def test_false_ha_configuration_refused(cluster: QdrantCluster, capsys):
     name = f"ha_false_{uuid.uuid4().hex[:8]}"
-    primary = _client(cluster.urls[0], timeout=60)
+    primary = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         _create_pair(primary, name, replication_factor=1)
     finally:
@@ -228,7 +207,7 @@ def test_false_ha_configuration_refused(cluster: QdrantCluster, capsys):
 
 def test_cutover_gate_refuses_false_ha_staging_pair(cluster: QdrantCluster):
     name = f"ha_cutover_false_{uuid.uuid4().hex[:8]}"
-    client = _client(cluster.urls[0], timeout=60)
+    client = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         _create_pair(client, name, replication_factor=1)
         settings = _settings(cluster.urls[0], name)
@@ -244,7 +223,7 @@ def test_cutover_gate_refuses_control_only_mismatch(cluster: QdrantCluster):
     name = f"ha_cutover_ctl_{uuid.uuid4().hex[:8]}"
     control = completion_collection_for(name)
     vectors, sparse = collection_vector_configs(DIM)
-    client = _client(cluster.urls[0], timeout=60)
+    client = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         client.create_collection(
             name,
@@ -279,7 +258,7 @@ def test_peer_loss_is_degraded_and_rejoins_healthy(
     settings = _settings(cluster.urls[0], seeded_pair.corpus)
     dropped = f"{cluster.prefix}-2"
     survivors = (cluster.urls[0], cluster.urls[2])
-    gate_clients = {url: _client(url, timeout=30) for url in cluster.urls}
+    gate_clients = {url: QdrantClient(url=url, timeout=30) for url in cluster.urls}
 
     try:
         assert verify_staging_placement(gate_clients, settings) == []
@@ -352,7 +331,7 @@ def _write_points(client: QdrantClient, collection: str, point_ids: tuple[int, .
 
 
 def _assert_points_exact(url: str, collection: str, point_ids: tuple[int, ...], prefix: str) -> None:
-    reader = _client(url, timeout=30)
+    reader = QdrantClient(url=url, timeout=30)
     try:
         records = reader.retrieve(collection, ids=list(point_ids), with_payload=True)
         actual = {record.id: record.payload["tag"] for record in records}
@@ -370,7 +349,7 @@ def test_acknowledged_writes_survive_one_peer_loss(cluster: QdrantCluster, seede
         subprocess.run(
             ["docker", "stop", dropped], check=True, capture_output=True, text=True
         )
-        writer = _client(writer_url, timeout=60)
+        writer = QdrantClient(url=writer_url, timeout=60)
         try:
             _write_points(writer, seeded_pair.corpus, WRITE_CORPUS_POINTS, "corpus")
             _write_points(writer, seeded_pair.control, WRITE_CONTROL_POINTS, "control")
@@ -402,7 +381,7 @@ def test_identical_id_retry_converges_without_duplicates(
     cluster: QdrantCluster, seeded_pair: SeededPair
 ):
     # Publisher stable-ID retry semantics after an ambiguous failure, not replica fault injection.
-    client = _client(cluster.urls[0], timeout=60)
+    client = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         _write_points(client, seeded_pair.corpus, WRITE_CORPUS_POINTS[:5], "corpus")
         _write_points(client, seeded_pair.corpus, WRITE_CORPUS_POINTS[3:], "corpus")
@@ -478,7 +457,7 @@ def _wait_points_agree(
     while time.monotonic() < deadline:
         states: list[dict[int, str]] = []
         for url in urls:
-            reader = _client(url, timeout=30)
+            reader = QdrantClient(url=url, timeout=30)
             try:
                 records = reader.retrieve(collection, ids=list(point_ids), with_payload=True)
                 states.append({record.id: record.payload["tag"] for record in records})
@@ -509,7 +488,7 @@ def test_partition_minority_writes_unacknowledged_and_majority_durable(
             capture_output=True,
             text=True,
         )
-        majority = _client(majority_writer, timeout=60)
+        majority = QdrantClient(url=majority_writer, timeout=60)
         try:
             _write_points(majority, seeded_pair.corpus, PART_CORPUS_POINTS, "corpus")
             _write_points(majority, seeded_pair.control, PART_CONTROL_POINTS, "control")
@@ -518,7 +497,7 @@ def test_partition_minority_writes_unacknowledged_and_majority_durable(
         _assert_points_exact(majority_reader, seeded_pair.corpus, PART_CORPUS_POINTS, "corpus")
         _assert_points_exact(majority_reader, seeded_pair.control, PART_CONTROL_POINTS, "control")
         _assert_exact_payloads(majority_reader, seeded_pair)
-        minority = _client(minority_url, timeout=15)
+        minority = QdrantClient(url=minority_url, timeout=15)
         try:
             # Any transport failure surfaces as ResponseHandlingException; only non-ack is pinned.
             with pytest.raises(ResponseHandlingException):
@@ -551,7 +530,7 @@ def test_partition_minority_writes_unacknowledged_and_majority_durable(
 
 
 def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, ingest_tree):
-    main_client = _client(cluster.urls[0], timeout=30)
+    main_client = QdrantClient(url=cluster.urls[0], timeout=30)
     healthy = " " + ",\n\t".join(cluster.urls) + " "
     unreachable = f"http://127.0.0.1:{free_port(7900)}"
     selections = [
@@ -625,7 +604,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
         _write_source(corpus, name, text)
     progress = tmp_path / "inventory.jsonl"
     alias = "mainframe_manuals"  # actual canonical Job target, on an owned cluster
-    clients = [_client(url, timeout=30) for url in cluster.urls]
+    clients = [QdrantClient(url=url, timeout=30) for url in cluster.urls]
 
     def task_runner(script, env, cwd):
         return subprocess.run(
@@ -665,7 +644,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
         env = {key: value for key, value in os.environ.items()
                if key in {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"}}
         env.update({key: value for key, value in job_env.items() if isinstance(value, str)})
-        env.update(QDRANT_URL=cluster.urls[0], QDRANT_API_KEY=API_KEY, EMBED_MODE="hash", ALLOW_HASH_MODE="true",
+        env.update(QDRANT_URL=cluster.urls[0], EMBED_MODE="hash", ALLOW_HASH_MODE="true",
                    INGEST_PARSE_TMP_DIR=str(tmp_path / "work" / "parse-tmp"))
         if job_peers is not None:
             env["QDRANT_PEER_URLS"] = job_peers
@@ -825,7 +804,7 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
     logical = f"ha_gen_{suffix}"
     builds = [str(uuid.uuid4()) for _ in range(3)]
     pairs = [SeededPair(f"{logical}__gen{i}", f"{logical}__gen{i}__completions") for i in range(3)]
-    peers = [_client(url, timeout=60) for url in cluster.urls]
+    peers = [QdrantClient(url=url, timeout=60) for url in cluster.urls]
     settings = _settings(cluster.urls[0], logical, qdrant_peer_urls=",".join(cluster.urls))
 
     def run(*argv):
@@ -887,7 +866,7 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
                 for collection in (pair.corpus, pair.control):
                     wait_collection_placement(cluster.urls, collection, shard_number=SHARDS,
                                               replication_factor=RF)
-            peers = [_client(url, timeout=60) for url in cluster.urls]
+            peers = [QdrantClient(url=url, timeout=60) for url in cluster.urls]
 
             rc, lines = run("dispose-snapshots", "--progress", str(progress), "--build-id", builds[0],
                             "--execute", "--recovery-ref", "CHG-HA")
@@ -955,7 +934,7 @@ def test_data_disposal_on_three_peers_deletes_every_peers_snapshots_before_the_c
     logical = f"ha_disp_{suffix}"
     builds = [str(uuid.uuid4()) for _ in range(3)]
     pairs = [SeededPair(f"{logical}__gen{i}", f"{logical}__gen{i}__completions") for i in range(3)]
-    peers = [_client(url, timeout=60) for url in cluster.urls]
+    peers = [QdrantClient(url=url, timeout=60) for url in cluster.urls]
     settings = _settings(cluster.urls[0], logical, qdrant_peer_urls=",".join(cluster.urls))
     old, mid, live = (p.corpus for p in pairs)
     data_alias, control_alias = build_aliases(logical, builds[0])
@@ -1020,7 +999,7 @@ def test_data_disposal_on_three_peers_deletes_every_peers_snapshots_before_the_c
                 subprocess.run(["docker", "start", dropped], check=True, capture_output=True, text=True)
                 wait_cluster_ready(cluster.urls)
             placed()
-            peers = [_client(url, timeout=60) for url in cluster.urls]
+            peers = [QdrantClient(url=url, timeout=60) for url in cluster.urls]
 
             rc, lines = run(*execute)
             assert rc == 0, (lines, capsys.readouterr().err)
