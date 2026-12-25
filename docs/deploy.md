@@ -5496,185 +5496,26 @@ gateway is ready. Its log line `tool_research_splunk_site_templates` names those
 <a id="gitlab-gateway-deploy"></a>
 ## Team tools: GitLab gateway (ADR-0014)
 
-The [GitLab gateway](team-tools.md#gitlab-gateway) reads the site GitLab's REST v4 API
-with one read-only team token ([ADR-0014](adr/0014-gitlab-team-token-gateway.md) E4). It is
-offered the way the [Splunk gateway](#splunk-gateway-deploy) is: by default through its own
-Team model on Open WebUI, and no Docs model has a tool attached
-([a default, not a lock](#team-models-both-gateways)). It is **off by default**:
-`GITLAB_GATEWAY_ENABLED` in `airgap.env` (strict boolean, `teamTools.gitlab.enabled`).
-With it off, none of the objects or settings below render, and every other object is
-byte-identical to a render without them. Either gateway can be on alone, or both.
+This section switches on the [GitLab gateway](team-tools.md#gitlab-gateway): the pod `rag-gitlab-gateway`, through which the Docs chat reads the site's GitLab with one team token and changes nothing. `GITLAB_GATEWAY_ENABLED` is off by default. It works alone or beside Splunk's gateway.
 
-**What `GITLAB_GATEWAY_ENABLED=true` renders.** The Splunk gateway's objects and rules,
-for this gateway:
-- `ConfigMap/rag-gitlab-gateway` with `config.json` (step 5) and `ca-bundle.crt`
-  (step 2), mounted read-only at `/etc/mainframe-rag/gitlab-gateway`. A change to either
-  rolls the pod.
-- `Deployment/rag-gitlab-gateway`: `python3 -m rosetta.gateways.gitlab` on the agent
-  image, port 8080, `/healthz` probes, `restricted-v2` hardening, one replica with
-  `Recreate` (its per-caller limits live in process memory). Environment:
-  `GATEWAY_CONFIG_FILE`, `GITLAB_AUTH_MODE`, `GITLAB_TOKEN` (Secret key `gitlab-token`),
-  and `GITLAB_GATEWAY_BEARER_SECRET` (`bearer-secret`, bearer mode) or the optional
-  `GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET` (`token-exchange-client-secret`, oidc mode).
-- `Service/rag-gitlab-gateway`: ClusterIP on 8080. No Route.
-- `NetworkPolicy/rag-gitlab-gateway`, rendered whatever `AGENT_NETWORK_POLICY` says.
-  Ingress only from the Open WebUI pods on 8080 (ADR-0014 D4 guard (a)). Egress only to
-  cluster DNS, `GITLAB_GATEWAY_EGRESS_CIDRS` on `GITLAB_GATEWAY_EGRESS_PORT` (default 443)
-  and, in oidc mode, `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` on `GITLAB_GATEWAY_IDP_EGRESS_PORT`
-  (default 443). No Vault egress (ADR-0014 D5).
-- Open WebUI side: the LiteLLM connection, model id `team.<LLM_MODEL_REASONING>`, key and
-  settings that the Splunk gateway has alone ([above](#splunk-gateway-deploy)), and this
-  gateway's `TOOL_SERVER_CONNECTIONS` entry,
-  `http://rag-gitlab-gateway:8080/mcp`, id `gitlab` (tool id `server:mcp:gitlab`). In bearer
-  mode its key is `$(ROSETTA_GITLAB_GATEWAY_KEY)`, filled from the Secret by the kubelet; in
-  oidc mode it is `system_oauth`. `NetworkPolicy/rag-openwebui` adds egress to the gateway
-  pods on 8080.
+The two ways to it, the caller modes (`GITLAB_GATEWAY_AUTH_MODE`) and the network rules are [those of Splunk](#splunk-gateway-deploy), with `GITLAB_TOOL_GROUPS` for the groups and `GITLAB_GATEWAY_EGRESS_CIDRS` for GitLab's addresses. The agent uses it when `TOOL_RESEARCH_TOOLS` lists
+`read_file` or `read_job_log`.
 
-<a id="team-models-both-gateways"></a>
-**Both gateways on: one Team model per tool set.** Each tool set has its own Team model
-(ADR-0010 TD1), and step 9 attaches one tool server to each. ADR-0011 D4 gives the reason
-for separate models: tool output is untrusted. A new chat with a Team model then starts
-with that model's tools only, which is a default and not a lock (below).
-- *What renders.* Open WebUI lists two tool servers, Splunk first, and one connection
-  entry per gateway instead of the single one. Both entries go to the same LiteLLM
-  endpoint (`OPENAI_API_BASE_URLS` names it twice) with the same own key
-  `openwebui-llm-api-key`, each limited to `LLM_MODEL_REASONING`. v0.13.4 pairs keys with
-  URLs by position and gives a missing key the empty string, so the one Secret key is
-  repeated through the dependent variable `ROSETTA_TEAM_MODEL_KEY`; a key that held `;`
-  would be split and LiteLLM would refuse it. The model ids are
-  `team-splunk.<LLM_MODEL_REASONING>` (the Splunk Team model) and
-  `team-gitlab.<LLM_MODEL_REASONING>` (the GitLab Team model);
-  `team.<LLM_MODEL_REASONING>` exists only while exactly one gateway is on. Each
-  gateway's objects are those it renders alone. *(The two entries are a source reading of
-  v0.13.4, `routers/openai.py`, pinned by the chart's tests; not yet exercised live.)*
-- *Grants.* Each tool-server entry is granted to its own key's groups, `SPLUNK_TOOL_GROUPS` or
-  `GITLAB_TOOL_GROUPS`, and step 9 grants each Team model to the same groups. ADR-0015 E1 (Splunk)
-  and ADR-0014 E4 (GitLab) must hold for each key's groups: every member can read the Splunk indexes
-  or the allowlisted GitLab projects with their own account.
-- *A default, not a lock (accepted by the maintainer, 2026-12-08).*
-  Two Team models separate the tool sets by default: a new chat with one Team model starts
-  with that model's tools only. The server enforces only the grant on each tool server, and
-  every team user holds both grants, so a team user can bring the two sets together. They
-  meet in one chat in at least four ways: the chat's tool menu (ticking the other tool server); both
-  Team models selected for one chat; a prefilled link that pre-ticks tool servers and fills
-  the prompt (the user still sends it); and changing the model, or `@`-mentioning the other
-  one, in a chat whose history holds the other tool's output (the tools are swapped, the
-  stored output is replayed to the new model). Nothing refuses these, and text injected
-  through one tool's output can then steer the other tool set, within what its gateway
-  allows. This is accepted because both tool sets are read-only, bounded by their gateways,
-  and return only what that user may already read (ADR-0015 E1 and ADR-0014 E4, which the
-  site attests for the team group). A lock is to be revisited before any tool that writes.
-- *Why nothing refuses them.* In v0.13.4 the browser chooses a chat's tool ids, the server
-  takes them from the request and checks each tool server's grant, and tools are listed by
-  grant, not by model (`Chat.svelte`, `utils/middleware.py`; a source reading). The chart
-  does not set `USER_PERMISSIONS_CHAT_MULTIPLE_MODELS` (on by default), and the allow-list
-  proxy does not inspect request bodies. With Builtin Tools off
-  ([step 9](#team-model-builtin-tools)) a Team model does not, by default, read the user's
-  other chats itself. Tell team members to keep each tool set in its own chat, with one Team model;
-  that is advice, and nothing enforces it.
-- *Going from one gateway to two, or back.* The model ids change at that deploy, so
-  repeat step 9 for the new ids. With both gateways on, `airgap:deploy` prints one fixed
-  line that names the two ids and this section; it prints at every such deploy, because
-  deploy does not see model rows. A row stored under an id that is no longer a connection
-  model stays in the database and v0.13.4 does not list it (`utils/models.py` applies an
-  override row only to a connection model of the same id); it is applied again, tools and
-  grant as stored, when that id returns, so check it then. A chat stored under an old id
-  no longer finds its model: it opens on the user's default model (the pinned default is
-  a Docs entry) and keeps its stored tool output, which is replayed to whichever Team
-  model the user picks next (the fourth way above). A chat on the earlier single Team
-  model with both tool servers holds both tools' output. Tell team members to start new
-  chats.
-
-**Refused combinations.** As for Splunk, both layers refuse before any cluster change with
-fixed messages that name keys, never values:
-- `airgap.env` layer (`validate.sh`, `map_values.py`): `GITLAB_GATEWAY_ENABLED=true`
-  without `OPENWEBUI_ENABLED=true`, `LLM_BASE_URL` (or `GATEWAY_BASE_URL`),
-  `LLM_MODEL_REASONING`, `GATEWAY_API_KEY_SECRET`, `GITLAB_GATEWAY_SECRET`,
-  `GITLAB_GATEWAY_CONFIG_FILE`, `GITLAB_GATEWAY_CA_FILE`, `GITLAB_GATEWAY_EGRESS_CIDRS` or
-  `TEAM_MODEL_EGRESS_CIDRS`, or in oidc mode without `GITLAB_GATEWAY_IDP_EGRESS_CIDRS`; an
-  auth mode other than `oidc` or `bearer`; a CA file holding anything but PEM
-  certificates; a configuration file that is not one JSON object, whose `gateway` is not
-  `gitlab`, whose `backend.ca_file` is not `/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt`
-  (the gateway alone would fall back to the system trust store; the chart always mounts the
-  site CA), whose `backend.max_job_log_read_s` is not in (0, 120] and below
-  `limits.tool_timeout_s` (defaults 20 and 30: the gateway's own start-up rule), that has
-  no `auth` section in oidc mode, or whose `token_exchange.client_secret_env` is not
-  `GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET`. Before any mutation `deploy.sh` requires the
-  Secret keys `gitlab-token` (and `bearer-secret` in bearer mode, matching
-  `[A-Za-z0-9_-]{32,}`, never printed; `E_GITLAB_GATEWAY_BEARER_SECRET`), and
-  `openwebui-llm-api-key` in `GATEWAY_API_KEY_SECRET` (`E_TEAM_MODEL_KEY`).
-- Chart layer (direct `helm template/upgrade`): the same checks on `teamTools.gitlab.*` and
-  the shared Team model values, except the job-log rule; an empty or null port is refused.
-- Both layers, in either mode: no `GITLAB_TOOL_GROUPS`, or an admin role outside it
-  ([who may use a live tool](#tool-groups)).
-
-**Caller mode (`GITLAB_GATEWAY_AUTH_MODE`, default `oidc`).** The modes are Splunk's.
-`bearer` is ADR-0014 exception B1, the pilot posture: the gateway sees one caller,
-`service:openwebui`, and its default limits become 4 calls in flight and 120 a minute for
-the whole instance. `oidc` needs the same identity inputs as Splunk's oidc mode, with the
-configuration's `auth` audience naming this gateway. In bearer mode the gateway knows no
-user, so two guards decide who reaches the team token; validate, deploy and render enforce both:
-- Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
-- Guard (b) is `GITLAB_TOOL_GROUPS` ([who may use a live tool](#tool-groups)). An Open WebUI admin reaches a
-  tool server and the Team model whatever is granted, so every admin role must be in the key.
-
-  A site lists a group after the E4 premise review (step 1) has confirmed that every member may read
-  every allowlisted project. What no refusal can see stays a site record: who is in the group, and the
-  Team model's own grant, which is set in Open WebUI (step 9) and not rendered.
-
-**Site procedure.** Step 1 needs the GitLab group owner, steps 2 and 3 the platform team.
-1. **GitLab side (group owner).**
-   - Create a group access token on the team's group: role Reporter, scope `read_api`
-     only, with an expiry. The gateway refuses to start with any scope outside
-     `read_api` and `read_repository`, without `read_api`, or with an inactive or revoked
-     token (exit 3, [team token](team-tools.md#gitlab-gateway)).
-   - Rotation: issue a new token, update `gitlab-token` in the Secret (step 4) and run
-     `oc rollout restart deploy/rag-gitlab-gateway`. The token is read and its scopes
-     checked only at start.
-   - E4 premise: every team-group member can read every allowlisted project (step 5)
-     with their own GitLab account. Record it at the site and re-check it when the team
-     or the allowlists change. If it fails, stop: per-user tokens need a new decision
-     (ADR-0014 D1).
-2. **CA bundle.** The PEM certificate(s) of the CA that issued GitLab's HTTPS certificate,
-   as a file named by `GITLAB_GATEWAY_CA_FILE`. The chart mounts it as `ca-bundle.crt`.
-3. **Egress.** GitLab's IPv4 CIDRs and HTTPS port go into `GITLAB_GATEWAY_EGRESS_CIDRS` and
-   `GITLAB_GATEWAY_EGRESS_PORT`; in oidc mode the IdP's into
-   `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` and `GITLAB_GATEWAY_IDP_EGRESS_PORT`. The team model's
-   `TEAM_MODEL_EGRESS_*` are shared with Splunk. Policies match the address after Service
-   translation, as in Splunk's step 3.
-4. **Secrets.** Create the Secret named by `GITLAB_GATEWAY_SECRET` with `gitlab-token`
-   (step 1) and, in bearer mode, `bearer-secret` from `openssl rand -hex 32` without its trailing newline. To rotate
-   the bearer secret, update it and restart both `deploy/rag-gitlab-gateway` and
-   `deploy/rag-openwebui`. Open WebUI's own LiteLLM key `openwebui-llm-api-key` goes into
-   the Secret named by `GATEWAY_API_KEY_SECRET`, as in Splunk's step 4. No value goes into
-   `airgap.env`.
-5. **Gateway configuration.** Start from
-   [deploy/gateways/gitlab-gateway.example.json](../deploy/gateways/gitlab-gateway.example.json)
-   ([backend keys](team-tools.md#gitlab-gateway)):
-   - `gateway`: `gitlab`.
-   - `auth`: oidc mode only; leave it out in bearer mode.
-   - `limits`: leave out `rate_per_minute` and `max_concurrent_per_user` to keep the
-     bearer defaults, or set them deliberately; `tool_timeout_s` must stay above
-     `backend.max_job_log_read_s`.
-   - `backend`: `base_url` (GitLab's https origin), `ca_file` exactly
-     `/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt`, and `allowed_groups` and
-     `allowed_projects` cut so that the E4 premise holds (step 1). GitLab holds the
-     team's tooling, configuration and CI repositories; source code stays on z/OS.
-
-   Keep the file at the site, never in this repository, and set
-   `GITLAB_GATEWAY_CONFIG_FILE` to its path.
-6. **Groups.** Set `GITLAB_TOOL_GROUPS`, as in Splunk's step 6.
-7. **Enable.** Set `GITLAB_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_AUTH_MODE=bearer`
-   (B1, the pilot; unset means `oidc`) or `oidc`, then run
-   `sh scripts/tools/run-task.sh airgap:validate` and
-   `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
-   start-up token check passes; exit 2 (configuration) or 3 (token refused) restarts the
-   pod, and it never becomes Ready. Read the reason in the one log line
-   `{"action":"gitlab_gateway_start","decision":...}`
-   (`oc logs deploy/rag-gitlab-gateway`). `airgap:deploy` waits for it after the docs
-   Pipe, prompts and the Splunk gateway: not Ready within 330 s fails the deploy with a
-   fixed message, the docs front end already deployed.
-8. **Site probe.** In the running pod, with the gateway's own configuration and token:
+**Setting it up.** Step 1 needs the owner of the GitLab group, steps 2 and 3 the platform team.
+1. **GitLab side.** A group access token on the team's group with the role Reporter, the scope `read_api` only, and an expiry date. The owner confirms that every member of `GITLAB_TOOL_GROUPS` may read every project of step 5 with their own account. Write it down, and ask again when the team or the
+   projects change. If it does not hold, stop.
+2. **CA bundle.** The PEM certificates of the CA that issued GitLab's certificate, as a file named by `GITLAB_GATEWAY_CA_FILE`.
+3. **Egress.** `GITLAB_GATEWAY_EGRESS_CIDRS` and `GITLAB_GATEWAY_EGRESS_PORT` (443); in `oidc` mode `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` and `GITLAB_GATEWAY_IDP_EGRESS_PORT` (443). `TEAM_MODEL_EGRESS_*` is one setting for both gateways. For a Service in the cluster, give the addresses of its pods.
+4. **Secrets.** The Secret named by `GITLAB_GATEWAY_SECRET` with `gitlab-token` and, in `bearer` mode, `bearer-secret` (the command is in `airgap.env.example`), and for a Team model `openwebui-llm-api-key`, as in Splunk's step 4. After a change of the token restart
+   `deploy/rag-gitlab-gateway`; after one of `bearer-secret` also `deploy/rag-openwebui`.
+5. **Gateway configuration.** Start from [the example](../deploy/gateways/gitlab-gateway.example.json), keep the file at the site and name it in `GITLAB_GATEWAY_CONFIG_FILE` ([all keys](team-tools.md#gitlab-gateway)):
+   - `auth`: only in `oidc` mode, with groups from `GITLAB_TOOL_GROUPS`;
+   - `limits`: in `bearer` mode leave out `rate_per_minute` and `max_concurrent_per_user`; keep `tool_timeout_s` (30) above `backend.max_job_log_read_s` (20);
+   - `backend`: `base_url`; `ca_file` exactly `/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt`; `allowed_groups` and `allowed_projects`, only what step 1 confirmed.
+6. **Groups.** `GITLAB_TOOL_GROUPS`, as in Splunk's step 6.
+7. **Enable.** Set `GITLAB_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_AUTH_MODE`, then run `sh scripts/tools/run-task.sh airgap:validate` and `sh scripts/tools/run-task.sh airgap:deploy`. As for Splunk, a gateway that is not ready after 330 seconds fails the deploy at its end. The reason is in
+   `oc logs deploy/rag-gitlab-gateway`, in the line `{"action":"gitlab_gateway_start","decision":...}` ([what it means](team-tools.md#gitlab-gateway)).
+8. **Site probe.** With a job that has a long log, and an issue whose labels or state changed:
 
    ```sh
    oc exec deploy/rag-gitlab-gateway -- python3 -m rosetta.gateways.gitlab \
@@ -5683,56 +5524,25 @@ user, so two guards decide who reaches the team token; validate, deploy and rend
      --receipt /tmp/gitlab-probe.json
    ```
 
-   When the pod crash-loops, run it in a debug copy that keeps the pod label, so the
-   gateway NetworkPolicy admits its egress *(not yet run at a site)*:
-   `oc debug deploy/rag-gitlab-gateway --keep-labels=true -- python3 -m
-   rosetta.gateways.gitlab --site-probe`. The receipt holds one line per check with
-   counts and fixed reasons, never paths, ids, text or the token. What to change
-   ([ADR-0014 open site checks](adr/0014-gitlab-team-token-gateway.md#open-site-checks-before-go-live)):
-   - `gitlab.token_scopes` fail: issue the token again with `read_api` only (step 1).
-   - `gitlab.version` `inconclusive`: a GitLab major other than 17; a human decides.
-   - `gitlab.job_trace_stream` fail: raise `max_job_log_read_bytes` or
-     `max_job_log_read_s` (below `limits.tool_timeout_s`), or check the egress.
-   - `gitlab.issue_notes_filter` `filter_refused`: the site GitLab refuses the notes
-     filter, and `list_issue_notes` without `include_system` fails there until the gateway
-     stops sending it (a code change; ADR-0014 site check 5). Record it.
+   When the pod does not start: `oc debug deploy/rag-gitlab-gateway --keep-labels=true -- python3 -m rosetta.gateways.gitlab --site-probe` *(not yet tried at a site)*. The receipt has counts and codes, no names or text. It ends with 0 when no check failed, 1 when one failed, 2 for a wrong configuration or target,
+   3 for an unexpected error. Read every line, and repeat steps 5, 7 and 8 until none fails:
+   - `gitlab.token_scopes`: issue the token again with `read_api` only.
+   - `gitlab.version` `inconclusive`: GitLab is not version 17, with which the gateway was made; somebody has to decide.
+   - `gitlab.job_trace_stream`: raise `max_job_log_read_bytes` or `max_job_log_read_s`, or check the egress.
+   - `gitlab.issue_notes_filter` `filter_refused`: `list_issue_notes` works here only with `include_system`. Report it.
+9. **Team model (admin UI).** As Splunk's step 9, with the name "Team – GitLab" and the tool `server:mcp:gitlab` only.
+10. **Go back.** `GITLAB_GATEWAY_ENABLED=false` and `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
+11. **Before members use it:** Splunk's step 11, with the confirmation of step 1 here.
 
-   Exit codes: 0 when no check failed (read every `inconclusive` line), 1 when one failed,
-   2 on a configuration or target error, 3 on an unexpected error. Repeat steps 5, 7
-   and 8 until the probe passes.
-9. **Team model (admin UI).** One Team model per tool set
-   ([both gateways on](#team-models-both-gateways)); never attach both tool servers to
-   one model.
-   - *This gateway alone.* Edit the connection model `team.<LLM_MODEL_REASONING>` as in
-     Splunk's step 9, with the name "Team – GitLab" and the tool GitLab
-     (`server:mcp:gitlab`) and no other tool server.
-   - *Both gateways on.* Do Splunk's step 9 once for each connection model:
-     `team-splunk.<LLM_MODEL_REASONING>` is "Team – Splunk" with the tool Splunk
-     (`server:mcp:splunk`) only, and `team-gitlab.<LLM_MODEL_REASONING>` is
-     "Team – GitLab" with the tool GitLab (`server:mcp:gitlab`) only. Each has native
-     function calling, Builtin Tools off and access for the team group only.
+<a id="team-models-both-gateways"></a>
+**Both gateways on.** Each has its own Team model, so that a new chat starts with one set of tools: `team-splunk.<LLM_MODEL_REASONING>` with `server:mcp:splunk`, and `team-gitlab.<LLM_MODEL_REASONING>` with `server:mcp:gitlab`. Do step 9 once for each. As an admin, look in `/api/models` that no model has both
+tools: nothing refuses it.
 
-   Verify who sees the tools as in Splunk's step 9. The team user lists each Team model,
-   and its `info.meta.toolIds` is exactly that model's one tool server
-   (`["server:mcp:splunk"]` or `["server:mcp:gitlab"]`). The non-team user lists no
-   Team model and no tool server. Signed in as an admin, whose `/api/models` lists every
-   model, check that no entry lists both tool servers and that each Team model's
-   `info.meta.capabilities.builtin_tools` is `false`. At a site this look is the whole
-   check, and nothing refuses an admin who attaches both tool servers to one model. The
-   Kind `openwebui` lane's `team-model-one-tool-set` and `team-model-builtin-tools-off`
-   checks run in the lane only, on the lane's own one-gateway row: they fail a listing in
-   which any model carries more than one tool server, or a Team model has Builtin Tools on
-   ([team tools](openwebui-dev.md#team-tools-lane)).
-   Grant each Team model to its key's groups only, never to everyone.
-10. **Rollback.** Set `GITLAB_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
-    removes the four gateway objects and Open WebUI loses the GitLab tool server; the
-    Splunk gateway's objects, when on, and the Docs models are unaffected. With Splunk
-    still on, its Team model id returns to `team.<LLM_MODEL_REASONING>`: do Splunk's step 9
-    for that id ([both gateways on](#team-models-both-gateways)). With Splunk off too, Open
-    WebUI also loses the LiteLLM connection, as in Splunk's step 10.
-11. **Go-live checklist.** ADR-0014's open site checks 1 to 5 with the probe receipt;
-    the E4 premise record (step 1); the Team models' grants (step 9); and the Splunk procedure's
-    TD8 acceptance and go-live item 6, which apply to each Team model.
+*This is a default, not a lock.* A member of both groups can bring the two sets into one chat: in the chat's tool menu, with both models at once, by a link that ticks tools, or by changing the model of a chat. Text from one system can then steer the tools of the other. They only read, and only what the member may read anyway. Tell
+members to keep to one Team model in a chat.
+
+*From one gateway to two, or back,* the model ids change at that deploy, so repeat step 9 for the new ids; while both are on, every `airgap:deploy` prints them. A chat with an old id opens on the default model and keeps its tool answers, which the next model reads: tell members to start new chats. When an old id comes back, so do its
+tools and grants: check them.
 
 <a id="zos-read-deploy"></a>
 ## Read-only z/OS dataset reads: the FTP bridge (ADR-0012)
