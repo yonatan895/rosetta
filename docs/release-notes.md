@@ -4496,3 +4496,10 @@ Nothing is removed from the extension surface.
 - Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this. Without `hlasm` in the list no such program runs.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A C or PL/I program that speaks of REXX is no example of REXX (proposed 2026-12-25)
+
+- With `ANSWER_SCRIPT_PLACES_ENABLED` on, such a program from a manual could stand in the prompt as an example of REXX. It is passed over now.
+- You do nothing. With the key off, as shipped, nothing changes.
+
+Nothing is removed from the extension surface.

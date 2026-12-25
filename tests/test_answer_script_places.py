@@ -444,6 +444,34 @@ _HLASM = """COPYIT   CSECT
 SAVE     DS    18F
          LTORG ,"""
 _C = "int main(void)\n{\n  puts(\"done\");\n  return 0;\n}"
+_CALLS_REXX = {
+    "C": """/* Calls a REXX exec from C. */
+int main(void)
+{
+  int rc;
+  char *name;
+  name = "HELLO";
+  rc = 0;
+  total = 1;
+  if (name == 0)
+    return 8;
+  rc = run(name);
+  total = total + rc;
+  return rc;
+}""",
+    "PL/I": """/* Calls a REXX exec from PL/I. */
+CALLER: PROCEDURE OPTIONS(MAIN);
+  DCL NAME CHAR(8);
+  NAME = 'HELLO';
+  RC = 0;
+  TOTAL = 1;
+  CALL RUN(NAME, RC);
+  TOTAL = TOTAL + RC;
+  IF RC > 0 THEN DO;
+    TOTAL = 0;
+    RETURN;
+  END CALLER;""",
+}
 
 
 @pytest.mark.parametrize(("language", "text", "whole"), [
@@ -452,7 +480,10 @@ _C = "int main(void)\n{\n  puts(\"done\");\n  return 0;\n}"
     ("REXX", _REXX.replace("end\n", ""), False), ("HLASM", _HLASM.replace("BR    14", "B     NEXT"), False),
     ("C", _C.removesuffix("}"), False), ("C", _C.replace("puts", "std::puts"), False),
     ("REXX", _REXX.replace("total = 1", "..."), False),
-], ids=["job", "exec", "module", "program", "lines-torn", "block-open", "no-return", "brace-open", "c++", "part-left-out"])
+    ("REXX", _CALLS_REXX["C"], False), ("REXX", _CALLS_REXX["PL/I"], False),
+    ("REXX", f"{_REXX}\nadd: procedure expose total\n  total = total + 1\n  return total", True),
+], ids=["job", "exec", "module", "program", "lines-torn", "block-open", "no-return", "brace-open", "c++", "part-left-out",
+        "c-about-rexx", "pl1-about-rexx", "exec-with-a-procedure"])
 def test_only_a_whole_script_of_the_language_is_an_example(language, text, whole):
     assert script_places.is_whole_example(language, f"An original example:\n{text}\nIt ends here.") is whole
 
