@@ -8,8 +8,10 @@ mechanical tree/run/sign/stub plumbing lives here.
 from __future__ import annotations
 
 import base64
+import contextlib
 import gzip
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -17,7 +19,9 @@ import re
 import shutil
 import subprocess
 import tarfile
+from collections.abc import Mapping
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -37,6 +41,20 @@ def system_path(*front: str | os.PathLike[str], system_dirs: tuple[str, ...] = S
         if interpreter is not None:
             dirs.append(os.path.dirname(interpreter))
     return os.pathsep.join(dirs)
+
+
+def run_main(script: str, *args: str, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+    """What `python3 scripts/airgap/SCRIPT ARGS` gives under this environment, without its process: for the
+    scripts whose `main` reads only its arguments and the environment. The stage tests start them for real."""
+    main = importlib.import_module(f"scripts.airgap.{script.removesuffix('.py')}").main
+    out, err = io.StringIO(), io.StringIO()
+    with (mock.patch.dict(os.environ, env, clear=True), contextlib.chdir(REPO),
+          contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+        try:
+            code = main(list(args))
+        except SystemExit as stop:
+            code = stop.code
+    return subprocess.CompletedProcess([script, *args], code, out.getvalue(), err.getvalue())
 
 
 def set_openwebui_pin(tree: Path, digest: str) -> None:

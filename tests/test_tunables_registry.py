@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -26,7 +25,7 @@ from scripts.airgap import config_tool, operator_keys, tunables
 
 from rosetta import limits
 from rosetta.config import Settings
-from tests.helpers_airgap import make_bin_tree, system_path
+from tests.helpers_airgap import make_bin_tree, run_main, system_path
 
 REPO = Path(__file__).resolve().parent.parent
 CHART = REPO / "charts" / "rosetta"
@@ -188,9 +187,8 @@ def agent_reads(monkeypatch: pytest.MonkeyPatch, entry: tunables.Tunable, text: 
 
 
 def run_tool(script: str, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    """One operator script as the bastion runs it (`python3 -I`)."""
-    return subprocess.run([sys.executable, "-I", str(AIRGAP / script), *args], env={**BASE, **env}, cwd=REPO,
-                          capture_output=True, text=True, check=False)
+    """One operator script with these settings and no others."""
+    return run_main(script, *args, env={**BASE, **env})
 
 
 def helm_template(values: Path, *extra: str) -> subprocess.CompletedProcess[str]:
