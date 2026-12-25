@@ -1699,7 +1699,7 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 - *However a name is written* (proposed 2026-12-25). A name leaves the language open in any case, in the plural and beside any sign or
   Hebrew prefix, as long as no other letter and no digit touches it: `C/C++`, "(rexx)", "in c", "our JCLs", `ה"REXX"`, `MY.JCL.LIB`. A
   C that stands alone counts as the language, so "a job in class C" is left open too. To take a language the reading is stricter: a
-  name that stands only beside such a sign ("a script (REXX)") and a small c ("a program in c") are not taken.
+  name that stands only beside such a sign ("a script (REXX)") is not taken, nor is a small c behind "in" ("a program in c").
 - *Negation.* One language alone is left open too when a word such as "no", "not", "without", "instead", `לא`, `אל`, `בלי` or `במקום`
   stands directly before it ("not in REXX"). No other negation is read: "I am not good at REXX. Write an exec" is REXX.
 - *Still read wrong* (accepted 2026-12-25). The program counts names and does not read what is said of them, so the places can be those of
