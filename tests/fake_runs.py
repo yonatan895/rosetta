@@ -6,12 +6,15 @@ program of a run reads or changes.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
+from rosetta.goals.place import NOT_KNOWN
 
 LANGUAGES = [{"name": "awk", "title": "AWK", "about": "- awk -f, with the input on standard input and the output on standard output."},
              {"name": "sh", "title": "SH", "about": "- sh, with the same input and output. The argument is $1."}]
@@ -29,6 +32,8 @@ class Stand:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.console.touch()
         self.refuse: dict[str, Any] | None = None  # what every call answers instead
+        self.refused = 0
+        self.lose = 0  # of how many more runs no end is found
         self.asked: list[tuple[str, str]] = []
         self.app = FastAPI()
         for method, path, answer in (("POST", "/runs", self.start), ("POST", "/runs/look", self.look), ("DELETE", "/runs/{run}", self.delete),
@@ -41,6 +46,7 @@ class Stand:
 
     async def _sent(self, request: Request) -> tuple[Path, dict[str, Any]] | JSONResponse:
         if self.refuse:
+            self.refused += 1
             return JSONResponse(self.refuse, status_code=503)
         run = await request.json()
         self.asked.append((request.url.path, run["id"]))
@@ -65,9 +71,12 @@ class Stand:
             return JSONResponse({"code": "other_run", "message": "another run"}, status_code=409)
         if not (home / "begun").exists():
             language = next(file["language"] for file in run["files"] if file["name"] == run["start"])
-            subprocess.Popen(["sh", "-c", _JOB, "job", *(["awk", "-f"] if language == "awk" else ["sh"]), run["start"], run["argument"]],
-                             cwd=home, start_new_session=True, env={"PATH": "/usr/bin:/bin", "ID": run["id"], "CONSOLE": str(self.console)})
+            self._begin(home, run, ["awk", "-f"] if language == "awk" else ["sh"])
         return JSONResponse({"id": run["id"], "job": self._job(run["id"])}, status_code=202)
+
+    def _begin(self, home: Path, run: dict[str, Any], how: list[str]) -> None:
+        subprocess.Popen(["sh", "-c", _JOB, "job", *how, run["start"], run["argument"]], cwd=home, start_new_session=True,
+                         env={"PATH": "/usr/bin:/bin", "ID": run["id"], "CONSOLE": str(self.console)})
 
     def _job(self, run: str) -> dict[str, str]:
         return {"name": f"DEMO{run[-4:]}", "number": f"JOB{sum(map(ord, run)) % 100000:05d}"}
@@ -80,6 +89,9 @@ class Stand:
         answer = {"id": run["id"], "job": self._job(run["id"])}
         if not (home / "code").exists():
             return answer | {"state": "running" if (home / "begun").exists() else "waiting", "evidence": None}
+        if self.lose:
+            self.lose -= 1
+            return answer | {"state": "not_known", "evidence": NOT_KNOWN}
         code, said = int((home / "code").read_text()), (home / "said").read_text().splitlines()[:40]
         kind = "refused" if any("syntax error" in line for line in said) else "abnormal" if code > 128 else "ended"
         return answer | {"state": "done", "evidence": {
@@ -96,7 +108,7 @@ class Stand:
         home = self.folder / run
         if (home / "begun").exists() and not (home / "code").exists():
             return {"gone": False, "left": [run]}
-        subprocess.run(["rm", "-rf", str(home)], check=True)
+        shutil.rmtree(home, ignore_errors=True)
         left = sorted(one.name for one in self.folder.iterdir() if not (one / "run.json").exists())
         return {"gone": not left, "left": left}
 

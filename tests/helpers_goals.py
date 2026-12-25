@@ -76,7 +76,7 @@ WAY = (*PROPOSES, line(WRONG, RUN), line(call("run_test", {"test": "two keys"}))
 class Script:
     """The model. Which line comes next follows from what it is sent, as with a real one: a request that is made again gets the same."""
 
-    def __init__(self, *lines: Mapping[str, Any], second: Sequence[str] = (SECOND,)) -> None:
+    def __init__(self, *lines: Mapping[str, Any] | Callable[[], Mapping[str, Any]], second: Sequence[str] = (SECOND,)) -> None:
         self.lines, self.second = lines, list(second)
         self.sent: list[str] = []  # in the conversation, not to the second writer
         self.heard: list[str] = []  # by the second writer
@@ -93,7 +93,8 @@ class Script:
         self.may.append(may_call)
         if messages[-1]["content"] == texts.HANDOVER:
             return Reply({"content": "MY NOTE"})
-        line_ = self.lines[min(self.said(messages), len(self.lines) - 1)]
+        found = self.lines[min(self.said(messages), len(self.lines) - 1)]
+        line_ = found() if callable(found) else found
         if not may_call:
             return Reply({"content": line_["text"] or "That is all."}, prompt_tokens=line_.get("size", 1000), answer_tokens=10)
         return Reply({"content": line_["text"], "reasoning_content": "because", "tool_calls": line_["calls"]}, line_.get("cut", False),
@@ -101,6 +102,17 @@ class Script:
 
     def said(self, messages: Sequence[Message]) -> int:
         return sum(one["role"] == "assistant" for one in messages)
+
+
+class Zowe:
+    """The reads of a z/OS connector: every data set holds the lines that `text` gives at that moment."""
+
+    def __init__(self, text: Callable[[], str]) -> None:
+        self.text, self.asked = text, []  # type: Callable[[], str], list[Mapping[str, str]]
+
+    def call_tool(self, name: str, arguments: Mapping[str, str], timeout_s: float | None = None, **_caller: Any) -> dict[str, Any]:
+        self.asked.append(arguments)
+        return {"content": [{"type": "text", "text": self.text()}]}
 
 
 async def search(query: str) -> Sequence[Mapping[str, Any]]:
@@ -115,7 +127,8 @@ class Rig:
 
     def __init__(self, folder: Path, model: Script, limits: Limits | None = None, clients: LiveClients | None = None,
                  catalogue: Sequence[str] = (), log: Log | None = None, **settings: Any) -> None:
-        self.log, self.model, self.stand = log or Log(str(folder / "goals.db")), model, Stand(folder)
+        self.model, self.stand = model, Stand(folder)
+        self.log = log or Log(str(folder / "goals.db"))
         self.settings = Settings(_env_file=None, zos_systems=json.dumps(SYSTEMS), **{"zos_tool_groups": "ops", **settings})
         self.sources = Sources(self.settings, clients or LiveClients(), tuple(catalogue), search)
         self.client = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.stand.app))
