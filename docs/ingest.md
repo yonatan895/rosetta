@@ -710,8 +710,9 @@ A changed file replaces exactly the revisions that the inventory names for its p
   without it a run adds revisions and replaces none.
 - The revision being written is replaced under every `doc_id`, because other extraction rules can
   read another number from the same bytes.
-- Another revision of the same `doc_id` stays when a marker verifies it, and then stops the switch
-  until `--retire-doc` names it. Points without such a marker are what a crash left and are deleted.
+- Another revision of the same `doc_id` stays when a marker verifies it, and then stops the switch.
+  To drop it, [remove the recorded build](#unpublished-build) and run with `--retire-doc` for it.
+  Points without such a marker are what a crash left and are deleted.
 
 **After a lost progress file** a document that now has other labels has no lineage, so its old
 revision stops the switch. Restore the file if a copy exists. Otherwise [remove the recorded
