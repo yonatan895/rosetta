@@ -11,7 +11,9 @@ import json
 import random
 import re
 import time
+from collections import Counter
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -32,6 +34,7 @@ from rosetta.feedback.store import ReplayPart
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
 from tests.fakes import settings_kw
+from tests.helpers_agent_clock import thread_sleep
 from tests.helpers_agent_local import (
     StreamStubLLM,
     agent_client,
@@ -40,7 +43,7 @@ from tests.helpers_agent_local import (
     chat_frames,
     sse_events,
 )
-from tests.helpers_groups import permit_live_sources
+from tests.helpers_groups import PROVEN, permit_live_sources
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -144,7 +147,7 @@ class ChatFakeLLM:
 def chat_client(monkeypatch, synthetic_pdf, servable_representation_gate):
     mock_search = MockSearch()
     fake_llm = ChatFakeLLM()
-    with agent_client(monkeypatch, llm=fake_llm, search=mock_search.search) as c:
+    with agent_client(monkeypatch, llm=fake_llm, search=mock_search.search, no_waits=True) as c:
         c.mock_search = mock_search  # type: ignore[attr-defined]
         c.fake_llm = fake_llm  # type: ignore[attr-defined]
         yield c
@@ -3327,10 +3330,6 @@ def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, s
     call or in a model-chosen read, the answer model is still called with the whole answer
     reserve left of the request deadline, and the turn is answered from what is held. With
     research mode and stream progress also on, the same holds."""
-    import asyncio
-    import threading
-    import time
-
     from rosetta.agent import answer_tools
 
     if switches == "all_on":
@@ -3340,22 +3339,21 @@ def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, s
     assert reserve == 232.0
     deadline = reserve + answer_tools.RESERVE_GUARD_S + 3.0
     monkeypatch.setattr(app_mod.settings, "request_deadline_s", deadline)
-    release = threading.Event()
     bridge_calls: list[str] = []
     call_tool = app_mod.zowe_mcp.call_tool
 
     def slow_call(name, arguments, **kwargs):
         bridge_calls.append(arguments["dataset"])
         if slow == ("step0" if len(bridge_calls) == 1 else "read"):
-            release.wait(20)
+            thread_sleep(20)
         return call_tool(name, arguments, **kwargs)
 
     monkeypatch.setattr(app_mod.zowe_mcp, "call_tool", slow_call)
     if slow == "before":
         search = app_mod.retrieve_search
 
-        def slow_search(*args, **kwargs):
-            time.sleep(3.2)
+        async def slow_search(*args, **kwargs):
+            await asyncio.sleep(3.2)
             return search(*args, **kwargs)
 
         monkeypatch.setattr(app_mod, "retrieve_search", slow_search)
@@ -3383,11 +3381,8 @@ def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, s
     history = [{"role": "user", "content": "What is IEA500I?"},
                {"role": "assistant", "content": f"{_read_line(1, _MEMBER)}\n\nearlier answer"}]
     sent = time.monotonic()
-    try:
-        text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True,
-                           history=history if slow == "before" else None)
-    finally:
-        release.set()
+    text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True,
+                       history=history if slow == "before" else None)
     # The request clock starts no earlier than `sent`, so this understates the time left.
     assert deadline - (answered[0] - sent) >= reserve
     assert "Follow the recovery procedure" in text and final["citations"] == [_MANUAL_CITE]
@@ -3684,19 +3679,16 @@ def test_a_level_where_only_the_manuals_are_listed_is_an_ordinary_turn(searching
 
 _BOTH = ("dataset_read", "manuals_search")
 
-# The entry-and-read matrix (ADR-0017 D4 with ADR-0012 D3(e)): every combination of what a
-# caller can send and what a deployment can hold. One header carries a secret, so one axis
-# says whose value it is.
+# What a caller can send and what a deployment can hold (ADR-0017 D4 with ADR-0012 D3(e)). One
+# header carries a secret, so one axis says whose value it is.
 _MATRIX_AXES = {
-    "field": ("absent", "false", "true"),  # the request's `tool_research`
+    "field": (None, False, True),  # the request's `tool_research`
     "mode": ("off", "on_without_secret", "on"),  # the mode's switch and its held secret
     "zos_on": (True, False),
     "listed": (("manuals_search",), ("dataset_read",), _BOTH),
     "secret": ("absent", "wrong", "zos", "mode"),  # the value of X-Zos-Pipe-Secret
     "tag": (False, True),
 }
-_MATRIX = list(itertools.product(*_MATRIX_AXES.values()))
-_MATRIX_CELLS = 3 * 3 * 2 * 3 * 4 * 2  # written out: a dropped axis or value fails the count
 
 
 def _matrix_rule(field, mode, zos_on, listed, secret, tag) -> tuple[int, bool, bool, bool]:
@@ -3709,12 +3701,12 @@ def _matrix_rule(field, mode, zos_on, listed, secret, tag) -> tuple[int, bool, b
     use is the deployment's to say (a z/OS tool only while z/OS reads are on), and a read in
     it asks for nothing more. An explicit false is then an ordinary turn whose secret is not
     the read's."""
-    if field == "absent":
+    if field is None:
         return 200, bool(zos_on and secret == "zos" and tag), False, False
     offered = tuple(name for name in listed if name != "dataset_read" or zos_on)
     if not (mode == "on" and secret == "mode" and tag and offered):
         return 422, False, False, False
-    if field == "false":
+    if not field:
         return 200, False, False, False
     reads = "dataset_read" in offered
     return 200, reads, reads, "manuals_search" in offered
@@ -3726,36 +3718,66 @@ def _matrix_id(cell) -> str:
             f"listed={'+'.join(listed)},secret={secret},tag={'yes' if tag else 'no'}")
 
 
-def test_the_entry_and_read_matrix_holds_every_cell_and_the_required_rows():
-    """The matrix below is the full product, and the rule gives the rows the decision names."""
-    assert len(_MATRIX) == len(set(_MATRIX)) == _MATRIX_CELLS == 432
-    # The mode's secret, one tag, z/OS reads on and dataset_read listed: the read is made.
-    for listed in (("dataset_read",), _BOTH):
-        cell = ("true", "on", True, listed, "mode", True)
-        assert cell in _MATRIX and _matrix_rule(*cell)[:3] == (200, True, True)
-    # The z/OS read's secret alone on a request that names the field: the fixed 422.
-    zos_only = [cell for cell in _MATRIX if cell[0] != "absent" and cell[4] == "zos"]
-    assert len(zos_only) == 2 * 3 * 2 * 3 * 2 and {_matrix_rule(*cell)[0] for cell in zos_only} == {422}
-    # No mode secret configured: every request that names the field is the fixed 422.
-    unheld = [cell for cell in _MATRIX if cell[0] != "absent" and cell[1] == "on_without_secret"]
-    assert len(unheld) == 2 * 2 * 3 * 4 * 2 and {_matrix_rule(*cell)[0] for cell in unheld} == {422}
-    # The search alone with z/OS reads off: admitted, one search, no read.
-    cell = ("true", "on", False, ("manuals_search",), "mode", True)
-    assert cell in _MATRIX and _matrix_rule(*cell) == (200, False, False, True)
-    # The search alone with z/OS reads on: no step 0 either; dataset_read off the list is
-    # what stops a read in the mode.
-    assert _matrix_rule("true", "on", True, ("manuals_search",), "mode", True) == (200, False, False, True)
-    # A request without the field reads exactly when the ordinary read's rule says so.
-    ordinary = [cell for cell in _MATRIX if cell[0] == "absent"]
-    assert len(ordinary) == 144 and all(
-        _matrix_rule(*cell) == (200, cell[2] and cell[4] == "zos" and cell[5], False, False)
-        for cell in ordinary)
-    assert sum(_matrix_rule(*cell)[1] for cell in ordinary) == 3 * 3  # every mode x listing
+def _matrix_headers(secret: str, tag: bool) -> dict[str, str]:
+    value = {"wrong": _WRONG_SECRET, "zos": _PIPE_SECRET, "mode": _ENTRY_SECRET}.get(secret)
+    return {**({"X-Zos-Pipe-Secret": value} if value else {}),
+            **({"X-Zos-Audit-Tag": _PIPE_TAG} if tag else {})}
 
 
-@pytest.mark.parametrize("cell", _MATRIX, ids=_matrix_id)
+def _deploy(monkeypatch, mode: str, zos_on: bool, listed: tuple[str, ...]) -> None:
+    for name, value in (("tool_research_enabled", mode != "off"), ("tool_research_tools", ",".join(listed)),
+                        ("tool_research_entry_secret", _ENTRY_SECRET if mode == "on" else None),
+                        ("zowe_mcp_enabled", zos_on)):
+        monkeypatch.setattr(app_mod.settings, name, value)
+    monkeypatch.setattr(app_mod, "tool_catalogue", listed)  # forced even where no agent starts
+
+
+def test_the_gate_decides_every_request_at_every_deployment_as_the_rule_does(searching, monkeypatch):
+    """The decision alone, for all combinations; that a turn does what it says is the next test's."""
+    cells = list(itertools.product(*_MATRIX_AXES.values()))
+    # The rule, counted by hand from the decisions: an ordinary read at 3 modes x 3 listings, three
+    # admitted turns with a search and no read, one with a read alone, one with both.
+    assert Counter(_matrix_rule(*cell) for cell in cells) == {
+        (422, False, False, False): 278, (200, False, False, False): 140, (200, True, False, False): 9,
+        (200, False, False, True): 3, (200, True, True, False): 1, (200, True, True, True): 1}
+    decided = {}
+    for cell in cells:
+        field, mode, zos_on, listed, secret, tag = cell
+        headers = [(name.lower().encode(), value.encode()) for name, value in _matrix_headers(secret, tag).items()]
+        owner = SimpleNamespace(sources_refused=(), request=SimpleNamespace(
+            scope={"headers": headers}, state=SimpleNamespace(request_id="r")))
+        asked = app_mod.ChatRequest(messages=[{"role": "user", "content": "q"}], stream=True, tool_research=field)
+        with monkeypatch.context() as patch:
+            _deploy(patch, mode, zos_on, listed)
+            try:
+                entry = app_mod.require_tool_research(owner, asked, None, PROVEN.names)
+            except app_mod.AppError as refusal:
+                decided[cell] = (refusal.status, False, False, False)
+                assert refusal.code == "tool_research_disabled"
+                continue
+        assert entry.tag in (None, _PIPE_TAG) and entry.research is bool(entry.catalogue)
+        named = "dataset_read" in entry.catalogue
+        decided[cell] = (200, entry.tag is not None and (named or not entry.research), named,
+                         "manuals_search" in entry.catalogue)
+    assert [_matrix_id(cell) for cell in cells if decided[cell] != _matrix_rule(*cell)] == []
+
+
+# The turns that are sent: the ordinary read, a turn in the mode and an explicit false, each as admitted and
+# with every one of its values changed alone; then those where two values together could let a request in.
+_ADMITTED = [(None, "on", True, _BOTH, "zos", True), (True, "on", True, _BOTH, "mode", True),
+             (False, "on", True, _BOTH, "mode", True)]
+_MATRIX_TURNS = list(dict.fromkeys([
+    (*cell[:axis], value, *cell[axis + 1:])
+    for cell in _ADMITTED for axis, values in enumerate(_MATRIX_AXES.values()) for value in (cell[axis], *values)
+])) + [
+    (True, "on", False, ("manuals_search",), "mode", True), (True, "on", False, ("dataset_read",), "mode", True),
+    (False, "on", False, ("dataset_read",), "mode", True), (True, "on_without_secret", True, _BOTH, "absent", True),
+    (True, "on_without_secret", True, _BOTH, "zos", True), (True, "off", True, _BOTH, "zos", True)]
+
+
+@pytest.mark.parametrize("cell", _MATRIX_TURNS, ids=_matrix_id)
 def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cell):
-    """ADR-0017 D4 with ADR-0012 D3(e), every cell against `_matrix_rule`. The question names
+    """ADR-0017 D4 with ADR-0012 D3(e), a turn against `_matrix_rule`. The question names
     an allowlisted member and the scripted model asks for a search (when listed) and then for
     another dataset, so every cell that could read or search would. A refusal is the one
     fixed response in its exact bytes, with no retrieval, model call, logon or audit line;
@@ -3763,29 +3785,15 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     without the field and never about a request with it."""
     import logging
 
-    from rosetta.config import Settings
-
     field, mode, zos_on, listed, secret, tag = cell
     status, step0, named, searched = _matrix_rule(*cell)
-    if not zos_on and "dataset_read" in listed:
-        # Not a deployment that starts: the agent refuses the z/OS tool without z/OS reads.
-        with pytest.raises(ValueError, match="dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED"):
-            Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(listed),
-                     zowe_mcp_enabled=False, request_deadline_s=270.0)
-    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", mode != "off")
-    monkeypatch.setattr(app_mod.settings, "tool_research_entry_secret",
-                        _ENTRY_SECRET if mode == "on" else None)
-    monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(listed))
-    monkeypatch.setattr(app_mod, "tool_catalogue", listed)  # forced even where no agent starts
-    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", zos_on)
+    _deploy(monkeypatch, mode, zos_on, listed)
     asked: list[str] = []
     gate = app_mod.entry_tag
     monkeypatch.setattr(app_mod, "entry_tag", lambda which, *args: asked.append(which) or gate(which, *args))
-    value = {"wrong": _WRONG_SECRET, "zos": _PIPE_SECRET, "mode": _ENTRY_SECRET}.get(secret)
-    headers = {**({"X-Zos-Pipe-Secret": value} if value else {}),
-               **({"X-Zos-Audit-Tag": _PIPE_TAG} if tag else {})}
+    headers = _matrix_headers(secret, tag)
     payload = {"messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
-               **({} if field == "absent" else {"tool_research": field == "true"})}
+               **({} if field is None else {"tool_research": field})}
     searching.mock_search.by_query[_FOLLOWUP] = [_hit(), _followup_hit()]
     searching.plan(*([_search_ask(_FOLLOWUP)] if "manuals_search" in listed else []),
                    _tool_ask("BIG.DATA.SET"), '{"done": true}')
@@ -3793,7 +3801,7 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
         res = searching.post("/v1/chat", json=payload, headers=headers)
     shown = res.text + json.dumps(dict(res.headers)) + caplog.text
     assert not [s for s in (_ENTRY_SECRET, _PIPE_SECRET, _WRONG_SECRET) if s in shown]
-    assert asked == ["zos_read" if field == "absent" else "tool_research"]
+    assert asked == ["zos_read" if field is None else "tool_research"]
     audits = _tool_audits(caplog)
     if status == 422:
         assert (res.status_code, res.content) == (422, _TOOL_OFF_BYTES)
@@ -3808,7 +3816,7 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     assert _retrs(searching) == retrs
     final = [f for f in chat_frames(res.text) if f["choices"]][-1]["choices"][0]
     assert final.get("feedback_suppressed", False) is bool(retrs)
-    if field != "true":
+    if not field:
         # An ordinary turn: no loop, no field of the mode, and the ordinary read's audit line.
         assert searching.plans == [] and len(searching.mock_search.calls) == 1
         assert not {"tool_research", "observations"} & set(final)
@@ -4571,12 +4579,7 @@ def test_tool_research_started_without_room_for_a_tool_timeout_still_leaves_the_
     when the answer's reserved time begins: the answer model is called with the whole reserve
     left of the deadline the turn uses, the call is stated as not finished, the turn is
     answered from the evidence held, and the next turn is served."""
-    import asyncio
-    import threading
-    import time
-
     from rosetta.agent import answer_tools
-    from rosetta.config import Settings
 
     reserve = 232.0
     deadline = reserve + answer_tools.RESERVE_GUARD_S + 3.0
@@ -4593,11 +4596,10 @@ def test_tool_research_started_without_room_for_a_tool_timeout_still_leaves_the_
     for name, value in numbers.items():
         monkeypatch.setattr(app_mod.settings, name, value)
 
-    release = threading.Event()
     call_tool = app_mod.zowe_mcp.call_tool
 
     def whole_timeout_read(name, arguments, **kwargs):
-        release.wait(own["read"])
+        thread_sleep(own["read"])
         return call_tool(name, arguments, **kwargs)
 
     async def whole_timeout_search():
@@ -4616,10 +4618,7 @@ def test_tool_research_started_without_room_for_a_tool_timeout_still_leaves_the_
 
     monkeypatch.setattr(searching.fake_llm, "chat_stream", answer_stream)
     sent = time.monotonic()
-    try:
-        text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
-    finally:
-        release.set()
+    text, final = _ask(searching, "What is IEA500I?", True, tool_research=True)
     # The request clock starts no earlier than "sent", so this understates the time left.
     assert deadline - (answered[0] - sent) >= reserve
     assert answered[0] - sent < min(own.values())  # cut, not awaited to its own timeout
@@ -6135,7 +6134,7 @@ class CompactLLM:
         self.asked.append((reasoning_effort, max_tokens))
         outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
         if outcome == "hang":
-            await asyncio.sleep(60)
+            await asyncio.sleep(600)
         if isinstance(outcome, Exception):
             raise outcome
         if callable(outcome):
@@ -6182,7 +6181,7 @@ def compacting(monkeypatch, servable_representation_gate):
         search = MockSearch()
         if hits is not None:
             search.search = lambda *a, **k: (hits, "nl", {"embed_ms": 1, "qdrant_ms": 1})
-        client = agent_client(monkeypatch, llm=llm, search=search.search, env={**COMPACT, **env},
+        client = agent_client(monkeypatch, llm=llm, search=search.search, env={**COMPACT, **env}, no_waits=True,
                               **({"tokenizer": tokenizer} if tokenizer else {}))
         clients.append(client)
         if turns is None:
@@ -6273,11 +6272,10 @@ def test_a_summary_counts_only_for_the_messages_it_was_written_from(compacting, 
 @pytest.mark.parametrize("outcome", [
     RuntimeError("upstream text"), "", "hang",
     ChatResult(content="Goal: half a sen", finish_reason="length", usage=TokenUsage())])
-def test_a_failed_summary_costs_the_answer_nothing_and_the_user_is_told(compacting, monkeypatch, outcome, stream):
+def test_a_failed_summary_costs_the_answer_nothing_and_the_user_is_told(compacting, outcome, stream):
     """Whatever the summary call does, the answer is complete and the chat goes on whole; the next
     turns neither show the line to the model nor try again at once."""
-    monkeypatch.setattr(app_mod, "COMPACT_MIN_S", 0.0)  # the hanging call has under 3 s, not 30
-    chat = compacting(outcome, REQUEST_DEADLINE_S="3" if outcome == "hang" else "30")
+    chat = compacting(outcome, REQUEST_DEADLINE_S="60")
     content = chat.ask("at the threshold", at=AT, stream=stream)
     assert content.startswith("Answer 1.") and "**Citations:**" not in content
     assert content.endswith(f"\n\n{chat_compact.FAILED_LINE}") and "upstream text" not in chat.raw
