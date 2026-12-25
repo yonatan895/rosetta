@@ -35,10 +35,10 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
   (with `--stream`) a successful terminal SSE event; reasoning-only and
   length-finished output fail.
 - The final banner differs: `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed`
-  when ingestion ran, `PIPELINE STAGES COMPLETE: deployment and smoke passed; ingest NOT RUN`
-  when it did not. The second needs a published generation: before the first publish,
-  `/v1/search` answers `503 representation_unavailable` and the smoke stage fails, so a
-  first install runs the pipeline with `CORPUS_PVC`.
+  when ingestion ran, `PIPELINE STAGES COMPLETE: deployment passed; ingest NOT RUN; the smoke's report is above`
+  (proposed 2026-12-25) when it did not. Before the first publish `/v1/search` answers
+  `503 representation_unavailable`, so the smoke stage does not search: its report says
+  `SKIPPED` and names the ingest command, and nothing is accepted yet.
 
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
 `/healthz` check covers Qdrant and embedding connectivity and the served

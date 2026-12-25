@@ -662,9 +662,9 @@ sh scripts/tools/run-task.sh airgap:pipeline
 CORPUS_PVC=my-corpus-pvc sh scripts/tools/run-task.sh airgap:pipeline
 ```
 
-On a first install give it `CORPUS_PVC`: its smoke stage always searches, and until
-the first publish `/v1/search` answers `503 representation_unavailable`, so a run
-without ingest fails at smoke (`search request failed`).
+On a first install give it `CORPUS_PVC`: until the first publish `/v1/search` answers
+`503 representation_unavailable`, so in a run without ingest the smoke stage does not search.
+It reports `Status: INFRASTRUCTURE READY (Corpus not yet ingested)`, which is no acceptance.
 The pipeline probes configured legs before ingest, but its built-in probe does
 not request the stricter streaming check. For first production acceptance use
 the modular sequence below so `--require-reasoning --stream` passes before ingest.
@@ -740,8 +740,8 @@ Acceptance Criteria:
   namespace ([dev kit runbook](runbooks/devkit-windows.md)), the list also holds its
   `mfr-bastion-work` claim.
 - Before the first ingest the checks are these, the gateway probe and `/healthz`
-  (`200`, `"representation": "empty"`). `airgap:smoke` fails until the
-  first publish and belongs after `airgap:ingest`.
+  (`200`, `"representation": "empty"`). `airgap:smoke` does not search until the
+  first publish (it says `SKIP: nothing ingested yet`) and belongs after `airgap:ingest`.
 - Security Context: running unprivileged under `restricted-v2` SCC.
 
 ### 4.4.1 Tracing (active by default)
@@ -771,7 +771,7 @@ pack; the optional Open WebUI pins are skipped while `sha256:PENDING`), so the
 default-on path works in a disconnected install. The endpoint may be given
 with or without the `/v1/traces` path — the agent accepts both.
 `sh scripts/tools/run-task.sh airgap:smoke` proves a `v1.search` span landed before reporting
-acceptance (a published generation whose search finds no hits reports tracing `SKIPPED (nothing ingested — no request traced yet)`, so trace arrival is not verified; before the first publish the search is refused and smoke fails). With no manual env, smoke queries `http://openobserve:5080` and reads
+acceptance (before the first publish, and for a published generation whose search finds no hits, it reports tracing `SKIPPED (nothing ingested — no request traced yet)`, so trace arrival is not verified). With no manual env, smoke queries `http://openobserve:5080` and reads
 the credentials from the `openobserve-credentials` Secret at run time (never
 printed); `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` override.
 

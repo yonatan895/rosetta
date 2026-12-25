@@ -160,7 +160,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
 elif [ "$INGEST_PERFORMED" -eq 1 ]; then
     echo "   PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed"
 else
-    echo "   PIPELINE STAGES COMPLETE: deployment and smoke passed; ingest NOT RUN"
+    echo "   PIPELINE STAGES COMPLETE: deployment passed; ingest NOT RUN; the smoke's report is above"
 fi
 echo "   Full application/release acceptance remains separate: docs/live-stack.md"
 echo "================================================================================"
