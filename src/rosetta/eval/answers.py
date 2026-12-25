@@ -1028,12 +1028,6 @@ def _fetch_pool(client: Any, query: str, limit: int = 8) -> list[dict[str, Any]]
         return None
 
 
-def chat_answer_body(content: str, terminal: dict[str, Any]) -> str | None:
-    """The judged answer body of a chat stream (see `chat_answer_parts`)."""
-    parts = chat_answer_parts(content, terminal)
-    return None if parts is None else parts[0]
-
-
 def chat_model_text(content: str, citations: list[str]) -> str:
     """The model's raw output of a chat stream: its deltas without the validated
     `**Citations:**` list the agent appends after them, its excerpt numbers as it wrote them."""
