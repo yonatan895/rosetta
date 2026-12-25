@@ -4456,5 +4456,10 @@ Nothing is removed from the extension surface.
 
 - **Check first:** if `airgap.env` names `ARGOCD_PROJECT`, remove the line. The deploy refuses it before any change.
 - Every deploy goes through Helm, as before. The next one takes Argo CD's annotations off the kept volume claims; volumes and data stay.
+- A bundle no longer holds `charts-image.tar`.
+- For the GitLab fork: `python3 -I scripts/gap_codeowners.py refresh` after the import.
 
 - removed `airgap_env_keys:ARGOCD_PROJECT`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `bundle_layout:member charts-image.tar`; retired by ADR-0009
+- removed `bundle_layout:manifest charts_digest`; retired by ADR-0009
+- removed `bundle_layout:manifest charts_config_digest`; retired by ADR-0009

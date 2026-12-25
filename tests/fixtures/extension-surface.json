@@ -778,8 +778,6 @@
       "manifest app_registry",
       "manifest chart",
       "manifest chart_sha256",
-      "manifest charts_config_digest",
-      "manifest charts_digest",
       "manifest date",
       "manifest gap_base",
       "manifest gap_issue",
@@ -824,7 +822,6 @@
       "member app-agent-{IMAGE_SHA}.tar",
       "member app-ingest-{IMAGE_SHA}.tar",
       "member bootstrap.sh",
-      "member charts-image.tar",
       "member openobserve-image.tar",
       "member openwebui-image.tar",
       "member openwebui-proxy-image.tar",
@@ -882,9 +879,12 @@
     ],
     "gap_paths": [],
     "bundle_layout": [
+      "manifest charts_config_digest",
+      "manifest charts_digest",
       "manifest oauth_proxy",
       "manifest oauth_proxy_config_digest",
       "manifest oauth_proxy_digest",
+      "member charts-image.tar",
       "member oauth-proxy-image.tar"
     ]
   }

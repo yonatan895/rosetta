@@ -35,7 +35,6 @@ GAP_FIELDS: tuple[str, ...] = ("gap_base", "gap_issue", "gap_tag", "gap_tree")
 OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = (
     "openwebui-image.tar",
     "openwebui-proxy-image.tar",
-    "charts-image.tar",
 )
 # The bundle's members in the order pack.sh signs them; the optional images sit between the two.
 _MEMBERS_BEFORE_OPTIONAL: tuple[str, ...] = (

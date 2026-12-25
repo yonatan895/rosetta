@@ -11,7 +11,6 @@ import argparse
 import datetime
 import gzip
 import hashlib
-import io
 import json
 import os
 import re
@@ -26,8 +25,8 @@ from pathlib import Path
 from typing import IO
 
 try:
-    from scripts.airgap import charts_image, release_facts
     from scripts.airgap import image_manifest as oci
+    from scripts.airgap import release_facts
     from scripts.gap import allowlist, image_layers, sign_vault
 except ModuleNotFoundError:
     _GAP_DIR = Path(__file__).resolve().parent
@@ -35,14 +34,12 @@ except ModuleNotFoundError:
     sys.path.append(str(_GAP_DIR))
     sys.path.append(str(_SCRIPTS_DIR / "airgap"))
     import allowlist as _local_allowlist
-    import charts_image as _local_charts_image
     import image_layers as _local_image_layers
     import image_manifest as _local_oci
     import release_facts as _local_release_facts
     import sign_vault as _local_sign_vault
 
     allowlist = _local_allowlist
-    charts_image = _local_charts_image
     image_layers = _local_image_layers
     oci = _local_oci
     release_facts = _local_release_facts
@@ -582,6 +579,12 @@ def _verify_bundle_dir_common(
     except release_facts.Refused:
         raise ReleaseStop("MANIFEST.txt sha is not a 40-hex commit SHA") from None
 
+    # Only releases before 2026-12-25 packed this member; a retired one keeps a fixed refusal (ADR-0009 §9).
+    if "charts-image.tar" in sums:
+        raise ReleaseStop(
+            "the bundle carries charts-image.tar (MANIFEST charts_digest and charts_config_digest), which this release "
+            "no longer reads: run release.sh from the release that packed it, or take a newer base release"
+        )
     try:
         optional_present = release_facts.optional_members(sums, sha)
     except release_facts.Refused:
@@ -833,24 +836,9 @@ def _commit_timestamp(repo: Path, sha: str) -> tuple[int, str]:
     return ct, iso
 
 
-def charts_member(bare: Path, sha: str, optional_images: Sequence[str]) -> tuple[bytes, dict[str, str]]:
-    """The charts artifact of commit sha and its two MANIFEST digests: a gap release may change
-    charts/rosetta/, so this optional member is built again, never copied. Empty when the base has none."""
-    if charts_image.MEMBER not in optional_images:
-        return b"", {}
-    try:
-        raw = charts_image.build(_git(bare, "archive", "--format=tar", sha, "--", "charts").stdout)
-        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-            image = oci.read_archive(archive)
-    except (ValueError, tarfile.TarError):
-        raise ReleaseStop("the charts artifact cannot be built from the tagged commit") from None
-    return raw, {"charts_digest": image.digest, "charts_config_digest": oci.image_config(image.manifest_raw)[0]}
-
-
 def render_gap_manifest(
     base_manifest_text: str,
     *,
-    charts: Mapping[str, str],
     sha: str,
     commit_date: str,
     gap_base: str,
@@ -878,7 +866,6 @@ def render_gap_manifest(
         "app_registry": "gap",
         "signed": signed_label,
         "origin": "gap",
-        **charts,
     }
     out_lines: list[str] = []
     seen: set[str] = set()
@@ -961,8 +948,6 @@ def render_gap_packing_record(
         lines.append(f"  - Open WebUI Image:    {base_manifest.get('openwebui', '')} (copied from base)")
     if "openwebui-proxy-image.tar" in optional_images:
         lines.append(f"  - Open WebUI proxy:    {base_manifest.get('openwebui_proxy', '')} (copied from base)")
-    if charts_image.MEMBER in optional_images:
-        lines.append(f"  - Charts artifact:     {charts_image.MEMBER} (built from this commit)")
     lines.extend([
         image_line("ingest", "Ingest Image:        "),
         image_line("agent", "Agent Image:         "),
@@ -1301,7 +1286,7 @@ def _pack_into(
         "openobserve-image.tar",
         "otelcol-image.tar",
         "THIRD-PARTY-NOTICES.txt",
-        *(name for name in base.optional_images if name != charts_image.MEMBER),
+        *base.optional_images,
     ]
     for name in copied_same_name:
         _write_once_copy(out_dir, name, base.directory / name, base.sums[name])
@@ -1325,9 +1310,6 @@ def _pack_into(
     _write_once_bytes(out_dir, "sneakernet-signing.pub", anchors.gap_path.read_bytes(), mode=0o644)
     bootstrap_bytes = _git(bare, "show", f"{sha}:scripts/airgap/bootstrap.sh").stdout
     _write_once_bytes(out_dir, "bootstrap.sh", bootstrap_bytes, mode=0o755)
-    charts_bytes, charts_digests = charts_member(bare, sha, base.optional_images)
-    if charts_bytes:
-        _write_once_bytes(out_dir, charts_image.MEMBER, charts_bytes, mode=0o644)
 
     # repo.bundle: write-once with content identity check on existing file.
     repo_bundle_target = out_dir / "repo.bundle"
@@ -1344,7 +1326,6 @@ def _pack_into(
 
     manifest_text = render_gap_manifest(
         base.manifest_text,
-        charts=charts_digests,
         sha=sha,
         commit_date=commit_date,
         gap_base=base.sha,
@@ -1624,7 +1605,7 @@ def cmd_verify(
             "openobserve-image.tar",
             "otelcol-image.tar",
             "THIRD-PARTY-NOTICES.txt",
-            *(name for name in optional_present if name != charts_image.MEMBER),
+            *optional_present,
         ]
         for name in copied_same_name:
             if sums[name] != base.sums[name]:
@@ -1636,10 +1617,6 @@ def cmd_verify(
 
         if (bundle_dir / "bootstrap.sh").read_bytes() != _git(bare, "show", f"{sha}:scripts/airgap/bootstrap.sh").stdout:
             raise ReleaseStop("bootstrap.sh does not match tagged commit scripts/airgap/bootstrap.sh")
-
-        charts_bytes, charts_digests = charts_member(bare, sha, optional_present)
-        if charts_bytes and (bundle_dir / charts_image.MEMBER).read_bytes() != charts_bytes:
-            raise ReleaseStop(f"{charts_image.MEMBER} is not the artifact built from the tagged commit")
 
         # App archives: OCI consistency; then either byte equality with the base
         # (no tree layer changed) or exactly the image rebuilt here from the verified
@@ -1668,7 +1645,6 @@ def cmd_verify(
         # Regenerate MANIFEST.txt, PACKING_RECORD.txt, sbom.json and compare byte-for-byte.
         want_manifest = render_gap_manifest(
             base.manifest_text,
-            charts=charts_digests,
             sha=sha,
             commit_date=commit_date,
             gap_base=gap_base,

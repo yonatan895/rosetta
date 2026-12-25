@@ -84,7 +84,7 @@
 - **Approved delivery direction (2026-12-08; rolled out per implementing change):**
   - Unified upstream/gap release path (signed commit on a named runtime image, shared agent/ingest app image, single statement file, bind-mounted wheels at build time, dev kit as a runtime image); upstream releases require rehearse-then-promote only when the runtime changes or a re-embed is needed. No hot-loaded prompts/rules, no release driver, no signed outbound evidence channel.
 - **Deferred / not adopted:**
-  - **ADR-0016 (Argo CD deploy):** withdrawn (2026-12-08 / 2026-12-12); `airgap:deploy` stays the deploy path. The mode of its amendment of 2026-12-22 was removed on 2026-12-25 by the maintainer's decision, and with it the key `ARGOCD_PROJECT`.
+  - **ADR-0016 (Argo CD deploy):** withdrawn (2026-12-08 / 2026-12-12); `airgap:deploy` stays the deploy path. The mode of its amendment of 2026-12-22 was removed on 2026-12-25 by the maintainer's decision, and with it the key `ARGOCD_PROJECT`, the bundle member `charts-image.tar` and the MANIFEST fields `charts_digest` and `charts_config_digest`.
   - **Mechanical rehearsal-before-promotion check (§5 D9) & §5 D8 guard:** still deferred / unbuilt; tracked manually in release records.
 
 ## Enforced today and still promised

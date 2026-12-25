@@ -196,7 +196,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str], *, bytecode: bool = True) 
         for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py", "smf_templates.json"):
             shutil.copy(REPO / "src" / "rosetta" / "gateways" / name, tmp_path / "src" / "rosetta" / "gateways" / name)
     if "pack.sh" in scripts:
-        scripts = [*scripts, "reference_docs.py", "charts_image.py"]
+        scripts = [*scripts, "reference_docs.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):
         scripts = [*scripts, "image_identity.sh", "image_manifest.py"]
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh")):
@@ -946,8 +946,6 @@ def copy_gap_tools(tree: Path) -> None:
     (tree / "scripts" / "gap").mkdir(parents=True, exist_ok=True)
     for name in GAP_TOOLS:
         shutil.copy(REPO / "scripts" / "gap" / name, tree / "scripts" / "gap" / name)
-    (tree / "scripts" / "airgap").mkdir(exist_ok=True)
-    shutil.copy(REPO / "scripts/airgap/charts_image.py", tree / "scripts/airgap/charts_image.py")  # release.py imports it
 
 
 def installed_workspace(root: Path, env_text: str, manifest_text: str = "") -> Path:
