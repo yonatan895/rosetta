@@ -141,7 +141,7 @@ def _make_manual(path: Path, doc_id: str = "SA22-0000-00", title: str = "Synthet
 
 
 def _build_doc(directory: Path, stem: str) -> Path:
-    return _make_manual(directory / f"{stem}.pdf")
+    return _make_manual(directory / f"{stem}.pdf", title=f"Synthetic Reference {stem}")
 
 
 def _run_main(monkeypatch, corpus: Path, progress: Path, *extra: str) -> int:
@@ -182,33 +182,39 @@ def _first_run(tmp_path, monkeypatch, documents, store, rules, work):
     return fake, corpus, progress
 
 
+@pytest.fixture
+def tmp_path(tmp_path_factory):
+    """One place for all tests of this file, empty at the start of each: the paths of a corpus are part
+    of its fingerprint, so only there is the copy of a first run what the next run left behind."""
+    place = tmp_path_factory.getbasetemp() / "publication"
+    shutil.rmtree(place, ignore_errors=True)
+    place.mkdir()
+    return place
+
+
 _FIRST_RUNS: dict = {}
 
 
 def _published(tmp_path, monkeypatch, *documents, store=PublishFake, rules=None, work="."):
     """What one ordinary run publishes from `documents` (stem, id): the store double, the corpus and
-    the work files. That run is made once per process and environment, then copied; a test that
-    patched something before or brings a store of its own gets a run of its own."""
+    the work files. That run is made once per process, place and environment, then copied; a test that
+    patched or wrote something before, or brings a store of its own, gets a run of its own."""
     from rosetta.ingest import run_ingest
 
     _publish_env(monkeypatch)
     patched = {name for _, name, _ in monkeypatch._setattr} - {"ProcessPoolExecutor", "AsyncQdrantClient"}
-    if patched or not isinstance(store, type):
+    if patched or not isinstance(store, type) or (tmp_path.exists() and any(tmp_path.iterdir())):
         return _first_run(tmp_path, monkeypatch, documents, store() if isinstance(store, type) else store, rules, work)
     environ = frozenset(pair for pair in os.environ.items() if pair[0] != "PYTEST_CURRENT_TEST")
-    key = documents, store, rules, work, environ
+    key = tmp_path, documents, store, rules, work, environ
     if key not in _FIRST_RUNS:
-        made = tmp_path / "first-run"
         with monkeypatch.context() as own:
-            fake, _, _ = _first_run(made, own, documents, store(), rules, work)
-        files = {p.relative_to(made): p.read_bytes() for p in made.rglob("*") if p.is_file()}
-        shutil.rmtree(made)
-        _FIRST_RUNS[key] = str(made).encode(), pickle.dumps(fake), files
-    made_at, stored, files = _FIRST_RUNS[key]
-    for name, data in files.items():
-        path = tmp_path / name
+            fake, _, _ = _first_run(tmp_path, own, documents, store(), rules, work)
+        _FIRST_RUNS[key] = pickle.dumps(fake), {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    stored, files = _FIRST_RUNS[key]
+    for path, data in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data if path.suffix == ".pdf" else data.replace(made_at, str(tmp_path).encode()))
+        path.write_bytes(data)
     fake = pickle.loads(stored)
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
     return fake, tmp_path / "corpus", tmp_path / work / "inv.jsonl"
