@@ -60,7 +60,7 @@ from rosetta.zos_jobs.reports import (
 )
 from rosetta.zos_jobs.results import MADE, DataSetOutput, Output, SpoolOutput, outcome, page, whole
 from rosetta.zos_jobs.system import JobSystem
-from rosetta.zos_jobs.templates import FINISHED, RETURN_CODE_0, TEMPLATE_DIR, Template
+from rosetta.zos_jobs.templates import FINISHED, RETURN_CODE_0, TEMPLATE_DIR, JobTemplate
 from rosetta.zos_names import batch_job_number
 
 # One caller at a time writes and submits, which takes a few seconds; nobody waits while another one's job runs.
@@ -183,11 +183,11 @@ class JobService:
         self._deleting: set[str] = set()
         spool = system.results == "spool"
         route = "-spool" if spool else ""
-        self._templates: dict[str, Template] = {
-            "assemble": Template.read(TEMPLATE_DIR / f"assemble{route}.jcl"),
-            "disassemble": Template.read(TEMPLATE_DIR / f"disassemble{route}.jcl",
+        self._templates: dict[str, JobTemplate] = {
+            "assemble": JobTemplate.read(TEMPLATE_DIR / f"assemble{route}.jcl"),
+            "disassemble": JobTemplate.read(TEMPLATE_DIR / f"disassemble{route}.jcl",
                                          (FINISHED,) if spool else (FINISHED, RETURN_CODE_0)),
-            "self-test": Template.read(TEMPLATE_DIR / "self-test.jcl"),
+            "self-test": JobTemplate.read(TEMPLATE_DIR / "self-test.jcl"),
         }
         # A configured value that does not fit is an error now, not at the first job.
         longest = "A2345678." * 4 + "A2345678"
