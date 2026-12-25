@@ -15,11 +15,11 @@ from rosetta.zos_jobs.service import check_source
 PLAIN, WITH_TSO = "IRXJCL", "IKJEFT1B"
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _COMMENT_RE = re.compile(r"/\*|\*/")
-# Every TSO/E external function but SETLANG and STORAGE, which every address space has (TSO/E REXX Reference, "Writing execs
-# that run in the TSO/E address space").
+# The external functions that only a TSO/E address space has (TSO/E REXX Reference, "TSO/E external functions"): MVSVAR, SETLANG,
+# STORAGE and SYSCPUS are in every one.
 _NEEDS_TSO_RE = re.compile(
-    r"\bADDRESS\s+(['\"]?)TSO\1(?![\w@#$])|(?<![\w@#$.])(?:GETMSG|LISTDSI|MSG|MVSVAR|OUTTRAP|PROMPT|SYSCPUS|SYSDSN|SYSVAR"
-    r"|TRAPMSG)\(", re.IGNORECASE)
+    r"\bADDRESS\s+(['\"]?)TSO\1(?![\w@#$])|(?<![\w@#$.])(?:GETMSG|LISTDSI|MSG|OUTTRAP|PROMPT|SYSDSN|SYSVAR|TRAPMSG)\(",
+    re.IGNORECASE)
 
 
 class NoProgram(Exception):

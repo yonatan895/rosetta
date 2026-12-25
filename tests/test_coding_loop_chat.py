@@ -22,7 +22,7 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, program_orders
-from rosetta.coding_loop import loop, proposal, texts
+from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
 from rosetta.coding_loop.prompt import TESTS
 from rosetta.config import new_http_client
@@ -39,7 +39,7 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
 )
 from tests.test_coding_loop import HELD, OTHERS, PREFIX, PROGRAMS, SHOWN, STATEMENT, Mainframe
 from tests.test_job_orders import Dying, Site, frames_of
-from tests.test_zos_jobs import BLOCK, Zos, connector, quick  # noqa: F401  (fixture)
+from tests.test_zos_jobs import BLOCK, connector, quick  # noqa: F401  (fixture)
 
 KEY = "sk-" + "k" * 20
 REQUEST = "Add the numbers in IN."
@@ -107,7 +107,7 @@ class Gateway:
 
 def block(tmp_path, path="programs.sqlite3", **changes):
     return BLOCK | {"job_card": STATEMENT, "programs": {
-        "path": str(tmp_path / path), "prefix": PREFIX, "tasks_a_day": 10, "keep_days": 30} | changes}
+        "path": str(tmp_path / path), "prefix": PREFIX, "sysname": "SYSA", "tasks_a_day": 10, "keep_days": 30} | changes}
 
 
 @pytest.fixture
@@ -396,17 +396,55 @@ def test_where_no_programs_are_written_an_order_is_a_question_like_any_other(too
 # --- What the operator has -------------------------------------------------------------------------
 
 
-def test_the_self_test_of_the_jobs_tries_the_store_and_the_model_too(gateway, tmp_path):
-    system = Zos()
-    _, ask = connector(system, tmp_path, block(tmp_path))
+@pytest.fixture
+def operator(gateway, tmp_path):
+    """What the operator may ask of the service on a system that is good so far."""
+    system = Mainframe()
+    PROGRAMS[service._TRY[1]] = lambda step: (step.put("OUT", step.data[f"{step.path}.IN"][1]), 0)[1]
+    yield system, connector(system, tmp_path, block(tmp_path))[1]
+    system.close()
+
+
+def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_too(operator, gateway):
+    system, ask = operator
     good = ask("self-test").json()
-    assert good["ok"] and good["text"].endswith("\nthe store of programs: ok\nthe model that writes programs: ok")
+    assert good["ok"] and good["text"].endswith(
+        "\nthe store of programs: ok\nthe model that writes programs: ok\na run of a program: ok, on SYSA")
+    assert system.ran == [("J00T0000", "IKJEFT1B")] and set(system.data) == {OTHERS} and "ROSETTA WHERE" in str(system.jobs[1])
     gateway.status = 401
     bad = ask("self-test").json()
-    assert not bad["ok"] and bad["text"].endswith("\nthe store of programs: ok\nthe model that writes programs: failed: HTTPStatusError status=401")
+    assert not bad["ok"] and "\nthe store of programs: ok\nthe model that writes programs: failed: HTTPStatusError status=401\n" in bad["text"]
     jcl = "\n".join(ask("jcl", kind="program").json()["lines"])
-    assert f"{PREFIX}.J00A0000.OUT" in jcl and "PGM=IRXJCL" in jcl and len(system.jobs) == 2
-    system.close()
+    assert f"{PREFIX}.J00A0000.OUT" in jcl and "PGM=IRXJCL" in jcl and len(system.jobs) == 4
+
+
+def elsewhere(system):
+    system.system = "SYSB"
+
+
+def no_right(system):
+    system.replies[f"STOR '{PREFIX}.J00T0000.SRC'"] = "550 no"
+
+
+def no_delete(system):
+    system.stuck.add("J00T0000")
+
+
+def no_end(system):
+    system.after_submit = lambda: setattr(system, "lost", True)
+
+
+@pytest.mark.parametrize("wrong, says", [
+    (elsewhere, ("its job J00T0000, JOB00002, came to the system SYSB, and `sysname` says SYSA, so it did not start the program. If SYSB is the "
+                 "right one, set `sysname` to it. If not, let `job_card` name SYSA")),
+    (no_right, f"its program and input could not be stored under {PREFIX}"),
+    (no_delete, f"its job J00T0000, JOB00002, ran on SYSA, and these data sets could not be deleted: {PREFIX}.J00T0000.IN"),
+    (no_end, "its job J00T0000, JOB00002, was sent, and no end of it was seen")])
+def test_the_self_test_says_what_a_program_would_meet(operator, wrong, says):
+    system, ask = operator
+    wrong(system)
+    told = ask("self-test", within_s=2).json()
+    assert not told["ok"] and told["text"].endswith(f"\na run of a program: failed: {says}")
 
 
 @pytest.mark.parametrize("chat", [{"path": "claim/programs.sqlite3"}], indirect=True)

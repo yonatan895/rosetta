@@ -43,8 +43,11 @@
 //* FAILURE   the line //*MAIN FAILURE=CANCEL is required, so that JES3
 //*           starts no such job again. For JES2 it is a comment, and
 //*           the class must be one that JES2 does not start again. A
-//*           job that starts again all the same ends at its first
-//*           step: the data set made there exists already.
+//*           job that starts again all the same ends before the
+//*           program: a data set that it makes exists already.
+//* SYSTEM    say it here, in one of the two ways above. On a system
+//*           that is not named as "sysname" says, a job starts no
+//*           program, and its user's task ends with that.
 //* COND      must not be there: it could end a run before its result
 //*           is written down.
 //* CLASS     better one of its own with one initiator and a short

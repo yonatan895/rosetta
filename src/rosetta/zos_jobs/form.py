@@ -33,6 +33,7 @@ KEPT_MAX = 200
 # Of the programs that a model writes (ADR-0028): for each user, and in days.
 TASKS_A_DAY_MAX = 1000
 KEEP_DAYS_MAX = 3650
+_SYSNAME_RE = re.compile(r"[A-Z0-9#$@]{1,8}")
 
 
 class FormError(ValueError):
@@ -56,10 +57,12 @@ def module_name(text: str) -> str | None:
     return name if re.fullmatch(MVS_MEMBER, name) else None
 
 
-def check_programs(*, prefix: str, tasks_a_day: int, keep_days: int) -> None:
+def check_programs(*, prefix: str, sysname: str, tasks_a_day: int, keep_days: int) -> None:
     """The same for the programs that a model writes and this system runs (ADR-0028)."""
     if not _DSN_RE.fullmatch(prefix) or len(prefix) > RUNS_PREFIX_MAX:
         raise FormError("prefix", f"must be a data set name of two or more qualifiers and at most {RUNS_PREFIX_MAX} characters")
+    if not _SYSNAME_RE.fullmatch(sysname):
+        raise FormError("sysname", "must be the system's own name, 1 to 8 characters in upper case")
     for field, value, most in (("tasks_a_day", tasks_a_day, TASKS_A_DAY_MAX), ("keep_days", keep_days, KEEP_DAYS_MAX)):
         if not 1 <= value <= most:
             raise FormError(field, f"must be a number from 1 to {most}")

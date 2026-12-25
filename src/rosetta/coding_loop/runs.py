@@ -51,13 +51,16 @@ class NotReady(Exception):
 
 
 class RunJobs:
-    """The run jobs of one test system, over connections that `connect` opens. The runs have a `prefix` of their own. `JobStatementError`
-    for a JOB statement that could run a program twice or lose its result."""
+    """The run jobs of one test system, over connections that `connect` opens. The runs have a `prefix` of their own. `sysname` is the
+    name that the system has for itself, by which each job finds out whether it is there. `JobStatementError` for a JOB statement that
+    could run a program twice or lose its result."""
 
-    def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], prefix: str, proof: Proof | None = None) -> None:
+    def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], prefix: str, sysname: str,
+                 proof: Proof | None = None) -> None:
         self.system = system
         self.connect = connect
         self.prefix = prefix
+        self.sysname = sysname
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
         system.job_statement.require_one_run()
         self.jcl("J00A0000", "0" * 16, WITH_TSO, "X" * 40)  # a configured value that does not fit is an error now
@@ -67,7 +70,7 @@ class RunJobs:
         system = self.system
         member = "%PROGRAM" if runner == WITH_TSO else "PROGRAM"
         return [*system.job_statement.render(system.job_name(run_id), run_id), *self.proof.template.render({
-            "ID": run_id, "NONCE": secret, "WORK": self.prefix, "VOL": system.volume, "RUNNER": runner,
+            "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "RUNNER": runner,
             "PARM": f"{member} {argument}".rstrip()})]
 
     @contextlib.contextmanager
@@ -167,6 +170,10 @@ class RunSession:
             self._jobs.proof.drop(self, run)
 
     # What a proof reads
+
+    @property
+    def sysname(self) -> str:
+        return self._jobs.sysname
 
     def job_name(self, run: Run) -> str:
         return self._system.job_name(run.id)

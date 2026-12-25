@@ -39,12 +39,12 @@
    time or the user said stop. Only a look after that time that finds no end, or three failed attempts to look, make the task "not
    known", with the id and the job number to look for.
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
-   step makes a data set that must be new, so a job that the system starts again ends there. The program's return code comes from which
+   steps make a data set that must be new, so a job that the system starts again ends before the program. The program's return code comes from which
    of the later steps ran. A record that is missing beside others, doubled or different makes the run "not known", never a pass.
    Decisions 6 and 7 are one kind of proof, for a connection that states no return code of a step. The loop, the store and the
    comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
-   gets its own proof and its own template without these steps. Each proof owes four things: the job's end was seen, the job is this
-   run's, program and input are unchanged, and the output was read to its end or to the agreed limit. One test puts all of them to it.
+   gets its own proof and its own template without these steps. Each proof owes five things: the job's end was seen, the job is this
+   run's, the agreed system had it, program and input are unchanged, and the output was read to its end or to the agreed limit. One test puts all of them to it.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
    test runs in one step only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
@@ -54,6 +54,9 @@
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, or the configuration is refused. JES3 obeys that
    line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
+   A statement that names no system is not refused, but the deployment says so, and the job finds out for itself where it is: before
+   anything else a small exec of ours compares the system's own name with the configured one. On another system the program is not
+   started, the job makes nothing there but the line that names the system, and the task ends with both names. A comparison after the run would come too late.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.
 11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Once the run's evidence is stored they

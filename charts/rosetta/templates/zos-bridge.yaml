@@ -207,7 +207,7 @@ spec:
             {{- with $z.jobs }}
             {{- $jobs := omit . "groups" "programs" }}
             {{- with $programs }}
-            {{- $_ := set $jobs "programs" (dict "path" "/data/programs.sqlite3" "prefix" .prefix "tasks_a_day" (int .tasks_a_day) "keep_days" (int .keep_days)) }}
+            {{- $_ := set $jobs "programs" (dict "path" "/data/programs.sqlite3" "sysname" .sysname "prefix" .prefix "tasks_a_day" (int .tasks_a_day) "keep_days" (int .keep_days)) }}
             {{- end }}
             # Assemble and disassemble on one test system (ADR-0027), on POST /jobs beside the reads. The
             # groups are the agent's to check.

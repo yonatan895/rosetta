@@ -87,7 +87,7 @@ JOBS = _BEFORE + "    jobs:\n" + _BLOCK.replace("    #  ", "     ")
     ("job_prefix: DEMO ", "job_prefix: LONGER ", "job_prefix", "must be the first one to four characters of a job name"),
     ("MACLIB, ", "MACLIB(X), ", "macro_libraries", "connectors.test.jobs.macro_libraries must hold data set names"),
     ("results: data_sets", "results: tape", "results", "connectors.test.jobs.results must be one of: data_sets, spool"),
-    ("        // MSGLEVEL=(1,1),TIME=(1,0)", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
+    ("        // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
     ("[SYST]", "[SYST, SYSU]", "enabled: true", "must set system: this entry speaks for several, and jobs run on one of them"),
     ("enabled: true", "enabled: true\n      system: SYSA", "system: SYSA", "jobs.system must be one of the systems of this entry"),
 ], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "results", "job-card", "which-system", "another-system"])
@@ -107,16 +107,17 @@ def _refused_at(folder, text, block, old, new, at, says):
 
 # The programs block in it switched on too, with the line that its JOB statement then needs.
 PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("      #   ", "        ").replace(
-    "TIME=(1,0)\n", "TIME=(1,0)\n        //*MAIN FAILURE=CANCEL\n").replace("\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
+    "SYSTEM=SYST\n", "SYSTEM=SYST\n        //*MAIN FAILURE=CANCEL\n").replace("\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
 
 
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
     ("tasks_a_day: 10", "rounds: 10", "rounds", "a field that connectors.test.jobs.programs does not take (docs/deploy.md#zos-programs"),
     ("        key_secret: zos-programs-key ", "        # none ", "enabled: true", "connectors.test.jobs.programs must set key_secret"),
+    ("sysname: SYST ", "sysname: syst.example ", "sysname", "jobs.programs.sysname must be the system's own name, 1 to 8 characters in upper case"),
     ("gateway_ip: 192.0.2.40", "gateway_ip: 192.0.2.0/24", "gateway_ip", "gateway_ip must be one IPv4 address (no prefix length)"),
     ("prefix: DEMO.RUNS", "prefix: DEMO.WORK.PROGRAMS.OF.USERS", "prefix: DEMO.WORK.P", "jobs.programs.prefix must be a data set name of two"),
     ("tasks_a_day: 10", "tasks_a_day: 0", "tasks_a_day", "jobs.programs.tasks_a_day must be a whole number from 1 to 1000"),
-], ids=["a-field", "no-key", "address", "prefix", "a-day"])
+], ids=["a-field", "no-key", "system", "address", "prefix", "a-day"])
 def test_a_programs_block_is_judged_by_the_rules_of_what_runs_them(tmp_path, old, new, at, says):
     _refused_at(tmp_path, PROGRAMS, "programs:", old, new, at, says)
 
@@ -258,7 +259,8 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     assert len(pod["spec"]["template"]["spec"]["containers"]) == 1
     env, before = _env(pod), _env(without["Deployment", name])
     held = json.loads(env["MCP_JOBS"].replace("$$", "$"))
-    assert held.pop("programs") == {"path": "/data/programs.sqlite3", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
+    assert held.pop("programs") == {
+        "path": "/data/programs.sqlite3", "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
     assert held == json.loads(before["MCP_JOBS"].replace("$$", "$"))
     # The store is on a claim that no deploy deletes, and the one new way out is the gateway's address.
     mounts = {one["mountPath"]: one["name"] for one in pod["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]}
@@ -282,10 +284,16 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
     assert systems.programs == {"SYST"} and "programs" not in _env(without["Deployment", "rag-agent"])["ZOS_SYSTEMS"]
     assert ("    programs that a model writes: ON for the same groups, each user sees their own; at most 10 a day for each user, kept 30 days; "
-            "run under DEMO.RUNS; model key from Secret zos-programs-key") in systems_file.describe(_selected(tmp_path, PROGRAMS))
+            "run on SYST under DEMO.RUNS; model key from Secret zos-programs-key") in systems_file.describe(_selected(tmp_path, PROGRAMS))
     # In a dry run no program goes on.
     dry = _objects(_values(tmp_path, PROGRAMS, **_GATEWAY, ZOS_READ_DRY_RUN="true"))
     assert "zos-programs-key" not in json.dumps(list(dry.values())) and ("PersistentVolumeClaim", name) not in dry
+
+
+def test_an_operator_whose_programs_could_come_to_any_system_is_told(tmp_path):
+    for text, told in ((PROGRAMS, False), (PROGRAMS.replace(",SYSTEM=SYST", ""), True), (JOBS.replace(",SYSTEM=SYST", ""), False)):
+        notes = [line for line in systems_file.describe(_selected(tmp_path, text)) if "NOTE: job_card names no system. If another one than SYST can" in line]
+        assert bool(notes) is told
 
 
 @pytest.mark.parametrize(("text", "over", "says"), [

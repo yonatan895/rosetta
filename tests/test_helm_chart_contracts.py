@@ -5647,8 +5647,8 @@ def test_every_kept_claim_and_no_other_carries_the_argo_cd_guards(zos_chart):
     chart keeps also carries the Argo CD guards, and a claim Helm may delete does not. The kept
     claims are counted in the template sources, so one this render leaves out fails here. Only the
     evaluation claim is out of the health check: it stays Pending until the first night mounts it."""
-    programs = {"key_secret": "programs-key", "gateway_ip": "192.0.2.41", "gateway_port": 443, "prefix": "DEMO.RUNS",
-                "tasks_a_day": 1, "keep_days": 1}
+    programs = {"key_secret": "programs-key", "sysname": "SYST", "gateway_ip": "192.0.2.41", "gateway_port": 443,
+                "prefix": "DEMO.RUNS", "tasks_a_day": 1, "keep_days": 1}
     connector = {"id": "test", "systems": ["SYST"], "groups": ["staff"], "secretName": "zos-test",
                  "bridgeToken": {"secretName": "zos-test-token"}, "jobs": {
                      "system": "SYST", "groups": ["staff"], "prefix": "DEMO.WORK", "volume": "WRK001", "job_prefix": "DEM",

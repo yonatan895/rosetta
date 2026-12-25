@@ -823,9 +823,10 @@
                     "type": "object",
                     "additionalProperties": false,
                     "description": "A model writes programs for these groups and tests them on this system (ADR-0028, docs/deploy.md#zos-programs); absent: none.",
-                    "required": ["key_secret", "gateway_ip", "gateway_port", "prefix", "tasks_a_day", "keep_days"],
+                    "required": ["key_secret", "sysname", "gateway_ip", "gateway_port", "prefix", "tasks_a_day", "keep_days"],
                     "properties": {
                       "key_secret": { "type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" },
+                      "sysname": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" },
                       "gateway_ip": { "type": "string", "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$" },
                       "gateway_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
                       "prefix": { "type": "string", "maxLength": 26, "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7})+$" },

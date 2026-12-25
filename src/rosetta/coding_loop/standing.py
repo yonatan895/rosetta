@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from rosetta.coding_loop.store import Run, Task, Version
 
 # These tell nothing of the program.
-_NOTHING = (Ran.NOT_SENT, Ran.NOT_STARTED, Ran.NOT_KNOWN)
+_NOTHING = (Ran.NOT_SENT, Ran.ELSEWHERE, Ran.NOT_STARTED, Ran.NOT_KNOWN)
 
 
 @dataclass(frozen=True, slots=True)

@@ -83,6 +83,7 @@ class Why(StrEnum):
     LOGON = "logon"
     NOT_WRITTEN = "not_written"
     NOT_SENT = "not_sent"
+    ELSEWHERE = "elsewhere"
     NOT_STARTED = "not_started"
     OTHER_AGREEMENT = "other_agreement"
     FAULT = "fault"  # of this service: an error that no other reason covers

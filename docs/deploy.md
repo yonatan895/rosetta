@@ -6498,16 +6498,17 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 3. **Choose where their data sets go.** Without `prefix` that is the jobs' prefix and `.RUNS`, which needs no further right. A path of its own, with create, read,
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
 4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
-   line for a comment: choose a job class there that is not restarted.
+   line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store and asks the model for one word.
+   it also writes to their store, asks the model for one word and runs a program that copies two lines.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
 | `key_secret` | none, must be set | the Secret of step 5 |
+| `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the one address that a pod gets for it. The connector may then reach it too, on the URL's port |
 | `prefix` | the jobs' prefix and `.RUNS` | the path of step 3, at most 26 characters |
 | `tasks_a_day` | 10 | for each user. One task asks the model for a program 8 times at most |

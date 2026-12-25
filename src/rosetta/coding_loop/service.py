@@ -11,24 +11,27 @@ next yes.
 from __future__ import annotations
 
 import re
+import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from rosetta.coding_loop import proposal, texts
 from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable
+from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.gateway import GatewayModel
 from rosetta.coding_loop.limits import Limits
-from rosetta.coding_loop.loop import Loop, Model, place, what_failed
+from rosetta.coding_loop.loop import POLL_S, Loop, Model, place, what_failed
 from rosetta.coding_loop.prompt import Prompt
-from rosetta.coding_loop.rexx import PLAIN
-from rosetta.coding_loop.runs import RunJobs
-from rosetta.coding_loop.store import Damaged, TaskStore, WorkerHeld, Yes
+from rosetta.coding_loop.rexx import PLAIN, WITH_TSO
+from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession
+from rosetta.coding_loop.store import Damaged, Run, TaskStore, Why, WorkerHeld, Yes
 from rosetta.config import Settings
-from rosetta.zos_jobs.connection import JobConnection, log
+from rosetta.zos_jobs.connection import LINK_ERRORS, JobConnection, NotSent, log
 from rosetta.zos_jobs.form import check_programs
 from rosetta.zos_jobs.system import JobSystem
 
@@ -43,6 +46,10 @@ CLEAN_EVERY_S = 86400.0
 CLEAN_S = 60.0
 _OWNER_RE = re.compile(r"[0-9a-f]{64}")  # the audit tag of a signed-in user, never a name
 _CODE_RE = re.compile(rf"[0-9a-f]{{{CODE_CHARS}}}")
+# The self-test's own run: always one id, no task's, so that the next one finds what a broken one left.
+_TRY_ID = "J00T0000"
+_TRY = ["/* REXX */", "'EXECIO * DISKR IN (STEM L. FINIS'", "'EXECIO' L.0 'DISKW OUT (STEM L. FINIS'", "EXIT RC"]
+_TRY_INPUT = ["1", "2"]
 
 
 def _say(text: str) -> Answer:
@@ -63,6 +70,7 @@ class Programs:
         self._opening = threading.Lock()
         self._agreed = threading.Event()
         self._cleaned = float("-inf")
+        self._trying = threading.Lock()
 
     def start(self) -> None:
         threading.Thread(target=self._work_forever, name="programs", daemon=True).start()
@@ -178,6 +186,43 @@ class Programs:
                 good = False
         return lines, good
 
+    def try_run(self, within_s: float) -> tuple[str, bool]:
+        """One line on a run of a program that copies its input, sent and read as those of a task, and whether it was good. It shows what
+        the self-test of the jobs cannot: the path of the runs, TSO/E in a job, and to which system the jobs come."""
+        with self._trying:
+            told, good = self._tried(within_s)
+        return f"a run of a program: {told}", good
+
+    def _tried(self, within_s: float) -> tuple[str, bool]:
+        until = time.monotonic() + within_s
+        run = Run(_TRY_ID, 1, 0, secrets.token_hex(8).upper(), time.time(), None, None, quiet=False)
+        try:
+            with self._runs.session(within_s) as at:
+                at.clear(replace(run, over=True))
+                at.write(run, _TRY, _TRY_INPUT)
+                run = replace(run, number=at.submit(run, WITH_TSO, ""))
+                seen = self._seen(at, run, until)
+                log(f"system={self.system} programs: self-test run={run.id} job={run.number} ran={seen.ran}")
+                good = (seen.ran, seen.return_code, list(seen.output)) == (Ran.ENDED, 0, _TRY_INPUT)
+                left, _ = at.clear(replace(run, over=seen.ran is not Ran.NOT_KNOWN))
+                if good:
+                    at.drop(run)
+        except NotReady as exc:
+            stored = f"its program and input could not be stored under {self._runs.prefix}"
+            return f"failed: {stored if exc.why is Why.NOT_WRITTEN else exc.why}", False
+        except (NotSent, *LINK_ERRORS) as exc:
+            return f"failed: {what_failed(exc)}", False
+        if not good or left:
+            return f"failed: {texts.told_try(run, seen, self._runs.sysname, left)}", False
+        return f"ok, on {self._runs.sysname}", True
+
+    def _seen(self, at: RunSession, run: Run, until: float) -> Evidence:
+        while (seen := at.look(run, _TRY, _TRY_INPUT)) is None:
+            if time.monotonic() + POLL_S > until:
+                return Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_END)
+            time.sleep(POLL_S)
+        return seen
+
     def _try_store(self) -> None:
         self._opened().purge()
 
@@ -224,6 +269,6 @@ class Programs:
 
 def programs_of(system: JobSystem, held: Mapping[str, Any], connect: Callable[[JobSystem], JobConnection]) -> Programs:
     """The programs of a jobs block that has them. `KeyError`, `TypeError` or `ValueError` for a block that cannot be used."""
-    check_programs(prefix=held["prefix"], tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"])
-    return Programs(RunJobs(system, connect, held["prefix"]), GatewayModel(Settings()), Path(held["path"]),
+    check_programs(prefix=held["prefix"], sysname=held["sysname"], tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"])
+    return Programs(RunJobs(system, connect, held["prefix"], held["sysname"]), GatewayModel(Settings()), Path(held["path"]),
                     Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]))

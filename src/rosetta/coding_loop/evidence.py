@@ -22,6 +22,7 @@ class Ran(StrEnum):
     ABNORMAL = "abnormal"
     CHANGED = "changed"  # it ended, and the program or the test input on the system is not what was written there
     NOT_SENT = "not_sent"  # the server took nothing of the job
+    ELSEWHERE = "elsewhere"  # another system than the agreed one had the job, which therefore did not start the program
     NOT_STARTED = "not_started"  # the job ended, and there is no sign that the program started
     NOT_KNOWN = "not_known"
 
@@ -46,6 +47,7 @@ class Evidence:
     said: tuple[str, ...] = ()
     code: str | None = None  # of an abnormal end, where the job's log tells it
     unknown: Unknown | None = None
+    system: str | None = None  # the other system's own name, where it was `ELSEWHERE`
 
     @property
     def text(self) -> str:

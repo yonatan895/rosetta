@@ -9,6 +9,7 @@ Reference, "Format of statements", "Comment statement" and "JES3 control stateme
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 # As rosetta/zos_names.py has it, written again because the deploy loads this file alone; a test pins it.
 MVS_MEMBER = r"[A-Z#$@][A-Z0-9#$@]{0,7}"
@@ -20,6 +21,7 @@ _NEXT_RE = re.compile(r"// {1,13}(?=\S)")  # a continued field starts in column 
 # Only the JOB statement names the class of the job's own log: no JES3 statement has a parameter for it.
 _MSGCLASS_RE = re.compile(r"(?:^|,)MSGCLASS=[^,\s]")
 _COND_RE = re.compile(r"(?:^|,)COND=")
+_SYSTEM_RE = re.compile(r"(?:^|,)(?:SYSTEM|SYSAFF|SCHENV)=(?!ANY\b)")
 
 _JES3_RE = re.compile(r"//\*([A-Z]+)(?: +|$)")
 _JES3_NEXT_RE = re.compile(r"//\*(?=[^\s*])")
@@ -123,11 +125,13 @@ class _Jes3Statement:
 
 
 class JobStatement:
-    """A checked JOB statement. `render` puts the job's name and id in. `has_cond`: a return code can end its jobs early."""
+    """A checked JOB statement. `render` puts the job's name and id in. `has_cond`: a return code can end its jobs early.
+    `names_system`: it says which system its jobs run on, itself or with //*MAIN."""
 
-    def __init__(self, lines: tuple[str, ...], has_cond: bool) -> None:
+    def __init__(self, lines: tuple[str, ...], operands: str) -> None:
         self._lines = lines
-        self.has_cond = has_cond
+        self.has_cond = _COND_RE.search(operands) is not None
+        self.names_system = any(_SYSTEM_RE.search(text) for text in (operands, *(text for _, text in self._main())))
 
     @classmethod
     def parse(cls, text: str) -> JobStatement:
@@ -180,7 +184,7 @@ class JobStatement:
         names = re.sub(r"\([^()]*\)|'[^']*'", "", field)
         if not _MSGCLASS_RE.search(names):
             raise JobStatementError(last, "MSGCLASS is missing; without it the system chooses the output class")
-        return cls(lines, _COND_RE.search(names) is not None)
+        return cls(lines, names)
 
     @staticmethod
     def _continued(line: str, number: int) -> str:
@@ -192,14 +196,8 @@ class JobStatement:
         raise JobStatementError(number, "the line before ends with a comma, so this one must continue it: '//', a blank, "
                                         "then the next parameter in column 4 to 16")
 
-    def require_one_run(self) -> None:
-        """What the job of a program under test needs besides (ADR-0028): no return code ends it before its result is written down, and it
-        is not started again after a system failure. JES3 starts a job again unless its //*MAIN statement or its class says otherwise (JCL
-        Reference, //*MAIN statement, FAILURE), and the class cannot be seen here. For JES2 the line is a comment, and the class decides."""
-        if self.has_cond:
-            at = next(number for number, line in enumerate(self._lines, 1) if "COND=" in line)
-            raise JobStatementError(at, "COND on the JOB statement would end a run before its result is written down")
-        found: list[tuple[int, str]] = []
+    def _main(self) -> Iterator[tuple[int, str]]:
+        """The parameters on each line of the //*MAIN statements, with the line's number."""
         in_main = False
         for number, line in enumerate(self._lines, 1):
             if in_main:  # the line before ended with a comma, and the checked statement goes on here
@@ -209,7 +207,17 @@ class JobStatement:
             else:
                 continue
             in_main = operands.endswith(",")
-            found += [(number, value) for value in re.findall(r"(?:^|,)FAILURE=([A-Z]+)", operands)]
+            yield number, operands
+
+    def require_one_run(self) -> None:
+        """What the job of a program under test needs besides (ADR-0028): no return code ends it before its result is written down, and it
+        is not started again after a system failure. JES3 starts a job again unless its //*MAIN statement or its class says otherwise (JCL
+        Reference, //*MAIN statement, FAILURE), and the class cannot be seen here. For JES2 the line is a comment, and the class decides."""
+        if self.has_cond:
+            at = next(number for number, line in enumerate(self._lines, 1) if "COND=" in line)
+            raise JobStatementError(at, "COND on the JOB statement would end a run before its result is written down")
+        found = [(number, value) for number, operands in self._main()
+                 for value in re.findall(r"(?:^|,)FAILURE=([A-Z]+)", operands)]
         if [value for _, value in found] != ["CANCEL"]:
             raise JobStatementError(found[-1][0] if found else len(self._lines),
                                     "a program under test must not be started again after a system failure: put one line "

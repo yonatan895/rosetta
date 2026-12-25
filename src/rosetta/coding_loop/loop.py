@@ -29,7 +29,7 @@ type Model = Callable[[Prompt, float], str]
 POLL_S = 2.0
 TRIES = 3  # to reach the system before a run is sent, and to look for its end once the time is over
 _LOOK_S = 60.0  # what a look or a cleaning may take when the task has no time left
-_NOT_RUN: dict[Ran, Why] = {Ran.NOT_SENT: Why.NOT_SENT, Ran.NOT_STARTED: Why.NOT_STARTED}
+_NOT_RUN: dict[Ran, Why] = {Ran.NOT_SENT: Why.NOT_SENT, Ran.ELSEWHERE: Why.ELSEWHERE, Ran.NOT_STARTED: Why.NOT_STARTED}
 
 
 class Loop:
@@ -113,8 +113,8 @@ class Loop:
         names, whole = at.clear(run)
         for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
             log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
-        # The output of a job that the user is told to look for stays.
-        if run.over and run.evidence and (run.evidence.ran is not Ran.NOT_KNOWN or run.evidence.unknown is Unknown.STOPPED):
+        # The output of a job that the user is told to look for, or whose log can say why, stays.
+        if run.over and run.evidence and (run.evidence.ran not in (Ran.NOT_KNOWN, Ran.NOT_STARTED) or run.evidence.unknown is Unknown.STOPPED):
             at.drop(run)
 
     # One step
@@ -236,7 +236,8 @@ class Loop:
                 else:
                     self._sleep(POLL_S)
         self._work.evidence(run.id, evidence)
-        log(f"coding task={task.id} run={run.id} job={run.number} ran={evidence.ran} unknown={evidence.unknown}")
+        log(f"coding task={task.id} run={run.id} job={run.number} ran={evidence.ran} unknown={evidence.unknown}"
+            + (f" system={evidence.system}" if evidence.system else ""))
         self._tidy(replace(run, evidence=evidence, over=evidence.ran is not Ran.NOT_KNOWN))
 
     def _over(self, task: Task) -> Unknown | None:

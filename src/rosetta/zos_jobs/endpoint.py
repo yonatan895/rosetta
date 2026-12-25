@@ -12,6 +12,7 @@ import asyncio
 import functools
 import json
 import threading
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, cast
@@ -119,11 +120,19 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
                             "lines": made(), "id": None}
         case "self-test":
             def tested() -> dict[str, Any]:
+                until = time.monotonic() + within_s
                 with ThreadPoolExecutor(1) as beside:  # a model can think for a while
                     checked = beside.submit(programs.check, within_s) if programs is not None else None
                     test = service.self_test(within_s=within_s)
-                more, good = checked.result() if checked is not None else ([], True)
-                return {"text": "\n".join(told_test(test) + more), "lines": [], "id": test.job_id, "ok": test.failed is None and good}
+                    more, good = [], test.failed is None
+                    if programs is not None:  # its run comes after the job, because a second session may not be free
+                        left = until - time.monotonic()
+                        line, ran = programs.try_run(left) if good and left > 1 else ("a run of a program: not tried", False)
+                        more, good = [line], good and ran
+                if checked is not None:
+                    lines, fine = checked.result()
+                    more, good = lines + more, good and fine
+                return {"text": "\n".join(told_test(test) + more), "lines": [], "id": test.job_id, "ok": good}
             return tested
     raise ValueError("action")
 

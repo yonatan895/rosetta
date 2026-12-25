@@ -49,6 +49,9 @@ STATEMENT = "//@JOB@ JOB (1),'@ID@',CLASS=A,MSGCLASS=X\n//*MAIN SYSTEM=SYSA,\n//
 SHOWN = AgreedTest("A", ("1", "2", "3"), ("6",))
 HELD = AgreedTest("B", ("40", "", "2"), ("42",), shown=False)
 OTHERS = f"{PREFIX}.D26357.J7KAAAAA.SRC"
+# What the run job asks its system. The stand-in does what a REXX interpreter does with this text, and with no other.
+WHERE = ["PARSE ARG AGREED ID NONCE", "HERE = STRIP(MVSVAR('SYSNAME'))", "QUEUE 'ROSETTA WHERE' ID NONCE HERE",
+         "'EXECIO 1 DISKW SYSUT2 (FINIS'", "IF RC = 0 & HERE == AGREED THEN EXIT 0", "EXIT 8"]
 
 
 class JclError(Exception):
@@ -133,7 +136,7 @@ class Replies(dict):
 class Mainframe(Zos):
     """Runs a job as MVS does in what matters here (JCL Reference, "COND parameter"): a step without EVEN or ONLY is bypassed after
     an abnormal end, a test of a bypassed step is false, and a new data set that exists or an old one that does not ends the
-    job."""
+    job. `system` is the one that runs the jobs; one that does not share its disks with ours knows none of our data sets."""
 
     def __init__(self):
         self.sent, self.failing = 0, ""
@@ -143,7 +146,7 @@ class Mainframe(Zos):
     def reset(self):
         self.data = {OTHERS: ("WORK01", ["of another service"])}
         self.jobs, self.commands, self.ours, self.ran, self.spool, self.lost = [], [], [], [], {}, False
-        self.replies, self.going, self.stuck = Replies(self), {}, set()
+        self.replies, self.going, self.stuck, self.system, self.shares = Replies(self), {}, set(), "SYSA", True
 
     def number(self):
         return f"JOB{self.sent:05}"
@@ -162,6 +165,7 @@ class Mainframe(Zos):
         job = self.spool[number] = SpooledJob(lines)
         with contextlib.suppress(JclError):
             self.steps(lines, job)
+        self.data.pop("&&OWN", None)  # a temporary data set ends with its job
 
     def start(self, lines, number):
         """A job that goes on for now, and holds all its data sets."""
@@ -178,42 +182,48 @@ class Mainframe(Zos):
         self.execute(lines, number)
 
     def steps(self, lines, job):
-        codes, abended = {}, False
+        codes, abended, data = {}, False, self.data if self.shares else {}
         for name, operands, dds in parsed(lines):
-            condition = re.search(r"COND=(EVEN|ONLY|\(.*?\)\)|\([^()]*\))", operands)
+            condition = re.search(r"COND=(EVEN|ONLY|\((?:\([^()]*\)|[^()])*\))", operands)
             condition = condition[1] if condition else ""
             tests = [(int(code), op, step) for code, op, step in re.findall(r"\((\d+),(\w\w),(\w+)\)", condition)]
-            bypassed = condition == "ONLY" and not abended or abended and condition not in ("EVEN", "ONLY") or any(
+            assert len(tests) + ("EVEN" in condition) <= 8
+            bypassed = condition == "ONLY" and not abended or abended and not re.search("EVEN|ONLY", condition) or any(
                 step in codes and (code == codes[step]) == (op == "EQ") for code, op, step in tests)
             if bypassed:
                 continue
             for dd in dds.values():
-                there = dd.name in self.data
+                there = dd.name in data
                 if dd.name and there == dd.new:
                     raise JclError
             if name == "GO":
-                step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='%?PROGRAM ?(.*?)'", operands)[1], self.data)
+                step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='%?PROGRAM ?(.*?)'", operands)[1], data)
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)", operands)[1]))
-                code = PROGRAMS[self.data[dds["SYSEXEC"].name][1][1]](step)
+                code = PROGRAMS[data[dds["SYSEXEC"].name][1][1]](step)
                 job.log.append(f"IEF450I {job.name} GO - ABEND={code} U0000 REASON=0" if isinstance(code, str) else
                                f"IEF142I {job.name} GO - STEP WAS EXECUTED - COND CODE {code:04}")
                 abended = abended or isinstance(code, str)
                 if isinstance(code, int):
                     codes[name] = code
                 continue
-            source, target = dds["SYSUT1"], dds["SYSUT2"]
-            copied = source.lines if source.lines is not None else self.data[source.name][1] if source.name else []
-            if target.name:
-                self.data[target.name] = ("WORK01", list(copied))
+            codes[name] = 12 if name == self.failing else 0
+            if name == "WHERE":
+                agreed, *said = re.search(r"PGM=IRXJCL,.*PARM='ROSETTA (.*?)'", operands)[1].split()
+                assert data.pop(dds["SYSEXEC"].name)[1] == WHERE
+                copied, codes[name] = [" ".join(["ROSETTA WHERE", *said, self.system])], 0 if self.system == agreed else 8
+            else:
+                source = dds["SYSUT1"]
+                copied = source.lines if source.lines is not None else data[source.name][1] if source.name else []
+            if (target := dds["SYSUT2"]).name:
+                data[target.name] = ("WORK01", list(copied))
             else:
                 job.files.append(("SYSUT2", list(copied), name))
-            codes[name] = 12 if name == self.failing else 0
 
 
 class Dd(collections.namedtuple("Dd", "name new lines")):
     @classmethod
     def of(cls, operands, lines):
-        name = re.search(r"DSN=([\w.]+)", operands)
+        name = re.search(r"DSN=([\w.&]+)", operands)
         return cls(name[1] if name else "", "DISP=(NEW" in operands, lines)
 
 
@@ -313,7 +323,7 @@ class World:
         return RunJobs(JobSystem(
             name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=JOBS_PREFIX, volume="WORK01", job_prefix="DEMO",
             job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
-            results=self.route), JobSession.open, PREFIX)
+            results=self.route), JobSession.open, PREFIX, "SYSA")
 
     def play(self, *answers, owner="ana", **task):
         task_id = self.task(owner, **task)
@@ -563,8 +573,23 @@ def test_a_job_that_never_starts_the_program_is_the_systems_fault_and_not_the_mo
     assert not zos.ran
     if world.route == "spool":
         assert (done.end, done.why, len(model.prompts)) == (End.STOPPED, Why.NOT_STARTED, 1)
+        assert "The job's own log may say why." in told_end(done) and list(zos.spool) == ["JOB00001"]
     else:
         assert done.end is End.NOT_KNOWN  # without the job's log no end of it is seen
+
+
+@pytest.mark.parametrize("shares", [True, False], ids=["with our disks", "with disks of its own"])
+def test_a_job_that_comes_to_another_system_does_not_start_the_program_there(world, zos, shares, capfd):
+    zos.system, zos.shares = "SYSB", shares
+    done, model = world.play("SUM")
+    assert (zos.ran, len(zos.ours), len(model.prompts), set(zos.data)) == ([], 1, 1, {OTHERS})
+    if shares or world.route == "spool":
+        assert (done.end, done.why) == (End.STOPPED, Why.ELSEWHERE) and " ran=elsewhere unknown=None system=SYSB" in capfd.readouterr().err
+        assert told_end(done) == (
+            f"Stopped: the job {zos.ours[0]}, JOB00001, came to the system SYSB and not to SYSA, the one that you agreed to, so it did not "
+            "start the program. Ask the operators of this service to send its jobs to SYSA only. No version was tested to a finding.")
+    else:  # what the job wrote down is on disks that nobody here can read
+        assert done.end is End.NOT_KNOWN and "no end of it was seen" in told_end(done)
 
 
 def sticking(zos, *places):
@@ -1069,7 +1094,7 @@ def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
 
 @pytest.mark.parametrize("text, runner", [
     ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
-    ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = storage(10)", "IRXJCL")])
+    ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = mvsvar('SYSNAME')", "IRXJCL")])
 def test_the_text_of_a_program_decides_what_runs_it(text, runner):
     assert runner_of(["/* REXX */", *text.split("\n")]) == runner
 
@@ -1103,7 +1128,7 @@ def test_no_job_statement_may_start_a_program_twice_or_lose_its_result(tmp_path,
 class Stating:
     """No FTP, and it states a job's return code: held in memory, its jobs run at the submit. A job in `waiting` has not ended."""
 
-    usable = True
+    usable, system = True, "SYSA"
 
     def __init__(self):
         self.data, self.jobs, self.codes, self.waiting, self.seen = {}, [], {}, False, {}
@@ -1127,7 +1152,8 @@ class Stating:
         self.jobs.append(lines)
         path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
         number = f"JOB{len(self.jobs):05}"
-        self.codes[number] = lines[0][2:].split()[0], PROGRAMS[self.data[f"{path}.SRC"][1][1]](Step(self, path, "", self.data))
+        here = f"PARM='ROSETTA {self.system} " in "".join(lines)
+        self.codes[number] = lines[0][2:].split()[0], PROGRAMS[self.data[f"{path}.SRC"][1][1]](Step(self, path, "", self.data)) if here else None
         return number
 
     def spool_job(self, number, name):
@@ -1145,7 +1171,8 @@ class Stating:
 class Stated:
     """The proof for it: no step of the job writes anything down."""
 
-    template = JobTemplate("stated.jcl", "//GO       EXEC PGM=@RUNNER@,\n//             PARM='@PARM@'\n//OUT      DD DSN=@WORK@.@ID@.OUT", ())
+    template = JobTemplate("stated.jcl", "//WHERE    EXEC PGM=IRXJCL,\n//             PARM='ROSETTA @SYSNAME@ @ID@ @NONCE@'\n"
+                           "//GO       EXEC PGM=@RUNNER@,\n//             PARM='@PARM@'\n//OUT      DD DSN=@WORK@.@ID@.OUT", ())
 
     def look(self, at, run, program, test_input):
         try:
@@ -1154,6 +1181,8 @@ class Stated:
             return Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT)
         if job is None or not job.ended:
             return None
+        if at._at().system != at.sysname:
+            return Evidence(Ran.ELSEWHERE, system=at._at().system)
         if at.changed(run, at.kinds(run), program, test_input):
             return Evidence(Ran.CHANGED)
         return Evidence(Ran.ENDED, int(job.completion), tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)))
@@ -1167,7 +1196,7 @@ class Stated:
 
 
 def stating(world, system, connect=None):
-    return RunJobs(world.runs().system, connect or (lambda _: system), PREFIX, Stated())
+    return RunJobs(world.runs().system, connect or (lambda _: system), PREFIX, "SYSA", Stated())
 
 
 def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):
@@ -1183,16 +1212,18 @@ def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos)
         assert Loop(work, stating(world, system, connect), model, sleep=world.clock.sleep).work_once()
     done = world.read(task_id)
     assert (done.end, done.best, len(system.jobs), system.data, zos.commands) == (End.PASSES, 3, 4, {}, [])
-    assert not any("ROSETTA" in line for job in system.jobs for line in job)
+    assert not any(line.startswith("ROSETTA") for job in system.jobs for line in job)
 
 
 @pytest.mark.parametrize("name, ran, lines", [
     ("SUM", Ran.ENDED, 1), ("FILLS", Ran.ENDED, OUTPUT_LINES_KEPT), ("OVERWRITES ITS INPUT", Ran.CHANGED, 0),
-    ("SUM", None, 0), ("SUM", Ran.NOT_KNOWN, 0)], ids=["ended", "long output", "changed input", "no end yet", "another run"])
+    ("SUM", None, 0), ("SUM", Ran.NOT_KNOWN, 0), ("SUM", Ran.ELSEWHERE, 0)],
+    ids=["ended", "long output", "changed input", "no end yet", "another run", "another system"])
 @pytest.mark.parametrize("proof", [DataSetMarks, SpoolMarks, Stated])
 def test_every_proof_gives_what_the_comparison_relies_on(tmp_path, zos, proof, name, ran, lines):
     world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets"), Stating()
     zos.lost = system.waiting = ran is None
+    zos.system = system.system = "SYSB" if ran is Ran.ELSEWHERE else "SYSA"
     jobs = stating(world, system) if proof is Stated else world.runs()
     assert type(jobs.proof) is proof
     program, run = ["/* REXX */", name], Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)

@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from rosetta.coding_loop.agreement import Agreement
-from rosetta.coding_loop.evidence import ANOTHER_CODE, Ran, Unknown, compare
+from rosetta.coding_loop.evidence import ANOTHER_CODE, Evidence, Ran, Unknown, compare
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
 from rosetta.coding_loop.store import LOST_S, End, Leftover, Listed, Run, Task, Version, Why, Yes
@@ -35,8 +35,9 @@ _WHY: dict[Why, str] = {
     Why.LOGON: "Stopped: {system} takes no logon of this service until an operator acts. The next run was not sent.",
     Why.NOT_WRITTEN: "Stopped: the program or its input could not be stored on {system}. The next run was not sent.",
     Why.NOT_SENT: "Stopped: {system} did not take the job of the next run. It did not run.",
-    Why.NOT_STARTED: "Stopped: the job {run} ended on {system}, and there is no sign that the program started. The job's own log may "
-                     "say why.",
+    Why.ELSEWHERE: "Stopped: the job {run} came to the system {other} and not to {system}, the one that you agreed to, so it did not "
+                   "start the program. Ask the operators of this service to send its jobs to {system} only.",
+    Why.NOT_STARTED: "Stopped: the job {run} ended, and there is no sign that the program started. The job's own log may say why.",
     Why.OTHER_AGREEMENT: "Stopped: what is stored of this task is not what was agreed to for this system. Start it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
@@ -80,6 +81,7 @@ def told_end(task: Task) -> str:
         count = len(task.versions)
         text = _WHY[task.why].format(
             system=system, jobs=task.jobs, calls=task.calls, minutes=agreement.minutes, run=_named(last) if last else "",
+            other=last.evidence.system if last and last.evidence else "",
             versions=f"{count} version{'' if count == 1 else 's'}")
     return text + _furthest(task) + _left(task)
 
@@ -92,7 +94,8 @@ def told_proposal(agreement: Agreement) -> list[str]:
          f"jobs and {agreement.model_calls} answers of the model, within {agreement.minutes} minutes. The model that writes the program reads "
          "all of the request, as it stands above, and the tests that are not held back. Of a test that is held back it learns only that the "
          "program failed there, and whether it ended abnormally."),
-        f"Each run is a job on {system}. The program can do there whatever the user of these jobs may do, by mistake too.",
+        (f"Each run is a job that first looks which system it is on, and it starts the program on {system} only. There the program can do "
+         "whatever the user of these jobs may do, by mistake too."),
         f"To agree, write: `agree {agreement.code} on {system}`",
         "To change something, send the text above again with your changes. It gets another code.",
     ]
@@ -175,6 +178,18 @@ def told_run_goes_on(runs: Sequence[Run], system: str) -> str:
             "operator should look at the job.")
 
 
+def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str]) -> str:
+    """For the operator: why the run of the self-test, whose program copies its input, was not good."""
+    if seen.ran is Ran.ELSEWHERE:
+        return (f"its job {_named(run)} came to the system {seen.system}, and `sysname` says {sysname}, so it did not start the program. If "
+                f"{seen.system} is the right one, set `sysname` to it. If not, let `job_card` name {sysname}")
+    if seen.ran is Ran.NOT_KNOWN:
+        return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}"
+    if left:
+        return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
+    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
+
+
 def _named(run: Run) -> str:
     return run.id if run.number is None else f"{run.id}, {run.number},"
 
@@ -205,7 +220,7 @@ def evidence(task: Task, version: Version) -> list[str]:
         run = runs.get(place)
         if run is None or run.sent is None:
             told = "not run"
-        elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.NOT_STARTED):
+        elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.ELSEWHERE, Ran.NOT_STARTED):
             told = "no result"
         elif seen.ran is Ran.ABNORMAL:
             told = f"ended abnormally{f', code {seen.code}' if seen.code else ''}"

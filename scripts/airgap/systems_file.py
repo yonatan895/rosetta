@@ -95,7 +95,7 @@ _JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_librarie
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
 # The fields of the programs block in it (ADR-0028); `prefix` is that of the jobs with one qualifier more where none is set.
 _PROGRAMS: dict[str, tuple[Mapping[str, object], str | int]] = {
-    "key_secret": (_TEXT, ""), "gateway_ip": (_TEXT, ""), "prefix": (_TEXT, ""),
+    "key_secret": (_TEXT, ""), "sysname": (_TEXT, ""), "gateway_ip": (_TEXT, ""), "prefix": (_TEXT, ""),
     "tasks_a_day": ({"type": "integer", "minimum": 1, "maximum": job_form.TASKS_A_DAY_MAX}, 10),
     "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30)}
 _RUNS = ".RUNS"
@@ -153,12 +153,12 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
             held[name] = int(text) if isinstance(default, int) else text
         else:
             raise models_file.Refused(key.line, f"a field that {where} does not take (docs/deploy.md#zos-programs lists them)")
-    for needed in ("enabled", "key_secret"):
+    for needed in ("enabled", "key_secret", "sysname"):
         if needed not in lines:
             raise models_file.Refused(node.line, f"{where} must set {needed}")
     held["prefix"] = held["prefix"] or jobs["prefix"] + _RUNS
     try:
-        job_form.check_programs(**{name: held[name] for name in ("prefix", "tasks_a_day", "keep_days")})
+        job_form.check_programs(**{name: held[name] for name in ("prefix", "sysname", "tasks_a_day", "keep_days")})
         if held["gateway_ip"]:
             ipaddress.IPv4Address(held["gateway_ip"])
     except job_form.FormError as exc:
@@ -406,10 +406,15 @@ def describe(values: Mapping[str, str]) -> list[str]:
                 f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
                 f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
             if programs := jobs.get("programs"):
+                on = jobs["enabled"] and programs["enabled"]
                 lines.append("    programs that a model writes: " + (
                     f"ON for the same groups, each user sees their own; at most {programs['tasks_a_day']} a day for each user, kept "
-                    f"{programs['keep_days']} days; run under {programs['prefix']}; model key from Secret {programs['key_secret']}"
-                    if jobs["enabled"] and programs["enabled"] else "off (enabled: false)"))
+                    f"{programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
+                    f"{programs['key_secret']}" if on else "off (enabled: false)"))
+                if on and not jobstatement.JobStatement.parse(jobs["job_card"]).names_system:
+                    lines.append(f"    NOTE: job_card names no system. If another one than {programs['sysname']} can take its jobs, it starts "
+                                 "no program there and the user's task ends. Name it with SYSTEM=, SYSAFF= or SCHENV= on the JOB "
+                                 "statement, or with //*MAIN SYSTEM=")
     # The file cannot show whether systems share disks, and on separate ones the same prefix is right.
     under: dict[str, list[str]] = {}
     for entry in connectors(values):
