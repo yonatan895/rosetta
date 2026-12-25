@@ -4540,3 +4540,11 @@ Nothing is removed from the extension surface.
 - You do nothing. Stored text, search and citations stay as they are; no ingest is needed.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 A deploy says when the JOB statement names another test system (proposed 2026-12-26)
+
+- `job_card` may name the system on its `//*MAIN` line, as the example now does. A deploy prints a NOTE when that is not the name of the
+  system in the same block, because the jobs would run on the other one. Nothing is refused.
+- You do nothing, unless the NOTE is right.
+
+Nothing is removed from the extension surface.
