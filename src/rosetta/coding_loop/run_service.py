@@ -19,16 +19,21 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from rosetta.coding_loop.agreement import argument_fault, lines_fault
+from rosetta.coding_loop.agreement import (
+    ARGUMENT_CHARS_MAX,
+    argument_fault,
+    lines_fault,
+)
 from rosetta.coding_loop.evidence import OUTPUT_LINES_MAX, Evidence, Ran, Unknown
-from rosetta.coding_loop.frame import FILES_MAX, File, library_of, steps_of
+from rosetta.coding_loop.frame import FILES_MAX, ONE, File, library_of, steps_of
+from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.loop import TRIES, place
 from rosetta.coding_loop.run_ids import MARK_RE, RUN_ID_RE
 from rosetta.coding_loop.runs import (
@@ -80,6 +85,12 @@ _MESSAGES = {
                  "new id.",
 }
 _PLACE = "0" * 16  # for the number, in the job that it is made of
+# How several files go together, for the model that writes them. What each language says of it follows (`Language.beside`).
+_TOGETHER = """\
+A run can have several files, {most} at most. The job makes all of them ready and then starts one, with the argument of the test. That one can start
+the others by their names: {where}.
+- All of them use the same IN, OUT and PATH. A program that opens OUT to write begins it anew, so let only one of them write it."""
+_ONLY_STARTED = "- No other file can start one in {titles}."
 
 
 type Call = Callable[[], dict[str, Any]]
@@ -168,8 +179,15 @@ class RunService:
         if fault := lines_fault("the input", lines, RECORD_CHARS, SOURCE_LINES_MAX):
             raise _CannotRun(None, f"Nothing was run. {fault[0].upper()}{fault[1:]}.")
         made = {name: self._file(name, language, text, started=name == start) for name, language, text in files}
-        main = made.pop(start)
-        trial = Trial(main.language, main.program, main.language.start(main.program), lines, argument, main.name, tuple(made.values()))
+        main, others = made.pop(start), _called_first(made.values())
+        for one in others:
+            before = "" if one.language is main.language else _before(one)
+            if before and not any(before in " ".join(line.upper().split()) for other in (main, *others) if other is not one for line in other.program):
+                raise _CannotRun(one.name, f"{one.name} was not run. The file that starts it must issue the command {before} first: without it a "
+                                           "statement that the system does not take is not seen.")
+        # A program that is started runs those of its language in the same way.
+        whole = [line for one in (main, *others) if one.language is main.language for line in one.program]
+        trial = Trial(main.language, main.program, main.language.start(whole), lines, argument, main.name, others)
         try:
             layout = self._runs.proof.frame.layout(trial.files)
             job = self._runs.jcl(run_id, _PLACE, trial)
@@ -177,8 +195,8 @@ class RunService:
             raise _CannotRun(None, "Nothing was run. These files do not fit into one job with this argument.") from None
         if layout.own_steps and (taken := sorted(layout.around.intersection(steps_of("\n".join(main.program))))):
             raise _CannotRun(start, f"{start} was not run. The job around it has steps with these names already: {', '.join(taken)}. Give its steps others.")
-        whole = json.dumps([mark, self.system, files, start, argument, given, job])
-        return Run(run_id, 1, 0, hashlib.sha256(whole.encode()).hexdigest()[:16].upper(), 0.0, None, None, quiet=False), trial
+        number = hashlib.sha256(json.dumps([mark, self.system, files, start, argument, given, job]).encode()).hexdigest()[:16].upper()
+        return Run(run_id, 1, 0, number, 0.0, None, None, quiet=False), trial
 
     def _file(self, name: str, spoken: str, text: str, *, started: bool) -> File:
         def cannot(why: str) -> _CannotRun:
@@ -249,6 +267,12 @@ class RunService:
                 left = self._cleared(at, run)
         log(f"system={self.system} run={run_id} deleted, left={len(left)}")
         return {"gone": not left, "left": left}
+
+    def about(self, came: float) -> dict[str, Any]:
+        """What can be run here now, in words for the model that writes the programs."""
+        spoken = [one for name, one in self._runs.languages.items() if self._offers(name)]
+        return {"languages": [{"name": one.name, "title": one.title, "about": one.about} for one in spoken], "together": _together(spoken),
+                "limits": {"files": FILES_MAX, "lines": SOURCE_LINES_MAX, "line": RECORD_CHARS, "argument": ARGUMENT_CHARS_MAX, "output": OUTPUT_LINES_MAX}}
 
     def left(self, came: float) -> dict[str, Any]:
         """The ids of which something stands on the system."""
@@ -374,6 +398,36 @@ class RunService:
         return left
 
 
+def _called_first(files: Iterable[File]) -> tuple[File, ...]:
+    """Each file behind those that it names, as far as that can be: the binder joins a program to another one only when that is made already."""
+    left, order = list(files), list[File]()
+    names = {one.name: set(re.findall(r"[\w@#$]+", "\n".join(one.program).upper())) - {one.name} for one in left}
+    while left:
+        waits = {one.name for one in left}
+        order.append(next((one for one in left if not waits & names[one.name]), left[0]))
+        left.remove(order[-1])
+    return tuple(order)
+
+
+def _before(one: File) -> str:
+    """The command that a job issues before it starts such a program itself, "" where there is none: a PARM for another program than this one that
+    does not name it."""
+    program, parameter = one.language.call(one.language.start(one.program), "")
+    return "" if ONE in f"{program} {parameter}" else parameter
+
+
+def _together(spoken: Sequence[Language]) -> str:
+    stands: dict[str | None, list[str]] = {}
+    for one in spoken:
+        stands.setdefault(library_of(one), []).append(one.title)
+    only_started = stands.pop(None, None)
+    if not stands:
+        return ""
+    where = ", ".join(f"{' and '.join(titles)} in the library of DD {library}" for library, titles in stands.items())
+    return "\n".join([_TOGETHER.format(most=FILES_MAX, where=where), *([_ONLY_STARTED.format(titles=" or ".join(only_started))] if only_started else []),
+                      *(f"{one.title}:\n{one.beside}" for one in spoken if one.beside)])
+
+
 def _began(kinds: set[str]) -> bool:
     """Whether a job of the run made something."""
     return any(not STORED_RE.fullmatch(kind) for kind in kinds)
@@ -448,6 +502,10 @@ def mount(app: FastAPI, service: RunService) -> None:
     @app.delete(f"{PATH}/{{run_id}}")
     async def delete(run_id: str, request: Request) -> JSONResponse:
         return await asked_for(functools.partial(service.delete, run_id, request.query_params.get("number")), request)
+
+    @app.get(PATH)
+    async def about(request: Request) -> JSONResponse:
+        return await asked_for(service.about, request)
 
     @app.get(f"{PATH}/left")
     async def left(request: Request) -> JSONResponse:

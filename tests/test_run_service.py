@@ -417,6 +417,9 @@ JCL = "//ONLY     EXEC PGM=PROGRAM"
     ({"files": [ONE, ONE | {"name": "OWN", "language": "made"}]}, "OWN", "OWN cannot be run: its language cannot be used on SYSA before its self-test has passed."),
     ({"files": [ONE, {"name": "DAILY", "language": "jcl", "text": JCL}]}, "DAILY",
      "DAILY was not run. No other file can start a program in its language, so it can only be the one that is started."),
+    ({"files": [ONE, ONE | {"name": "CHECK", "language": "clist", "text": "PROC 0\nEXIT CODE(0)"}]}, "CHECK",
+     ("CHECK was not run. The file that starts it must issue the command PROFILE MSGID first: without it a statement that the system does not take "
+      "is not seen.")),
     ({"files": [ONE | {"text": " \n"}]}, "SUMUP", "SUMUP was not run. It is empty."),
     ({"files": [ONE | {"text": "/* REXX */\n" + "x" * 81}]}, "SUMUP", "SUMUP was not run. Line 2 is longer than 80 characters."),
     ({"files": [ONE | {"language": "hlasm", "text": "* NO END"}]}, "SUMUP", "SUMUP was not run. The source has no END statement, so it may be cut off."),
@@ -431,6 +434,46 @@ def test_what_cannot_be_run_is_told_the_model_in_words_and_nothing_is_sent(tmp_p
         service.start({"system": "SYSA", "id": "J5ZG9A1B", "mark": "8F3A61C09D27E4B5", "files": [ONE], "start": "SUMUP", "argument": "", "input": ["1"]} | change, now())
     assert said.value.body == {"code": "cannot_run", "message": says, "file": file}
     assert said.value.status == 400 and zos.commands == []
+
+
+def test_the_connector_puts_files_in_the_order_and_the_way_in_which_they_can_start_each_other(tmp_path, zos):  # noqa: F811
+    """The binder joins a program only to one that is made already, and what one exec needs of TSO/E it needs also where another one calls it."""
+    service = Site(tmp_path, zos, "spool", None).service()
+
+    def read(*files):
+        run = new_run()
+        return service._read({"system": "SYSA", "id": run.id, "mark": run.mark, "start": files[0][0], "argument": "", "input": [],
+                              "files": [{"name": name, "language": spoken, "text": text} for name, spoken, text in files]})[1]
+
+    def calls(name, *others):
+        return name, "hlasm", "\n".join([f"{name:<8} CSECT", *(f"         CALL  {one}" for one in others), "         END"])
+    assert [one.name for one in read(calls("A", "B", "C"), calls("C", "D"), calls("B", "C"), calls("D")).files] == ["D", "C", "B", "A"]
+    assert [one.name for one in read(calls("A", "B"), calls("C", "B"), calls("B", "C")).files] == ["C", "B", "A"]  # each needs the other
+    plain, of_tso, asks = ("PLAIN", "rexx", "/* REXX */\nCALL OTHER"), ("OTHER", "rexx", "/* REXX */\nADDRESS TSO 'TIME'"), "ADDRESS TSO 'profile  msgid'"
+    clist = ("CHECK", "clist", "PROC 0\nEXIT CODE(0)")
+    assert [read(*files).start.split()[0] for files in ((plain,), (plain, of_tso), ((*plain[:2], f"/* REXX */\n{asks}"), clist), (clist,))] == [
+        "IRXJCL", "IKJEFT1B", "IKJEFT1B", "IKJEFT01"]
+
+
+def test_the_model_is_told_how_each_file_runs_and_how_they_start_each_other(tmp_path, zos):  # noqa: F811
+    service = Site(tmp_path, zos, "spool", None).service()
+    told = service.about(now())
+    for one in told["languages"]:
+        spoken = language(one["name"])
+        assert one == {"name": spoken.name, "title": spoken.title, "about": spoken.about} and f"{spoken.title}:\n{spoken.beside}" in told["together"]
+        rest = spoken.how
+        for part in spoken.alone:  # what holds only for a program without other files
+            assert part in spoken.how and part.strip() not in spoken.about
+            rest = rest.replace(part, "")
+        assert rest == spoken.about
+        # The examples are programs that this connector takes.
+        example = [line for line in spoken.beside.split("\n") if line.startswith("    ")]
+        assert not example or spoken.fault([line.removeprefix(" " * (len(example[0]) - len(example[0].lstrip()))) for line in example]) is None
+    assert {one["name"] for one in told["languages"] if language(one["name"]).alone} == {"cobol", "hlasm"}
+    assert "REXX in the library of DD SYSEXEC, HLASM and COBOL in the library of DD STEPLIB, CLIST in the library of DD SYSPROC." in told["together"]
+    assert "No other file can start one in JCL." in told["together"]
+    service._offers = lambda name: name == "jcl"
+    assert ([one["name"] for one in service.about(now())["languages"]], service.about(now())["together"]) == (["jcl"], "")
 
 
 def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tmp_path, zos, monkeypatch):  # noqa: F811
@@ -449,7 +492,10 @@ def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tm
         assert (said.status_code, said.json()["code"]) == (status, code), wrong
     assert client.post("/runs", content=b"no json").status_code == client.delete("/runs/J0RUN000", params=on).status_code == 400
     assert client.get("/runs/left").status_code == 400 and zos.commands == []
+    assert client.get("/runs", params=on).json() == {
+        "languages": [], "together": "", "limits": {"files": 9, "lines": 3400, "line": 80, "argument": 40, "output": 2000}}
     service.started._opened().prove("rexx", service.started._own["rexx"])  # its self-test has passed
+    assert [one["name"] for one in client.get("/runs", params=on).json()["languages"]] == ["rexx"]
     sent = client.post("/runs", json=asked)
     job = {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": zos.number()}}
     assert (sent.status_code, sent.json()) == (202, job)
