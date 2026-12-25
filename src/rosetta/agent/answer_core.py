@@ -249,9 +249,9 @@ def local_search_queries(input_data: AnswerCoreInput, settings: Settings) -> lis
     """What `plan_search` will search that needs no model call to know, in leg order: the
     derived retrieval query, then the anchor when follow-up anchoring applies."""
     input_data = _prepare_chat_input(input_data, settings)
-    queries = [derive_retrieval_query(input_data.query, settings)]
-    anchor = _anchor_query(input_data, settings)
-    return queries if anchor is None else [*queries, anchor]
+    literal = derive_retrieval_query(input_data.query, settings)
+    anchor = _anchor_query(input_data, settings, literal)
+    return [literal] if anchor is None else [literal, anchor]
 
 
 type FollowUpMode = Literal["literal", "anchored"]
@@ -273,15 +273,15 @@ class SearchPlan:
         return f"{self.anchor}\n{self.query}" if self.anchor is not None else self.query
 
 
-def _anchor_query(input_data: AnswerCoreInput, settings: Settings) -> str | None:
+def _anchor_query(input_data: AnswerCoreInput, settings: Settings, literal: str) -> str | None:
     """An earlier user message's retrieval query to anchor a follow-up, else None: the previous
-    message's, or with CHAT_FOLLOWUP_TOPIC_ENABLED the topic's (`_topic_anchor`).
+    message's, or with CHAT_FOLLOWUP_TOPIC_ENABLED the topic's (`_topic_anchor`). `literal` is the
+    message's own.
 
     Never for identifier or trap messages, an unsearchable antecedent, or the same text."""
     messages = input_data.messages or []
     if not (input_data.is_chat and settings.chat_followup_anchor_enabled and len(messages) > 1):
         return None
-    literal = derive_retrieval_query(input_data.query, settings)
     if settings.chat_followup_topic_enabled:
         return _topic_anchor(literal, messages[:-1], settings)
     if names_subject(literal) or screen_query(literal, settings=settings) == "trap":
@@ -339,7 +339,7 @@ async def plan_search(
     The mode is set on `parent_span` for chat follow-ups as a fixed label, never text."""
     input_data = _prepare_chat_input(input_data, deps.settings)
     query = await resolve_search_query(input_data, deps, parent_span)
-    anchor = _anchor_query(input_data, deps.settings)
+    anchor = _anchor_query(input_data, deps.settings, query)
     mode: FollowUpMode = "anchored" if anchor is not None else "literal"
     if parent_span is not None and input_data.is_chat and len(input_data.messages or []) > 1:
         parent_span.set_attribute("rag.followup_mode", mode)
@@ -868,13 +868,7 @@ async def _prepare_prompt(
     ):
         if input_data.is_chat and input_data.messages:
             build_chat_fn = deps.build_chat_messages_fn or build_chat_messages
-            # A literal plan's search_text is exactly derive_retrieval_query(query).
-            searched = _search_text(input_data, settings)
-            extra: dict[str, Any] = (
-                {"search_query": searched}
-                if searched != derive_retrieval_query(input_data.query, settings)
-                else {}
-            )
+            extra: dict[str, Any] = {"search_query": _search_text(input_data, settings)}
             image_kw: dict[str, Any] = (
                 {"images": input_data.images} if input_data.images is not None else {}
             )
