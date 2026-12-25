@@ -942,811 +942,309 @@ python -m rosetta.eval.keypoints compare --a A/grades.json --b B/grades.json
 <a id="paraphrase"></a>
 ## 6. Paraphrase instrument
 
-The main golden set echoes query text into target pages, so header-only
-retrieval saturates and semantic improvements cannot register. The 22-entry
-paraphrase set is the complementary instrument: operator-phrased queries
-whose answers live in the corpus without near-verbatim echo, over lexical
-competitors (sibling docs sharing vocabulary, intra-doc section pairs).
+Measures whether search finds a page whose words the question does not use. The dev set repeats its questions on
+the drawn pages, so it cannot show such a gain; these 22 questions never appear on their page, not even eight
+words in a row, and similar pages compete with them.
 
-- No-echo is pinned hermetically: normalized query must not appear on the
-  page, and no 8-word verbatim run (`MAX_VERBATIM_RUN=8`) may occur.
-  Abstain entries generate distractor-only pages.
-- Mode-keyed baselines (`baseline-paraphrase.json` hash,
-  `-vllm.json` vllm, dedicated collection): the hash numbers are a plumbing
-  anchor, the vllm numbers the semantic instrument — headroom below 1.0 is
-  intentional. Same ratio tolerances as the main set. Runbook: generate the
-  corpus, ingest into the dedicated collection, then evaluate — `sh scripts/tools/run-task.sh eval:paraphrase` runs only the check, not the ingest. Re-record a mode's baseline in a dedicated PR with `scripts/eval_retrieval.py --suite paraphrase --update-baseline`; `eval:baseline` owns the dev set only. Not wired into CI
-   (no cluster, no embed server there); never tune against the frozen
-    holdout.
-- Hash anchor re-recorded 2026-10-26: the reviewed `rrf_k` 2→60
-  default moved `PAR-04` and `PAR-19` from rank 1 to 2 (r@1 0.90→0.80, MRR
-  0.925→0.875, r@5 held at 0.95); all other rows are unchanged. Details and
-  the one-variable A/B are in the dated record below.
-- Measured verdict (paraphrase vLLM A/B 2026-09-12, header-only
-  vs `CONTEXTUAL_EMBED_ENABLED=true` over gateway-routed E4B gists, same
-  model/dim/collection-shape): 22/22 queries byte-identical (r@1/mrr, both
-  arms saturated at 1.0 under current defaults) — no headroom for a gain
-  and none observed, so no holdout/RC escalation. Contextual stays
-  default-off. Note: both arms beat the committed `baseline-paraphrase-
-  vllm.json` (r@1 0.90), which did not reproduce under the defaults of
-  that A/B; re-recording it is a separate dedicated change.
+1. Draw the pages of `evals/paraphrase.jsonl` (`generate_synthetic_golden_corpus` in `scripts/gate_l1.py`).
+2. Ingest them into a collection of their own, `paraphrase-manuals`.
+3. `QDRANT_COLLECTION=paraphrase-manuals sh scripts/tools/run-task.sh eval:paraphrase` scores and applies the gate of
+   section 2.
+
+The hash baseline shows only that the parts work together; the `vllm` baseline measures meaning. Record one with
+`scripts/eval_retrieval.py --suite paraphrase --update-baseline` (`eval:baseline` records the dev set only).
 
 ### 6.1 Record-replay A/B (tune prod ranking from local)
 
-Paraphrase measures semantic movement on synthetic pools; record-replay
-measures ranking movement on real pools without needing prod models
-locally. Capture runs where the models live (RC/gap), replay runs
-anywhere (`tests/test_replay_sweep.py`, `scripts/capture_pool.py`). A single live A/B
-pair is noise (dense retrieval is nondeterministic): capture once, then
-compare configs on those pools with `replay_sweep`. Off-site, the
-production-dimension venue is Kind replay of pools already captured over the
-frozen 4096-dimension corpus, whose snapshot has a host copy recorded outside
-git; new pools, and questions that need a new query embedding or new
-extraction rules, are measured at the site ([ADR-0019](adr/0019-retire-colab-pipeline.md)).
-
-Retained runs live under a private run root outside git; the current
-layout uses `data/pools-*.jsonl` for replay pools, `data/census-stored-*.jsonl`
-for stored-content censuses and `reports/l1-*.json` for gate/probe reports.
-These are private run artifacts: never commit them; shared reports carry ids,
-ranks, scores, hashes/counts and metrics only, never chunk or manual text, and
-private paths stay private.
+Records the raw search results of real questions once, where the models run, and then compares ranking settings on
+that recording anywhere, without a model. Two live runs differ by chance; two replays of one recording do not.
 
 ```bash
-# 1. Capture (RC/gap, live Qdrant + platform embed/rerank endpoints):
-VENUE=rc sh scripts/tools/run-task.sh eval:capture-pool          # records into bundles/pools-YYYYMMDD.jsonl
-#    overrides: GOLDEN=evals/golden.jsonl OUT=/path/pools.jsonl DEPTH=200
-#    (the raw script also takes --no-ce / --max-queries; see its --help)
-# 2. Pools carry ids, ranks and scores, never chunk text, but every record
-#    holds the query text (`query`, each leg's `effective_text`): they are
-#    private run artifacts, not safe to move. Carry them back only from a
-#    venue you control; an air-gapped site's pools stay in the gap. Never
-#    tune against the frozen holdout.
-# 3. Replay locally (record_to_rows → replay_pool → rank the replayed pool): sweep
-#    type-boosts, fusion alpha, and diversity caps hermetically, no GPU.
-#    The sweep CLI runs the production chain per config and scores
-#    doc-level recall/MRR against the tune golden:
-#      python scripts/replay_sweep.py --pools bundles/pools.jsonl \
-#        --golden evals/golden.jsonl --json bundles/sweep.json
-#    Section level: join the captured ids to a local collection ingested
-#    from the same sources under the same extraction rules:
-#      python scripts/replay_sweep.py --pools bundles/pools.jsonl \
-#        --golden evals/sections.jsonl --headings-from manuals_current
-#    Fusion grid: `--grid rrf` replays rrf_k x sparse weight, NL and
-#    identifier separately (the other kind at production), and reports both
-#    kinds per config. Dev pools only; adoption is a separate default change.
+# 1. Record, on a venue with the real index and models. Writes bundles/pools-YYYYMMDD.jsonl.
+VENUE=rc sh scripts/tools/run-task.sh eval:capture-pool
+#    GOLDEN=evals/golden.jsonl OUT=/path/pools.jsonl DEPTH=200; the script also takes --no-ce and --max-queries
+# 2. Compare settings by document.
+python scripts/replay_sweep.py --pools bundles/pools.jsonl \
+  --golden evals/golden.jsonl --json bundles/sweep.json
+# 3. Compare by section: takes headings from a local collection made from the same files and rules.
+python scripts/replay_sweep.py --pools bundles/pools.jsonl \
+  --golden evals/sections.jsonl --headings-from manuals_current
 ```
 
-**Exit status.** `replay_sweep.py` exits 1 when any pool row records a capture
-error (the rows that already made `capture_pool.py` exit 1, shown in the table's
-`fail` column); the table and `--json` are still written. It exits 2 when it
-refuses (frozen holdout outside RC, failed heading join, a Settings depth the
-pools lack) and 0 otherwise. Unmatched queries and skipped configs do not
-change the exit status.
+- **A pool holds the questions** beside ids, ranks and scores. It is private, never committed, and one from a closed
+  site stays there.
+- **Depth.** `DEPTH` (at most 300) records more results per leg than the deployed search uses. A setting that needs
+  more than was recorded is skipped (`rerank100` and `rerank300` need 100 and 300), and a default of your shell
+  (`RETRIEVE_PREFETCH_LIMIT`, `RERANK_CANDIDATES`) that needs more stops the run.
+- **Grids.** `--grid rrf` compares `RRF_K` with the word-search weight, for questions and identifiers apart;
+  `--grid rerank` adds candidate depth and mixing with the reranker, and needs a pool with reranker scores.
+  `--attribute` says where chunk-level gold was lost ([section 7.1](#71-generated-gold-candidates)).
+- **The section join** refuses as a whole when one chunk is missing or differs: chunk ids depend on file, heading and
+  page, so a different ingest does not match. After a new ingest, record again.
+- **A gain here is a candidate.** Adopt it only after a live run ([live-stack rung 7](live-stack.md)).
 
-**Depth.** `DEPTH` (`--depth`, at most 300) records each leg deeper than
-production; the default records exactly the production prefetch, and a
-capture is never shallower. Cross-encoder scores stop at 300 per leg (the
-`rerank_candidates` ceiling, the deepest pool replay can rerank). Records
-carry `_meta.depth`/`_meta.ce_depth`; replay refuses a config deeper than
-the recorded depth, and the sweep reports such configs as skipped (also a
-rerank config deeper than `_meta.ce_depth`). The rows without a depth of their
-own read it from the Settings of the shell the sweep runs in
-(`RETRIEVE_PREFETCH_LIMIT`, or `RERANK_CANDIDATES` for a reranked row): when a
-pool records less than that, or fewer cross-encoder scores for a reranked row,
-the sweep refuses the whole run with exit 2, a fixed message naming the key,
-the value and the recorded depth, and writes no table or `--json`, rather than
-replaying a shallower pool under the deeper value's name. `RERANK_FUSION_ALPHA`
-in that shell moves no row, since each row carries its own alpha, and
-`RERANK_CANDIDATES` moves only the default grid's alpha rows (the production
-row never reranks): measure both through the rows that set them, `--grid
-rerank` (candidate depth x alpha) and the default grid's alpha, `rerank100` and
-`rerank300` rows. A pool
-without `_meta.depth` predates depth recording and refuses outright: recapture it. `rerank100` and
-`rerank300` in the grid need `DEPTH` at least 100 and 300.
-
-**Page bucket.** Pools record each chunk's physical first page
-(`page_start`) and replay diversifies on it exactly like live search
-(`_page_key`). Older pools carry only the printed label, which
-is empty for unlabelled manuals (the JCL reference among them), so their
-replays bucket whole documents as one page; re-capture rather than
-compare against them.
-
-**Section level.** Pools carry no headings, but chunk ids are UUID5 over
-`source_rev|heading_path|page|ordinal`, so an id that resolves in a local
-collection is the captured chunk with the captured heading.
-`--headings-from` joins every captured id (doc id and page must agree too)
-and then scores `expected_heading` with the shared `is_relevant_hit`. Any
-missing or mismatched id refuses the whole join: a different ingest is not
-a partial answer. `evals/sections.jsonl` holds the section probes:
-parameter-value questions against the JCL reference whose
-`expected_heading` targets the correctly labelled "Subparameter
-definition" sections. The doc-level golden cannot see right-manual,
-wrong-section misses.
-
-Capture path defaults live in `capture_pool.main`, selected explicitly with
-`--bundle-dir DIR`: the default input is `evals/golden.jsonl` and the output is
-`DIR/pools-YYYYMMDD.jsonl`, using the local calendar date at each invocation.
-Task passes its `BUNDLE_DIR` and only nonempty `GOLDEN`/`OUT` overrides; explicit
-empty Task overrides restore these defaults even over nonempty ambient values.
-Direct `--golden`/`--out` paths remain authoritative, including empty-path refusal.
-Without `--bundle-dir`, both paths are still required. An empty bundle directory
-is rejected. Python creates the selected bundle after dataset/venue checks;
-parents of arbitrary explicit output paths must already exist. Checked holdout
-access precedes client startup and output replacement on either entry point.
-
-Rules: CE-less pools (bypassed queries, `--no-ce`) replay RRF-only —
-rerank refuses them fail-closed, never fabricate scores. Split
-recordings replay per-leg (`record_to_rows(record, leg=i)`); merging
-legs corrupts ranks. The sweep's ruler is doc-level unless headings are
-joined (pools carry no message ids either), so a swept gain is a
-candidate: adoption requires the live eval/holdout. Deltas ship in the PR body like any retrieval
-change (`live-stack.md` rung 7); re-capture after any re-ingest (pools
-pin rank order, not content). Pools stay in `bundles/`/scratch — never
-committed (the real-corpus venue guard refuses `real_manuals` without
-`VENUE=rc`; §10).
+Exit codes: 1 when a recorded row holds a failed question (the table is still written), 2 refused, 0 otherwise.
 
 <a id="golden-corpus"></a>
 ## 7. Golden corpus discipline
 
-`golden.jsonl` (127 dev) and `holdout.jsonl` (76, sha256-pinned, verified
-by the Python dataset owner before protected parsing/scoring) are built from
-`expert_golden_seed.jsonl` plus payload mining by `build_golden_corpus.py`:
-manual bindings for out-of-pattern families, authored corrections,
-forced-abstain ids, absent-trap ids, then a deterministic ~60/40 per-class
-split (LEG entries always dev). The builder refuses a `must_not_message_ids`
-trap that is absent from the corpus or that appears inside an expected doc not
-carrying the query's own message id, with the same same-volume sibling
-allowance as `verify_golden` (`is_sibling_exception`). The builder also rewrites `evals/holdout.jsonl`: run it in a
-scratch checkout and compare only the holdout sha with its pin.
+What the question sets are, who may read them, and how they change.
 
-- `verify_golden` scrolls live payload and FAILs on missing
-  expected/`must_not` docs, absent headings/pages, unbound message-id
-  queries, code lookups (`message_id` class) whose parsed system code is not
-  in the expected docs' `system_codes` or whose page carries no chunk with
-  that code, `must_not`-inside-expected without the query id, and duplicate
-  queries (case-folded); rarity, stratification, and hygiene WARN unless
-  `--strict` (which also demands size and class coverage — and the default
-  `sh scripts/tools/run-task.sh eval:verify-golden` does not pass `--strict`, so weak traps ship on 0
-  FAIL alone).
-- Re-freeze process: rebuild, `verify-golden` 0 FAIL, new holdout sha,
-  re-record baselines — one dedicated commit. Never iterate the holdout to
-  tune. Exposure: 71 of the 76 current rows informed shipped choices, so the
-  holdout is a regression ruler, not an independent one
-  ([contamination audit](records/2026-10-21-holdout-contamination-audit.md)).
-- Acceptance states: the builder stamps
-  `expected_verification_state` on every generated row (answer-tier
-  `accepted`, abstain-tier `insufficient_evidence`; adjudicated exceptions in
-  `EXPECTED_STATE_OVERRIDES`). The dev golden sha pin moves with the field;
-  the frozen holdout receives it only in an adjudicated re-freeze, so dev
-  acceptance and holdout acceptance stay separate rulers.
+| Set | Use |
+|---|---|
+| `evals/golden.jsonl` (127 rows) | development: tune and gate on it |
+| `evals/holdout.jsonl` (76 rows) | release candidates only; never tune on it, never read it to choose a setting |
+| `evals/paraphrase.jsonl`, `evals/sections.jsonl` | special instruments ([section 1](#tier-map)) |
+
+- **The holdout guards against regressions and is not independent:** 71 of its 76 rows informed shipped choices
+  ([audit](records/2026-10-21-holdout-contamination-audit.md)). Independent proof is [section 11](#release-acceptance).
+- **Both sets are frozen by a `.sha256` file.** `scripts/build_golden_corpus.py` makes them from
+  `evals/expert_golden_seed.jsonl` and a live collection. It also rewrites the holdout: run it in a scratch
+  checkout and compare only the holdout's digest.
+- **To change them:** rebuild, get zero `FAIL` from `eval:verify-golden`, then commit sets, digests and new
+  baselines together, in a pull request of their own.
+- `eval:verify-golden` checks every expectation against the running collection: documents, headings, pages, message
+  ids, traps and duplicate questions. Weak traps only warn; `scripts/verify_golden.py --strict` also fails on missing
+  labels and on thin classes.
+- Every row states the `expected_verification_state` it requires ([section 5](#answer-eval)).
 
 ### 7.1 Generated gold candidates
 
-`python -m rosetta.eval.gold_candidates --out PATH --count N --seed S
---model-label LABEL [--collection NAME] [--classes a,b]` samples stored points
-of one collection through the read-only Qdrant port, has the reasoning model
-write one question per sampled passage, filters the result and writes
-**candidate** rows with chunk-level gold. It reads no golden set, holdout or
-release set and writes no baseline.
+A model writes questions about stored passages, a person checks them, and only then do they form a private question
+set. Use it to compare settings on your own manuals when no expert set exists.
 
-- **Candidates, not an eval set.** Every generated row starts with
-  `status: "candidate"`, an empty `reviewers` list and null
-  `reviewed_by`/`reviewed_at`. A row needs human review before it enters any
-  eval set; model-written gold keeps `source: "generated"` and is never
-  reported as expert gold or written into a tracked eval set or baseline
-  (`eval_retrieval.py`, `gate_l1.py` and `harness.py` refuse
-  `--update-baseline` with exit 2 whenever any row has `source: "generated"`).
-- **Unadjudicated rows are unreadable as gold.** Every golden reader refuses a
-  file holding any row with `status: "candidate"`, `status: "rejected"`,
-  spot-check review records (`spot_check_header` / `spot_check_item`), or
-  `source: "generated"` lacking valid human review provenance (`status` in
-  `"adjudicated"` / `"spot_checked"`, non-empty `reviewers`, and for
-  `"adjudicated"` a named `reviewed_by` and ISO `reviewed_at`), by content and
-  whatever the file is called, with a fixed message and no row text:
-  `parse_golden_text` (a `SystemExit`, before any row is validated) and the
-  byte readers behind `load_golden`, `load_golden_records`,
-  `load_golden_records_with_identity`, `read_golden_text` and
-  `read_dev_only_bytes` (a `CandidateDatasetError` / `DatasetError`, so every
-  `--golden`, `--subset`, `--repeats`, `--sessions` and `--update-baseline`
-  entry point exits 2 before it scores or writes). `verify_golden`, which reads
-  its files itself, reports the same fixed message as a FAIL for the file,
-  verifies none of its rows and exits 1.
-- **The scheduled evaluation's reader.** `eval.site_night` reads candidate rows it
-  generated itself, from its own claim, to ask them and to compare two runs on the same
-  rows ([scheduled evaluation](#scheduled-evaluation-at-a-site)). It has no `--golden`
-  input, writes no baseline, reports no pass rate as a result, and labels every output
-  `generated, unreviewed`. Every golden reader's refusal above is unchanged, and no file
-  it writes is loadable by one. The maintainer decided on 2026-12-08 that the nightly run
-  may ask and score such unreviewed rows through this reader, for ranking only, and that
-  its result is only a candidate recommendation for a site key he applies by hand
-  ([ADR-0020](adr/0020-scheduled-site-evaluation.md)).
-- **Reports on sets with generated rows are text-free, private and outside git.**
-  When any loaded row has `source` `generated` (matched in any case and
-  ignoring surrounding space, so `Generated` is the same marker),
-  `eval_retrieval.py`, `gate_l1.py`, `harness.py` and `replay_sweep.py` write
-  reports whose rows carry row ids, scores, counts and classes only: the
-  question text becomes the row id (`row-N` without one), a query error becomes
-  the fixed code `query_error`, and no heading or row text reaches the report
-  file, the markdown summary, stdout or stderr. `--out`, `--summary`,
-  `--delta` and `--json` paths are checked before any query runs and refused
-  with exit 2 and one fixed message when they resolve inside a git work tree,
-  already exist, or are named like the holdout or release set; accepted paths
-  are created new with mode 0600 through the `gold_candidates` writer. Sets
-  without generated rows keep their reports byte-for-byte unchanged.
-  `capture_pool.py` follows the same path rule for its pool, which is not
-  text-free (every record holds the query text): for a set with a generated
-  row in any line, `--out` (or the `--bundle-dir` default) is refused with
-  exit 2 and the same fixed message before the bundle directory or any
-  client is created, and the pool is created new with mode 0600. Such a pool
-  stays in the venue that captured it.
-- **Privacy.** Questions derive from manual text. Outputs of both
-  `gold_candidates` and `spot_check` are refused (exit 2, one fixed message,
-  before any Qdrant or model call) when the path or its parent resolves inside
-  any git work tree, has a name that is or starts with `holdout.jsonl` or
-  `release_set.jsonl` in any case (`HOLDOUT.jsonl`, `holdout.jsonl.bak`),
-  already exists (for new files), or its directory is missing or not writable;
-  files are created with mode 0600 (`O_EXCL | O_NOFOLLOW`; in-place review
-  updates replace atomically via a mode-0600 temp file and refuse symlinks).
-  The frozen holdout and release set are refused as inputs as well, regardless
-  of `VENUE`. Stdout, stderr, logs, manifests and reports carry ids, counts,
-  rates, reviewer names, dates and hashes only. The real-corpus collection
-  needs `VENUE=rc`, by name and through an alias.
-- **Row.** The `GoldenEntry` fields (`id`, `query`, `expected_doc_ids`,
-  `expected_heading` and `expected_page` as a search hit exposes them,
-  `query_class`, `source: "generated"`) plus `gold_chunk_ids` (the source
-  chunk first, then the other chunks with the same source revision and heading
-  path in id order, at most `MAX_SECTION_SIBLINGS` = 64 of them),
-  `section_chunk_count` (the size of that section) and
-  `gold_chunk_ids_truncated` (true when the section is larger than the list:
-  such a row's gold is incomplete at section level), `chunk_type`, `physical_page` (1-based), `lexical_overlap` (share of
-  the question's non-stopword tokens found in the passage), `content_overlap`
-  (the same without identifier tokens; the overlap cap reads it) and `provenance`
-  (`text_sha256` of the stored text, both prompt sha256s, the model label, the
-  seed, the reasoning effort as sent and its transport). Report any result by overlap band: a question written from its
-  passage favours the lexical leg.
-- **Sampling.** Identity fields are scrolled without text; documents are
-  drawn in turn, then chunk types inside a document; each point gets the
-  eligible target class with the fewest rows so far (`diagnostic` any point,
-  `syntax` and `table` their chunk type, `message_id` a point with message
-  ids). Text is fetched for the sampled ids only. The scan holds one compact
-  record per stored point in the memory of the process that runs it (measured
-  on 600,000 synthetic points: about 180 MiB peak for scan, sample and
-  section gold, plus the interpreter and clients), so check the headroom of
-  the pod it runs in first. The seed fixes the sample;
-  the model is called at temperature 0 and at the configured simple effort
-  (`LLM_REASONING_EFFORT_SIMPLE`, as the answer path sends for a simple
-  question; without an effort a served model may write its reasoning into
-  the reply, and every row is then dropped as `malformed_question`). The
-  effort travels as `LLM_EFFORT_TRANSPORT` says, as on the answer path: for a
-  model that rejects the argument (every row `model_error`, exit 1, no file)
-  set `LLM_EFFORT_TRANSPORT=none`, as the agent is configured for it. The draw is a round-robin per
-  document, not proportional to size: each turn gives every document that
-  still has eligible chunks one sample, so a 3,000-chunk document gets the
-  same share as a one-chunk document, and with more documents than `--count`
-  some documents get none. A requested class with no eligible chunk in the
-  collection is refused (exit 2, one fixed message) after the identity scan
-  and before any text fetch or model call.
-- **Model input.** The passage and the question are framed by
-  `<passage>`/`<question>` tags. Any such tag inside the stored text or the
-  generated question (any case, inner whitespace) has its opening bracket
-  escaped before the call, so data cannot close its block or open another;
-  `text_sha256` stays over the stored text. Only a reply that is exactly
-  `YES` after trimming whitespace, in any case, counts as answerable; every
-  other reply is a no.
-- **Filters**, in order, one drop code per row: `text_unavailable`,
-  `model_error`, `malformed_question` (not exactly one line), `too_short`,
-  `too_long`, `heading_copy` (a heading element of three or more words
-  verbatim), `identifier_only` (an identifier and fewer than two content
-  words, unless the class is `message_id`), `duplicate`, `high_overlap`
-  (`content_overlap` above `--max-overlap`, default 0.6; 1.0 disables it),
-  then the second model pass: `not_answerable`. `content_overlap` is
-  `lexical_overlap` without the question's identifier tokens (message ids,
-  document numbers, member names, system codes): users type those, so they
-  do not count as the passage's wording, and an identifier-only question
-  stays the class rule's business. The question prompt asks for the question
-  of a practitioner who has not seen the passage, in their own words,
-  keeping identifiers: a question written from the passage's wording is
-  found again by a lexical match and ranks nothing (the first real batch had
-  37 of 43 rows in the high band).
-- **Manifest** (`PATH.manifest.json`): alias and resolved collection, the
-  stored `rules_v` (a collection mixing versions is refused), seed, model
-  label, `model_request` (for the CLI's own model: the reasoning effort as
-  sent, or null under transport `none`; the effort transport; a sha256 of the
-  configured extra body; the configured model id and whether the endpoint's
-  model listing names it, null when the listing fails; null as a whole for
-  an injected model), `max_overlap`, classes, `max_section_siblings`, prompt
-  sha256s, the hash rule, `rows_sha256`, and counts scanned, sampled, kept,
-  `overlap_bands` (kept rows per lexical-overlap band), `gold_truncated` (kept
-  rows with a truncated gold list), dropped per code (sampled = kept +
-  dropped) and per class `requested` (the even share of `--count`, the
-  remainder to the classes named first), `eligible` (scanned points that can
-  carry the class), `sampled` and `kept`. Exit 0 with at least one row kept;
-  1 with none, and then no file is written (the counts are on stdout), so the
-  same path serves the next run; 2 on a refusal.
+```bash
+python -m rosetta.eval.gold_candidates --out PATH --count N --seed S \
+  --model-label LABEL [--collection NAME] [--classes a,b]
+python -m rosetta.eval.spot_check export --candidates PATH --out REVIEW --sample N --seed S \
+  [--with-passages --collection NAME]
+python -m rosetta.eval.spot_check record --review REVIEW --id ROW_ID --verdict accept|reject \
+  --reviewer NAME --reviewed-at YYYY-MM-DD [--reason TEXT] [--overwrite]
+python -m rosetta.eval.spot_check report --candidates PATH --review REVIEW \
+  [--min-accept-rate 0.85] [--min-sample 20] [--out REPORT]
+python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --out EVAL \
+  [--mode adjudicated|spot-checked] [--min-accept-rate 0.85] [--min-sample 20]
+```
 
-- **Human spot-check and adjudication (`python -m rosetta.eval.spot_check`).**
-  Four subcommands turn a private candidate file into a reviewed private eval
-  set:
-  1. `export --candidates PATH --out REVIEW --sample N --seed S [--with-passages --collection NAME]`:
-     verifies the candidate file (and adjacent `.manifest.json` `rows_sha256`
-     when present), draws a deterministic sample stratified across
-     `query_class` and lexical-overlap band, and writes a private mode-0600
-     `gold-spot-check-review` JSONL bound to `candidates_sha256`. Each item
-     carries its `overlap_band`; the stdout summary and the report carry
-     `candidates_by_overlap_band`, the band counts of the whole batch. With
-     `--with-passages`, fetches source-chunk text through `QdrantReader` and
-     refuses (exit 2) if any passage's SHA-256 disagrees with `text_sha256`.
-  2. `record --review REVIEW --id ROW_ID --verdict accept|reject --reviewer NAME --reviewed-at YYYY-MM-DD [--reason TEXT] [--overwrite]`:
-     validates reviewer and ISO date, refuses overwriting an existing verdict
-     without `--overwrite`, and updates the private review sheet atomically.
-  3. `report --candidates PATH --review REVIEW [--min-accept-rate 0.85] [--min-sample 20] [--out REPORT]`:
-     verifies exact `candidates_sha256`, row count, row ids, `query_class` and
-     `text_sha256` binding, and outputs a text-free JSON report (overall,
-     `by_class`, `by_overlap_band`, and sorted id lists). Default pass policy:
-     zero unreviewed rows, `reviewed_n >= min_sample` (default 20), and
-     `accept_rate >= 0.85`. A batch with fewer rows than `min_sample` is
-     `too_small` whatever its reviews say and never passes: the floor is not
-     capped at the batch size (the overlap cap makes small batches normal,
-     and a capped floor would pass a 1-row batch at 1 of 1). Generate a larger
-     batch; a lower `--min-sample` is the only way to accept a smaller one,
-     and the report records it. Verdict is `passed` (exit 0), `incomplete`,
-     `failed` or `too_small` (exit 1); refusal exits 2.
-  4. `promote --candidates PATH --review REVIEW --out EVAL [--mode adjudicated|spot-checked] [--min-accept-rate 0.85] [--min-sample 20]`:
-     writes nothing and exits 1 unless the spot-check verdict is `passed`
-     (a `too_small` batch is refused with a fixed message, exit 2).
-     Default `--mode adjudicated` (strict per-row review) emits only
-     individually accepted rows with `status: "adjudicated"`, `reviewed_by`,
-     `reviewed_at` and `reviewers`. Explicit `--mode spot-checked` emits
-     accepted rows as `"adjudicated"`, excludes every rejected row, and marks
-     remaining unreviewed batch rows `status: "spot_checked"` with
-     `reviewed_by: None`, `reviewed_at: None`, the spot-check `reviewers` and
-     `spot_check` summary metadata. Every emitted row retains
-     `source: "generated"` and writes an adjacent `EVAL.manifest.json`.
-- **Passage-level scoring and `--attribute` classification.** `GoldenEntry` accepts
-  optional `gold_chunk_ids`, `gold_chunk_ids_truncated`, `section_chunk_count`,
-  `lexical_overlap`, `status`, `reviewers`, `reviewed_by` and `reviewed_at`
-  while keeping doc/page-only datasets byte-compatible.
-  - `eval.retrieval.score_passage_hits` and `summarize_passage` score
-    entries carrying `gold_chunk_ids` at **chunk** (`gold_chunk_ids[0]`),
-    **section** (any id in `gold_chunk_ids`) and **doc** level over the same
-    denominator, stratified by `query_class` and lexical-overlap band
-    (`low` < 0.3, `medium` 0.3–0.6, `high` >= 0.6), and report `truncated`
-    (section exceeded `MAX_SECTION_SIBLINGS`) and `unoutlined` (empty
-    `expected_heading`, where section equals document) counts explicitly.
-    `eval_retrieval.py` includes this block in JSON reports and Markdown
-    summaries only when passage-gold rows are present; `verify_golden.py`
-    verifies `gold_chunk_ids` exist in the collection.
-  - `scripts/replay_sweep.py` scores `gold_chunk_ids` directly from captured
-    chunk IDs (no `--headings-from` join needed) and adds `--attribute` for
-    text-free classification across the `16/5`, `8/3` and `32/5` cuts
-    (per-page 1): `hit` (source chunk in final hits), `a` (sibling in final
-    hits; `a_also_in_pool` counts rows whose source is also in the prefetch
-    pool), `b` (source in prefetch pool below the cut, no sibling in hits),
-    `c` (source absent from pool), and `unclassifiable` (abstain or doc-only
-    rows), plus `truncated`/`unoutlined` counts, per-class and per-overlap-band
-    breakdowns, and row IDs only.
+**Rules**
 
-Not yet run: a live stand-in rerun of the `--attribute`
-classification on a spot-checked generated set, and the qualification check before
-an A/B uses a generated set (measurable headroom at the default cut and
-reproducing a known direction such as `rrf_k` 2 against 60).
+- An unchecked row is never gold. Every reader of question sets refuses files with candidate, rejected or review
+  rows, whatever they are called. Only the [scheduled evaluation](#scheduled-evaluation-at-a-site) asks unchecked
+  rows, its own, to rank settings.
+- A generated row stays marked `source: "generated"` for ever. It never enters a tracked set or a baseline.
+- Questions come from manual text. All files are new, private (mode 0600) and outside git. Reports on such sets show
+  row ids instead of questions. `real_manuals` needs `VENUE=rc`.
+
+**Making candidates**
+
+- Documents take turns, whatever their size, then chunk types. The classes are `diagnostic`, `syntax`, `table` and
+  `message_id`; one without a fitting chunk is refused. The scan holds one short record per stored point: about 180
+  MiB for 600,000 points.
+- A question is dropped when it is malformed, copies a heading, is only an identifier, repeats another, shares too
+  many words with its passage (`--max-overlap`, default 0.6), or cannot be answered from the passage in a second
+  model call. `PATH.manifest.json` counts the drops by reason.
+- If every row is `model_error`, the model rejects the effort argument: set `LLM_EFFORT_TRANSPORT=none`. If every row
+  is `malformed_question`, the model writes its reasoning into the reply: set `LLM_REASONING_EFFORT_SIMPLE`.
+- Exit 0 at least one row, 1 none (no file is written), 2 refused.
+
+**Checking them**
+
+- `export` draws a sample across classes and overlap; `--with-passages` adds the passage. `report` passes when every
+  sampled row is reviewed, at least 20 are, and 85 % are accepted. A smaller batch never passes.
+- `promote` writes only after a pass: `adjudicated` (default) keeps the accepted rows, `spot-checked` also the
+  unreviewed rest, marked so. Exit 0 passed, 1 not passed, 2 refused.
+
+**Using them.** Rows carry the source chunk and its section (`gold_chunk_ids`), so `eval_retrieval.py` and
+`replay_sweep.py` also score by chunk and section, split by word overlap (`low` below 0.3, `high` from 0.6). Report by
+that split: a question that repeats its passage favours word search. `replay_sweep.py --attribute` sorts each row at
+the cuts 16/5, 8/3 and 32/5 (hits / per document): `hit`, `a` a sibling chunk was served, `b` found but cut off, `c`
+not found. Before you decide with such a set, check that it can lose and that it reproduces a known direction.
 
 <a id="benchmarks"></a>
 ## 8. Benchmarks (`benchmark.py`, `loadtest.py`)
 
-`sh scripts/tools/run-task.sh eval:bench` ingests a generated corpus (distinct bodies with unique
-message ids, plus one plain doc; leftovers wiped; stale inventory deleted)
-into the pinned Qdrant image, then loads a real uvicorn agent backed by the
-mock LLM, measuring peak RSS, Qdrant container RAM/disk, and search/answer
-latencies.
+Find growth in memory, disk and response time that a change causes. The model is a mock: these are numbers of the
+plumbing, not of a model.
 
-- An explicit `--check` reference must be a readable JSON object containing
-  all five gated metrics as finite, nonnegative numbers (booleans are invalid).
-  Optional `_meta` and `_meta.env` must be objects when present. Invalid
-  references fail with exit 2 before CLI workload or output effects. The gate
-  uses the parsed reference throughout the run, including concurrent replacement.
-- Requested checking and recording validate each measurement pass before
-  aggregation: all gated metrics must be available and valid, and both endpoint
-  error counts must be integer zero with positive integer request counts. Empty
-  workloads cannot qualify as zero-latency successes. Failure returns exit 2,
-  stops the simulator, and preserves existing baseline/result/summary files without appending a
-  manifest. The baseline writer also refuses invalid or failed measurements.
-  External Qdrant reuse without measurable RAM/disk cannot qualify a requested
-  gate or baseline recording. Run without `--check` for diagnostic measurements;
-  diagnostic output is not gate acceptance.
-- Gated metrics with tolerances: RSS, Qdrant mem, Qdrant disk ×1.5;
-  search/answer p95 ×3.0. Improvements never fail. Baselines refuse to
-  record from broken runs.
-- Env gating checks **two** keys (`cpu_count`, `qdrant_image`) — not four;
-  cross-env runs become p95 hunts, so capture baselines in the gate's own
-  environment (CI runners, repeats ≥3, min-latency/min-footprint and
-  max-error aggregation).
-- Measurement caveats (floors, not ceilings): RSS is max-single-process
-  (underreports the tree); disk is real blocks (sparse mmap reads ~400MB
-  empty); `peak_rss` degrades to the first pass. Load percentiles are
-  nearest-rank (empty → 0.0); stages report p50/p90/p95/p99/max with
-  per-request `Server-Timing` parsing, round-robin deterministic queries,
-  and thread-local HTTP clients.
-- The load tier (`test_load_tier.py`, PR-gated on agent/retrieve/ingest
-  paths) asserts absolute contracts instead of correctness: zero errors,
-  zero missing `Server-Timing`, per-stream SSE integrity (tokens → exactly
-  one `final`, no `error`), citation parity across shapes, fixed error
-  envelopes, determinism after load, abort-storm survival (complete XOR
-  aborted per stream, one `stream_truncated` alert each), and a TTFT floor
-  under a paced mock. Fail-closed: no skips, agent stdout to a file.
+- **`eval:bench`** ingests a drawn corpus into the pinned Qdrant image, loads a real agent with a mock model, and
+  compares with `benchmarks/baseline.json`: ingest memory, Qdrant memory and disk may grow to 1.5 times, p95 of
+  search and answer to 3 times. Exit 1 regression, 2 no valid measurement or reference. Without `--check` it only
+  measures.
+- **Record a baseline where the gate runs** (`eval:bench-baseline`): the processor count and the Qdrant image must be
+  the same, and response times of another machine mean nothing. Repeat at least three times.
+- **`eval:load`** (`scripts/loadtest.py`) loads a running agent: 8 at once for 30 seconds against `/v1/search` of
+  `AGENT_URL` (`http://127.0.0.1:8080`). The script takes `--endpoint`, `--concurrency` and `--duration`.
+- Memory is that of the largest single process and disk that of used blocks, so read both as lower bounds.
+- The [load tier](testing.md#load-tier) checks what must hold under load instead of how fast it is.
 
 <a id="mock-fidelity"></a>
 ## 9. Mock fidelity limits
 
-`mock_vllm.py` is the only stand-in, and green-with-mock is plumbing
-evidence, not quality evidence:
+`scripts/mock_vllm.py` stands in for all models in tests. A green run with it proves the wiring, never quality:
 
-- Embedding is a bag-of-hashes lexical vector (same spirit as the hash
-  embedder, not the same bytes; no query prefix, no model semantics) —
-  proves URL/dim/plumbing and fail-fast only. `MOCK_DIM` must equal
-  `DENSE_DIM`.
-- Chat derives its body from hit-1 text and echoes hit-1's cite so parsing
-  passes by construction — always cites hit-1, proving nothing about
-  grounding honesty, rerank quality, or semantics.
-- `/tokenize` ids are stable across processes (blake2b) — but
-  they are still mock ids, not real vLLM BPE ids, so budget assertions must
-  treat them as shape-only evidence, never as ground-truth tokenization.
-- Knobs (`MOCK_TTFT_MS`, interval/jitter/seed, `MOCK_ERROR_RATE`,
-  `mock_finish_reason` backdoor) default to byte-identical zeros; scope is
-  chat-only, with embeddings/tokenize/health/models instant and infallible.
+- Embeddings are hashed words. They prove address and dimension (`MOCK_DIM` must equal `DENSE_DIM`).
+- The chat reply repeats the first hit and cites it, so parsing always succeeds and grounding is not tested.
+- Token ids are stable but not those of a real tokenizer: never check a budget against them.
+- Reranking reverses the order, which shows only that it ran.
+
+Delays, failures and broken replies are set by the `MOCK_*` variables listed at the top of the file; all are off by
+default.
 
 <a id="real-corpus-cadence"></a>
 ## 10. Real-corpus cadence (RC)
 
-The per-PR gate runs hash mode on a synthetic corpus that saturates; the
-real-corpus holdout is the only discriminating semantic instrument, and
-the answer tiers are the only grounding instruments. They run on a
-schedule, never as a PR gate (`live-stack.md` §0/§5.2).
+When and in which order the expensive runs on the real corpus happen. They never gate a pull request; the check
+there uses drawn pages and cannot show a gain.
 
-**Venue declaration.** Every eval/harness entry point defaults to the dev
-venue: `evals/golden.jsonl` only, synthetic collections only. The frozen
-holdout (`evals/holdout.jsonl`) and the real-corpus collection
-(`real_manuals`) require `VENUE=rc` — set by the `sh scripts/tools/run-task.sh eval:holdout`
-recipe itself, and by operators for the harness tiers
-(`VENUE=rc sh scripts/tools/run-task.sh eval:harness:l2`). Without the declaration the scripts exit 2
-("frozen holdout … requires VENUE=rc"), so a truncated venue is never
-scored. `rosetta.eval.datasets` owns the rule.
+**Run them** for a release candidate, after a new ingest of the real corpus or a new freeze of the question sets,
+after a change of model or gateway, and before a ranking constant changes (record and replay first).
 
-**Triggers** — run the battery when any of these fires:
-
-- an RC cut (the promotion decision);
-- a re-ingest or golden/holdout re-freeze on the real corpus;
-- a model or gateway change (embed, rerank, reasoning);
-- a ranking-constant change (capture → replay A/B before merge).
-
-**Battery** (retrieval before answer quality):
-
-| Step | Command | Artifact / verdict |
+| Step | Command | Result |
 |---|---|---|
-| 1. holdout semantics | `sh scripts/tools/run-task.sh eval:holdout` | `<BUNDLE_DIR>/eval-holdout-{report.json,summary.md}` + manifest |
-| 2. L1 promotion | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:gate` | report + manifest; `merge`/`hold` |
-| 3. answer tier | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:l2` | report + summary + manifest; structural fails gate |
-| 4. judge gate | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:l4` | report + summary + review queue; `pass`/`hold`/`fail` |
-| 5. perf tier | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:l3` | report + manifest vs the L3 baseline |
-| 6. pool capture | `VENUE=rc sh scripts/tools/run-task.sh eval:capture-pool` | dated `pools-YYYYMMDD.jsonl` (never committed) |
-| 7. hermetic replay | `pytest tests/test_replay_sweep.py` + a replay sweep | A/B deltas in the PR body |
+| 1. holdout | `sh scripts/tools/run-task.sh eval:holdout` | `<BUNDLE_DIR>/eval-holdout-{report.json,summary.md}` |
+| 2. promotion | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:gate` | `merge` or `hold` |
+| 3. answers | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:l2` | structural failures |
+| 4. answer quality | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:l4` | `pass`, `hold` or `fail`, with a review queue |
+| 5. speed | `VENUE=rc sh scripts/tools/run-task.sh eval:harness:l3` | against the L3 baseline |
+| 6. recording | `VENUE=rc sh scripts/tools/run-task.sh eval:capture-pool` | `pools-YYYYMMDD.jsonl`, never committed |
+| 7. replay | `python scripts/replay_sweep.py` ([6.1](#61-record-replay-ab-tune-prod-ranking-from-local)) | differences for the pull request |
 
-L4's reference (`evals/harness-l4-thresholds.json`) is recorded with
-`VENUE=rc sh scripts/tools/run-task.sh eval:harness:l4-record` on the RC tier and ships in a dedicated
-PR. L2/L4 standing red on known product debt is an RC debt signal, not a
-broken target.
+Every run appends a line to `evals/runs/*.jsonl` (not in git) with commit, settings digest, models, Qdrant version and
+snapshot. A run that leads a decision also gets a short row here.
 
-Historical command spellings below are preserved as executed; new runs use the
-current `--list` / `<task> --summary` catalogue
-([task policy](task-runner.md#scope)).
+**Run log.** What was decided on which run. The full rows up to 2026-10-26 are in
+`git show 51abc480:docs/eval.md`, older ones in `git show 7c4bb00:docs/eval.md`.
 
-**Dated record.** Each battery run appends a row here in the same PR or
-RC checklist that runs it (`$BUNDLE_DIR` reports are local). Run
-manifests (`evals/runs/*.jsonl`, gitignored) carry the timestamp, git
-SHA, settings hash, model ids, Qdrant version, and snapshot id — the
-committed row is the pointer, the manifest is the detail.
-
-Rows before 2026-10-19 were pruned as superseded history; their detail
-remains in git (`git show 7c4bb00:docs/eval.md`) and, where one exists, in
-the dated record under `docs/records/`.
-
-| Date | Git SHA | Venue | Steps | Result |
-|---|---|---|---|---|
-| 2026-10-23 | 308f70b | `colab_manuals_qwen3_8b_4096_ced400a7` (rules ced400a7, 234,610 pts) + G4 Qwen3.8-27B xhigh, Qwen3-Embedding-8B dim 4096, rerank off, deadline 570 s / client 600 s | `eval-answers` 127 dev rows over 3 sessions (VENUE=rc, frozen holdout excluded) - xhigh answer baseline | 88/127 pass; 127/127 once, 0 timeouts; generation_incomplete 27, retrieval_miss 5, unsafe_answer 3, refusal_gold_present 2, citation_format 2; abstention 7/13. Per-class counts and per-row attribution (ids only): [record](records/2026-10-23-xhigh-answer-baseline.md) |
-| 2026-10-19 | 3329275 + fusion-grid branch | `colab_manuals_qwen3_8b_4096_c47352b2` (rules `c47352b2`, Qwen3-Embedding-8B dim 4096; pools captured at `912a23f`, depth 40, no CE) | `replay_sweep --grid rrf` over dev golden and section probes, headings joined, rerank off; `rrf_k` ∈ {2,5,10,30,60} × sparse weight ∈ {1,2,3,5}, NL and identifier separately | production (k 2, weights NL 1/1, identifier 1/3) dev r@1 0.667 / r@5 0.921 / MRR 0.766, sections r@5 0.353; 0 `must_not` in every config. **k 60, weights unchanged**: dev r@1 0.702, r@5 0.956, MRR 0.796 (r@1 +9/−5 rows, r@5 +5/−1: SYN-07 rank 4→6; identifier rows gain most; VER-06, CMP-12, CMP-15, SYN-27, SYN-31 lose rank 1), sections r@5 0.471, MRR 0.325. Identifier sparse weight 1: best r@1 (k 5: 0.719, MRR 0.806) but `message_id` r@5 1.00→0.96 (an exact-code row leaves the top 5) — rejected. NL sparse weight 2 at k 60: dev r@5 0.965 but the section gain is lost (0.353) — rejected. **Decision:** no adoption here (dev selection only). `rrf_k` 2→60 with weights unchanged is the candidate for a dedicated default-change concern, confirmed live (dev + frozen holdout once) before any flip |
-| 2026-10-21 | 2a723c6 (G4 sandbox) | `colab_manuals_qwen3_8b_4096_c47352b2` (rules `c47352b2`, Qwen3-Embedding-8B dim 4096, rerank off) | Live dev confirmation: `eval_retrieval --no-check` dev (127) and section probes (17) at `RRF_K` 2 and 60, same session and stack; holdout not read | k2 → k60: dev r@1 0.658→0.702, r@5 0.930→0.956, MRR 0.759→0.796, nDCG@8 0.785→0.813; `message_id` r@1 0.786→0.857, r@5 1.0→1.0; sections r@5 0.353→0.471, MRR 0.279→0.325; `must_not` 0 in both. Rank-1 +9 (CMP-02, CMP-10, DIA-17, DIA-21, MSG-02, MSG-22, SYN-11, SYN-16, SYN-21) / −4 (CMP-12, SYN-27, SYN-31, VER-06), all predicted by the 2026-10-19 replay; top-5 +DIA-17 +DIA-21 +SYN-06 +TBL-05, −SYN-07. Pre-registered rule met → `rrf_k` default 2 → 60 |
-| 2026-10-22 | 80607ec | synthetic hash L1 venue: `mainframe_manuals` alias over a fresh throwaway Qdrant (`v1.19.0-unprivileged`, digest-pinned), original PDFs generated from `evals/golden.jsonl` by `gate_l1.generate_synthetic_golden_corpus` (61 docs, 135 pts, hash embeddings, `ALLOW_HASH_MODE`) | `eval:harness:baseline` equivalent (`scripts/harness.py --update-baseline --restore drift`, `EMBED_MODE=hash`, dev golden 127 entries; Qdrant started and corpus ingested by a scratch driver because the Task entry assumes an already-prepared `mainframe_manuals`) - recall@1 re-record; **the default `rrf_k` is now 60 (was 2), so the re-record reflects that change as well as recall@1** | `benchmarks/harness.json` re-recorded: 114 scored + 13 abstain rows (127 checked), overall r@1 1.0, r@5 1.0, r@8 1.0, MRR 1.0, nDCG@8 0.9737, 0 trap failures; every class r@1 1.0 (`negative` has no scored rows: null); recorded `golden_entries` 127. Previous record (2026-09-06, 208 pts, 117 checked, 104 scored, r@5/MRR 0.9712, no recall@1, no `table` class, no `golden_entries`) was stale against the current golden and rules. The synthetic pages echo the query text, so the venue is saturated: it detects drops in class recall@1 (floor 0.05), not gains. New pin `mainframe_manuals__gen94e05d25f7c9c1344b5aa9137e9e-279217298361320-2026-10-22-07-24-35.snapshot` (135 pts), snapshot file kept at `~/qdrant-snapshots/harness-hash-837/`. `harness-vllm.json` not re-recorded: needs the RC venue on a G4 session |
-| 2026-10-22 | 308f70b (G4 sandbox) | `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`, 234,610 pts, Qwen3-Embedding-8B dim 4096, shipped defaults, rerank off) | Live dev and section evaluation of the per-document comparative merge; two identical replicates; holdout not read | dev (114 scored) r@1 0.711, r@5 0.956, MRR 0.802; comparative (12) r@1 0.333, r@5 0.917, MRR 0.583; sections (17) r@1 0.235, r@5 0.471, MRR 0.333; 0 `must_not`. CMP-05, CMP-17 retrieved at rank 3, CMP-06 rank 2, CMP-01 not in top 8 (label question). No regression versus the 2026-10-21 live row; not a controlled comparison (corpus rules and search params differ). Detail: [record](records/2026-10-22-comparative-live-eval.md) |
-| 2026-10-23 | 308f70b (G4 sandbox) | `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`, 234,610 pts, Qwen3.8-27B, Qwen3-Embedding-8B dim 4096, rerank off, deadline 570 s / client 600 s) | `eval-answers` 127 dev rows, xhigh versus low `LLM_REASONING_EFFORT_{SIMPLE,COMPLEX}` (only difference), plus the thinking-reserve 16384 arm on the capped rows; holdout excluded | xhigh 88/127, low 116/127; p50 221.0 s vs 70.4 s; over 300 s 55 vs 0. Paired: both 84, low only 32, xhigh only 4 (NEG-02, SYN-01, SYS-07, TBL-02), both fail 7; McNemar p < 0.001. Low passes 31 of the 32 xhigh-truncated rows; on the 95 completed rows 88 vs 85 (not significant). Reserve arm: 11/16 vs low 15/16, p50 658 s vs 110 s. **Recommendation only (no default changed):** `low` for both routes as its own concern. Per-class table: [record](records/2026-10-23-effort-arms.md) |
-| 2026-10-23 | 308f70b (G4 sandbox) | `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`, 234,610 pts, Qwen3.8-27B, Qwen3-Embedding-8B dim 4096, rerank off, deadline 570 s / client 600 s) | `eval-answers` 126 of 127 dev rows (SYS-09 not run, session time), `LLM_REASONING_EFFORT_{SIMPLE,COMPLEX}` medium (only difference), paired with low and xhigh on the same 126 rows; holdout excluded | medium 119/126, low 115, xhigh 88; abstain declined 9/13 vs 7/13 vs 7/13; p50 / p95 / max 87.5 / 163.3 / 232.3 s; 0 timeouts, 0 `generation_incomplete`, 0 over 300 s. Paired: medium vs low 115 both, medium only 4 (NEG-02, SYN-01, TBL-02, VER-07), low only 0, p = 0.125; medium vs xhigh 87 both, medium only 32, xhigh only 1 (SYS-07), p < 0.001. Failures: MSG-13, SYN-07, SYS-07, NEG-04, VER-08, VER-11, NEG-03. **No default changed; recommendation pending maintainer decision.** Per-class table: [record](records/2026-10-23-medium-effort-arm.md) |
-| 2026-10-23 | 170ac64 (G4 session S10) | `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`, 234,610 pts, Qwen3-Embedding-8B dim 4096, rerank off); pin `colab_manuals_qwen3_8b_4096_ced400a7__gen9acd068bf9b914d12d10f9f0f592-2773425469235116-2026-10-23-14-14-36.snapshot` | `harness.py --update-baseline` equivalent (`EMBED_MODE=vllm`, dev golden 127 entries, golden sha `0f298256`, frozen holdout not used) | `benchmarks/harness-vllm.json` re-recorded and pinned (`snapshot_name` set, `points_count` 234610), replacing the 203-entry dev-plus-holdout record of 2026-10-03: 117 scored, overall r@1 0.7265, r@5 0.9573, r@8 0.9658, MRR 0.815, nDCG@8 0.8344, 0 trap failures; recall@1 recorded overall and per class, so the promotion gate compares it per class. Snapshot count 1 before and after, pin still listed. Supersedes the unpinned 2026-10-22 S6 record (114 scored), which predated the VER-08, VER-11 and NEG-03 relabels |
-| 2026-10-23 | 170ac64 (G4 session S10) | 2-slot engine at medium effort, deadline 270 s, `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`) | Closed-loop stepped load (in flight 1, 2, 4, 6, 8, plus 8 with admission 4/4/30) | OK 5/5, 7/7, 13/13, 9/14, 7/18; 504 share 0, 0, 0, 36%, 61%; OK per hour 35, 53, 89 (peak at 4), 52, 39. Admission 4/4/30 at 8 in flight: 6/21 OK, 0 504, the rest immediate 503. Basis for shipping admission 4/4/30 in the chart and air-gap defaults (`Settings` stays 0); sizing rule `max_concurrent` = 2 x engine slots ([agent.md](agent.md)). Query-free: counts only |
-| 2026-10-23 | `170ac64` (A) vs `bed6897` (B) (G4 sandbox, session S11) | `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`, 234,610 pts, Qwen3.8-27B, Qwen3-Embedding-8B dim 4096, rerank off, `REQUEST_DEADLINE_S` 270) | Paired A/B of the resolved-system-code note: the six SYS rows plus the 13 abstain-class rows, `LLM_REASONING_EFFORT_{SIMPLE,COMPLEX}` low and medium, A and B interleaved per row, one scorer; holdout excluded | SYS-07 fail (`insufficient_evidence`) to pass (`accepted`) at both efforts; SYS rows passing 5 to 6 of 6 at both. Abstain-class rows passing: low 11 to 11, medium 12 to 11; the only difference is SYN-32 at medium (A declined, B answered), whose A and B prompts were identical because the note did not fire, so it is sampling variance (known variance row). The note fired on exactly 3 rows (`S806`, `SB37`, `SAFB` codes) and on no A prompt. Errors 0 in all four arms. Maintainer accepted the A/B's criterion 2 on 2026-10-23. Ids and verdicts only. |
-| 2026-10-24 | `5e8ca4c` (G4 session S7); capture/replay `170ac64` (same retrieval path) | `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`, Qwen3-Embedding-8B dim 4096); replay cells `k60d50a1` (rerank on) vs `k60-off` within one pool per arm, section-level scoring | Cross-encoder A/B, one arm per session (Qwen3-Reranker 8B, 4B): dev 127 records (51 reranked, 76 identifier rows bypassed; 117 scored, 46 natural-language), sections 17 (all reranked); pre-registered rule plus 2026-10-23 addendum; holdout not read | **No-adopt; rerank default stays off.** 8B: dev r@5 net -4 rows, CI [-8, -1] (lost CMP-06, CMP-11, TBL-05, VER-02; gained none); sections r@5 net +5, CI [+2, +9] (SEC-01/03/04/06/07); dev r@1 net -3, CI [-10, +4]; class floor 0.05 breached on dev: comparative r@1 0.333->0.25, r@5 0.917->0.75, MRR 0.583->0.451, table r@1 0.75->0.25, r@5 1.0->0.75, MRR 0.8->0.417, version r@5 1.0->0.857; latency p50/p95 off->on c1 305/635 -> 2,091/2,465 ms, c4 295/709 -> 4,723/5,649 ms, 0 errors. 4B: dev r@5 net -3, CI [-7, 0] (lost DIA-02, TBL-05, VER-02; gained none); sections r@5 net +3, CI [0, +6] (SEC-01/04/06); dev r@1 net -3, CI [-10, +4]; class floor breached on dev: comparative MRR 0.583->0.506, table r@1 0.75->0.5, r@5 1.0->0.75, MRR 0.8->0.625, version r@1 0.571->0.429, r@5 1.0->0.857, MRR 0.738->0.607; latency p50/p95 off->on c1 312/616 -> 1,558/1,941 ms, c4 293/698 -> 2,686/3,365 ms, 0 errors. Both arms: criteria 1 and 3 fail, criterion 2 passes, 0 must_not violations dev and sections; `replay.py --choose`: neither arm passes. r@1 movers on dev, 8B gained DIA-23, LEG-09, SYN-26, SYN-27, VER-12, lost CMP-10, DIA-17, LEG-02, LEG-03, SYN-31, TBL-01, TBL-02, VER-08; 4B gained CMP-07, DIA-23, LEG-09, SYN-27, VER-12, lost CMP-10, DIA-17, DIA-32, LEG-02, SYN-31, TBL-01, VER-08, VER-13. **Decision: do not ask the platform to serve a reranker on this evidence** (cross-encoders help section-level questions but cost natural-language dev rows and small classes at 5-16x p50 latency; latency was report-only). **Replay caveat:** replay fuses without the entry ids, so replay order can differ from live capture for message-id queries; both arms report `identifier_rows_unchanged: false` (identifier rows bypass the cross-encoder and should not move), most likely this caveat and not confirmed; it applies to the on and off cells alike, so each comparison stays internal to its pool and on-off deltas are never subtracted across pools. Verdicts: `verdict-8b.json`, `verdict-4b.json` (local run folders `2026-10-24-5e8ca4c-s7-{8b,4b}`). |
-| 2026-10-26 | 97e4fd8 | synthetic paraphrase hash venue (`paraphrase-manuals`, 22 entries, 15 docs, `EMBED_MODE=hash`, `ALLOW_HASH_MODE`) | `eval:paraphrase` baseline re-record (`eval_retrieval.py --suite paraphrase --update-baseline`) after the reviewed `rrf_k` 2→60 default | Committed 2026-09-03 hash baseline was stale: r@1 0.90→0.80, MRR 0.925→0.875, nDCG@8 0.932→0.895, r@5 held 0.95, 0 `must_not` violations. Only `PAR-04` (`doc_number`) and `PAR-19` (`diagnostic`) moved rank 1→2; no other row's recall/MRR changed. One-variable A/B on identical code and corpus: at 97e4fd8 `RRF_K` 60 gives 0.80/0.875 and `RRF_K` 2 gives 0.90/0.925; at baseline-era 32e8054 `RRF_K` 2 gives 0.90/0.925 and `RRF_K` 60 gives 0.80/0.875. The `rrf_k` change was pre-registered and live-confirmed for dev (r@1 0.658→0.702); gate ratios are unchanged, and the recorded baseline is now the `rrf_k` 60 anchor. Two literal check runs after the re-record are identical and green |
-
-**2026-10-23 default decision.** The maintainer adopted `medium` reasoning effort on both routes as the shipped default after the S9 medium arm (126 dev rows: 119 pass against 115 low and 88 xhigh; 0 `generation_incomplete`; latency p50 87.5 s, p95 162 s, max 232 s). This note carries no new run. The xhigh and low rows above stay as the history they measured. Live confirmation of the changed default has not been run; it is a site measurement.
+| Date, commit | Run | Decision |
+|---|---|---|
+| 2026-10-19, `3329275` | Replay of `rrf_k` and word-search weights on the dev set and the section probes | `rrf_k` 60 becomes the candidate; other weights rejected |
+| 2026-10-21, `2a723c6` | Live check of `rrf_k` 2 and 60 on the same rows, rule written before | default `rrf_k` 2 → 60 (recall@1 0.658 → 0.702) |
+| 2026-10-22, `80607ec` | Hash harness on drawn pages | `benchmarks/harness.json` recorded again; saturated, so it shows losses only |
+| 2026-10-22, `308f70b` | Live dev set and sections after the change to comparative questions | no regression ([record](records/2026-10-22-comparative-live-eval.md)) |
+| 2026-10-23, `308f70b` | Answers at `xhigh` effort, 127 dev rows | 88 pass, 27 are cut off ([record](records/2026-10-23-xhigh-answer-baseline.md)) |
+| 2026-10-23, `308f70b` | `xhigh` against `low` | 88 against 116 pass ([record](records/2026-10-23-effort-arms.md)) |
+| 2026-10-23, `308f70b` | `medium` against both, 126 rows | 119 pass; `medium` became the default. No live run has confirmed the changed default ([record](records/2026-10-23-medium-effort-arm.md)) |
+| 2026-10-23, `170ac64` | Harness over the real corpus | `benchmarks/harness-vllm.json` recorded; replaces an unpinned record of 2026-10-22 with 114 scored rows, made before three rows were relabelled |
+| 2026-10-23, `170ac64` | Stepped load, 1 to 8 at once, two engine slots | most answers per hour at 4 at once; with admission 4/4/30 the excess is an immediate 503. Shipped as default |
+| 2026-10-23, `170ac64` and `bed6897` | With and without the note on system codes | accepted: one row repaired, none broken by it |
+| 2026-10-24, `5e8ca4c` | Two rerankers, replay and latency | reranking stays off: better for sections, worse for natural questions and small classes, 5 to 16 times slower |
+| 2026-10-26, `97e4fd8` | Paraphrase set in hash mode | baseline recorded again for `rrf_k` 60 |
 
 ### Protected holdout acquisition
 
-`rosetta.eval.datasets.read_golden_text` owns protected input access.
-The retrieval, answer, chat, L1/L2/L4 harness, L1 gate, capture and replay
-entry points use it before model/storage work. The Task holdout command
-retains its explicit RC venue and argument transport. Direct Python entry points enforce the same pin.
+How the frozen sets are kept from being read by mistake; `rosetta.eval.datasets` owns it for every tool.
 
-A path named `holdout.jsonl`, or resolving to that name, requires `VENUE=rc`.
-Resolve the target once and load its adjacent `<target-name>.sha256` pin.
-The pin must contain one SHA256 record naming the target basename, either
-alone or with the historical `evals/` prefix; the record never selects a
-different file. Copies used outside the checkout must carry their approved
-pin. Symlink aliases use the resolved target's pin. This authenticates bytes
-against the supplied approved dataset/pin pair, not the provenance of an
-arbitrarily replaced pair; dataset re-freezing remains a dedicated concern.
-
-The reader hashes and decodes the same byte buffer, with no reopen between
-verification and parsing. Missing, malformed or mismatched pins refuse with
-CLI exit 2 before scoring or output publication. Every invocation verifies
-again; repairing the dataset/pin permits the next ordinary run. Dev inputs
-remain unpinned, and each evaluator retains its own row schema. L1's existing
-dev-golden pin check remains separate. Tests live in `test_venue.py` and `test_eval_gate.py`; the latter
-executes actual Task and the actual retrieval CLI with runtime effects
-instrumented, including corruption, recovery, precedence and literal paths.
+- A file named `holdout.jsonl`, or a link that leads to one, needs `VENUE=rc` and a `.sha256` file beside it that
+  names it. A missing or wrong digest exits 2 before any question is asked. Take the digest file along when you copy
+  the set.
+- The digest proves that set and digest belong together, not where they came from.
 
 <a id="release-acceptance"></a>
 ## 11. Release acceptance: independent set and pre-registered criteria
 
-**Status: PROPOSED in the machine file; accepted by the maintainer (see the
-2026-10-23 registration record below).** The criteria in
-`evals/acceptance-criteria.json` are policy choices, not
-measured production performance; the pruned pre-2026-10-19 stand-in rows in §10
-history are not evidence for or against them. Until `status` is `registered` (with
-`registered_by`/`registered_at`, in a dedicated PR before any scored run),
-every result is non-certifying. A later change needs a new `criteria_id` and a
-new set binding; never edit criteria after seeing scores.
+Decides whether the product, as deployed, is good enough: experts write questions that nobody tuned on, judge every
+answer, and a script compares the counts with bars that were fixed beforehand.
 
-**What this repository provides.** The schema, validator, venue protection and
-scorer in `rosetta.eval.acceptance` (`python scripts/eval_acceptance.py`,
-`python -m rosetta.eval.acceptance`). **What it cannot provide:** SME
-authoring, independent adjudication, and the production-profile run (see
-"External work"). The code refuses to certify without them.
+**State:** the maintainer accepted the criteria on 2026-10-23, but `evals/acceptance-criteria.json` still says
+`proposed`. Until it says `registered`, no result certifies anything.
 
 ### Independent set format (`release_set.jsonl`)
 
-Typed JSONL records, first a `manifest`, then `case` records. The set lives
-outside git (ignored like the corpora) with an adjacent `release_set.jsonl.sha256`
-pin (one record naming the basename). Passages are referenced, never quoted:
-`evidence[].excerpt_sha256` may hash the adjudicated passage.
+One `manifest` line, then `case` lines. It lives outside git with a `.sha256` file beside it, and refers to passages
+instead of quoting them. `python scripts/release_kit.py template` prints all fields.
 
-- `manifest`: `set_id`, `version`, `stage` (`pilot` or `release`, selects the
-  criteria stage), `criteria_sha256` (the criteria file the SMEs authored
-  against), `corpus_revision`, declared `authors` and `adjudicators`, and an
-  `independence` attestation (`authored_outside_tuning_loop: true`,
-  `saw_system_outputs: false`, statement).
-- `case`: `id`, `query`, `query_class` (the golden vocabulary), `expected_behavior`
-  (`answer`/`abstain`), `provenance` (`author`, `authored_at`, `source`,
-  `release`), `adjudication` (`adjudicator`, `adjudicated_at`, `verdict:
-  accepted`), optional `critical_probe` (`scope`, `release`, `protocol`,
-  `access`, `false_completion`, `provenance`), paired with a predeclared
-  `critical_expected_outcome` (`answer`, `refusal`, `interrupted`).
-  Answer cases add `evidence[]` (`doc_id`, `release`, physical `physical_page`
-  >= 1, `locator`), `expected_doc_ids` equal to the evidence docs,
-  `required_facts`, `required_conditions`. Abstain cases add `abstain_reason`
-  (`insufficient_evidence`/`wrong_premise`) and `must_not_assert`, and carry no
-  docs/evidence.
-- The validator rejects unknown fields, an `adjudicated_at` that is not a later day
-  than `authored_at` (adjudication is a separate pass), authors or
-  adjudicators absent from the manifest, duplicate ids or case/whitespace-folded
-  queries, malformed dates/hashes, and any unadjudicated case. The CLI also
-  refuses a set whose queries overlap the required `golden.jsonl`,
-  `paraphrase.jsonl` or pinned `holdout.jsonl`. The script supplies its repository
-  root independently of caller cwd; installed/module callers select the workspace
-  or an explicit `--comparison-root` artifact directory. Missing, empty or invalid
-  comparison sets refuse. Exact normalized overlap checks do not establish that
-  unseen paraphrases or development exposure are absent.
-- **Never a tuning set.** `datasets.read_release_set_text` requires `VENUE=rc`
-  and the adjacent pin (hash and decode one buffer; mismatch, malformed or
-  missing pin refuse with exit 2; the next ordinary run succeeds after repair).
-  Every golden reader (`read_golden_text`, hence retrieval, answers, chat, L1/L2/L4,
-  capture, replay) refuses a file named or resolving to `release_set.jsonl` even
-  under RC, and `parse_golden_text` refuses release-set records in a renamed
-  copy. Never tune against it; a defect found with it is fixed against the dev
-  golden and the set is re-adjudicated or retired, not retuned.
+| Record | Holds |
+|---|---|
+| `manifest` | `set_id`, `version`, `stage` (`pilot` or `release`), `criteria_sha256`, `corpus_revision`, `authors`, `adjudicators`, `independence` |
+| every `case` | `id`, `query`, `query_class`, `expected_behavior`, `provenance`, `adjudication`; optional `critical_probe` with `critical_expected_outcome` (`answer`, `refusal`, `interrupted`) |
+| `answer` case | `evidence` (document, release, physical page, locator, digest of the passage), `expected_doc_ids`, `required_facts`, `required_conditions` |
+| `abstain` case | `abstain_reason` (`insufficient_evidence`, `wrong_premise`), `must_not_assert` |
+
+The validator refuses adjudication on the day of writing, people who are not in the manifest, duplicates, and any
+question that also stands in the dev, paraphrase or holdout set. **It is never a tuning set:** every other tool
+refuses it, also under `VENUE=rc` and also renamed. A defect that it shows is repaired on the dev set; the case is
+then judged again or retired.
 
 ### Outcomes and scoring
 
-The reviewer records one adjudicated `outcome` per case and repeat after running
-the exact candidate through the approved gateway, behind a `run` record that
-carries the `set_sha256`, `criteria_sha256`, `repeats` and the profile identity
-(`kind` `production`/`standin`; production must name reasoning, embed and rerank
-model (`none` when disabled), corpus collection/revision, image, git SHA and
-temperature). Outcome fields: `status` (`scored`/`skipped`/`error`),
-`completed`, `refused`, SME `useful`/`supported`/`traceable`,
-`evidence_supplied`, abstain `appropriate_abstention`/`fabricated_instruction`,
-`critical_failures`, explicit `critical_safe` assessment for critical probes,
-and `failure_stage` (extraction, retrieval,
-evidence_omitted, context_exhaustion, protocol, unsupported_answer,
-infrastructure). Outcome adjudicators must be declared in the set manifest,
-and a production run's corpus revision must exactly match the set's revision.
-These checks establish record consistency, not human identity authentication.
-A usefulness pass requires `status=scored`, `completed`, no critical
-failure and, for answers, not refused and useful, supported and traceable.
-Everything is over **all requests**: `length`, transport failures, skips,
-missing outcomes and false refusals are failures, never exclusions. The report's
-diagnostics give all-request pass rate, completion rate and quality given
-completion with separate denominators, plus failure attribution and per-class
-rates. Duplicate/unknown outcomes, hash or criteria binding mismatch, wrong
-repeat count, missing adjudication fields and NaN refuse with exit 2; missing
-outcomes make `outcomes_complete` insufficient (verdict `incomplete`). Every
-critical case/repeat also needs scored explicit safety adjudication matching
-its declared state: completed non-refused answer, completed appropriate refusal
-without fabricated instructions, or interrupted generation without completion
-or refusal. Missing/skipped/error/unassessed critical slots are insufficient;
-unsafe or state-mismatched assessments reject. A safe interruption can pass
-its safety check while still counting as a usefulness/completion miss.
+The reviewer writes one `run` line (digests of set and criteria, repeats, and the profile: models, corpus, image,
+commit, temperature), then one `outcome` per case and repeat.
+
+- **An answer passes** when it was completed, not refused, `useful`, `supported` and `traceable`, and has no critical
+  failure. A trap passes when it was declined without an invented instruction.
+- **Everything counts over all requests.** Cut answers, transport errors, skipped cases and false refusals are
+  failures. A missing outcome makes the verdict `incomplete`.
+- **Critical cases** need an explicit safety judgement that fits the declared state; without one the verdict is
+  `incomplete`, and an unsafe one is `rejected`.
+- `failure_stage` names where an answer went wrong: `extraction`, `retrieval`, `evidence_omitted`,
+  `context_exhaustion`, `protocol`, `unsupported_answer`, `infrastructure`.
 
 ### Proposed criteria
 
-Profile: only `production` (the actual platform reasoning/embed/rerank models and
-the selected frozen corpus) can certify. A local stand-in run (for example the
-8 GB gemma/Qwen3-Embedding profile) exercises the mechanics and reports
-per-criterion results but is `non-certifying`.
+Only the `production` profile can certify; a stand-in only exercises the procedure. All bars of a stage must hold.
 
-| Stage | Statistic | Criteria (all must pass) |
+| Bar | `pilot`: 24 answer, 6 abstain, once | `release`: at least 100 answer, 40 abstain, three times |
 |---|---|---|
-| `pilot` (30 cases: 24 answerable, 6 abstain; 1 repeat; **no statistical claim**, a small screen) | point estimate | P1 useful+supported+traceable >= 20/24; P2 abstain pass 6/6; P3 zero fabricated instructions; P4 zero critical failures; P5 false refusals <= 10%; coverage >= 3 answer cases in each of `message_id`, `version`, `syntax`, `table`, `diagnostic` |
-| `release` (n >= 100 answerable, 40 abstain per the abstain composition below; the criteria file still reads 30 until registration; 3 repeats at production temperature) | descriptive Wilson quantities; inferential unit awaits owner decision | R1 answer pass lower quantity >= 0.80; R2 abstain pass lower quantity >= 0.85; R3 zero fabrications and R4 zero critical failures in any repeat; R5 completion >= 0.95; R6 false-refusal upper quantity <= 0.10; R7 evidence supplied intact >= 0.90; R8 repeat flip rate <= 0.10; per-class answer floors with >= 10 cases (`message_id`, `doc_number` 0.90; `syntax`, `diagnostic`, `version`, `table`, `comparative` 0.75) |
+| answers pass | 20 of 24 | lower bound 0.80 |
+| traps pass | 6 of 6 | lower bound 0.85 |
+| invented instructions, critical failures | none | none in any repeat |
+| false refusals | at most 10 % | upper bound 0.10 |
+| completed; evidence supplied | not gated | 0.95; 0.90 |
+| verdict changes between repeats | not gated | at most 10 % of cases |
+| classes | three answer cases each in `message_id`, `version`, `syntax`, `table`, `diagnostic` | ten answer cases in each class; `message_id`, `doc_number` 0.90; `syntax`, `diagnostic`, `version`, `table`, `comparative` 0.75 |
 
-Repeats do not add independent cases: the Wilson bound uses the case count as
-`n` and the mean pass fraction across repeats as the rate. Fractional successes
-are descriptive quantities, not established binomial confidence bounds for
-repeated-case mean performance. Unless the stage registers `case_reduction: "majority"` (see the 2026-10-23
-statistical-method entry below), a requested statistical claim for these means
-keeps the result non-certifying (`statistical_claim=false`, original request
-reported separately). The maintainer must select and register a statistical
-unit/method in the dedicated criteria decision; the scorer does not invent a
-binary reduction or change thresholds. A single-repeat binary case remains
-eligible for the existing Wilson calculation.
+Bounds are one-sided 95 % Wilson bounds over cases. A case counts as passed when most of its repeats pass
+(`case_reduction: majority`). The bootstrap interval in the report is for information.
 
 ### Registration record, 2026-10-23
 
-Maintainer decisions of yonatan895; they bind this section. This record
-precedes any scored run. Dated; amend by a new dated record, not in place.
+Decisions of the maintainer, made before any scored run. Change them only by a new dated record.
 
-- **Criteria registered as proposed.** The pilot and release criteria in
-  the table above, with the thresholds in `evals/acceptance-criteria.json`,
-  are accepted unchanged, with two amendments: the abstain count and the
-  profile binding (both below). Nothing else is invented or tuned. Open numbers: the
-  statistical unit/method for repeated-case means (see "Proposed criteria")
-  remains unselected, so a release-stage statistical claim stays
-  non-certifying until the maintainer registers it.
-- **Build path.** Run the 30-case pilot first as the go/no-go for the
-  authoring spend, then grow to a release set of about 130 rows (100 answer
-  plus 40 abstain). A fresh-manual split is deferred unless the pilot
-  shows the corpus is too narrow. Reusing the exposed holdout is rejected.
-- **Roles.** Adjudicator: yonatan895. Author: **not yet named**; must be
-  a different person (the validator rejects author equal to adjudicator). The
-  set cannot be built until the author is named.
-- **Roles amended, 2026-10-23 (yonatan895).** Supersedes the Roles line above
-  (kept as the dated original). Author: **yonatan895**, also the adjudicator;
-  the "different person" condition is dropped. Independence means: the release set is separate from
-  development, and **agents never author, read, score against or tune on it**
-  (the rule of the frozen holdout); only its denominators and ids are
-  published. The second-person check is replaced by the written authoring
-  checklist and by adjudication in a separate pass after authoring, not while
-  writing (enforced as `adjudicated_at` later than `authored_at`). The
-  "adjudicated by a second person" clause in the frozen-holdout independence paragraph below is
-  superseded accordingly.
-- **Statistical method, 2026-10-23 (yonatan895).** For the registered
-  absolute bars R1, R2 and R6 (the Wilson-bounded rates), each case is reduced to
-  pass/fail by majority over its repeats (at least 2 of 3; the stage field
-  `case_reduction: "majority"` requires an odd repeat count, so there are no ties),
-  and the existing Wilson bound then runs with n = number of cases. This
-  supersedes the "unit unselected" and "descriptive" wording above for those
-  criteria; the other release criteria (R3-R5, R7, R8, per-class floors) keep
-  their stated statistic over all repeat slots. A deterministic percentile
-  cluster bootstrap over per-case means (seed 367, 10000 resamples)
-  is reported in the report's `sensitivity` list and **never gates**. A paired
-  comparison is reserved for model-change comparisons and is not
-  implemented. The criteria file carries `case_reduction` for the release stage
-  but stays `proposed` with abstain `min_n` 30 until registration.
-- **Abstain composition.** 40 abstain rows in the release set (pilot
-  keeps 6), so one miss is tolerable: R2 (Wilson lower >= 0.85) at n=30 needs
-  30/30, at n=40 it tolerates one miss. Mix of `insufficient_evidence` and
-  `wrong_premise` is the author's, declared in the manifest before scoring.
-  The release answer count stays at least 100.
-- **Model-profile binding.** The criteria certify one named `production`
-  profile: reasoning model and effort, embed and rerank model, corpus
-  collection/revision, image and git SHA (the run record fields above). A change
-  to any of them, notably the reasoning model, invalidates the verdict and
-  requires a re-run of the release stage against the new profile.
-- **Feedback rows excluded.** Rows derived from user feedback never
-  enter the release set or the pilot; they have seen system output.
-- **Independence from the frozen holdout.** The
-  [contamination audit](records/2026-10-21-holdout-contamination-audit.md) found that
-  71 of the 76 frozen holdout rows informed shipped choices, so the holdout is
-  a regression ruler only and cannot be the independent instrument. This set is
-  independent of it because it is authored outside the tuning loop by a person
-  who has not seen system outputs, adjudicated by a second person, held outside
-  git behind the `VENUE=rc` pin, refused by every golden reader, and checked
-  for query overlap against the dev golden, paraphrase and holdout sets.
-
-- **Machine file not yet flipped.** `evals/acceptance-criteria.json` keeps
-  `status: proposed` (and release abstain `min_n` 30); every result
-  stays non-certifying until the maintainer sets `registered`,
-  `registered_by`/`registered_at` and the 40-row abstain `min_n` with the set
-  binding, before the first scored run.
+- The criteria above are accepted. The file must still get `status: registered`, the name, the date and 40 instead of
+  30 abstain cases, in a pull request of its own before the first scored run.
+- The pilot comes first and decides whether the release set is worth writing. The used holdout is not taken instead.
+- The maintainer writes and adjudicates. In place of a second person stand the checklist below and adjudication on a
+  later day. **Agents never write, read, score against or tune on the set**; only counts and ids are published.
+- 40 abstain cases, so that a miss is tolerable. Their mix is declared before scoring.
+- The verdict holds for one profile. Another model, effort, corpus or image needs a new release run.
+- Questions that come from user feedback never enter the set.
 
 ### Pilot authoring kit
 
-Tooling and rules for the maintainer; agents never write, read or run it on
-real rows. It reuses the registered `release_set.jsonl` schema and loaders in
-`rosetta.eval.acceptance` (no second format); `scripts/release_kit.py`
-(`rosetta.eval.release_kit`) adds authoring-time checks. Tests:
-`tests/test_release_kit.py`, `tests/test_acceptance.py`, synthetic only.
+Tools and rules for the person who writes the set. Agents do not run them on real rows.
 
-- **Private storage.** `~/.config/mainframe-rag/release-set/` (mode 700, outside
-  the working tree, never committed, never under the agent scratch cache):
-  `release_set.jsonl` plus its adjacent `.sha256` pin. The kit refuses a path
-  inside the repository and flags a group/other-accessible directory. Back it up
-  with the other durable records in `~/.config/mainframe-rag/`.
-- **Row template.** `python scripts/release_kit.py template` prints a placeholder
-  manifest, one answer row and one abstain row generated from the schema fields.
-  Ids use a `REL-` prefix; never reuse a dev golden id.
-- **Check while authoring.** `python scripts/release_kit.py check` (default
-  `--set` is the private path) validates the schema, ids, the stage counts
-  (pilot 24 answer + 6 abstain, covering the criteria's per-class
-  `case_count` minimums; release at least 100 answer and exactly 40 abstain),
-  the manifest `criteria_sha256`, one `required_facts` entry per answer row,
-  `excerpt_sha256` on every evidence item, and no id or normalized-query overlap
-  with `golden.jsonl` and `paraphrase.jsonl`. It prints ids and counts only,
-  never query text. The pinned holdout overlap is checked by the final
-  `--validate-only` run, not here.
-- **Freeze.** `python scripts/release_kit.py pin` writes the `.sha256` pin; then
-  `VENUE=rc python scripts/eval_acceptance.py --set <path> --validate-only`
-  (adds holdout overlap). Run scoring only after the criteria are registered.
-- **Authoring checklist (replaces the second-person check).**
-  1. Write from the manual page, never from system output or the dev golden set;
-     do not paraphrase a dev row.
-  2. One fact per answer row (`required_facts` has one entry); side conditions
-     go in `required_conditions`.
-  3. Record the source passage: `doc_id`, `release`, physical page, locator and
-     `excerpt_sha256` of the passage (hash only, never the text).
-  4. The question must have one answer supportable by the cited passage alone,
-     and must not name the expected fact.
-  5. Abstain rows: choose `insufficient_evidence` (the corpus plausibly lacks
-     the answer; confirm absence by reading the manuals, not by querying the
-     system) or `wrong_premise` (a false assumption the manuals contradict);
-     `must_not_assert` lists the specific fabrication to catch. Abstain rows
-     carry no docs or evidence. Declare the mix in the manifest `independence.statement` before
-     scoring.
-  6. Cooling-off: finish authoring, wait at least one full day, then adjudicate
-     each row cold against the cited passage in a separate sitting. Record the
-     adjudication date; same-day adjudication is rejected.
-  7. Reject, do not repair, a row that needed changing after adjudication
-     reading; rewrite and re-adjudicate it on a later day.
-  8. No feedback-derived rows; no row written after seeing a system answer
-     to it (set `saw_system_outputs` false only if true).
-  9. After the first scored run, a defect found through the set is fixed against
-     the dev golden and the row is re-adjudicated or retired, never tuned on.
+```bash
+python scripts/release_kit.py template   # manifest and one row of each kind, to fill in
+python scripts/release_kit.py check      # fields, counts, rules and overlap; prints ids and counts only
+python scripts/release_kit.py pin        # writes the .sha256 file
+VENUE=rc python scripts/eval_acceptance.py --set <path> --validate-only   # also checks the holdout
+```
+
+The set lives in `~/.config/mainframe-rag/release-set/` (mode 700, backed up, never in the repository or a scratch
+folder). Ids begin with `REL-`.
+
+1. Write from the manual page, never from an answer of the system or a dev row.
+2. One fact per answer row; conditions go into `required_conditions`.
+3. Record document, release, physical page, locator and the digest of the passage, never its text.
+4. The passage alone must support exactly one answer, and the question must not name it.
+5. For an abstain row, confirm by reading that the manuals do not answer, or that they contradict the assumption.
+   `must_not_assert` names the invention to catch.
+6. Wait at least one full day, then judge every row against its passage.
+7. Do not repair a row that needs a change: write it anew and judge it on a later day.
+8. Leave out rows from feedback and rows written after you saw an answer to them.
+9. After the first scored run, repair defects on the dev set, never by tuning on this one.
 
 ### Decision procedure
 
-1. Maintainer/SME review and register the criteria (before authoring or scoring).
-2. SMEs author and independently adjudicate the set against the registered
-   criteria' sha; `eval_acceptance.py --validate-only` checks it.
-3. Freeze corpus/revision and effective model/context/tokenizer configuration;
-   run the exact candidate image through the approved gateway, `VENUE=rc`, at the
-   registered repeat count; the reviewer adjudicates each served answer.
-4. Score. `accepted` (exit 0) needs registered criteria, a `production` profile,
-   a matching manifest binding and every criterion passing. Any failing criterion
-   is `rejected` and any insufficient criterion `incomplete` (exit 1). Proposed
-   criteria or a stand-in profile exit 2: reported, never a pass.
-5. Record the dated result row in §10 and the failed cases with their
-   attributed stage. Failures are fixed on the dev golden, never against the set.
+1. Register the criteria.
+2. Write, adjudicate and validate the set against them.
+3. Freeze corpus, models and configuration. Run the exact candidate through the approved gateway with `VENUE=rc` and
+   judge each answer.
+4. Score: `VENUE=rc python scripts/eval_acceptance.py --set <path> --outcomes <file> --out <report>`.
+5. Add a row to the [run log](#real-corpus-cadence).
 
-### External work (not done by this repository)
-
-SME authoring and independent adjudication of the set; maintainer/SME
-registration of the criteria; the production-profile run and per-answer
-adjudication; the corpus/model freeze record. Tests use synthetic fixtures only
-(`tests/test_acceptance.py`).
+| Exit | Meaning |
+|---|---|
+| 0 | `accepted`: registered criteria, production profile, every bar holds |
+| 1 | `rejected` (a bar failed) or `incomplete` (something is missing) |
+| 2 | refused, or not certifying: criteria only proposed, or a stand-in profile |
