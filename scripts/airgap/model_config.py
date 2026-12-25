@@ -271,7 +271,7 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "ARGOCD_PROJECT",
-        "228db7f",
+        "02afbb7",
         ("remove it: every deploy goes through Helm now; if Argo CD deployed this namespace, first go back to Helm "
          "with the release that did (argo-cd in its own docs/deploy.md)"),
     ),
