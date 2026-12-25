@@ -108,6 +108,9 @@ class ReplayExcerpt(BaseModel):
     # The kind of first place it held in a request for a script. An approved script ("shelf") is the text
     # of its whole file under the id of its first passage.
     placed_as: Literal["guidance", "shelf", "example"] | None = None
+    # The languages that its label named, in such a request that named two; a record without them has no such field.
+    placed_for: str | None = Field(
+        default=None, pattern=r"^(?:JCL|REXX|HLASM|C)(?:, (?:JCL|REXX|HLASM|C))?$", exclude_if=lambda value: value is None)
 
 
 class ReplayPart(BaseModel):

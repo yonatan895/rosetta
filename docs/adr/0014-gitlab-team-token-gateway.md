@@ -42,7 +42,8 @@ projects themselves.
 
 - **What:** projects, files, code search in one project, commits, merge requests with their changes, issues with their
   comments, pipelines, jobs, and the end of a job's log. Comments on merge requests are not read. No tool writes.
-- **How:** only `GET`, to the one configured GitLab, with its certificate checked and without redirects.
+- **How:** only `GET`, to the one configured GitLab, with its certificate checked, without redirects and without the proxy
+  settings of its environment.
 - **Where:** a project outside the lists is refused before any call. The path in GitLab's reply is checked again,
   because a moved project still answers under its old one. There is no search over the whole of GitLab.
 - **How much:** every answer has a limit, and a larger file is refused. A job log is never refused for its size: its end

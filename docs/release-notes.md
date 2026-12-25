@@ -4154,10 +4154,9 @@ Nothing is removed from the extension surface.
 - Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
   "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
-- Where the first places of a request for a script are on: a request that names two languages, in its words or by the code in it, gets no
-  approved script, no example and no guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec", and also
-  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). Name only the
-  language you want.
+- Where the first places of a request for a script are on: a request that names two languages gets guidance and a script for both, and the
+  request decides which is written: "Write a job that runs this exec", "Convert this job to REXX". A job or a step counts as JCL, an exec
+  as REXX.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
@@ -4326,10 +4325,9 @@ Nothing is removed from the extension surface.
   file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
-- Known limits: a request that names two languages, or one beside code in another, gets no approved script, no example and no guidance for
-  a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert this job to
-  REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). A language that is ruled out and is the
-  only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only the language you want.
+- Known limits: two approved scripts for one request share the room of one, so the longer can be left out. Three languages, or one without
+  a folder (COBOL, SQL), get only the guidance that names none. A language that is ruled out and is the only one named ("REXX is no
+  option. Write a script") can still be taken.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
@@ -4402,7 +4400,7 @@ No key is added and no default changes. You do nothing, but for the first point 
   holds a question for one timeout, not three. A very long list on one line no longer stops the other chats of the pod for seconds.
   "Differences between" and "vs." are read as a comparison, as "difference between" was.
 - **Dashboard.** A library read without a member counts as `empty`, no longer as `unavailable`.
-- **Tools for operators.** The Argo CD helpers run with Python 3.9. The rank sweep prints its comparison although one question always fails.
+- **Tools for operators.** The rank sweep prints its comparison although one question always fails.
 
 Nothing is removed from the extension surface.
 
@@ -4454,27 +4452,47 @@ You do nothing: keys, defaults, refusals and rendered objects are as before. For
 
 Nothing is removed from the extension surface.
 
-<<<<<<< b1d8e0244
-
-Nothing is removed from the extension surface.
-
 ## 2026-12-25 Searching GitLab from a question, off by default (proposed 2026-12-24)
 
 Four more names for `TOOL_RESEARCH_TOOLS` find the GitLab file or job that a question does not name exactly:
 `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` ([how to try them](deploy.md#gitlab-search)).
 Without them nothing changes but two texts: refusals about the GitLab tools' settings name all six, and the gateway's
 start-up line counts six tools for the agent.
-=======
 
 Nothing is removed from the extension surface.
 
 ## 2026-12-25 Pasted JCL and dumps are read right; a password in a model address is refused (proposed 2026-12-24)
 
-- **Chat.** A step named `S010` in pasted JCL is no completion code; the codes of a pasted dump are read.
+- **Chat.** A step named `S010`, in pasted JCL or in a question, is no completion code; the codes of a pasted dump are read. A line of
+  a long paste that opens with a message number and asks something is searched. The reply to a message that only looks like a job
+  order also comes behind a greeting.
+- **Live reads.** A gateway that has no free place now says "other tool calls are still running; try again shortly", and the note beside
+  a Splunk search for the use of data sets names what SMF 14 and 15 records hold.
+- The rank sweep prints no settings when no combination was shown to be better.
 - **Check first:** a model address in `airgap.env` that holds a user name or password is refused.
 - An ingest no longer logs each request to the store.
 
 No key, default or index changes.
->>>>>>> ab1ca9c2cad56193365a27a5dbdfbae3820734c3
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Argo CD is no longer an option for a deploy (proposed 2026-12-25)
+
+- **Check first:** if `airgap.env` names `ARGOCD_PROJECT`, remove the line. The deploy refuses it before any change. If Argo CD deployed
+  this namespace, first go back to Helm with the release that did, by the section "argo-cd" of its own `docs/deploy.md`.
+- Every deploy goes through Helm, as before. The next one takes Argo CD's annotations off the kept volume claims; volumes and data stay.
+- A bundle no longer holds `charts-image.tar`.
+- For the GitLab fork: `python3 -I scripts/gap_codeowners.py refresh` after the import.
+
+- removed `airgap_env_keys:ARGOCD_PROJECT`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `bundle_layout:member charts-image.tar`; retired by ADR-0009
+- removed `bundle_layout:manifest charts_digest`; retired by ADR-0009
+- removed `bundle_layout:manifest charts_config_digest`; retired by ADR-0009
+
+## 2026-12-25 A model can write HLASM programs too, off by default (proposed 2026-12-25)
+
+- Where a model writes programs on a test system, `languages: [rexx, hlasm]` adds HLASM: a user writes "new hlasm program on SYST".
+  Each version is assembled, bound and run, and corrected by the messages or by the statement at which it failed.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this. Without `hlasm` in the list no such program runs.
 
 Nothing is removed from the extension surface.

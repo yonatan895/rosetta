@@ -242,17 +242,19 @@ blocks only when it is in scope and changes a user-visible outcome, data
 integrity or a security boundary; record every other finding in the open issue
 titled `[Parking lot]`. Report at most three blockers; if there seem to be more, the scope
 or design needs rethinking: stop and say so. Re-review runs only after blocking
-fixes, at most twice, and marks the prior blockers alone: it files no new
-blocker, and a fix that regresses stays unresolved. A blocker unresolved after two re-reviews goes to
-the maintainer as a decision.
+fixes and marks the prior blockers alone: it files no new blocker, and a fix that regresses stays
+unresolved. **Rounds count per issue** (for a train: per PR), over all its branches: one review of the finished whole, which
+several reviewers may share by area at one commit, and at most two re-reviews. A blocker still open
+after the first re-review is not patched again: take its part out, or to the maintainer, who alone can
+order the second. A part has an issue of its own only when that was planned before its work began.
 
 Every change gets a review through the
-`repo-code-review` skill (both axes): each PR, each merge train, and each fix
-pushed after review. Post it as a comment on that PR; a train PR also gets a
+`repo-code-review` skill (both axes): each PR and each merge train, once it
+is finished. A later fix is named in the PR body with its proof. Post it as a comment on that PR; a train PR also gets a
 summary linking each member review, its fixes and re-reviews. Post issue-level
 outcomes (a criterion met, a decision) on the issue. Each comment carries its
 evidence: head and base SHAs, the commands run with results or exit codes,
-findings in the fields above, and the verdicts. Re-reviews follow the limits above.
+findings in the fields above, and the verdicts.
 If time/tool limits leave material review incomplete, report incomplete rather
 than approval by default.
 

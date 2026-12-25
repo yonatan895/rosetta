@@ -9672,8 +9672,12 @@ def test_a_killed_run_leaves_the_start_line_of_the_stage_it_was_in(tmp_path, mon
 
     fake.create_snapshot = killed
     capsys.readouterr()
-    with pytest.raises(KeyboardInterrupt):
-        _run_main(monkeypatch, corpus, progress)
+    before = signal.signal(signal.SIGTERM, signal.SIG_DFL)  # as in a process of its own
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    finally:
+        signal.signal(signal.SIGTERM, before)
     [(handler, err)] = left
     assert handler == signal.SIG_DFL
     records = [json.loads(line) for line in err.splitlines() if line.startswith("{")]

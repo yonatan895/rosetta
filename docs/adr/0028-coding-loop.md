@@ -45,25 +45,33 @@
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
    steps make a data set that must be new, so a job that the system starts again ends before the program. A record that is missing beside
    others, doubled or different makes the run "not known", never a pass. With data sets the program's return code comes from which of the
-   later steps ran. On the spool it is the one in the job's log. A program can write such a line there too, but MVS puts a sign before it,
-   and the system's own line comes after it. A log without codes (`MSGLEVEL`) makes the run "not known", and the self-test names that.
+   later steps ran. On the spool it is the one in the job's log, and of a program of several steps the highest, those of its procedures
+   included. A program can write such a line there too, but MVS puts a sign before it, and the system's own line comes after it. A log
+   without codes (`MSGLEVEL`) makes the run "not known", and the self-test names that. So does an operator's cancel. A program that
+   used up the time of the whole job ended abnormally.
    Decisions 6 and 7 are two proofs, for a connection that states no return code of a step. The loop, the store and the
    comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
    gets its own proof and its own steps around the program. Each proof owes five things: the job's end was seen, the job is this
-   run's, the agreed system had it, program and input are unchanged, and the output was read to its end or to the agreed limit. One test puts all of them to it, with every language.
+   run's, the agreed system had it, program and input are unchanged, and the output was read to its end or to the agreed limit. After an
+   abnormal end the output may be missing, because nothing passes then. One test puts all of them to it, with every language.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
    test runs in steps of its own only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
 8. **One loop for every language, and a record for each.** The record says what differs: the steps that make a program ready and start it,
-   what is wrong with a text for certain, what the system said against a program that it refused, and what the model is told. The loop, the
-   job around the program, the proofs, the limits and the texts name no language, so what is corrected there is right for all. Another
-   language is one module, its steps and one row in a table, which says from which results its end can be proven.
+   what is wrong with a text for certain, what the system said against a program that it refused, what a job left that says where and why a
+   program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and the texts name no language,
+   so what is corrected there is right for all. Another language is one module, its steps and one row in a table, which says from which
+   results its end can be proven.
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
    It costs a version, as any other does.
    In REXX `IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E. Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
    gives no right, because both run as the same user.
+   In HLASM (proposed 2026-12-25) the assembler and the binder make a program ready, and a third step starts it from a library that lasts as
+   long as the job. The finding on a refused program holds the errors of the step that failed, each with the program's own line where it is
+   known; for one inside a macro that is the line that called it. After an abnormal end the system's dump is a data set of the run, with
+   results on the spool too. From its head come the code, which nothing else tells with data sets, and the statement that failed.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, or the configuration is refused. JES3 obeys that
    line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
@@ -164,7 +172,9 @@ the prefix, and what further jobs use, by the site.
 
 The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
-file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program writes into the job's log; and the points that ADR-0027 names.
+file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
+writes into the job's log; the forms of the assembler's listing, the binder's messages and a dump, which the tests take from IBM's
+books; and the points that ADR-0027 names.
 
 ## Rejected
 

@@ -10,8 +10,7 @@
 #      pods are named here, and the checks below run in them;
 #   c. in each of those pods, /app holds exactly the signed commit's code and the container starts
 #      in the image's working directory with its PYTHONPATH (code_tree.py); then the agent pod
-#      template is the one Helm recorded for its deployed revision (with ARGOCD_PROJECT: every object is
-#      in sync with the signed charts, and every workload's template is the one Argo CD applied). The ingest role runs as a
+#      template is the one Helm recorded for its deployed revision. The ingest role runs as a
 #      Job, so no ingest pod exists here: its image is covered by (a) only;
 #   d. the gateway probe, from the first of those pods;
 #   e. the smoke (smoke.sh, unchanged), which must have searched; the agent pods are then read
@@ -66,12 +65,8 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] $KC -n $NAMESPACE get $WORKLOADS -o json (running images of: $RUNNING_ROLES; the Ready pods of the agent's current revision)"
     echo "[dryrun] $KC -n $NAMESPACE exec -i pod/<each agent pod> -c agent -- python3 -I - list < scripts/airgap/code_tree.py"
     echo "[dryrun] python3 -I scripts/airgap/code_tree.py compare . $IMAGE_SHA"
-    if [ -n "${ARGOCD_PROJECT:-}" ]; then
-        echo "[dryrun] $KC -n $NAMESPACE get applications.argoproj.io/rosetta -o json"
-    else
-        echo "[dryrun] helm get metadata mainframe-rag --namespace $NAMESPACE -o json"
-        echo "[dryrun] helm get manifest mainframe-rag --namespace $NAMESPACE --revision <the deployed revision>"
-    fi
+    echo "[dryrun] helm get metadata mainframe-rag --namespace $NAMESPACE -o json"
+    echo "[dryrun] helm get manifest mainframe-rag --namespace $NAMESPACE --revision <the deployed revision>"
     echo "[dryrun] $KC -n $NAMESPACE exec pod/<first agent pod> -c agent -- python3 /app/scripts/probe_gateway.py --max-tokens $PROBE_TOKENS"
     sh scripts/airgap/smoke.sh
     echo "[dryrun] $KC -n $NAMESPACE get $WORKLOADS -o json (the same agent pods, still Ready)"
@@ -128,21 +123,14 @@ for _pod in $AGENT_PODS; do
 done
 read -r CODE_HASH CODE_FILES < "$PROVE_TMP/code"
 echo "==> served code equals commit $IMAGE_SHA ($CODE_FILES files, in each of $POD_COUNT agent pods; ingest: image id only)"
-if [ -n "${ARGOCD_PROJECT:-}" ]; then
-    argocd_live > "$PROVE_TMP/application" || die "cannot read Application rosetta; the applied release was not compared"
-    python3 -I scripts/airgap/argocd_application.py serving "$IMAGE_DIGEST_CHARTS" < "$PROVE_TMP/application"
-    TEMPLATE=$(python3 -I scripts/airgap/check_agent_rollout.py applied "$NAMESPACE" < "$PROVE_TMP/workloads")
-    echo "==> every object is in sync with the signed charts, and every pod template is the one Argo CD applied"
-else
-    helm get metadata mainframe-rag --namespace "$NAMESPACE" -o json > "$PROVE_TMP/helm" ||
-        die "cannot read Helm's record of release mainframe-rag; the agent pod template was not compared"
-    HELM_REVISION=$(python3 -I scripts/airgap/check_agent_rollout.py revision < "$PROVE_TMP/helm")
-    helm get manifest mainframe-rag --namespace "$NAMESPACE" --revision "$HELM_REVISION" > "$PROVE_TMP/recorded" ||
-        die "cannot read Helm's record of release mainframe-rag; the agent pod template was not compared"
-    # Without -I, as deploy's own manifest checks run: PyYAML is found wherever deploy finds it.
-    TEMPLATE=$(python3 scripts/airgap/check_agent_rollout.py template "$NAMESPACE" "$PROVE_TMP/recorded" < "$PROVE_TMP/workloads")
-    echo "==> agent pod template equals Helm's record (revision $HELM_REVISION)"
-fi
+helm get metadata mainframe-rag --namespace "$NAMESPACE" -o json > "$PROVE_TMP/helm" ||
+    die "cannot read Helm's record of release mainframe-rag; the agent pod template was not compared"
+HELM_REVISION=$(python3 -I scripts/airgap/check_agent_rollout.py revision < "$PROVE_TMP/helm")
+helm get manifest mainframe-rag --namespace "$NAMESPACE" --revision "$HELM_REVISION" > "$PROVE_TMP/recorded" ||
+    die "cannot read Helm's record of release mainframe-rag; the agent pod template was not compared"
+# Without -I, as deploy's own manifest checks run: PyYAML is found wherever deploy finds it.
+TEMPLATE=$(python3 scripts/airgap/check_agent_rollout.py template "$NAMESPACE" "$PROVE_TMP/recorded" < "$PROVE_TMP/workloads")
+echo "==> agent pod template equals Helm's record (revision $HELM_REVISION)"
 end_check
 
 begin_check d "gateway probe"
@@ -185,14 +173,8 @@ echo "receipt: agent pods $POD_COUNT of $POD_COUNT Ready, all of the current rev
 echo "receipt: code tree $CODE_HASH ($CODE_FILES files, in each of $POD_COUNT agent pods; ingest: image id only)"
 # shellcheck disable=SC2086
 set -- $TEMPLATE
-if [ -n "${ARGOCD_PROJECT:-}" ]; then
-    echo "receipt: in sync with the signed charts; $1 workload templates as Argo CD applied them ($2 containers, $3 variables, $4 mounts, $5 volumes)"
-    RECORD="the Application's values are"
-else
-    echo "receipt: agent pod template equals Helm revision $HELM_REVISION ($1 containers, $2 variables, $3 mounts, $4 volumes)"
-    RECORD="Helm's record is"
-fi
+echo "receipt: agent pod template equals Helm revision $HELM_REVISION ($1 containers, $2 variables, $3 mounts, $4 volumes)"
 echo "receipt: seconds$DURATIONS total=$(( $(date +%s) - PROVE_START ))"
-echo "receipt: not checked: that $RECORD this checkout's render of airgap.env; pod template fields other than image, command, args, working directory, variables, mounts and volumes; the content of the Secrets and ConfigMaps the template names; changes made to a pod at admission; the interpreter and installed packages (image id only); the pods of every other workload beyond image id and Running"
+echo "receipt: not checked: that Helm's record is this checkout's render of airgap.env; pod template fields other than image, command, args, working directory, variables, mounts and volumes; the content of the Secrets and ConfigMaps the template names; changes made to a pod at admission; the interpreter and installed packages (image id only); the pods of every other workload beyond image id and Running"
 echo "receipt: left to a person: unexpected workloads, the Open WebUI pod identity, sign-in, a saved chat, a rating, the eval session"
 echo "PROVED $IMAGE_SHA $RELEASE_IDENTITY code=$CODE_HASH"

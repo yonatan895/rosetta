@@ -35,10 +35,10 @@ MEMBERS = (
     "bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", "task_linux_amd64.tar.gz", "task-pin.txt",
     "task-LICENSE", "qdrant-image.tar", "openobserve-image.tar", "otelcol-image.tar",
     "app-ingest-{sha}.tar", "app-agent-{sha}.tar",
-    "openwebui-image.tar", "openwebui-proxy-image.tar", "charts-image.tar",
+    "openwebui-image.tar", "openwebui-proxy-image.tar",
     "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "THIRD-PARTY-NOTICES.txt", "sneakernet-signing.pub",
 )
-OPTIONAL = ("openwebui-image.tar", "openwebui-proxy-image.tar", "charts-image.tar")
+OPTIONAL = ("openwebui-image.tar", "openwebui-proxy-image.tar")
 # Packed before ADR-0018 retired the console sidecar; no reader accepts it in a member list now.
 RETIRED = "oauth-proxy-image.tar"
 
@@ -291,7 +291,7 @@ def test_the_member_list_exists_once_and_matches_what_pack_and_bootstrap_name():
     assert release_facts.member_names(SHA) == required
     assert release_facts.member_names(SHA, OPTIONAL) == [name.format(sha=SHA) for name in MEMBERS]
     assert release_facts.member_names(SHA, ("openwebui-image.tar",)) == [
-        name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL[1:]]
+        name.format(sha=SHA) for name in MEMBERS if name != "openwebui-proxy-image.tar"]
     assert release_facts.OPTIONAL_IMAGE_MEMBERS == release.OPTIONAL_IMAGE_MEMBERS == OPTIONAL
     assert release._expected_members(SHA, OPTIONAL) == [name.format(sha=SHA) for name in MEMBERS]
     # pack.sh signs this list, in this order; bootstrap.sh requires the same names.

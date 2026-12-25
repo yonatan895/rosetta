@@ -12,7 +12,8 @@ refresh takes the unit shards' files of a green run (gh run download RUN -p 'evi
 record and lowers both numbers to what is there now; it never raises them.
 
 Runners differ by half in speed from run to run. So refresh and --junit first divide by the median change of
-the tests that the record knows: only added, removed and changed tests move the seconds.
+the tests that the record knows. And refresh keeps the time of a test that did not change by half: only added,
+removed and changed tests move the seconds.
 Exit 1: above a ceiling. Exit 2: a file cannot be used. Standard library only.
 """
 from __future__ import annotations
@@ -34,7 +35,7 @@ RECORD = 'tests/unit-durations.json'
 KEYS = {'seconds': 'recorded seconds', 'test_percent': 'bytes of test code per 100 bytes of code'}
 CODE = (('src/', ('.py',)), ('scripts/', ('.py', '.sh')), ('charts/', ('.py', '.yaml', '.tpl')))
 KNOWN_MS = 200  # a test shorter than this says more about the runner's noise than about its speed
-NEW_SECONDS = 20  # what the tests of one shard that the record does not know may take together
+NEW_SECONDS = 40  # what the tests of one of the four shards that the record does not know may take together
 
 
 class Refusal(Exception):
@@ -59,6 +60,12 @@ def slower(new: Mapping[str, int], known: Mapping[str, int]) -> float:
     """How much slower the runner of new was than the record: the median over the tests that both hold."""
     ratios = [new[node] / ms for node, ms in known.items() if ms >= KNOWN_MS and new.get(node)]
     return statistics.median(ratios) if ratios else 1.0
+
+
+def settled(ms: float, before: int) -> int:
+    """The time to record. What changed by less than half, or is short in both, is the runner's noise, not the test."""
+    noise = before and (max(ms, before) < KNOWN_MS or (ms <= 1.5 * before and before <= 1.5 * ms))
+    return before if noise else max(round(ms), DEFAULT_MS)
 
 
 def numbers(root: Path, record: Mapping[str, int]) -> dict[str, int]:
@@ -109,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == 'refresh':
             fresh = durations([args.runs])
             speed = slower(fresh['ms'], record)
-            record = fresh['ms'] = {node: max(round(ms / speed), DEFAULT_MS) for node, ms in fresh['ms'].items()}
+            record = fresh['ms'] = {node: settled(ms / speed, record.get(node, 0)) for node, ms in fresh['ms'].items()}
             (root / RECORD).write_text(json.dumps(fresh, indent=0, sort_keys=True) + '\n', encoding='utf-8')
             now = numbers(root, record)
             ceiling = {key: min(now[key], ceiling[key]) for key in KEYS}
