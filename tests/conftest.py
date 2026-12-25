@@ -61,7 +61,11 @@ def _let_no_commit_wait_for_the_disk() -> None:
 
     class Connection(sqlite3.Connection):
         def execute(self, sql, *parameters):
-            return super().execute("PRAGMA synchronous=OFF" if sql.startswith("PRAGMA synchronous=") else sql, *parameters)
+            if sql.startswith(("PRAGMA journal_mode=", "PRAGMA synchronous=")):  # a change of the journal waits too
+                done = super().execute("PRAGMA synchronous=OFF")
+                if "synchronous" in sql:
+                    return done
+            return super().execute(sql, *parameters)
 
     real = sqlite3.connect
     sqlite3.connect = lambda *args, **kwargs: real(*args, **{"factory": Connection} | kwargs)

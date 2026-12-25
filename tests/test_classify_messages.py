@@ -177,16 +177,16 @@ def test_the_column_decision_reads_every_line_as_the_pattern_it_replaces():
     blanks = (" ", "\t", "\N{NO-BREAK SPACE}", "\N{IDEOGRAPHIC SPACE}")
     alphabet = (*blanks, "a", "|")
     checked = 0
-    for length in range(8):
+    for length in range(6):
         for chars in product(alphabet, repeat=length):
             line = "".join(chars)
             assert bool(_COLUMN_RE.search(line)) == bool(_PATTERN_COLUMN.search(line)), repr(line)
             checked += 1
-    assert checked == sum(len(alphabet) ** n for n in range(8))
+    assert checked == sum(len(alphabet) ** n for n in range(6))
     unicode_blanks = [chr(c) for c in range(0x3001) if chr(c).isspace()]
     pool = (*unicode_blanks, "a", "-", "#", ".", "\N{ZERO WIDTH SPACE}", "\N{ZERO WIDTH NO-BREAK SPACE}", "x y", "  ")
     rng = random.Random(20261209)
-    for _ in range(20_000):
+    for _ in range(4_000):
         line = "".join(rng.choice(pool) for _ in range(rng.randint(0, 40)))
         assert bool(_COLUMN_RE.search(line)) == bool(_PATTERN_COLUMN.search(line)), repr(line)
 

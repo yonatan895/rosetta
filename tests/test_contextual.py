@@ -4,100 +4,64 @@ All LLM contact is faked with a forced success path (a test passing only because
 network call failed is invalid). Live validation:
 `sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm`."""
 
+import hashlib
+import inspect
 import json
+import pickle
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from rosetta.config import Settings
 from rosetta.ingest import context as ctx_mod
+from rosetta.ingest import run_ingest
 from rosetta.ingest.chunk import Chunk
-from rosetta.ingest.ibm_pdf import sha256_file
+from rosetta.ingest.embed import HashEmbedder, VllmEmbedder, hash_sparse_embed
+from rosetta.ingest.ibm_pdf import ParsedDoc, sha256_file
+from rosetta.ingest.qdrant_io import upsert_chunks
 from rosetta.ports import ChatMessage
 
 
-def _settings(**kw):
-    base = {
-        "_env_file": None,
-        "contextual_embed_enabled": True,
-        "context_llm_base_url": "http://context.internal/v1",
-        "context_llm_model": "test-gist-model",
-    }
-    base.update(kw)
-    return Settings(**base)
+def _settings(**overrides) -> Settings:
+    return Settings(**{"_env_file": None, "contextual_embed_enabled": True, "context_llm_base_url": "http://context.internal/v1",
+                       "context_llm_model": "test-gist-model", **overrides})
 
 
-def _chunk(
-    chunk_id="c1",
-    text="IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED",
-    heading_path="Chapter 2 > IEA500I",
-):
-    return Chunk(
-        chunk_id=chunk_id,
-        doc_id="SA22-0000-00",
-        heading_path=heading_path,
-        page_start=5,
-        page_label="1-6",
-        chunk_type="message",
-        text=text,
-        message_ids=["IEA500I"],
-        members=[],
-        ordinal=0,
-    )
+def _chunk(chunk_id="c1", text="IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED", heading_path="Chapter 2 > IEA500I") -> Chunk:
+    return Chunk(chunk_id=chunk_id, doc_id="SA22-0000-00", heading_path=heading_path, page_start=5, page_label="1-6",
+                 chunk_type="message", text=text, message_ids=["IEA500I"], members=[], ordinal=0)
 
 
-def _binding(chunk_sha="sha", **kw):
-    base = {
-        "doc_sha256": chunk_sha,
-        "product": "z/OS",
-        "version": "3.1",
-        "title": "Synthetic Reference",
-        "model": "test-gist-model",
-        "max_chars": 500,
-    }
-    base.update(kw)
-    return ctx_mod.ContextBinding(**base)
+_DOC = {"doc_sha256": "sha", "product": "z/OS", "version": "3.1", "title": "Synthetic Reference"}
 
 
-def _gen(chunks, http, cache, *, model="test-gist-model", max_chars=500, sha="sha", **kw):
-    client = ctx_mod.ContextLLMClient(_settings(context_llm_model=model), client=http)
-    args = {
-        "doc_sha256": sha,
-        "product": "z/OS",
-        "version": "3.1",
-        "title": "Synthetic Reference",
-    }
-    args.update(kw)
-    return ctx_mod.generate_contexts(
-        chunks, client=client, cache=cache, max_chars=max_chars, **args
-    )
+def _binding(**overrides) -> ctx_mod.ContextBinding:
+    return ctx_mod.ContextBinding(**{**_DOC, "model": "test-gist-model", "max_chars": 500, **overrides})
 
 
-class FakeHttpClient:
-    """httpx2.Client double: records requests, replays queued responses."""
+class _Llm:
+    """httpx2.Client double: answers with these gists in turn (a number is a failing status), then with
+    rest for as long as it is asked. Without rest a further call fails the test."""
 
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.posts = []
+    def __init__(self, *gists, rest=None):
+        self.gists, self.rest, self.posts = list(gists), rest, []
 
     def post(self, url, json=None, headers=None):
         self.posts.append({"url": url, "json": json, "headers": headers})
-        if not self.responses:
-            raise AssertionError("unexpected extra LLM call")
-        return self.responses.pop(0)
+        gist = self.gists.pop(0) if self.gists else self.rest
+        assert gist is not None, "unexpected extra LLM call"
+
+        def raise_for_status():
+            if gist in (500, 503):
+                raise RuntimeError(f"HTTP {gist}")
+
+        return SimpleNamespace(raise_for_status=raise_for_status, json=lambda: {"choices": [{"message": {"content": gist}}]})
 
 
-class FakeResp:
-    def __init__(self, content="Situating gist.", status_code=200):
-        self._content = content
-        self.status_code = status_code
-
-    def raise_for_status(self):
-        if self.status_code != 200:
-            raise RuntimeError(f"HTTP {self.status_code}")
-
-    def json(self):
-        return {"choices": [{"message": {"content": self._content}}]}
+def _gen(chunks, llm, cache, *, model="test-gist-model", max_chars=500, **doc):
+    client = ctx_mod.ContextLLMClient(_settings(context_llm_model=model), client=llm)
+    return ctx_mod.generate_contexts(chunks, client=client, cache=cache, max_chars=max_chars, **{**_DOC, **doc})
 
 
 # The version rides the context cache key, so any template edit must bump
@@ -105,697 +69,285 @@ class FakeResp:
 _PROMPT_PINS = {"v2": "d9daab45b97178cd"}
 
 
-def _prompt_digest() -> str:
-    import hashlib
-    import inspect
-
-    template = "\0".join([
-        ctx_mod.CONTEXT_SYSTEM_PROMPT,
-        inspect.getsource(ctx_mod.build_context_messages),
-        str(ctx_mod.MAX_COMPLETION_TOKENS),
-    ])
-    return hashlib.sha256(template.encode("utf-8")).hexdigest()[:16]
-
-
 def test_prompt_template_change_requires_a_version_bump():
-    assert _PROMPT_PINS.get(ctx_mod.CONTEXT_PROMPT_VERSION) == _prompt_digest(), (
-        "context prompt template changed: bump CONTEXT_PROMPT_VERSION and pin "
-        f"its digest {_prompt_digest()} in _PROMPT_PINS"
-    )
+    template = "\0".join([
+        ctx_mod.CONTEXT_SYSTEM_PROMPT, inspect.getsource(ctx_mod.build_context_messages), str(ctx_mod.MAX_COMPLETION_TOKENS)])
+    digest = hashlib.sha256(template.encode("utf-8")).hexdigest()[:16]
+    assert _PROMPT_PINS.get(ctx_mod.CONTEXT_PROMPT_VERSION) == digest, (
+        f"context prompt template changed: bump CONTEXT_PROMPT_VERSION and pin its digest {digest} in _PROMPT_PINS")
 
 
 def test_prompt_messages_carry_the_embed_header_fields():
     # The digest pin owns the wording; here the messages carry the header-only baseline's fields.
-    messages = ctx_mod.build_context_messages(
-        product="z/OS",
-        version="3.1",
-        doc_id="SA22-0000-00",
-        title="Synthetic Reference",
-        heading_path="Chapter 2 > IEA500I",
-        body="IEA500I body",
-    )
-    assert [m.role for m in messages] == ["system", "user"]
-    user = messages[1].content
-    for needle in ("SA22-0000-00", "Synthetic Reference", "Chapter 2 > IEA500I", "IEA500I body"):
-        assert needle in user
+    fields = {"doc_id": "SA22-0000-00", "title": "Synthetic Reference", "heading_path": "Chapter 2 > IEA500I", "body": "IEA500I body"}
+    system, user = ctx_mod.build_context_messages(product="z/OS", version="3.1", **fields)
+    assert (system.role, user.role) == ("system", "user") and all(value in user.content for value in fields.values())
 
 
+# --- The cache of generated contexts ------------------------------------------------------
 def test_cache_key_binds_every_generation_input():
-    chunk = _chunk()
-    base = _binding().key(chunk)
-    assert base.startswith("ctx2:")
-    assert _binding().key(chunk) == base  # deterministic
-    variants = {
-        "doc sha": _binding(chunk_sha="sha2").key(chunk),
-        "model": _binding(model="other-model").key(chunk),
-        "max_chars": _binding(max_chars=10).key(chunk),
-        "title": _binding(title="Other").key(chunk),
-        "product": _binding(product="CICS").key(chunk),
-        "version": _binding(version="9.9").key(chunk),
-        "body": _binding().key(_chunk(text="changed body")),
-        "heading": _binding().key(_chunk(heading_path="Chapter 9")),
-        "chunk id": _binding().key(_chunk("c2")),
-    }
-    for name, key in variants.items():
-        assert key != base, name
-    assert len(set(variants.values())) == len(variants)
+    base = _binding().key(_chunk())
+    assert base.startswith("ctx2:") and _binding().key(_chunk()) == base
+    others = [_binding(**{field: value}).key(_chunk()) for field, value in (
+        ("doc_sha256", "sha2"), ("model", "other-model"), ("max_chars", 10), ("title", "Other"), ("product", "CICS"), ("version", "9.9"))]
+    others += [_binding().key(chunk) for chunk in (_chunk(text="changed body"), _chunk(heading_path="Chapter 9"), _chunk("c2"))]
+    assert len({base, *others}) == 10
 
 
-def test_cache_round_trip_last_wins_and_skips_corrupt_lines(tmp_path, caplog):
-    path = tmp_path / "contexts.jsonl"
-    c1, c2 = _chunk("c1"), _chunk("c2")
-    binding = _binding("sha1")
+def test_cache_round_trip_last_wins_and_skips_corrupt_and_torn_lines(tmp_path, caplog):
+    """A parent killed mid-append leaves a newline-less tail; the next append must start a
+    fresh line or its record is glued onto the fragment and lost."""
+    path, binding, chunks = tmp_path / "contexts.jsonl", _binding(), [_chunk("c1"), _chunk("c2")]
     assert ctx_mod.load_context_cache(path) == {}
-    ctx_mod.append_context_entries(path, binding, [c1, c2], {"c1": "first", "c2": "second"})
-    ctx_mod.append_context_entries(path, binding, [c1, c2], {"c1": "updated"})
-    path.write_text(path.read_text() + "not json\n", encoding="utf-8")
+    ctx_mod.append_context_entries(path, binding, chunks, {"c1": "first", "c2": "second"})
+    torn = json.dumps(binding.record(chunks[1], "Torn gist."))
+    path.write_text(path.read_text() + "not json\n" + torn[: len(torn) // 2], encoding="utf-8")  # simulated crash mid-write
+    ctx_mod.append_context_entries(path, binding, chunks, {"c1": "updated"})
     with caplog.at_level("WARNING", logger="ingest"):
         loaded = ctx_mod.load_context_cache(path)
-    assert loaded[binding.key(c1)] == "updated"
-    assert loaded[binding.key(c2)] == "second"
-    assert "context_cache_skip_line" in caplog.text
+    assert loaded == {binding.key(chunks[0]): "updated", binding.key(chunks[1]): "second"}
+    assert caplog.text.count("context_cache_skip_line") == 2
     with pytest.raises(ValueError, match="unknown chunk ids"):
-        ctx_mod.append_context_entries(tmp_path / "c.jsonl", binding, [c1], {"zzz": "gist"})
+        ctx_mod.append_context_entries(tmp_path / "c.jsonl", binding, chunks[:1], {"zzz": "gist"})
     assert not (tmp_path / "c.jsonl").exists()
 
 
 def test_unschematized_and_malformed_records_are_misses_not_errors(tmp_path, caplog):
-    chunk = _chunk()
-    binding = _binding()
-    good = binding.record(chunk, "Good gist.")
-    legacy = {"v": "v2", "doc_sha256": "sha", "chunk_id": "c1", "context": "A" * 130}
-    bad = [
-        {**good, "max_chars": True},
-        {**good, "max_chars": "500"},
-        {**good, "model": ""},
-        {**good, "model": None},
-        {**good, "input_sha256": 7},
-        {**good, "schema": 99},
-        {**good, "context": "x" * 600},  # longer than its own cap
-        {**good, "context": ""},
-        {**good, "context": ["not", "str"]},
-        ["not", "a", "dict"],
-    ]
+    good = _binding().record(_chunk(), "Good gist.")
+    bad = [{"v": "v2", "doc_sha256": "sha", "chunk_id": "c1", "context": "A" * 130},  # the format before this one
+           ["not", "a", "dict"], *({**good, **changed} for changed in (
+               {"max_chars": True}, {"max_chars": "500"}, {"model": ""}, {"model": None}, {"input_sha256": 7}, {"schema": 99},
+               {"context": "x" * 600}, {"context": ""}, {"context": ["not", "str"]}))]  # 600: longer than its own cap
     path = tmp_path / "contexts.jsonl"
-    lines = [json.dumps(legacy)] + [json.dumps(b) for b in bad]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text("".join(json.dumps(record) + "\n" for record in bad), encoding="utf-8")
     before = path.read_text()
     with caplog.at_level("WARNING", logger="ingest"):
         assert ctx_mod.load_context_cache(path) == {}
-    assert caplog.text.count("context_cache_skip_line") == len(bad) + 1
-    assert path.read_text() == before  # user's cache never rewritten
-
-    # A valid record appended after the legacy/garbage still loads and hits.
-    ctx_mod.append_context_entries(path, binding, [chunk], {"c1": "Good gist."})
-    cache = ctx_mod.load_context_cache(path)
-    assert cache == {binding.key(chunk): "Good gist."}
-    http = FakeHttpClient([])
-    full, new = _gen([chunk], http, cache)
-    assert full == {"c1": "Good gist."} and new == {} and http.posts == []
+    assert caplog.text.count("context_cache_skip_line") == len(bad)
+    # The user's cache is never rewritten; a valid record appended after the garbage still loads.
+    ctx_mod.append_context_entries(path, _binding(), [_chunk()], {"c1": "Good gist."})
+    assert path.read_text().startswith(before) and ctx_mod.load_context_cache(path) == {_binding().key(_chunk()): "Good gist."}
 
 
 def test_resolve_cache_path_explicit_wins_and_sibling_default(tmp_path):
-    explicit = Settings(_env_file=None, context_cache_path="/tmp/x.jsonl")
-    assert ctx_mod.resolve_cache_path(explicit, tmp_path / "inventory.jsonl") == Path("/tmp/x.jsonl")
-    defaulted = Settings(_env_file=None)
-    assert (
-        ctx_mod.resolve_cache_path(defaulted, tmp_path / "inventory.jsonl").name
-        == "inventory.contexts.jsonl"
-    )
+    inventory = tmp_path / "inventory.jsonl"
+    assert ctx_mod.resolve_cache_path(Settings(_env_file=None, context_cache_path="/tmp/x.jsonl"), inventory) == Path("/tmp/x.jsonl")
+    assert ctx_mod.resolve_cache_path(Settings(_env_file=None), inventory).name == "inventory.contexts.jsonl"
 
 
-def test_complete_request_contract():
-    http = FakeHttpClient([FakeResp("  Gist with\nnewline.  ")])
-    client = ctx_mod.ContextLLMClient(_settings(), client=http)
-    out = client.complete([ChatMessage(role="user", content="hi")])
-    assert out == "Gist with newline."
-    (post,) = http.posts
-    assert post["url"] == "http://context.internal/v1/chat/completions"
-    assert post["json"]["model"] == "test-gist-model"
-    assert post["json"]["temperature"] == 0.0
-    assert post["json"]["max_tokens"] == ctx_mod.MAX_COMPLETION_TOKENS
-    assert post["headers"] == {}  # no key: header absent, not empty
-    keyed = FakeHttpClient([FakeResp("Gist.")])
-    ctx_mod.ContextLLMClient(_settings(context_llm_api_key="sk-test-context"), client=keyed).complete(
-        [ChatMessage(role="user", content="hi")]
-    )
-    assert keyed.posts[0]["headers"] == {"Authorization": "Bearer sk-test-context"}
-    failing = FakeHttpClient([FakeResp(status_code=500)])
+# --- One gist, and the gists of a document ---------------------------------------------------
+@pytest.mark.parametrize(("key", "headers"), [(None, {}), ("sk-test-context", {"Authorization": "Bearer sk-test-context"})])
+def test_complete_request_contract(key, headers):
+    """Without a key the header is absent, not empty."""
+    llm, message = _Llm("  Gist with\nnewline.  ", 500), [ChatMessage(role="user", content="hi")]
+    client = ctx_mod.ContextLLMClient(_settings(context_llm_api_key=key), client=llm)
+    assert client.complete(message) == "Gist with newline."
+    [post] = llm.posts
+    assert post["url"] == "http://context.internal/v1/chat/completions" and post["headers"] == headers
+    assert post["json"] == {"model": "test-gist-model", "messages": [{"role": "user", "content": "hi"}],
+                            "temperature": 0.0, "max_tokens": ctx_mod.MAX_COMPLETION_TOKENS}
     with pytest.raises(RuntimeError, match="HTTP 500"):
-        ctx_mod.ContextLLMClient(_settings(), client=failing).complete(
-            [ChatMessage(role="user", content="hi")]
-        )
+        client.complete(message)
 
 
 def test_generate_contexts_uses_cache_and_generates_misses():
-    cache = {_binding().key(_chunk("c1")): "Cached gist."}
-    http = FakeHttpClient([FakeResp("Fresh gist.")])
-    full, new = _gen([_chunk("c1"), _chunk("c2")], http, cache)
-    assert full == {"c1": "Cached gist.", "c2": "Fresh gist."}
-    assert new == {"c2": "Fresh gist."}
-    assert len(http.posts) == 1  # the hit made zero LLM calls
-    # Second pass over the same input: all hits, zero calls.
-    http2 = FakeHttpClient([])  # any POST raises
-    full2, new2 = _gen([_chunk("c1"), _chunk("c2")], http2, cache)
-    assert full2 == full and new2 == {} and http2.posts == []
+    """Neither a hit nor a second pass over the same input calls the model."""
+    cache, chunks = {_binding().key(_chunk("c1")): "Cached gist."}, [_chunk("c1"), _chunk("c2")]
+    llm = _Llm("Fresh gist.")
+    assert _gen(chunks, llm, cache) == ({"c1": "Cached gist.", "c2": "Fresh gist."}, {"c2": "Fresh gist."})
+    assert _gen(chunks, _Llm(), cache) == ({"c1": "Cached gist.", "c2": "Fresh gist."}, {}) and len(llm.posts) == 1
 
 
-def test_model_swap_same_chunk_misses_and_calls_new_model():
+_LONG = ("word " * 40).strip()  # 199 characters
+
+
+@pytest.mark.parametrize(("changed", "asked_with"), [
+    ({"model": "model-b"}, "model-b"), ({"title": "Other Title"}, "Other Title"), ({"doc_sha256": "other-sha"}, ""),
+    ({"text": "IEA500I changed body text"}, "IEA500I changed body text"), ({"max_chars": 30}, ""), ({"max_chars": 300}, ""),
+], ids=["model", "header field", "document digest", "body", "smaller cut", "larger cut"])
+def test_a_changed_input_under_a_stable_chunk_id_is_asked_anew_and_the_old_entry_stays(changed, asked_with):
+    """The new gist is cut at its own bound, not stuck at the old one. A change back calls no model."""
     cache: dict[str, str] = {}
-    _gen([_chunk()], FakeHttpClient([FakeResp("From A.")]), cache, model="model-a")
-    http_b = FakeHttpClient([FakeResp("From B.")])
-    full, _ = _gen([_chunk()], http_b, cache, model="model-b")
-    assert full == {"c1": "From B."}
-    assert len(http_b.posts) == 1
-    # Model A's entry is still intact for a switch back: zero calls.
-    http_a = FakeHttpClient([])
-    full_a, _ = _gen([_chunk()], http_a, cache, model="model-a")
-    assert full_a == {"c1": "From A."} and http_a.posts == []
-
-
-def test_max_chars_change_is_policy_correct_in_both_directions():
-    cache: dict[str, str] = {}
-    long_gist = ("word " * 40).strip()  # 199 chars after normalization
-    _gen([_chunk()], FakeHttpClient([FakeResp(long_gist)]), cache, max_chars=100)
-    (cached_100,) = cache.values()
-    assert len(cached_100) <= 100
-
-    smaller = FakeHttpClient([FakeResp(long_gist)])
-    full_small, _ = _gen([_chunk()], smaller, cache, max_chars=30)
-    assert len(smaller.posts) == 1
-    assert 0 < len(full_small["c1"]) <= 30
-
-    larger = FakeHttpClient([FakeResp(long_gist)])
-    full_large, _ = _gen([_chunk()], larger, cache, max_chars=300)
-    assert len(larger.posts) == 1
-    assert full_large["c1"] == long_gist  # not stuck at the old 100-char cut
-
-    # Each cap now hits its own entry with zero calls.
-    for cap, expect in ((100, cached_100), (30, full_small["c1"]), (300, long_gist)):
-        silent = FakeHttpClient([])
-        full, _ = _gen([_chunk()], silent, cache, max_chars=cap)
-        assert full == {"c1": expect} and silent.posts == []
-
-
-@pytest.mark.parametrize(
-    ("edit", "override"),
-    [
-        ({"text": "IEA500I changed body text"}, {}),  # chunk input under a stable chunk id
-        ({}, {"title": "Other Title"}),  # header field
-        ({}, {"sha": "other-sha"}),  # doc content digest
-    ],
-)
-def test_changed_inputs_under_stable_chunk_id_miss(edit, override):
-    cache: dict[str, str] = {}
-    _gen([_chunk()], FakeHttpClient([FakeResp("Original gist.")]), cache)
-    http = FakeHttpClient([FakeResp("Edited gist.")])
-    full, _ = _gen([_chunk(**edit)], http, cache, **override)
-    assert full == {"c1": "Edited gist."}
-    assert len(http.posts) == 1
-    if edit:
-        assert next(iter(edit.values())) in http.posts[0]["json"]["messages"][1]["content"]
+    inputs = {"max_chars": 100, **changed}
+    chunk = _chunk(text=inputs.pop("text")) if "text" in changed else _chunk()
+    old, _ = _gen([_chunk()], _Llm("Old " + _LONG), cache, max_chars=100)
+    llm = _Llm("New " + _LONG)
+    new, _ = _gen([chunk], llm, cache, **inputs)
+    assert asked_with in json.dumps(llm.posts[0]["json"])
+    assert (old, new) == ({"c1": ("Old " + _LONG)[:100].rstrip()}, {"c1": ("New " + _LONG)[: inputs["max_chars"]].rstrip()})
+    assert _gen([_chunk()], _Llm(), cache, max_chars=100) == (old, {})
 
 
 def test_unnormalized_cache_hit_is_regenerated():
     assert ctx_mod.normalize_context("  a   b\nc  ", 100) == "a b c"
     assert ctx_mod.normalize_context("x" * 600, 500) == "x" * 500
     cache = {_binding().key(_chunk()): "has   odd\nwhitespace"}
-    http = FakeHttpClient([FakeResp("Clean gist.")])
-    full, _ = _gen([_chunk()], http, cache)
-    assert full == {"c1": "Clean gist."} and len(http.posts) == 1
+    assert _gen([_chunk()], _Llm("Clean gist."), cache)[0] == {"c1": "Clean gist."}
 
 
 def test_generate_contexts_empty_gist_fails_loud():
-    http = FakeHttpClient([FakeResp("   ")])
-    client = ctx_mod.ContextLLMClient(_settings(), client=http)
     with pytest.raises(RuntimeError, match="empty gist"):
-        ctx_mod.generate_contexts(
-            [_chunk("c1")],
-            doc_sha256="sha",
-            product=None,
-            version=None,
-            title="T",
-            client=client,
-            cache={},
-            max_chars=500,
-        )
+        _gen([_chunk()], _Llm("   "), {}, product=None, version=None)
+
+
+# --- Through the ingest worker ---------------------------------------------------------------
+class _Recorder:
+    """The store's upsert."""
+
+    def __init__(self):
+        self.payloads = []
+
+    def upsert(self, collection_name, *, points, wait=True):
+        self.payloads.extend(p.payload for p in points)
+        return True
 
 
 def test_upsert_payload_stores_context_only_when_present():
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-    from rosetta.ingest.qdrant_io import upsert_chunks
-
-    class RecordingClient:
-        def __init__(self):
-            self.points = []
-
-        def upsert(self, collection_name, *, points, wait=True):
-            self.points.extend(points)
-            return True
-
-    parsed = ParsedDoc(
-        path="manual.pdf",
-        doc_id="SA22-0000-00",
-        sha256="abc123",
-        vendor="IBM",
-        product="z/OS",
-        version="3.1",
-        title="Synthetic Reference",
-        page_count=10,
-    )
-    chunk = _chunk()
-    vectors = [([0.1] * 4, ([3], [1.0]))]
-
-    bare = RecordingClient()
-    upsert_chunks(bare, Settings(_env_file=None, dense_dim=4), parsed, [chunk], vectors)
-    assert "context" not in bare.points[0].payload
-
-    with_ctx = RecordingClient()
-    upsert_chunks(
-        with_ctx, Settings(_env_file=None, dense_dim=4), parsed, [chunk], vectors, {"c1": "Gist."}
-    )
-    assert with_ctx.points[0].payload["context"] == "Gist."
-    assert with_ctx.points[0].payload["text"] == chunk.text
+    parsed = ParsedDoc(path=Path("manual.pdf"), vendor="IBM", page_count=10, sha256="abc123", doc_id="SA22-0000-00",
+                       product="z/OS", version="3.1", title="Synthetic Reference")
+    store = _Recorder()
+    for contexts in ({}, {"c1": "Gist."}):
+        upsert_chunks(store, Settings(_env_file=None, dense_dim=4), parsed, [_chunk()], [([0.1] * 4, ([3], [1.0]))], contexts)
+    bare, situated = store.payloads
+    assert "context" not in bare and (situated["context"], situated["text"]) == ("Gist.", _chunk().text)
 
 
 def test_run_fails_closed_without_context_llm(monkeypatch, tmp_path):
-    from rosetta.ingest import run_ingest
-
     monkeypatch.setenv("EMBED_MODE", "vllm")
     monkeypatch.setenv("CONTEXTUAL_EMBED_ENABLED", "true")
     monkeypatch.delenv("CONTEXT_LLM_BASE_URL", raising=False)
     monkeypatch.delenv("CONTEXT_LLM_MODEL", raising=False)
     with pytest.raises(RuntimeError, match="CONTEXT_LLM_BASE_URL"):
-        run_ingest.run(
-            src=tmp_path, progress=tmp_path / "inventory.jsonl",
-            workers=1, limit=None, dry_run=False,
-        )
+        run_ingest.run(src=tmp_path, progress=tmp_path / "inventory.jsonl", workers=1, limit=None, dry_run=False)
 
 
-def test_parse_one_contextual_path_end_to_end(synthetic_pdf, tmp_path, monkeypatch):
-    from rosetta.ingest import run_ingest
-    from rosetta.ingest.embed import HashEmbedder
+class _Recording(HashEmbedder):
+    """The hash embedder, noting its dense and its sparse texts."""
 
-    settings = Settings(
-        _env_file=None,
-        embed_mode="vllm",
-        contextual_embed_enabled=True,
-        context_llm_base_url="http://context.internal/v1",
-        context_llm_model="test-gist-model",
-    )
-    monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
-    monkeypatch.setattr(run_ingest, "_get_embedder", lambda s: HashEmbedder())
-
-    http = FakeHttpClient([FakeResp("Generated gist.")] * 100)
-    monkeypatch.setattr(
-        run_ingest, "_get_context_client", lambda s: ctx_mod.ContextLLMClient(s, client=http)
-    )
-    cache_path = tmp_path / "ctx.jsonl"
-    monkeypatch.setattr(run_ingest, "_get_context_cache", lambda p: {})
-
-    task = (
-        str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
-        sha256_file(synthetic_pdf), True, str(cache_path),
-    )
-    record, parsed, chunks, vectors, contexts = run_ingest._parse_one(task)
-    assert record.status != "error"
-    assert len(contexts) == len(chunks) > 0
-    assert all(v == "Generated gist." for v in contexts.values())
-    assert len(vectors) == len(chunks)
-    assert len(http.posts) == len(chunks)
-
-    # Second run with a primed cache makes zero LLM calls.
-    binding = ctx_mod.ContextBinding.from_settings(
-        settings,
-        doc_sha256=sha256_file(synthetic_pdf),
-        product=parsed.product,
-        version=parsed.version,
-        title=parsed.title,
-    )
-    primed = {binding.key(c): contexts[c.chunk_id] for c in chunks}
-    http2 = FakeHttpClient([])
-    monkeypatch.setattr(
-        run_ingest, "_get_context_client", lambda s: ctx_mod.ContextLLMClient(s, client=http2)
-    )
-    monkeypatch.setattr(run_ingest, "_get_context_cache", lambda p: dict(primed))
-    record2, _, chunks2, vectors2, contexts2 = run_ingest._parse_one(task)
-    assert record2.status != "error"
-    assert contexts2 == contexts
-    assert http2.posts == []
-
-    # Results ride spawn IPC: plain strings pickle cleanly.
-    import pickle
-
-    pickle.dumps((record2, parsed, chunks2, vectors2, contexts2))
-
-
-def test_dry_run_makes_no_context_calls(synthetic_pdf, tmp_path, monkeypatch):
-    from rosetta.ingest import run_ingest
-
-    settings = Settings(
-        _env_file=None,
-        embed_mode="hash",
-        contextual_embed_enabled=True,
-        context_llm_base_url="http://context.internal/v1",
-        context_llm_model="test-gist-model",
-    )
-    monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
-
-    def boom(*a, **k):
-        raise AssertionError("no LLM client may be built on a dry run")
-
-    monkeypatch.setattr(run_ingest, "_get_context_client", boom)
-    task = (
-        str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
-        sha256_file(synthetic_pdf), False, str(tmp_path / "ctx.jsonl"),
-    )
-    record, _, _chunks, vectors, contexts = run_ingest._parse_one(task)
-    assert record.status != "error"
-    assert vectors == []
-    assert contexts == {}
-
-
-def _resume_env(
-    synthetic_pdf, tmp_path, monkeypatch, *, model="model-a", max_chars=500, embedder=None
-):
-    from rosetta.ingest import run_ingest
-    from rosetta.ingest.embed import HashEmbedder
-
-    settings = Settings(
-        _env_file=None,
-        embed_mode="vllm",
-        contextual_embed_enabled=True,
-        context_llm_base_url="http://context.internal/v1",
-        context_llm_model=model,
-        context_max_chars=max_chars,
-    )
-    monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
-    emb = embedder if embedder is not None else HashEmbedder()
-    monkeypatch.setattr(run_ingest, "_get_embedder", lambda s: emb)
-    cache_path = tmp_path / "inv.contexts.jsonl"
-
-    def run(http, *, append=True, expect_error=False):
-        monkeypatch.setattr(
-            run_ingest, "_get_context_client", lambda s: ctx_mod.ContextLLMClient(s, client=http)
-        )
-        run_ingest._worker_context_cache = None
-        run_ingest._worker_context_cache_path = None
-        task = (
-            str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
-            sha256_file(synthetic_pdf), True, str(cache_path),
-        )
-        record, parsed, chunks, vectors, contexts = run_ingest._parse_one(task)
-        if expect_error:
-            return record, contexts
-        assert record.status != "error"
-        if append and contexts:
-            ctx_mod.append_context_entries(
-                cache_path,
-                ctx_mod.ContextBinding.from_settings(
-                    settings,
-                    doc_sha256=sha256_file(synthetic_pdf),
-                    product=parsed.product,
-                    version=parsed.version,
-                    title=parsed.title,
-                ),
-                chunks,
-                contexts,
-            )
-        return chunks, vectors, contexts
-
-    return settings, cache_path, run
-
-
-def test_resume_after_model_swap_regenerates_through_worker(synthetic_pdf, tmp_path, monkeypatch):
-    _, _, run_a = _resume_env(synthetic_pdf, tmp_path, monkeypatch, model="model-a")
-    http_a = FakeHttpClient([FakeResp("Gist from A.")] * 100)
-    chunks_a, _, ctx_a = run_a(http_a)
-    assert len(http_a.posts) == len(chunks_a) > 0
-    assert set(ctx_a.values()) == {"Gist from A."}
-
-    _, _, run_b = _resume_env(synthetic_pdf, tmp_path, monkeypatch, model="model-b")
-    http_b = FakeHttpClient([FakeResp("Gist from B.")] * 100)
-    chunks_b, _, ctx_b = run_b(http_b)
-    assert len(http_b.posts) == len(chunks_b)
-    assert {p["json"]["model"] for p in http_b.posts} == {"model-b"}
-    assert set(ctx_b.values()) == {"Gist from B."}
-
-    http_b2 = FakeHttpClient([])
-    _, _, ctx_b2 = run_b(http_b2)
-    assert http_b2.posts == [] and ctx_b2 == ctx_b
-    # The old model's entries remain valid under their own identity.
-    _, _, run_a2 = _resume_env(synthetic_pdf, tmp_path, monkeypatch, model="model-a")
-    http_a2 = FakeHttpClient([])
-    _, _, ctx_a2 = run_a2(http_a2)
-    assert http_a2.posts == [] and ctx_a2 == ctx_a
-
-
-def test_resume_with_legacy_sidecar_regenerates_without_deleting_it(
-    synthetic_pdf, tmp_path, monkeypatch
-):
-    _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
-    probe = FakeHttpClient([FakeResp("probe")] * 100)
-    chunks, _, _ = run(probe, append=False)
-    legacy_lines = [
-        json.dumps(
-            {"v": "v2", "doc_sha256": sha256_file(synthetic_pdf), "chunk_id": c.chunk_id, "context": "L" * 130}
-        )
-        for c in chunks
-    ]
-    cache_path.write_text("\n".join(legacy_lines) + "\n", encoding="utf-8")
-
-    http = FakeHttpClient([FakeResp("Fresh gist.")] * 100)
-    _, _, contexts = run(http)
-    assert len(http.posts) == len(chunks)
-    assert set(contexts.values()) == {"Fresh gist."}
-    on_disk = cache_path.read_text().splitlines()
-    assert on_disk[: len(legacy_lines)] == legacy_lines  # never rewritten/deleted
-
-    again = FakeHttpClient([])
-    _, _, contexts2 = run(again)
-    assert again.posts == [] and contexts2 == contexts
-
-
-def test_contextual_off_worker_path_is_unchanged(synthetic_pdf, tmp_path, monkeypatch):
-    from rosetta.ingest import run_ingest
-    from rosetta.ingest.embed import HashEmbedder
-
-    settings = Settings(_env_file=None, embed_mode="hash", contextual_embed_enabled=False)
-    monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
-    monkeypatch.setattr(run_ingest, "_get_embedder", lambda s: HashEmbedder())
-
-    def boom(*a, **k):
-        raise AssertionError("contextual-off must not touch the context cache or client")
-
-    monkeypatch.setattr(run_ingest, "_get_context_client", boom)
-    monkeypatch.setattr(run_ingest, "_get_context_cache", boom)
-    cache_path = tmp_path / "never.jsonl"
-    task = (
-        str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
-        sha256_file(synthetic_pdf), True, str(cache_path),
-    )
-    record, _, chunks, vectors, contexts = run_ingest._parse_one(task)
-    assert record.status != "error"
-    assert contexts == {}
-    assert len(vectors) == len(chunks) > 0
-    assert not cache_path.exists()
-
-
-class _RecordingEmbedder:
     def __init__(self):
-        from rosetta.ingest.embed import HashEmbedder
-
-        self._inner = HashEmbedder()
-        self.dense_texts: list[str] = []
-        self.sparse_texts: list[str] = []
+        self.dense_texts, self.sparse_texts = [], []
 
     def dense(self, texts):
         self.dense_texts.extend(texts)
-        return self._inner.dense(texts)
-
-    def dense_query(self, queries):
-        return self.dense(queries)
+        return super().dense(texts)
 
     def sparse(self, texts):
         self.sparse_texts.extend(texts)
-        return self._inner.sparse(texts)
-
-    def sparse_query(self, queries):
-        return self._inner.sparse_query(queries)
+        return super().sparse(texts)
 
 
-def test_model_swap_embeds_new_prefix_and_leaves_sparse_unchanged(
-    synthetic_pdf, tmp_path, monkeypatch
-):
-    """Sparse (BM25) inputs and vectors stay byte-identical across the swap and to a
-    contextual-off run, so a model swap cannot churn BM25."""
-    from rosetta.ingest import run_ingest
+@pytest.fixture
+def worker(synthetic_pdf, tmp_path, monkeypatch):
+    """work(llm, **settings) parses the synthetic manual as the ingest worker does, in a new process unless
+    told otherwise, and the parent then appends its contexts to the cache file. Without an LLM, asking for one or
+    for the cache fails the test."""
+    cache_path, sha = tmp_path / "inv.contexts.jsonl", sha256_file(synthetic_pdf)
 
-    emb_a = _RecordingEmbedder()
-    _, _, run_a = _resume_env(synthetic_pdf, tmp_path, monkeypatch, model="model-a", embedder=emb_a)
-    chunks, vec_a, _ = run_a(FakeHttpClient([FakeResp("Gist from A.")] * 100))
-    assert len(emb_a.dense_texts) == len(chunks) > 0
+    def forbidden(*_args):
+        raise AssertionError("neither the context cache nor an LLM client may be touched")
 
-    emb_b = _RecordingEmbedder()
-    _, _, run_b = _resume_env(synthetic_pdf, tmp_path, monkeypatch, model="model-b", embedder=emb_b)
-    http_b = FakeHttpClient([FakeResp("Gist from B.")] * 100)
-    _, vec_b, ctx_b = run_b(http_b)
-    assert len(http_b.posts) == len(chunks)
-    assert set(ctx_b.values()) == {"Gist from B."}
-    assert all("Gist from B." in t and "Gist from A." not in t for t in emb_b.dense_texts)
-    assert all("Gist from A." in t for t in emb_a.dense_texts)
+    load = run_ingest._get_context_cache
 
-    # Contextual off over the same document: header-only dense, same sparse.
-    emb_off = _RecordingEmbedder()
-    settings_off = Settings(_env_file=None, embed_mode="hash", contextual_embed_enabled=False)
-    monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings_off)
-    monkeypatch.setattr(run_ingest, "_get_embedder", lambda s: emb_off)
-    record, _, _, vec_off, ctx_off = run_ingest._parse_one(
-        (
-            str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
-            sha256_file(synthetic_pdf), True, str(tmp_path / "inv.contexts.jsonl"),
-        )
-    )
-    assert record.status != "error" and ctx_off == {}
-    assert emb_a.sparse_texts == emb_b.sparse_texts == emb_off.sparse_texts
-    assert [v[1] for v in vec_a] == [v[1] for v in vec_b] == [v[1] for v in vec_off]
-    assert all("Gist" not in t for t in emb_off.dense_texts)
-    # Dense differs from header-only exactly where a prefix was applied.
-    assert [v[0] for v in vec_b] != [v[0] for v in vec_off]
+    def work(llm=None, embedder=None, *, embed=True, append=True, new_process=True, **settings_keys):
+        settings = _settings(**{"embed_mode": "vllm", **settings_keys})
+        monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
+        monkeypatch.setattr(run_ingest, "_get_embedder", lambda s: embedder or HashEmbedder())
+        monkeypatch.setattr(run_ingest, "_get_context_client", (lambda s: ctx_mod.ContextLLMClient(s, client=llm)) if llm is not None else forbidden)
+        monkeypatch.setattr(run_ingest, "_get_context_cache", load if llm is not None else forbidden)
+        if new_process:
+            monkeypatch.setattr(run_ingest, "_worker_context_cache", None)
+            monkeypatch.setattr(run_ingest, "_worker_context_cache_path", None)
+        result = run_ingest._parse_one((str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent), sha, embed, str(cache_path)))
+        pickle.dumps(result)  # results ride spawn IPC
+        record, parsed, chunks, vectors, contexts = result
+        if append and contexts:
+            ctx_mod.append_context_entries(cache_path, ctx_mod.ContextBinding.from_settings(
+                settings, doc_sha256=sha, product=parsed.product, version=parsed.version, title=parsed.title), chunks, contexts)
+        return SimpleNamespace(record=record, parsed=parsed, chunks=chunks, vectors=vectors, contexts=contexts, settings=settings,
+                               gists=[contexts.get(c.chunk_id) for c in chunks])
+
+    return SimpleNamespace(work=work, cache_path=cache_path, sha=sha)
 
 
-class _EmbeddingsHttp:
-    """httpx2.Client double for POST /embeddings: records every input string it is sent."""
+def test_dry_run_makes_no_context_calls(worker):
+    done = worker.work(embed=False, embed_mode="hash")
+    assert done.record.status != "error" and done.vectors == [] and done.contexts == {}
 
-    def __init__(self, dim: int = 4):
-        self.inputs: list[str] = []
-        self._dim = dim
 
-    def post(self, url, json=None, headers=None):
-        from types import SimpleNamespace
+def test_resume_after_model_swap_regenerates_through_worker(worker):
+    """Dense inputs carry the new prefix. Sparse (BM25) inputs and vectors stay byte-identical across the swap and to
+    a contextual-off run, which touches neither cache nor model, so a model swap cannot churn BM25."""
+    by_model = {}
+    for model in ("model-a", "model-b"):
+        llm, embedder = _Llm(rest=f"Gist from {model}."), _Recording()
+        done = by_model[model] = worker.work(llm, embedder, context_llm_model=model)
+        assert done.record.status != "error" and done.gists == [f"Gist from {model}."] * len(llm.posts) != []
+        assert {post["json"]["model"] for post in llm.posts} == {model} and len(done.vectors) == len(done.chunks)
+        assert all(text.count("Gist from") == 1 and f"Gist from {model}." in text for text in embedder.dense_texts)
+        done.sparse_texts = embedder.sparse_texts
+    # Each model's entries stay valid under their own identity.
+    for model, done in by_model.items():
+        assert worker.work(_Llm(), context_llm_model=model, append=False).contexts == done.contexts
 
-        assert url.endswith("/embeddings")
-        self.inputs.extend(json["input"])
-        data = [{"index": i, "embedding": [0.5] * self._dim} for i in range(len(json["input"]))]
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": data})
+    size, embedder = worker.cache_path.stat().st_size, _Recording()
+    off = worker.work(None, embedder, embed_mode="hash", contextual_embed_enabled=False)
+    assert off.record.status != "error" and off.contexts == {} and len(off.vectors) == len(off.chunks)
+    assert worker.cache_path.stat().st_size == size and not any("Gist" in text for text in embedder.dense_texts)
+    for done in by_model.values():
+        assert done.sparse_texts == embedder.sparse_texts and [v[1] for v in done.vectors] == [v[1] for v in off.vectors]
+        assert [v[0] for v in done.vectors] != [v[0] for v in off.vectors]
+
+
+def test_resume_with_legacy_sidecar_regenerates_without_deleting_it(worker):
+    chunks = worker.work(_Llm(rest="probe"), append=False).chunks
+    legacy = "".join(json.dumps({"v": "v2", "doc_sha256": worker.sha, "chunk_id": c.chunk_id, "context": "L" * 130}) + "\n"
+                     for c in chunks)
+    worker.cache_path.write_text(legacy, encoding="utf-8")
+    fresh = worker.work(_Llm(rest="Fresh gist."))
+    assert fresh.gists == ["Fresh gist."] * len(chunks) and worker.cache_path.read_text().startswith(legacy)
+    assert worker.work(_Llm(), append=False).contexts == fresh.contexts
+
+
+def test_interrupted_worker_persists_nothing_and_restart_regenerates(worker):
+    """A mid-document model failure returns no contexts (no half-embedded doc, no empty
+    prefix) and persists nothing; a cold restart regenerates every chunk."""
+    n = len(worker.work(_Llm(rest="probe"), append=False).chunks)
+    assert n >= 3, "synthetic document must have several chunks to interrupt"
+    flaky = _Llm(*["Partial."] * (n - 1), 503)
+    failed = worker.work(flaky)
+    assert (failed.record.status, failed.record.error_type, failed.contexts) == ("error", "RuntimeError", {})
+    assert len(flaky.posts) == n and not worker.cache_path.exists()
+    assert worker.work(_Llm(rest="Whole gist.")).gists == ["Whole gist."] * n
+
+
+def test_live_worker_retry_reuses_only_completed_gists(worker):
+    """The real pool reuses its processes, so the retry finds what the failed try had made."""
+    assert worker.work(_Llm("Early.", "Early.", 503)).record.status == "error"
+    late = _Llm(rest="Late.")
+    done = worker.work(late, new_process=False)
+    assert done.record.status != "error" and done.gists == ["Early."] * 2 + ["Late."] * len(late.posts) and late.posts
 
 
 @pytest.mark.parametrize("contextual", [False, True])
-def test_the_stored_input_digest_is_the_sha256_of_each_posted_dense_input(
-    contextual, synthetic_pdf, tmp_path, monkeypatch
-):
+def test_the_stored_input_digest_is_the_sha256_of_each_posted_dense_input(contextual, worker, monkeypatch):
     """Through the worker and the upsert, with the real vLLM embedder: each stored point's
     dense_input_sha256 is the SHA-256 of the string POSTed for it, prefix included when on."""
-    import hashlib
+    inputs = []
 
-    from rosetta.ingest import run_ingest
-    from rosetta.ingest.embed import VllmEmbedder, hash_sparse_embed
-    from rosetta.ingest.qdrant_io import upsert_chunks
+    class Embeddings:
+        def post(self, url, json, headers):
+            inputs.extend(json["input"])
+            data = [{"index": i, "embedding": [0.5] * 4} for i in range(len(json["input"]))]
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": data})
 
-    settings = Settings(
-        _env_file=None, embed_mode="vllm", embed_base_url="http://embed.internal/v1",
-        embed_model="embed-model", dense_dim=4, contextual_embed_enabled=contextual,
-        context_llm_base_url="http://context.internal/v1", context_llm_model="test-gist-model",
-    )
-    http = _EmbeddingsHttp()
-    embedder = VllmEmbedder(settings, client=http)
+    keys = {"embed_base_url": "http://embed.internal/v1", "embed_model": "embed-model", "dense_dim": 4,
+            "contextual_embed_enabled": contextual}
+    embedder = VllmEmbedder(_settings(embed_mode="vllm", **keys), client=Embeddings())
     monkeypatch.setattr(embedder, "sparse", hash_sparse_embed)  # no BM25 weights needed here
-    monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
-    monkeypatch.setattr(run_ingest, "_get_embedder", lambda s: embedder)
-    gists = FakeHttpClient([FakeResp("Generated gist.")] * 100)
-    monkeypatch.setattr(run_ingest, "_get_context_client", lambda s: ctx_mod.ContextLLMClient(s, client=gists))
-    monkeypatch.setattr(run_ingest, "_get_context_cache", lambda p: {})
-    task = (
-        str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
-        sha256_file(synthetic_pdf), True, str(tmp_path / "ctx.jsonl"),
-    )
-    record, parsed, chunks, vectors, contexts = run_ingest._parse_one(task)
-    assert record.status != "error" and len(http.inputs) == len(chunks) > 0
-
-    class Recording:
-        def __init__(self):
-            self.points: list = []
-
-        def upsert(self, collection_name, *, points, wait=True):
-            self.points.extend(points)
-            return True
-
-    store = Recording()
-    upsert_chunks(store, settings, parsed, chunks, vectors, contexts)
-    assert [p.payload["dense_input_sha256"] for p in store.points] == [
-        hashlib.sha256(text.encode("utf-8")).hexdigest() for text in http.inputs
-    ]
-    assert all(("Generated gist." in text) is contextual for text in http.inputs)
-
-
-def test_interrupted_worker_persists_nothing_and_restart_regenerates(
-    synthetic_pdf, tmp_path, monkeypatch
-):
-    """A mid-document model failure returns no contexts (no half-embedded doc, no empty
-    prefix) and persists nothing; a cold restart regenerates every chunk."""
-    _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
-    probe = FakeHttpClient([FakeResp("probe")] * 100)
-    chunks, _, _ = run(probe, append=False)
-    n = len(chunks)
-    assert n >= 2, "synthetic document must have several chunks to interrupt"
-
-    flaky = FakeHttpClient([FakeResp("Partial.")] * (n - 1) + [FakeResp(status_code=503)])
-    record, contexts = run(flaky, append=False, expect_error=True)
-    assert record.status == "error" and record.error_type == "RuntimeError"
-    assert contexts == {}
-    assert len(flaky.posts) == n
-    assert not cache_path.exists()  # nothing was persisted for the failed doc
-
-    restarted = FakeHttpClient([FakeResp("Whole gist.")] * 100)
-    _, _, ctx = run(restarted)
-    assert len(restarted.posts) == n
-    assert set(ctx.values()) == {"Whole gist."}
-    again = FakeHttpClient([])
-    _, _, ctx2 = run(again)
-    assert again.posts == [] and ctx2 == ctx
-
-
-def test_live_worker_retry_reuses_only_completed_gists(synthetic_pdf, tmp_path, monkeypatch):
-    from rosetta.ingest import run_ingest
-
-    _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
-    probe = FakeHttpClient([FakeResp("probe")] * 100)
-    chunks, _, _ = run(probe, append=False)
-    n = len(chunks)
-    assert n >= 3
-
-    flaky = FakeHttpClient([FakeResp("Early.")] * 2 + [FakeResp(status_code=503)])
-    record, _ = run(flaky, append=False, expect_error=True)
-    assert record.status == "error"
-
-    # Retry without resetting worker state (the real pool reuses processes).
-    http = FakeHttpClient([FakeResp("Late.")] * 100)
-    monkeypatch.setattr(
-        run_ingest, "_get_context_client", lambda s: ctx_mod.ContextLLMClient(s, client=http)
-    )
-    task = (
-        str(synthetic_pdf), None, None, None, str(synthetic_pdf.parent),
-        sha256_file(synthetic_pdf), True, str(cache_path),
-    )
-    record2, _, chunks2, _, contexts = run_ingest._parse_one(task)
-    assert record2.status != "error"
-    assert len(http.posts) == n - 2
-    assert [contexts[c.chunk_id] for c in chunks2] == ["Early."] * 2 + ["Late."] * (n - 2)
-
-
-def test_append_after_torn_tail_does_not_corrupt_the_new_record(tmp_path):
-    """A parent killed mid-append leaves a newline-less tail; the next append must start a
-    fresh line or its record is glued onto the fragment and lost."""
-    path = tmp_path / "contexts.jsonl"
-    c1, c2 = _chunk("c1"), _chunk("c2")
-    binding = _binding()
-    ctx_mod.append_context_entries(path, binding, [c1, c2], {"c1": "Kept gist."})
-    full = json.dumps(binding.record(c2, "Torn gist."))
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(full[: len(full) // 2])  # simulated crash mid-write
-    assert not path.read_text().endswith("\n")
-
-    ctx_mod.append_context_entries(path, binding, [c1, c2], {"c2": "Replacement gist."})
-    loaded = ctx_mod.load_context_cache(path)
-    assert loaded[binding.key(c1)] == "Kept gist."
-    assert loaded[binding.key(c2)] == "Replacement gist."
+    done = worker.work(_Llm(rest="Generated gist.") if contextual else None, embedder, **keys)
+    assert done.record.status != "error" and len(inputs) == len(done.chunks) > 0
+    store = _Recorder()
+    upsert_chunks(store, done.settings, done.parsed, done.chunks, done.vectors, done.contexts)
+    assert [payload["dense_input_sha256"] for payload in store.payloads] == [
+        hashlib.sha256(text.encode("utf-8")).hexdigest() for text in inputs]
+    assert all(("Generated gist." in text) is contextual for text in inputs)

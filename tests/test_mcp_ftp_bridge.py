@@ -4350,7 +4350,7 @@ def test_zos_backend_seam_has_no_ftplib_imports_and_is_read_only() -> None:
     import inspect
 
     from rosetta.mcp import backend, ftp_backend
-    from rosetta.mcp.mock import MockZosBackend
+    from tests.mock_zos_backend import MockZosBackend
 
     for name in ("backend.py", "bridge.py", "directory.py", "server.py"):
         imports = [node for node in ast.walk(ast.parse(Path(bridge.__file__).with_name(name).read_text(encoding="utf-8")))
@@ -4388,7 +4388,7 @@ def test_zos_backend_selector_defaults_to_ftp_and_fails_closed_on_unknown(monkey
 def test_mock_zos_backend_satisfies_shared_policy_screening_windowing_and_framing() -> None:
     """What a backend hands over is capped, matched to the names asked for, screened and framed above it."""
     from rosetta.mcp.backend import ByteRead, DatasetAttributes, MemberListing, MemberRow
-    from rosetta.mcp.mock import MockZosBackend
+    from tests.mock_zos_backend import MockZosBackend
 
     class Oversized(MockZosBackend):
         def read_dataset(self, dataset: str, member: str | None, *, max_bytes: int) -> ByteRead:
@@ -4419,7 +4419,7 @@ def test_mock_zos_backend_satisfies_shared_policy_screening_windowing_and_framin
 ])
 def test_mock_zos_backend_typed_errors_map_to_stable_codes_and_trip_logon_breaker(error: str, code: str) -> None:
     from rosetta.mcp import backend
-    from rosetta.mcp.mock import MockZosBackend
+    from tests.mock_zos_backend import MockZosBackend
 
     raised, cfg = getattr(backend, error)("secret-upstream-detail"), _config(dataset_allowlist=("SYS1.PARMLIB",))
     said = _said(bridge.dataset_read(MockZosBackend(errors={"read_dataset": raised}), "SYS1.PARMLIB", config=cfg))
