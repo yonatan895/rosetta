@@ -14,6 +14,7 @@ import random
 import re
 import signal
 import sqlite3
+import time
 import types
 from dataclasses import replace
 from pathlib import Path
@@ -1412,6 +1413,15 @@ def test_a_clist_that_tso_would_read_otherwise_than_it_stands_is_refused_before_
     for wrong, word in ((["PROFILE NOMS"], "NOMSGID"), (["PROF + /* QUIET */", "  NOMSG"], "NOMSGID"), (["WRITE IKJ56500I COMMAND &C NOT FOUND"], "WRITE"),
                         (["IF &RC > 0 THEN +", "  writenr &str( ikj56526i STMT 4)"], "WRITE")):
         assert word in (told := fault(["PROC 0", *wrong])) and told.startswith("The program was not run. Line 2: "), wrong
+
+
+def test_the_check_of_a_clist_takes_time_only_in_step_with_its_length():
+    """Nothing else runs in the connector meanwhile. A search that began again at each such word took 40 seconds for this one statement."""
+    statement = ["PROF " * 14 + "+"] * 3400
+    started = time.process_time()
+    assert language("clist").fault(["PROC 0", *statement, "MSGID"]) is None
+    assert "NOMSGID" in language("clist").fault(["PROC 0", *statement, "NOMSGID"])
+    assert time.process_time() - started < 5
 
 
 @program("SHOWS A MESSAGE")

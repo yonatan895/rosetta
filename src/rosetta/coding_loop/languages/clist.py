@@ -25,7 +25,8 @@ _REFUSED_RE = re.compile(rf"[ 01+-]? *({_NUMBER} .*)")
 _LIKE_ONE_RE = re.compile(rf"\bWRITE(?:NR)? +(?:&(?:NR)?STR\( *)?{_NUMBER}\b", re.IGNORECASE)
 _STATEMENT_RE = re.compile(r"\bSTMT (\d+)\b")
 _SHOWN_BEFORE = ("IKJ56541I", "IKJ56545I")  # the line before one of these is its statement, with the values in it
-_NO_NUMBERS_RE = re.compile(r"\bPROF(?:ILE)?\b.*\bNOMS(?:G(?:ID?)?)?\b", re.IGNORECASE)  # TSO/E takes the first letters of an operand for it
+_PROFILE_RE = re.compile(r"\bPROF(?:ILE)?\b", re.IGNORECASE)
+_NO_NUMBERS_RE = re.compile(r"\bNOMS(?:G(?:ID?)?)?\b", re.IGNORECASE)  # TSO/E takes the first letters of an operand for it
 _COMMENT_RE = re.compile(r"/\*.*?(?:\*/|$)")  # it ends with its line at the latest
 
 
@@ -37,7 +38,8 @@ def _faults(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
         if len(code) > LAST_COLUMN:
             yield number, f"what stands behind column {LAST_COLUMN} is not read. Go on in the next line, with + at the end of this one."
     for number, statement in _statements(codes):
-        if _NO_NUMBERS_RE.search(statement):
+        # Two searches, because one for both words would begin again at each PROFILE of a long statement.
+        if (profile := _PROFILE_RE.search(statement)) and _NO_NUMBERS_RE.search(statement, profile.end()):
             yield number, "leave NOMSGID out. It takes the numbers from the system's messages, by which a statement is found that the system did not take."
         if _LIKE_ONE_RE.search(statement):
             yield number, ("begin what WRITE writes here with another word. A line that begins with the number of such a message cannot be told from "
