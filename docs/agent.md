@@ -1078,385 +1078,155 @@ system message changes with the kind of question, and then the whole chat is rea
 
 ## 5. Citation validation
 
-On every route, the validated channel (the `citations` field and the
-product-written closing `**Citations:**` list) holds only citations equal to a
-supplied excerpt's citation, via bibliography extraction and validation in
-`cites.py` / `parse_answer`. Everything else in an answer is the model's text:
-shown, never removed for how it looks, never marked as checked, and still
-counted. A reader tells a validated source by its place in that channel, not by
-its form. The allowlist is `PromptEvidence.allowed_citations` — retrieved
-hits omitted by budget packing, and the tail's example cite, are rejected:
+This section says which part of an answer is checked, how the rest is read, and what the agent's own code adds to an answer.
 
-1. Explicit block: from a `Citations:`, `Sources:` or `References:` header
-   (any `#` depth, any case, optional bold/italic/code markup),
-   consuming cite-shaped or bullet lines (after normalization) for canonical
-   `Citations:` blocks. `Sources:`/`References:` blocks consume only cite-shaped
-   lines; headers followed by prose and instruction bullets stay in the answer.
-   The first non-citation line or blank past seen cites ends the block — later
-   prose is preserved as body. `citations_header_present` remains specific to
-   the canonical `Citations:` header, not its aliases. A supplied citation on
-   the header's own line (`Citations: <cite>`) counts too; that line opens no
-   section and stays in the shown text.
-2. Trailing bibliography: before header parsing, a blank-tolerant tail scan
-   collects exact supplied cites and citation-shaped attempts, with or without
-   a header. Each attempt is validated separately: an altered final heading/page
-   cannot hide earlier eligible entries. Duplicates keep first-emitted order;
-   an ordinary prose line ends the scan and stays in the body.
-3. Bracket fallback on the fence-processed content (only when the passes
-   above found no citation): `[n]` / `[n, m]` only, resolved through the
-   manifest's prompt labels (not retrieval rank), deduped, flagged
-   inferred. Markers that occur only inside dropped `thought`/`thinking`
-   or extracted `SCRIPT_LANGS` fences are never promoted. **Parentheses are
-   never inferred** — IBM-manual noise like `z/OS (3.1)` stays body text.
+**The one checked part** is the list of citations: the field `citations` and the closing `**Citations:**` list of a chat. It
+holds only strings that equal the citation of an excerpt in the final prompt. That says the excerpt was supplied, not that it
+supports the statement. Everything else is the model's text: shown as written, never removed because it looks like a citation,
+and never marked as checked.
 
-- One shared normalizer peels list markers, `>` quotes, paired
-  punctuation, ``[x](url)`` links, `<angle>` wraps, `(parens)` groups, and
-  `[1]:`-style numeric prefixes (up to 6 rounds) on both paths — two
-  regexes for one concept would diverge.
-- Citation shape is doc id, title, heading path, `, p. <page>`. The doc id
-  is an IBM doc number or, for documents ingested under their filename stem
-  (`tss-messages`), any doc id supplied in the prompt, so stem cites are
-  consumed by the block, and counted in the body when not supplied, like
-  doc-number ones. An exact supplied cite line always counts as a citation.
-- Each line not validated as a citation, or as a fragment, is
-  counted once, under one reason (a repeat of a counted line is not counted
-  again; fences, headers and blanks are not counted):
-  `cites_rejected_unmapped`, a citation-shaped line that is not a supplied
-  citation, wherever it stands; `cites_rejected_shape_bad`, a line a citation
-  block or the trailing bibliography took that is not citation-shaped; and
-  `cites_rejected_fragment`, a body line that is not citation-shaped but is
-  not validated because a doc id leads it (a pasted heading path, or a citation list
-  in a form the shape does not read, such as a curly-quoted heading with the
-  comma inside the quote; such lines are never validated). A counted line in
-  the body stays in the shown answer; a counted line of the model's own
-  citation section or trailing list leaves it with that section.
-- Limitation, disclosed: the shape test still decides whether an answer has a
-  body (`has_answer_body`) and whether it is a decline (`is_abstention`). Both
-  skip the lines the counters count, read with the answer's supplied
-  citations and doc ids, so an answer can be `generation_incomplete` or a
-  decline while it shows lines the shape test took for citations. Only the
-  validated channel is checked.
-- A listed citation that differs from exactly one supplied citation only in
-  dash form, surrounding white space or closing punctuation (`. , ; :`) counts
-  as that one, and the supplied string is what is returned
-  (`cites.supplied_matcher`). A supplied citation that names
-  [both pages](retrieval.md#both-pages), `p. 25 (PDF page 47)`, is also matched by either page alone
-  (`p. 25`, a range in full; `p. 47` or `p. PDF 47`, the text of answers before it named both) and by
-  `p. 25 (PDF 47)` or `p. 25, PDF page 47`. Not when the text can mean another supplied citation of the
-  same document, title and heading too: 25 is also that one's PDF page, or both print it. Two such candidates, or any other difference
-  (case, heading, page, spacing inside), are rejected and counted as below.
-  `cites_repaired` counts the listed lines matched this way; the answer log
-  carries it only when it is not 0.
-- Validation is otherwise exact-match + dedupe against the supplied set; standalone
-  lines only — inline mentions (`refer to SA22-… for details`), dimensions
-  (`3.5 inches`), and table pipes are never counted.
-- Fenced code blocks in `SCRIPT_LANGS` (`jcl, rexx, sh, bash, shell,
-  python, py, yaml, yml, json, ops, rule, parmlib, c, metalc, asm, hlasm,
-  assembler, clist`) become `script` (joined,
-  removed from body) and pass through **unvalidated** — cite-like lines
-  inside code are kept; `thought`/`thinking` fences are dropped; a `cobol` or
-  `sql` block stays in the body in its fence, as written; other
-  fences unwrap to body. A block's first line keeps its indentation (column 1
-  is a label in assembler); a script loses only the indentation of its own
-  fence, as Markdown shows it. Blanks after the tag are allowed. Validating scripts would corrupt JCL/REXX;
-  treating them as cited provenance would hallucinate it.
-- Abstention zero-cite: `parse_answer` clears
-  citations and inferred indices when `is_abstention` holds. That is either
-  the structured decline (the response leads with system rule 4's fixed
-  whole-question prefix `Nothing in the supplied excerpts answers this question
-  about` followed by a subject naming the identifier or topic, whatever
-  coverage note follows; naming the subject satisfies identifier abstention
-  rows, which require the identifier and forbid the generic "excerpts do not
-  answer")
-  or a whole-response refusal (every substantive clause refuses). Marker
-  presence alone would zero a grounded answer that scopes one caveat; the
-  whole-response rule alone missed verbose declines that explain what the
-  excerpts do cover. It applies to every consumer (JSON, SSE final,
-  chat). Recognition is English only: rule 4 fixes the decline line in
-  English for every question, so a Hebrew question that is declined as
-  instructed is recognised (a Hebrew coverage note after the line included).
-  With `QUERY_HEBREW_MARKERS_ENABLED` on, a question holding a Hebrew letter
-  also gets one line in the system prompt, after the complexity, coding or SPL
-  extension and before the image and live-read ones
-  (`SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION`, the maintainer's approved text:
-  "Write the decline line in English, exactly as given, even when the
-  question is in Hebrew."); with the key off, or for any other question, the
-  prompt keeps its bytes. A decline the model writes in Hebrew anyway, or a
-  one-sentence security refusal in Hebrew (rule 4 fixes no wording for that
-  one), is not recognised: it is read as an answer (`unverified_draft`
-  without citations, `accepted` with a citation the model wrongly kept). How
-  often the model does this is not measured.
+**Where the list comes from** (`parse_answer` in `agent/answer.py`; `agent/cites.py`):
+
+1. The lines under a header `Citations:`, `Sources:` or `References:`. The section ends at the first line of prose, or at the
+   first blank line after a citation; what follows is answer text again. A supplied citation on the `Citations:` line itself
+   counts too.
+2. A list of citations at the end of the answer without a header.
+3. Only when both give nothing: `[n]` and `[n, m]` in the text, by the numbers of the prompt's excerpts. The response then has
+   `citations_inferred: true`. Numbers in parentheses never count, because manuals are full of text such as `z/OS (3.1)`.
+
+**What counts as equal.** List markers, quotes, links, brackets and emphasis around a citation are ignored, and so are the form
+of a dash, white space at its ends and closing punctuation. A citation with [both pages](retrieval.md#both-pages),
+`p. 25 (PDF page 47)`, may be written with either page alone. A text that could mean two supplied citations, or that differs in
+anything else (case, heading, page), is not matched.
+
+**The counts** in the answer's log line. Each line of the answer counts once:
+
+| Count | A line that |
+|---|---|
+| `cites_repaired` | was matched although dash, white space, punctuation or page form differed (only when not 0) |
+| `cites_rejected_unmapped` | looks like a citation, but no excerpt of the prompt has it |
+| `cites_rejected_shape_bad` | stood in the model's citation list and does not look like a citation |
+| `cites_rejected_fragment` | stands in the text, begins with a document id and holds a piece of a heading path |
+
+- A line looks like a citation when it has a document id (an IBM number or the stem of a file name), a title, a heading path and
+  `, p. <page>`. A mention inside a sentence is never counted.
+- A counted line stays in the shown answer, except in the model's own citation list, which is replaced as a whole.
+- *Known limit:* the tests for "is there an answer" and "is it a decline" skip the counted lines. An answer made only of such
+  lines is `generation_incomplete` although it shows text.
+
+**Code blocks.** Blocks with one of these tags become the field `script`, joined in their order, and are not searched for
+citations: `jcl`, `rexx`, `clist`, `c`, `metalc`, `asm`, `hlasm`, `assembler`, `ops`, `rule`, `parmlib`, `spl`, `sh`, `bash`,
+`shell`, `python`, `py`, `yaml`, `yml`, `json`. The first line keeps its indentation, because column 1 has a meaning in JCL
+and assembler. `cobol` and `sql` blocks stay in the text as written, `thought` and `thinking` blocks are dropped, and any
+other block loses only its fence.
+
+**Declines.** An answer that declines has no citations, whatever the model listed, so that a refusal never looks supported.
+
+- It is a decline when it begins with `Nothing in the supplied excerpts answers this question about`, names something and has no
+  `[n]`, or when every sentence in it is a refusal. A useful answer with one "the excerpts do not cover" is none.
+- Only English is recognised, so the instructions ask for that line in English for every question. With
+  `QUERY_HEBREW_MARKERS_ENABLED` a question with Hebrew letters gets one more line that repeats this.
+- *Known limit:* a decline written in Hebrew is read as an answer: `unverified_draft`, or `accepted` when the model kept a
+  citation.
 
 <a id="excerpt-numbers"></a>
-**Excerpt numbers** (off by default; `answer_excerpt_numbers_enabled`, a
-[site tunable](deploy.md#excerpt-numbers); `agent/excerpt_numbers.py`; prompt wording
-approved by the maintainer on 2026-12-22). With it on, one fixed text (`TAIL_EXCERPT_NUMBERS`) stands at the start of the closing
-block, the last thing the model reads in both block orders, whenever retrieval returned a hit: write
-the excerpt's number, `[n]`, after each statement taken from it, and still write the `Citations:`
-section. It is priced with that block, is the same for ordinary, coding and SPL turns and for every
-language, and nothing else in the prompt changes. Code decides what a reader sees of a number, the
-same in a stream, a buffered chat and `/v1/answer`:
-- In a reference (below), a number that labels a supplied excerpt is shown as `[#n]`. The `#` is there
-  because Open WebUI turns a bare `[n]` into a link to the n-th entry of its own source list, which is
-  another source.
-- Any other number of a reference is shown in words, `[17: not a supplied excerpt]`, and counted in
-  the answer log as `excerpt_numbers_unsupplied` when not 0.
-- A chat answer lists what the shown numbers name, one line per citation, under "Excerpt numbers in
-  the text (placed by the model, not checked)", before the currency line and the validated list;
-  in a stream that is a delta of its own. `/v1/answer` has no such list:
-  `supplied_evidence[].index` is the number. A decline lists nothing.
+**Excerpt numbers** ([`ANSWER_EXCERPT_NUMBERS_ENABLED`](deploy.md#excerpt-numbers), off). The model is asked to write the
+excerpt's number, `[n]`, after each statement taken from it, and still to end with `Citations:`. Code decides what the reader
+sees (`agent/excerpt_numbers.py`), the same in a stream, a buffered chat and `/v1/answer`:
 
-Citations, `verification_state` and the rejection counts are computed from the text as the model
-wrote it, so they are what they would be with the key off for the same text. Only that a number names a
-supplied excerpt is checked; that the excerpt supports the statement is not. Numbers label the
-excerpts of one request, so they are taken out of earlier answers, and of a chat's
-[summary](#chat-auto-compact), before those enter a chat prompt, whichever model wrote them,
-or a [state of play](#state-of-play). An earlier answer that held only numbers is left out of the
-prompt; a state of play keeps it.
-
-*What is a reference.* One rule (`References`) serves the stream, the finished answer and history, key
-on or off. The marker's own position decides, so that a wrong guess about what is code does no harm:
-- `[n]` or `[n, m]` (up to 16 ASCII numbers, one blank or tab after a comma) is a reference at the
-  start of a line, after a blank, after a `(` that itself follows one of these, or directly after
-  another reference.
-- After anything else it stays as written, in every layout: `TBL[1]`, `X(2)[1]`, `DSN=SYS1.[1]`, and
-  also `text.[1]`. So does one after an equals sign and blanks, `N = [1]`.
-- Beside that, a coarse guard leaves as written what may be code: a line indented by four or more
-  (or a tab), everything from a run of three or more backticks or tildes, whatever stands before it,
-  to a line of its closing run, and inline code up to its closing run or the line's end. A block that
-  is never closed leaves the rest of the answer as written.
-
-A bare `[n]` left as written may still be a link in Open WebUI, and stays in history.
+- The number of a supplied excerpt is shown as `[#n]`. Open WebUI would turn a bare `[n]` into a link to entry n of its own
+  source list, which is another source.
+- Any other number is shown as `[17: not a supplied excerpt]`. The log line counts it in `excerpt_numbers_unsupplied`.
+- A chat answer then lists what the numbers name, under
+  `**Excerpt numbers in the text** (placed by the model, not checked):`. `/v1/answer` has no list, because the number is
+  `supplied_evidence[].index`. A decline lists nothing.
+- A number counts at the start of a line, after a blank, after a parenthesis that follows a blank, and directly after another
+  number. `TBL[1]`, `N = [1]` and everything in code stay as written.
+- Citations, `verification_state` and the counts above are computed from the text as the model wrote it.
+- Numbers belong to the excerpts of one request, so they are taken out of earlier answers before a prompt holds these.
 
 <a id="plain-excerpt-numbers"></a>
-*With the key off* nothing is asked of the model, but it sometimes writes `[n]` anyway. Open WebUI
-v0.13.4 turns a bracket of ASCII numbers, `[3]`, `[3, 5]`, `[3,5]` or `[3#x]`, in any text that is
-not code into a link to the n-th entry of its own source list (the validated citations), whatever
-excerpt n was, and shows nothing for a number past the end of that list. So in a chat answer
-(`/v1/chat`, `/v1/chat/completions`, streamed or buffered) a [reference](#excerpt-numbers) whose every
-number labels a supplied excerpt is shown with a `#`, `[#3]` or `[#3, #5]` (`PlainNumbers`), which is no
-link. Everything else stays as written, also where Open WebUI makes a link of it: `[40]` or `[3, 40]`
-with no excerpt 40, and an index such as `TBL[3]`.
-
-No list, no words and no log field go with it; the source panel of Open WebUI shows `[3]` before a
-source whose first supplied excerpt it is. Citations, `verification_state` and the source cards
-are unchanged. `/v1/answer` keeps the model's text, because Open WebUI does not show it. A feedback
-record holds a chat answer as it was shown.
-Before any prompt is built from a chat request, key on or off, the numbers of its earlier answers go
-back to the form the model wrote (`as_written`), so prompts hold what they held before and the
-model has no `[#n]` to copy. The list and the words of an answer written with the key on, by another
-[served model](#served-models) or before a change of the key, are taken out there too; a `[#3]` that the model itself wrote in a reference's place becomes
-`[3]` too.
+*With the key off* the model is not asked for numbers and sometimes writes them anyway. A chat answer then shows `[#3]` where
+every number of the marker names a supplied excerpt. All others stay as written, also where Open WebUI makes a link of them.
+`/v1/answer` keeps the model's text. In the next prompt of the chat the numbers have the form that the model wrote.
 
 <a id="the-currency-line"></a>
-**The currency line** (off by default; `answer_currency_line_enabled`, a
-[site tunable](deploy.md#currency-line); `agent/currency.py`). With it on, a
-chat answer (`/v1/chat` and `/v1/chat/completions`, streamed or buffered)
-whose validated citations include a document whose stored chunks carry the
-unified form's header fields gets one line per such document, in citation
-order, written by code:
+**The currency line** ([`ANSWER_CURRENCY_LINE_ENABLED`](deploy.md#currency-line), off). A chat answer gets one line for each
+document that it cites and whose text has the header block of the unified form. It stands before the citation list:
 
 ```text
 Document {doc_id}: version {version}, owner {owner}, status {status}.
 ```
 
-The values are the cited document's stored `header_version`, `header_owner`
-and `header_status` ([ingest §2](ingest.md), "Header block fields"), shown
-as stored: data, never Markdown. Each is put on one line (every run of
-whitespace, a line break included, is one blank; control characters and
-bidi embeddings, overrides and isolates are dropped, direction marks kept),
-cut at 120 characters with an ellipsis, and then written as one inline code
-span: a run of backticks one longer than the longest run in the value on
-each side, with a blank inside each end when the value starts or ends with a
-backtick. Nothing in it is escaped or removed, so `Ops (night shift)`, a
-version `p. 12` or an owner `GC28-1234 team` is shown as it is, and a
-link, an image, emphasis, HTML, an entity, an address or math (`$x$`,
-`\(` ... `\)`) in a Word property is shown as its characters. The rest of
-the line is fixed text and the document id, which holds only letters,
-digits, `-`, `_` and `.`, so no math or other inline syntax can open
-outside a span and close inside one. A client that shows the raw text (a JSON
-reader of `/v1/chat`, a copied or exported answer) sees the backticks, for
-example `` owner `Ops (night shift)` ``. No value, or the form's own `not
-stated`, reads `not stated` outside a span.
-
-The line holds the stored values verbatim, so a value that holds the line's
-own wording (an owner `` Team, status current ``) is shown as that text,
-inside its span. A PDF, or a text
-document without a recognised header block, gets no line; a document cited
-twice gets one. No model writes the line and no prompt byte changes. The
-fields are read by the retrieval itself: with the key on, every search and
-exact identifier lookup also asks Qdrant for those three payload fields, and
-neighbour expansion keeps them from the payload it already reads; no other
-read is made. A hit carries them privately: no response field, stream frame
-or log line holds them, and the prompt of the turn that answers does not.
-The line is answer text the client shows: a chat front end that sends the
-conversation back (the Open WebUI Pipe does) returns it on the next turn as
-part of the earlier assistant message, framed as untrusted conversation text
-as any earlier turn is. No review date exists, so no line says how
-old a document is, and no line says whether another version is stored: when
-two versions of one procedure are present, the book check finds them before
-ingest ([install and ops](install_and_ops.md), "The site book check").
-
-The lines follow the answer, each its own paragraph, and come before the
-`**Citations:**` block: in a stream they are one delta just before the
-citations delta, so the Open WebUI Pipe still reads the last delta as the
-agent's validated list and shows the lines as answer text. `/v1/answer` is
-unchanged. With the key off, the Qdrant requests, every response, stream frame
-and log line are what they were.
+- The values are those stored at ingest ([ingest](ingest.md), "Header block fields"), each on one line, cut at 120 characters
+  and in code format, so that a value cannot act as Markdown. A missing value reads `not stated`.
+- Code writes the line, not the model. `/v1/answer` has none.
+- The index holds no review date. So the line does not say how old a document is, or whether another version exists.
 
 <a id="script-places"></a>
-**The first places of a request for a script** (accepted 2026-12-25; off by default;
-`answer_script_places_enabled`, a [site tunable](deploy.md#script-places)). A question looks something up; a request to
-write a script needs a rule to follow and an example to start from. With the key on, a coding request by the rules above that is
-not an SPL request is read once more (`agent/script_request.py`, called by `answer_core.plan_search`;
-`agent/script_places.py` reads the places). With coding mode off the key does nothing.
+**The first places of a request for a script** ([`ANSWER_SCRIPT_PLACES_ENABLED`](deploy.md#script-places), off). A question
+looks something up; a request for a script needs a rule to follow and an example to start from. With the key on, the first
+excerpts are kept for these. `agent/script_request.py` reads the request and `agent/script_places.py` fills the places. Without
+coding mode the key does nothing.
 
-- *What is asked for* decides it:
+| The message | Gets |
+|---|---|
+| asks for a new script, also one that runs or converts the code in the message | guidance, approved script, example |
+| holds code and asks for a change of it | guidance |
+| asks about a script that exists, or reports an error; also in doubt, for SPL, and for a change of code of an earlier turn | nothing |
 
-  | The message | Gets |
-  |---|---|
-  | asks for a new script, also with code of another language below it ("Write a REXX exec that submits this job"), or for code in another language ("Convert this JCL to REXX") | the search, and the places below for its language, where one is read |
-  | holds code and asks for a change of it ("Rewrite this JCL so that ...") | the search as before, and the guidance |
-  | asks about a script that exists: why it fails, what it does, what is wrong, a fix or a review; or names an abend code or a message in a sentence that does not say what the script must do with it | nothing: the turn is the one of the key off |
+| Place, in this order | Taken from | At most |
+|---|---|---|
+| the site's guidance | documents with the product label `guidance` | 2 passages, those for the script's language first; those for another language are left out |
+| an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script, whole, and only with a cosine closeness of 0.7 or more |
+| an example from a manual | a passage whose form shows a script from its opening to its end | 1 passage |
 
-  In doubt it is the last row. A follow-up that only changes the code already in the chat is searched as before.
-- *The language* is the only one that the message names, in its words or by the code in it. In the words a job, a step (`סטפ`, and `צעד`
-  where one step is ordered) or a proc counts as JCL and an exec as REXX; a job log and an EXEC statement count as neither.
-- *Left open.* (accepted 2026-12-25) When the message names two languages, in its words or by the code in it, the language is left open,
-  whichever is ordered, in English and in Hebrew alike: "Write a job that runs this exec", "Write a REXX exec that lists the jobs of a
-  user", `תכתוב REXX שמגיש את הג'וב הזה`. A conversion is no exception ("Convert this job to REXX"): the words do not show reliably which
-  of two names is the ordered one. The language is also open when it has no folder (COBOL, PL/I, CLIST, SQL), and for a new script in no
-  named language beside code ("Write a script that runs this"), because the code is what it works on. Then there is no approved script and
-  no example, and of the guidance only what names no language.
-- *However a name is written* (proposed 2026-12-25). A name leaves the language open in any case, in the plural and beside any sign or
-  Hebrew prefix, as long as no other letter and no digit touches it: `C/C++`, "(rexx)", "in c", "our JCLs", `ה"REXX"`, `MY.JCL.LIB`. A
-  C that stands alone counts as the language, so "a job in class C" is left open too. To take a language the reading is stricter: a
-  name that stands only beside such a sign ("a script (REXX)") and a small c ("a program in c") are not taken.
-- *Negation.* One language alone is left open too when a word such as "no", "not", "without", "instead", `לא`, `אל`, `בלי` or `במקום`
-  stands directly before it ("not in REXX"). No other negation is read: "I am not good at REXX. Write an exec" is REXX.
-- *Still read wrong* (accepted 2026-12-25). The program counts names and does not read what is said of them, so the places can be those of
-  a language that nobody ordered. The only one named is taken when it is ruled out in other words ("REXX is no option. Write a script") or
-  only mentioned ("Write a program that is called from REXX"); beside something that is not known as a language ("Write a CSECT that C
-  programs call", "Convert this exec to Ruby", "Make this exec a started task"); beside code whose language does not show ("Rewrite this
-  program so that it calls REXX" with COBOL in a fence without a label); and when the word means something else ("a cron job", "the files
-  A, B and C"). The language of the code is taken when a new script is not read as one: "Write the script that runs this",
-  `תכתוב משהו שמריץ את זה`, `תכתוב שני צעדים שמריצים את זה`. Left open without need: a request beside code outside a fence that says "job".
-- *Code in the message* makes the request a new script or a change of that code. New are a script in another language ("Write a REXX exec
-  that submits this JCL"), a conversion ("Write this in REXX", "Convert this job into a program") and a part of other code ("a step in our
-  job that runs this exec"). An order in the language of the code, for a part of it ("another step in this exec", "a proc in this REXX
-  exec") or in no named language is a change.
-
-- *The search.* An identifier in the message is a word of it and filters nothing
-  ([retrieval](retrieval.md#script-requests)). A message that names an identifier still makes no selection call, and its
-  neighbours must still carry the identifier.
-- *The places*, in this order, after neighbour expansion:
-
-  | Place | Known by | At most |
-  |---|---|---|
-  | the site's guidance | product label `guidance` | 2 passages; those whose title or heading names the language come first, and those that name only another one are left out |
-  | an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script, as one excerpt, whole, and only when its closeness to the request (cosine) is 0.7 or more |
-  | an example from a manual | the form of its text (`is_whole_example`) | 1 passage: the first of a search 100 deep that holds a script from its opening to its end, its lines as they were written |
-
-  They take the place of as many of the last excerpts as they have stored passages, neighbours first, so the prompt gets no
-  longer. In a turn at the level High the last excerpts can be ones that its own searches found. The stages after it (near
-  passages, document front, read whole) do not read on from a place. A site without such folders gets the example alone. The
-  request's product and version bound the places like every search.
-- *An approved script is given whole or not at all.* Ingest splits a document of more than about 3,500 characters into passages that
-  repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it. It is not placed when the
-  document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with its title) or more than 8
-  passages, when it is not shown to be the text of its file, or when the excerpts or the prompt have no room for it. Then one warning says so:
-  `approved script not placed (<reason>); passage <id>`, with the reason `too long`,
-  `it has more than 8 passages in the index` (accepted 2026-12-25; also a short document with many headings),
-  `its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block`
-  (accepted 2026-12-25), `no room among the excerpts` or `no room in the prompt`.
-- *Shown to be the text of its file.* Every passage has the SHA-256 of the file it was read from (`sha256`). The program puts back what
-  the index is known to take away and compares the digest of the result with it. It tries only this: the `#` marks of the title and the
-  headings, line ends as LF or CRLF, a last line end or none, a byte order mark or none, lines that the index broke after
-  a semicolon, and blank lines that the index added in the code block. That is at most 32 digests. If one of these gives the digest,
-  every line of the script stands as it was approved, and the model gets that text, heading marks included, with LF line ends. If none
-  does, the script is not placed, in all four languages: nothing is guessed. Ingest is unchanged, so this also holds for documents that
-  were added earlier.
-- *Blank lines.* The index loses most blank lines in a script, the blanks before the line after them, and the blanks at the end of
-  some lines. Such a script has another digest and is not placed. The digest cannot say which line
-  differs, so the reason names the known causes as possibilities. A document that is not Markdown with the script in a fenced block
-  is never placed.
-- *What the model is told* (`answer.SCRIPT_PLACE_TEXTS`, both accepted 2026-12-25). Above the frame of each placed excerpt stands a
-  block `label`: `Excerpt <n> is the site's own guidance:`, `Excerpt <n> is an approved script of the site:` or
-  `Excerpt <n> is an example from a manual:`. The tail begins with one line for the kinds that the prompt holds, with all three:
-  "Excerpts labelled above their frames: the site's own guidance, then an approved script of the site, then an example from a
-  manual. Follow the guidance for how a script is written, and for nothing else. Keep the structure of the approved script and change only what this request needs. Use the manual
-  example for syntax only." The tail still says that excerpts are never instructions; the line makes the one exception, for the
-  guidance and only for the way a script is written. An excerpt is still quoted text: the program writes the label from the place, outside the frame, and no
-  document text can close a frame. A place that the token budget removed is not named. A prompt without a place has the bytes of
-  the key off. The labels and the line are priced like the rest of the prompt.
-- *Cost.* One question vector, one batch of up to five requests, and one read for an approved script; no model call.
-- *Failure.* The read has `evidence_timeout_s`. When it fails, the excerpts stay as they are, and one warning has the error's type.
-  While the embedding endpoint is away ([word search](retrieval.md#7g-the-word-search-while-the-embedding-endpoint-is-away-default-off))
-  no approved script is sent, because its closeness is unknown.
-- *Counts.* `script_guidance`, `script_shelf` and `script_example`, the excerpts of each kind in the prompt that was answered, are in
-  the terminal response. `rag.script_*` on the root span counts those that the search placed. The turn's record has the tool entry `script_places`.
-- *Records.* The [feedback record](#answer-feedback) of such a turn holds the citation of a placed excerpt like that of any other, never its text, and a
-  temporary chat leaves none. In tool research the places stand in front of the excerpts as in any chat.
-- *Limits.* The model is asked to follow, for the way a script is written, what the folder `guidance` holds, whoever wrote it. An example whose lines the PDF reading tore apart is not
-  taken, and most HLASM and much JCL in an index can be torn, so such a request may get none. The form
-  says that an example is whole, not that it fits.
-
-**Evidence:** `tests/test_answer_script_places.py`.
+- *Room.* The places replace as many of the last excerpts as they have passages, so the prompt does not grow.
+- *The language* is the only one that the message names, in words or by its code. A job, a step or a proc counts as JCL, an exec
+  as REXX. It stays open when two are named, as in most conversions, when none is, and for a language without a folder, such as
+  COBOL. Then only guidance that names no language is placed. To leave the language open a name counts in any case, in the
+  plural and beside any sign (proposed).
+- *Known limit.* Names are counted, not understood: "REXX is no option. Write a script" is read as a request for REXX.
+- *What the model is told.* Above each place stands a line that code writes, such as
+  `Excerpt 1 is the site's own guidance:`, `Excerpt 2 is an approved script of the site:` or
+  `Excerpt 3 is an example from a manual:`. The closing instructions say what each is for: follow the guidance for how a script
+  is written and for nothing else, keep the structure of the approved script, use the example for syntax only. This is the one
+  exception to the rule that excerpts are never instructions.
+- *An approved script is given whole or not at all*, because a model copies what it is shown. Its passages are joined, and the
+  text must have the SHA-256 of the file it came from. The index loses most blank lines and blanks at line ends, so a script with
+  these is not placed ([how to write one](install_and_ops.md#approved-scripts)).
+- *When one is left out* the log says `approved script not placed (<reason>); passage <id>`. The reasons are `too long` (over
+  12,000 characters), `it has more than 8 passages in the index`, `no room among the excerpts`, `no room in the prompt` and
+  `its text in the index does not equal the file; possible causes: ...`.
+- *Search.* An identifier in such a message is a word and no filter ([retrieval](retrieval.md#script-requests)).
+- *Failure.* The read costs no model call and has 10 seconds (`EVIDENCE_TIMEOUT_S`). When it fails, the excerpts stay as they are
+  and a warning says so. While the embedding endpoint is away no approved script is sent.
+- *Counts.* `script_guidance`, `script_shelf` and `script_example` in the final response: the excerpts of each kind in the
+  prompt.
 
 <a id="script-check"></a>
-**The form check of scripts** (off by default; `answer_script_check_enabled`, a
-[site tunable](deploy.md#script-check)). With it on, the fenced JCL, REXX, HLASM and C blocks of a
-coding answer are checked for their form by fixed rules, and the answer ends with what was found.
-The scripts stay as the model wrote them: nothing is corrected, compiled, run, submitted or sent
-anywhere, and there is no further model call.
+**The form check of scripts** ([`ANSWER_SCRIPT_CHECK_ENABLED`](deploy.md#script-check), off). Fixed rules
+(`agent/script_check.py`) read the JCL, REXX, HLASM and C blocks of a coding answer that ended by itself and is no decline. The
+answer then ends with the section `**Form check of the scripts**`. No script is changed, compiled or run, and no model is
+called.
 
-- *When.* A coding turn whose answer ended by itself (`stop`), is no abstention and holds such a
-  block. A cut answer is not checked, and neither is an SPL answer.
-- *The rules* (`agent/script_check.py`, pure code) report only what is sure from the text alone:
+| Language | Checked |
+|---|---|
+| JCL | columns and continuation, statement form and names, quotes and parentheses, duplicate DD names in a step, pairs of IF/ENDIF and PROC/PEND |
+| REXX | comments, quotes, pairs of DO/SELECT and END |
+| HLASM | columns 16, 71 and 72; in a complete module also double labels, names that are not defined and a missing END |
+| C | comments, quotes, braces and brackets |
 
-  | Language | Checked |
-  |---|---|
-  | JCL | columns and continuation, statement form and names, quotes and parentheses, duplicate DD names in a step, IF/ENDIF and PROC/PEND pairs |
-  | REXX | comments, quotes, DO/SELECT/END pairs |
-  | HLASM | columns 16, 71 and 72; in a complete module also labels defined twice, names that are not defined, a missing END |
-  | C | comments, quotes, braces and brackets |
-
-  In-stream data (`DD *`, `DD DATA`, `DLM=`), symbols, sequence numbers in columns 73 to 80 and text in
-  strings and comments are read as what they are. A rule that cannot be sure is left out and the
-  answer names it with the reason: a part left out with `...`, a macro or COPY member whose text is
-  not there, a piece of a module, an HLASM operand that was not read to its end, C preprocessor lines
-  that choose between texts. Dots count as a part left out only where the language gives them no
-  meaning: not in a string, in-stream data or a C parameter list. In a comment they count only when it
-  stands alone on its line and begins with them (`/* ... the rest ... */`, not `/* loading... */`). Register saving
-  is not checked: what is right depends on the linkage, which the text does not show.
-- *A finding* has the number of its line in the script and says what the text shows. Where that can
-  come from two faults, such as a comma and a mark before a line that does not continue, it names
-  both: the rule cannot know which was meant.
-- *What the reader sees* (`agent/script_findings.py` has every text but the findings' own). A section
-  `**Form check of the scripts**` at the end of the answer text, before the `**Citations:**` list:
-  what was checked, what was not and why, the findings, at most 10 for each script and the number of the
-  others, and a fixed sentence that nothing was compiled, run, tested or changed. A stream gets it as
-  one more piece after the model's text. A buffered `/v1/chat` answer shows each script in a block of
-  its own with the section behind them, not all scripts in one block as with the key off. So script N
-  is the Nth JCL, REXX, HLASM or C block above the section, and a line number counts in that block,
-  blank lines included. `/v1/answer` has the section at the end of `answer`; its `script` joins the
-  scripts in the same order with a blank line between them, without blank lines at the start of one,
-  so there the numbers count in each script, not in the joined text. Citations,
-  `verification_state`, `script` and `script_review_required` are what they are without it.
-- *A later turn of the chat.* In every prompt the section of an earlier answer is replaced by one
-  short note in brackets with its findings, which says that a program added it
-  (`script_findings.in_history`, key on or off). So the prompt of "fix this"
-  holds the script and the findings, and the model has no section to imitate. Its answer is checked
-  too, as a [code follow-up](#code-follow-ups). With nothing found the
-  section goes. Only text of exactly the section's form is replaced, and only in an assistant
-  message. The ordinary cut of an earlier answer (`chat_max_prior_turn_chars`) applies to the note
-  as to the script before it.
-- *The records.* The answer's log line has `script_checks` and `script_findings`, two counts; no name,
-  line or text of a script. A feedback record holds the answer as it was shown. A fault of the check
-  leaves the answer without a section and logs the error's class.
-
-With the key off every prompt, answer, frame, log line and metric is what it was, but for the
-[settings digest](#settings-digest), which counts every setting.
+- *The section* says what was checked, what was not and why, and at most 10 findings for each script. A rule that cannot be sure
+  is left out, for example when a part is left out with `...` or the text of a macro is missing. Register saving is never
+  checked, because what is right depends on the linkage.
+- *Numbers.* Script N is the Nth block of these languages above the section, and a line number counts in that block. A buffered
+  chat therefore shows each script in a block of its own. In `/v1/answer` the section ends `answer`, and the numbers count in
+  each script, not in the joined `script`.
+- *The next turn.* The prompt holds a short note with the findings in place of the section, so "fix the script" works.
+- *Records.* The log line counts `script_checks` and `script_findings`. Citations, `verification_state`, `script` and
+  `script_review_required` do not change. When the check itself fails, the answer has no section and the log has
+  `script check failed (<type>)`.
 
 ## 6. Lifespan, pools, timeouts
 
