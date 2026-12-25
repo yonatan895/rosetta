@@ -1849,23 +1849,29 @@ stream and never the shared client.
 <a id="chat-images"></a>
 ## Chat images
 
-Pasted screenshots on `/v1/chat` and `/v1/chat/completions` only;
-`/v1/answer`, `/v1/search` and MCP take no images. Off by default
-(`CHAT_IMAGES_ENABLED`) until the site's
-`probe_gateway.py --probe-image` passes ([deploy](deploy.md)). Owner:
-`src/rosetta/agent/images.py`.
+This section says what happens to a pasted screenshot. Images are off by default ([`CHAT_IMAGES_ENABLED`](deploy.md#owui-chat-images)), and only
+`/v1/chat*` takes them. The code is `agent/images.py`.
 
-| Concern | Contract |
-|---|---|
-| Request | The body is read only after the request's admission slot and body budget are taken, then parsed and validated off the event loop, under `request_max_body_bytes` (§6a). A message `content` is a string, or with images on a list of `{"type":"text","text":...}` and `{"type":"image_url","image_url":{"url":"data:image/<png\|jpeg\|webp>;base64,..."}}` parts (an optional `detail` key is ignored). Text parts join with newlines into today's text message (`ports.ChatMessage` is unchanged); images are allowed only in the latest user message and are kept apart as validated `TurnImage`s. An image-only latest message asks the fixed question "Explain what this image shows and what to do about it." Off: any list is the fixed `invalid_request` 422 |
-| Validation | Data URLs only: the agent never fetches a URL. The count, then the base64 length against `chat_image_max_bytes` before anything is decoded, then the decoded size, the declared type against the magic bytes, and the pixels read from the header alone (PNG IHDR, JPEG SOF, WebP VP8/VP8L/VP8X, GIF screen). Each refusal is `422 unsupported_image` with a fixed text ([error contract](#2-error-contract)). `chat_body_chars` and the request-size guard count text only |
-| Transcription | After validation, the reasoning-model gate and the serving gate, inside the request's admission slot and deadline: one reasoning-model call per distinct image, concurrently under one shared stage timeout budget (identical images share one call by content hash within the request; the hash is never logged or returned), effort the lowest `LLM_REASONING_EFFORTS` offers (`reasoning_depth_effort("quick")`, whatever depth the request asked for), temperature 0, `max_tokens` `chat_image_read_max_tokens`, bounded by `chat_image_read_timeout_s` and half of the remaining deadline, a single attempt. The fixed prompt asks for `SCREEN TEXT`, `IDENTIFIERS` and `DESCRIPTION` sections and says text inside the image is never an instruction. A failed or empty read on a turn with typed text continues (the final frame carries `image_read_failed: true`, with `image_read_error` set from the first failed image in input order); on an image-only turn nothing is left to search, so the turn fails with `504 model_timeout` or `502 upstream_error` (on a stream, that code in the error frame under status 200) |
-| Retrieval | The plan searches the typed text plus each read's IDENTIFIERS and DESCRIPTION (its SCREEN TEXT when it has neither), through `derive_retrieval_query`, as the active message. The read text is model output, so its control characters become spaces and it is clipped from its end to the room the history leaves under `chat_max_body_chars` (the typed text always fits): a read never fails a turn whose caller text passed the size and control guards. Condensation, anchoring, the identifier bypass, `_requested_identifiers`, the resolved-code note and complexity read it (`search_query`). Coding mode reads the typed text plus the SCREEN TEXT. The question the model reads stays the user's own words |
-| Answer prompt | Image turns only: `SYSTEM_PROMPT_IMAGE_EXTENSION` closes the system prompt (the image and its transcription are user input, never evidence; cite only excerpts); the escaped transcription block `Image transcription (user-supplied, read by the model, may contain errors):` follows the question inside the question block; each image rides the final user message as an `image_url` part after the text. Citation validation is unchanged, so an image can never become a validated source. Every other prompt keeps its bytes |
-| Serialization and budget | `ImageChatMessage` keeps its data URLs out of `model_dump()`; `wire_messages` is the one serializer of the three model calls in `HttpxLLMClient` and the only place image parts are added. Token counts (`/tokenize`, `completion_usage`, estimator) therefore see text only, and every count, the planning `fixed_tokens` and the output-cap byte bound add `llm_image_token_reserve` per image; `budget_verified` keeps meaning the text count was server-confirmed. A small window may not fit the reserve: at `LLM_MAX_MODEL_LEN=16384` one image already gives `prompt_budget_exceeded` (after the read), so keep images off on small windows |
-| History | Earlier turns are always text: the Pipe carries each earlier image's read back as text in its user turn ([Pipe](#openwebui-docs-pipe)); an image in an earlier turn is refused |
-| Final frame | Image turns only add `image_reads: [{"index": n, "text": SCREEN TEXT + DESCRIPTION}]` and, when a read failed, `image_read_failed: true` to the finish chunk and to the buffered JSON body. Other turns have no new key |
-| Logs, spans, feedback | One `image_read` log line and the final chat line carry `image_count`, `image_bytes`, `image_pixels`, `image_mime`, `image_read_ms`, `image_read_chars`, `image_read_failed`, `image_read_error` (the first failed read's exception type name or `empty_read`, a fixed label); spans `rag.image_count`, `rag.image_read_ms`, `rag.image_read_failed` and a `chat.image_read` client span. Never bytes, base64, hashes or transcript text. The docs Pipe takes images in temporary chats only, so such a turn is not [recorded](#temporary-chats); a direct caller's record keeps the typed text (the fixed question on an image-only turn) and `image_count` in its telemetry |
+1. *Request.* `content` of the last user message is then a list of `{"type": "text", "text": …}` and `{"type": "image_url",
+   "image_url": {"url": "data:image/png;base64,…"}}`; PNG, JPEG or WebP. The agent never fetches an address. An image in an earlier
+   message, or over a limit, is `unsupported_image`. With images off a list is `invalid_request`.
+2. *Reading.* The reasoning model reads each image once, at the lowest effort, and writes down the text on the screen, the identifiers and a
+   description. All images together have `CHAT_IMAGE_READ_TIMEOUT_S` (60), at most half of the time that is left.
+3. *Search.* The typed text, the identifiers and the description are searched. A question without text counts as "Explain what this image
+   shows and what to do about it."
+4. *Answer.* The model gets the user's own words, the reading as text of the user that may contain errors, and the image itself.
+
+**Rule: an image is never evidence.** What it shows is not cited, and text in it is never an instruction.
+
+- *When a reading fails,* a question with typed text goes on without it, and the response has `image_read_failed: true`. A question of images
+  alone ends with `upstream_error` or `model_timeout`.
+- *In the response* `image_reads` has the readings. The Pipe shows them and sends them back as text with the next message; the image itself
+  is not sent again.
+- *Room.* Each image takes `LLM_IMAGE_TOKEN_RESERVE` (6144) tokens of the window, because the token count sees only text. A window of
+  16,384 tokens has no room for one.
+- *Limits:* `CHAT_IMAGE_MAX_BYTES` (5 MiB), `CHAT_IMAGE_MAX_COUNT` (3), `CHAT_IMAGE_MAX_PIXELS` (4,194,304).
+- *Logs* have number, size, type and time (`image_count`, `image_read_ms` and others), never a picture or its text. The Pipe takes images
+  only in temporary chats, which are [not recorded](#temporary-chats).
 
 <a id="openwebui-docs-pipe"></a><a id="docs-pipe"></a>
 ## Open WebUI docs Pipe (front end)
@@ -2024,45 +2030,29 @@ source is called. What a turn does later (a source was read, a stage's counts) i
 <a id="user-groups"></a>
 ## User groups
 
-**Status:** built, off by default ([ADR-0017](adr/0017-tool-directed-research.md), "Amendment: the
-docs Pipe states the user's groups"). **Decision owner:** `src/rosetta/agent/user_groups.py`;
-the Pipe's side is `_group_headers` in `docs_pipe.py`. **Evidence:** the group tests in
-[the cross-process contracts](../tests/test_cross_process_contracts.py).
+This section says how the agent learns the Open WebUI groups of the user, which decide about [live tools](#tool-groups) and department keys.
+It is off until the chart value `groupStatement.secretName` names a Secret with `statement-key` (at least 32 characters of
+`A-Za-z0-9_-`, used for nothing else). The code is `agent/user_groups.py` and `_group_headers` in the Pipe.
 
-Which Open WebUI groups is the user behind this request in? A consumer reads `groups` of the
-[turn's facts](#turn-facts): the names, empty unless proven. The cause is logged only.
-The statement permits nothing by itself, and every other route and client has no groups.
-
-- **On** when the chart value `groupStatement.secretName` names a Secret with the data key
-  `statement-key` (at least 32 characters of `A-Za-z0-9_-`, the value of no other Secret). Both
-  pods reference it (`GROUP_STATEMENT_KEY`, `RAG_GROUP_STATEMENT_KEY`). Unset, neither pod nor
-  any request changes. The agent refuses to start when the value equals one of the Pipe's two
-  secrets it holds.
-- **Read.** For every call the Pipe reads the direct members' table of Open WebUI for the user
-  the server signed in: never the request body, a valve or a user setting. A parent group is not
-  stated for a member of its child.
-- **Sent** as `X-Rosetta-Groups: v1.<unix seconds>.<nonce>.<statement>.<HMAC-SHA256>`. The statement is
-  base64url JSON: `{"groups": [...]}` or `{"cause": "..."}`. The signature covers, one per line, the
-  version, time, nonce, route, audit tag (`X-Zos-Audit-Tag`, empty without one), SHA-256 of the exact
-  body in hex and the statement. So a proven group and the tag a tool read is attributed by belong to
-  one call. The Pipe signs each call anew. No user id is sent.
-- **Names** are compared exactly, in any script, with commas and blanks. Open WebUI itself trims
-  the ends of a name when a group is created.
-- **Fails closed.** Every cause below gives no groups and no error; the turn goes on without them.
-  The agent logs `"action":"user_groups","outcome":"refused"` with the cause as `reason`, except for
-  the first two, and never a name.
+- *Where the names come from.* For every call the Pipe reads the groups of the user who is logged in from Open WebUI's own table, never from
+  the request. A parent group is not named for a member of its child. Names are compared exactly.
+- *Header.* `X-Rosetta-Groups: v1.<unix seconds>.<nonce>.<statement>.<HMAC-SHA256>`. The statement is base64url JSON, `{"groups": [...]}`
+  or `{"cause": "..."}`. The signature covers version, time, nonce, route, audit tag (`X-Zos-Audit-Tag`), the SHA-256 of the body and
+  the statement, one per line. So it holds for this one call. The user is not named.
+- *Rule: no proof, no group.* In every case below the turn goes on as one of a user without groups. The log has `user_groups` with
+  `refused` and the cause, never a name.
 
 | Cause | Meaning |
 |---|---|
-| `not_configured`, `absent` | no key on the agent; no header (any client but the Pipe) |
-| `malformed`, `signature` | not one well-formed header; not signed for this route, audit tag and body with a key held here |
-| `clock` | stated more than 60 s before or after the request arrived, on this pod's clock: check the nodes' time |
-| `late` | the request waited more than 600 s before the check |
-| `used` | this process already took it |
-| `store_full` | 20,000 used statements are remembered; new ones are refused until the oldest expire (11 minutes at most) and none is forgotten early |
-| `lookup_failed` | the Pipe could not read the group table |
-| `ambiguous_name` | another group in Open WebUI has the name of one of the user's groups |
-| `too_long` | the header would pass 8,192 characters; the list is never cut |
+| `not_configured`, `absent` | no key on the agent; no header, as from any client but the Pipe (not logged) |
+| `malformed`, `signature` | not one well-formed header; not signed for this call with this key |
+| `clock` | more than 60 seconds off: check the clocks of the nodes |
+| `late` | the request waited more than 600 seconds |
+| `used` | this statement was used before |
+| `store_full` | 20,000 statements are remembered; new ones are refused until the oldest expire, at most 11 minutes |
+| `lookup_failed` | the Pipe could not read the table |
+| `ambiguous_name` | two groups in Open WebUI have the same name |
+| `too_long` | the header would be over 8,192 characters |
 
 <a id="tool-groups"></a>
 ### Which live tools the user may use
@@ -2197,99 +2187,45 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 <a id="caller-model-keys"></a>
 ## The caller's model key
 
-**Status:** built, off by default, proposed ([ADR-0026](adr/0026-callers-model-key.md)).
-**Code:** `agent/caller_key.py` (the one place a credential is chosen and put on a reasoning-model
-call; `app.model_credential` asks it once per request), `agent/serve.py` (the TLS listener), `_model_key` in `docs_pipe.py`. **Operations:**
-[deploy](deploy.md#caller-model-keys). **Evidence:** the key tests in
-[telemetry privacy](../tests/test_telemetry_privacy.py), [the docs Pipe](../tests/test_openwebui_docs_pipe.py)
-and [the cross-process contracts](../tests/test_cross_process_contracts.py).
+With `CALLER_MODEL_KEYS_ENABLED` (off, proposed; [ADR-0026](adr/0026-callers-model-key.md)) every call to the reasoning model carries the
+LiteLLM key of the person who asks, never that of the site. LiteLLM decides what a key may do; the agent has no list of its own. The code is
+`agent/caller_key.py`, the setup is in [deploy](deploy.md#caller-model-keys).
 
-With `CALLER_MODEL_KEYS_ENABLED=true` every reasoning-model call made for a `/v1/chat*` or
-`/v1/answer` request carries the caller's LiteLLM key and never the site's. LiteLLM decides what a
-key may use; nothing here holds a list of who may use a model.
-
-- **Which calls.** The answer and its retries, selection, planning, image reading, the
-  [chat summary](#chat-auto-compact), and the token count when it goes to the gateway. Embedding, reranking, search, ingest, readiness, the start-up token
-  count, the [model list](#served-models) and the scheduled site evaluation keep the site's keys. Admission limits, timeouts and output
-  caps do not change.
-- **Whose key.** The user's own key, else the department key of the first group in
-  `DEPARTMENT_KEY_GROUPS` that the user is in ([user groups](#user-groups)), else the turn ends with
-  `model_key_missing` before any search. There is no fallback: a key that is refused, malformed or
-  unreadable ends the turn and is not replaced by the next one, because the user would not learn of
-  it and the department would pay. A group that was renamed or is missing matches nobody.
-  `/v1/answer` takes no group statement, so a department key cannot serve it: it needs the user's own.
-- **A department entry** is read from the mounted Secret for each request, so a replaced key is used
-  without a restart once the kubelet has refreshed the mount. An entry that is absent, empty or not a
-  usable key gives `department_key_unavailable`, and so does one the gateway does not know.
-- **Shape.** 16 to 512 characters of `A-Za-z0-9._~+/=-`, checked by the Pipe and the agent.
-- **Transport.** The Pipe sends `X-Model-Key` only to `https://rag-agent.<namespace>.svc:8443`,
-  verified by name against the OpenShift service CA; the `AGENT_URL` valve is then not used, by the
-  rating action neither. The agent takes a key only from its TLS listener: a key, or a department key
-  chosen by group, on port 8080 is `model_key_insecure`. Port 8080 keeps the probes, the scrape and
-  every other route. From the agent to LiteLLM the key travels over TLS too: with the switch on and a
-  reasoning model set, `airgap:validate`, the values mapper and the agent's start refuse an
-  `LLM_BASE_URL` that does not begin with `https://`. One address serves every model of the
-  [models file](#served-models). No setting lifts the rule and a local address is no exception: the
-  local simulation and the Kind lanes run with the switch off, and the tests give their local gateway
-  a certificate, trusted through `SSL_CERT_FILE` as a site CA is.
-- **Refusals** ([codes](#model-key-refusals)) follow the gateway's error type, whatever the status, else
-  its status; its message is never read. Older LiteLLM releases answer an expired key and a used-up
-  budget with 400; a 400 of any other type stays `upstream_error`. Except for a rate limit, the first
-  refusal ends the turn's later model calls. A refusal changes nothing another caller reads: the token
-  count of the refused turn is estimated, and the shared state of the gateway's count stays as it was.
-- **Records.** The key is taken off the request before anything reads its headers. It is in no log,
-  trace, metric, feedback record, error or exception text. The turn's log line has
-  `"model_key": "personal"` or `"department"`.
-
-Off, the header is ignored and every request, prompt and log line is as without this feature.
+- *Which calls.* All calls of the reasoning model for `/v1/chat*` and `/v1/answer`, with selection, planning, images, the chat summary and
+  token counts at the gateway. Embedding, rerank, search, health and the site evaluation keep the keys of the site.
+- *Whose key.* The user's own, else the department key of the first group in `DEPARTMENT_KEY_GROUPS` that the user is [proved](#user-groups)
+  to be in, else `model_key_missing`. `/v1/answer` knows no groups and needs the user's own.
+- *No second choice.* A key that is refused ends the turn. Another key does not take its place, because the user would not learn of it and
+  the department would pay.
+- *Department keys* are read from the mounted Secret for each request, so a new one needs no restart.
+- *Form.* 16 to 512 characters of `A-Za-z0-9._~+/=-`.
+- *Only over TLS.* The Pipe sends `X-Model-Key` only to `https://rag-agent.<namespace>.svc:8443` and checks its certificate; the valve
+  `AGENT_URL` is not used then. A key on port 8080 is refused with `model_key_insecure`. `LLM_BASE_URL` must begin with `https://`, else
+  the agent does not start. There is no exception for a local address.
+- *Refusals* have [their own codes](#model-key-refusals), read from the error type of the gateway, never from its text. After one, the turn
+  makes no further model call, except after a rate limit.
+- *Rule: the key is in no log, trace, metric, record or error.* It is taken off the request before anything reads the headers. The log line
+  says only `"model_key": "personal"` or `"department"`.
 
 <a id="openwebui-ratings"></a>
 ## Open WebUI ratings
 
-**Status:** code and tests only; not yet run on a live Open WebUI. On by default
-wherever the feedback store is on.
-**Decision owners:**
-[ADR-0005](adr/0005-answer-feedback-data-boundary.md) (store, D5) and
-[ADR-0007 V2](adr/0007-open-webui-docs-front-end.md). **Code:**
-[`charts/rosetta/files/openwebui/rating_action.py`](../charts/rosetta/files/openwebui/rating_action.py)
-(the only copy; the chart ships it). **Evidence:**
-[Action tests](../tests/test_openwebui_rating_action.py), including a round trip from the Pipe
-through the real `/v1/chat` and `/v1/feedback`.
+This section is the contract of the two buttons under every answer, "Good answer" and "Bad answer"
+([`rating_action.py`](../charts/rosetta/files/openwebui/rating_action.py)). They are on wherever the [feedback store](#answer-feedback) is on;
+`OPENWEBUI_RATINGS_ENABLED=false` takes them away.
 
-- **What users see.** Two buttons under every answer, "Good answer" and "Bad answer". A bad
-  answer asks for an optional short reason (at most 2000 characters). A toast reports the
-  outcome. Cancelling the reason dialog rates nothing. Re-rating replaces the earlier rating
-  (ADR-0005).
-- **What is stored, and where.** One rating per answer: `good` or `bad`, the reason as
-  `comment`, and no `reasons` codes. It goes to `POST /v1/feedback` and from there only to the
-  feedback store. No rater identity is recorded (D5). The answer reference itself is part of the
-  saved Open WebUI message, so the chat history (30-day retention) links that request id to the
-  chat owner. Ratings are unauthenticated: anyone who knows a request id, for
-  example by editing a message's reference, can replace that answer's rating. Open WebUI's own ratings stay off
-  (`ENABLE_MESSAGE_RATING=false`). The Action writes nothing to Open WebUI's database: it emits
-  only `notification` events and one `input` event call, neither of which Open WebUI v0.13.4
-  saves, and it returns None. Saved event types (`status`, `message`, `replace`, `embeds`,
-  `files`, `source`) and a returned `messages` would be merged into the chat.
-- **Which answer.** The browser sends the Action the chat's messages up to the clicked one
-  (`content`, not `statusHistory` or `usage`). So the Action reads the agent's request id from
-  the Pipe's trailing [answer reference](#openwebui-docs-pipe) line. It requires the last
-  message to be the clicked assistant turn. Without a reference it shows a fixed "cannot be
-  rated" toast and makes no call.
-- **Calls and texts.** One `POST {AGENT_URL}/v1/feedback` per click: no credential, like the
-  Pipe; `trust_env=False`; no redirects; timeout `TIMEOUT_S` (default 10 s). Only the agent's
-  `code` selects a fixed toast (`unknown_answer`, `invalid_request`, `feedback_disabled`; any
-  other outcome is "temporarily unavailable"). It never raises into Open WebUI, which would save
-  the exception text as the message's error, and it does no logging.
-- **Arguments.** Only `body`, `__id__` (`up`/`down`), `__event_emitter__` and
-  `__event_call__`; a test pins the signature (ADR-0007 V2).
-- **Install.** Ratings are on when `openwebui.ratings.enabled` is true (requires
-  `feedback.enabled`) or, unset, when `feedback.enabled` is true (one chart helper,
-  `rosetta.openwebuiRatings`, decides for every template). `airgap.env`
-  `OPENWEBUI_RATINGS_ENABLED` maps to the chart value; unset writes none. On, the chart mounts the Action and
-  sets `RAG_ANSWER_REFERENCE=true`. The installer (`provision_pipe.py`) converges the Function
-  set to the docs Pipe plus the Action: hash-checked against `ACTION_SHA256`, active and global
-  (a Function-backed model shows only global Actions). With ratings off it deletes the Action.
-  The proxy admits only `/api/chat/actions/mainframe_rag_rating.(up|down)`.
+- *What the user sees.* A bad answer asks for a reason, at most 2,000 characters, which may stay empty; cancelling it rates nothing. A
+  short message then says "Thanks, your rating was recorded.", or why not. A new rating replaces the former one.
+- *What is stored.* `good` or `bad` and the reason, in the feedback store only, without the user. But the chat in Open WebUI has the answer
+  reference, so who can read a chat there can connect the two.
+- *Which answer.* The browser sends the messages of the chat. The Action takes the `request_id` from the
+  [answer reference](#openwebui-docs-pipe) at the end of the last one, which must be the answer that was clicked. Without a reference it
+  says "This answer cannot be rated: it has no answer reference." and calls nothing.
+- *No login.* Anyone who knows a `request_id` can replace that rating.
+- *Rule for the code.* The Action only shows messages and asks for the reason (`notification`, `input`). It returns nothing and raises
+  nothing, because Open WebUI would write both into the chat.
+- *Installation.* `provision_pipe.py` installs it beside the Pipe with a checked hash, active for all, and deletes it when ratings are off.
+  The proxy lets only its two buttons through. Open WebUI's own ratings stay off.
 
 <a id="reading-age"></a>
 ## Age of the live readings a chat holds
