@@ -28,7 +28,8 @@ from rosetta.agent.script_order import (
     prose,
     remade,
 )
-from rosetta.regexes import find_message_ids, find_system_codes
+from rosetta.regexes import find_system_codes
+from rosetta.retrieve.filters import names_a_message, without_step_names
 from rosetta.retrieve.hebrew import has_hebrew
 
 
@@ -87,7 +88,8 @@ def _holds_code(message: str) -> bool:
 def _reports_a_code(message: str, order: Ordered | None) -> bool:
     """Whether a completion code or message identifier stands outside the sentence of the order, in one
     that does not say what the script is to do with it."""
-    if not (find_system_codes(message) or find_message_ids(message)):
+    read = without_step_names(message)  # as long as the message
+    if not (find_system_codes(read) or names_a_message(message)):
         return False
     start, thing = 0, order.thing if order is not None else None
     for number, end in enumerate([*(m.end() for m in _SENTENCE_END_RE.finditer(message)), len(message)]):
@@ -97,7 +99,7 @@ def _reports_a_code(message: str, order: Ordered | None) -> bool:
         ordered = thing is not None and thing in sentence
         if ordered:
             thing = None  # only the first sentence with it is the order
-        elif ((find_system_codes(sentence) or find_message_ids(sentence))
+        elif ((find_system_codes(read[start:end]) or names_a_message(sentence))
                 and _TO_BE_DONE_RE.search(sentence) is None):
             return True
         start = end

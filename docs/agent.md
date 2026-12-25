@@ -425,7 +425,8 @@ reaches the next question whole. The *short form* of a message is its first 4,00
 <a id="resolved-system-code"></a>
 **Resolved system code.** A completion code written with `S` or as `X'0C4'` is searched without them. The model is told so in one line after
 the question, `Resolved system code: SAFB = AFB`. A reason code written `X'008'` gets the line too, although the search no
-longer treats it as a completion code ([retrieval](retrieval.md#identifier-patterns)).
+longer treats it as a completion code ([retrieval](retrieval.md#identifier-patterns)). A [job step's name](retrieval.md#step-names)
+gets no such line (proposed 2026-12-24).
 
 <a id="query-complexity"></a>
 **Complexity.** Words alone, without a model call, make a question `simple` or `complex`.
@@ -455,7 +456,8 @@ decline. Code stands in fenced blocks, and a `Pre-production checklist:` ends th
 sort a file" (`agent/script_order.py`). Three things must hold: the message names a new thing to be made, it says what that thing must do, and it asks no
 question. In doubt the message is a lookup, because the coding rules tell the model not to decline.
 
-- Beside a message ID or a completion code more must be said of the thing, since a few words are a report.
+- Beside a message ID or a completion code ([a step's name](retrieval.md#step-names) such as `S010` is none) more must be said of the
+  thing, since a few words are a report.
 - *Known limits:* an order that never names the thing is missed. A want about something that exists ("we need a job that runs
   every night to be moved") counts as an order. "Write a REXX that ..." is always recognised.
 
