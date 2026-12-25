@@ -6306,10 +6306,12 @@ At night Rosetta can test other settings on questions that it writes from the si
 | `SITE_EVAL_ROWS` | 200 | 48 to 400 questions for a comparison; a change starts a new one |
 | `SITE_EVAL_ARMS` | none | What to test, below |
 
-**Load.** The nights use the agent's own gateway key. Each call is counted before it starts, at the most that it can cost: an answer as up to 4, up to 5 with `LLM_STREAM`, and more with research mode. Embedding and rerank requests are not counted, nor are the small extra requests of a prompt that is too long. When a call
-takes more than about 22 seconds, the window ends the night before 600 calls. A Job still at work 20 minutes after the window is stopped.
+**Load.** The nights use the agent's own gateway key; of all Secrets the pod gets only the model keys and the read-only Qdrant key. A Job still at work 20 minutes after the window is stopped.
 
-**What to test.** `SITE_EVAL_ARMS` lists up to 12 *arms*, each compared with today's settings over several nights ([how many](eval.md#scheduled-evaluation-at-a-site)). An arm is `KEY:value`, or up to 4 of them joined by `+`; `,` stands between arms; no blanks, no quotes: `SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`. `none` tests
+Each call is counted before it starts, at the most that it can cost: an answer as up to 4, up to 5 with `LLM_STREAM`, and more with research mode. Embedding and rerank requests are not counted, nor are the small extra requests of a prompt that is too long. When a call
+takes more than about 22 seconds, the window ends the night before 600 calls.
+
+**What to test.** `SITE_EVAL_ARMS` lists up to 12 *arms*, each compared with today's settings in turn. An arm is `KEY:value`, or up to 4 of them joined by `+`; `,` stands between arms; no blanks, no quotes: `SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`. `none` tests
 nothing, `default` the list of the release *(proposed)*. The keys that an arm may change:
 - *what is found and packed:* `ANSWER_HIT_LIMIT`, `RETRIEVE_MAX_CHUNKS_PER_DOC`, `RETRIEVE_MAX_CHUNKS_PER_PAGE`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, `ANSWER_EXPAND_ENABLED`, `ANSWER_NEAR_TOKENS`, `ANSWER_WINDOW_ENABLED`, `ANSWER_WINDOW_PER_SIDE`, `ANSWER_WINDOW_HITS`, `ANSWER_WINDOW_BUDGET`,
   `READ_WHOLE_ENABLED`, `ANSWER_EXCERPT_NUMBERS_ENABLED`;
@@ -6318,7 +6320,9 @@ nothing, `default` the list of the release *(proposed)*. The keys that an arm ma
 - *effort:* `LLM_REASONING_EFFORT_SIMPLE`, `LLM_REASONING_EFFORT_COMPLEX`, `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `LLM_THINKING_RESERVE_TOKENS_COMPLEX`;
 - *research:* `RESEARCH_MODE_ENABLED` (needs `REQUEST_DEADLINE_S`) and, while it is on, `RESEARCH_MAX_ROUNDS`, `RESEARCH_MAX_SEARCHES`, `RESEARCH_MAX_PACKED_EXCERPTS`, `RESEARCH_SELECT_ENABLED`.
 
-`airgap:validate` refuses an arm that is wrong or would change nothing, and names it by its place in the list, never by its value.
+`airgap:validate` refuses an arm that cannot act: another key, a value out of its range or equal to today's, reranking without `RERANK_BASE_URL`, a research key without research mode, or an effort that `LLM_REASONING_EFFORTS` does not list. It names the arm by its place in the list, never by its value.
+
+*How long it takes.* With the defaults a comparison ends after about 4 nights when half of the questions written are usable, after 6 when a quarter are, and after 9 when a tenth are; with `LLM_STREAM` after 6, 9 and 16. The run's `rate` is the measured share. An arm asks every question once more, which adds a night or two.
 
 **Switch on.** Set `SITE_EVAL_ENABLED=true`, deploy, and start a short trial with `sh scripts/airgap/site_eval.sh rehearse` (up to 20 passages, 2 questions). It returns at once. Then `sh scripts/airgap/site_eval.sh status`, which only reads, shows `ran` with `rehearsed`, or `failed` with the reason; rehearse
 again after a correction. The first night under a new release is such a trial too. No command starts a full night.
@@ -6326,12 +6330,14 @@ again after a correction. The first night under a new release is such a trial to
 **Look at the nights** with the same `status`: the schedule, the claim, each run with its result, and the newest page, without any text of questions, answers or manuals. `endpoint_pressure` means that several calls in a row failed: look at the model's endpoint before the next night. `idle` nights had nothing left to test, or too few usable questions.
 
 **Rank sweep.** `sh scripts/airgap/rank_sweep.sh --generated` compares rerank settings on the questions kept here, while the evaluation is on, by ranking alone; `--questions FILE --state FILE` does it with your own questions in a serving agent pod, so in quiet hours ([what it measures](eval.md#rank-sweep)). Both need `RERANK_BASE_URL` and
-`RERANK_MODEL`; `RERANK_ENABLED` may stay off. Start `--generated` well before `SITE_EVAL_START`, because the night may have to wait for it.
+`RERANK_MODEL`, may run while `RERANK_ENABLED` is off, and refuse while an ingest or generations Job runs.
+
+With `--generated` it is the Job `rag-site-eval-ranksweep-<UTC time>`, whose result is in its log. It is stopped 15 minutes after `--minutes` (120). Start it well before `SITE_EVAL_START`, because the night may have to wait for it.
 
 <a id="site-eval-disposal"></a>
 **Disposal of a corpus generation.** `generations.sh dispose --execute` refuses while the evaluation is on or a run of it has not ended, because it reads the corpus. Set `SITE_EVAL_ENABLED=false`, deploy, wait for a running night to end, dispose, set the key to `true` again and deploy.
 
-**Switch off.** `SITE_EVAL_ENABLED=false` and a deploy remove the CronJob and keep the claim `rag-site-eval` (1 GiB) with the results and the questions, but no answers or prompts. Deleting the claim deletes them.
+**Switch off.** `SITE_EVAL_ENABLED=false` and a deploy remove the CronJob and keep the claim `rag-site-eval` (1 GiB), which holds the results, the counted calls and the questions (files of mode 0600), but no answers, prompts or manual passages. Deleting the claim deletes them.
 
 <a id="ci-policy"></a>
 ## CI and reviewer maintenance policy
