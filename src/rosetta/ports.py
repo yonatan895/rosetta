@@ -130,6 +130,8 @@ class QdrantReader(Protocol):
 class QdrantPoints(QdrantReader, Protocol):
     """Read surface plus collection/alias/snapshot administration and point writes; writer only."""
 
+    def count(self, collection_name: str, *, exact: bool = True) -> models.CountResult: ...
+
     def create_collection(
         self,
         collection_name: str,

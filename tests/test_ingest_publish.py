@@ -1862,7 +1862,7 @@ def test_publish_migration_retire_unapproved_stray_refuses(tmp_path, monkeypatch
     live = fake.aliases[ALIAS]
     fake.collections[live].append(
         SimpleNamespace(
-            id="stray-a",
+            id="stray-a", vector=fake.collections[live][0].vector,
             payload={"doc_id": DOC_A, "sha256": "f" * 64, "source_rev": "rev-old"},
         )
     )
@@ -3408,7 +3408,7 @@ def test_a_publish_record_reads_back_as_the_build_attempt_it_was_written_from(tm
                 "Manual Beta": {"revs": {"rev-3"}, "whole": False},
             })
     if record == "every_field":
-        attempt = replace(attempt, uncopied=True, deferred_optimizers=3)
+        attempt = replace(attempt, uncopied=True, deferred_optimizers=3, unproven_carry=True)
     write_publish_state(progress, attempt)
     stored = json.loads(path.read_text())
     if record == "every_field":
@@ -4177,10 +4177,10 @@ def test_swap_index_wait_is_bounded_and_never_refuses_the_switch(
 
 @pytest.mark.parametrize("pool", ["works", "cannot-start"])
 def test_page_worker_keys_reach_the_publish_passes(tmp_path, monkeypatch, capsys, pool):
-    """INGEST_COPY_STREAMS and INGEST_SEAL_READERS from the environment fan out the staging
-    copy, the carry guard and the publication seal of an incremental publish, which carries
-    and publishes as at 1; a seal pool that cannot start a worker fails the run and never
-    reads as a seal mismatch that disables carry."""
+    """INGEST_COPY_STREAMS and INGEST_SEAL_READERS from the environment fan out the staging copy
+    and the publication seal, with the proof of what was carried, of an incremental publish, which
+    carries and publishes as at 1; a seal pool that cannot start a worker fails the run and never
+    reads as a passage that is not proven."""
     from concurrent.futures import ThreadPoolExecutor
 
     from rosetta.ingest import page_workers
@@ -4216,8 +4216,9 @@ def test_page_worker_keys_reach_the_publish_passes(tmp_path, monkeypatch, capsys
         for doc in (DOC_A, DOC_B):
             _assert_carried(fake, gen2, doc, gen1)
         assert [(p["action"], p["collection"], p["workers"]) for p in passes] == [
-            ("copy", gen2, 2), ("seal_read", gen2, 2), ("seal_read", gen2, 2),
+            ("copy", gen2, 2), ("seal_read", gen2, 2), ("seal_read", gen1, 2),
             ("seal_read", gen2 + "__completions", 2)]
+        assert [p["points"] for p in passes[1:3]] == [len(fake.collections[gen2]), 0]
         assert passes[0]["points"] == len(fake.collections[gen1])
     else:
         assert fake.aliases[ALIAS] == gen1 and passes == []
@@ -5547,10 +5548,41 @@ def _assert_carried(fake: PublishFake, physical: str, doc_id: str, ancestor: str
     assert [(m["target_collection"], m.get("carried_from")) for m in markers] == [(physical, ancestor)]
 
 
-def _bypass_seal_guard(monkeypatch) -> None:
-    from rosetta.ingest import run_ingest
+def _spoil(points: list, doc_id: str, how: str) -> None:
+    """Change the first stored point of a document, in this collection only: a copied generation
+    shares its point objects with its source."""
+    at = next(i for i, p in enumerate(points) if p.payload.get("doc_id") == doc_id)
+    point = points[at].model_copy(deep=True)
+    if how == "dense":
+        point.vector["dense"] = [-x for x in point.vector["dense"]]
+    elif how == "sparse":
+        point.vector["bm25"].values[0] += 0.5
+    elif how == "text":
+        point.payload["text"] = "Corrupt stored text"
+    elif how == "page":
+        point.payload["page_start"] = point.payload["page_end"] + 1  # the source catalog refuses it
+    elif how == "surplus":
+        points.append(point.model_copy(update={"id": "00000000-0000-4000-8000-0000000013a2"}))
+        return
+    points[at:at + 1] = [] if how == "missing" else [point]
 
-    monkeypatch.setattr(run_ingest, "clone_matches_live_seal", lambda *a, **k: True)
+
+def _recorded(progress) -> dict:
+    from rosetta.ingest.publish import publish_state_path
+
+    return json.loads(publish_state_path(progress, ALIAS).read_text())
+
+
+def _then(monkeypatch, owner, name: str, step) -> None:
+    """Run `step` each time right after `owner.name` has returned."""
+    real = getattr(owner, name)
+
+    def wrapped(*args, **kwargs):
+        result = real(*args, **kwargs)
+        step()
+        return result
+
+    monkeypatch.setattr(owner, name, wrapped)
 
 
 def test_carry_addition_embeds_only_the_new_document_and_chains(tmp_path, monkeypatch):
@@ -5606,13 +5638,13 @@ def _seal_passes(capsys) -> list[tuple[str, bool]]:
     a pass computed in schema 2 adds."""
     lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
     return [(line["stage"], "text_vectors" in line) for line in lines
-            if line.get("action") == "stage" and line["stage"] in ("carry_seal", "seal", "seal_verify")]
+            if line.get("action") == "stage" and line["stage"] in ("seal", "seal_verify")]
 
 
 def test_the_seal_schema_key_chooses_only_the_schema_of_a_new_seal(tmp_path, monkeypatch, capsys):
-    """INGEST_SEAL_SCHEMA decides what a new seal is written in and nothing else: the carry
-    guard, a steady rerun and every later check compute in the schema of the stored seal
-    they read, so a series that turns the key on and off again carries every time and never
+    """INGEST_SEAL_SCHEMA decides what a new seal is written in and nothing else: the proof of
+    what was carried, a steady rerun and every later check compute in the schema of the stored
+    seal they read, so a series that turns the key on and off again carries every time and never
     re-embeds an unchanged document."""
     from rosetta.ingest.publish import verify_publication_seal
 
@@ -5632,13 +5664,14 @@ def test_the_seal_schema_key_chooses_only_the_schema_of_a_new_seal(tmp_path, mon
         return _seal(fake, gens[-1])["schema"], _seal_passes(capsys)
 
     assert _seal(fake, gens[0])["schema"] == 1
-    # Key on over a live sealed in schema 1: the guard reads in live's schema, the seal is new.
+    # Key on over a live sealed in schema 1: what was carried is proven in live's schema, the seal is new.
     monkeypatch.setenv("INGEST_SEAL_SCHEMA", "2")
-    assert publish_one_more("doc_c", DOC_C) == (2, [("carry_seal", False), ("seal", True)])
-    assert publish_one_more("doc_d", DOC_D) == (2, [("carry_seal", True), ("seal", True)])
+    assert publish_one_more("doc_c", DOC_C) == (2, [("seal", True)])
+    assert publish_one_more("doc_d", DOC_D) == (2, [("seal", True)])
     # Key off again over a live sealed in schema 2.
     monkeypatch.delenv("INGEST_SEAL_SCHEMA")
-    assert publish_one_more("doc_e", "SA22-0000-04") == (1, [("carry_seal", True), ("seal", False)])
+    assert publish_one_more("doc_e", "SA22-0000-04") == (1, [("seal", True)])
+    assert publish_one_more("doc_f", "SA22-0000-05") == (1, [("seal", False)])
     # A steady rerun with the key on re-checks the schema 1 seal as schema 1 and rewrites nothing.
     monkeypatch.setenv("INGEST_SEAL_SCHEMA", "2")
     receipts = {g: _points(fake, g + "__completions") for g in gens}
@@ -5647,7 +5680,7 @@ def test_the_seal_schema_key_chooses_only_the_schema_of_a_new_seal(tmp_path, mon
     assert fake.aliases[ALIAS] == gens[-1] and parsed == []
     assert _seal_passes(capsys) == [("seal_verify", False)]
     assert {g: _points(fake, g + "__completions") for g in gens} == receipts
-    assert [_seal(fake, g)["schema"] for g in gens] == [1, 2, 2, 1]
+    assert [_seal(fake, g)["schema"] for g in gens] == [1, 2, 2, 1, 1]
     assert all(verify_publication_seal(fake, g + "__completions") for g in gens)
 
 
@@ -5686,52 +5719,157 @@ def test_a_rerun_after_a_crash_before_the_switch_follows_the_stored_seal(tmp_pat
         _assert_carried(fake, gen3, doc, staging)
 
 
-@pytest.mark.parametrize(("seal_schema", "edited"), [(None, "dense"), ("2", "sparse")])
-def test_carry_is_disabled_when_the_clone_differs_from_lives_seal(tmp_path, monkeypatch, seal_schema, edited):
-    """The seal guard: a live vector edited after publication (not visible to
-    the text digests) leaves the clone unequal to live's sealed content, so
-    nothing is carried and the edited document is re-embedded, healing it. The
-    same holds for a live sealed in schema 2 and a value it frames as 32 bits."""
+@pytest.mark.parametrize(("seal_schema", "damage"), [(None, "dense"), ("2", "sparse"), (None, "page")])
+@pytest.mark.parametrize("where", ["live", "copy", "copy after the documents"])
+def test_a_carried_passage_that_live_did_not_seal_is_never_published(
+        tmp_path, monkeypatch, capsys, seal_schema, damage, where):
+    """A vector or a page number that changed after publication, in live or in the copy, at whatever
+    time: the text digests do not see it, so the documents are carried. The new seal is refused, and
+    before any check that would stop at that page in every run; the same run then embeds what was
+    carried, keeps what it had embedded and publishes the original passages."""
+    from rosetta.ingest import run_ingest
+
     if seal_schema:
         monkeypatch.setenv("INGEST_SEAL_SCHEMA", seal_schema)
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
     assert _seal(fake, gen1)["schema"] == int(seal_schema or 1)
     original = _doc_points(fake, gen1, DOC_A)
-    point = next(p for p in fake.collections[gen1] if p.payload.get("doc_id") == DOC_A)
-    if edited == "dense":
-        point.vector["dense"] = [-x for x in point.vector["dense"]]
-    else:
-        point.vector["bm25"].values[0] += 0.5
     parsed = _capture_parses(monkeypatch)
     _build_doc_with_id(corpus, "doc_c", DOC_C)
+    if where == "live":
+        _spoil(fake.collections[gen1], DOC_A, damage)
+    else:
+        damaged: list[str] = []
+
+        def once():
+            if not damaged:
+                damaged.append(_recorded(progress)["staging"])
+                _spoil(fake.collections[damaged[0]], DOC_A, damage)
+
+        _then(monkeypatch, run_ingest, "ensure_staging" if where == "copy" else "_run_impl", once)
+    capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress) == 0
-    gen2 = fake.aliases[ALIAS]
-    assert sorted(parsed) == ["doc_a", "doc_b", "doc_c"]
+    err, gen2 = capsys.readouterr().err, fake.aliases[ALIAS]
+    assert '"action":"carry","result":"refused","reason":"seal"' in err and '"markers":2' in err
+    assert gen2 != gen1 and parsed[0] == "doc_c" and sorted(parsed[1:]) == ["doc_a", "doc_b"]
     assert _doc_points(fake, gen2, DOC_A) == original
-    assert all(m.get("carried_from") is None for m in _doc_markers(fake, gen2, DOC_A))
+    assert all(m.get("carried_from") is None for d in (DOC_A, DOC_B) for m in _doc_markers(fake, gen2, d))
+
+
+@pytest.mark.parametrize("both_markers", [False, True])
+def test_after_a_refused_proof_nothing_is_carried_again_also_when_the_number_of_points_is_the_same(
+        tmp_path, monkeypatch, both_markers):
+    """A document went and another of as many points came, so the unfinished build holds as many
+    points as live sealed and may carry again; the refused document has no marker left to carry it by.
+    A stop between a carried marker and the removal of the one it replaced leaves both: then the run
+    is refused twice and stops, and the next one publishes."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    original = _doc_points(fake, gen1, DOC_A)
+    (corpus / "doc_b.pdf").unlink()
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    _spoil(fake.collections[gen1], DOC_A, "dense")
+    parsed = _capture_parses(monkeypatch)
+    if both_markers:
+        with monkeypatch.context() as patched:
+            patched.setattr(run_ingest, "delete_superseded_completions", lambda *a, **k: None)
+            with pytest.raises(RuntimeError, match="are not the ones it sealed; nothing was switched"):
+                _run_main(patched, corpus, progress, "--retire-doc", DOC_B)
+        assert fake.aliases[ALIAS] == gen1
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_B) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and parsed == ["doc_c", "doc_a"]
+    assert len(fake.collections[gen2]) == len(fake.collections[gen1])
+    assert _doc_points(fake, gen2, DOC_A) == original
+
+
+def _an_earlier_release_reads(record: dict) -> bool:
+    """The rule of the releases that proved the copy before they carried from it: they finish what
+    this accepts, and take every carried marker as proven."""
+    return record["version"] in (1, 2, 3) and (record["version"] == 3) == (
+        "uncopied" in record or "deferred_optimizers" in record)
+
+
+def test_an_earlier_release_refuses_a_build_until_what_it_carried_is_proven(tmp_path, monkeypatch):
+    """The record says so from before the first carried marker, through a stop after the documents,
+    one in the rerun and one between the refusal and the end of the carried markers, and is again one
+    an earlier release reads once nothing unproven is left."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    original = _doc_points(fake, gen1, DOC_A)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    at_marker: list[bool] = []
+    original_write = run_ingest.write_completion
+
+    def recording_write(client, settings, **kwargs):
+        if kwargs.get("carried_from"):
+            at_marker.append(_an_earlier_release_reads(_recorded(progress)))
+        return original_write(client, settings, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_ingest, "write_completion", recording_write)
+        _then(patched, run_ingest, "ensure_staging",
+              lambda: _spoil(fake.collections[_recorded(progress)["staging"]], DOC_A, "dense"))
+        _crash_before(patched, run_ingest, "data_seal")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(patched, corpus, progress)
+    assert at_marker == [False, False] and not _an_earlier_release_reads(_recorded(progress))
+    for stop in ("data_seal", "delete_carried_completions"):
+        with monkeypatch.context() as patched:
+            _crash_before(patched, run_ingest, stop)
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(patched, corpus, progress)
+        assert not _an_earlier_release_reads(_recorded(progress)), stop
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    held = _recorded(progress)
+    assert _an_earlier_release_reads(held) and fake.aliases[ALIAS] == gen1
+    assert _doc_points(fake, held["staging"], DOC_A) == original
+
+
+@pytest.mark.parametrize("stop", [None, "verify_staging_distribution", "verify_publication_receipt"])
+def test_a_build_whose_carried_documents_are_proven_has_a_record_an_earlier_release_reads(
+        tmp_path, monkeypatch, stop):
+    """Held before the switch; or stopped at the first check after the proof or right behind the
+    receipt, and held by the rerun."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    if stop:
+        with monkeypatch.context() as patched:
+            _crash_before(patched, run_ingest, stop)
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(patched, corpus, progress)
+        assert _an_earlier_release_reads(_recorded(progress))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    held = _recorded(progress)
+    assert fake.aliases[ALIAS] == gen1 and _an_earlier_release_reads(held)
+    _assert_carried(fake, held["staging"], DOC_A, gen1)
 
 
 @pytest.mark.parametrize("corpus_size", ["pair", "one"])
 @pytest.mark.parametrize("damage", ["text", "missing", "surplus"])
-def test_carry_refuses_cloned_points_that_do_not_verify(tmp_path, monkeypatch, damage, corpus_size):
-    """Seal guard bypassed: cloned points must verify against the ancestor marker on
-    both the batched and per-document paths, before any marker write."""
+def test_a_copied_document_that_does_not_verify_is_embedded_and_the_others_are_carried(
+        tmp_path, monkeypatch, damage, corpus_size):
+    """The copy of one document differs from its marker, on both the batched and the per-document
+    path: no marker is written for it, it is embedded, and the proof of the others, which reads
+    that document from live, still passes."""
     from rosetta.ingest import run_ingest
 
     published = _published_pair if corpus_size == "pair" else _published_one
     fake, corpus, progress = published(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
     original = _doc_points(fake, gen1, DOC_A)
-    points = fake.collections[gen1]
-    first = next(p for p in points if p.payload.get("doc_id") == DOC_A)
-    if damage == "text":
-        first.payload["text"] = "Corrupt stored text"
-    elif damage == "missing":
-        points.remove(first)
-    else:
-        points.append(first.model_copy(update={"id": "00000000-0000-4000-8000-0000000013a2"}))
-    _bypass_seal_guard(monkeypatch)
+    _then(monkeypatch, run_ingest, "_carry_ancestor",
+          lambda: _spoil(fake.collections[_recorded(progress)["staging"]], DOC_A, damage))
     written: list[tuple[str, str | None]] = []
     original_write = run_ingest.write_completion
 
@@ -5750,6 +5888,123 @@ def test_carry_refuses_cloned_points_that_do_not_verify(tmp_path, monkeypatch, d
     if corpus_size == "pair":
         assert (DOC_B, gen1) in written
         _assert_carried(fake, gen2, DOC_B, gen1)
+
+
+def _carried_world(own: int, theirs: int):
+    """Live holds three documents of three points, sealed in schema `theirs`; the new build took the
+    first two, gave the first another label, and holds a new version of the third. Returns the store and
+    the new build's data seal in schema `own` with the proof of what it took."""
+    import uuid
+
+    from rosetta.ingest.seal import Carried, data_seal
+
+    def point(rev, n, text="text", label="everyone"):
+        return models.Record(id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{rev}|{n}")), payload={
+            "source_rev": rev, "sha256": f"sha-{rev}", "text": f"{text} {n}", "access_label": label},
+            vector={"dense": [0.5, n + 0.25], "bm25": models.SparseVector(indices=[n, 7], values=[1.5, 0.75])})
+
+    fake = PublishFake()
+    fake.collections = {
+        "live": [point(rev, n) for rev in ("one", "two", "three") for n in range(3)],
+        "new": [point("one", n, label="team") for n in range(3)] + [point("two", n) for n in range(3)]
+        + [point("three-new", n, "new text") for n in range(4)],
+    }
+    binding = ["build", "alias", "live", "g", "c"]
+
+    def seal(collection, bound, schema, carried=None):
+        build_id, alias, physical, gen_fp, corpus_fp = bound
+        return data_seal(fake, collection, build_id=build_id, alias=alias, physical=physical, gen_fp=gen_fp,
+                         corpus_fp=corpus_fp, page_size=2, schema=schema, carried=carried)
+
+    sealed = {"schema": theirs, "data": seal("live", binding, theirs)}
+
+    def new_seal(revisions=("one", "two"), labels=None):
+        return seal("new", ["next", "alias", "new", "g", "c"], own, Carried(
+            "live", binding, sealed, frozenset(revisions), {"sha-one": "everyone"} if labels is None else labels))
+
+    return fake, new_seal, seal("new", ["next", "alias", "new", "g", "c"], own)
+
+
+@pytest.mark.parametrize(("own", "theirs"), [(1, 1), (2, 2), (1, 2), (2, 1)])
+def test_a_new_seal_is_made_only_when_everything_carried_is_what_live_sealed(own, theirs):
+    """One read of the new build gives its seal, the one it has without the proof, and the proof. Each
+    difference between a carried passage and the sealed one refuses it, and so does a passage of live
+    that was not carried and is no longer the sealed one, since the proof rests on all of them."""
+    from rosetta.ingest.seal import NotProven
+
+    fake, new_seal, plain = _carried_world(own, theirs)
+    assert new_seal() == plain
+
+    def edit(collection, rev, **changes):
+        points = fake.collections[collection]
+        at = next(i for i, p in enumerate(points) if p.payload["source_rev"] == rev)
+        payload = {**points[at].payload, **changes.pop("payload", {})}
+        points[at] = points[at].model_copy(update={"payload": payload, **changes})
+
+    first = {collection: list(points) for collection, points in fake.collections.items()}
+    one, live_three = fake.collections["new"][0], fake.collections["live"][6]
+    faults = {
+        "dense vector": lambda: edit("new", "one", vector={**one.vector, "dense": [0.5, 0.5]}),
+        "sparse value": lambda: edit("new", "two", vector={
+            **one.vector, "bm25": models.SparseVector(indices=[0, 7], values=[1.5, 0.5])}),
+        "text": lambda: edit("new", "two", payload={"text": "another"}),
+        "a field more": lambda: edit("new", "two", payload={"note": 1}),
+        "a relabelled passage": lambda: edit("new", "one", payload={"text": "another"}),
+        "missing": lambda: fake.collections["new"].pop(0),
+        "surplus": lambda: fake.collections["new"].append(
+            one.model_copy(update={"id": "00000000-0000-4000-8000-000000000001"})),
+        "an id of a passage not carried": lambda: fake.collections["new"].append(
+            one.model_copy(update={"id": live_three.id})),
+        "live lost a passage": lambda: fake.collections["live"].pop(6),
+        "live changed": lambda: edit("live", "three", payload={"text": "another"}),
+    }
+    for name, fault in faults.items():
+        fault()
+        with pytest.raises(NotProven):
+            pytest.fail(f"proven with: {name} {new_seal()}")
+        fake.collections.update({collection: list(points) for collection, points in first.items()})
+    for wrong in ({"revisions": ("one", "two", "three-new")}, {"labels": {}}, {"labels": {"sha-one": None}},
+                  {"labels": {"sha-one": "team"}}):
+        with pytest.raises(NotProven):
+            pytest.fail(f"proven with {wrong} {new_seal(**wrong)}")
+    assert new_seal() == plain
+
+
+def test_only_a_marker_written_for_this_build_makes_a_document_carried(tmp_path, monkeypatch):
+    """A copied control collection also holds live's own markers, some of them carried by the build
+    that made live: a document this build embedded itself is not proven against live."""
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.access_labels import AccessLabels
+
+    fake, _corpus, _progress = _published_pair(tmp_path, monkeypatch)
+    live = fake.aliases[ALIAS]
+
+    def carried(*markers):
+        fake.collections["staging__completions"] = [
+            SimpleNamespace(id=marker["doc_id"], payload=marker) for marker in markers]
+        return run_ingest._carried(fake, live, Settings(qdrant_collection="staging"), AccessLabels())
+
+    own = _marker("staging", "own", "s1", "rev-own", 1)
+    earlier = {**_marker("staging", "earlier", "s2", "rev-earlier", 1, target=live), "carried_from": "older"}
+    here = {**_marker("staging", "here", "s3", "rev-here", 1), "carried_from": live}
+    assert carried(own, earlier) is None
+    found = carried(own, earlier, here)
+    assert (found.live, found.revisions, found.labels) == (live, {"rev-here"}, {})
+    assert found.seal == _seal(fake, live)
+
+
+@pytest.mark.parametrize("damage", ["missing", "surplus"])
+def test_a_live_with_another_number_of_points_than_it_sealed_carries_nothing(tmp_path, monkeypatch, capsys, damage):
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    original = _doc_points(fake, gen1, DOC_A)
+    _spoil(fake.collections[gen1], DOC_A, damage)
+    parsed = _capture_parses(monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert sorted(parsed) == ["doc_a", "doc_b", "doc_c"]
+    assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == original
 
 
 @pytest.mark.parametrize("field, value", [
@@ -5829,14 +6084,13 @@ def test_record_only_drift_re_embeds_instead_of_carrying(tmp_path, monkeypatch, 
 def test_forced_attempt_keeps_its_build_forced_on_an_unforced_retry(tmp_path, monkeypatch):
     """A build whose attempt ran --reingest and was
     interrupted before any document ran is still forced when retried without
-    the flag, so nothing is carried (seal guard bypassed)."""
+    the flag, so nothing is carried."""
     import json
 
     from rosetta.ingest import run_ingest
     from rosetta.ingest.publish import publish_state_path
 
     _fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
-    _bypass_seal_guard(monkeypatch)
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     original_execute = run_ingest._execute
 
@@ -6641,12 +6895,15 @@ def test_a_text_that_only_one_peers_live_replica_holds_is_not_served_after_the_s
         tmp_path, monkeypatch, capsys, peer):
     """Peer 0 feeds the shard of that point, peer 2 feeds none. After the refresh every peer holds
     the same text for every point, and it is the published one: a wrong replica nobody fetched from
-    is gone, and one that everybody fetched from does not match live's seal, so nothing is carried."""
+    is gone, and of what everybody fetched the one document that does not verify is embedded."""
     fake, corpus, progress, reference, cluster = _copy_world(tmp_path, monkeypatch)
-    wrong = str(cluster.stored(fake.aliases[ALIAS], 0)[0].id)
+    point = cluster.stored(fake.aliases[ALIAS], 0)[0]
+    wrong, damaged = str(point.id), {DOC_A: "doc_a", DOC_B: "doc_b"}[point.payload["doc_id"]]
     cluster.other_text[(peer, wrong)] = "another text"
+    parsed = _capture_parses(monkeypatch)
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress) == 0
+    assert sorted(parsed) == ([damaged, "doc_c"] if peer == 0 else ["doc_c"])
     lines, _stage = _copy_lines(capsys.readouterr().err)
     assert [line["result"] for line in lines] == ["copied"]
     staging = fake.aliases[ALIAS]
@@ -6802,36 +7059,33 @@ def test_publish_state_refuses_a_field_whose_value_it_does_not_know(tmp_path, fi
         read_publish_state(progress, ALIAS)
 
 
-def test_the_publish_record_is_one_an_earlier_release_refuses_exactly_while_it_holds_a_guard_field(tmp_path):
-    """The record is written as the guarded version exactly while it holds a field an earlier
-    release must not ignore, and as the current version otherwise. It is read back with
-    the field; a record whose version and fields disagree, or whose field
-    is not `true`, is refused and left as it is."""
+@pytest.mark.parametrize("held,version", [
+    ({"uncopied": True}, 3), ({"deferred_optimizers": "auto"}, 3), ({"unproven_carry": True}, 4),
+    ({"uncopied": True, "deferred_optimizers": 2, "unproven_carry": True}, 4),
+])
+def test_the_publish_record_is_one_an_earlier_release_refuses_exactly_while_it_holds_a_guard_field(
+        tmp_path, held, version):
+    """The record is written as the version of the newest field an earlier release must not
+    ignore, and as version 2 without one. It is read back with its fields; a record whose version
+    and fields disagree, or whose field is not `true`, is refused and left as it is."""
     from dataclasses import replace
 
-    from rosetta.ingest.publish import (
-        PUBLISH_STATE_GUARD_FIELDS,
-        PUBLISH_STATE_GUARDED_VERSION,
-        publish_state_path,
-        read_publish_state,
-        write_publish_state,
-    )
+    from rosetta.ingest.publish import publish_state_path, read_publish_state, write_publish_state
 
-    assert PUBLISH_STATE_GUARDED_VERSION == 3 and "uncopied" in PUBLISH_STATE_GUARD_FIELDS
     progress = tmp_path / "inv.jsonl"
     path = publish_state_path(progress, ALIAS)
     attempt = build_attempt(ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
     write_publish_state(progress, attempt)
     plain = json.loads(path.read_text())
-    assert plain["version"] == 2 and not set(PUBLISH_STATE_GUARD_FIELDS) & set(plain)
-    attempt = replace(attempt, uncopied=True)
+    assert plain["version"] == 2 and not {"uncopied", "deferred_optimizers", "unproven_carry"} & set(plain)
+    attempt = replace(attempt, **held)
     write_publish_state(progress, attempt)
     guarded = json.loads(path.read_text())
-    assert guarded == {**plain, "version": 3, "uncopied": True}
+    assert guarded == {**plain, "version": version, **held}
     assert read_publish_state(progress, ALIAS) == attempt
-    for damaged in ({**guarded, "version": 2}, {**guarded, "version": 1}, {**plain, "version": 3},
-                    {**guarded, "uncopied": False}, {**guarded, "uncopied": 1},
-                    {**guarded, "uncopied": "true"}, {**guarded, "version": 4}):
+    others = [{**guarded, "version": other} for other in range(6) if other != version]
+    unknown = [{**guarded, field: value} for field in held for value in (False, 1.5, "true", None)]
+    for damaged in (*others, *unknown, {**plain, "version": version}):
         raw = json.dumps(damaged)
         path.write_text(raw)
         with pytest.raises(RuntimeError, match="publish state"):
@@ -7170,19 +7424,10 @@ def test_publish_state_refuses_a_restore_value_that_would_leave_the_optimizers_o
     """The recorded restore value is "auto" or a positive thread number, or absent; zero and
     anything else is refused, never read as a value to restore. The value is a guard field:
     a record that holds it is written as the version an earlier release refuses."""
-    from rosetta.ingest.publish import (
-        PUBLISH_STATE_GUARD_FIELDS,
-        publish_state_path,
-        read_publish_state,
-        write_publish_state,
-    )
+    from rosetta.ingest.publish import publish_state_path, read_publish_state, write_publish_state
 
     progress = tmp_path / "inv.jsonl"
-    write_publish_state(progress, build_attempt(ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12))
     path = publish_state_path(progress, ALIAS)
-    state = json.loads(path.read_text())
-    assert "deferred_optimizers" not in state and state["version"] == 2
-    assert "deferred_optimizers" in PUBLISH_STATE_GUARD_FIELDS
     for kept in ("auto", 3):
         write_publish_state(progress, build_attempt(ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12,
                                                     deferred_optimizers=kept))
@@ -7668,9 +7913,9 @@ def test_carry_refuses_when_the_contract_moves_after_planning(tmp_path, monkeypa
 
 @pytest.mark.parametrize("case", ["unsealed_live", "unreadable_seal"])
 def test_carry_needs_a_readable_live_content_seal(tmp_path, monkeypatch, case):
-    """A live build without a content seal, or a seal scan that fails,
-    disables carry for the build (every document re-embeds); it never fails
-    the publication."""
+    """A live build without a content seal, or with one this release cannot
+    read, disables carry for the build (every document re-embeds); it never
+    fails the publication."""
     from rosetta.ingest import publish, run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
@@ -7682,12 +7927,12 @@ def test_carry_needs_a_readable_live_content_seal(tmp_path, monkeypatch, case):
         receipt.payload["build_schema"] = 1
         for key in ("content_seal", "source_catalog"):
             receipt.payload.pop(key, None)
-        assert publish.clone_matches_live_seal(fake, gen1, gen1) is False
+        assert publish.sealed_content(fake, gen1) is None
     else:
         def broken(*args, **kwargs):
-            raise ValueError("incomplete content seal projection")
+            raise ValueError("unsupported content seal")
 
-        monkeypatch.setattr(run_ingest, "clone_matches_live_seal", broken)
+        monkeypatch.setattr(run_ingest, "sealed_content", broken)
     parsed = _capture_parses(monkeypatch)
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     assert _run_main(monkeypatch, corpus, progress) == 0
@@ -8304,15 +8549,15 @@ def test_an_unknown_live_form_never_starts_a_build(tmp_path, monkeypatch, capsys
 
 
 def test_with_carry_off_a_key_only_build_re_embeds_every_document(tmp_path, monkeypatch):
-    """Carry has its own conditions (a sealed live whose clone matches its seal, among
-    others). When one fails, the build the key starts parses and embeds every document."""
+    """Carry has its own conditions (a sealed live, among others). When one fails, the build the
+    key starts parses and embeds every document."""
     from rosetta.ingest import run_ingest
 
     monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake)
     gen1 = fake.aliases[ALIAS]
     parsed = _capture_parses(monkeypatch)
-    monkeypatch.setattr(run_ingest, "clone_matches_live_seal", lambda *a, **k: False)
+    monkeypatch.setattr(run_ingest, "sealed_content", lambda *a, **k: None)
     monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
     assert _run_main(monkeypatch, corpus, progress) == 0
     gen2 = fake.aliases[ALIAS]
@@ -9224,6 +9469,40 @@ def test_a_changed_access_label_builds_a_carried_generation_that_differs_in_the_
     assert fake.aliases[ALIAS] == gen2
 
 
+@pytest.mark.parametrize("before_the_field", [False, True])
+def test_a_relabelled_document_is_carried_only_while_the_rest_of_it_is_what_live_sealed(
+        tmp_path, monkeypatch, before_the_field):
+    """The proof of a carried document puts back the label live holds, or none where live was written
+    before labels: the label is all that may differ."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import sealed_content
+    from rosetta.ingest.seal import data_seal
+
+    fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[everyone]\nfirst\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    if before_the_field:
+        for point in fake.collections[gen1]:
+            del point.payload["access_label"]
+        (build_id, alias, physical, gen_fp, corpus_fp), seal = sealed_content(fake, gen1)
+        seal["data"] = data_seal(fake, gen1, build_id=build_id, alias=alias, physical=physical, gen_fp=gen_fp,
+                                 corpus_fp=corpus_fp)
+        _seal(fake, gen1).update(seal)
+    parsed = _capture_parses(monkeypatch)
+    (corpus / "access-labels.conf").write_text("[team-b]\nfirst\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert parsed == [] and _labels(fake, gen2) == {DOC_A: "team-b", DOC_B: "team-b", DOC_C: "everyone"}
+    for doc in (DOC_A, DOC_B, DOC_C):
+        _assert_carried(fake, gen2, doc, gen1)
+    (corpus / "access-labels.conf").write_text("[team-c]\nfirst\n")
+    _then(monkeypatch, run_ingest, "ensure_staging", lambda: parsed or _spoil(
+        fake.collections[_recorded(progress)["staging"]], DOC_A, "sparse"))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert len(parsed) == 3, "the damaged copy is refused with its new label too"
+    assert _labels(fake, fake.aliases[ALIAS]) == {DOC_A: "team-c", DOC_B: "team-c", DOC_C: "everyone"}
+
+
 def test_a_lost_labels_file_refuses_and_an_empty_one_opens_every_document(tmp_path, monkeypatch):
     """A corpus without the file never turns labelled documents into `everyone` in silence."""
     fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[team-a]\nfirst\n")
@@ -9578,7 +9857,7 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _two_doc_corpus(corpus)
     build = ["scan", "identity", "resolve", "copy", "carry_seal", "preflight", "plan"]
-    publish = ["access_labels", "index_build", "gates", "verify", "catalog", "seal"]
+    publish = ["access_labels", "index_build", "seal", "gates", "verify", "catalog", "receipt"]
     expected = {
         "full_ingest": [*build, "documents", "migration", *publish, "swap"],
         "publish_add_one": [*build, "carry_markers", "documents", *publish, "snapshot", "swap"],

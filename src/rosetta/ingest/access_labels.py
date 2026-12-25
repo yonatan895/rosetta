@@ -154,20 +154,32 @@ def _condition(key: str, values: list[str]) -> models.FieldCondition:
     return models.FieldCondition(key=key, match=models.MatchAny(any=values))
 
 
-def _differs(client: QdrantReader, collection: str, label: str, shas: list[str]) -> bool:
-    """Whether one of these documents has a chunk without `label`."""
+def _differs(client: QdrantReader, collection: str, label: str, shas: list[str]) -> list[models.Record]:
+    """A chunk of one of these documents without `label`, with the label it has; empty when none is."""
     points, _ = client.scroll(
         collection,
         scroll_filter=models.Filter(must=[_condition("sha256", shas)], must_not=[_condition(FIELD, [label])]),
         limit=1,
-        with_payload=False,
+        with_payload=[FIELD],
     )
-    return bool(points)
+    return points
 
 
 def differ(client: QdrantReader, collection: str, labels: AccessLabels) -> bool:
     """Whether a walked document has a chunk in `collection` without the label it has now."""
     return any(_differs(client, collection, label, shas) for label, shas in labels.groups().items())
+
+
+def replaced(client: QdrantReader, live: str, labels: AccessLabels) -> dict[str, str | None]:
+    """The label `live` holds for each walked document that has another one now, by the document's
+    SHA-256; None for chunks written before the field."""
+    held: dict[str, str | None] = {}
+    for label, shas in labels.groups().items():
+        if _differs(client, live, label, shas):
+            for sha in shas:
+                for point in _differs(client, live, label, [sha]):
+                    held[sha] = (point.payload or {}).get(FIELD)
+    return held
 
 
 def require_file(client: QdrantReader, live: str, labels: AccessLabels) -> None:

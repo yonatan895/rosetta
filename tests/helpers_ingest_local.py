@@ -49,7 +49,7 @@ def build_attempt(alias: str, staging: str, gen_fp: str, corpus_fp: str, **field
     return replace(BuildAttempt(
         alias=alias, staging=staging, gen_fp=gen_fp, corpus_fp=corpus_fp, build_id=str(uuid.uuid4()),
         previous=None, forced=True, retire_docs=None, retire_plan=None, dense_reuse=None,
-        server_copy=False, uncopied=False, deferred_optimizers=None,
+        server_copy=False, uncopied=False, deferred_optimizers=None, unproven_carry=False,
     ), **fields)
 
 
@@ -176,6 +176,10 @@ class PointStore:
                     else models.CollectionStatus.GREEN),
             points_count=len(self.collections.get(self._physical(name), [])),
         )
+
+    def count(self, name, *, exact=True):
+        assert exact, "the reported number of points is an estimate while a server optimizes"
+        return SimpleNamespace(count=len(self.collections[self._physical(name)]))
 
     def create_collection(self, name, **kwargs):
         self.collections.setdefault(name, [])

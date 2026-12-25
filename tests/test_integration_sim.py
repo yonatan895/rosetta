@@ -784,7 +784,7 @@ def test_the_text_phrase_index_on_the_pinned_server(
 
 @pytest.mark.parametrize(("dim", "streams"), [(32, 1), (1024, 1), (4096, 1), (32, 3)])
 def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim, streams):
-    """Premise of the carry seal guard: Qdrant normalises COSINE vectors on insert, yet a
+    """Premise of the proof of what was carried: Qdrant normalises COSINE vectors on insert, yet a
     points-API clone, chained twice, must read back bit-identical on the pinned image, also
     when copy streams copy its pages in worker processes (at the 1 MiB request floor, so each
     page is written in several requests)."""
@@ -841,7 +841,7 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim, stre
         assert len(first) == count
         differing = sum(1 for pid, vec in first.items() if second[pid] != vec or third[pid] != vec)
         assert differing == 0, f"{differing} of {count} points changed bits across the clone"
-        # The carry guard's own computation: each copy under the source's binding.
+        # As the proof computes it: each copy under the source's binding.
         digests = {data_seal(client, n, build_id="b" * 32, alias="alias", physical=names[0],
                              gen_fp="g" * 16, corpus_fp="c" * 12)["sha256"] for n in names}
         assert len(digests) == 1

@@ -35,7 +35,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, NamedTuple, Self, TypedDict, Unpack
 
@@ -162,7 +162,6 @@ from rosetta.ingest.publish import (
     catalog_retirement_approvals,
     clear_forced_record,
     clear_publish_state,
-    clone_matches_live_seal,
     commit_retired_inventory,
     corpus_fingerprint,
     defer_optimizers,
@@ -180,6 +179,7 @@ from rosetta.ingest.publish import (
     read_publish_state,
     resolve_publish_staging,
     restore_optimizers,
+    sealed_content,
     verify_all_complete,
     verify_build_catalog,
     verify_publication_receipt,
@@ -221,6 +221,7 @@ from rosetta.ingest.representation import (
     require_attested_revision,
 )
 from rosetta.ingest.rules_version import extraction_rules_version
+from rosetta.ingest.seal import Carried, NotProven, data_seal
 from rosetta.ingest.text_doc import TextDocument, read_header, read_text_document
 from rosetta.ingest.walk import is_text_document
 from rosetta.logs import configure_logging, error_type
@@ -388,6 +389,11 @@ class _StagingBuild:
 
 
 EMPTY_DOCUMENT_MESSAGE = "document produced zero chunks; nothing published"
+# Fixed text, no upstream detail.
+CARRY_NOT_PROVEN = (
+    "the passages taken from the serving generation are not the ones it sealed; nothing was switched and "
+    "no collection was deleted: run the ingest again, it embeds those documents"
+)
 
 DOC_ID_HIDDEN_CODE = "doc_id_hidden_characters"
 
@@ -2585,6 +2591,7 @@ class _BuildChanges(TypedDict, total=False):
     server_copy: bool
     uncopied: bool
     deferred_optimizers: int | str | None
+    unproven_carry: bool
 
 
 @dataclass
@@ -2704,31 +2711,29 @@ def _carry_contract_gate(
 
 
 def _carry_ancestor(
-    client: QdrantReader,
+    client: QdrantPoints,
     staging_settings: Settings,
     *,
     live: str | None,
     mode: str,
     forced: bool,
 ) -> str | None:
-    """Run-level carry clauses 1-3 plus the seal guard (issue #1372), decided
-    once per build under the publish lock: never for a build any attempt ran
-    forced, never without a live ancestor or for a fresh or sealed staging,
-    and only when the staging data still equals live's sealed content (the
-    clone's points, payloads and vectors, under live's own build binding).
-    The ancestor is live pinned by the sidecar's `previous`. Retirement-only
-    builds may carry (#1372 maintainer decision 2026-11-25); excluding them would
-    be one more condition here. A resumed staging whose data an earlier
-    attempt already changed fails the guard: its carries were written before
-    that attempt's execution and skip as ordinary staging-bound markers."""
+    """Run-level carry clauses 1-3, decided once per attempt under the publish
+    lock: never for a build any attempt ran forced, never without a live
+    ancestor or for a fresh or sealed staging, and only when live has a content
+    seal and staging holds as many points as it covers. That the points carried
+    are the sealed ones, vectors included, is proven when the new seal is made
+    (_carried). The ancestor is live pinned by the sidecar's `previous`.
+    Retirement-only builds may carry; excluding them would be one more condition
+    here. A resumed staging to which an earlier attempt added points fails the
+    count: its carries were written before that attempt's execution and skip as
+    ordinary staging-bound markers."""
     if forced or live is None or mode not in ("cloned", "reused", "repaired"):
         return None
     staging = staging_settings.qdrant_collection
     try:
-        matches = clone_matches_live_seal(
-            client, live, staging, page_size=staging_settings.ingest_scan_page_size,
-            readers=seal_readers(staging_settings),
-        )
+        content = sealed_content(client, live)
+        matches = content is not None and client.count(staging, exact=True).count == content[1]["data"]["count"]
     except (RuntimeError, ValueError, TypeError):
         matches = False  # an unreadable live receipt disables carry, never the build
     if not matches:
@@ -2745,6 +2750,24 @@ def _carry_ancestor(
         )
         return None
     return live
+
+
+def _carried(
+    client: QdrantReader, live: str | None, staging_settings: Settings, labels: access_labels.AccessLabels
+) -> Carried | None:
+    """What staging holds from live by carried markers, for the proof the new seal waits for; None
+    when nothing was carried."""
+    if live is None:
+        return None
+    markers = prefetch_completions(client, staging_settings).markers_by_doc
+    revisions = frozenset(marker.source_rev for of_document in markers.values() for marker in of_document
+                          if marker.carried_from and marker.target_collection == staging_settings.qdrant_collection)
+    if not revisions:
+        return None
+    content = sealed_content(client, live)
+    if content is None:
+        raise NotProven
+    return Carried(live, *content, revisions, access_labels.replaced(client, live, labels))
 
 
 def _commit_migration_representation(
@@ -2888,7 +2911,8 @@ def _run_publish(
     try:
         # Under the target lock: no other publisher of this alias is alive, of any release.
         with _parse_tmp_in_use(settings.ingest_parse_tmp_dir):
-            return _run_publish_locked(
+            publish = partial(
+                _run_publish_locked,
                 src,
                 progress,
                 workers,
@@ -2905,6 +2929,13 @@ def _run_publish(
                 access=labels,
                 authorize_from_catalog=authorize_from_catalog,
             )
+            try:
+                return publish()
+            except NotProven:
+                # What the next run would do with this build, done at once: another run may come
+                # with other files, which refuses a build that is not finished.
+                log.warning(json.dumps({"action": "carry", "result": "refused", "reason": "seal"}))
+                return publish()
     finally:
         release_run_lock(target_lock)
 
@@ -3580,10 +3611,11 @@ def _build_and_cut_over(
         state if state is not None else BuildAttempt(
             alias=alias, staging=staging, gen_fp=gen_fp, corpus_fp=corp_fp, build_id=build_id, previous=live,
             forced=forced, retire_docs=None, retire_plan=None, dense_reuse=reuse_state,
-            server_copy=False, uncopied=False, deferred_optimizers=None,
+            server_copy=False, uncopied=False, deferred_optimizers=None, unproven_carry=False,
         ),
         forced=forced, retire_docs=tuple(retire_docs or ()), retire_plan=retire_plan,
         uncopied=state is not None and state.uncopied and not sealed,
+        unproven_carry=state is not None and state.unproven_carry,
     ))
 
     @cache
@@ -3608,6 +3640,15 @@ def _build_and_cut_over(
 
     def mark_server_copy(started: bool) -> None:
         record.write(server_copy=started)
+
+    def revoke_carries() -> None:
+        """Every carried document is embedded by the next plan: its marker replaced the one the copy
+        brought, so none is left to carry it by."""
+        dropped = delete_carried_completions(client, staging_settings)
+        if dropped:
+            log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
+        if record.state.unproven_carry:
+            record.write(unproven_carry=False)
 
     # Every bulk copy into this staging (the staging copy, its points-API fallbacks, the
     # finishing of an interrupted copy) runs the step before its first write; the build
@@ -3653,9 +3694,7 @@ def _build_and_cut_over(
                 # A forced build re-embeds what an earlier unforced attempt of
                 # it carried (issue #1372): drop those markers before planning,
                 # so no later attempt, forced or not, can skip over them.
-                dropped = delete_carried_completions(client, staging_settings)
-                if dropped:
-                    log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
+                revoke_carries()
             if state is not None:  # a new build decided above, before its first record
                 decision = _dense_reuse_attempt(
                     client, settings, staging_settings, record=record, wants_reuse=wants_reuse, live=live,
@@ -3673,6 +3712,8 @@ def _build_and_cut_over(
                                    on_revoke=lambda: None, takes=False)
             carry_from = _carry_ancestor(client, staging_settings, live=live, mode=mode, forced=forced)
             carry_stage.count(carry=carry_from is not None)
+            if carry_from is not None:
+                record.write(unproven_carry=True)  # before the first carried marker
         log.info(
             json.dumps(
                 {
@@ -3737,6 +3778,21 @@ def _build_and_cut_over(
             # The build's writes are over. Whatever the key says now, a staging a run ever
             # turned off is restored and fully built on every peer before anything certifies it.
             build_indexes()
+        # Before every check that reads the passages: one that was damaged in live would stop each
+        # run at that check, short of the proof that takes it out of the build.
+        with stage_timing.stage("seal", collection=staging):
+            try:
+                sealed_data = data_seal(
+                    client, staging, build_id=build_id, alias=alias, physical=staging, gen_fp=gen_fp,
+                    corpus_fp=corp_fp, page_size=staging_settings.ingest_scan_page_size,
+                    readers=seal_readers(staging_settings), schema=staging_settings.ingest_seal_schema,
+                    carried=_carried(client, live, staging_settings, res.access),
+                )
+            except NotProven:
+                revoke_carries()
+                raise NotProven(CARRY_NOT_PROVEN) from None
+        if record.state.unproven_carry:
+            record.write(unproven_carry=False)
     with stage_timing.stage("gates", collection=staging):
         dist_problems = verify_staging_distribution(client, staging_settings)
         if dist_problems:
@@ -3833,7 +3889,7 @@ def _build_and_cut_over(
                     f"staging {staging!r} source catalog did not read back — alias untouched, "
                     f"{live!r} still live."
                 )
-        with stage_timing.stage("seal", collection=staging):
+        with stage_timing.stage("receipt", collection=staging):
             # Remove only staging copies of the ancestor's publication receipt.
             # The new receipt seals this exact pair; retries verify it read-only.
             delete_publication_metadata(
@@ -3846,6 +3902,7 @@ def _build_and_cut_over(
                 client, controls, staging_settings,
                 gen_fp=gen_fp, corpus_fp=corp_fp, build_id=build_id, logical_alias=alias,
                 source_catalog=built,
+                data=sealed_data,
                 dense_reuse=_dense_reuse_receipt(
                     client, live=live, reuse_state=reuse_state, forced=forced, decision=decision,
                     totals=dense_reuse.build_totals(counts_path, build_id),

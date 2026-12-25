@@ -13,7 +13,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -96,13 +96,13 @@ def is_staging_name(collection: str, name: str) -> bool:
 
 
 PUBLISH_STATE_VERSION = 2
-# One rule for the record's version (docs/ingest.md#publish-state-version): a record is written
-# as PUBLISH_STATE_GUARDED_VERSION exactly while it holds a field of PUBLISH_STATE_GUARD_FIELDS,
-# a field an earlier release must not ignore, and as PUBLISH_STATE_VERSION otherwise. A release
-# from before such a field knows no guarded version and refuses the record ("unrecognized
-# publish state"). Each field is additive, has its own name and leaves the record as soon as
-# its hazard is over, so the record is again one that every release resumes.
-PUBLISH_STATE_GUARDED_VERSION = 3
+# One rule for the record's version (docs/ingest.md#publish-state-version): while a record holds
+# a field an earlier release must not ignore, it is written as the highest version that
+# PUBLISH_STATE_GUARDS gives its fields, and as PUBLISH_STATE_VERSION otherwise. A release from
+# before such a field does not know that version and refuses the record ("unrecognized publish
+# state"). Each field is additive, has its own name and leaves the record as soon as its hazard
+# is over, so the record is again one that every release resumes. A new field takes a new
+# version: a release refuses a version, never a field it does not know.
 # The staging was created without a copy of live's points (RebuildCopy) and is not sealed yet:
 # a release that takes every staging for a copy of live would commit it without a served
 # document the corpus lacks.
@@ -111,7 +111,18 @@ UNCOPIED_FIELD = "uncopied"
 # restore_optimizers sets back (docs/ingest.md#deferred-optimizers). A release that does not
 # know it has no restore step and would seal a generation that never indexes.
 DEFERRED_OPTIMIZERS_FIELD = "deferred_optimizers"
-PUBLISH_STATE_GUARD_FIELDS: tuple[str, ...] = (UNCOPIED_FIELD, DEFERRED_OPTIMIZERS_FIELD)
+# Documents may be carried from live and are not proven yet: that comes with the read of the new
+# seal (seal.Carried). A release that proves the copy first takes every carried marker as proven.
+UNPROVEN_CARRY_FIELD = "unproven_carry"
+PUBLISH_STATE_GUARDS: dict[str, int] = {
+    UNCOPIED_FIELD: 3, DEFERRED_OPTIMIZERS_FIELD: 3, UNPROVEN_CARRY_FIELD: 4,
+}
+
+
+def _state_version(fields: Iterable[str]) -> int:
+    return max((PUBLISH_STATE_GUARDS.get(field, 0) for field in fields), default=0) or PUBLISH_STATE_VERSION
+
+
 # The publish state's optional `server_copy` field: a server-side staging copy was started
 # and is not yet proven (rosetta.ingest.server_copy); absent at every other time.
 SERVER_COPY_MARK = "started"
@@ -167,6 +178,8 @@ class BuildAttempt:
     # DEFERRED_OPTIMIZERS_FIELD: from before the request that turns the staging's optimizers off
     # until a run has seen the staging built again.
     deferred_optimizers: int | str | None
+    # UNPROVEN_CARRY_FIELD: from before the first carried marker until what was carried is proven.
+    unproven_carry: bool
 
     @property
     def old_format(self) -> bool:
@@ -183,6 +196,7 @@ def write_publish_state(progress: Path, state: BuildAttempt) -> None:
         "server_copy": SERVER_COPY_MARK if state.server_copy else None,
         UNCOPIED_FIELD: state.uncopied or None,
         DEFERRED_OPTIMIZERS_FIELD: state.deferred_optimizers,
+        UNPROVEN_CARRY_FIELD: state.unproven_carry or None,
         "retire_docs": state.retire_docs,
         "retire_plan": None if state.retire_plan is None else {
             doc_id: {key: sorted(value) if isinstance(value, (set, frozenset)) else value
@@ -190,9 +204,9 @@ def write_publish_state(progress: Path, state: BuildAttempt) -> None:
             for doc_id, entry in state.retire_plan.items()
         },
     }
-    guarded = any(optional[field] is not None for field in PUBLISH_STATE_GUARD_FIELDS)
+    held = {field: value for field, value in optional.items() if value is not None}
     tmp.write_text(json.dumps({
-        "version": PUBLISH_STATE_GUARDED_VERSION if guarded else PUBLISH_STATE_VERSION,
+        "version": _state_version(held),
         "build_id": canonical_build_id(state.build_id),
         "previous": state.previous,
         "alias": state.alias,
@@ -200,7 +214,7 @@ def write_publish_state(progress: Path, state: BuildAttempt) -> None:
         "gen_fp": state.gen_fp,
         "corpus_fp": state.corpus_fp,
         "forced": state.forced,
-        **{field: value for field, value in optional.items() if value is not None},
+        **held,
     }, sort_keys=True), encoding="utf-8")
     tmp.replace(path)
 
@@ -285,9 +299,7 @@ def read_publish_state(progress: Path, alias: str) -> BuildAttempt | None:
     if (
         not isinstance(state, dict)
         or type(state.get("version")) is not int
-        or state.get("version") not in (1, PUBLISH_STATE_VERSION, PUBLISH_STATE_GUARDED_VERSION)
-        or (state["version"] == PUBLISH_STATE_GUARDED_VERSION)
-        != any(field in state for field in PUBLISH_STATE_GUARD_FIELDS)
+        or (PUBLISH_STATE_VERSION if state["version"] == 1 else state["version"]) != _state_version(state)
         or state.get("alias") != alias
         or not isinstance(state.get("staging"), str)
         or not state["staging"]
@@ -313,6 +325,7 @@ def read_publish_state(progress: Path, alias: str) -> BuildAttempt | None:
         ("forced", "forced flag", lambda value: type(value) is bool),
         ("dense_reuse", "dense reuse state", lambda value: value in ("on", "revoking", "off")),
         (UNCOPIED_FIELD, "uncopied mark", lambda value: value is True),
+        (UNPROVEN_CARRY_FIELD, "unproven carry mark", lambda value: value is True),
         ("server_copy", "server copy mark", lambda value: value == SERVER_COPY_MARK),
         (DEFERRED_OPTIMIZERS_FIELD, "deferred optimizers record", _is_restorable_threads),
     ):
@@ -343,6 +356,7 @@ def read_publish_state(progress: Path, alias: str) -> BuildAttempt | None:
         server_copy="server_copy" in state,
         uncopied=UNCOPIED_FIELD in state,
         deferred_optimizers=state.get(DEFERRED_OPTIMIZERS_FIELD),
+        unproven_carry=UNPROVEN_CARRY_FIELD in state,
     )
 
 
@@ -492,10 +506,12 @@ def write_publication_metadata(
     build_id: str,
     logical_alias: str,
     source_catalog: dict,
+    data: dict,
     dense_reuse: dict | None = None,
 ) -> dict:
-    """Write the receipt (fingerprints, build binding, source catalog and a freshly
-    captured content seal) to `completions_collection`. Returns the seal for readback.
+    """Write the receipt (fingerprints, build binding, source catalog and the content seal: `data`,
+    the build's `data_seal` in the configured schema, and its freshly read control records) to
+    `completions_collection`. Returns the seal for readback.
     `dense_reuse`, when given, is recorded as the receipt's object of that name (a build that
     took stored dense vectors: docs/ingest.md#dense-reuse); the key is absent otherwise."""
     from qdrant_client import models
@@ -520,7 +536,8 @@ def write_publication_metadata(
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=settings.ingest_scan_page_size,
         readers=seal_readers(settings),
-        schema=settings.ingest_seal_schema,  # the only place the key is read: a new seal
+        schema=settings.ingest_seal_schema,
+        data=data,
     )
     # Deep copies: a transport mutating the payload must not alias the returned seal.
     build_fields = {
@@ -634,28 +651,15 @@ def verify_publication_seal(
     return True
 
 
-def clone_matches_live_seal(
-    client: QdrantReader, live: str, staging: str, *, page_size: int = DEFAULT_SEAL_PAGE_SIZE,
-    readers: PageWorkers | None = None,
-) -> bool:
-    """Carry guard: True only when `staging` holds exactly the data live's receipt
-    sealed, computed in the schema of live's seal whatever a new seal would be written in;
-    False when live is unsealed. A points-API clone reads vectors back
-    bit-identical on the pinned Qdrant, so a fresh clone of an untouched live passes."""
-    from rosetta.ingest.seal import data_seal
-
-    controls = completion_collection_for(live)
+def sealed_content(client: QdrantReader, collection: str) -> tuple[list[str], dict] | None:
+    """What `collection`'s receipt says of its content: the binding its seal was made with and the
+    seal; None when it is unsealed. Raises for a receipt or a seal schema this release does not know."""
+    controls = completion_collection_for(collection)
     payload = read_publication_record(client, controls)
-    if payload is None or not isinstance(payload.get("content_seal"), dict):
-        return False
-    binding = decode_build_binding(payload, controls)
-    observed = data_seal(
-        client, staging, build_id=binding.build_id, alias=binding.alias, physical=binding.physical,
-        gen_fp=binding.gen_fp, corpus_fp=binding.corpus_fp, page_size=page_size,
-        readers=readers,
-        schema=payload["content_seal"]["schema"],
-    )
-    return observed == payload["content_seal"].get("data")
+    if payload is None or "content_seal" not in payload:
+        return None
+    build = decode_build_binding(payload, controls)
+    return [build.build_id, build.alias, build.physical, build.gen_fp, build.corpus_fp], payload["content_seal"]
 
 
 # Seconds between collection status reads while the switch waits for index building.
@@ -1150,13 +1154,13 @@ def finish_interrupted_copy(
     client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
 ) -> None:
     """Before `ensure_staging` on a rerun of a recorded unforced build (the caller's word):
-    finish in place the data copy an interrupted attempt left in staging, so the carry guard
-    can find live's sealed content there. Acts only on the staging `ensure_staging` would then
-    repair (it exists, holds no build binding and no manifest of its own, and live has one)
-    and only when that staging is provably part of a copy of live: no sign of an ingest write
-    in its control collection and every staging point id one of live's. Anything else leaves
-    staging as found and the run goes on as before (the carry guard then refuses and every
-    document is re-embedded). An error while establishing that proof or finishing the copy
+    finish in place the data copy an interrupted attempt left in staging, so that documents can
+    still be carried. Acts only on the staging `ensure_staging` would then repair (it exists,
+    holds no build binding and no manifest of its own, and live has one) and only when that
+    staging is provably part of a copy of live: no sign of an ingest write in its control
+    collection and every staging point id one of live's. Anything else leaves staging as found:
+    with another number of points than live sealed nothing is carried, else the proof decides
+    (seal.Carried). An error while establishing that it is part of a copy, or finishing the copy,
     fails the run with INTERRUPTED_COPY_FAILED, the leftover as it is, so the next rerun
     finishes it; the reads that decide whether there is such a staging at all are
     ensure_staging's own and fail as they do there. It never creates or deletes a collection."""
