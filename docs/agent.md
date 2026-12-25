@@ -4413,33 +4413,11 @@ events as documented.
 <a id="turn-facts"></a>
 ## The facts of a turn
 
-**Decision owner:** `TurnFacts` in `agent/app.py`. **Evidence:** the turn tests in
-[telemetry privacy](../tests/test_telemetry_privacy.py).
+`TurnFacts` in `agent/app.py` holds what the entry checks established about a turn: the model, the user's groups, whose model key is used, the corpus build, the user's own text, the chat and its origin, live reads earlier in it, the tools the user may use, the answer level, and whether research mode runs.
 
-What the entry checks decide about an answered turn is one frozen object, made once and handed on as
-an argument. No fact has a default and none can be changed, so a check that has not run, or a
-misspelled fact, is an error in mypy and at run time, never a silent "no". No key is in it; the
-groups, the audit tag, the question and the model's settings are left out of its text form.
+It is made once, after the route's checks of model, mode, key and serving gate, and handed on as an argument that nothing can change. No field has a default, so a check that was not made is an error and never a silent "no". Whatever reads a source, answers or records takes it. Python cannot forbid a second place that makes one: adding one changes this boundary.
 
-| Fact | Established by |
-|---|---|
-| `model` | `_choose_model`: the id is served (`model_not_served`), and the model's own slot is held |
-| `groups` | `_user_groups`: the [signed statement](#user-groups), checked against the exact body while it is read. Empty on `/v1/answer` |
-| `key_class` | `model_credential` through [the caller's key](#caller-model-keys): whose key the turn's calls carry, after `_require_reasoning_model` |
-| `build` | `serving_settings`: the serving gate held for this corpus build |
-| `question` | the turn's validation: the user's own text, for the feedback record alone |
-| `chat` | `_chat_mark`: what the caller stated of the [chat](#temporary-chats); `None` on `/v1/answer` |
-| `observed_before` | `_observed_before`: a source reading carried in the chat's history or summary |
-| `tools` | `require_tool_research`, or `level_tools` at an [answer level](#answer-levels): the audit tag of the gate that opened (`live_state.entry_tag`), whether the tool-research stage runs, and the tools the user may use in it |
-| `level`, `research_mode` | `_chat_response`: the answer level the request names, and whether research mode's stage runs |
-
-Before the checks have run there is no turn to use: `_answer_response` and `_chat_response` are the
-only code that makes one, each after its route's model, mode, key and serving-gate checks, and
-everything that reads a source, answers or records takes it as an argument. Only the bound on the text
-to embed is checked after it. A test drives the refusals and finds that none made a turn. Python cannot forbid another caller of the constructor;
-a new one is a change of this boundary. A state of play makes none: it retrieves, reads and records
-nothing. The facts permit no source by themselves: `_permitted` still asks the user's groups where a
-source is called. What a turn does later (a source was read, a stage's counts) is on `_RequestSpan`.
+The facts alone permit no source: [the user's groups](#tool-groups) are still asked before each call. What a turn does later stands on `_RequestSpan`.
 
 <a id="user-groups"></a>
 ## User groups
