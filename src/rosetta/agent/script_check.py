@@ -192,7 +192,7 @@ class _Jcl:
         """The end of the in-stream data that the statement just read opens; None when it opens
         none. "" stands for DD * without DLM, which a // ends too."""
         statement = self.statement
-        if statement is None or statement.more:
+        if statement is None or statement.more or statement.remark:
             return None
         data = statement.operation == "XMIT"
         if statement.operation == "DD":
@@ -204,7 +204,7 @@ class _Jcl:
             return None
         named = _DLM_RE.search(statement.operand)
         if named is not None:
-            return (named[1] or named[2]).replace("''", "'")
+            return named[1].replace("''", "'").replace("&&", "&") if named[1] else named[2]
         return "/*" if data else ""
 
     def _take(self, statement: _Statement, text: str, start: int, number: int) -> None:

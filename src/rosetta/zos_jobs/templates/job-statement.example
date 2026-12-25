@@ -50,6 +50,8 @@
 //*           program, and its user's task ends with that.
 //* MSGLEVEL  (1,1) is required if results are read from the spool: a
 //*           program's return code is the one in the job log.
+//* TIME      processor time of the whole job, as in TIME=(1,0). The
+//*           steps of a program in JCL have no other limit.
 //* COND      must not be there: it could end a run before its result
 //*           is written down.
 //* CLASS     better one of its own with one initiator and a short

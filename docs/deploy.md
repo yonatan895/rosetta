@@ -2703,6 +2703,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
    line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
    With `results: spool` it must say `MSGLEVEL=(1,1)`, or the deployment refuses it: the return codes are read from the job's log.
+   With `jcl` in `languages` let it say `TIME` too: the steps of such a program have no limit of their own.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
@@ -2711,7 +2712,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`, `[hlasm]` or `[rexx, hlasm]`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written on this system: a list of `rexx`, `hlasm` and `jcl`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
