@@ -105,7 +105,7 @@
   - **Content & feedback boundary (D6):** `TYPE A` text (`latin-1` default), trailing-blank strip, 256 KiB cap (head/tail windowing for job logs with open-key redaction), screened and delimited as `[z/OS observation]`. Product code never writes read content to logs, traces, Qdrant or feedback (`_record_feedback` suppressed and `Answer reference:` omitted on observation turns/histories; `STATE_OF_PLAY_ZOS_STRIP_ENABLED=false` by default, confirmed 2026-12-19).
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Tool groups and no name lists (proposed 2026-12-22, built):** `ZOS_TOOL_GROUPS` replaces `ZOS_READ_APPROVED_ROLES`, and the word `security-product` may stand in place of a list ([amendment](#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
-  - **The lists shown to the tool-research planner (accepted 2026-12-23, off by default):** the entries that fit, to permitted callers only; the lists' authority is unchanged ([ADR-0017](0017-tool-directed-research.md#amendment-accepted-2026-12-23-the-sites-names-and-corrections-for-the-planner)).
+  - **The lists shown to the tool-research planner (accepted 2026-12-23, off by default):** the entries that fit, to permitted callers only; the lists' authority is unchanged ([ADR-0017](0017-tool-directed-research.md#s20)).
   - **A member read with the members it uses (accepted 2026-12-24, built, off by default):** one tool-research call may read up to 12 members, each by this record's checks as a read of its own; D1, D2 and G1 stand ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **Logon stop (proposed 2026-12-22, built):** after a refused logon none is sent until an operator acts; the former cool-down let one more through every 15 minutes ([amendment](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons)).
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
@@ -953,7 +953,7 @@ above with no open point remaining. The maintainer accepted this record on
 - **Status:** accepted by the maintainer 2026-12-24. It amends D1, D2
   and D7; G1 stands. What is built is off: `dataset_list` is registered only when
   `ZOS_READ_ENABLED_TOOLS` names it, and the tool-research stage offers it only while `TOOL_RESEARCH_TOOLS` lists it
-  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
+  ([ADR-0017](0017-tool-directed-research.md#zos-lists-lines-and-jobs)).
   With neither, the other operations send the same FTP commands and every prompt is byte for byte as before.
 - **Context.** A site names its libraries by a rule: the first qualifier is fixed, the last says what the library holds,
   and those between differ by system. A user who asks for a member of "our PARMLIB" gives no whole name, and the
@@ -1025,7 +1025,7 @@ above with no open point remaining. The maintainer accepted this record on
 - **Status:** accepted by the maintainer 2026-12-24. It amends D1, D2
   and D7. What is built is off: `dataset_lines` is registered only when `ZOS_READ_ENABLED_TOOLS` names it, and the
   tool-research stage offers it only while `TOOL_RESEARCH_TOOLS` lists it
-  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
+  ([ADR-0017](0017-tool-directed-research.md#zos-lists-lines-and-jobs)).
   With neither, the other operations send the same FTP commands and every prompt is byte for byte as before.
 - **Context.** A read returns the start of a data set, 256 KiB by default. A disassembly listing, a SYSLOG kept in a data
   set or a large member holds what is asked for further down, and no second read could reach it.

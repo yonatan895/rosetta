@@ -370,7 +370,7 @@ defaults: keep it at the site.
 ## Proposed amendment: site templates for the agent's caller
 
 - **Status:** proposed, pending the maintainer; decided in
-  [ADR-0017](0017-tool-directed-research.md#amendment-site-search-templates-offered-to-the-agent)
+  [ADR-0017](0017-tool-directed-research.md#s13)
   (S13, X33). Accepting it enables nothing.
 - The status note of 2026-12-10 reads "It is served only the four fixed SMF
   templates". With this amendment the agent's caller is also served each
