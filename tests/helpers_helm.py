@@ -1,6 +1,7 @@
 """Real Helm rendering with independent synthetic operator values."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tempfile
@@ -25,8 +26,17 @@ BASE_ENV = {
     "EMBED_BASE_URL": "http://vllm:8000/v1",
 }
 
+def parsed(rendered: str) -> dict[tuple[str, str], dict]:
+    """The rendered objects by kind and name, read with libyaml: a render is long text."""
+    return {(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.load_all(rendered, Loader=yaml.CSafeLoader) if doc}
+
 def run(cmd, cwd, env=None):
     return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env, check=False)
+
+def helm(*args: str | Path) -> subprocess.CompletedProcess[str]:
+    """The pinned helm. Without Go's garbage collector so short a process takes a third less CPU."""
+    return subprocess.run(["helm", *map(str, args)], capture_output=True, text=True, cwd=REPO,
+                          env={**os.environ, "GOGC": "off"}, check=False)
 
 def merge_values(dst: dict, src: dict) -> dict:
     """Recursive merge of synthetic values (`src` wins on scalars)."""
@@ -180,9 +190,7 @@ def _helm_template_with_values(values: dict, namespace: str = "ns", *, job_only:
         yaml.safe_dump(values, f)
         path = f.name
     try:
-        cmd = ["helm", "template", "test", str(chart), "--namespace", namespace, "-f", path]
-        if job_only:
-            cmd.extend(["--show-only", "templates/ingest-job.yaml"])
-        return run(cmd, cwd=REPO)
+        return helm("template", "test", chart, "--namespace", namespace, "-f", path,
+                    *(("--show-only", "templates/ingest-job.yaml") if job_only else ()))
     finally:
         Path(path).unlink(missing_ok=True)
