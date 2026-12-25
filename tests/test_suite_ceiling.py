@@ -57,7 +57,8 @@ def test_new_slow_tests_are_refused_by_name_and_a_slow_runner_is_not(checkout, c
 
 
 def test_refresh_keeps_the_scale_of_the_record_and_only_lowers_the_ceiling(checkout, capsys):
-    ran = dict.fromkeys(KNOWN, 2) | {'tests/test_a.py::test_4': 0.4}  # a runner half as fast; one test was made cheaper
+    # A runner half as fast; one test was made cheaper, and one is slower by no more than chance.
+    ran = dict.fromkeys(KNOWN, 2) | {'tests/test_a.py::test_4': 0.4, 'tests/test_a.py::test_3': 2.8}
     junit(checkout, ran)
     code, said = run(checkout, capsys, 'refresh', checkout)
     assert code == 0 and '2.00 times as slow' in said

@@ -292,10 +292,16 @@ class SearchHit(BaseModel):
     def parts(self) -> tuple[str, ...]:
         return self._parts or (self.chunk_id,)
 
-    def as_placed(self, kind: ScriptPlace, parts: tuple[str, ...] = ()) -> SearchHit:
+    # The languages that its label names, in a request for a script that names two; "" otherwise. Private: never dumped.
+    _placed_for: str = PrivateAttr(default="")
+
+    def placed_for(self) -> str:
+        return self._placed_for
+
+    def as_placed(self, kind: ScriptPlace, parts: tuple[str, ...] = (), languages: str = "") -> SearchHit:
         """A copy of this hit marked with the kind of first place it takes."""
         copy = self.model_copy()
-        copy._placed_as, copy._parts = kind, parts
+        copy._placed_as, copy._parts, copy._placed_for = kind, parts, languages
         return copy
 
     def carried(self) -> frozenset[str]:

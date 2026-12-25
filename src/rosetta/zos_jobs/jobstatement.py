@@ -21,7 +21,8 @@ _NEXT_RE = re.compile(r"// {1,13}(?=\S)")  # a continued field starts in column 
 # Only the JOB statement names the class of the job's own log: no JES3 statement has a parameter for it.
 _MSGCLASS_RE = re.compile(r"(?:^|,)MSGCLASS=[^,\s]")
 _COND_RE = re.compile(r"(?:^|,)COND=")
-_SYSTEM_RE = re.compile(r"(?:^|,)(?:SYSTEM|SYSAFF|SCHENV)=(?!ANY\b)")
+# Not ANY, and not those that are left out: -NAME on the JOB statement, /NAME on //*MAIN.
+_SYSTEM_RE = re.compile(r"(?:^|,)(?:SYSTEM|SYSAFF|SCHENV)=(?!ANY\b|[-/])")
 
 _JES3_RE = re.compile(r"//\*([A-Z]+)(?: +|$)")
 _JES3_NEXT_RE = re.compile(r"//\*(?=[^\s*])")
@@ -181,7 +182,7 @@ class JobStatement:
                 raise JobStatementError(places[1], f"{place} stands there a second time")
             if inside.count(place) != 1:
                 raise JobStatementError(places[0] if places else 1, f"{place} is missing from the parameters of the JOB statement")
-        names = re.sub(r"\([^()]*\)|'[^']*'", "", field)
+        names = re.sub(r"\((-?)[^()]*\)|'[^']*'", r"\1", field)  # of a list only the sign that leaves out what is in it
         if not _MSGCLASS_RE.search(names):
             raise JobStatementError(last, "MSGCLASS is missing; without it the system chooses the output class")
         return cls(lines, names)

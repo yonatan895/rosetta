@@ -677,33 +677,9 @@ the groups in `ZOS_TOOL_GROUPS` get answers from it ([how](deploy.md#tool-groups
 
 ### 4.4.5 Tool-directed research (optional, default off, ADR-0017)
 
-<<<<<<< b1d8e0244
-Operator keys add one Docs-chat entry whose answers may read from the listed
-tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
-the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
-comma-separated; the catalogue is `dataset_read`, `member_list`, `dataset_list` and `dataset_lines`, which need
-`ZOS_READ_ENABLED=true` (§4.4.4) and inherit its approvals and refusals,
-`splunk_search` and the GitLab tools, which need their gateway
-([deploy: tool-directed research](deploy.md#owui-tool-research)), and
-`manuals_search`, which needs nothing of the z/OS read: a site can offer it
-with z/OS reads off, no bridge and no z/OS service user. The mode has a secret
-of its own: `TOOL_RESEARCH_PIPE_SECRET` names an operator-created Secret (data
-key `pipe-secret`), required with any tool listed; with z/OS reads off,
-`TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. That secret
-admits the turn and a z/OS read made in it: revoking the z/OS Pipe secret does
-not stop a tool-research read; `ZOS_READ_ENABLED=false`, or all of them off
-`TOOL_RESEARCH_TOOLS`, does. Validate and
-deploy refuse a tool without the mode, a name outside the catalogue, a tool
-without the entry's Secret or without an audit-tag key, one of these three without
-z/OS reads or without its name in `ZOS_READ_ENABLED_TOOLS`, and a selection the agent would not start with. With the mode off,
-nothing changes. The Secrets' creation and rotation, the entry's listing rule,
-the checks after switching on, the model grant and the switch-off are in
-[deploy: tool-directed research](deploy.md#owui-tool-research).
-=======
 `TOOL_RESEARCH_ENABLED=true` lets the model look into the sources named in `TOOL_RESEARCH_TOOLS` while it answers, within
 fixed limits, and shows each call to the user. `manuals_search` alone needs no z/OS, Splunk or GitLab. [The
 steps](deploy.md#owui-tool-research) have the tools, what each needs, the Secrets, the checks and the switch-off.
->>>>>>> ab1ca9c2cad56193365a27a5dbdfbae3820734c3
 
 ### 4.4.6 Testing a reranker before you turn it on (optional)
 
@@ -865,7 +841,8 @@ blanks at line ends and sequence numbers, and writes a comment line where the in
 
 3. Give each script a title (the words of a request for it) and a purpose (the same in other words) in `approved-scripts.txt`
    in the folder.
-4. Run the tool again and do what its lines say, until every member is `ready`.
+4. Run the tool again and do what its lines say, until every member is `ready`. It does not notice every password: read each
+   member before you ingest it.
 5. Copy `ready/site` into the corpus root and run an ordinary [ingest](#place-ingest-and-verify). Keep the folder for later
    changes.
 
