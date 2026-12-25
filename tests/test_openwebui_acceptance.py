@@ -1994,7 +1994,7 @@ def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_deni
     assert read["isError"] is False
     result = live_state.LiveResult(route="live", texts=(read["content"][0]["text"],), tools_used=("dataset_read",),
                                    targets=(ZOS_TARGET,), acquired_at="t")
-    observation = live_state._observation(ZOS_TARGET, result)
+    observation = live_state.ZosObservation.of(live_state.dataset_request({"dataset": ZOS_TARGET}), result)
     assert observation.outcome == "complete"
     assert observation.byte_count == len(fixtures[checks.zos_fixture_key(items, ZOS_TARGET)].encode())
     denied = server._run_tool("dataset_read", {"dataset": ZOS_DENIED}, config, connect)

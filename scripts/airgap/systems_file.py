@@ -128,7 +128,7 @@ def _groups(node: models_file.Node, where: str) -> list[str]:
     return groups
 
 
-def _jobs(node: models_file.Node, where: str, systems: Sequence[str]) -> dict[str, Any]:
+def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str) -> dict[str, Any]:
     """A jobs block (docs/deploy.md#zos-jobs), judged by the rules of the service that runs the jobs. A block that is off
     is judged too, so that switching it on shows nothing new."""
     if node.kind != "mapping":
@@ -170,7 +170,7 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str]) -> dict[st
         raise models_file.Refused(lines["system"], f"{where}.system must be one of the systems of this entry")
     if not held["system"] and len(systems) > 1:
         raise models_file.Refused(node.line, f"{where} must set system: this entry speaks for several, and jobs run on one of "
-                                             "them, the one that ftp.host reaches")
+                                             f"them, the one that {host} reaches")
     held["system"] = held["system"] or systems[0]
     held["max_kept"] = held["max_kept"] or job_form.KEPT_DEFAULT.get(held["results"], 1)
     try:
@@ -230,10 +230,7 @@ def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
             raise models_file.Refused(node.line, f"{where} must set {needed}")
     settings.update(DECIDED)
     if jobs is not None:
-        found["jobs"] = _jobs(jobs, f"{where}.jobs", found["systems"])
-        if found["jobs"]["enabled"] and settings.get("connection") == "zosmf":
-            raise models_file.Refused(jobs.line, f"{where} reads over z/OSMF, and jobs run over FTP only: take connection: zosmf "
-                                                 "out, or set enabled: false in the jobs block")
+        found["jobs"] = _jobs(jobs, f"{where}.jobs", found["systems"], host)
     return found
 
 

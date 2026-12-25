@@ -128,8 +128,12 @@ def copy_rule_modules(tree: Path) -> None:
 # settings. A checkout has all of them; a test that builds only a part of one takes them from here.
 MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
                       "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py",
-                      "src/rosetta/levels.py", "src/rosetta/limits.py",
+                      "src/rosetta/levels.py", "src/rosetta/limits.py", "src/rosetta/tool_names.py",
                       "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py")
+# What `operator_keys.py --check` compares with the registry; `--write` rewrites the generated parts.
+CHECKED_FILES = ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example", "tests/fixtures/extension-surface.json",
+                 "charts/rosetta/values.schema.json", "charts/rosetta/templates/_helpers.tpl", "scripts/airgap/models.schema.json",
+                 "models.yaml.example", "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md")
 
 
 def copy_repo_files(tree: Path, *paths: str) -> None:
@@ -603,21 +607,61 @@ def assert_pull_secret_wired(rendered: str, name: str) -> None:
     assert re.search(f'^([ ]*)imagePullSecrets:\\n\\1  - name: {re.escape(name)}$', rendered, re.MULTILINE)
 
 
-def install_rendering_helm(tree: Path) -> None:
-    """Use real Helm for rendering, record rather than execute live mutations."""
+@functools.cache
+def _renders() -> tempfile.TemporaryDirectory[str]:
+    return tempfile.TemporaryDirectory()
+
+
+def install_rendering_helm(tree: Path, *, shared: bool = True) -> None:
+    """Use real Helm for rendering, record rather than execute live mutations.
+
+    Helm answers once for each content: the arguments, and what the chart and the values files they name hold.
+    A test that asks whether two renders agree takes `shared=False`: every call of its tree is a render."""
     import shlex
 
     helm = shutil.which('helm')
     if not helm:
         raise RuntimeError('pinned Helm is required for deployment render tests')
     shutil.copytree(REPO / 'charts/rosetta', tree / 'charts/rosetta', dirs_exist_ok=True)
-    write_stub(tree / 'bin/helm', '''#!/bin/sh
-if [ -n "${HELM_LOG:-}" ]; then printf '%s\\n' "$@" >> "$HELM_LOG"; fi
+    write_stub(tree / 'bin/helm', f'''#!/bin/sh
+helm={shlex.quote(helm)} renders={shlex.quote(_renders().name) if shared else "''"}
+''' + r'''if [ -n "${HELM_LOG:-}" ]; then printf '%s\n' "$@" >> "$HELM_LOG"; fi
 case "$1" in
-    template|lint|version) exec ''' + shlex.quote(helm) + ''' "$@" ;;
+    template|lint|version) [ -n "$renders" ] || exec "$helm" "$@" ;;
     upgrade) exit 0 ;;
     *) exit 2 ;;
 esac
+set -f
+words='' files='' out='' last=''
+for word; do
+    case $last in
+        --output-dir) out=$word ;;
+        *)  case $word in /*) path=$word ;; *) path=$PWD/$word ;; esac
+            [ ! -e "$path" ] || files="$files -C ${path%/*} ${path##*/}"
+            [ "$last" = -f ] || words="$words ${#word}:$word" ;;
+    esac
+    last=$word
+done
+key=$({ printf '%s\n' "$words"; [ -z "$files" ] || tar --sort=name --mtime=@0 -cf - $files 2>/dev/null || echo $$; } | sha256sum)
+kept=$renders/${key%% *}
+if [ ! -d "$kept" ]; then
+    new=$(mktemp -d "$renders/new.XXXXXX") code=0
+    "$helm" "$@" > "$new/said" 2> "$new/warned" || code=$?
+    cat "$new/warned" >&2
+    cat "$new/said"
+    [ "$code" -eq 0 ] || exit "$code"
+    if [ -n "$out" ]; then
+        cp -R "$out" "$new/files"
+        sed -i "s|^wrote $out/|wrote OUT/|" "$new/said"
+    fi
+    mv -T "$new" "$kept" 2>/dev/null
+    exit 0
+fi
+[ ! -s "$kept/warned" ] || cat "$kept/warned" >&2
+[ -n "$out" ] || exec cat "$kept/said"
+mkdir -p "$out"
+cp -R "$kept/files/." "$out"
+sed "s|^wrote OUT/|wrote $out/|" "$kept/said"
 ''')
 
 

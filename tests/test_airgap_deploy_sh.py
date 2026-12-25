@@ -996,6 +996,7 @@ _OPERATOR_KEYS = (("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", "w
 def test_the_operator_key_secret_renders_no_secret_and_the_same_bytes_every_time(tree):
     """QDRANT_OPERATOR_SECRET_ENABLED: nothing random in the render, no Secret for Helm to write,
     and Qdrant reads both keys from the Secret and data keys the agent and ingest already use."""
+    install_rendering_helm(tree[0], shared=False)
     renders = []
     for _ in range(2):
         r = _run(tree, *_OPERATOR_KEYS)
@@ -1550,8 +1551,8 @@ def test_disabling_the_networkpolicy_leaves_removal_to_the_release(tree):
     assert r.returncode == 0, r.stderr
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     # AGENT_NETWORK_POLICY governs the agent and Qdrant ingress policies (docs/deploy.md
-    # #agent-networkpolicy); the OpenObserve egress-deny policy is its own
-    # object and stays rendered.
+    # #agent-networkpolicy); the OpenObserve policy stays rendered, without
+    # its ingress half.
     assert "name: rag-agent-ingress" not in rendered and "name: rag-qdrant-ingress" not in rendered
     assert "==> Qdrant NetworkPolicy off (AGENT_NETWORK_POLICY=false)" in r.stdout
     assert "name: openobserve-egress-deny" in rendered

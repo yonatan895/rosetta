@@ -15,6 +15,8 @@ from rosetta.agent.answer import HttpxLLMClient
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage
 
+QDRANT_POOL = httpx2.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
+
 
 def _settings(**kw) -> Settings:
     return Settings(
@@ -461,8 +463,8 @@ def test_agent_qdrant_client_requests_uncompressed_responses(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
-    # Every request on the wire (the client may also probe the server version).
-    assert seen and set(seen) == {"identity"}
+    # Every request on the wire: the client asks for no server version beside it.
+    assert seen == ["identity"]
 
 
 def test_agent_qdrant_pool_drops_idle_connections_before_the_server_does(monkeypatch):
@@ -619,13 +621,11 @@ def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host):
     no-keep-alive choice is preserved."""
     import time
 
-    from qdrant_client import QdrantClient
-
-    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
+    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S
+    from rosetta.qdrant_clients import new_qdrant_client
 
     server, peers = _keepalive_recorder(host)
-    url = f"http://{host}:{server.server_address[1]}"
-    client = QdrantClient(url=url, timeout=5, limits=qdrant_pool_limits(url), check_compatibility=False)
+    client = new_qdrant_client(_settings(qdrant_timeout_s=5), url=f"http://{host}:{server.server_address[1]}")
     seen: list[set[int]] = []
     try:
         for idle in (0.0, 0.2, QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 0.5):
@@ -645,96 +645,51 @@ def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host):
         assert within and within <= first  # remote: reused inside the expiry
 
 
-def _qdrant_construction_paths():
-    """(name, url, call) for each Qdrant client construction in src/ outside the agent; the spy
-    stops each call at construction."""
-    from rosetta.eval import chat as eval_chat
-    from rosetta.eval import retrieval as eval_retrieval
+def test_a_blocking_qdrant_client_takes_its_arguments_from_settings(monkeypatch):
+    """Without the library's version check, whose thread can abort a command that ends; the placement
+    gate's client goes to its own peer, with the ingest timeout."""
     from rosetta.ingest import run_ingest
+    from rosetta.qdrant_clients import new_qdrant_client
 
-    remote = "http://qdrant.example:6333"
-    peer = "http://qdrant-1.example:6333"
-
-    def placement():
-        settings = _settings(
-            qdrant_shard_number=6,
-            qdrant_replication_factor=3,
-            qdrant_write_consistency_factor=2,
-            qdrant_peer_urls=peer,
-        )
-        with run_ingest._placement_clients(settings, object()):
-            pass
-
-    return [
-        ("ingest-writer", remote, lambda: run_ingest._get_qdrant(_settings().model_copy(update={"qdrant_url": remote}))),
-        ("ingest-placement-peer", peer, placement),
-        ("eval-chat", remote, lambda: eval_chat.evaluate_sessions([], _settings().model_copy(update={"qdrant_url": remote}))),
-        ("eval-retrieval", remote, lambda: eval_retrieval.evaluate([], _settings().model_copy(update={"qdrant_url": remote}))),
-    ]
-
-
-@pytest.mark.parametrize("index", range(4), ids=["ingest-writer", "ingest-placement-peer", "eval-chat", "eval-retrieval"])
-def test_every_ingest_and_eval_qdrant_client_gets_the_shared_expiry(monkeypatch, index):
-    """None may keep httpx's 5 s default keep-alive expiry."""
-    import qdrant_client
-
-    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
-    from rosetta.ingest import run_ingest
-
-    class Built(Exception):
+    built: list[dict] = []
+    monkeypatch.setattr("qdrant_client.QdrantClient", lambda **arguments: built.append(arguments))
+    settings = Settings(_env_file=None, qdrant_url="http://qdrant:6333", qdrant_api_key="k", qdrant_timeout_s=7,
+                        qdrant_ingest_timeout_s=42, qdrant_shard_number=6, qdrant_replication_factor=3,
+                        qdrant_write_consistency_factor=2, qdrant_peer_urls="http://qdrant-1:6333")
+    new_qdrant_client(settings)
+    with run_ingest._placement_clients(settings, object()):
         pass
-
-    captured: dict = {}
-
-    class SpyQdrantClient:
-        def __init__(self, **kw):
-            captured.update(kw)
-            raise Built
-
-    monkeypatch.setattr(qdrant_client, "QdrantClient", SpyQdrantClient)
-    monkeypatch.setattr(run_ingest, "_worker_qdrant", None)
-    name, url, call = _qdrant_construction_paths()[index]
-    with pytest.raises(Built):
-        call()
-    assert captured["url"] == url, name
-    assert captured["limits"] == qdrant_pool_limits(url), name
-    assert captured["limits"].keepalive_expiry == QDRANT_CLIENT_KEEPALIVE_EXPIRY_S
+    shared = {"api_key": "k", "limits": QDRANT_POOL, "check_compatibility": False}
+    assert built == [{**shared, "url": "http://qdrant:6333", "timeout": 7},
+                     {**shared, "url": "http://qdrant-1:6333", "timeout": 42}]
 
 
-def test_no_qdrant_client_in_src_bypasses_the_keepalive_expiry():
-    """Accepted: limits= via qdrant_pool_limits(...) or httpx2.Limits(keepalive_expiry=...)."""
+def test_an_async_qdrant_client_takes_its_arguments_from_settings(monkeypatch):
+    from rosetta.qdrant_clients import new_async_qdrant_client
+
+    built: list[dict] = []
+    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", lambda **arguments: built.append(arguments))
+    new_async_qdrant_client(
+        Settings(_env_file=None, qdrant_url="http://qdrant:6333", qdrant_api_key="k", qdrant_timeout_s=7))
+    assert built == [{"url": "http://qdrant:6333", "api_key": "k", "timeout": 7, "limits": QDRANT_POOL,
+                      "check_compatibility": False}]
+
+
+def test_only_one_module_of_src_makes_qdrant_clients():
+    """So every client has the pool's expiry and no version check."""
     import ast
     from pathlib import Path
 
     src = Path(__file__).resolve().parents[1] / "src"
-
-    def callee(node: ast.Call) -> str:
-        f = node.func
-        return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-
-    def carries_expiry(value: ast.expr) -> bool:
-        if not isinstance(value, ast.Call):
-            return False
-        if callee(value) == "qdrant_pool_limits":
-            return True
-        return callee(value) == "Limits" and any(
-            kw.arg == "keepalive_expiry"
-            and isinstance(kw.value, ast.Name)
-            and kw.value.id == "QDRANT_CLIENT_KEEPALIVE_EXPIRY_S"
-            for kw in value.keywords
-        )
-
-    sites, bypasses = [], []
-    for path in sorted(src.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Call) and callee(node) in ("QdrantClient", "AsyncQdrantClient"):
-                where = f"{path.relative_to(src)}:{node.lineno}"
-                sites.append(where)
-                limits = next((kw.value for kw in node.keywords if kw.arg == "limits"), None)
-                if limits is None or not carries_expiry(limits):
-                    bypasses.append(where)
-    assert len(sites) >= 5  # agent, ingest writer, placement peers, eval chat, eval retrieval
-    assert bypasses == []
+    makers = set()
+    for path in src.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "QdrantClient(" in text and any(
+            isinstance(node, ast.Call) and ast.unparse(node.func).endswith("QdrantClient")
+            for node in ast.walk(ast.parse(text))
+        ):
+            makers.add(path.relative_to(src).as_posix())
+    assert makers == {"rosetta/qdrant_clients.py"}
 
 
 def test_manifest_version_probe_opens_a_fresh_connection_per_call():

@@ -459,6 +459,8 @@ unset _k _v
 unset VERIFIED_RELEASE_ORIGIN
 # Set only by check_gap_release_stage for a declared promotion.
 unset _GAP_PROMOTION_DECLARED _GAP_PROMOTION_TEXT
+# Set only by refuse_unknown_keys, which reads the operator file once.
+unset _UNKNOWN_KEYS
 
 # Export non-empty operator keys and retired keys (so child validators refuse
 # them); CI_REHEARSAL and AIRGAP_UNVERIFIED_CHECKOUT stay process-env-only.
@@ -657,9 +659,21 @@ bool_flag() {
 # the runner wrapper exports the names it saw (RUN_TASK_VARIABLE_NAMES), never a value.
 refuse_retired_keys() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for the retired-key check"
-    export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL AGENT_ROUTE UI_ENABLED INGEST_ALIAS_PUBLISH CHAT_CONDENSE_ENABLED QDRANT_TAG QDRANT_STORAGE_SIZE NAME_SWEEP_MAX_PAGES QUERY_HEBREW_VARIANT_MAX_TERMS ANSWER_CUT_OFF_LINE_ENABLED ZOS_READ_APPROVED_ROLES SPLUNK_GATEWAY_APPROVED_ROLES GITLAB_GATEWAY_APPROVED_ROLES TEAM_TOOLS_GROUP_ID OTEL_EXPORTER_OTLP_ENDPOINT
-    python3 -I -B scripts/airgap/model_config.py --retired-keys || exit 1
+    # shellcheck disable=SC2086
+    export $_RETIRED_ENV_KEYS OTEL_EXPORTER_OTLP_ENDPOINT
+    # shellcheck disable=SC2086
+    ! any_set $_RETIRED_ENV_KEYS OTEL_EXPORTER_OTLP_ENDPOINT RUN_TASK_VARIABLE_NAMES ||
+        python3 -I -B scripts/airgap/model_config.py --retired-keys || exit 1
     refuse_unknown_keys >/dev/null # the notices are for validate and deploy, which call it again
+}
+
+# Whether one of the named variables holds something. A check that reads only these has nothing to refuse and
+# nothing to say while none does, so its program is not started: every script runs the retired-key check first.
+any_set() {
+    for _any_k in "$@"; do
+        eval "[ -z \"\${$_any_k:-}\" ]" || return 0
+    done
+    return 1
 }
 
 # A misspelt key would silently keep its default. A name in the operator file that is close to a key
@@ -667,7 +681,9 @@ refuse_retired_keys() {
 # (docs/deploy.md#unknown-keys). Names only.
 refuse_unknown_keys() {
     [ -f "${_AIRGAP_ENV_FILE:-}" ] || return 0
-    python3 -I -B scripts/airgap/env_file.py --unknown "$_AIRGAP_ENV_FILE" "$_OPERATOR_ENV_KEYS" "$_RETIRED_ENV_KEYS" || exit 1
+    [ -n "${_UNKNOWN_KEYS+read}" ] ||
+        _UNKNOWN_KEYS=$(python3 -I -B scripts/airgap/env_file.py --unknown "$_AIRGAP_ENV_FILE" "$_OPERATOR_ENV_KEYS" "$_RETIRED_ENV_KEYS") || exit 1
+    [ -z "$_UNKNOWN_KEYS" ] || printf '%s\n' "$_UNKNOWN_KEYS"
 }
 
 enforce_product_rules() {
@@ -825,7 +841,9 @@ validate_helm_inputs() {
     # shellcheck disable=SC2086
     export $QDRANT_SIZING_KEYS
     # with_qdrant_overrides reads the result.
-    _QDRANT_SIZING=$(python3 -I -B scripts/airgap/model_config.py --qdrant-sizing) || exit 1
+    _QDRANT_SIZING=""
+    # shellcheck disable=SC2086
+    ! any_set $QDRANT_SIZING_KEYS || _QDRANT_SIZING=$(python3 -I -B scripts/airgap/model_config.py --qdrant-sizing) || exit 1
 }
 
 # kubectl preferred, oc fallback — same choice in deploy/ingest/validate/smoke.
@@ -1834,6 +1852,9 @@ resolve_tool_research() {
     check_secret_name "${TOOL_RESEARCH_AUDIT_SECRET:-}" TOOL_RESEARCH_AUDIT_SECRET
     check_secret_name "${TOOL_RESEARCH_SPLUNK_SECRET:-}" TOOL_RESEARCH_SPLUNK_SECRET
 }
+
+# The tools of tool research; operator_keys.py --write writes them from src/rosetta/tool_names.py.
+TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines"
 
 describe_tool_research() {
     printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"

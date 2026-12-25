@@ -1,9 +1,10 @@
 # ADR-0027: Assemble and disassemble on a test system, on the user's order
 
-- **Status:** proposed (2026-12-24). The maintainer approved building the job library, off, before the tests by hand
-  on a z/OS system. This record and every text a person reads await his acceptance. Built and off: without a `jobs` block in the
+- **Status:** accepted by the maintainer 2026-12-25, with every text that a person reads. The tests by hand
+  on a z/OS system are still to come. Built and off: without a `jobs` block in the
   systems file nothing loads `src/rosetta/zos_jobs/`, and every rendered object, prompt and answer is as before.
-  Amended, also proposed: the JOB statement is the site's text, results can be read from the spool, a
+  [Jobs over z/OSMF](#amendment-proposed-2026-12-25-jobs-over-zosmf) are proposed, not accepted yet.
+  Amended since the first draft: the JOB statement is the site's text, results can be read from the spool, a
   disassembled source needs a proof that it is whole (decisions 6 to 10); the order in the chat (decisions 11 to 15). Decided by the
   maintainer on 2026-12-25: whoever may order jobs on a system sees the results of everybody there.
 - **Context:** An answer with a script says that nothing was assembled. The real messages of a site's own macros exist
@@ -52,9 +53,9 @@
    - Sizes, times and counts: 3400 lines, one job at a time being sent to a system (sent jobs run beside one another), a day of keeping,
      30 minutes until a job is called lost, and 20 kept jobs with results in data sets or 60 on the spool, which the site can set. A kept job
      in data sets holds up to 56 tracks. Only data sets of this service's own name form are deleted.
-3. **No list of jobs is kept.** An id holds the time it was made and whether the job assembles or disassembles, the data set names hold the day, and the job's last step writes a
-   finished record. An id alone finds a job after a restart. The age of a job, on which the deletion after a day and "lost" rest, is
-   counted by this service's own clock, so a clock that is wrong deletes too early or too late.
+3. **No list of jobs is kept.** An id holds the time it was made, in steps of four minutes, and whether the job assembles or disassembles, the data set names hold the day, and the job's last step writes a
+   finished record. Its second character is always a digit, so that a job's name in a question is not taken for an id. An id alone finds a job after a restart. The age of a job, on which the deletion after a day and "lost" rest, is
+   counted from the end of those four minutes by this service's own clock, so a clock that is wrong deletes too early or too late.
 4. **A message names the user's line only when the assembler does,** by the record number of `ASMA435I`. A record of a macro is
    named as the macro's.
 5. **Several systems: one block for each connector,** for one system of it. An entry without the block runs no job. There is no default system
@@ -95,7 +96,8 @@
     It also remarks on two values of the JOB statement that are the site's to choose and cost something here: a job log without return
     codes, and `COND=`, which can end a job before its last step.
 11. **Who.** A block names groups of its own. Being permitted to read on a system permits no job, and an entry without groups for jobs is refused. The agent
-    checks the signed statement of the user's groups at every order and every reading. **Whoever holds the permission reads the result, listing, log
+    checks the signed statement of the user's groups at every order and every reading. Somebody who has it nowhere is told so only when ordering a job: a message with an id is a
+    question like any other. **Whoever holds the permission reads the result, listing, log
     and source of every job that this service sent to that system,** and may delete it. That holds across groups: two groups in one block see each other's jobs. An id is
     no secret and gives nobody a right. One way round it stays: source and results in data sets lie under the prefix, where the read tools of the same connector
     can read them for a user who may only read there. No list of ours closes that; a site that minds gives jobs an entry with a z/OS user of its own. The list of jobs shows id, kind, time and state, not who sent them. To show that, the Pipe would have to
@@ -125,6 +127,7 @@
     only because of FTP is named so there: the job number kept in a data set's name, and return codes read from the job's log. A connection that reports state and
     return code itself, such as z/OSMF's job interface, would need neither. The steps in the templates that leave a mark serve results in data
     sets and would stay for those. Not built: any such client, or a switch for one. Reads have the same seam in `mcp/backend.py`.
+    ([Amended](#amendment-proposed-2026-12-25-jobs-over-zosmf), proposed 2026-12-25: z/OSMF is the second one.)
 
 ## What rests on the site's profile alone
 
@@ -172,3 +175,23 @@ it does not show, and the exact form of the messages in the log. The self-test i
 - **Results for the one who ordered only.** The maintainer decided for the team; z/OS sees one user for all in any case.
 - **Lists of permitted libraries here.** Two places that decide would conflict; decision 1.
 - **C as a third template.** It needs records of variable length and a rule for `#include`: more than a template.
+
+## Amendment (proposed 2026-12-25): jobs over z/OSMF
+
+- **Status:** proposed, pending the maintainer. Built and off: it needs `connection: zosmf` and an enabled `jobs` block in one entry, which were refused together before. It has never run against a real z/OSMF, only
+  against a stand-in written from IBM's books.
+- **Decision.**
+  1. **A second implementation of the connection,** with the client, the token and the count of refused logons of the [reads](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf): one refused logon stops both.
+     The seam gains a look for a job by name and id, the end of the steps in the connection's own words, and "asked for" as a third outcome of a deletion. Over FTP none of them occurs.
+  2. **One request for a submit, whatever comes of it.** z/OSMF also answers with an error when the job is in and only its status did not come in time. So "nothing was sent" is told only when the server was not reached,
+     let nobody in, or says by its numbers that the reader got no job. Else the job is looked for by owner, name and the id in its own JCL. Not found stays "not known".
+  3. **Return codes are z/OSMF's, for each step;** the job's log says what they leave open. A status that z/OSMF cannot tell is no answer, and never "has not ended".
+  4. **A deletion is told as done when the job is gone,** because z/OSMF answers before it has deleted. Until then the user reads that it was asked for.
+  5. **An output without a proven end is whole when it has as many lines as z/OSMF lists records for it.**
+- **Not assumed, because no book says it:** that held output is listed, how soon a new job is, which status a job has while it is deleted, how a data set in use is answered. Each leads to "not known", "not visible" or
+  "ask again"; most are in the [list for the first hour](../deploy.md#zosmf-jobs).
+- **Sentences this amendment changes.** Decision 15, "FTP is the one implementation" and "not built: any such client": there are two, and the entry's `connection` chooses. The head, "all over FTP": or over z/OSMF.
+  The [profile](#what-rests-on-the-sites-profile-alone), "FTP logon only; no TSO": with z/OSMF no FTP logon, but its services and a TSO segment, because it serves data sets in a TSO address space; still no logon at a terminal.
+- **Rejected:** *a mark of our own sent with the job* (JES3 takes none; the id in the JCL does it everywhere); *a deletion that is done at once* (JES2 only); *jobs over FTP beside reads over z/OSMF* (two logons with one
+  password, two counts of refusals); *a setting for the JES* (nothing here depends on it).
+- **Owners:** `zos_jobs/zosmf_session.py`, `zos_jobs/connection.py`; [deploy](../deploy.md#zosmf-jobs) (procedure).

@@ -50,7 +50,6 @@ from rosetta.agent.answer_tools import (
     Action,
     InFlight,
     ManualsSearch,
-    Observation,
     ToolLedger,
     ToolStopReason,
     _Admitted,
@@ -71,7 +70,7 @@ from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
-from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.member_references import Reference
 from rosetta.agent.prompt_frames import (
     EXCERPTS_DATA,
@@ -83,21 +82,21 @@ from rosetta.agent.prompt_frames import (
     neutralize_notes,
 )
 from rosetta.agent.read_parts import TurnReads, looked_for, relevant_part, source_line
-from rosetta.agent.source_result import Read as Asked
-from rosetta.agent.source_result import utc_now
+from rosetta.agent.source_result import SourceRead, utc_now
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
 from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TOOL
 from rosetta.agent.splunk_tool import SplunkOffer
-from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance
-from rosetta.agent.tools import TOOLS
+from rosetta.agent.tool_guidance import Guidance
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
+from rosetta.tool_names import JOB_TOOLS
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import split_system
 from rosetta.zos_systems import TurnSystems
@@ -180,7 +179,7 @@ class Report:
 async def run_investigation(
     start: Start, *, emit: Callable[[str], None], searched: Sequence[str], hits: Sequence[SearchHit],
     step0: ZosObservation | None, catalogue: Sequence[str],
-    read: Callable[[Asked, int, float], Awaitable[Observation]],
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]],
     search: Callable[[str, int], Awaitable[RetrievalResult]], deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None, deadline_left: Callable[[], float | None] = lambda: None,
     on_step: Callable[[str, str], None] | None = None, splunk_offers: Sequence[SplunkOffer] = (),
@@ -215,7 +214,7 @@ async def run_investigation(
 class _Round:
     def __init__(
         self, start: Start, emit: Callable[[str], None], searched: Sequence[str], hits: Sequence[SearchHit],
-        catalogue: Sequence[str], read: Callable[[Asked, int, float], Awaitable[Observation]],
+        catalogue: Sequence[str], read: Callable[[SourceRead, int, float], Awaitable[Observation]],
         search: Callable[[str, int], Awaitable[RetrievalResult]], deps: AnswerCoreDeps,
         deadline_left: Callable[[], float | None], on_step: Callable[[str, str], None] | None,
         splunk_offers: Sequence[SplunkOffer], gitlab_schemas: Mapping[str, Mapping[str, Any]] | None,
@@ -269,7 +268,7 @@ class _Round:
         self.opened = True
         if step0 is not None:
             # The read of the data set the question itself names, made before any planning.
-            planned = Planned(Asked(step0.tool, step0.target, shown=step0.target, system=split_system(step0.target)[0]))
+            planned = Planned(SourceRead(step0.tool, step0.target, shown=step0.target, system=split_system(step0.target)[0]))
             self.calls["zos"] += 1
             self.emit(log_text.read_start(self.state.next_number, planned))
             self._take_in(planned, step0)
@@ -393,7 +392,7 @@ class _Round:
             return source in self.off
         return turn.lanes() <= self.off and bool(turn.systems or turn.wanted)
 
-    def _lane(self, asked: Asked) -> str:
+    def _lane(self, asked: SourceRead) -> str:
         """What a read's faults count under: its connector at a site with several, else its source."""
         source = SOURCE_TOOLS[asked.tool]
         return self.systems.lane(asked.system) if source == "zos" and self.systems is not None else source
@@ -416,7 +415,7 @@ class _Round:
     def _observations(self) -> list[Observation]:
         return [cast(Observation, read.observation) for read in self.state.reads]
 
-    def _validate(self, action: Action) -> Asked | str:
+    def _validate(self, action: Action) -> SourceRead | str:
         """The read a reply names as it may be made, or why not: the checks of tool research, and no
         call past a limit."""
         members = False
@@ -436,7 +435,7 @@ class _Round:
         if self.guide is not None:
             made = self._observations()
             action, unplaced = self.guide.placed(
-                action, {Asked(one.tool, one.target, shown=one.target) for one in made}, made,
+                action, {SourceRead(one.tool, one.target, shown=one.target) for one in made}, made,
                 [*self.searched, *(one.body for one in made)], naming, dataset_named, system)
             if unplaced:
                 return "invalid_arguments"
@@ -537,7 +536,7 @@ class _Round:
             if (place := state.place(reference.found_in, reference.line)) is not None:
                 places[target] = place
 
-        async def one_read(asked: Asked) -> ZosObservation:
+        async def one_read(asked: SourceRead) -> ZosObservation:
             return cast(ZosObservation, await self._read(planned if asked == root else Planned(asked), places.get(asked.key)))
 
         self.may_follow = False  # once a round, as the offer says
@@ -557,7 +556,7 @@ class _Round:
         self.calls["manuals"] += 1
         self.searched_keys.add(normalize_query(query))
         self.mid_line = True
-        self.emit(log_text.read_start(self.state.next_number, Planned(Asked("manuals_search", ""))).rstrip(" "))
+        self.emit(log_text.read_start(self.state.next_number, Planned(SourceRead("manuals_search", ""))).rstrip(" "))
         self.emit(" ")
         self.steps.started("search")
         found: RetrievalResult | None = None
