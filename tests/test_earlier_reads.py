@@ -6,6 +6,7 @@ it does not fit, and authorises nothing."""
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 from dataclasses import replace
@@ -53,6 +54,9 @@ _SCHEMAS = {name: {"type": "object", "additionalProperties": False, "required": 
                    "properties": {"project": {"type": "string"}, "file_path": {"type": "string"},
                                   "ref": {"type": "string"}, "job_id": {"type": "integer", "minimum": 1}}}
             for name in gitlab_tool.TOOLS}
+
+
+_listing_on = functools.cache(lambda: _settings(**_ON))
 
 
 def _parse(line: str) -> EarlierRead | None:
@@ -337,7 +341,7 @@ def test_mutated_writer_lines_never_raise_and_list_only_what_they_show(data):
     assert read is None or answer_tools._neutralize(read.line()) == read.line()
     text = f"{answer_tools.LEDGER_HEADER}\n1. {line}\n\nAnswer."
     assert isinstance(_answer(text), list)
-    _listed([ChatMessage(role="assistant", content=text)], _settings(**_ON))
+    _listed([ChatMessage(role="assistant", content=text)], _listing_on())
 
 
 def test_the_entry_point_never_raises_and_says_only_the_errors_type(monkeypatch, caplog):

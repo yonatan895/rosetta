@@ -1,6 +1,5 @@
-"""Neighbour expansion on the answer path: after retrieval (and selection), a hit's
-reading-order neighbours within two pages are appended as separate hits. Expected lists
-are written out by label ("heading#ordinal"), never recomputed."""
+"""Neighbour expansion on the answer path: a hit's reading-order neighbours within two pages are appended as separate
+hits. Expected lists are written out by label (heading#ordinal), never recomputed."""
 
 from __future__ import annotations
 
@@ -59,9 +58,8 @@ def _settings(**overrides) -> Settings:
 
 
 class Corpus:
-    """Stored points of synthetic manuals. A section is (heading, chunks), a chunk
-    (page_start, page_end[, ordinal]) with the ordinal defaulting to its position. Label and
-    text are "heading#ordinal" ("@page" added when a section repeats an ordinal)."""
+    """Stored points of synthetic manuals. A section is (heading, chunks), a chunk (page_start, page_end[, ordinal]);
+    label and text are heading#ordinal (@page added when a section repeats an ordinal)."""
 
     def __init__(self) -> None:
         self.payloads: dict[str, dict] = {}
@@ -122,9 +120,8 @@ def _expand_attributes(root) -> dict:
 
 async def _expand(corpus: Corpus, labels: list[str], reader=None, *, query=PLAIN_Q, anchor=None,
                   message=None, product=None, version=None, **overrides):
-    """Run the answer path's retrieval stages over hits 'labels' (scores
-    descend with rank) for the searched text 'query' of the user's 'message' (default: the
-    same text); returns (retrieved, result hits, root attributes, reader)."""
+    """The answer path's retrieval stages over the hits `labels` for `query` of the user's `message` (default: the
+    same text): (retrieved, result hits, root attributes, reader)."""
     retrieved = [corpus.hit(label, 0.9 - 0.1 * rank) for rank, label in enumerate(labels)]
     reader = StoredChunksFake(corpus.payloads) if reader is None else reader
     deps = AnswerCoreDeps(settings=_settings(**overrides), llm=ModelAdapter(_AnswerLLM()),
@@ -813,9 +810,8 @@ async def test_on_the_real_chunker_only_chunks_whose_text_or_heading_names_the_i
     assert "rag.expand_identifier_skipped" not in attributes
 
 
-# Reading window (docs/agent.md#reading-window): with ANSWER_WINDOW_ENABLED on, a hit whose document
-# stores reading_position on every point gets the chunks within ANSWER_WINDOW_PER_SIDE positions
-# either side, by a filtered read, instead of the page-limited walk.
+# Reading window (docs/agent.md#reading-window): with ANSWER_WINDOW_ENABLED a hit of a document with reading positions
+# gets the chunks within ANSWER_WINDOW_PER_SIDE of it, by a filtered read instead of the walk.
 
 # Positions in the order added: A#0=0, A#1=1, B#0=2, C#0=3 (B and C start on one page, where the
 # walk's order rules refuse), D#0=4 forty pages on, E#0=5.
@@ -1030,8 +1026,7 @@ async def test_a_window_chunk_is_returned_exactly_as_a_neighbour_is():
         for label in ("A#1", "C#0")]
 
 
-# Three positioned documents, one section of three chunks each on one page: the walk and the
-# window both find the middle chunk's two neighbours, so only window_slot tells them apart.
+# The walk and the window both find the middle chunk's two neighbours, so only window_slot tells them apart.
 def _three_documents() -> Corpus:
     corpus = Corpus()
     for name in ("X", "Y", "Z"):
@@ -1100,9 +1095,8 @@ _PROSE = "The operator checks the console and restarts the task when the lamp is
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("window_hits", [8, 4])
 async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hit(stream, window_hits):
-    """The budget binds: eight hits each with 16 window chunks of about 800 tokens. The retrieved
-    hits are packed exactly as with the window off; the window chunks packed are the nearest
-    (a prefix of their slots), and the span counts the ones the budget left out."""
+    """The budget binds: eight hits each with 16 window chunks of about 800 tokens. The retrieved hits are packed
+    exactly as with the window off, the window chunks nearest first, and the span counts the ones left out."""
     from rosetta.agent.answer_core import execute_answer_core_stream
     from rosetta.agent.tokenizer import FallbackTokenizer
 
@@ -1146,9 +1140,8 @@ async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hi
     assert "rag.expand_window_token_cut" not in off_attributes
 
 
-# Document front (docs/agent.md#document-front): with ANSWER_DOCUMENT_FRONT_CHUNKS above 0, a
-# question naming exactly one stored document and nothing inside it gets that document's first
-# chunks. qdrant-client's local store evaluates the stage's filter.
+# Document front (docs/agent.md#document-front): a question naming exactly one stored document and nothing inside it
+# gets that document's first chunks. qdrant-client's local store evaluates the filter.
 
 _BOOK = "SC99-0001-00"
 _ABOUT_Q = "What does SC99-0001 cover?"
@@ -1297,9 +1290,8 @@ async def test_with_the_front_off_a_question_naming_one_document_reads_and_sends
     assert _texts(out.hits) == ["A#6"] and not any("front" in key for key in attributes)
 
 
-# Near passages (docs/agent.md#near-passages): with ANSWER_NEAR_TOKENS above 0, the passages within
-# eight reading positions of a hit that score best against the question's own vectors join the
-# prompt until the budget is used. qdrant-client's local store filters and scores.
+# Near passages (docs/agent.md#near-passages): the passages within eight reading positions of a hit that score best
+# against the question's vectors join the prompt until the budget is used.
 
 _ACROSS, _UP = [1.0, 0.0], [0.0, 1.0]
 
@@ -1352,10 +1344,9 @@ async def _near(corpus, labels, reader, *, vectors=(_ACROSS,), plan=None, **over
 
 @pytest.mark.anyio
 async def test_the_passages_nearest_the_question_join_the_hits_until_the_budget_is_used():
-    """By hand: hits A#10, B#3, A#14 and the walk's two pages each side stay as they are. In reach
-    are A#2..A#22 and B#0..B#11. Best first: A#2 (.90), A#18 of another version, A#5 too long for
-    what is left, A#22 (.80, by the second question vector), B#11 (.70); B#8 (.60) finds the budget
-    used. A#1 and A#23 stand nine places away, and A#11 is there already."""
+    """By hand: in reach are A#2..A#22 and B#0..B#11. Best first: A#2 (.90), A#18 of another version, A#5 too long for
+    what is left, A#22 (.80, by the second question vector), B#11 (.70); B#8 (.60) finds the budget used. A#1 and A#23
+    stand nine places away, and A#11 is there already."""
     from rosetta.agent.answer import priced_excerpt_tokens
 
     corpus = Corpus().add([("A", [(n, n) for n in range(30)])], positioned=True, scope={

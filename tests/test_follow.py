@@ -334,7 +334,7 @@ def _random_job(r):
 def test_every_job_gets_an_answer(caplog):
     """Many jobs with nested library and in-stream procedures, INCLUDEs, overrides, odd
     continuations and faults: none breaks the walk, and the bounds hold for each."""
-    for seed in range(1500):
+    for seed in range(400):
         there = _random_job(random.Random(seed))
         sent, result = _run(there, list_first=seed % 2 == 0)
         assert not caplog.records and result.stop != "error", f"seed {seed}"

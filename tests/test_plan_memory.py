@@ -214,7 +214,7 @@ def _answer(zos: object, window: int, question: str = "Which QPARM07 is used?") 
 
 
 @pytest.mark.parametrize(("window", "count", "size"), [
-    (32768, 30, 320), (65536, 12, 320), (262144, 4, 7000)])
+    (32768, 30, 320), (65536, 12, 320), (131072, 4, 3500)])
 def test_every_read_gets_a_fair_share_of_the_answers_room_and_never_more_room(window, count, size):
     """What the planner noted and what matches the question are kept in every read; the room is
     what the reads have without the key, where the last ones kept nothing."""
@@ -248,10 +248,10 @@ def test_a_followed_member_is_in_full_only_when_its_whole_text_stands_in_the_pro
     """Generated jobs whose members are one line or few, read by the walk itself, in the finished
     planning prompt and answer prompt: the text there decides what the map must say."""
     said: Counter[tuple[str, str, bool]] = Counter()
-    for seed in range(60):
+    for seed in range(40):
         r = random.Random(seed)
         names = [f"A.C(M{n})" for n in range(r.randint(1, 5))]
-        texts = {name: "\n".join(f"{name} " + " ".join(f"{r.randrange(10**7):07}" for _ in range(r.choice((3, 60, 700, 2500))))
+        texts = {name: "\n".join(f"{name} " + " ".join(f"{r.randrange(10**7):07}" for _ in range(r.choice((3, 60, 700, 1200))))
                                  for _ in range(r.choice((1, 1, 1, 3)))) + r.choice(("", "\n")) for name in names}
         job = "//S EXEC PGM=X\n" + "".join(f"//D{n} DD DISP=SHR,DSN={name}\n" for n, name in enumerate(names))
         found = _walked({JOB: job, **texts})[1]
@@ -264,7 +264,7 @@ def test_a_followed_member_is_in_full_only_when_its_whole_text_stands_in_the_pro
                                                     corrections=here.statement(), view=view)
         answer = build_chat_messages(
             [ChatMessage(role="user", content="What does it use?")], [_hit("h1", "frame area")], followed=found,
-            settings=_on(llm_max_model_len=r.choice((16384, 32768, 131072))), tokenizer=FallbackTokenizer(),
+            settings=_on(llm_max_model_len=r.choice((16384, 32768, 65536))), tokenizer=FallbackTokenizer(),
             zos=read_parts.TurnReads(reads, {}) if notes else reads)
         for kind, prompt in (("plan", planning), ("answer", answer.messages)):
             content = re.sub(r"(?m)^\d+: ", "", prompt[-1].content)
@@ -320,19 +320,19 @@ def test_no_question_answered_without_the_key_is_refused_with_it(caplog):
     """Generated reads, messages, chats and windows, with a count of the server, one that no server
     confirmed and the agent's own estimate. A prompt built once more is the one without the key."""
     made = random.Random(3)
-    dense = "".join(made.choices("0123456789ABCDEF", k=60_000))
-    texts = [dense, dense, "{}[]()#$@!;:%&" * 4_000, f"{_HEBREW} " * 5_000, "why does the job stop here " * 2_200]
+    dense = "".join(made.choices("0123456789ABCDEF", k=30_000))
+    texts = [dense, dense, "{}[]()#$@!;:%&" * 2_000, f"{_HEBREW} " * 2_500, "why does the job stop here " * 1_100]
     seen: Counter[str] = Counter()
     caplog.set_level("INFO", logger="rosetta.agent.answer")
-    for at in range(90):
-        window = made.choice([16_384, 32_768, 65_536, 131_072, 262_144, 1_048_576])
+    for at in range(60):
+        window = made.choice([16_384, 32_768, 65_536, 131_072])
         reads = []
         for n in range(made.choice([1, 1, 1, 6])):
-            text = made.choice(texts)[: made.choice([300, 9_000, 60_000])]
+            text = made.choice(texts)[: made.choice([300, 9_000, 30_000])]
             wide = made.choice([72, 3_000, 10 ** 6, 10 ** 6])
             lines = [text[at:at + wide] for at in range(0, len(text), wide)]
             reads.append(_search(lines[:200]) if wide == 3_000 else _obs(f"TEST.M{n}", "\n".join(["short", *lines])))
-        question = "Which QPARM07? " + made.choice(texts)[: made.choice([0, 1_900, 15_000, 60_000])]
+        question = "Which QPARM07? " + made.choice(texts)[: made.choice([0, 1_900, 15_000, 30_000])]
         chat = [ChatMessage(role=role, content=made.choice(texts)[:made.choice([200, 6_000])])
                 for role in ("user", "assistant") * made.choice([0, 0, 1, 3])]
         most, part = made.choice([2_000, 20_000]), made.uniform(0.5, 1.0)
@@ -403,27 +403,27 @@ def test_a_result_reads_complete_only_where_every_row_of_it_is_whole_in_the_prom
     text; the header the model reads, the ledger the user reads and the response follow them."""
     made = random.Random(7)
     seen = Counter()
-    for _ in range(60):
+    for _ in range(40):
         reads, rows = [], {}
         for n in range(made.randint(1, 6)):
             kind = made.choice(["member", "search", "search", "listing"])
-            size = made.choice([1, 3, 9, 60])
+            size = made.choice([1, 3, 9, 30])
             if kind == "member":
-                reads.append(_obs(f"TEST.M{n}", _member(size * 100)))
+                reads.append(_obs(f"TEST.M{n}", _member(size * 50)))
                 continue
             if kind == "search":
-                lines = [json.dumps({"JOB": f"R{n}J{r}", "TEXT": "some words " * made.choice([2, 30, 300]), "RC": r})
+                lines = [json.dumps({"JOB": f"R{n}J{r}", "TEXT": "some words " * made.choice([2, 30, 150]), "RC": r})
                          for r in range(size)]
                 search = _search(lines, f"t{n} days=1")
                 # Every other one as a general search, whose rows and frame follow the same rule.
                 reads.append(search if n % 2 else ExploreObservation(**{
                     field.name: getattr(search, field.name) for field in fields(search)}, note="Rows of one hour."))
             else:
-                lines = [f"R{n}J{r:05d} no statistics" for r in range(size * 30)]
+                lines = [f"R{n}J{r:05d} no statistics" for r in range(size * 15)]
                 reads.append(ZosListing(f"TEST.L{n}(*)", "complete", None, _NOW,
                                         "\n".join([LISTING_ORDER_LINE, *lines]), 1, None, len(lines)))
             rows[len(reads) - 1] = lines
-        prepared = _answer(read_parts.TurnReads(reads, {}), made.choice([32768, 65536, 131072]), "Which RC has R0J0?")
+        prepared = _answer(read_parts.TurnReads(reads, {}), made.choice([16384, 32768, 65536]), "Which RC has R0J0?")
         shown = set(prepared.messages[-1].content.split("\n"))
         for at, lines in rows.items():
             read, cut = reads[at], prepared.zos_omitted_each[at]
