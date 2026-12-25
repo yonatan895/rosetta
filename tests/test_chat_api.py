@@ -6383,7 +6383,7 @@ def test_a_password_shaped_like_a_member_name_is_not_a_name(place, repeated):
 
 def test_a_password_that_hebrew_is_written_onto_is_not_a_name():
     """One with a dot has the shape of a data set name; it stands on the line about it or on the next."""
-    said = "הסיסמה שונתה ל-AB.CD77\nהסיסמה היא\nה-EF.GH88"
+    said = "הסיסמה שונתה ל-AB.CD77\nהסיסמה היא\nה-EF.GH88\nהסיסמה הוחלפה לAB.CD77"
     assert chat_compact.carry(chat_compact.Carried(), [ChatMessage(role="user", content=said)], [said]).names == ()
 
 
@@ -6427,6 +6427,11 @@ FACTS = """- The DD needs KEY=PAYKEY01 on the ddname.
 - User TSTUSR
 - open items: IEASYS00
 - הסיסמאות פגות אחרי 90 ימים; KEY=PAYKEY01 נשאר.
+- הסיסמה שונתה לפני שבוע לפי הנוהל, ותוקף הסיסמה שונה מ-30 ל-90 יום.
+- הסיסמה ל-PAYUSR1 שונתה ב-PAYROLL1; אופסה הסיסמה ל-PAYUSR2, הגדרנו את הסיסמה ל-PAYUSR3 ויש להחליף סיסמה ל-PAYUSR4.
+- הסיסמה הוחלפה ב-2026 ל-1500 משתמשים, וכללי הסיסמה שונו ל-SYS1.PARMLIB(IKJTSO00).
+- כללי הסיסמה הועברו ל-IKJTSO00. סיסמאות שפגו: PAYUSR1, PAYUSR2.
+- נוספה משתמשת. החדשה: PAYUSR1. סיסמת המשתמשת PAYUSR1 פגה.
 - תוקף סיסמה (הודעה 61): SETROPTS PASSWORD(INTERVAL(n)).
 - Connect:Direct SNODE=NODE0001; SNODEID is missing.
 - EXEC SQL CONNECT TO DB2P works.
@@ -6444,7 +6449,11 @@ CREDENTIALS = [
     "ALTER PAY.KSDS READPW(HZWTQ32)", "CESN USERID=TSTUSR,PS=HZWTQ32,NEWPS=HZWTQ32", "ftp host1\nuser TSTUSR HZWTQ32",
     "//INPUT DD *\nTSTUSR\nHZWTQ32", "machine h login TSTUSR password HZWTQ32", "client_secret=HZWTQ32",
     "- The secret is HZWTQ32", "api_key=HZWTQ32", "key=hzwtq32A9f8K2m4Q7x1", "token=hzwtq32A9f8K2m4Q7x1",
-    "- access token is hzwtq32A9f8K2m4Q7x1"]
+    "- access token is hzwtq32A9f8K2m4Q7x1", "- הסיסמה שונתה ל-HZWTQ32.", "ה-password הוחלף ל HZWTQ32 אתמול",
+    "הסיסמה עודכנה מ־HZWTQ32 לHZWTQ32", "הסיסמה הוחלפה ב-״HZWTQ32״", "החלפנו את הסיסמה בסיסמה HZWTQ32",
+    "שינינו את הסיסמה ל-`HZWTQ32`", "הוגדרה סיסמה כ-HZWTQ32", "הסיסמה אופסה ל-HZWTQ32",
+    "הסיסמה הייתה HZWTQ32 ועכשיו HZWTQ32", "הסיסמה החדשה HZWTQ32", "הסיסמה שלך: HZWTQ32", "הסיסמה ל-TSO: HZWTQ32",
+    "הסיסמה היא: HZWTQ32", "סיסמת המשתמש: HZWTQ32", "הסיסמה: ״my HZWTQ32״ (זמנית)", "הסיסמה שונתה. החדשה: HZWTQ32"]
 
 
 def test_a_summary_loses_credentials_and_no_ordinary_fact():
@@ -6478,7 +6487,7 @@ def test_reading_a_chat_for_its_summary_takes_time_in_line_with_its_length():
     repeated up to 16,000 characters. A reader that goes back over its text is well over the bound."""
     openings = ["", "password is ", "PASSWORD=", "LOGON ", "//", "user ", chat_compact.OPEN]
     runs = [" ", "\n", "'", "(", ":", "/", "`", "1", "A.", " is", "INPUT", "ABCD12 ", "AB.CD(EF) ", "PASSWORD=", "password is ",
-            "LOGON A1/", "key=", "ps=a ", "א ב ", chat_compact.OPEN, chat_compact.FAILED_LINE, f"\n\n{chat_compact.NAMES_LABEL} "]
+            "LOGON A1/", "key=", "ps=a ", "א ב ", "שונתה ל-A1 ", chat_compact.OPEN, chat_compact.FAILED_LINE, f"\n\n{chat_compact.NAMES_LABEL} "]
     for opening, run in itertools.product(openings, runs):
         text = opening + (run * 16_000)[:16_000] + "\nx"
         sent = [ChatMessage(role="assistant", content=text), ChatMessage(role="user", content="q")]
