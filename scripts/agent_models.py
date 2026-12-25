@@ -12,17 +12,15 @@ choose prints RUN or SKIPPED with the reason, appends the line to FILE of --summ
 run=yes or run=no to FILE of --output. run does the same choice, then runs every model test and
 fails unless each collected one executed and passed. SKIPPED is never a pass: no test ran.
 
-The choice is scripts/local_selection.py's (import closure, string references), by the one-pass
-index of tests/devtools/selection.py, on the paths changed since REV. The models also run when the
-choice cannot be made: no REV (main, nightly, dispatched, tag and release runs), an unreadable or
-empty change list, a broad input (locks, pytest configuration, task runner), or a file no test maps
-to. Prose is the exception: docs/ never selects them, because they name its pages and read none,
-and other prose no test names is no unknown file.
+The choice is scripts/local_selection.py's (import closure, string references), on the paths changed
+since REV. The models also run when the choice cannot be made: no REV (main, nightly, dispatched, tag
+and release runs), an unreadable or empty change list, a broad input (locks, pytest configuration,
+task runner), or a file no test maps to. Prose is the exception: docs/ never selects them, because
+they name its pages and read none, and other prose no test names is no unknown file.
 """
 from __future__ import annotations
 
 import argparse
-import gc
 import os
 import subprocess
 import sys
@@ -33,8 +31,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.devtools import selection as one_pass
-
 from scripts import check_junit_clean, local_selection
 from scripts.review_tooling import PROSE_PATTERNS, _match_any, changed_paths
 
@@ -42,21 +38,21 @@ from scripts.review_tooling import PROSE_PATTERNS, _match_any, changed_paths
 OWN = ('tests/' + local_selection.MODEL_PREFIX, 'tests/specs/agent')
 
 
-def model_tests(root: Path = ROOT) -> list[str]:
-    found = (root / 'tests').glob(local_selection.MODEL_PREFIX + '*.py')
-    return sorted(path.relative_to(root).as_posix() for path in found)
+def model_tests() -> list[str]:
+    found = (ROOT / 'tests').glob(local_selection.MODEL_PREFIX + '*.py')
+    return sorted(path.relative_to(ROOT).as_posix() for path in found)
 
 
-def reason_to_run(changed: list[str], *, root: Path = ROOT, index: one_pass.Index | None = None) -> str | None:
+def reason_to_run(changed: list[str], *, graph: local_selection.Graph | None = None) -> str | None:
     """Why the models must run for these changed paths, or None when no path reaches them."""
     if not changed:
         return 'the changed files are not known'
     changed = [path for path in changed if not path.startswith('docs/')]
-    selection = one_pass.select(index or one_pass.build_index(root), changed)
+    selection = local_selection.select(changed, graph=graph)
     if selection.broad:
         return f'{selection.broad[0]} can affect every test'
     reached = [path for path in changed if path.startswith(OWN)]
-    reached += [path for test in model_tests(root) for path in selection.reasons.get(test, ())]
+    reached += [path for test in model_tests() for path in selection.reasons.get(test, ())]
     if reached:
         return f'{reached[0]} reaches them'
     known = {path for paths in selection.reasons.values() for path in paths} | set(selection.harness)
@@ -106,5 +102,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == '__main__':
-    gc.disable()  # The index keeps millions of syntax nodes; collecting only rescans them.
     raise SystemExit(main())
