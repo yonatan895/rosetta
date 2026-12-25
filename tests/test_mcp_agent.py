@@ -15,7 +15,13 @@ import pytest
 from rosetta.agent import gitlab_tool, live_state
 from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
 from rosetta.agent.read_list import ReadList
-from rosetta.agent.zowe_mcp import JOB_REPLY_S, HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
+from rosetta.agent.zowe_mcp import (
+    JOB_REPLY_S,
+    HttpZoweMCP,
+    ZoweMCPError,
+    build_zowe_mcp,
+    probe_zowe_mcp,
+)
 from rosetta.config import Settings
 
 
