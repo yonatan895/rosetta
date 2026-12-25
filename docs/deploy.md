@@ -1049,139 +1049,53 @@ The token for `ci_status.py` needs the scope `read_api`.
 
 ## 7. CI inventory
 
-GitHub runs unit, sim, gates, bench, load, the path-filtered multi-peer HA
-lane (three-peer placement/peer-loss fixture), connected E2E,
-and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
-in four shards, hazards, the sim tier, gate-l1, the load tier and the agent
-probes only (no e2e, deploy, multi-peer docker, GHCR, or
-PDFs/tokens/hostnames in file). Before them, in every pipeline but a branch
-pipeline's child, `setup` checks what the site must provide and names every
-fault with its fix, and `setup-services` starts both service images and asks
-them; a failure stops the rest
-([guide: what you see, cause, fix](runbooks/gitlab-pipeline.md)). `load` runs GitHub's `qa:load` Task and
-`agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
-GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
-in place of local Docker containers; the site
-registry paths are `qdrant/qdrant` and `openobserve/openobserve`, which the
-CI pull robot and the runner's `allowed_services` must cover
-([image roles](#quay-image-roles) has the command). A variable written in
-`.gitlab-ci.yml` reaches every container of a job pod, so the Qdrant service
-receives the `ZO_*` settings too. A project or group variable reaches the job
-only, never a service: GitLab marks it non-public, and the runner passes a
-service the public ones and its own `environment`. So Qdrant's paths below
-`/tmp`, which it needs under OpenShift's random user, are set in the file
-(`.qdrant-service`).
-Each of the two jobs takes about two minutes on GitHub's hosted runners; their
-time on one CPU of the `gate` slot is not measured here: the branch pipeline
-of an import runs both on `wip`, and their durations from it are written in
-the release record
-([ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 2).
-`scripts/gitlab_lanes.py` is the one map from classifier lane to GitLab job:
-`eval_retrieval` is produced by `gate-l1`, as on GitHub, and `ha` and
-`packaging` are NOT RUN. Merge request and
-tag pipelines run every GitLab lane on the `gate` runner tag, a draft merge
-request (by its title) every lane on `wip`; branch pipelines
-run on `wip` and select lanes with the fail-closed classifier through a child
-pipeline (`agent-probes` also for the inputs GitHub's own selector names in
-`agent-probes.yml`, read from that file); a newer commit cancels the older
-pipeline on the same ref, never a tag pipeline (ADR-0009 section 2). GitLab
-unit, sim, load and probe
-reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`).
-`setup`, `test`, `load` and `agent-probes` refuse an ambient `PYTEST_ADDOPTS` or
-`PYTEST_PLUGINS`, no job sets a pytest option as a variable, and no job
-retries. The `load` and `agent-probes` reports must also hold exactly the
-tests that an independent collection of the job's selection yields, and the
-probe report the named witnesses GitHub's acceptance requires of that lane
-(`LANE_WITNESSES` in `scripts/acceptance_evidence.py` owns the names);
-`tests/test_ci_gitlab_parity.py` pins the correspondence and failure propagation. Job meaning stays aligned across the two files; only e2e-scale jobs
-live in `.github/workflows/e2e.yml`.
+This section lists the checks that a change passes: in your GitLab, and on GitHub, where releases are made.
 
-- `ci.yml`/`load.yml`/`ha.yml`/`agent-probes.yml` run on
-  `pull_request` and nightly (`schedule`, staggered UTC) plus
-  `workflow_dispatch`, never on push to `main`;
-  candidate acceptance reads only `pull_request`-event runs. Triggers, path
-  allow-lists, sharding and job wiring are owned by the workflow files.
-  `agent-context.yml` has no path filter (root-only AGENTS changes still run
-  `qa:context`); `bench.yml` is the only docs-path-ignore lane.
-- `e2e.yml` builds images on PRs but pushes only on main push/schedule/dispatch;
-  its `build` job is an all-success join, and packaging/acceptance/rehearsal
-  consume only verified bundle artifacts. Heavy jobs (`airgap-package`,
-  `airgap-acceptance`, `kind-live-rehearsal`, `airgap-rehearsal`) are
-  nightly/dispatch only; PRs never touch the lab cluster. The lab OpenShift
-  rehearsal stays secret-gated, and a skipped lab job supplies no OpenShift
-  verification.
-- Policy: least-privilege permissions, timeouts, a top-level concurrency group
-  (cancel-in-progress on PRs; main runs share `ci-main` and never cancel) and
-  SHA-pinned third-party actions. `load.yml`/`ha.yml` fail closed
-  on skips (`qa:ha` requires at least one pass). `coverage.yml` is advisory and never a
-  required check. `bench.yml` is never a PR gate and keeps its measurement
-  phases sequential. No GPU work is added, and neither the runner nor path
-  classification authorizes new network access or cluster operations.
-- CI installs the pinned host Task into `.tools/bin` and dispatches through
-  `run-task.sh`, checksum-verified, with no public download; offline GitLab
-  links the dev kit image's Task and Helm after checking them against their
-  pins, and mounts the approved Task archive for the artifact tests. See
-  [tool preparation](task-runner.md#installation).
-- Pinned third-party versions live in-repo (kubectl + sha256, helm, kind, node
-  image); the local-path provisioner manifest is pinned to a source commit and
-  sha256-verified.
-- The local vLLM launcher resolves (never probes) flags from the `serve` Budget
-  profile; values are owned by `install_and_ops.md` §3.6 and
-  `src/rosetta/serve/`.
+| GitLab job | What it checks |
+|---|---|
+| `setup` | that everything the site must provide is there; it names each fault with its fix |
+| `setup-services` | that Qdrant and OpenObserve start and answer |
+| `hygiene`, `lint` | texts and links; code style and types |
+| `test` (four jobs), `hazards` | the unit tests; known dangers |
+| `sim`, `gate-l1` | ingest and search with a real Qdrant; search quality against the stored figures |
+| `load` | many requests at once |
+| `agent-probes` | a running agent with Qdrant and OpenObserve |
+
+- **Which jobs run.** A ready merge request and a protected tag run all, on runners with the tag `gate`. A draft merge
+  request runs all on `wip`, a branch only what its change needs. A newer commit cancels the older pipeline, except
+  for a tag.
+- **A skipped test counts as a failure,** and no job is repeated by itself.
+- **Not run in GitLab:** several Qdrant pods (`ha`), building and packing (`packaging`), and any deployment.
+  `scripts/gap/ci_status.py` lists the first two as NOT RUN.
+- **When a job is red:** [the GitLab pipeline](runbooks/gitlab-pipeline.md).
+
+GitHub runs the same for each pull request and every night, and also the tests with three Qdrant pods (`ha.yml`).
+`bench.yml` and `coverage.yml` only inform. `e2e.yml` builds the images; its nightly run on `main`, or a manual start,
+also packs the bundle and runs the rehearsals.
 
 ### Release rehearsal lanes and fixes
 
-All acceptance lanes consume `sneakernet-bundle-<full-sha>` from the same factory
-run, verify its outer checksum, extract into a fresh directory and bootstrap its
-repository. Each Kind lane has its own runner and disposable cluster. Diagnostics
-include actual runner CPU, RAM and disk capacity; cleanup runs even after failure.
+Each rehearsal takes the finished bundle, unpacks it in an empty folder and uses it as a site does, in a small cluster
+of its own (Kind) without internet. A green run on `main` shows that this works:
 
-| Job / lane | Real services and assertions |
+| Job | What works |
 |---|---|
-| `airgap-acceptance` | Static dry-run (no cluster, no egress block): fresh bundle integrity/bootstrap, manifest SHA, explicit shared-reasoning and embedding-only configurations, and both pull-secret render branches |
-| `kind-pipeline` | Authenticated registry, real product containers, real LiteLLM/PostgreSQL, synthetic ingest, search and application streams |
-| `kind-gateway-chat-{upstream,malformed,truncated}` | Three isolated clusters, one reasoning fault each through real LiteLLM, application failure contracts and healthy recovery |
-| `kind-gateway-embed-{upstream,malformed,dimension}` | Three isolated clusters, one embedding fault each through real LiteLLM and healthy recovery |
-| `kind-gateway-auth` | Wrong/missing credentials, untrusted CA, hostname mismatch and reasoning deadline, followed by healthy gateway/application recovery |
-| `kind-lifecycle-chart` | Three-worker Kind; [every chart option against the API server](testing.md#chart-options), then the first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
-| `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
-| `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
-| `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search answers in its fused order, marked `rerank_failed`, while `/healthz` is 200 with `rerank: false`, then recovers |
-| `kind-gap-rehearsal` | Has run green on `main`; the workflow still lets it fail. A green run on the upstream commit that a gap release is based on is required before a gap release that replaces a layer is promoted (a gap commit never runs on GitHub). Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
-| Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, Routes, node pulls and egress are verified on the site |
+| `airgap-acceptance` | unpacking and rendering, without a cluster |
+| `kind-pipeline` | the whole pipeline with a registry that asks for a login, a real gateway and stand-in models |
+| `kind-gateway-chat-*`, `kind-gateway-embed-*`, `kind-gateway-auth` | the right message when a model, its answer, its key or its certificate is wrong, and the recovery |
+| `kind-lifecycle-chart`, `kind-lifecycle` | on three nodes: each option of the chart, upgrade, failure, rollback, replaced pods, kept volumes |
+| `kind-shared-gateway` | one address and one key for all models |
+| `kind-observability` | traces and metrics in OpenObserve |
+| `kind-openwebui`, `kind-openwebui-operator` | Open WebUI with sign-in, and with Splunk and z/OS reads from stand-ins; Open WebUI set up from `airgap.env` only, off and on again |
+| `kind-gap-rehearsal` | a release packed at a site, its promotion and the way back ([runbook](runbooks/gap-release.md)); its failure does not make the run red |
 
 <a id="kind-rerank-lane"></a>
-#### Rerank rehearsal (`kind-rerank`)
+`kind-rerank` shows the reranker in use: its own key, one call for each search, and the ordinary order with
+`rerank_failed` while it does not answer. It says nothing about the quality of your reranker ([rerank
+probe](install_and_ops.md#rerank-probe)).
 
-Owners: `scripts/ci/test-gateway.yaml` (the `mock-rerank` model and the
-`/v1/score` pass-through, shaped like `scripts/run_local_gateway.sh`),
-`scripts/ci/mint_gateway_keys.py` (a real key scoped to `mock-rerank`),
-`scripts/mock_vllm.py` (the stand-in and its request counters) and
-`scripts/ci/rerank_rehearsal.sh`. Only this lane sets `RERANK_ENABLED=true`
-(per-leg keys, `RERANK_BASE_URL` the test gateway, `RERANK_MODEL=mock-rerank`);
-every other lane keeps rerank off and its expected results.
-
-The stand-in scores candidate *i* of *n* as *(i+1)/n*, so reranking exactly
-reverses the order the agent hands over.
-
-What the lane proves: the Deployment carries a distinct per-leg rerank key from
-its Secret reference; the real gateway accepts it on `/v1/score` and
-`/v1/rerank` and refuses a wrong, absent or other-leg key before the stand-in
-sees a request; with `score_first` one scoped search is one `/v1/score` call and
-a score route that is unavailable is served by `/v1/rerank` with the same
-scores; a scoped `/v1/search` with rerank on is the exact reversal of the same
-search with rerank off (same candidates, fusion scores unchanged, stand-in call
-count 1 versus 0); with every rerank route unavailable, non-identifier search
-answers in its fused order with `rerank_failed: true` and no rerank score, identifier lookups
-carry no such mark (they bypass rerank), and `/healthz` is `200` with `rerank: false`;
-the leg and the next search recover when the routes return. Both endpoint
-orders and their fallbacks are pinned in `tests/test_rerank.py`.
-
-What stays site-only: the real rerank endpoint, its key and TLS, its model and
-latency, and ranking quality (golden-set evaluation owns that; the stand-in
-carries no relevance signal). The lane's assertions run only in a `workflow_dispatch` or `main`
-Kind run; the same scripts' logic is covered hermetically by
-`tests/test_ci_gateway.py`.
+What no rehearsal shows is OpenShift itself and your models, certificates and Routes: the [release
+gate](release-verification.md) and the [site acceptance](install_and_ops.md#site-openshift-acceptance) do.
 
 <a id="kind-egress-boundary"></a>
 #### Egress boundary in the Kind lanes
@@ -1294,155 +1208,47 @@ for its single RWO volume, avoiding concurrent-writer locks during redeployment.
 
 ### Image identity across archive and registry formats
 
-Record the requested upstream pin, platform/archive manifest digest, image config
-digest, loaded registry manifest digest and actual pod `imageID`. The bundle's
-OCI archives keep the registry's manifest bytes, but a manifest-list pin is not
-the platform digest, and a registry may re-serialize a pushed manifest, so
-those manifest digests can differ. Verify the archive signature/checksums and
-its manifest against the bundle first, then verify identical image config/rootfs
-diffIDs across the load, and the running digest against the loaded registry.
-Do not compare an archive digest blindly to a registry digest or accept a tag
-alone. Capture every loaded image (seven with the Open WebUI pair).
-Implemented, as one chain bound to the signed MANIFEST:
+Use this when a digest in your registry or in a pod is not the one you expected.
 
-1. `pack.sh` records `<image>_config_digest` for every bundled image (seven with the Open WebUI pair) next to the
-   archive `<image>_digest`, both read from the verified OCI layout. `load.sh`
-   re-reads every archive the same way and refuses one whose blobs, digest or
-   config differ (before any push), then reads each pushed tag back and requires
-   the packed config digest and layer count; it prints `ref@registry-manifest-digest`.
-2. `deploy.sh` (every entry path: after `load`, `pipeline.sh --skip-load`,
-   standalone `airgap:deploy`) and `ingest.sh` read the registry tag back
-   **before any cluster change** and require a single-image manifest with the
-   packed config digest. Missing tag, swapped tag, manifest list, or a MANIFEST
-   without `<image>_config_digest` (older bundle: repack) stop with a fixed
-   message and no mutation. The check shares `load.sh`'s read-back options
-   (`SKOPEO_ARGS` access options, `INSECURE_REGISTRY`) and needs `skopeo` and
-   `python3`. `image_manifest.py` owns config-digest and layer structure parsing
-   for pack/load/deploy/ingest; load additionally binds the archive manifest
-   checksum and compares layer counts across serialization.
-3. OpenObserve and otelcol stay tag-referenced and, like Qdrant (step 4), are compared with
-   the running pods. The agent, ingest, Open WebUI and proxy images are then rendered
-   as `repository@sha256:<registry manifest digest>` (`IMAGE_DIGEST_<ROLE>` →
-   `map_values.py` → `images.<name>.digest`; the chart keeps the SHA tag only as
-   the informational release identity). The digest only ever comes from this
-   verification, never from the caller's environment.
-4. The vendored Qdrant chart cannot render a digest (it appends
-   `-unprivileged` to the tag and semver-compares the tag), and vendored-tree
-   edits are not allowed. It stays tag-referenced; its verified digest is
-   compared with the running pods instead. After rollout, `check_pod_images.py`
-   binds each role to the named release Deployment/StatefulSet and container,
-   using controller UIDs, selectors, the current Deployment ReplicaSet revision
-   or StatefulSet update revision. It requires every desired replica's regular
-   and applicable init-container repository and `imageID`, including completed
-   init containers; unrelated Jobs, terminating old Pods and Pods that have ended (evicted,
-   completed) cannot supply or invalidate this evidence. The deployer needs namespace-scoped list access to
-   Deployments, StatefulSets, ReplicaSets and Pods. Missing workload/controller/status, a wrong
-   repository, digest or replica count fails the deploy
-   before the legacy-resource cleanup. Residual: between the read-back and the
-   Qdrant pod pull, a tag could still move; the post-rollout check detects it
-   after pods started, it cannot prevent it.
-5. Dry-run and runs without a reachable packed MANIFEST (connected
-   development) keep tag-only references and print a notice; they are not
-   release-verified.
-6. `prove.sh` repeats steps 2 and 4 after the deploy, read-only, for every enabled
-   role and the ingest image, and refuses to run them without a packed MANIFEST
-   ([prove](#prove)).
+| Digest | Where it stands | On the way to the pod |
+|---|---|---|
+| of a list for several platforms | `images.txt` | not in the bundle, which holds one image of the list |
+| of the packed image | `*_digest` in `MANIFEST.txt` | changes when your registry stores another format |
+| of the image's configuration | `*_config_digest` in `MANIFEST.txt` | never changes: it proves that it is the same image |
+| of the image in your registry | `==> verified` lines of the load, `imageID` of the pods | must be equal in both places |
 
-Not covered: signature/provenance of images beyond the signed MANIFEST, and any
-registry-side tag immutability (a platform control).
+Load, deploy, ingest and `prove.sh` compare the configuration digest in the registry with the signed MANIFEST. After
+the rollout, deploy and `prove.sh` compare the `imageID` of every pod with the registry; for that the login must be
+able to list Deployments, StatefulSets, ReplicaSets and Pods.
+
+- **"is not the packed image"**: the tag was moved or never loaded. Run `airgap:load` again, then deploy.
+- **Forbid moving tags in the registry.** Our own images, Open WebUI and its proxy run by digest; Qdrant, OpenObserve
+  and the collector run by tag. A tag that moves while their pods start is noticed only afterwards.
 
 <a id="deployment-policy"></a>
 ## Deployment maintenance policy
 
-Hard boundaries from the root guide remain binding. CPython is 3.14 GIL;
-Qdrant server and chart track 1.19.2 (client 1.19.0; server and client agree on major.minor, the chart matches the server; maintainer, 2026-10-23) and the unprivileged image. The connected
-main factory is the only product image builder. App references use one exact
-`ghcr.io/<owner-lowercase>/rosetta-{ingest,agent}:<full-git-sha>` across tag,
-push, render, pack and load (retag local `rosetta/*` images before push).
-Never short SHAs, latest product tags, `helm repo add` or builds in the gap.
-Tests explicitly supply pending/recorded Open WebUI pins; do not assume the
-production pin is pending. Lockfile/pin bumps are dedicated changes; refresh wheelhouse/BM25 on CPython 3.14
-and rebuild connected images. Do not add unused dependencies or unpublished
-extras such as `types-httpx2`; LiteLLM remains outside product dependencies.
+These rules hold for every change of the deployment, with the reason for each.
 
-The platform owns production models/gateway/Splunk/GPU operators. Local model
-and gateway launchers stay out of product images/Helm/air-gap paths. The sole
-LiteLLM import exception is `scripts/gateway/strict_finish.py` inside the pinned
-local/CI gateway image: observe upstream finish, close the stream, fail closed
-when state is unavailable, retain clean-EOF fault checks on pin bumps. Production
-protection remains the platform's responsibility.
-
-Preserve separate CI/prod Qdrant values and sizing. CI synthetic hash jobs never become
-prod ingest; production has no EMBED_MODE key, RWO block data/work storage,
-read-only caller corpus and three agent replicas. Every data claim the chart keeps
-(`helm.sh/resource-policy: keep`) also carries
-`argocd.argoproj.io/sync-options: Prune=false,Delete=false`: Argo CD honours the keep
-policy when an Application is deleted, not when a sync prunes
-([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D3); and
-`argocd.argoproj.io/compare-options: IgnoreExtraneous`, so a kept claim whose feature is off
-does not hold the Application OutOfSync. The evaluation claim is also out of the health check
-(`argocd.argoproj.io/ignore-healthcheck: "true"`): on a class that binds at first use it stays
-Pending until the first night. Without Argo CD nothing reads them. Qdrant chart IDs are explicitly
-null; OpenObserve uses project-assigned IDs and `Recreate` for its single local-mode writer.
-Agent and ingest image roots (source and baked BM25 snapshot included) are
-read-only; only `/tmp` and ingest's existing `/work` mount accept writes.
-The embedding runtime's usage telemetry is forced off: importing `rosetta`
-sets `ORT_DISABLE_TELEMETRY=1` (`src/rosetta/__init__.py`) before onnxruntime
-can load, whatever the environment says, so no agent, ingest or tool process writes
-its device id or usage-event queue and none is sent. That holds for every process
-that imports the package first (`python -m`, the console script, the scripts that
-import it); a package module started by its file path is not covered, and nothing
-in the repository starts one that way.
-Never repair admission with `anyuid`. Verify an old trace survives replacement.
-
-The agent's unauthenticated HTTP port is namespace-scoped by default through
-the chart's ingress NetworkPolicy (rules, escape hatches and site-gated proof:
-[compatibility decisions](#agent-networkpolicy)).
-Never replace it with a Qdrant or agent Route, `anyuid` or a cluster-scoped
-grant; a site that cannot use it sets `AGENT_NETWORK_POLICY=false` and records
-its own restriction.
-
-Keep placeholders in git, render fails closed on leftover tokens, quote scalar
-environment values, and wire PULL_SECRET to Qdrant **and** agent/ingest. Deploy
-and ingest arguments reject unknown flags before operations. Snapshot administration
-runs in a temporary maintenance Job using the ingest image, the write-key Secret and the
-pod label `app: ingest` ([Qdrant policy](#qdrant-networkpolicy)); serving remains read-only. The Argo CD pilot restore
-([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D10,
-proposed) uploads from the bastion through a port-forward instead, with
-this Job as the fallback. Jobs are deleted before re-apply because they are
-immutable. TLS bundles retain every required trust root and mount only into the
-application containers; missing ConfigMap/key fails closed. Gateway secrets use
-per-leg Secret references, never plaintext keys in airgap.env.
-
-Install/bootstrap, pipeline, migration and recovery recipes stay in their existing
-owners: [install](install_and_ops.md), [ingest](ingest.md#publication-contract),
-[local recovery](local-real-corpus.md), [release gate](release-verification.md).
-Qdrant 1.19 snapshot file URIs must be under the configured snapshot directory;
-require completed recovery, provenance/count/dimension and vector compatibility
-before an alias. Never mix synthetic cleanup with preserved real-corpus resources.
-Transfer the identical tested bundle; missing/failed release-gate checks block
-promotion. Sizing-only overrides do not establish SCC, residency or distributed HA.
-
-The air-gapped GitLab is a downstream fork ([ADR-0009](adr/0009-gap-fork.md)).
-Production deploys only a verified signed release: outside dry-run, validate,
-load, deploy and ingest refuse any other checkout (the
-[executing-checkout guard](#4-signing-and-provenance), F1). Its connected
-opt-out (`AIRGAP_UNVERIFIED_CHECKOUT=1`, accepted only with `CI_REHEARSAL=1`)
-is never used in the air gap. The dev
-workspace image is built only by the connected factory and reaches the site in
-the separate signed dev kit, never in the release bundle
-([image role](#quay-image-roles); kit licence check:
-[licensing: dev kit](licensing.md#dev-kit)).
-The bastion, dev and runner-job pods run that image from
-[`deploy/workspace/`](../deploy/workspace/contract.json), and the
-[isolation proof](#workspace-isolation-proof) records their
-isolation. Gap releases follow the
-[gap release runbook](runbooks/gap-release.md) and build nothing: every base
-image layer is reused byte for byte, except that `scripts/gap/image_layers.py`
-rewrites whichever of the `src/` and image-bound `scripts/` layers the tagged
-commit changed, from that commit's git objects, after rebuilding the base
-release's two layers byte for byte
-([layer replacement](runbooks/gap-release.md#layer-replacement), ADR-0009 §5).
+- **Nothing is built at a site,** so that what was tested and signed is what runs. A release packed there reuses the
+  images and replaces only the layers with our own source ([gap release](runbooks/gap-release.md)).
+- **Only a verified, signed release may change production** ([the check](#the-workspace-must-be-the-release)), so that
+  nobody runs scripts that no one reviewed.
+- **The agent and Qdrant get no Route, and no pod gets `anyuid` or rights beyond the namespace.** The agent asks for
+  no login; its [network policy](#agent-networkpolicy) is the protection.
+- **Qdrant runs unprivileged on RWO block storage; the corpus is mounted read-only.** The agent has a key that can
+  only read; only an ingest or a maintenance Job with the ingest image and the label `app: ingest` may write.
+- **A missing Secret, key or CA stops the deploy,** so that no pod starts half configured.
+- **Models and gateway belong to the platform,** and so does their protection. Rosetta only calls them. Our one piece
+  of code for LiteLLM, `scripts/gateway/strict_finish.py`, runs in the test gateway only.
+- **A CA of your own** (`GATEWAY_CA_CONFIGMAP`) reaches the pods as `SSL_CERT_FILE` and replaces the usual list: it
+  must hold every CA they need.
+- **Test settings stay out of production:** `EMBED_MODE=hash` is refused, because such an index finds nothing useful.
+- **No usage data leaves:** the embedding library's telemetry is switched off in the code (`ORT_DISABLE_TELEMETRY=1`).
+- **Data claims outlive their feature.** Helm keeps them. For Argo CD they carry
+  `argocd.argoproj.io/sync-options: Prune=false,Delete=false` and
+  `argocd.argoproj.io/compare-options: IgnoreExtraneous`; the evaluation claim also
+  `argocd.argoproj.io/ignore-healthcheck: "true"`, because it can wait for its first use.
 
 <a id="trace-backend"></a>
 ## Trace and metrics backend: OpenObserve (ADR-0006)
