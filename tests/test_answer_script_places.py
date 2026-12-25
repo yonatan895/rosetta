@@ -460,7 +460,8 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     ("Add a step to this exec that prints the date\n/* REXX */\nsay 1", ScriptRequest("change", "REXX")),
     # The target is a kind of code: a job, a step and a proc are JCL, an exec is REXX.
     (f"Turn this exec into a batch job\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
-    (f"Rewrite this as a job step\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
+    (f"Rewrite this as a step\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
+    (f"Rewrite this as a JCL procedure\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
     (f"Convert the job below to an exec\n{_JOB}", ScriptRequest("new", "REXX")),
     (f"Make this job a proc\n{_JOB}", ScriptRequest("change", "JCL")),
     (f"תהפוך את הסקריפט הזה לג'וב\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),

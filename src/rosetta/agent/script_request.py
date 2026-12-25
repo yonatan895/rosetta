@@ -63,6 +63,7 @@ _HE_NOT_A_WANT_RE: Final = re.compile(
     r"|נותן|ה?שגיאה|שגיאות|ה?בעיה|לא\s+(?:עובד|עובדת|רץ|רצה|מוצא|נמצא))(?!\w)",
 )
 _SENTENCE_END_RE: Final = re.compile(r"[.!?](?:\s|$)|\n")
+_INCLUDE_RE: Final = re.compile(r"(?m)^[ \t]*#include[ \t]*[<\"]")
 _BLANKS_RE: Final = re.compile(r"([ \t])[ \t]+|(\n)\n+")
 # Past so many sentences a message with a code in it is read as a report.
 _SENTENCES_READ: Final = 500
@@ -77,7 +78,7 @@ def _pasted_language(message: str) -> ScriptLanguage | None:
         return known(languages[0])
     if re.search(r"(?i)/\*\s*rexx\b", message):
         return "REXX"
-    if re.search(r"(?m)^[ \t]*#include[ \t]*[<\"]", message):
+    if _INCLUDE_RE.search(message):
         return "C"
     return "HLASM" if re.search(r"(?im)^\S*[ \t]+csect\b", message) else None
 

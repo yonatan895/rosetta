@@ -2093,7 +2093,9 @@ def test_classify_query_complexity():
 CODING_REQUESTS = [
     "Write a REXX exec that lists the members of a PDS",
     "I need job steps that copy a file and end with 4 if it is empty",
+    "I need JCL steps that end with 4 if the file is empty",
     "Update this exec\n/* REXX */\nsay 1",
+    "Make a REXX exec out of this\n//S1 EXEC PGM=IEFBR14",
     "Add a step to this job\n//S1 EXEC PGM=IEFBR14",
     "write me a JCL job to copy a sequential data set with IEBGENER",
     "Generate an HLASM program that issues a WTO",
@@ -2229,6 +2231,9 @@ NON_CODING_REQUESTS = [
     "Omit a step with the COND parameter",
     "Bind a C program with a side deck",
     "Free a job that waits for a tape",
+    "Provide a job with more storage",
+    "Provide a job with access to another library",
+    "Update this exec, it ended with S0C4\n/* REXX */\nsay 1",
     # Steps and a procedure for a person.
     "I need steps to rebuild a broken catalog",
     "Give me the steps for adding a page data set, it must stay online",

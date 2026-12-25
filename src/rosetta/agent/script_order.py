@@ -107,12 +107,12 @@ _ALONE_RE: Final = re.compile(
 
 # "this", "it", "the same thing", "our exec", "the job below" is no new thing. Named with a language behind it,
 # it is to be written again in that language; a new thing "in this exec" is a part of the code that is there.
-_CODE_THING: Final = r"(?:" + _LANG + r"(?: " + _NAMED_KIND + r"\b)?|" + _KIND + r"\b)"
+_CODE_THING: Final = r"(?:" + _LANG + r"(?: " + _KIND + r"\b)?|" + _KIND + r"\b)"
 _WRITE: Final = (
     _LEAD + r"(?:" + _WANT + r"|(?:" + _YOU + r")?(?i:please |kindly )?(?:(?i:(?:give|get|send) (?:me|us) )|" + _VERB + r"))")
 _BESIDE: Final = (  # a word between the thing and the language: none that opens a clause
     r"(?:[ ,]+(?!(?i:so|that|which|who|and|or|but|because|when|if|to|with|without|for|where|while|until|unless)\b)[^\s,:]+)")
-_IS_KIND: Final = r"(?:(?P<JOB>(?i:job(?: ?steps?)?|step|proc))|(?P<EXEC>(?i:exec)))\b"  # as a target: JCL, and REXX
+_IS_KIND: Final = r"(?:(?P<JOB>(?i:(?:job ?)?steps?|job|proc))|(?P<EXEC>(?i:exec)))\b"  # as a target: JCL, and REXX
 _REMADE_RE: Final = re.compile(
     r"(?:" + _LEAD + r"(?:" + _YOU + r")?(?i:please )?" + _AGAIN + r" |" + _WRITE + r"(?=(?i:this|that|these|it|the same|my|our|the)\b))"
     r"(?:(?P<source>[^\s,:]+" + _BESIDE + r"{0,8}?)[ ,]+|(?=(?i:in|as|to|into) ))(?:(?i:(?:in|as|to|into) (?:an? )?|an? )" + _INNER + r"{0,3}?" + BEFORE + LANGUAGE + AFTER
