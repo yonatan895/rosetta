@@ -782,8 +782,9 @@ def timeout_ceiling(name, doc):
     github = WORKFLOWS[workflow]['jobs'][counterpart]
     runs = '\n'.join(step.get('run', '') for step in github['steps'])
     gitlab = '\n'.join(lines(jobs(doc)[name]))
-    if name == 'test':  # GitHub's matrix shards against GitLab's parallel jobs
-        factor = len(github['strategy']['matrix']['shard']) / jobs(doc)[name].get('parallel', 1)
+    if name == 'test':  # GitHub's matrix shards, each of several processes, against GitLab's parallel jobs of one
+        processes = int(re.search(r'--unit-processes (\d+)', runs).group(1))
+        factor = len(github['strategy']['matrix']['shard']) * processes / jobs(doc)[name].get('parallel', 1)
     elif name == 'sim':  # sim_parallel.py processes against one serial pytest
         factor = int(re.search(r'sim_parallel\.py --shards (\d+)', runs).group(1))
     elif name == 'hazards':  # qa:hazards workers (Task default 1)
@@ -1288,10 +1289,10 @@ def test_static_rules_reject_each_weakened_definition(name):
 
 def test_timeouts_are_the_scaled_github_ceilings():
     # Independent expectation: GitHub's timeout-minutes (select 5, check-context 5,
-    # lint 10, unit 20 over 8 shards, hazards 10 with 4 workers, sim 20 over 3
+    # lint 10, unit 20 over 4 shards of 4 processes, hazards 10 with 4 workers, sim 20 over 3
     # processes, gate-l1 15, load 20, agent-probes 15) scaled to GitLab's 4 shards, 1 worker and 1 process.
     assert {n: timeout_ceiling(n, GITLAB) for n in TIMEOUT_COUNTERPARTS} == {
-        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 40, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
+        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 80, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
         'load': 20, 'agent-probes': 15}
     # sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
     # and would not bound a hung sim holding the single `gate` slot.
