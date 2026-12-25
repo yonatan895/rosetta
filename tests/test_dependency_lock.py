@@ -5,12 +5,14 @@ import hashlib
 import http.server
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import threading
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1218,30 +1220,73 @@ def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp
 @pytest.mark.parametrize("recipe", ["images/Containerfile.agent", "images/Containerfile.ingest"])
 def test_app_images_read_the_wheelhouse_in_one_build_step_that_an_empty_one_fails(recipe, tmp_path):
     """The wheels are mounted for the verify-and-install step and never copied, and that step's
-    first command refuses an empty mount, so a build that installs nothing cannot succeed."""
+    first command refuses an empty mount, so a build that installs nothing cannot succeed.
+    The step is the first one on the base, mounts what it reads and is the same in both recipes:
+    only the locks decide its layer, which both images and releases with equal locks then share."""
     repo = Path(__file__).resolve().parents[1]
     steps = [line for line in (repo / recipe).read_text().replace("\\\n", " ").splitlines()
-             if "wheelhouse" in line and not line.startswith("#")]
-    assert len(steps) == 1
-    mount, _, chain = steps[0].removeprefix("RUN ").partition(" ")
-    assert mount == "--mount=type=bind,from=wheelhouse,target=/wheelhouse"
+             if line and not line.startswith("#")]
+    assert [step.split()[0] for step in steps[:3]] == ["FROM", "USER", "RUN"]
+    assert [step for step in steps if "wheelhouse" in step] == [steps[2]]
+    mounts = [word for word in steps[2].split() if word.startswith("--mount=")]
+    assert mounts == ["--mount=type=bind,from=wheelhouse,target=/wheelhouse"] + [
+        f"--mount=type=bind,source={source},target=/locks/{target}" for source, target in (
+            ("requirements.lock.txt", "requirements.lock.txt"),
+            ("locks/cp314-linux-x86_64.json", "locks/cp314-linux-x86_64.json"),
+            ("scripts/dependency_lock.py", "dependency_lock.py"))]
+    chain = steps[2].partition(mounts[-1])[2]
     assert [" ".join(command.split()) for command in chain.split("&&")] == [
-        ("python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks wheelhouse --profile runtime"
-         " --directory /wheelhouse"),
-        ("PIP_CONFIG_FILE=/dev/null python3 -m pip --isolated install --no-index --no-cache-dir"
-         " --only-binary=:all: --require-hashes --find-links /wheelhouse -r /opt/rag-locks/requirements.lock.txt"),
+        "python3 /locks/dependency_lock.py --root /locks wheelhouse --profile runtime --directory /wheelhouse",
+        "touch /tmp/step-start",
+        ("PIP_CONFIG_FILE=/dev/null python3 -m pip --isolated install --no-compile --no-index --no-cache-dir"
+         " --only-binary=:all: --require-hashes --find-links /wheelhouse -r /locks/requirements.lock.txt"),
         "python3 -m pip check",
-        ("python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks installed --profile runtime --image"
+        "mkdir /opt/rag-locks",
+        ("python3 /locks/dependency_lock.py --root /locks installed --profile runtime --image"
          " --output /opt/rag-locks/installed-inventory.json"),
-        "rm -rf /root/.cache",
+        "find /opt -newer /tmp/step-start -exec touch -h -d @1796860800 {} +",
+        "python3 -m compileall -q /opt/app-root/lib/python3.14/site-packages",
+        "find /opt -newer /tmp/step-start -exec touch -h -d @1796860800 {} +",
+        "rm -rf /root/.cache /tmp/step-start",
     ]
-    # The image's lock layout is the repository's, so the first command runs here as written.
-    here = {"python3": sys.executable, "/opt/rag-tools/dependency_lock.py": str(repo / "scripts/dependency_lock.py"),
-            "/opt/rag-locks": str(repo), "/wheelhouse": str(tmp_path)}
+    # The mounted lock layout is the repository's, so the first command runs here as written.
+    here = {"python3": sys.executable, "/locks/dependency_lock.py": str(repo / "scripts/dependency_lock.py"),
+            "/locks": str(repo), "/wheelhouse": str(tmp_path)}
     refused = subprocess.run([here.get(word, word) for word in chain.split("&&")[0].split()],
                              capture_output=True, text=True, timeout=60, check=False)
     assert (refused.returncode, refused.stdout) == (2, "")
     assert refused.stderr == "dependency-lock: wheelhouse has missing or unselected distributions\n"
+
+
+def test_app_image_package_step_leaves_the_same_tree_on_any_build_day(tmp_path):
+    """A layer's digest covers the times of its entries, and bytecode records the time of its source,
+    so each build of the same wheels gave a new layer. The step's own commands after the install, run
+    on trees installed a day apart, leave equal trees with valid bytecode; a file of the base keeps its time."""
+    text = (Path(__file__).resolve().parents[1] / "images/Containerfile.agent").read_text().replace("\\\n", " ")
+    root, now, trees = tmp_path / "image", time.time(), []
+    chain = re.sub(r"(?<=\s)/(?=(?:opt|tmp|root)\b)", f"{root}/", text[text.index("find /opt -newer"):].partition("\n")[0])
+    packages = root / "opt/app-root/lib/python3.14/site-packages"
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/python3").symlink_to(sys.executable)
+    for age in (0, 86_400):
+        (packages / "pkg").mkdir(parents=True)
+        (root / "tmp").mkdir()
+        for path, changed in ((packages / "base.txt", 1_790_000_000), (root / "tmp/step-start", now - 864_000),
+                              (packages / "pkg/module.py", now - age)):
+            path.write_text("VALUE = 1\n")
+            os.utime(path, (changed, changed))
+        result = subprocess.run(["sh", "-c", chain], capture_output=True, text=True, timeout=60, check=False,
+                                env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"})
+        assert result.returncode == 0, result.stderr
+        assert not list((root / "tmp").iterdir())
+        trees.append({path.relative_to(root).as_posix(): (path.stat().st_mtime, path.read_bytes() if path.is_file() else b"")
+                      for path in (root / "opt").rglob("*")})
+        shutil.rmtree(root)
+    assert trees[0] == trees[1]
+    bytecode = [name for name in trees[0] if name.endswith(".pyc")]
+    assert len(bytecode) == 1 and trees[0][bytecode[0]][1][4:12] == bytes(4) + (1_796_860_800).to_bytes(4, "little")
+    assert {name: at for name, (at, _) in trees[0].items() if at != 1_796_860_800} == {
+        packages.relative_to(root).as_posix() + "/base.txt": 1_790_000_000}
 
 
 @pytest.mark.parametrize("recipe", ["images/Containerfile.agent", "images/Containerfile.ingest"])

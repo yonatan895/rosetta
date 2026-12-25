@@ -1265,7 +1265,8 @@ checksums **after**.
   checked-out SHA and fails closed on missing tags — pack only works on a
   green `main` SHA whose CI images exist. The owner is inferred lowercase
   from the git remote (GHCR 404s on uppercase). The git bundle pins HEAD
-  explicitly so the air-gap clone lands on the packed SHA.
+  explicitly so the air-gap clone lands on the packed SHA, and holds the history
+  of that commit alone (HEAD and its branch), no other branch and no tag.
 - `MANIFEST *_digest` lines are the archives' platform manifest digests (the
   manifest *list* pin resolves to one arch manifest when written, by
   construction) — the ref line carries the requested pin, the digest line
@@ -1562,11 +1563,12 @@ checksums **after**.
   Pack reads each archive from `AIRGAP_REFDOCS_CACHE` (a directory of archives
   named by their sha256; when set, pack never downloads, like
   `AIRGAP_TASK_ARCHIVE`) or `.tools/cache/reference-docs`, else downloads it from
-  the pinned URL (about 1.4 GB in all, deleted after use), and fails closed on a
-  sha256 mismatch. Archives are untrusted: an absolute member name, an empty, `.`
-  or `..` component, a second top-level directory or a duplicate refuses the
-  archive, kept or not; a kept path (licence files included) outside the bundle
-  name rule (printable ASCII without backslash, what bootstrap step 5 accepts), a
+  the pinned URL (about 1.4 GB in all, eight archives at a time, each deleted
+  after use), and fails closed on a sha256 mismatch. Archives are untrusted: an
+  absolute member name, an empty, `.` or `..` component, a second top-level
+  directory or a duplicate refuses the archive, kept or not; a kept path
+  (licence files included) outside the bundle name
+  rule (printable ASCII without backslash, what bootstrap step 5 accepts), a
   link or special file inside the kept subset, a missing licence file or an
   include that matches nothing refuses the set. A member that is not kept is
   never written, so its characters do not matter. Only regular files of
