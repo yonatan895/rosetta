@@ -1317,7 +1317,6 @@ and the titles would tell of pages that the reader may not see.
 **To see it work:** `not_filed_checked`, `not_filed`, `not_filed_alone` (titles in place of excerpts) and `not_filed_failed` are in the
 response, the log line and the feedback record, never the identifiers.
 
-<a id="research-mode"></a>
 <a id="answer-levels"></a>
 ## Answer levels: low, medium, high
 
@@ -1360,6 +1359,7 @@ named in the question is read in any case, as in an ordinary turn.
 [recorded](#answer-feedback) and ratable. With one, the rules of [tool research](#tool-directed-research) hold. The log line has
 `answer_level`, and a line `tool_permission` for a source that the user's groups did not allow.
 
+<a id="research-mode"></a>
 ## Research mode (ADR-0013)
 
 **Status: implemented, default off** (`research_mode_enabled`; operator key
