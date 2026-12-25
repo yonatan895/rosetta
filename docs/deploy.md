@@ -12,24 +12,26 @@ from the unpacked, verified release; `airgap:deploy` and the like stand for
 
 ### The pipeline
 
-`airgap:pipeline` runs validate, load, deploy, ingest and smoke, and stops at the first failure. Nothing is rolled back.
+`airgap:pipeline` runs validate, load, deploy, ingest and smoke, and stops at the first failure. Nothing is rolled
+back.
 
-- `--skip-load` and `--skip-ingest` leave a stage out; `--dry-run` (or `AIRGAP_DRYRUN=1`) only prints and renders. The
-  ingest runs only with `CORPUS_PVC` set.
+- The ingest runs only with `CORPUS_PVC` set. With `AIRGAP_DRYRUN=1` the pipeline only prints and renders.
+- `sh scripts/airgap/pipeline.sh` takes `--skip-load`, `--skip-ingest` and `--dry-run`. **The task does not:** it
+  drops them and runs everything.
 - After the deploy it asks every configured model for a short answer, from inside an agent pod. A model that reasons
   long may need `GATEWAY_PROBE_MAX_TOKENS` (16, 1 to 4096) higher.
 - When the release reads documents in another way than the serving index, the ingest comes before the deploy, and only
   with `INGEST_REINGEST=true` ([steps](install_and_ops.md#upgrade-across-a-rules-change)).
 
-| Last line | Meaning |
+| Line at the end | Meaning |
 |---|---|
 | `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed` | done |
 | `PIPELINE STAGES COMPLETE: deployment passed; ingest NOT RUN; the smoke's report is above` | without an index nothing is accepted yet |
 | `PIPELINE DRY-RUN COMPLETE: rendering passed; live acceptance NOT RUN` | nothing was changed |
+| `HELD before the switch` | the new index is ready and waits, as `INGEST_HOLD_BEFORE_SWITCH=true` asks |
 
 `airgap:deploy` alone waits only until the pods are ready. That does not show that a model answers or that a search
-finds anything: run `prove.sh` next. Before a release may be carried to a site at all, it needs the [manual release
-gate](release-verification.md).
+finds anything: run `prove.sh` next.
 
 <a id="prove"></a>
 ### Prove a release: `sh scripts/airgap/prove.sh`
@@ -48,8 +50,7 @@ The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT P
 reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
 ingest.
 
-- **Login.** The one that ran the deploy. It must start processes in pods and read Secrets, because Helm keeps its
-  records there.
+- **Login.** The one that ran the deploy: it must start processes in pods and read Secrets.
 - **Not proved:** that the last deploy used today's `airgap.env` ([drift.sh](#drift-check) compares that), the content
   of Secrets, and the ingest image beyond the registry.
 
@@ -77,19 +78,20 @@ It brings an installed namespace to its settings: validate, show, ask, deploy, p
 
 - **It shows** what this deploy adds (`+`), removes (`-`) and changes (`~`), what the cluster says to it, and what was
   changed by hand since the last deploy. Values of Secrets are never shown.
-- **Settings come from the file only.** A key that the shell exports is refused (`E_SETTINGS_SHELL`), and so are
-  settings in git that are not committed. The revision is the commit that last changed the folder, or a hash of your
-  `airgap.env`.
+- **Settings come from the file only.** A key that the shell exports is refused (`E_SETTINGS_SHELL`), except the six
+  that [settings in git](#settings-folder) may not hold; so are settings in git that are not committed. The revision
+  is the commit that last changed the folder, or a hash of your `airgap.env`.
 - **It records** its last try and last proof: `oc get configmap rosetta-change-record -o yaml`. After a run that
   failed or was cut off, run it again.
-- **To go back,** `git revert` the settings and run it again. For an earlier release, run it from that release's
-  workspace.
+- **To go back,** `git revert` the settings, or put back your copy of `airgap.env`, and run it again. Files outside
+  the settings project keep their new content. For an earlier release follow [going
+  back](install_and_ops.md#going-back).
 
 <a id="change-lock"></a>
-**One change at a time.** Every command that changes the namespace takes the ConfigMap `rosetta-change-lock`. A second
-one stops with `E_CHANGE_RUNNING` and says who holds it. If that command was killed, the message holds the line that
-removes the lock. While an ingest Job runs, others stop with `E_INGEST_RUNNING`. `oc` and `qdrant_keys.sh` are not
-held back. The login needs get, create, patch and delete on ConfigMaps.
+**One change at a time.** Every command that changes the release or the index takes the ConfigMap
+`rosetta-change-lock`. A second one stops with `E_CHANGE_RUNNING` and says who holds it. If that command was killed,
+the message holds the line that removes the lock. While an ingest Job runs, others stop with `E_INGEST_RUNNING`. `oc`
+and `qdrant_keys.sh` are not held back. The login needs get, create, patch and delete on ConfigMaps.
 
 <a id="drift-check"></a>
 ### Has somebody changed something: `sh scripts/airgap/drift.sh`
@@ -103,14 +105,14 @@ repairs nothing.
 | 1 | `DRIFT ...` | each difference has its own line above |
 | 2 | `NOT COMPARED: stopped at ...` | something could not be read, or a change is running |
 
-It does not see what somebody only added, such as a variable, nor what the pods really run: `prove.sh` does. It needs
-a login that can read Secrets and pull images. To run it every night from cron:
+It does not see what somebody only added, such as a variable, nor what the pods really run: `prove.sh` does, for the
+agent. It needs a login that lasts, can read Secrets and can pull images. To run it every night from cron:
 
 ```sh
-15 5 * * * cd <workspace> && AIRGAP_ENV=<settings>/airgap.env KUBECONFIG=<file> sh scripts/airgap/drift.sh > <log> 2>&1
+15 5 * * * cd <workspace> && AIRGAP_ENV=<settings>/airgap.env KUBECONFIG=<file> SNEAKERNET_TRUSTED_PUB=<file> sh scripts/airgap/drift.sh > <log> 2>&1
 ```
 
-Nobody is told: look at the last line and the date of that log.
+Add `SKOPEO_ARGS` and `KC` where you use them. Nobody is told: look at the last line and the date of that log.
 
 <a id="automatic-deploy"></a>
 ### Automatic deploy to a development namespace: `auto_deploy.sh`
@@ -125,13 +127,13 @@ Never name the namespace your users work in; no script can check that. Whoever c
 ([settings in git](#settings-folder)).
 
 - It deploys only the release that a person's `apply.sh` proved there last, so the first run is a person's. It never
-  touches Qdrant or builds an index.
+  builds an index, and a merged change of a Qdrant setting stops it.
 - Every file that a key names must be committed in the settings folder (`E_AUTO_FILES`).
 - After one failure it does nothing more (`E_AUTO_STOPPED`) until a person's `apply.sh` ends with a proof.
 - `last-auto` in `rosetta-change-record` has the time and result of its last look. If it is old, read the timer's log.
 - To switch it off, stop the timer or remove a mark.
 
-A systemd example; `KUBECONFIG` is a login for that namespace only:
+A systemd example; `KUBECONFIG` is a login that lasts, for that namespace only:
 
 ```ini
 # /etc/systemd/system/rosetta-auto-deploy.service
@@ -163,7 +165,7 @@ for times, limits and answer length do.
 3. the [preset](#settings-preset) that `SETTINGS_PRESET` names;
 4. the shipped default.
 
-An empty value counts as not set. `airgap.env.example` lists every key with its default. A relative `AIRGAP_ENV`
+An empty value counts as not set. `airgap.env.example` lists the keys with their defaults. A relative `AIRGAP_ENV`
 starts at the workspace, and a file that cannot be read stops the command.
 
 <a id="settings-file"></a>
@@ -192,9 +194,9 @@ with `AIRGAP_ENV` set to the file in a separate checkout.
 
 - If the commit in `release` is not that of the release, validate, load, deploy and ingest stop with
   `E_SETTINGS_RELEASE`. Without the file nothing is compared.
-- `KC`, `SKOPEO_ARGS`, `SNEAKERNET_TRUSTED_PUB`, `SNEAKERNET_GAP_TRUSTED_PUB`, `AIRGAP_BUNDLE_DIR` and `AIRGAP_ENV`
-  are refused in a file that git tracks. Set them in the shell: whoever may change the settings must not choose which
-  programs or signatures count.
+- `KC` (the `oc` or `kubectl` to use), `SKOPEO_ARGS`, `SNEAKERNET_TRUSTED_PUB`, `SNEAKERNET_GAP_TRUSTED_PUB`,
+  `AIRGAP_BUNDLE_DIR` and `AIRGAP_ENV` are refused in a file that git tracks. Set them in the shell: whoever may
+  change the settings must not choose which programs or signatures count.
 - Give the full path for any other file in that project; a relative path starts at the workspace.
 - git ignores `*.env` here: add `gap/config/.gitignore` with the line `!*.env`.
 - **Who can merge decides what is deployed.** Under **Settings > Repository > Protected branches** allow Maintainers
@@ -214,12 +216,13 @@ To render your own values without changing anything:
 `ROUTE_DESTINATION_CA_FILE=charts/rosetta/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`.
 
 Validate and deploy need a namespace admin only. Where that login may not read a StorageClass, validate says that it
-is not verified: ask the platform team. Nothing here can prove that a class is block storage.
+is not verified: ask the platform team.
 
 <a id="unknown-keys"></a>
 **A misspelt key stops every command** with `E_UNKNOWN_KEY` and the nearest known names. Any other name that this
-release does not know is only a notice. A retired key with a value is refused with what to do instead. For a file of a
-newer release use that release's own workspace, or take the line out ([going back](install_and_ops.md#going-back)).
+release does not know is a notice, or a refusal in a file that git tracks. A retired key with a value is refused with
+what to do instead. For a file of a newer release use that release's own workspace, or take the line out ([going
+back](install_and_ops.md#going-back)).
 
 <a id="no-effect"></a>
 **A key that changes nothing** gets one line of validate, deploy and `airgap:config -- check` with the reason, for
@@ -228,7 +231,8 @@ cannot know whether the index holds what a key needs; the log of the ingest says
 
 ### Requests and times
 
-These keys protect the model server and end what takes too long. They count for each agent pod, and three pods run.
+These keys protect the model server and end what takes too long. They count for each agent pod; three pods run, so the
+model server can get three times as much.
 
 | Key | Default, range | Meaning |
 |---|---|---|
@@ -241,9 +245,10 @@ These keys protect the model server and end what takes too long. They count for 
 
 <a id="route-timeout"></a>
 **`ROUTE_TIMEOUT_S`** (default 300, 1 to 3600) is how long the Open WebUI Route waits for an answer. Every other time
-must be shorter; validate refuses a wrong order. For longer answers raise it first, every deadline below it, in one
-deploy: `REQUEST_DEADLINE_S`, then for live tools `TOOL_RESEARCH_DEADLINE_S` and its stage budget ([times that
-fit](agent.md#rounds-that-fit)). Remove the lines to go back.
+must be shorter; validate refuses a wrong order. For longer answers raise it together with `REQUEST_DEADLINE_S`. With
+live tools this takes two deploys: `ROUTE_TIMEOUT_S` first, then, once the check below has passed,
+`REQUEST_DEADLINE_S`, `TOOL_RESEARCH_DEADLINE_S` and its stage budget ([times that fit](agent.md#rounds-that-fit)).
+Remove the lines to go back.
 
 A router or load balancer before Open WebUI can still cut a long answer. Ask the platform team, or look:
 
@@ -260,9 +265,10 @@ oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'
 sh scripts/airgap/long_answer_check.sh
 ```
 
-Run it after the deploy that set `ROUTE_TIMEOUT_S`, on a machine that reaches Open WebUI as the users do; a proxy in
-`https_proxy` is not used. If the machine does not trust your CA, export `SSL_CERT_FILE=<CA file>`. It holds one
-connection for 30 seconds longer than `ROUTE_TIMEOUT_S`, without sign-in, question or cluster login.
+Run it after the deploy that set `ROUTE_TIMEOUT_S`, from the release's workspace with the same settings, on a machine
+that reaches Open WebUI as the users do; a proxy in `https_proxy` is not used. If the machine does not trust your CA,
+export `SSL_CERT_FILE=<CA file>`. It holds one connection for 30 seconds longer than `ROUTE_TIMEOUT_S`, without
+sign-in, question or cluster login.
 
 | Exit code | Last line | Do this |
 |---|---|---|
@@ -273,10 +279,12 @@ connection for 30 seconds longer than `ROUTE_TIMEOUT_S`, without sign-in, questi
 The older name `TOOL_RESEARCH_SPLUNK_PACED_CHECK` still counts while the new one is unset.
 
 <a id="agent-shutdown"></a>
-**Stopping an agent pod.** A stopped pod finishes its answers first. It may take 30 seconds longer than the longest
-allowed answer, so 300 seconds as shipped; an idle pod ends after about 5. A deploy waits for the old pods and says
-so. If the quota has no room for one more pod, each new one starts after an old one has ended. Very old releases do
-not wait: after going back to one, repeat its smoke test if it meets an old pod.
+**Stopping an agent pod.** A stopped pod finishes its answers first: up to 300 seconds as shipped, the longest allowed
+answer and 30 more. A deploy waits for the old pods and says so. The quota needs room for one more pod, or the deploy
+fails; with no more room than that, each new pod waits until an old one has ended.
+
+Older releases do not wait. The first deploy over one cuts running answers, so choose a quiet time; after going back
+to one repeat its smoke test if it meets an old pod.
 
 ### The model and its answers
 
@@ -288,13 +296,13 @@ With a [models file](#models-file) the settings that its table names stand there
 | `LLM_RESERVED_OUTPUT_TOKENS` | 2560, 128 to 65536 | Room for the answer |
 | `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `LLM_THINKING_RESERVE_TOKENS_COMPLEX` | 8192, 0 to 65536 | Room for the model's reasoning before the answer |
 | `LLM_REASONING_EFFORTS` | `low,medium,xhigh` | Efforts that the served model accepts, lowest first |
-| `LLM_REASONING_EFFORT_SIMPLE`, `LLM_REASONING_EFFORT_COMPLEX` | `medium` | The effort used; it must be in that list |
+| `LLM_REASONING_EFFORT_SIMPLE`, `LLM_REASONING_EFFORT_COMPLEX` | `medium` | One of that list: the effort at level Medium, for questions that the agent takes for simple or complex. Low takes the lowest of the list, High the highest |
 | `LLM_EFFORT_TRANSPORT` | `top_level` | Where the effort stands in the request: also `chat_template` or `none` |
 | `LLM_EXTRA_BODY` | none | A JSON object added to every model request ([rules](agent.md#model-request-arguments)); write it in single quotes |
-| `LLM_TOKEN_COUNT_SOURCE` | `auto` | How a [prompt is counted](agent.md#token-count-sources): also `tokenize`, `completion_usage`, `estimate`. If your gateway has no `/tokenize`, `auto` makes one more short call for each answer; `tokenize` avoids it |
-| `LLM_STREAM` | `false` | `true`: the agent reads the model's answer as a stream |
+| `LLM_TOKEN_COUNT_SOURCE` | `auto` | How a [prompt is counted](agent.md#token-count-sources): also `tokenize`, `completion_usage`, `estimate`. If your gateway has no `/tokenize`, `auto` makes one more short call for each answer; `tokenize` avoids it, but then every count is an estimate |
+| `LLM_STREAM` | `false` | `true`: an empty or broken answer is asked for once more, and the time to the first token is measured |
 | `CHAT_MAX_TURNS` | 10, 1 to 200 | Earlier messages sent with a question; [how much of each](#default-change-earlier-messages) |
-| `CHAT_IMAGE_MAX_COUNT`, `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_PIXELS` | 3, 5242880, 4194304 | Pasted images of one message: number (to 8), bytes and pixels of each |
+| `CHAT_IMAGE_MAX_COUNT`, `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_PIXELS` | 3, 5242880, 4194304 | Pasted images: number in a message, bytes and pixels of each. In Open WebUI only lower values have an effect |
 | `EMBED_MAX_INPUT_CHARS` | no limit; 1000 to 1000000 | Longest text the embedding model takes. After a change run `airgap:deploy`, then `airgap:ingest`: both refuse longer text |
 
 <a id="window-reserves"></a>
@@ -310,9 +318,10 @@ its room; reasoning counts too. Raise `LLM_RESERVED_OUTPUT_TOKENS`, which takes 
 ceiling](agent.md#answer-output-ceiling)). A longer answer also takes longer. `LLM_LENGTH_RETRY_ENABLED=true` asks
 once more at the lowest effort when nothing was shown yet.
 
-When the agent's log says `completion usage count failed` or `vLLM /tokenize failed` with `ReadTimeout`, counting
-large prompts is too slow: `LLM_LARGE_PROMPT_BUDGET_ENABLED=true` sends those that surely fit without counting ([large
-prompts](agent.md#large-prompt-budget)).
+When the agent's log says `completion usage count failed` with `ReadTimeout`, counting large prompts is too slow:
+`LLM_LARGE_PROMPT_BUDGET_ENABLED=true` sends those that surely fit without counting ([large
+prompts](agent.md#large-prompt-budget)). For `vLLM /tokenize failed` set `LLM_TOKEN_COUNT_SOURCE=completion_usage` as
+well.
 
 ## 3. Render pipeline
 
@@ -322,10 +331,10 @@ service, your own Qdrant keys and Argo CD. [Open WebUI](#docs-front-end), [Splun
 
 ### What a deploy does
 
-1. It reads every image back from the registry and checks the settings, the Secrets, the volume sizes, the index
-   and who owns each object. All of this comes before the first change; a refusal says what to do.
-2. It upgrades Qdrant, then the application (Helm release `mainframe-rag`), from the charts in the release and
-   without internet, with Helm 4.3.0.
+1. It reads every image back from the registry and checks the settings, the Secrets, the volume sizes, the index and
+   who owns each object. All of this comes before the first change; a refusal says what to do.
+2. It upgrades Qdrant, then the application (Helm release `mainframe-rag`), from the charts in the release and without
+   internet.
 3. It waits for each workload and checks that the pods run the images of this release.
 4. It installs the documentation model and the prompts in Open WebUI and loads the dashboard. A dashboard that could
    not be loaded is only a warning: run `sh scripts/airgap/dashboard.sh`.
@@ -336,7 +345,7 @@ such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env`
 | Workload | Longest wait in seconds |
 |---|---|
 | Qdrant | 600 |
-| Agent | 300 |
+| Agent | 300 for each pod, then up to 330 for the answers of old pods |
 | OpenObserve, collector, feedback service | 120 each |
 | Open WebUI | 660, and the time its old pod needs to end |
 | Splunk gateway, GitLab gateway | 330 each |
@@ -346,46 +355,52 @@ such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env`
 
 ### Objects in the namespace
 
-- **Foreign objects.** A deploy takes over an object only when no other release or tool owns it. Otherwise it
-  refuses and names the object. If you undo an application release with Helm by hand, use `--server-side=false`, or the
-  next deploy can stop on a conflict.
-- **A feature that you switch off** loses its objects with the next deploy. Data claims stay until you delete
-  them: OpenObserve, feedback, Open WebUI and the site evaluation.
+- **Foreign objects.** A deploy takes over an object only when no other release or tool owns it. Otherwise it refuses
+  and names the object. If you undo an application release with Helm by hand, use `--server-side=false`, or the next
+  deploy can stop on a conflict.
+- **A feature that you switch off** loses its objects with the next deploy. Data claims stay until you delete them:
+  OpenObserve, feedback, Open WebUI and the site evaluation.
 - **No Route reaches the agent.** Only Open WebUI has one. A deploy refuses while another Route leads to the agent,
   Qdrant or the feedback service, and when it may not list Routes. It removes the `rag-agent` Route of old releases
   ([steps](install_and_ops.md#442-upgrading-from-a-release-with-the-agent-route)).
 - **Metrics.** `METRICS_ENABLED=true` (default `false`) opens `GET /metrics` on the agent and creates ServiceMonitors
-  for the platform's monitoring; the agent has none while it may read z/OS, Splunk or GitLab.
-  `SERVICEMONITOR_ENABLED=false` creates none, for a site that collects in another way. A login that may not read them
-  gets a notice: somebody with that right removes a leftover one.
-- **Release name.** `QDRANT_RELEASE` also names the key Secret (`<release>-apikey`) and the Qdrant service. Do not
-  change it in a namespace that has data.
+  for the platform's monitoring. A namespace admin seldom has the right to: the deploy then stops with `Forbidden`,
+  until you get it or set `SERVICEMONITOR_ENABLED=false`. There are none while the agent may read z/OS, Splunk or
+  GitLab.
+- **Release name.** `QDRANT_RELEASE` (default `qdrant`) also names the key Secret (`<release>-apikey`) and the Qdrant
+  service. The name must contain `qdrant`, or the deploy does not find them. Do not change it in a namespace that has
+  data.
 
 ### Secrets that a deploy expects
 
-You create these Secrets; `airgap.env` holds only their names. A deploy checks that each key exists and never prints it.
+You create these Secrets; `airgap.env` holds only their names. A deploy checks that each key exists and never prints
+it. Unless tracing or Open WebUI is off, it also needs `openobserve-credentials` and the Secret named by
+`OPENWEBUI_SECRET` ([steps](install_and_ops.md#43-configure-environment--pre-flight-validation)).
 
 | Setting | Keys in the Secret or ConfigMap |
 |---|---|
-| `GATEWAY_API_KEY_SECRET` | Agent: `llm-api-key`, `embed-api-key`, `rerank-api-key`. Ingest: `embed-api-key`, `context-llm-api-key`. Only the ones in use |
+| `GATEWAY_API_KEY_SECRET` | Agent: `llm-api-key`, `embed-api-key`, `rerank-api-key`. Ingest: `embed-api-key`, `context-llm-api-key`. All of them, also for a model that you do not use |
 | `GATEWAY_API_KEY_SECRET_KEY` | One key name for all of them instead, for a gateway with one key |
 | `PULL_SECRET` | `.dockerconfigjson`; leave it unset when the namespace may pull without one |
-| `GATEWAY_CA_CONFIGMAP` | `ca-bundle.crt`: the CA of the model gateway |
+| `GATEWAY_CA_CONFIGMAP` | `ca-bundle.crt`: every CA that the pods need, for it replaces the usual list |
 
 <a id="agent-networkpolicy"></a>
 ### Network policy of the agent
 
 `rag-agent-ingress` decides who may call the agent. It is on by default; `AGENT_NETWORK_POLICY=false` turns it off,
-together with the Qdrant policy, and is refused while the feedback service or z/OS reads are on.
+also the policy of Qdrant and the rule that only this namespace reaches OpenObserve. It is refused while the feedback
+service is on or the agent may read z/OS, Splunk or GitLab.
 
-- Port 8080 is open to the pods of this namespace and to the namespaces in
-  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (names with commas, no blanks), for example for an MCP server elsewhere.
+- Port 8080 is open to the pods of this namespace and to the namespaces in `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`
+  (names with commas, no blanks), for example for an MCP server elsewhere. It must be empty while the agent may read
+  z/OS, Splunk or GitLab.
 - The platform's monitoring may call it too, while `METRICS_ENABLED=true` and the agent may not read z/OS, Splunk or
   GitLab.
 - Port 8443 is open to Open WebUI only, while users bring their own model keys.
 
 The cluster's network must enforce policies, and a broader policy of the site opens what this one closes: test a call
-from another namespace. If your site denies outgoing traffic by default, allow it yourself.
+from another namespace. If your site denies outgoing traffic by default, allow the pods DNS, Qdrant, OpenObserve, the
+model gateway, the feedback service and, for Open WebUI, the sign-in server.
 
 <a id="qdrant-networkpolicy"></a>
 ### Network policy of Qdrant
@@ -415,7 +430,7 @@ spec:
 
 A label is not a password: whoever may create pods here can take one, so the API keys stay the protection on 6333 and
 6334. Port 6335 asks for no key, and the policy is its only protection. Removing the application release while Qdrant
-runs opens all three ports.
+      runs opens all three ports.
 
 <a id="feedback-service"></a>
 ### Feedback service
@@ -423,17 +438,17 @@ runs opens all three ports.
 It stores questions, answers and ratings so that the team can improve the answers. It is off by default. Set
 `FEEDBACK_ENABLED=true` and `FEEDBACK_SECRET` as section 4.4.3 of [install and operations](install_and_ops.md) shows.
 
-- **Token.** The Secret's key `service-token` is shared with the agent. After you replace it, restart both. Until
-  then `feedback_record status=401` stands in the agent's log and records are lost; answers are not affected.
-- **Network.** Only the agent may call it, and with `METRICS_ENABLED=true` also the monitoring and the collector; so it
-  needs `AGENT_NETWORK_POLICY=true`. Every call needs the token.
+- **Token.** The Secret's key `service-token` is shared with the agent. After you replace it, restart both. Until then
+  the agent's log has `feedback_record` lines with `"status": 401` and records are lost; answers are not affected.
+- **Network.** Only the agent may call it, and with `METRICS_ENABLED=true` also the monitoring and the collector; so
+  it needs `AGENT_NETWORK_POLICY=true`. Every call needs the token.
 - **Retention.** Records are deleted after `FEEDBACK_RETENTION_DAYS` (180, 1 to 3650), half a minute after each start
-  and then once a day. The dashboard shows the hours since the last good run; [alerts](observability.md#purge-alerts)
-  are yours to set up.
+  and then once a day. With `METRICS_ENABLED=true` the dashboard shows the hours since the last good run;
+  [alerts](observability.md#purge-alerts) are yours to set up.
 - **Restarts.** Every deploy of a new release restarts it. Records sent meanwhile are lost, and ratings answer
   `feedback_unavailable`.
 - **Switching it off keeps the claim, and nothing deletes old text while it is off.** To end it for good:
-  `oc delete pvc rag-feedback-data`. Switched on again, it deletes what is too old at once.
+  `oc -n "$NAMESPACE" delete pvc rag-feedback-data`. Switched on again, it deletes what is too old at once.
 - **Backups** hold questions and answers, but no user names with the ratings. Protect them like the claim and delete
   them within the retention time. [Export and
   import](install_and_ops.md#exporting-and-importing-feedback-records-adr-0005).
@@ -447,8 +462,8 @@ Text is also [checked for passwords](agent.md#saved-text-screening) before it is
 **`FEEDBACK_LIVE_AND_FAILED_ENABLED=true`** (off by default) also keeps answers that used z/OS, Splunk or GitLab, and
 questions that ended in an error ([what is stored](agent.md#live-and-failed-turns)), for at most 90 days. These
 answers can quote live system data. Check first who can read the store:
-`oc adm policy who-can create pods/exec -n "$NAMESPACE"`. An older release treats these records as ordinary ones;
-before you go back to one, set `FEEDBACK_RETENTION_DAYS` to 90 or less.
+`oc adm policy who-can create pods/exec -n "$NAMESPACE"`. An older release treats these records as ordinary ones, also
+in an export; before you go back to one, set `FEEDBACK_RETENTION_DAYS` to 90 or less.
 
 <a id="feedback-replay"></a>
 **`FEEDBACK_REPLAY_ENABLED=true`** (off by default) also keeps the earlier messages of the chat and which excerpts the
@@ -458,44 +473,45 @@ chat is kept only when all its earlier answers are Rosetta's own and used no z/O
 after the key was set. Run the command at a quiet time: it starts a second agent process and uses the agent's model
 key.
 
-To go back, remove the key. Chats already kept are deleted together with their answers.
+To go back, remove the line. Chats already kept are deleted together with their answers.
 
 ### Qdrant keys
 
 Qdrant has two keys in the Secret `<release>-apikey`: `api-key` may change data and is used by the ingest only;
 `read-only-api-key` is what the agent uses. By default the chart makes both and keeps them.
 
-To replace them in that form, in a maintenance window: `oc -n "$NAMESPACE" delete secret <release>-apikey`, run
-`airgap:deploy`, then `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`. Check with `airgap:smoke`, and that the
-old key gets HTTP 401. The data stays. Never apply the output of `helm template`: without the cluster it makes new
-keys each time. Never create this Secret by hand without its third key, `local.yaml`: Qdrant then starts without any
-password.
+**New keys,** whoever made the old ones: in a maintenance window run
+`sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then the steps it prints: restart Qdrant,
+restart the agent, smoke. Searches fail between the two restarts; the data stays.
+
+Never apply the output of `helm template`: without the cluster it makes new keys each time. Never create this Secret
+by hand without its third key, `local.yaml`: Qdrant then starts without any password.
 
 <a id="qdrant-operator-secret"></a>
 **Your own keys (`QDRANT_OPERATOR_SECRET_ENABLED`, default `false`).** With `true` you own the Secret and the chart
-makes no key; Argo CD needs that. Once set, leave it set: it belongs to the namespace. The Secret always holds `api-key`,
-`read-only-api-key` and `local.yaml`, so a pod of either form asks for a key.
+makes no key; Argo CD needs that. Once set, leave it set: it belongs to the namespace. The Secret always holds
+`api-key`, `read-only-api-key` and `local.yaml`, so a pod of either form asks for a key.
 
 | You want | Do this |
 |---|---|
-| A new namespace, or a lost Secret | `sh scripts/airgap/qdrant_keys.sh create`, set the key, deploy. Where Qdrant runs already, follow the restart order it prints |
-| To keep the keys of a running namespace | `sh scripts/airgap/qdrant_keys.sh adopt`, set the key, `airgap:validate`, `airgap:deploy`. Qdrant restarts once |
-| New keys | In a maintenance window `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then the steps it prints. Searches fail between the two restarts. An old key must then get HTTP 401 |
+| A new namespace, or a lost Secret | `sh scripts/airgap/qdrant_keys.sh create`; where Qdrant runs already, the restarts it prints; then set the line in `airgap.env` and deploy |
+| To keep the keys of a running namespace | `sh scripts/airgap/qdrant_keys.sh adopt`, set the line, `airgap:validate`, `airgap:deploy`. Qdrant restarts once |
+
 | Another tool to write the Secret | It must keep the name, the three keys and the annotation `helm.sh/resource-policy: keep` |
 
-`airgap:smoke` asks every Qdrant pod without a key and fails with `E_QDRANT_OPEN` when one answers anything but 401.
-That pod may be open to everybody who reaches it: check the Secret for `local.yaml`, or run `rotate`, which writes all
-three keys.
+`airgap:smoke` asks every Qdrant pod without a key and fails with `E_QDRANT_OPEN` when one answers anything but 401,
+or none answers. A pod that answered may be open to everybody who reaches it: check the Secret for `local.yaml`, or
+run `rotate`, which writes all three keys.
 
-**Going back:** remove the key and deploy; the keys stay. A Secret that `create` made must first be handed to Helm:
+**Going back:** remove the line and deploy; the keys stay. A Secret that `create` made must first be handed to Helm:
 
 ```sh
 oc -n $NAMESPACE label secret <release>-apikey app.kubernetes.io/managed-by=Helm
 oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=$NAMESPACE
 ```
 
-Do not use `helm rollback` after new keys: it brings the old ones back. `helm uninstall` in the chart's form deletes the
-Secret.
+Do not use `helm rollback` after new keys: it brings the old ones back. `helm uninstall` in the chart's form deletes
+the Secret.
 
 <a id="argo-cd"></a>
 ### Deploy through Argo CD
@@ -506,9 +522,9 @@ development namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release
 
 **Ask the platform team first.** Does Argo CD watch this namespace, and under which project? May the project use
 `oci://` from your registry, and with which login and CA? Does it track objects by label
-(`resourceTrackingMethod: label`)? With `annotation`, the usual value of OpenShift GitOps, `prove.sh` fails and the
-way back deletes Qdrant's StatefulSet. Do they add automatic sync, self-heal or a finalizer? May it change and delete
-every kind of object in the charts? Who else may edit Applications here?
+(`resourceTrackingMethod: label`)? With `annotation`, the usual value, `prove.sh` fails and the way back deletes
+Qdrant's StatefulSet. Do they add automatic sync, self-heal or a finalizer? May it change and delete every kind of
+object in the charts? Who else may edit Applications here?
 
 **To try it:** `sh scripts/airgap/qdrant_keys.sh create`; set `QDRANT_OPERATOR_SECRET_ENABLED=true` and
 `ARGOCD_PROJECT` and leave them set; then `airgap:load`, `airgap:validate`, `airgap:deploy`. The charts come from
@@ -516,8 +532,7 @@ every kind of object in the charts? Who else may edit Applications here?
 
 - `E_ARGOCD_SYNC` and `E_ARGOCD_TIMEOUT` (after 600 s) name the failing objects in Argo CD's words. "Argo CD has not
   started this sync" means that it does not watch the namespace or that the project forbids it.
-- Nothing syncs between deploys. Argo CD shows a changed object, and the next deploy repairs it. It does not show an
-  environment variable that somebody added; `prove.sh` does.
+- Nothing syncs between deploys. Argo CD shows a changed object, and the next deploy repairs it.
 - Whoever may edit Applications here can point this one to other charts until the next deploy: limit that right to the
   operators.
 - To go back to an earlier release that knows `ARGOCD_PROJECT`, run that release's `airgap:deploy`. For an older one
@@ -566,9 +581,9 @@ these records:
 | `MANIFEST.txt` | `key: value` lines: `sha` (the commit), `origin` (`upstream` or `gap`), `signed`, `image_format`, and for each image its name, `*_digest` and `*_config_digest` |
 | `PACKING_RECORD.txt` | what was packed, and the fingerprint of the key |
 
-`*_digest` names the packed amd64 image. The image name beside it can carry the digest of a list for several
-platforms; the two differ, and that is no error. `airgap:pack` builds nothing: it fetches the images that CI built for
-the checked-out `main` commit.
+The digest in an image's name and its `*_digest` can differ; that is no error
+([why](#image-identity-across-archive-and-registry-formats)). `airgap:pack` builds nothing: it fetches the images that
+CI built for the checked-out `main` commit.
 
 <a id="bundle-image-format"></a>
 ### Images and the registry
@@ -585,9 +600,6 @@ prints `==> verified <image>@<digest>`; the deploy uses that digest.
   `airgap.env` elsewhere and copy it in.
 - **A policy file of your own** (`--policy`) must allow the transport `oci-archive`.
 - `INSECURE_REGISTRY=true` turns the TLS check of the registry off. Do not use it in production.
-- **Format change.** A bundle from before `image_format: oci-archive` is refused with
-  `bundle image format is not oci-archive`. Load such a release with its own `bootstrap.sh` and `load.sh` in its own
-  workspace.
 
 ### Whose signature counts
 
@@ -597,20 +609,21 @@ file outside every workspace and bundle, on the bastion in `/work/anchors/`:
 - `SNEAKERNET_TRUSTED_PUB`: the key of the project's releases (`origin: upstream`).
 - `SNEAKERNET_GAP_TRUSTED_PUB`: the key of releases packed at your site (`origin: gap`). It must be another key.
 
-Every command compares the bundle's key with yours and checks the signature again. `signed: ephemeral` in the MANIFEST
-means a throwaway key: never carry such a bundle to a site. `signed: true` is only a label.
+Every command compares the bundle's key with yours and checks the signature again; `bootstrap.sh` compares only when
+you exported the variable in the shell, so do that first. `signed: ephemeral` in the MANIFEST means a throwaway key:
+never carry such a bundle to a site. `signed: true` is only a label.
 
 **For the maintainer.** The private key exists only as the secret `SNEAKERNET_SIGNING_KEY` of the GitHub environment
-`release-signing`, with `main` as the only branch and the maintainer as required reviewer. Keep no copy at the level
-of the repository: a pull request's workflow could read it. Only a run started by hand on `main` signs with it.
+`release-signing`, with `main` as the only branch and the maintainer as required reviewer. At the level of the
+repository a pull request's workflow could read it. Only a run started by hand on `main` signs.
 
 ### The workspace must be the release
 
 Load, validate, deploy, ingest and every other command that changes or proves something first check the workspace
 itself: the signed MANIFEST is there, the checked-out commit is the one in it, and no file of it was changed. A
 refusal names the cause. `git diff HEAD` shows edits; `git update-index --no-assume-unchanged` or `--no-skip-worktree`
-clears a flag that hides them. Settings belong in `airgap.env`, which is not checked. `bootstrap.sh` from the bundle
-restores the rest.
+clears a flag that hides them. Settings belong in `airgap.env`, which is not checked. `git checkout HEAD -- <file>`
+takes an edit back; `bootstrap.sh` from the bundle brings back what is missing in `dist/`.
 
 - **`AIRGAP_UNVERIFIED_CHECKOUT=1`**, with `CI_REHEARSAL=1`, both in the shell, turns this off for development with
   internet. Never use it at a site.
@@ -618,12 +631,12 @@ restores the rest.
   a project release on Windows first ([steps](runbooks/devkit-windows.md)), and a site release with
   `scripts/gap/release.sh verify` from the installed one.
 
-**A release packed at your site** (`origin: gap`) runs only in a stage that you declare in the shell: a rehearsal
-(`GAP_REHEARSAL_INSTALLED_WORKSPACE` and `GAP_REHEARSAL_KUBE_CONTEXT`) or its promotion (`GAP_PROMOTE_IDENTITY`, the
-sha256 of its `SHA256SUMS`). A complete deploy keeps the promotion in `dist/gap-promotion.txt` for that workspace,
-namespace and registry ([runbook](runbooks/gap-release.md)). Whoever may write to `/work` could write that file. So
-give nobody write access there who may not change the live namespace; if others need it, this exception ends and must
-be designed anew.
+**Gap release stage.** A release packed at your site (`origin: gap`) runs only in a stage that you declare in the
+shell: a rehearsal (`GAP_REHEARSAL_INSTALLED_WORKSPACE` and `GAP_REHEARSAL_KUBE_CONTEXT`) or its promotion
+(`GAP_PROMOTE_IDENTITY`, the sha256 of its `SHA256SUMS`). A complete deploy keeps the promotion in
+`dist/gap-promotion.txt` for that workspace, namespace and registry ([runbook](runbooks/gap-release.md)). Whoever may
+write to `/work` could write that file. So give nobody write access there who may not change the live namespace; if
+others need it, this exception ends and must be designed anew.
 
 ### Bootstrap
 
@@ -636,9 +649,9 @@ next run refuses: do not use `dist/`, remove only that folder, and run it again 
 
 The bundle brings documentation to read without internet: this project's own, and that of the products and libraries
 it uses, in the versions it uses. After the bootstrap open `dist/reference-docs/INDEX.md`.
-`scripts/airgap/reference-docs.json` lists the sets, and [licensing](licensing.md#reference-docs) their licences. To
-pack them, `airgap:pack` loads about 1.4 GB, or reads the archives from the folder in `AIRGAP_REFDOCS_CACHE`, where
-each is named by its sha256.
+`scripts/airgap/reference-docs.json` lists the sets, and [licensing](licensing.md#reference-docs) their licences.
+`airgap:pack` loads them (about 1.4 GB), or reads the archives, each named by its sha256, from the folder in
+`AIRGAP_REFDOCS_CACHE`.
 
 <a id="release-archive"></a>
 ### Release archive
@@ -650,26 +663,25 @@ are private packages at `ghcr.io/yonatan895/qdrant-pdf-rag-release-archive:<rele
 | Command, after `python3 scripts/release_archive.py` | What it does |
 |---|---|
 | `verify --bundle DIR --release-sha SHA --trusted-pub PUB` | checks an unpacked bundle against your copy of the key |
-| `push` with the same options | the same, then stores it; it refuses while the package is not private and never overwrites one |
-| `pull --digest D --out DIR --trusted-pub PUB` | fetches a recorded release and checks it; run it again after a broken connection |
+| `push` with the same options | the same, then stores it, only as a private package and never over an old one |
+| `pull --digest D --out DIR --trusted-pub PUB` | fetches a recorded release and checks it |
 | `list [--remote]` | shows the rows and which of them `prune` removes |
 | `prune` | keeps the three newest; needs the `delete:packages` right |
 
-**It must stay private.** Push only with the maintainer's own `gh` login; after a run that was killed, delete the copy
-of that login in `TMPDIR`. Never push it from a workflow with `GITHUB_TOKEN`, and never add an
-`org.opencontainers.image.source` annotation: either one links the package to the public repository. Its ORAS tool is
-installed with `scripts/tools/install-oras.sh --archive`.
+**It must stay private.** Push only with the maintainer's own `gh` login; after a run that was killed, delete the
+folder `release-archive-*` in `TMPDIR`, which holds that login. Never push it from a workflow with `GITHUB_TOKEN` or
+with an `org.opencontainers.image.source` annotation: either links the package to the public repository.
+`scripts/tools/install-oras.sh` installs the ORAS tool it needs.
 
 ## 5. Sizing and security
 
-Use this section to fit the release into your quota and disks, to set up an ingest run and to remove old
-index data. The platform team sizes the model servers; they are not counted here.
+Use this section to fit the release into your quota and disks, to set up an ingest run and to remove old index data.
+The model servers are not counted here.
 
 ### Site sizing keys
 
-Set these keys in `airgap.env`; an unset key keeps the shipped value. CPU is in cores (`2`, `0.5`) or
-millicores (`500m`). Memory and disk sizes need a unit: `Ki`, `Mi`, `Gi` or `Ti`. A limit below its request
-is refused.
+Set these keys in `airgap.env`; an unset key keeps the shipped value. CPU is in cores (`2`, `0.5`) or millicores
+(`500m`). Memory and disk sizes need a unit: `Ki`, `Mi`, `Gi` or `Ti`. A limit below its request is refused.
 
 | Pod | Pods | Requests: CPU, memory | Limits: CPU, memory | Keys |
 |---|---|---|---|---|
@@ -684,10 +696,9 @@ is refused.
 | GitLab gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `GITLAB_GATEWAY_CPU_REQUEST`, `GITLAB_GATEWAY_MEMORY_REQUEST`, `GITLAB_GATEWAY_CPU_LIMIT`, `GITLAB_GATEWAY_MEMORY_LIMIT` |
 | z/OS bridge, when on | 1 for each connector | 50m, 128Mi | 500m, 512Mi | `ZOS_BRIDGE_CPU_REQUEST`, `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`, `ZOS_BRIDGE_MEMORY_LIMIT` |
 
-**Quota.** The quota must hold every pod above plus one more agent pod, because a deploy starts a new agent pod
-before it stops an old one: at the shipped sizes the agent needs 8Gi of memory limits and 2Gi of requests. The
-ingest pod comes on top while it runs. An agent pod holds about 45 MiB for each open chat with images, and
-512Mi was too little for 16 of them.
+**Quota.** The quota must hold every pod above plus one more agent pod, because a deploy starts a new agent pod before
+it stops an old one: at the shipped sizes the agent needs 8Gi of memory limits and 2Gi of requests. The ingest pod
+comes on top while it runs. An agent pod holds about 45 MiB for each open chat with images.
 
 | Volume | Key | Shipped size |
 |---|---|---|
@@ -699,14 +710,15 @@ ingest pod comes on top while it runs. An agent pod holds about 45 MiB for each 
 | OpenObserve | `openobserve.storage_size` in [limits.yaml](#limits-file) | 10Gi |
 
 All volumes are block storage for one node (RWO) from `STORAGE_CLASS`; Qdrant's snapshots can have their own class
-(`SNAPSHOT_STORAGE_CLASS`). NFS is refused, because a database on NFS can be damaged. A Qdrant size cannot change
-after the first deploy, and `airgap:deploy` refuses another value: keep the old value in the file and grow each volume
-with `oc patch pvc`. `INGEST_WORK_SIZE` counts only when `ingest-work` is created.
+(`SNAPSHOT_STORAGE_CLASS`). NFS can damage a database: a class with `nfs` in its name is refused; for any other ask
+what is behind it. A Qdrant size cannot change after the first deploy, and `airgap:deploy` refuses another value: keep
+the old value in the file and grow each volume with `oc patch pvc`. `INGEST_WORK_SIZE` counts only when `ingest-work`
+is created.
 
 ### Qdrant memory and disk
 
-Use these estimates to choose the Qdrant memory limit and the data size. `n` is the number of points one Qdrant
-pod holds: all points × replication factor ÷ number of pods.
+Use these estimates to choose the Qdrant memory limit and the data size. `n` is the number of points one Qdrant pod
+holds: all points × replication factor ÷ number of pods.
 
 | Part | Bytes | Held in |
 |---|---|---|
@@ -718,20 +730,20 @@ pod holds: all points × replication factor ÷ number of pods.
 | Two word vectors and their index | 1.5 × the stored values | disk |
 | Stored text and fields | 1.5 × their size | disk |
 
-Add half again for Qdrant's own records and temporary files, and leave free memory for the disk cache. Read the
-real figures from `GET /collections/{name}/memory`.
+Add half again for Qdrant's own records and temporary files, and leave free memory for the disk cache. Read the real
+figures from `GET /collections/{name}/memory` of each Qdrant pod (`oc port-forward`, header `api-key`).
 
 <a id="publish-memory"></a>
 **During an ingest** a Qdrant pod holds the serving index and the new one: size its memory limit for both. With
-[`INGEST_DEFER_OPTIMIZERS`](#deferred-optimizers) on, the word indexes of the new one also stay in memory until
-the index build at the end. The second word index alone is estimated at 1.2 to 2.4 GB for a million passages of
-100 words, on each pod.
+[`INGEST_DEFER_OPTIMIZERS`](#deferred-optimizers) on, the word indexes of the new one also stay in memory until the
+index build at the end. The second word index alone is estimated at 1.2 to 2.4 GB for a million passages of 100 words,
+on each pod.
 
 ### Settings of an ingest run
 
-These keys change how fast an ingest runs and what it costs. They count from the next `airgap:ingest`; a deploy
-is not needed. To go back, remove the line. Try a value in a test namespace first, and compare the time and the log
-of two runs. [ingest](ingest.md) explains each step.
+These keys change how fast an ingest runs and what it costs. They count from the next `airgap:ingest`; a deploy is not
+needed. To go back, remove the line. Try a value in a test namespace first, and compare the time and the log of two
+runs. [ingest](ingest.md) explains each step.
 
 | Key | Default, range | Change it when |
 |---|---|---|
@@ -742,19 +754,20 @@ of two runs. [ingest](ingest.md) explains each step.
 | `EMBED_TIMEOUT_S` | 60, 10 to 600 | A slow endpoint needs more seconds for one request |
 | `QDRANT_INGEST_TIMEOUT_S` | 120, 30 to 600 | A slow Qdrant needs more seconds for one request; also for the `generations` Job |
 
-The next keys speed up the publish: the part after the documents are read, which copies the serving index, adds what
-changed and switches. A *seal* is a check value over every stored point; the run computes it to prove that a copy is
-complete.
+The next keys speed up the work around the documents: the copy of the serving index before them, the check and the
+switch after them. A *seal* is a check value over every stored point; the run computes it to prove that a copy is
+complete. A rebuild with `INGEST_REINGEST=true` after a release changed how text is extracted copies nothing, so the
+copy keys do not help it.
 
 | Key | Default, values | What it does and what it costs |
 |---|---|---|
 | <a id="page-workers"></a>`INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS` | 1, 1 to 16 | That many processes read for the seals, or copy the serving index. Each needs memory and CPU in the ingest pod and is one more reader or writer for Qdrant |
-| <a id="seal-schema"></a>`INGEST_SEAL_SCHEMA` | 1, 1 or 2 | 2 needs less CPU for a seal, from the second publish on. Before you go back to a release without this key, set 1 and [publish once](ingest.md#seal-schema-going-back), or its agent answers 503 |
+| <a id="seal-schema"></a>`INGEST_SEAL_SCHEMA` | 1, 1 or 2 | 2 needs less CPU for a seal, from the second publish on. Before you go back to a release without this key, set 1 and run an ingest that [builds a new index](ingest.md#seal-schema-going-back), or its agent answers 503 |
 | <a id="copy-passthrough"></a>`INGEST_COPY_PASSTHROUGH` | `false` | `true` copies points as Qdrant sends them: less CPU in the ingest pod. A line `copy_passthrough` in the log says when it could not |
 | <a id="direct-writes"></a>`INGEST_DIRECT_WRITES` | `false` | `true` skips a search through every vector before each write: less CPU, not measured yet. A line `direct_writes` says when it could not |
 | <a id="uncompressed-reads"></a>`INGEST_UNCOMPRESSED_READS` | `false` | `true` saves CPU on both sides, not measured yet, but moves about 2.3 times the bytes. Leave it off on a slow network |
 | <a id="carry-batch"></a>`INGEST_CARRY_BATCH` | 1, 1 to 256 | Unchanged documents that are recorded with one request. A higher value helps when few of many documents changed |
-| <a id="swap-index-wait"></a>`INGEST_SWAP_INDEX_WAIT_S` | 0, 0 to 172800 | Seconds to wait before the switch until the new index is ready; then it switches either way. The line `swap_index_wait` says `ready` true or false. Keep it below `ingest.job_deadline_s` |
+| <a id="swap-index-wait"></a>`INGEST_SWAP_INDEX_WAIT_S` | 0, 0 to 172800 | Only with `INGEST_DEFER_OPTIMIZERS=false`: seconds to wait before the switch until the new index is ready; then it switches either way. The line `swap_index_wait` says `ready` true or false. Keep it below `ingest.job_deadline_s` |
 
 <a id="deferred-optimizers"></a>
 **`INGEST_DEFER_OPTIMIZERS`** (default `true`): Qdrant builds the new index once, after the last write, and so needs
@@ -764,38 +777,42 @@ changed: run the ingest again. Finish such a build before you go back to an earl
 while the run writes.
 
 <a id="interrupted-copy"></a>
-**`INGEST_FINISH_INTERRUPTED_COPY`** (default `true`): after an ingest that died while it copied the serving
-index, run the ingest again; it finishes the copy and embeds only what changed. With `false`, or when the log says
-`interrupted_copy` with `result: kept`, that run embeds every document. If it stops with `live target no longer
-matches the recorded build predecessor`, somebody moved the alias by hand:
-[remove the unfinished build](install_and_ops.md#remove-an-unpublished-build), then run again.
+**`INGEST_FINISH_INTERRUPTED_COPY`** (default `true`): after an ingest that died while it copied the serving index,
+run the ingest again; it finishes the copy and embeds only what changed. With `false`, or when the log says
+`interrupted_copy` with `result: kept`, that run embeds every document. If it stops with
+`live target no longer matches the recorded build predecessor`, somebody moved the alias by hand: [remove the
+unfinished build](install_and_ops.md#remove-an-unpublished-build), then run again.
 
 <a id="server-side-copy"></a>
-**`INGEST_COPY_SERVER_SIDE`** (default `false`): with `true` the Qdrant pods copy the serving index among
-themselves, and the run proves the copy on every pod before it uses it. It needs two or more plain HTTP addresses in
-`QDRANT_PEER_URLS`, a full copy of the data on every pod, and pods that can reach their own address. Otherwise the
-run copies as usual, and a `server_copy` line gives the reason. After three failed attempts it stops, as does every
-later ingest until the copy succeeds: remove the cause and run it again.
+**`INGEST_COPY_SERVER_SIDE`** (default `false`): with `true` the Qdrant pods copy the serving index among themselves,
+and the run proves the copy on every pod. It needs two or more plain HTTP addresses in `QDRANT_PEER_URLS` and all data
+on every pod; otherwise the run copies as usual, and a `server_copy` line gives the reason. Each pod must also reach
+its own address, which the run cannot check: if one does not, three attempts fail, and this ingest and every later one
+stop, also without the key.
 
-To give such a copy up instead, wait until the log of every Qdrant pod shows its last `snapshots/recover` request
-answered. Remove `INGEST_COPY_SERVER_SIDE` if the pods cannot reach their own address. Then
-[remove the unfinished build](install_and_ops.md#remove-an-unpublished-build) and run the ingest again. Never go back
-to a release without this key before that.
+Then remove the cause and run the ingest again. Or give the copy up: wait until the log of every Qdrant pod shows its
+last `snapshots/recover` request answered, take the key out, [remove the unfinished
+build](install_and_ops.md#remove-an-unpublished-build) and run the ingest again. Never go back to a release without
+this key before one of the two is done.
 
 <a id="dense-quantization"></a>
-**`DENSE_QUANTIZATION`** (default `scalar_int8`): `turboquant_bits4` halves the compressed vectors in memory. In
-our measurement with made-up questions the search found as much; compare both on real questions in a test namespace
-first. The next ingest after a change, also a change back, builds one more full copy of the index, so check the free
-disk. It needs no embedding when its log says that it carries the documents. `generations.sh list` shows the form of
-each generation; after you point the alias back by hand, set the key to that generation's form.
+**`DENSE_QUANTIZATION`** (default `scalar_int8`): `turboquant_bits4` halves the compressed vectors in memory. With
+made-up questions the search found as much; compare both on real questions in a test namespace first. The next ingest
+after a change, also a change back, builds one more full copy of the index (two when a finished build still waits for
+its switch), so check the free disk. It embeds nothing when its log has `"action": "carry"` lines without
+`"result": "disabled"`.
+
+`generations.sh list` shows the form of each generation. After you point the alias back by hand, set the key to that
+generation's form.
 
 <a id="dense-reuse"></a>
 **`INGEST_DENSE_REUSE`** (default `fresh`): for a rebuild with `INGEST_REINGEST=true` after a release changed how text
 is extracted. `fresh` embeds every passage. `report` does too, and logs how many vectors could have been kept
-(`dense_reuse_done`). `reuse` keeps the vector of each unchanged passage if the embedding endpoint reproduces a
-sample of 200; otherwise it embeds everything and logs why. A build that is already sealed keeps its vectors when you
-set `fresh`: [remove it](install_and_ops.md#remove-an-unpublished-build) and build again.
+(`dense_reuse_done`). `reuse` keeps the vector of each unchanged passage if the embedding endpoint reproduces a sample
+of 200; otherwise it embeds everything and logs why. A build that is already sealed keeps its vectors when you set
+`fresh`: [remove it](install_and_ops.md#remove-an-unpublished-build) and build again.
 
+<a id="ingest-job-replacement"></a>
 ### How the ingest Job runs
 
 `airgap:ingest` starts one Job, `job/ingest`, follows its log and waits for its end.
@@ -803,7 +820,8 @@ set `fresh`: [remove it](install_and_ops.md#remove-an-unpublished-build) and bui
 - The corpus claim `CORPUS_PVC` is mounted read-only. The claim `ingest-work` holds the record of what is published;
   it is created when absent and never deleted.
 - Each worker puts a copy of its PDF on `ingest-work`: allow `INGEST_WORKERS` × the largest PDF. When the volume is
-  full, only that document fails, with `ParseScratchError`.
+  full, that document fails with `ParseScratchError` and the run publishes nothing: make room or lower
+  `INGEST_WORKERS`, then run it again.
 - The Job may run 24 hours and is tried twice (`ingest.job_deadline_s` and `ingest.job_retries` in
   [limits.yaml](#limits-file)). `INGEST_TIMEOUT` in seconds ends only the waiting.
 
@@ -813,25 +831,22 @@ set `fresh`: [remove it](install_and_ops.md#remove-an-unpublished-build) and bui
 | 1 | The Job failed, or was refused |
 | 124 | The command stopped waiting; the Job may still run |
 
-The task runner turns every failure into 201; `run-task.sh --exit-code` passes the code on. After a failure
-`airgap:ingest && airgap:deploy` does not deploy.
+The task runner turns every failure into 201; `run-task.sh --exit-code` passes the code on.
 
-<a id="ingest-job-replacement"></a>
 **A Job that still runs is never replaced silently.** The command stops and prints the start of that Job, its last log
-line and the one way to replace it: `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A finished Job
-is replaced without a question.
+line and the one way to replace it: `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A finished Job is
+replaced without a question.
 
 <a id="ingest-quota-refusal"></a>
 **When the quota refuses the ingest pod,** the command stops early, deletes the Job, so that it cannot start later
 unwatched, and names the `INGEST_*` keys to lower. The figures are in
-`oc get events --field-selector involvedObject.kind=Job,involvedObject.name=ingest`. The refusal of a second try is not
-noticed: that run waits until the Job fails or `INGEST_TIMEOUT` ends.
+`oc get events --field-selector involvedObject.kind=Job,involvedObject.name=ingest`.
 
 <a id="generations-job"></a>
 ### Old index generations
 
-Each ingest that changes something builds a new index generation and keeps the one before it. `generations.sh` lists what
-is kept and removes what you name ([rules](ingest.md#retained-generations)).
+Each ingest that changes something builds a new index generation and keeps the one before it. `generations.sh` lists
+what is kept and removes what you name ([rules](ingest.md#retained-generations)).
 
 ```sh
 sh scripts/airgap/generations.sh list [--keep N] [--format text|json]
@@ -843,46 +858,42 @@ sh scripts/airgap/generations.sh dispose-unpublished --collection <name> [--exec
 sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N] [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]
 ```
 
-Without `--execute` each command only prints its plan; take the `PLAN DIGEST` from it. The commands run as Job
-`generations` with the ingest Job's sizes, need the claim `ingest-work` and refuse while an ingest runs.
-`AIRGAP_DRYRUN=1` prints the cluster calls and starts nothing. The command waits an hour
-(`generations.wait_s` in [limits.yaml](#limits-file)), and the audit record holds your login name. Steps:
-[an unpublished build](install_and_ops.md#remove-an-unpublished-build).
+Without `--execute` each command only prints its plan, with the `PLAN DIGEST` where one is asked for. The newest old
+index is always kept; nothing brings a removed one back. The commands run as Job `generations` with the ingest Job's
+sizes, need the claim `ingest-work` and refuse while an ingest runs. `AIRGAP_DRYRUN=1` prints the cluster calls and
+starts nothing. The command waits an hour (`generations.wait_s` in [limits.yaml](#limits-file)). Steps: [an
+unpublished build](install_and_ops.md#remove-an-unpublished-build), [old
+generations](install_and_ops.md#path-4-free-the-storage-of-old-generations).
 
 <a id="data-disposal-launcher"></a>
-**`dispose --execute` is a short outage: no search and no answer works while it runs.** Plan it. The command
-stops the agent, deletes the data, starts the agent with its old number of pods and waits until they are ready. The
-stop alone may take 10 minutes, or longer while answers finish ([agent shutdown](#agent-shutdown)). Every kept
-generation is read once in full, so the time grows with the index.
+**`dispose --execute` is a short outage: no search and no answer works while it runs.** Plan it. The command stops the
+agent, deletes the data, starts the agent with its old number of pods and waits until they are ready. The stop alone
+may take 10 minutes, or longer while answers finish ([agent shutdown](#agent-shutdown)). Every kept generation is read
+once in full, so the time grows with the index.
 
 - Run it from the release that the agent runs, with its packed MANIFEST. It refuses any other agent; never install an
   older agent for it.
 - Turn the [scheduled site evaluation](#site-eval-disposal) off first; the command refuses while it is on.
-- It holds the [change lock](#change-lock) to the end, so no deploy or ingest can start. Do not scale the agent by hand
-  meanwhile.
+- It holds the [change lock](#change-lock) to the end, so no deploy or ingest can start. Do not scale the agent by
+  hand meanwhile.
 - If it was killed, the agent stays stopped. Remove the lock as its message says, then run the same command again: it
   finishes the disposal and starts the agent.
 - If it reports that the Job may still run, the agent stays stopped until that Job has ended or you delete it; then
   run the command again.
-- If the agent could not be started again, the command prints the exact patch to run.
-
-### Security of the pods
-
-The pods fit OpenShift's `restricted-v2` rules. Each of ours runs as a normal user that OpenShift assigns, with
-`RuntimeDefault` seccomp, without extra rights or capabilities; the agent and the ingest cannot write to their own
-image. The Qdrant pods talk to each other in plain text (`enable_tls: false`) inside the cluster network; the [network
-policy](#qdrant-networkpolicy) limits who reaches them.
 
 ### What validate and smoke tell you
 
 - **`airgap:validate`** changes nothing. It checks the settings, the tools, the storage classes, the Secrets and the
-  whole rendered release, and refuses what `airgap:deploy` would refuse. It does not call a model endpoint, so a wrong
-  URL passes here and fails later. Images in the registry are checked by `airgap:deploy`.
+  whole rendered release, and refuses what `airgap:deploy` would refuse. Two things only the deploy refuses: an image
+  that is not in the registry, and an index that was built in another way (`E_RULES_CHANGED`, `E_EMBEDDING_CHANGED`);
+  validate reports the index in a line. Of a model server it asks only the length of its window, so a wrong URL passes
+  here and fails later.
 - **`airgap:smoke`** works inside an agent pod: health, one real search and, with tracing on, the trace of that
-  search. `INFRASTRUCTURE READY (Corpus not yet ingested)` means that the search found nothing; that is a pass before
-  the first ingest only. It asks for no answer, so check one in the chat yourself.
-- Smoke waits `TRACE_TIMEOUT` seconds (60) for the trace. With your own collector in
-  `OTEL_EXPORTER_OTLP_ENDPOINT` it needs `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD`.
+  search. The status `INFRASTRUCTURE READY (Corpus not yet ingested)` means that the search found nothing. It exits 0
+  all the same, but after the first ingest that is a failure. It asks for no answer, so check one in the chat
+  yourself.
+- Smoke waits `TRACE_TIMEOUT` seconds (60) for the trace. With your own collector in `OTEL_EXPORTER_OTLP_ENDPOINT` it
+  needs `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD`.
 
 <a id="sizing-note"></a>
 ### Capacity arithmetic
@@ -894,9 +905,9 @@ Use this to see whether the index fits its volumes. Their sizes are [settings](#
 - **Data volume (500Gi).** An ingest builds the new generation beside the serving one, and old ones stay until you
   remove them. The volume must hold `S` for each, at least `2 * S`, and free room for temporary files. Check the free
   space before a rebuild.
-- **Snapshot volume (500Gi).** Each snapshot takes about `S`: `retained * S` must fit the 500Gi claim. A copy
-  elsewhere frees nothing until you delete the snapshot. [`generations.sh list`](#generations-job) shows each with its
-  size.
+- **Snapshot volume (500Gi).** Every ingest that switches leaves a snapshot of the old index, about `S`:
+  `retained * S` must fit the 500Gi claim, with `retained` the number you keep. A copy elsewhere frees nothing.
+  [`generations.sh list`](#generations-job) shows each with its size.
 - **In all,** the shipped volumes take 3120Gi, without the corpus and the optional parts.
 - **To grow a volume,** its StorageClass needs `allowVolumeExpansion: true`
   ([steps](install_and_ops.md#upgrade-and-recovery-runbook)).
@@ -904,8 +915,9 @@ Use this to see whether the index fits its volumes. Their sizes are [settings](#
 <a id="collection-policy"></a>
 ### Collection distribution and placement
 
-These keys decide how many copies of the index exist, and so whether searches survive the loss of a Qdrant pod. Set
-them together and before the first ingest: an ingest refuses an index that has other values.
+These keys decide how many copies of the index exist, and so whether searches survive the loss of a Qdrant pod;
+[capacity](#sizing-note) says what they need on disk. Set them together, before the first ingest. After a change the
+next ingest that builds a new index gives it the new values; one with nothing else to do refuses the old index.
 
 | Key | Shipped | Meaning |
 |---|---|---|
@@ -914,18 +926,18 @@ them together and before the first ingest: an ingest refuses an index that has o
 | `QDRANT_WRITE_CONSISTENCY_FACTOR` | 2 | Copies that must confirm a write; never more than there are |
 | `QDRANT_PEER_URLS` | none | The direct address of every Qdrant pod; `airgap.env.example` shows the form. Validate and ingest refuse to go on without it, except with 1, 1, 1 |
 
-- **One Qdrant pod,** for development, needs the values 1, 1, 1. Nothing chooses them for you.
+- **One Qdrant pod,** for development, needs the values 1, 1, 1.
 - **One pod may fail.** Searches and writes go on with two copies, but no ingest switches to a new index until all
   three are back. The loss of two pods, of shared storage or of the model gateway is not covered.
 - **Placement is a hard requirement.** Each Qdrant pod runs on a node of its own or stays `Pending`, and its events
   say why. During node maintenance wait for all copies before the next node. Two nodes can still share one host or
   disk: ask the platform team.
 - **One Qdrant release for each namespace.** A second one would mix with the first, because the chart does not tell
-  them apart. Index generations live side by side in the one Qdrant.
+  them apart.
 
 **To see where the copies are,** run `verify_placement.py`
 ([commands](install_and_ops.md#54-qdrant-632-topology-operations-issue-360)). It only reads, and asks each pod
-directly. With one Qdrant pod:
+directly. With one Qdrant pod, behind `oc port-forward` and with `QDRANT_API_KEY` set:
 `QDRANT_URL=http://127.0.0.1:6333 python3 scripts/verify_placement.py --expect-single-node`.
 
 | `VERDICT:` in the last line | Exit code | Meaning |
@@ -933,7 +945,7 @@ directly. With one Qdrant pod:
 | `healthy` | 0 | every part has all its copies |
 | `non-ha` | 0 | one pod, as `--expect-single-node` said |
 | `degraded` | 1, or 0 with `--allow-degraded` | exactly one known pod is gone |
-| `recovering`, `unservable`, `unverifiable` | 1 | copies are being made; a part is missing; not everything could be read |
+| `recovering`, `unservable`, `unverifiable`, `refused` | 1 | copies are being made; a part is missing; not everything could be read; the single pod is not in order |
 
 Exit code 2 means a wrong call. No result shows that searches work: `airgap:smoke` does that.
 
@@ -947,8 +959,6 @@ restore point here, also not the safety snapshot that an ingest takes at the swi
 - **When the storage is lost,** build the index anew from the documents. There is no search until it is done.
 - **Not proven, so not to be tried on live data:** restoring one pod from a snapshot, a new pod in place of a lost
   one, repairing copies by hand.
-- **An index without an alias,** as very old releases made it, is refused by validate and deploy and never converted
-  ([steps](install_and_ops.md#upgrade-from-a-legacy-flat-collection)).
 
 <a id="site-qualification"></a>
 #### Site qualification procedure (external, not run by CI)
@@ -988,19 +998,19 @@ needs.
 
 **For whoever changes a version,** with internet:
 
-- A Python package in `requirements.lock.txt` needs
+- A Python package ([steps](dependencies.md)) needs
   `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25`, new images and a new bundle.
-- OpenObserve or its collector changes in `images.txt`, `licenses/inventory.json` ([licensing](licensing.md)),
-  `load.sh` and `image_identity.sh` together.
+- For another OpenObserve or collector, change the old version and digests wherever `git grep` finds them, and the
+  entry in `licenses/inventory.json` ([licensing](licensing.md)).
 - Qdrant's server, chart and Python client keep the same first two numbers (1.19). `artifacts:chart-fetch` loads the
   newest chart, not ours: the file in `charts/` counts.
 
 <a id="quay-image-roles"></a>
 ### Quay image roles and platform compatibility
 
-`airgap:load` pushes to these paths under `INTERNAL_REGISTRY` (host, and a folder if you use one). Create each
-repository first. The push login must be able to write there, the logins of the cluster and the runner to read. The
-agent, the ingest and the charts have the release commit as tag, the others a version.
+`airgap:load` pushes to these paths under `INTERNAL_REGISTRY` (host, and a folder if you use one). The push login must
+be able to write there, the logins of the cluster and the runner to read. The agent, the ingest and the charts have
+the release commit as tag, the others a version.
 
 | Image | Path | Used by |
 |---|---|---|
@@ -1016,31 +1026,20 @@ agent, the ingest and the charts have the release commit as tag, the others a ve
 | CI job services | `qdrant/qdrant@sha256:<registry digest>` (`CI_QDRANT_IMAGE`), `openobserve/openobserve@sha256:<registry digest>` (`CI_OPENOBSERVE_IMAGE`) | GitLab jobs `setup-services`, `sim`, `gate-l1`, `load`, `agent-probes`; put in place by `sh scripts/airgap/ci_service_images.sh` |
 
 **The images of GitLab.** Its jobs pull from the path in the project variable `CI_APPROVED_REGISTRY`, which may be
-another one than `INTERNAL_REGISTRY`. After each `airgap:load` run on the bastion:
+another one than `INTERNAL_REGISTRY`. After each load, run this on the bastion:
 
 ```sh
 sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>
 ```
 
-It copies both service images there when needed, checks them, and prints which project variables to set. The digests
-are not those of `images.txt`: that file names lists for several platforms, the bundle holds the one image for
-linux/amd64.
-
-**What the platform must offer**
-
-- GitLab 17.0 or later with a runner ([set-up and faults](runbooks/gitlab-pipeline.md)).
-- A registry with TLS that `skopeo` can write to.
-- On OpenShift a namespace with `restricted-v2`, RWO block storage, and a login that may manage workloads in it.
-- Model servers behind an HTTP gateway.
+It copies both service images there when needed, checks them, and prints which project variables to set. Their digests
+[are not those](#image-identity-across-archive-and-registry-formats) of `images.txt`.
 
 <a id="gitlab-170-feature-audit"></a>
 #### GitLab 17.0 feature audit
 
-The pipeline and `scripts/gap/ci_status.py` need nothing newer than GitLab 17.0. Whoever changes them keeps to that:
-
-- A draft is known by its title, not by `CI_MERGE_REQUEST_DRAFT` (17.10). `.gitlab/CODEOWNERS` uses no `!` exclusion
-  (17.10).
-- A job service has only `name` and `alias`.
+The pipeline and `scripts/gap/ci_status.py` need nothing newer than GitLab 17.0. Keep it so when you change them: a
+job service has only `name` and `alias`, and `tests/test_ci_gitlab_parity.py` refuses newer variables.
 
 **Set in the project** ([ADR-0009](adr/0009-gap-fork.md), section 6): merge method **Merge commit**; squash **Do not
 allow**; **Pipelines must succeed**; **Auto-cancel redundant pipelines**; a protected tag pattern, with **Allowed to
@@ -1064,30 +1063,26 @@ This section lists the checks that a change passes: in your GitLab, and on GitHu
 - **Which jobs run.** A ready merge request and a protected tag run all, on runners with the tag `gate`. A draft merge
   request runs all on `wip`, a branch only what its change needs. A newer commit cancels the older pipeline, except
   for a tag.
-- **A skipped test counts as a failure,** and no job is repeated by itself.
 - **Not run in GitLab:** several Qdrant pods (`ha`), building and packing (`packaging`), and any deployment.
-  `scripts/gap/ci_status.py` lists the first two as NOT RUN.
 - **When a job is red:** [the GitLab pipeline](runbooks/gitlab-pipeline.md).
 
-GitHub runs the same for each pull request and every night, and also the tests with three Qdrant pods (`ha.yml`).
-`bench.yml` and `coverage.yml` only inform. `e2e.yml` builds the images; its nightly run on `main`, or a manual start,
-also packs the bundle and runs the rehearsals.
+GitHub runs the same for each pull request and every night, and the tests with three Qdrant pods (`ha.yml`). `e2e.yml`
+builds the images; every night on `main`, or started by hand, it also packs the bundle and runs the rehearsals.
 
 ### Release rehearsal lanes and fixes
 
-Each rehearsal takes the finished bundle, unpacks it in an empty folder and uses it as a site does, in a small cluster
-of its own (Kind) without internet. A green run on `main` shows that this works:
+Each rehearsal unpacks the finished bundle and uses it as a site does, in a small cluster of its own (Kind) without
+internet. A green run on `main` shows that this works:
 
 | Job | What works |
 |---|---|
 | `airgap-acceptance` | unpacking and rendering, without a cluster |
-| `kind-pipeline` | the whole pipeline with a registry that asks for a login, a real gateway and stand-in models |
-| `kind-gateway-chat-*`, `kind-gateway-embed-*`, `kind-gateway-auth` | the right message when a model, its answer, its key or its certificate is wrong, and the recovery |
-| `kind-lifecycle-chart`, `kind-lifecycle` | on three nodes: each option of the chart, upgrade, failure, rollback, replaced pods, kept volumes |
-| `kind-shared-gateway` | one address and one key for all models |
-| `kind-observability` | traces and metrics in OpenObserve |
-| `kind-openwebui`, `kind-openwebui-operator` | Open WebUI with sign-in, and with Splunk and z/OS reads from stand-ins; Open WebUI set up from `airgap.env` only, off and on again |
-| `kind-gap-rehearsal` | a release packed at a site, its promotion and the way back ([runbook](runbooks/gap-release.md)); its failure does not make the run red |
+| `kind-pipeline` | the whole pipeline with a registry login, a real gateway and stand-in models |
+| `kind-gateway-*` | the right message for a wrong model, answer, key or certificate, and the recovery |
+| `kind-lifecycle-chart`, `kind-lifecycle` | chart options, upgrade, failure, rollback, replaced pods, kept volumes, on three nodes |
+| `kind-shared-gateway`, `kind-observability` | one address and key for all models; traces and metrics |
+| `kind-openwebui`, `kind-openwebui-operator` | Open WebUI with sign-in and stand-ins for Splunk and z/OS; set up from `airgap.env` alone, off and on again |
+| `kind-gap-rehearsal` | a release packed at a site and the way back ([runbook](runbooks/gap-release.md)); its failure does not make the run red |
 
 <a id="kind-rerank-lane"></a>
 `kind-rerank` shows the reranker in use: its own key, one call for each search, and the ordinary order with
@@ -1222,8 +1217,9 @@ the rollout, deploy and `prove.sh` compare the `imageID` of every pod with the r
 able to list Deployments, StatefulSets, ReplicaSets and Pods.
 
 - **"is not the packed image"**: the tag was moved or never loaded. Run `airgap:load` again, then deploy.
-- **Forbid moving tags in the registry.** Our own images, Open WebUI and its proxy run by digest; Qdrant, OpenObserve
-  and the collector run by tag. A tag that moves while their pods start is noticed only afterwards.
+- **Let only `airgap:load` write to these repositories.** Our own images, Open WebUI and its proxy run by digest;
+  Qdrant, OpenObserve and the collector run by tag. A tag that moves while their pods start is noticed only
+  afterwards.
 
 <a id="deployment-policy"></a>
 ## Deployment maintenance policy
@@ -1234,21 +1230,18 @@ These rules hold for every change of the deployment, with the reason for each.
   images and replaces only the layers with our own source ([gap release](runbooks/gap-release.md)).
 - **Only a verified, signed release may change production** ([the check](#the-workspace-must-be-the-release)), so that
   nobody runs scripts that no one reviewed.
-- **The agent and Qdrant get no Route, and no pod gets `anyuid` or rights beyond the namespace.** The agent asks for
-  no login; its [network policy](#agent-networkpolicy) is the protection.
+- **The agent and Qdrant get no Route.** The agent asks for no login; its [network policy](#agent-networkpolicy) is
+  the protection.
+- **No pod gets `anyuid` or rights beyond the namespace:** all fit OpenShift's `restricted-v2`. Ours run as a normal
+  user, with `RuntimeDefault` seccomp and without capabilities; the agent and the ingest cannot write to their own
+  image.
+- **The Qdrant pods talk to each other in plain text** (`enable_tls: false`); the [network
+  policy](#qdrant-networkpolicy) limits who reaches them.
 - **Qdrant runs unprivileged on RWO block storage; the corpus is mounted read-only.** The agent has a key that can
-  only read; only an ingest or a maintenance Job with the ingest image and the label `app: ingest` may write.
+  only read. Only the ingest, the `generations` Job and your own maintenance pod with the ingest image may write.
 - **A missing Secret, key or CA stops the deploy,** so that no pod starts half configured.
-- **Models and gateway belong to the platform,** and so does their protection. Rosetta only calls them. Our one piece
-  of code for LiteLLM, `scripts/gateway/strict_finish.py`, runs in the test gateway only.
-- **A CA of your own** (`GATEWAY_CA_CONFIGMAP`) reaches the pods as `SSL_CERT_FILE` and replaces the usual list: it
-  must hold every CA they need.
-- **Test settings stay out of production:** `EMBED_MODE=hash` is refused, because such an index finds nothing useful.
+- **Models and gateway belong to the platform,** and so does their protection. Rosetta only calls them.
 - **No usage data leaves:** the embedding library's telemetry is switched off in the code (`ORT_DISABLE_TELEMETRY=1`).
-- **Data claims outlive their feature.** Helm keeps them. For Argo CD they carry
-  `argocd.argoproj.io/sync-options: Prune=false,Delete=false` and
-  `argocd.argoproj.io/compare-options: IgnoreExtraneous`; the evaluation claim also
-  `argocd.argoproj.io/ignore-healthcheck: "true"`, because it can wait for its first use.
 
 <a id="trace-backend"></a>
 ## Trace and metrics backend: OpenObserve (ADR-0006)
@@ -4997,17 +4990,17 @@ mode, injected lane-side and never by the chart.
 
 ## Operator configuration propagation contract
 
-This section names the keys every site sets, helps you choose the search settings, and gives the rules that hold for
-all optional keys. A value from `airgap.env` reaches the pods only through validate and the next deploy, or the next
-ingest for a key of the ingest.
+This section names the keys every site sets, helps you choose the search settings, and gives the rules for site
+tunables. A value from `airgap.env` reaches the pods only through validate and the next deploy, or the next ingest for
+a key of the ingest.
 
 <a id="keys-every-site-sets"></a>
 **Keys every site sets** stand at the top of `airgap.env.example` and first in `airgap:config -- show`. Leave every
-other key unset until you need it. Four of them must match the embedding model that is served:
+other key unset until you need it. These must match the models that are served:
 
 - `EMBED_MODEL`, its name at the gateway, and `DENSE_DIM`, the length of its vectors.
-- `EMBED_MODEL_REVISION`, your own statement of the exact weights. Nothing can check it. Change it whenever the weights
-  change; the index is then built anew ([steps](install_and_ops.md#upgrade-across-a-rules-change)).
+- `EMBED_MODEL_REVISION`, your own statement of the exact weights. Nothing can check it. Change it whenever the
+  weights change; the index is then built anew ([steps](install_and_ops.md#upgrade-across-a-rules-change)).
 - `GATEWAY_BASE_URL`, ending in `/v1`. `EMBED_BASE_URL`, `LLM_BASE_URL`, `RERANK_BASE_URL` and `CONTEXT_LLM_BASE_URL`
   replace it for one kind of model.
 
@@ -5016,7 +5009,7 @@ other key unset until you need it. Four of them must match the embedding model t
 | Key | What it does |
 |---|---|
 | `INGEST_REINGEST=true` | builds the whole index anew ([when](install_and_ops.md#upgrade-across-a-rules-change)) |
-| `INGEST_RETIRE_DOCS` | removes the named documents from the index: `DOCID` or `DOCID@REVISION`, with commas or line ends between them |
+| `INGEST_RETIRE_DOCS` | takes the named documents (`DOCID` or `DOCID@REVISION`, with commas between them) out of the search; first take their files off the corpus volume ([steps](install_and_ops.md#retire-and-delete)) |
 | `INGEST_AUTHORIZE_FROM_CATALOG=true` | with the key above, when the record on `ingest-work` was lost: takes the published index as the record |
 
 <a id="settings-preset"></a>
@@ -5033,14 +5026,15 @@ other key unset until you need it. Four of them must match the embedding model t
 | `ANSWER_NEAR_TOKENS` | how much further text around the hits an answer reads, in tokens | `0` | `6000` | `12000` |
 
 - **What it brings.** On our test questions more of the needed facts reached the model. The answers themselves were
-  not measured. To compare them at your site, let one [evaluation arm](#scheduled-site-evaluation) go back:
+  not measured. To compare them at your site, let one [evaluation arm](#scheduled-site-evaluation) go back in four
+  keys (the fifth cannot stand in an arm):
   `SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:0+ANSWER_SELECT_CANDIDATES:40+RETRIEVE_IDENTIFIER_FILL_ENABLED:false+RETRIEVE_MAX_CHUNKS_PER_DOC:5`.
 - **What it costs.** A longer prompt: up to the last row's tokens in the answer, and 40 more passages in the call that
   chooses them. The first word can come later.
 - **Use it.** Set `SETTINGS_PRESET=recommended`, then `airgap:validate` and `airgap:deploy`. Both print
   `Preset recommended: 5 keys, none overridden`.
-- **Change one key.** Write it as usual; your value wins, and the line names it. For the shipped value write that value
-  (`ANSWER_NEAR_TOKENS=0`).
+- **Change one key.** Write it as usual; your value wins, and the line names it. For the shipped value write that
+  value (`ANSWER_NEAR_TOKENS=0`).
 - **Go back.** Remove the line and deploy. Nothing stored changes.
 - **Limits.** `ANSWER_NEAR_TOKENS` needs an index with the [reading position](ingest.md#reading-position); an older
   one adds nothing. With `ANSWER_WINDOW_ENABLED=true` write `ANSWER_NEAR_TOKENS=0` as well.
@@ -5061,11 +5055,12 @@ Count about 1,000 tokens for an excerpt.
 | 5 | `ANSWER_SELECT_EXCERPT_CHARS` (600, 100 to 8192) | how much of each passage that call reads | extra characters ÷ 4, for each passage |
 | 6 | `ANSWER_DOCUMENT_FRONT_CHUNKS` (0, to 128) | the [start of a manual](#document-front) that the question names | 1,000 tokens each, on such questions |
 | 7 | `ANSWER_NEAR_TOKENS` (0, to 32000) | [passages near the hits](#near-passages) that fit the question | at most that many tokens |
-| 8 | `ANSWER_WINDOW_ENABLED` (`false`) | the [text around the best hits](#reading-window), instead of step 7 | up to `ANSWER_WINDOW_BUDGET` × 1,000 tokens |
+| 8 | `ANSWER_WINDOW_ENABLED` (`false`) | the [text around the best hits](#reading-window), instead of step 7 | 1,000 tokens each, 128 as shipped |
 
 - Keep `ANSWER_HIT_LIMIT` below `ANSWER_SELECT_CANDIDATES`, or no choice is made; validate says so.
   `ANSWER_SELECT_ENABLED=false` says that you want that.
-- Raise step 2 together with step 1 or 3 when the answers lie in one manual; otherwise the new places go to other manuals.
+- Raise step 2 together with step 1 or 3 when the answers lie in one manual; otherwise the new places go to other
+  manuals.
 - Without the reranker a search returns at most twice `RETRIEVE_PREFETCH_LIMIT` hits. With it, keep
   `RERANK_CANDIDATES` at least as high as steps 1 and 4.
 - Research mode needs [`RESEARCH_MAX_PACKED_EXCERPTS`](#research-packed-cap) above `ANSWER_HIT_LIMIT`; validate
@@ -5075,7 +5070,7 @@ Count about 1,000 tokens for an excerpt.
   you judge steps 4 and 5.
 
 <a id="site-tunables"></a>
-### Rules for all optional settings
+### Rules for site tunables
 
 A *site tunable* is a setting of the agent or the ingest that you may change without a new release. The end of
 `airgap.env.example` lists each with its range and its default.
@@ -5086,41 +5081,43 @@ A *site tunable* is a setting of the agent or the ingest that you may change wit
 - Validate and deploy print `Site tunables set: KEY=value, ...`. A second line,
   `Measured site tunables away from their default`, names keys whose default we chose by measurement: with them the
   release was not evaluated.
-- No value switches a protection off or means "no limit"; leave the key out for that. The one exception is
-  `STATE_OF_PLAY_ZOS_STRIP_ENABLED` ([state of play](#state-of-play)).
+- No value means "no limit" or switches a protection off; the one exception is `STATE_OF_PLAY_ZOS_STRIP_ENABLED`
+  ([state of play](#state-of-play)).
 - To go back, remove the line and deploy, or run the next ingest for an ingest key.
 
 <a id="search-fixes-rollout"></a>
 ### Search by name and Hebrew prefixes
 
-All of these are off by default, need no model call and are undone by removing the key.
+All of these are off by default and need no model call. To go back, remove the lines; a phrase index that was built
+stays, unused.
 
 - **Hebrew prefixes.** `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` also searches a Hebrew word with and without its
   attached prefix. `QUERY_HEBREW_PREFIXES` holds the list.
 - **Data set names as one phrase.** Set `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` and run an ingest; it builds one more
-  copy of the index, as a rule without embedding. When a later ingest logs `text_phrase_index` with `index: present`,
-  set `RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. A question that names a data set then finds passages with that
-  exact name first. `name_phrase_fallback` in the agent's log means that the index is missing or too slow
-  (`RETRIEVE_NAME_PHRASE_TIMEOUT_MS`, 2000); the ordinary search answered.
+  copy of the index, as a rule without embedding. Run the ingest once more. When its log has `text_phrase_index` with
+  `index: present`, set `RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. A question that names a data set then finds
+  passages with that exact name first. `name_phrase_fallback` in the agent's log means that the index is missing or
+  too slow (`RETRIEVE_NAME_PHRASE_TIMEOUT_MS`, 2000); the ordinary search answered.
 
 <a id="name-sweep-rollout"></a>
-- **Where a name is used.** `NAME_SWEEP_ENABLED=true` opens `POST /v1/where-used`, which lists every passage that
-  holds one exact name ([rules](retrieval.md#name-sweep)). It needs the same index and refuses without it
-  (`name_sweep_index_missing`). First compare a few counts with your own search in the library:
+- **Where a name is used.** `NAME_SWEEP_ENABLED=true` opens `POST /v1/where-used` for programs; the chat does not use
+  it yet. It lists every place that holds one exact name ([rules](retrieval.md#name-sweep)). It needs the same index
+  and refuses without it (`name_sweep_index_missing`). First compare a few counts with your own search in the library:
   `python -m rosetta.tools.name_sweep_count NAME --doc-id <the converted library>` in the agent pod.
   `NAME_SWEEP_MAX_CHUNKS` (2000) and `NAME_SWEEP_TIMEOUT_S` (10) bound one search.
 
 <a id="key-birth-rule"></a>
 ### For people who add a key
 
-`scripts/airgap/operator_keys.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why an existing
-key, a derived value or a fixed rule cannot do the job.
+`scripts/airgap/operator_keys.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why no existing
+key, derived value or fixed rule does the job.
 
 1. Add one entry with its `lifecycle`. A temporary one (`rollout`, `compat`) also names what ends it (`exit_evidence`)
-   and from when a release reviews it (`review_by`). A key that ended goes to `RETIRED_KEYS` with a release note.
-2. Run `python3 -I scripts/airgap/operator_keys.py --write` and `.venv/bin/python scripts/extension_surface.py --write`.
-3. `python3 -I scripts/airgap/operator_keys.py --check` names every place where the key is still missing. The lines
-   for the Taskfile come from `--taskfile-bridge`; leave that file to the maintainer.
+   and its review date (`review_by`). An ended key goes to `RETIRED_KEYS`.
+2. Run `python3 -I scripts/airgap/operator_keys.py --write` and
+   `.venv/bin/python scripts/extension_surface.py --write`.
+3. `python3 -I scripts/airgap/operator_keys.py --check` names every place where the key is still missing. The
+   maintainer adds the lines for the Taskfile (`--taskfile-bridge`).
 
 <a id="limits-file"></a>
 ### Limits file
@@ -5135,7 +5132,7 @@ Some limits have no key in `airgap.env`. When one of them stops your users, chan
      max_templates: 40
    ```
 3. Set `LIMITS_FILE=limits.yaml` in `airgap.env`, then run `airgap:validate` and `airgap:deploy`. Both print every
-   changed limit with its default. The deploy restarts only the pods in the last column, and each logs
+   changed limit with its default. The deploy restarts only the pods in the last column; except OpenObserve each logs
    `limits_changed` with the names.
 
 To go back, remove the limit and deploy; to end all, remove `LIMITS_FILE` too and move the file away. Keep
@@ -5196,8 +5193,8 @@ settings of the one model stand in `airgap.env`.
    and what changes for the running agent.
 
 To change a model, edit the file and deploy; to go back, restore the old file and deploy. A release that does not know
-the file needs the settings in `airgap.env` again. Python on the bastion needs PyYAML for every command then. A text
-such as `no` or `1.5` needs quotes; `scripts/airgap/models.schema.json` lets an editor check the file.
+the file needs the settings in `airgap.env` again. A text such as `no` or `1.5` needs quotes;
+`scripts/airgap/models.schema.json` lets an editor check the file.
 
 - A model must be in the file **and** allowed by the gateway key. A person whose own key does not allow it still sees
   the level, and its answers fail.
@@ -5207,9 +5204,12 @@ such as `no` or `1.5` needs quotes; `scripts/airgap/models.schema.json` lets an 
 
 <a id="served-window"></a>
 **The served window.** Validate and deploy ask the model server how long its window is, from inside the running agent
-pod. If `window` (or `LLM_MAX_MODEL_LEN`) is larger, they stop before any change. `Served window: NOT verified` with a
-reason means that nobody answered or that the server does not say: check the window yourself. LiteLLM's own figure
-(`max_input_tokens`) is only printed, because it can be the one of a public model with the same name.
+pod. If `window` (or `LLM_MAX_MODEL_LEN`) is larger, they stop before any change. On a first install, or with another
+model address, only the new pod can ask: the deploy then fails at its end; correct the value and deploy again.
+
+`Served window: NOT verified` with a reason means that nobody answered or that the server does not say: check the
+window yourself. LiteLLM's own figure (`max_input_tokens`) is only printed: it can be that of a public model with the
+same name.
 
 <a id="answer-levels"></a>
 **Which model answers at Low, Medium and High.** An optional block beside `models`; this is the default, written out:
@@ -5292,8 +5292,8 @@ that as a change of `LLM_MODEL_ID`.
   `ZOS_READ_ENABLED`). Naming one that is not allowed there is refused, also after you switch a feature off.
 
 Give a new model `tools: []` until its [qualification](eval.md#tool-research-qualification) has passed; nothing else
-stops an unproven model from using live tools. The deploy prints the command for each model:
-`sh scripts/airgap/qualify_tools.sh --model-id <id> --tools <its tools>`.
+stops an unproven model from using live tools. Name the tools you plan:
+`sh scripts/airgap/qualify_tools.sh --model-id <id> --tools <tool,tool>`.
 
 <a id="scheduled-site-evaluation"></a>
 ### Scheduled site evaluation (default OFF)
@@ -5477,7 +5477,11 @@ only files with question text) and, once a rank sweep ran, `rank-sweep/<identity
 
 These settings decide how an answer is prepared. Change one at a time in `airgap.env`, run `airgap:deploy` and compare
 answers, for example with [an evaluation at your site](eval.md#at-a-site). To go back, remove the line and deploy.
-Nothing stored changes.
+
+An upgrade can bring other defaults. These lines keep the answers of early releases: `ANSWER_HIT_LIMIT=8`,
+`RETRIEVE_MAX_CHUNKS_PER_DOC=3`, `CHAT_MAX_PRIOR_TURN_CHARS=1000`, `LLM_TOKEN_COUNT_SOURCE=tokenize`, and `false` for
+`CHAT_FOLLOWUP_ANCHOR_ENABLED`, `ANSWER_SELECT_ENABLED`, `ANSWER_EXPAND_ENABLED`, `ANSWER_CODING_MODE_ENABLED` and
+`OPENWEBUI_RATINGS_ENABLED`.
 
 | Key | Default | What it does | What it costs, when to change it |
 |---|---|---|---|
@@ -5486,7 +5490,7 @@ Nothing stored changes.
 | <a id="default-changes-1368"></a>`ANSWER_SELECT_ENABLED` | `true` | A short model call [chooses](agent.md#candidate-selection) the best of 40 found passages, unless the question names an identifier | One more call for each such question: check the rate limit and quota of the key. `false` when it is too slow |
 | <a id="select-timeout"></a>`ANSWER_SELECT_TIMEOUT_S` | none; 1 to 299 | Ends that call after so many seconds; the answer then takes the order of the search | Set it when the call is often slow. The response then has `select_fallback: timeout` |
 | `ANSWER_EXPAND_ENABLED` | `true` | Adds up to 16 passages that stand [next to](agent.md#neighbour-expansion) the found ones | Longer prompts, no model call |
-| `ANSWER_CODING_MODE_ENABLED` | `true` | Requests for JCL, REXX, HLASM or C count as complex and get instructions of their own | `false` when plain answers serve you better |
+| `ANSWER_CODING_MODE_ENABLED` | `true` | Requests for JCL, REXX, HLASM or C count as complex and get instructions of their own | `false` when plain answers serve you better; code blocks keep their language mark |
 | `ANSWER_SPL_MODE_ENABLED` | `false` | `true`: the same for Splunk searches, before coding mode when both fit | `true` when users ask for searches |
 | `OPENWEBUI_RATINGS_ENABLED` | as `FEEDBACK_ENABLED` | Rating buttons under an answer | `false` hides them; `true` without the feedback service is refused |
 
@@ -5502,8 +5506,8 @@ the newest messages stay word for word. `CHAT_MAX_TURNS` and `CHAT_MAX_PRIOR_TUR
 
 - For a window of 262144 tokens with the shipped reserves use 235000; validate names the highest value that fits. With
   a [models file](#models-file) it is `compact_at` of each model.
-- The summary takes one more model call and holds its place among the open requests for up to `REQUEST_DEADLINE_S`.
-  Raise that key only when summaries often fail.
+- The summary is one more model call and takes one of the `REQUEST_MAX_CONCURRENT` places while it runs. It ends at
+  `REQUEST_DEADLINE_S`: raise that only when summaries often fail.
 
 <a id="prompt-order-chat-first"></a>
 **Answers in long chats that begin sooner: `PROMPT_ORDER=chat_first`** (default `retrieval`) (proposed). The
@@ -5512,10 +5516,10 @@ prompt stays the same, and the model server need not read the whole chat again (
 
 - **It needs** `CHAT_COMPACT_AT_TOKENS`, a model server that keeps the beginnings of prompts (vLLM does), and a
   gateway that sends all questions of a chat to the same server: ask the platform team. Without them nothing gets
-  faster. Single questions gain nothing.
+  faster.
 - **Compare the answers first;** we did not. A model can follow instructions in a message less strictly. Ask the same
-  questions in the same long chats with both values: are pages cited, is what they do not confirm marked `VERIFY`, is
-  the language that of the question? [`--sessions`](eval.md#answer-eval) asks prepared chats.
+  long chats with both values ([`--sessions`](eval.md#answer-eval)): are pages cited, is what they do not confirm
+  marked `VERIFY`, is the language that of the question?
 - **Is it faster?** Ask one kind of question, then another, and compare `ttft_ms` of the `answer` call in the [turn
   record](agent.md#turn-record).
 
@@ -5527,18 +5531,19 @@ The third value, `stable_cache`, puts the question after the excerpts
 
 For whoever changes a pipeline or a workflow.
 
-- **GitLab and GitHub check the same.** Change `.gitlab-ci.yml` and the GitHub workflows together; a test compares them.
+- **GitLab and GitHub check the same.** Change `.gitlab-ci.yml` and the GitHub workflows together; a test compares
+  them.
 - **GitLab reaches nothing outside:** images come from `CI_APPROVED_REGISTRY`, packages from the job image. No job
   deploys, packs, builds an image or holds a signing key. The runners have a namespace of their own, never the live
   one ([ADR-0009](adr/0009-gap-fork.md)). Examples: `deploy/workspace/runner-gate.example.toml` and
   `runner-wip.example.toml`.
-- **The job image is the dev kit** at the digest in `scripts/tools/devkit-pin.txt`; leave `CI_PYTHON_IMAGE` unset. A
-  change of the kit is merged first, with that file untouched. The image is then built on `main`, and a second pull
-  request records its key and digest there and in `.gitlab-ci.yml`.
+- **The job image is the dev kit** at the digest in `scripts/tools/devkit-pin.txt`; leave `CI_PYTHON_IMAGE` unset.
+  Merge a change of the kit with that file untouched; after the build on `main` a second pull request records key and
+  digest there and in `.gitlab-ci.yml`.
 - **On GitHub** each job has only the rights it needs and a time limit, and names actions by full commit. Downloads
-  have a version and a SHA256 in the repository. Where a secret is present, nothing downloaded is piped into a shell.
-- **A rehearsal** uses the bundle as it is, never packed again, behind the [egress boundary](#kind-egress-boundary).
-  After each planted fault it checks that the healthy state is back.
+  have a version and a SHA256 in the repository.
+- **A rehearsal** uses the bundle as it is, behind the [egress boundary](#kind-egress-boundary), and shows the healthy
+  state again after each planted fault.
 
 <a id="adfs-claims-check"></a>
 ## AD FS claims check (bastion, before any Open WebUI deploy)
