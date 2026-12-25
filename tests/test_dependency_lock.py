@@ -32,15 +32,7 @@ from tests.helpers_image_inventory import (
     write_docker_archive,
     write_image,
 )
-
-
-def _report(items):
-    return {
-        "version": "1", "pip_version": "26.2.2",
-        "environment": {"python_version": "3.14", "platform_python_implementation": "CPython",
-                        "sys_platform": "linux", "platform_machine": "x86_64"},
-        "install": items,
-    }
+from tests.helpers_image_inventory import pip_report as _report
 
 
 @pytest.fixture
