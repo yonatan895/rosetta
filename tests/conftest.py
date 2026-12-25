@@ -20,6 +20,65 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT))
 
 
+def _connect_again_at_once() -> None:
+    """The HTTP client waits 0.5 s, then 1 s, between its tries to connect. Most hosts of the tests
+    do not exist and no test is about that wait, so it takes no time here."""
+    from httpcore2._backends import auto, base
+
+    async def at_once(self, seconds: float) -> None:
+        pass
+
+    base.NetworkBackend.sleep = lambda self, seconds: None
+    auto.AutoBackend.sleep = at_once
+
+
+_connect_again_at_once()
+
+
+def _know_each_settings_field_once() -> None:
+    """For every Settings built, pydantic-settings works out the variable names and the kind of all
+    its fields again, 3 ms and more. They follow from the class, so here once is enough."""
+    from pydantic_settings import EnvSettingsSource
+
+    def once(real):
+        known: dict = {}
+
+        def answer(self, field, *name):
+            key = id(field), self.env_prefix, self.case_sensitive
+            if key not in known:
+                known[key] = field, real(self, field, *name)  # holds the field: its id stays its own
+            return known[key][1]
+        return answer
+
+    for name in ("_extract_field_info", "_field_is_complex"):
+        setattr(EnvSettingsSource, name, once(getattr(EnvSettingsSource, name)))
+
+
+_know_each_settings_field_once()
+
+
+def _read_the_cpu_quota_once() -> None:
+    """Every Settings asks the kernel's files for the CPU quota again. This process has one."""
+    from rosetta import config
+
+    real, kernel = config._cgroup_cpu_quota, (config._CGROUP_ROOT, config._PROC_CGROUP)
+    quota = real(*kernel)
+    config._cgroup_cpu_quota = lambda *files: quota if files == kernel else real(*files)
+
+
+_read_the_cpu_quota_once()
+
+
+def _stop_a_server_at_once() -> None:
+    """A socketserver looks every 0.5 s whether it shall stop, and `shutdown` waits for that look."""
+    import socketserver
+
+    socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
+
+
+_stop_a_server_at_once()
+
+
 class _HermeticAsyncQdrant:
     """Empty-store lifespan double (issue #362): the agent lifespan reads
     the representation manifest at startup, so unit tests must never
