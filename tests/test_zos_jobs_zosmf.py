@@ -190,18 +190,25 @@ _DONE = "Assembled on SYSA, job JOB04711: return code 8, 1 statement flagged."
     ((True, 201, {"jobname": "DEMO"}), leaves(spooled(LISTED)), _DONE),
     ((False, 500, "<html>Internal error</html>"), None, _UNKNOWN),
     ((True, 500, _FAILED_LOOK), lambda _z, job: job.jcl.__setitem__(slice(None), ["//DEMO JOB (1),'ANOTHER ONE'"]), _UNKNOWN),
-    ((True, 500, _FAILED_LOOK), lambda _z, job: setattr(job, "owner", "ANOTHER"), _UNKNOWN),
     ((False, 400, {"category": 6, "rc": 4, "reason": 13}), None, _NOT_TAKEN),
     ((False, 500, {"category": 6, "rc": 12, "reason": 2}), None, _NOT_TAKEN),
     ((False, 401, None), None, _NOT_TAKEN),
-], ids=["error, and the job is there", "no number", "error, and no job is seen", "a job of the same name", "a job of another owner", "no job card",
-        "the user may not submit", "token is spent"])
+], ids=["error, and the job is there", "no number", "error, and no job is seen", "a job of the same name", "no job card", "the user may not submit",
+        "token is spent"])
 def test_an_answer_that_confirms_no_job_is_settled_by_looking_and_never_by_sending_again(start, answer, run, sentence):
     z, zosmf = start()
     z.instead["PUT restjobs"], z.run, z.unseen = answer, run or z.run, 2
     report = service(zosmf).assemble(SOURCE, within_s=5 if sentence is _DONE else 0.6)
     assert told(report) == sentence.format(report.job_id)
     assert asked(z, "PUT", "restjobs") == 1
+
+
+def test_a_job_of_another_owner_is_none_of_ours_whatever_its_number_and_name(start):
+    z, zosmf = start()
+    ran = leaves(spooled(LISTED))
+    z.run = lambda _z, job: (ran(_z, job), setattr(job, "owner", "ANOTHER"))
+    report = service(zosmf).assemble(SOURCE, within_s=2)
+    assert told(report) == f"What stands on the spool of SYSA under the job's number does not name {report.job_id}, so it is not shown."
 
 
 @pytest.mark.parametrize("sent", [False, True], ids=["before a job", "after the submit"])
