@@ -46,6 +46,8 @@ _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives 
 _CLEAR_PASSES = 20
 _FIND_S = 30.0  # a run whose job is not found ends the task, so it is worth a wait; a look at what it left follows in the same session
 _NO_SESSION = "no session of the jobs' user was free"
+_NOT_CARRIED = ("The program was not run. It stands in the text of its job, and that goes to this system in {text} only. {wrong} Leave such "
+                "characters out of comments. Write NE or \\= for \N{NOT SIGN}=, and hexadecimal constants in data.")
 
 
 class TooLong(UpstreamError):
@@ -149,6 +151,15 @@ class RunSession:
         return f"{self._jobs.prefix}.{run_id}"
 
     # Before the job is sent
+
+    def fault(self, trial: Trial) -> str | None:
+        """What this connection cannot send of a program that stands in its job, in words for the model and the user."""
+        if OWN_STEPS not in trial.language.steps:
+            return None
+        text = self._at().job_text
+        wrong = [f"Line {number}: {char} (U+{ord(char):04X})." for number, line in enumerate(trial.program, 1)
+                 if (char := next((one for one in line if not one.encode(text, "ignore")), None))]
+        return _NOT_CARRIED.format(text=text, wrong=" ".join(wrong[:5])) if wrong else None
 
     def clear(self, run: Run) -> tuple[tuple[str, ...], bool]:
         """Delete what stands under the path of one run. What is still there, and whether that is all of it. The program and the input go
