@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 KEEPALIVE = b": keepalive"
 LEDGER_HEADER = "Live reads for this answer:"  # answer_tools.LEDGER_HEADER (a test pins the copy)
-KINDS = ("search", "planning", "answering", "read", "compacting")
+KINDS = ("search", "planning", "answering", "read", "compacting", "job")
 STATES = ("started", "done")
 _WORD = re.compile(r"[a-z_]{1,40}")
 READ_TIMEOUT_S = 60.0

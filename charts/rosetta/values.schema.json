@@ -801,6 +801,26 @@
                   }
                 }
               },
+              "jobs": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Assemble and disassemble on one system of this entry (ADR-0027, docs/deploy.md#zos-jobs); absent: no jobs. The fields have the names of the systems file and reach the bridge as one line of JSON.",
+                "required": ["system", "groups", "prefix", "volume", "job_prefix", "job_card", "code_page", "results", "macro_libraries", "step_libraries", "volume_hints", "max_kept"],
+                "properties": {
+                  "system": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" },
+                  "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^,]+$" } },
+                  "prefix": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7})+$" },
+                  "volume": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,6}$" },
+                  "job_prefix": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@]{0,3}$" },
+                  "job_card": { "type": "string", "minLength": 1, "maxLength": 4096 },
+                  "code_page": { "type": "string", "enum": ["IBM-037", "IBM-1047", "IBM-500"] },
+                  "results": { "type": "string", "enum": ["data_sets", "spool"] },
+                  "macro_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
+                  "step_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
+                  "volume_hints": { "type": "object", "maxProperties": 12, "additionalProperties": { "type": "string", "maxLength": 160 } },
+                  "max_kept": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
+              },
               "secretName": { "$ref": "#/properties/zosRead/properties/secretName" },
               "bridgeToken": { "$ref": "#/properties/zosRead/properties/bridgeToken" },
               "ftp": { "$ref": "#/properties/zosRead/properties/ftp" }

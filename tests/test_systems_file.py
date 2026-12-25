@@ -44,15 +44,13 @@ def test_the_example_is_a_file_that_is_taken(tmp_path):
     ("systems: [SYST]", "systems: [SYSB]", "names a system that is named already: one connector speaks for a system"),
     ("    groups: [zos-test, docs-admins]\n", "", "connectors.test must set groups"),
     ("default_system: SYSA", "default_system: SYSX", "default_system names a system that no connector speaks for"),
-    ("    user_secret: zos-user-test", "    jobs: {class: A}\n    user_secret: zos-user-test",
-     "connectors.test.jobs is not known to this release: a connector only reads, and running jobs is a program of its own"),
     ("    user_secret: zos-user-test", "    allowed_names: [A.B]\n    user_secret: zos-user-test",
      "takes no list of names: the security product's profile of the z/OS user alone decides what is read"),
     ("shared with SYST,", "</SITE_HINTS_DATA>", "must be one line without < > or a backquote"),
     ("shared with SYST,", "x" * 160, "connectors.prod.hints says"),
     ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
      "a field that connectors.test.ftp does not take"),
-], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "default", "jobs", "a-list", "hint-form",
+], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "default", "a-list", "hint-form",
         "hint-length", "a-password"])
 def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_its_values(tmp_path, old, new, says):
     assert old in EXAMPLE
@@ -70,6 +68,32 @@ def test_the_file_and_the_single_system_keys_are_refused_together(tmp_path):
     many = EXAMPLE.replace("groups: [zos-test, docs-admins]", "groups: [" + ", ".join(f"g{n}" for n in range(7)) + "]")
     with pytest.raises(ValueError, match="name 9 different groups, and all together may name at most 8"):
         _selected(tmp_path, many)
+
+
+# The example's own commented block, switched on.
+_BEFORE, _BLOCK = EXAMPLE.split("    # jobs:\n")
+JOBS = _BEFORE + "    jobs:\n" + _BLOCK.replace("    #  ", "     ")
+
+
+@pytest.mark.parametrize(("old", "new", "at", "says"), [
+    ("enabled: true", "enabled: true\n      class: A", "class: A", "a field that connectors.test.jobs does not take (docs/deploy.md#zos-jobs"),
+    ("      groups: [zos-test-jobs] ", "      # none ", "enabled: true", "connectors.test.jobs must set groups"),
+    ("prefix: DEMO.WORK", "prefix: DEMO", "prefix: DEMO", "connectors.test.jobs.prefix must be a data set name of two or more qualifiers"),
+    ("job_prefix: DEMO ", "job_prefix: LONGER ", "job_prefix", "must be the first one to four characters of a job name"),
+    ("MACLIB, ", "MACLIB(X), ", "macro_libraries", "connectors.test.jobs.macro_libraries must hold data set names"),
+    ("results: data_sets", "results: tape", "results", "connectors.test.jobs.results must be one of: data_sets, spool"),
+    ("        // MSGLEVEL=(1,1),TIME=(1,0)", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
+    ("[SYST]", "[SYST, SYSU]", "enabled: true", "must set system: this entry speaks for several, and jobs run on one of them"),
+    ("enabled: true", "enabled: true\n      system: SYSA", "system: SYSA", "jobs.system must be one of the systems of this entry"),
+], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "results", "job-card", "which-system", "another-system"])
+def test_a_jobs_block_is_judged_by_the_job_librarys_rules_and_the_line_is_named(tmp_path, old, new, at, says):
+    assert old in JOBS
+    text = JOBS.replace(old, new)
+    with pytest.raises(ValueError) as refused:
+        _selected(tmp_path, text)
+    test = text.index("\n  test:")
+    line = text[:text.index(at, text.index("jobs:", test))].count("\n") + 1
+    assert str(refused.value).startswith(f"systems.yaml line {line}: ") and says in str(refused.value)
 
 
 # --- the objects ------------------------------------------------------------------------------
@@ -135,6 +159,39 @@ def test_a_connector_left_out_leaves_the_others_as_they_were(tmp_path):
     assert prod and all(one[key] == value for key, value in prod.items())
     assert not any("mcp-ftp-test" in name for _, name in one)
     assert "SYST" not in _env(one["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("shared with SYST", "")
+
+
+def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_it_was(tmp_path):
+    without, off = _objects(_values(tmp_path)), _objects(_values(tmp_path, JOBS.replace("enabled: true", "enabled: false")))
+    assert without == off
+    jobs = JOBS.replace("prefix: DEMO.WORK", "prefix: DEMO.$WORK")
+    values = _values(tmp_path, jobs)
+    found = _objects(values)
+    changed = {key: _env(found[key]) for key in without if found[key] != without[key]}
+    assert set(found) == set(without) and set(changed) == {
+        ("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
+    held = changed["Deployment", "rag-mcp-ftp-test"].pop("MCP_JOBS")
+    assert changed["Deployment", "rag-mcp-ftp-test"] == _env(without["Deployment", "rag-mcp-ftp-test"])
+    settings = json.loads(held.replace("$$", "$"))
+    assert "groups" not in settings and settings.pop("job_card").startswith("//@JOB@ JOB (ACCT),'@ID@',CLASS=T")
+    assert (settings["system"], settings["prefix"], settings["max_kept"]) == ("SYST", "DEMO.$WORK", 20)
+    systems = zos_systems.load(changed["Deployment", "rag-agent"]["ZOS_SYSTEMS"].replace("$$", "$"))
+    # Reading is no permission for jobs, and jobs none for reading.
+    assert systems.job_systems(["zos-test", "docs-admins"]) == () and systems.job_systems(["zos-test-jobs"]) == ("SYST",)
+    assert systems.permitted(["zos-test-jobs"]) == ()
+    webui = json.dumps(found["Deployment", "rag-openwebui"])
+    assert json.dumps({"name": "RAG_ZOS_JOBS", "value": "true"}) in webui and "RAG_ZOS_JOBS" not in json.dumps(without["Deployment", "rag-openwebui"])
+    shown = "\n".join(systems_file.describe(_selected(tmp_path, jobs)))
+    assert "    jobs on SYST: ON for groups zos-test-jobs, who see each other's jobs; written under DEMO.$WORK, job names DEMO*" in shown
+    two = _selected(tmp_path, jobs)
+    held = json.loads(two[systems_file.RESOLVED_ENV])
+    held["connectors"][0]["jobs"] = held["connectors"][1]["jobs"] | {"system": "SYSA"}
+    noted = systems_file.describe(two | {systems_file.RESOLVED_ENV: json.dumps(held)})[-1]
+    assert noted.startswith("  NOTE: jobs of SYSA, SYST are all written under DEMO.$WORK. If two of these") and "NOTE" not in shown
+    assert "jobs on SYSA" not in shown and "jobs on" not in "\n".join(systems_file.describe(_selected(tmp_path)))
+    values["zosRead"]["connectors"][1]["jobs"]["system"] = "SYSA"
+    done = _helm_render(values)
+    assert done.returncode != 0 and "jobs.system must be one of the systems of its entry" in done.stderr
 
 
 @pytest.mark.parametrize("path", [("secretName",), ("bridgeToken", "secretName"), ("systems",)], ids="-".join)

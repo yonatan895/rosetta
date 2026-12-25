@@ -56,7 +56,14 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
 from rosetta import levels, limits
-from rosetta.agent import caller_key, chat_compact, state_of_play, turn_record, where_used
+from rosetta.agent import (
+    caller_key,
+    chat_compact,
+    job_orders,
+    state_of_play,
+    turn_record,
+    where_used,
+)
 from rosetta.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -227,7 +234,13 @@ from rosetta.agent.word_fallback import (
     is_unavailable,
     question_timeout,
 )
-from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
+from rosetta.agent.zowe_mcp import (
+    JOB_REPLY_S,
+    SystemsZoweMCP,
+    ZoweMCPError,
+    build_zowe_mcp,
+    probe_zowe_mcp,
+)
 from rosetta.answer_settings import answer_settings_away_from_default, answer_settings_digest
 from rosetta.config import (
     QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
@@ -4613,6 +4626,8 @@ async def _chat_response(
     require_offered_effort(effort, settings)
     if require_state_of_play(req):
         return _state_of_play_response(req, owner, model, groups, effort)
+    if (ordered := _job_order(req, owner, groups, settings)) is not None:
+        return owner.stream(_job_stream(owner, ordered, settings.require_reasoning_model()), keepalive=True, media_type="text/event-stream")
     require_research_mode(req.research_mode, settings)
     observed = _observed_before(req.messages, req.history.summary)
     owner.said_before = req.said_before()
@@ -4738,6 +4753,81 @@ async def _chat_response(
     ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
         **_reading_fields(owner), **_omitted_fields(output, deps.settings),
         **_same_code_fields(output)})
+
+
+# An order for a job (docs/agent.md#zos-jobs): how long the connector may work on it, and what a turn must have left for one.
+JOB_WITHIN_S = 45.0
+JOB_WITHIN_MIN_S = 10.0
+
+
+def _job_order(
+    req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], settings: Settings
+) -> job_orders.Call | str | None:
+    """The order for a job that the newest message is, or the text that answers it; None for every other turn, which goes on as
+    before. This is the only way to a job: no tool, plan, investigation, replay or earlier message leads here. The user's groups
+    are asked at each order and each reading of a result, by the jobs permission alone."""
+    systems = settings.several_systems()
+    if systems is None or not any(one.jobs for one in systems.connectors) or not req.stream or req.images:
+        return None
+    tag = entry_tag("zos_read", settings, headers := owner.request.scope.get("headers") or ()) or entry_tag(
+        "tool_research", settings, headers)
+    permitted = systems.job_systems(groups) if tag is not None else ()
+    found = job_orders.read(req.messages[-1].content, permitted) if req.messages[-1].role == "user" else None
+    order = job_orders.prepare(found, req.messages[:-1], permitted) if isinstance(found, job_orders.Order) else found
+    if order is None or permitted:
+        return order
+    log.info(json_log(owner.request.state.request_id, "tool_permission", outcome="refused", source="zos_jobs",
+                      reason="not_from_the_pipe" if tag is None else "not_in_group" if groups else "no_groups", audit_tag=tag))
+    return job_orders.NOT_OPEN
+
+
+async def _job_stream(owner: _RequestSpan, order: job_orders.Call | str, llm_model: str) -> AsyncIterator[str]:
+    """The answer to an order for a job: fixed text and what the system holds, with no search and no model call. The step is
+    stated before the connector is called, so the docs Pipe never asks this turn again (docs/agent.md#asking-once-more), and
+    the connector is called once whatever comes back. Nothing of the turn is recorded."""
+    request_id = owner.request.state.request_id
+    chat_id = f"chatcmpl-{request_id}"
+    owner.before_answer = True
+    if isinstance(order, job_orders.Call):
+        yield format_openai_progress(chat_id, llm_model, 1, "job", "started")
+        text = await _order_job(owner, order)
+        yield format_openai_progress(chat_id, llm_model, 1, "job", "done")
+    else:
+        text = order
+        log.info(json_log(request_id, "job_order", outcome="answered"))
+    owner.answer_begins()
+    owner.stream_terminal = True
+    yield format_openai_chunk(chat_id, llm_model, delta_content=text)
+    _record_endpoint(owner.request, "chat", "ok", owner.started, hits=0)
+    yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=job_orders.final_fields())
+    yield format_openai_done()
+
+
+async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
+    settings, client = _settings_of(None), zowe_mcp
+    left = owner.remaining()
+    within_s = JOB_WITHIN_S if left is None else min(JOB_WITHIN_S, left - JOB_REPLY_S - 2.0)
+    action = call.request["action"]
+    sends = action in ("assemble", "disassemble")
+    outcome, reply = "not_sent", {}
+    if settings.zowe_mcp_dry_run:
+        text = job_orders.DRY_RUN
+    elif not isinstance(client, SystemsZoweMCP) or within_s < JOB_WITHIN_MIN_S:
+        text = job_orders.NO_TIME if isinstance(client, SystemsZoweMCP) else job_orders.NOT_REACHED.format(system=call.system)
+    else:
+        try:
+            reply = await asyncio.to_thread(client.order_job, call.system, call.request, within_s)
+            outcome, text = "answered", job_orders.answer(call, reply, utc_now())
+        except ZoweMCPError as exc:
+            outcome = exc.code
+            text = (job_orders.NOT_REACHED if outcome == "not_sent" else job_orders.NO_ANSWER if sends
+                    else job_orders.NO_ANSWER_READ).format(system=call.system)
+    headers = owner.request.scope.get("headers") or ()
+    log.info(json_log(
+        owner.request.state.request_id, "job_order", outcome=outcome, order=action, system=call.system,
+        job=reply.get("id") or call.request.get("id"), submitted=reply.get("submitted"),
+        audit_tag=entry_tag("zos_read", settings, headers) or entry_tag("tool_research", settings, headers)))
+    return text
 
 
 def require_state_of_play(req: ChatRequest) -> bool:

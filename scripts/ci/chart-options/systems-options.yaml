@@ -14,3 +14,13 @@ connectors:
     user_secret: zos-user-test
     token_secret: zos-token-test
     ftp: {host: 192.0.2.35, passive_ports: 50000-50100, transport: plain, plain_accepted: true}
+    jobs:
+      enabled: true
+      groups: [testers]
+      results: spool
+      prefix: DEMO.$WORK
+      volume: WORK01
+      job_prefix: DEM$
+      job_card: |
+        //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X
+      volume_hints: {SHR001: shared with SYSA}

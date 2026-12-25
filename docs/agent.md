@@ -829,7 +829,8 @@ Live readings are never in it. An excerpt here is what the search found, not a s
   delays it, a leg in a worker thread does not.
   (2) **Progress:** frames with empty `choices` and
   one `progress` object `{"step", "kind", "state"}` from closed vocabularies
-  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`, `read`, `compacting`;
+  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`, `read`, `compacting`,
+  and `job`, an order on a [z/OS test system](#zos-jobs);
   `sse.PROGRESS_STATES`: `started`, `done`). Each step emits a frame when
   it starts and, unless it ends the turn, a frame when it ends, with one
   `step` number on both frames; numbers count the steps of one stream from
@@ -4263,7 +4264,8 @@ the user a wait, not the question. The Pipe sends the same request again when al
   ends with the turn's time, with the `deadline_exceeded` text.
 - Every step that the lost call reported is in `REPEATABLE_STEPS`, the steps that change nothing outside. An agent step
   that does change something needs a progress kind of its own, sent before the step starts and at every level, and must
-  not be added to that set. An unknown kind is not repeated.
+  not be added to that set. An unknown kind is not repeated. `job` is such a kind. At a site with [jobs](#zos-jobs) a question that
+  can be an order for one is not asked again either while no step was reported.
 - With z/OS reads on, nothing says that a read had begun: no read step was reported and, from an agent that reported
   no step at all, the question names nothing like a data set. Otherwise it is not asked again. Each read is a logon with the one user that
   everybody reads with; a logon that got no answer counts towards the stop of all logons, and a refused one stops them at
@@ -4485,6 +4487,40 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 - **The connector checks again:** it refuses a call for a system that it does not speak for, before any logon. That holds when the agent's list is wrong.
 - **Access.** Which data sets may be read is the security product's to say. A hint is the site's text, shown to the planner in a data frame, and refuses nothing.
 - **Metric:** `rag.zos.calls` ([labels](metric-contract.md)).
+
+<a id="zos-jobs"></a>
+### Jobs on a z/OS test system
+
+**Status:** built, off, proposed ([ADR-0027](adr/0027-jobs-on-a-test-system.md)). On only for a system whose entry in the systems file has a
+`jobs` block ([first set-up](deploy.md#zos-jobs)); without one nothing of this section applies and every byte is as before.
+**Decision owners:** `agent/job_orders.py` (what is an order, and the texts), `app._job_order` (who may), `src/rosetta/zos_jobs/` (the job). **Evidence:**
+[orders](../tests/test_job_orders.py), [the service](../tests/test_zos_jobs.py), the Pipe tests.
+
+| A user writes (in any case, with "please" or not) | What happens |
+|---|---|
+| `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job. The code block is needed: source pasted without one is refused |
+| `assemble that on SYST`, `assemble block 2 on SYST` | the code block of the last answer, byte for byte; with several the user is asked which |
+| `disassemble member X of library Y.Z on SYST`, also `section S` | one job |
+| `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, with `page 2` | reads what the job left. `that job` instead of the id is the last one of this chat |
+| `jobs on SYST` | the jobs that this service keeps there: id, kind, time, state and, with results on the spool, job number |
+| `delete ID` | deletes what the job left; the id must be written out |
+
+- **Only the newest message, and only when it is the order alone** beside a code block. It is read by code before search and planning. No model is offered a job, so a planner, an
+  investigation, a replay or a text that was read cannot start one. What is almost an order is answered with how to write one, and nothing is sent: also an order
+  with a greeting beside it.
+- **Code blocks** are taken byte for byte, also in a list item, with tildes, or with a longer fence around a shorter one. Where it is not certain which lines begin and end the blocks (a last
+  line missing, a block in a quote, a fence in the middle of a line), nothing is sent and the answer says so.
+- **No default system.** An order without a system is answered with the question which one, also when only one is permitted. For an id it is the system that this chat named with it,
+  else the only permitted one.
+- **Who.** The signed [group statement](#tool-groups) is checked at every order and every reading against the groups of the block. Everybody it permits sees every job there. Others read that jobs are not open to
+  them. Only a streaming question from the docs Pipe, without images, can be an order.
+- **The answer** opens with the mark of a z/OS reading (`SYST:ID`), then the fixed sentence of the service, then listing or messages as data. No model writes any of it. A later
+  question may have the model explain the messages. The rules for live readings hold: it is not in the feedback store, gets no [state of play](#state-of-play), and has an [age](#reading-age).
+- **All sessions in use.** Where the site limits the connector's [sessions](deploy.md#zos-jobs), an order or a reading that gets none in time sends nothing and says that all are in use.
+- **Sent once.** The step `job` is reported before the connector is called, and neither the agent nor the Pipe repeats it. When the outcome is not known the answer says so and names the way to look.
+  "Regenerate", or two models side by side, are two orders. At a site with jobs a question that contains a word like "assemble" is not asked again after a lost connection either.
+- **Time.** An order waits up to 45 s for the job, less when the turn has less. After that it gives the id to ask with.
+- **Log.** `job_order` with `outcome`, `order`, `system`, `job`, `submitted`; a refusal is `tool_permission` with source `zos_jobs`.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key

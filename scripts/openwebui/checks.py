@@ -283,6 +283,8 @@ PIPE_STEP_TEXTS = {
     ("planning", "done"): "Planned the next step",
     ("compacting", "started"): "Summarising the earlier part of this chat\N{HORIZONTAL ELLIPSIS}",
     ("compacting", "done"): "Summarised the earlier part of this chat",
+    ("job", "started"): "Handling an order for a job on z/OS\N{HORIZONTAL ELLIPSIS}",
+    ("job", "done"): "Order for a job on z/OS handled",
     ("answering", "started"): "Writing the answer\N{HORIZONTAL ELLIPSIS}",
 }
 PIPE_FAILED = "Request failed"

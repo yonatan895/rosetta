@@ -6376,7 +6376,66 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **While a deploy runs** (proposed 2026-12-24) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
   Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
   pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
-- **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
+- **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
+
+<a id="zos-jobs"></a>
+**Assemble and disassemble on a z/OS test system, on a user's order** (proposed 2026-12-24,
+[ADR-0027](adr/0027-jobs-on-a-test-system.md)). Off without a `jobs` block in the [systems file](#systems-file); an entry without it runs no job.
+A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the report.
+What users can write and what they read is in [the agent's contract](agent.md#zos-jobs).
+
+*First set-up, in this order.* Steps 1 to 3 need the z/OS team; nothing is sent to z/OS before step 6.
+
+1. **Choose one path for the service to write under,** such as `DEMO.WORK`. Every source, result and finished record is a data set below it, deleted after a day. If its first
+   part is a name of its own (no user ID), it needs a catalog of its own (an alias in the master catalog), or z/OS refuses the first data set.
+   Nothing below the path may ever be in a link list, an APF list or a procedure library.
+2. **Have the security team extend the profile of the entry's z/OS user,** or make a user and an entry only for jobs. It needs: create, read, write and delete under
+   the path; read for the macro libraries and for the load libraries that people will disassemble; submit on the test system only, as itself,
+   for the job names chosen in step 3; with `results: spool` also list, read and delete the output of its own jobs. The whole list, with what
+   to refuse, is in [the ADR](adr/0027-jobs-on-a-test-system.md#what-rests-on-the-sites-profile-alone). **This profile alone decides what a job may touch;** nothing here repeats it.
+3. **Write the JOB statement** with the people who run the test system. Start from `src/rosetta/zos_jobs/templates/job-statement.example`, whose comments say what
+   each value costs or gains. `@JOB@` stands where the job's name goes and `@ID@` where the id goes. Name the test system there if other systems could run the job.
+4. **Create the group of users** at the identity provider, and [bring it to Open WebUI](#user-group-names) as for the other tools. Permission to read data sets does not count here.
+5. **Add the block** to the entry, as `docs/systems.example.yaml` shows, then run `airgap:validate`. An error names the line of the file, also inside the JOB statement. Then `airgap:deploy`.
+6. **Look at the finished job; nothing is sent:**
+   `CONNECTOR=test CHECK=jcl sh scripts/airgap/zos_jobs.sh` (and with `KIND=disassemble`). `CONNECTOR` is the entry's name in the file. Show it to the z/OS team.
+7. **Run the self-test:** `CONNECTOR=test CHECK=self-test sh scripts/airgap/zos_jobs.sh`. It creates, reads and deletes one data set, sends one job that copies a
+   line, reads its output and deletes it. Each stage is one line, and the first that failed says what to look at. Exit code 0 means that all passed. It takes up to 2 minutes.
+8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id, and as somebody outside the group, who must be told that jobs are not open.
+
+| Field of `jobs` | Default | |
+|---|---|---|
+| `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
+| `groups` | none, must be set | who may order jobs **and read and delete everybody's** |
+| `prefix` | none | the path of step 1 |
+| `volume` | none | where the source is expected; another volume is reported and stops nothing |
+| `job_prefix` | none | one to four characters; the rest of a job's name comes from its id |
+| `job_card` | none | the JOB statement of step 3, as a block text (`|`) |
+| `system` | the entry's only system | needed when the entry names several: the one that `ftp.host` reaches |
+| `results` | `data_sets` | or `spool`: outputs stay in the job's output class, which FTP must be able to read |
+| `max_kept` | 20, or 60 with `spool` | jobs kept at once, at most 200. In data sets one job holds up to 56 tracks of the work volume for a day |
+| `macro_libraries` | `SYS1.MACLIB`, `SYS1.MODGEN` | what an assembly gets when the order names none |
+| `step_libraries` | none | where the assembler and disassembler are, if not in the link list |
+| `code_page` | `IBM-1047` | of source and results |
+| `volume_hints` | none | what the report says when a source lands on that volume, for example that another system shares it |
+
+- **Everybody in the block's groups sees every job** that this service sent there: result, listing, log and source, and may delete it. If two groups stand in one block, they see each other's.
+  The list "jobs on SYST" does not say who sent a job.
+- **Readers can see them too, with results in data sets.** The read tools of the same entry can read what lies under the path, for the entry's reading groups. If that is
+  not wanted, give jobs an entry with a z/OS user of its own. In the same way the reading groups can read whatever is permitted to the user for the sake of jobs.
+- **When no more jobs are taken** because as many are kept as may be: somebody deletes one in the chat ("jobs on SYST", then "delete" and its id), or the oldest go after a day.
+- **Sessions.** An order keeps one FTP session of the connector until its job ends, for up to 45 seconds; it does not log on again for each look, because every logon sends the
+  password. By default there is no limit. If you set `ftp.max_sessions`, take what reads alone need (2, or more with [reads at the same time](#reads-per-step)) and add one for each order that may wait at the
+  same time: 5 for three people. With too few, a call waits up to the FTP timeout; an order then answers that all sessions are in use and nothing was sent, and a read that it timed out.
+- **One prefix for each system** if systems share disks or a catalog: with the same one, each lists, counts and deletes the jobs of the other. The file cannot show that, so `airgap:validate` prints a NOTE for
+  every prefix that two blocks have.
+- **No password in `job_card`.** The JOB statement stands in the connector's `Deployment`, for everybody who may read that.
+- **With `ZOS_READ_DRY_RUN=true`** no order reaches z/OS, and the user reads that.
+- **After a refused logon** jobs and reads of this entry stop together, because they share the user: [logon stop](#zos-logon-stop).
+- **Two people, one job.** While somebody reads a result, a delete of it is refused with the request to try again.
+- **An order is never sent twice by the service.** If a connection breaks after the submit, the answer says that it is not known whether the job ran, and how to look.
+- **Log lines.** The agent writes `"action":"job_order"` with outcome, system, id and audit tag; the connector writes `zos jobs: …` with system, id, job number and state. No source and no listing is logged.
+- **To turn it off,** set `enabled: false` or remove the block, and deploy. Data sets that are left are then deleted by nobody: delete the jobs in the chat first, or have them deleted under the path.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,

@@ -618,11 +618,13 @@ def create_app(
     *,
     auth_token: str | None = None,
     breaker: LogonBreaker | None = None,
+    jobs: str | None = None,
 ) -> FastAPI:
     """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp, run in a worker thread.
     With `auth_token`, constant-time bearer auth on every path but `GET /healthz` and
     `GET /readyz`, which answers 503 while logons are stopped, so the pod shows it;
-    `POST /admin/reset-logon-breaker` lets logons start again."""
+    `POST /admin/reset-logon-breaker` lets logons start again. `jobs`, a system's jobs block, adds
+    the route of the job library (ADR-0027); without it that library is not even loaded."""
     expected_auth: bytes | None = None
     if auth_token is not None:
         if not auth_token.strip():
@@ -719,4 +721,10 @@ def create_app(
             return JSONResponse({}, status_code=202)
         return JSONResponse(reply)
 
+    if jobs is not None:
+        if expected_auth is None:
+            raise ValueError("jobs need the bearer token")
+        from rosetta.zos_jobs.endpoint import mount
+
+        mount(app, config, active_breaker, sessions, jobs)
     return app
