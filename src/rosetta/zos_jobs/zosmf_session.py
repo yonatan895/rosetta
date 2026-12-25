@@ -233,17 +233,25 @@ class ZosmfJobSession(ZosmfSession):
         return _text(row, "vol") if self._entry(row).location == "online" else None
 
     def kept(self) -> Sequence[DatasetRow]:
+        rows, whole = self._listed(self._system.prefix)
+        if not whole:
+            raise UpstreamError("the list of kept jobs could not be read whole")
+        return rows
+
+    def under(self, path: str) -> tuple[Sequence[str], bool]:
+        rows, whole = self._listed(path)
+        return tuple(row.name for row in rows), whole
+
+    def _listed(self, path: str) -> tuple[Sequence[DatasetRow], bool]:
         self.fault = {}
         try:
             with self._place():
-                listing = self.list_datasets(f"{self._system.prefix}.**")
+                listing = self.list_datasets(f"{path}.**")
         except SourceNotFound as exc:
             if self.fault:  # an answer with an error status is no empty list
-                raise UpstreamError("the list of kept jobs was refused") from exc
-            return ()
-        if listing.stopped or listing.left_out:
-            raise UpstreamError("the list of kept jobs could not be read whole")
-        return listing.rows
+                raise UpstreamError("the list of kept data sets was refused") from exc
+            return (), True
+        return listing.rows, not (listing.stopped or listing.left_out)
 
     def delete(self, name: str) -> bool:
         answer = self._change_data_set("DELETE", name)
@@ -317,7 +325,7 @@ class ZosmfJobSession(ZosmfSession):
         files.sort(key=lambda file: file["id"])  # of two with one name, the later: a job that was started again has written both
         ended = _text(row, "retcode")
         return _ListedJob(number, status, ended if ended not in ("", "NULL") else None, {_text(file, "ddname"): file["id"] for file in files},
-                          _told(row), path, {file["id"]: file.get("record-count") for file in files})
+                          told=_told(row), path=path, records={file["id"]: file.get("record-count") for file in files})
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         assert isinstance(job, _ListedJob)

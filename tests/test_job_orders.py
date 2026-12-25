@@ -29,7 +29,7 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
     zos,
 )
 from tests.test_site_map import _settings
-from tests.test_zos_jobs import SOURCE, Zos, connector, quick  # noqa: F401  (fixture)
+from tests.test_zos_jobs import BLOCK, SOURCE, Zos, connector, quick  # noqa: F401  (fixture)
 
 TICKS = "```"
 CODE = "A        CSECT\n         DC    C'[1] é'   \n\n         END"
@@ -119,14 +119,16 @@ NO_ORDERS = [
 
 
 class Site:
-    """An agent with two connectors. SYSA runs jobs for the group builders and SYSB for others, if `runs` names them. The one of SYSA is real."""
+    """An agent with two connectors. SYSA runs jobs for the group builders and SYSB for others, if `runs` names them. The one of SYSA is
+    real, with the jobs block `block`. `programs`: a model writes programs for both."""
 
-    def __init__(self, monkeypatch, tmp_path, runs=("SYSA", "SYSB")):
-        self.system, self.sent = Zos(), []
-        self.bridge, _ = connector(self.system, tmp_path)
+    def __init__(self, monkeypatch, tmp_path, runs=("SYSA", "SYSB"), system=None, block=BLOCK, programs=False):
+        self.system, self.sent = system or Zos(), []
+        self.bridge, _ = connector(self.system, tmp_path, block)
         self.config = {"default": "SYSA", "connectors": [
             {"id": name[-1].lower(), "url": f"http://{name.lower()}", "systems": [name], "groups": ["readers"], "hints": []}
-            | ({"jobs": {"system": name, "groups": [group]}} if name in runs else {}) for name, group in (("SYSA", "builders"), ("SYSB", "others"))]}
+            | ({"jobs": {"system": name, "groups": [group]} | ({"programs": ["rexx"]} if programs else {})} if name in runs else {})
+            for name, group in (("SYSA", "builders"), ("SYSB", "others"))]}
         for one in "AB":
             monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{one}", "t" * 32)
         monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(self.config))

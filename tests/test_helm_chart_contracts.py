@@ -4089,8 +4089,16 @@ def test_every_kept_claim_and_no_other_carries_the_argo_cd_guards(zos_chart):
     chart keeps also carries the Argo CD guards, and a claim Helm may delete does not. The kept
     claims are counted in the template sources, so one this render leaves out fails here. Only the
     evaluation claim is out of the health check: it stays Pending until the first night mounts it."""
-    values = merge_values(_every_agent_env_values(enabled=True),
-                          {"ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
+    programs = {"languages": ["rexx"], "key_secret": "programs-key", "sysname": "SYST", "gateway_ip": ["192.0.2.41"], "gateway_port": 443,
+                "prefix": "DEMO.RUNS", "tasks_a_day": 1, "keep_days": 1}
+    connector = {"id": "test", "systems": ["SYST"], "groups": ["staff"], "secretName": "zos-test",
+                 "bridgeToken": {"secretName": "zos-test-token"}, "jobs": {
+                     "system": "SYST", "groups": ["staff"], "prefix": "DEMO.WORK", "volume": "WRK001", "job_prefix": "DEM",
+                     "job_card": "//@JOB@ JOB", "code_page": "IBM-1047", "results": "spool", "macro_libraries": [],
+                     "step_libraries": [], "volume_hints": {}, "max_kept": 1, "programs": programs}}
+    values = merge_values(_every_agent_env_values(enabled=True), {
+        "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
+        "zosRead": {"datasetAllowlist": [], "securityProductDecides": ["datasets", "jobs"], "connectors": [connector]}})
     notes = {name: doc["metadata"].get("annotations") or {}
              for (kind, name), doc in run_new_template(values, chart=zos_chart).items()
              if kind == "PersistentVolumeClaim"}
