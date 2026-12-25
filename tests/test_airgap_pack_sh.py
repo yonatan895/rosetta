@@ -949,12 +949,24 @@ def test_reference_docs_builder_ignores_a_link_outside_the_kept_subset(tmp_path)
 
 
 @pytest.mark.parametrize(("kwargs", "needle"), [
-    ({"pin": "0" * 64}, "is not in the offline cache"),
-    ({"license_files": ("LICENSE", "NOTICE")}, "licence file NOTICE is missing from the archive"),
-], ids=["sha-mismatch", "missing-licence"])
-def test_reference_docs_builder_fails_closed_on_pin_or_licence_drift(tmp_path, kwargs, needle):
+    pytest.param({"pin": "0" * 64}, "is not in the offline cache", id="sha-mismatch"),
+    pytest.param({"license_files": ("LICENSE", "NOTICE")}, "licence file NOTICE is missing from the archive",
+                 id="missing-licence"),
+    # A doc set with no upstream licence is never shipped.
+    pytest.param({"license_files": ()}, "a set must name its licence files", id="no-licence-files"),
+    pytest.param({"license_files": (), "license": "NOASSERTION"},
+                 "every set needs an upstream redistribution licence", id="unlicensed"),
+    pytest.param({"license": "NOASSERTION"}, "every set needs an upstream redistribution licence",
+                 id="unlicensed-with-files"),
+    # The set id names a shipped directory and the pin a cache file; neither may carry a
+    # final newline that a `$`-anchored pattern would accept.
+    pytest.param({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated", id="id-newline"),
+    pytest.param({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits", id="pin-newline"),
+])
+def test_reference_docs_builder_refuses_a_set_it_may_not_ship(tmp_path, kwargs, needle):
     result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1 and needle in result.stderr
+    assert result.returncode == 1
+    assert needle in result.stderr
     assert not out.exists()
 
 
@@ -967,31 +979,6 @@ def test_reference_docs_builder_refuses_a_cached_archive_with_other_bytes(tmp_pa
     result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, pin=pin.name, cache=False)
     assert result.returncode == 1
     assert "cached archive does not match the pinned sha256" in result.stderr
-    assert not out.exists()
-
-
-@pytest.mark.parametrize(("kwargs", "needle"), [
-    ({"license_files": ()}, "a set must name its licence files"),
-    ({"license_files": (), "license": "NOASSERTION"}, "every set needs an upstream redistribution licence"),
-    ({"license": "NOASSERTION"}, "every set needs an upstream redistribution licence"),
-], ids=["no-licence-files", "unlicensed", "unlicensed-with-files"])
-def test_reference_docs_manifest_refuses_a_set_without_a_licence(tmp_path, kwargs, needle):
-    """A doc set with no upstream licence is never shipped."""
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1
-    assert needle in result.stderr
-    assert not out.exists()
-
-
-@pytest.mark.parametrize("kwargs,needle", [
-    ({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated"),
-    ({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits"),
-], ids=["id", "pin"])
-def test_reference_docs_manifest_refuses_a_trailing_newline_in_id_or_pin(tmp_path, kwargs, needle):
-    """The set id names a shipped directory and the pin names a cache file; neither
-    may carry a final newline that a `$`-anchored pattern would accept."""
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1 and needle in result.stderr
     assert not out.exists()
 
 
