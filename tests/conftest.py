@@ -66,14 +66,16 @@ def _read_the_cpu_quota_once() -> None:
 _read_the_cpu_quota_once()
 
 
-def _stop_a_server_at_once() -> None:
-    """A socketserver looks every 0.5 s whether it shall stop, and `shutdown` waits for that look."""
+def _let_a_server_answer_and_stop_at_once() -> None:
+    """A socketserver holds the second small write of an answer back until the client has confirmed the
+    first (up to 40 ms), and looks every 0.5 s whether it shall stop, which `shutdown` waits for."""
     import socketserver
 
+    socketserver.StreamRequestHandler.disable_nagle_algorithm = True
     socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
 
 
-_stop_a_server_at_once()
+_let_a_server_answer_and_stop_at_once()
 
 
 class _HermeticAsyncQdrant:

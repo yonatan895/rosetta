@@ -1,5 +1,6 @@
 """One logging config: single-line JSON objects."""
 
+import importlib
 import json
 import logging
 import socket
@@ -230,7 +231,8 @@ def _served(monkeypatch, capfd, app, ask=None, **config):
         finally:
             servers[0].should_exit = True
 
-    monkeypatch.setattr("uvicorn.main.Server", Server)
+    # By name, "uvicorn.main" is the command of that name in the package, not the module.
+    monkeypatch.setattr(importlib.import_module("uvicorn.main"), "Server", Server)
     capfd.readouterr()
     with socket.create_server(("127.0.0.1", 0)) as listening, ThreadPoolExecutor(1) as beside:
         if ask is not None:
