@@ -481,11 +481,16 @@ TUNABLES: tuple[Tunable, ...] = (
             "stable_cache: an instruction line first, then context and excerpts, and the question after "
             "them, just before the closing instructions. Blocks are moved, not dropped, and the prompt is "
             "a little longer by that line; no other key moves the question "
-            "(docs/agent.md#4-prompt-assembly-and-budgets).",
-            choices=("retrieval", "stable_cache"),
+            "(docs/agent.md#4-prompt-assembly-and-budgets). chat_first: as retrieval, but every turn of a chat has "
+            "the same system message, and the instructions that only some questions get (code, SPL, live reads and "
+            "others) open the last message. A model server that keeps the beginnings of prompts then does not read a "
+            "long chat again when the kind of question changes. It needs such a server, all turns of a chat at the "
+            "same replica of it, and CHAT_COMPACT_AT_TOKENS, without which little is gained. Answers have not been "
+            "compared yet; /v1/answer does not change (docs/agent.md#chat-first).",
+            choices=("retrieval", "stable_cache", "chat_first"),
             lifecycle="rollout",
-            exit_evidence="a paired answer evaluation of the two orders, two passes each, and the maintainer's "
-                          "choice of the order that stays",
+            exit_evidence="a paired answer evaluation of the orders, two passes each (chat_first on long chats), and "
+                          "the maintainer's choice of the order that stays",
             review_by="2027-02-01"),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
     Tunable("CHAT_FOLLOWUP_TOPIC_ENABLED", "bool", False, _AGENT, "measured",

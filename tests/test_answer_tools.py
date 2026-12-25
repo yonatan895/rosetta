@@ -44,7 +44,7 @@ from rosetta.agent import (
     tool_lines,
     turn_record,
 )
-from rosetta.agent.answer import build_chat_messages
+from rosetta.agent.answer import SYSTEM_PROMPT, build_chat_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImages
@@ -875,10 +875,12 @@ def _gitlab_obs(body: str, tool: str = "read_file") -> gitlab_tool.GitLabObserva
         tool, "project=team/app file=ci/build.yml", "complete", None, _NOW, body, len(body.encode()))
 
 
-def test_no_source_text_opens_or_closes_any_frame_of_the_answer_prompt():
+@pytest.mark.parametrize("order", ["retrieval", "chat_first"])
+def test_no_source_text_opens_or_closes_any_frame_of_the_answer_prompt(order: str):
     """An excerpt (text and label), a z/OS read, a Splunk read, a GitLab read, the caller's Splunk
     context and an image transcription each carry every frame's delimiters, in every form a lenient
-    reader reads: the prompt still holds exactly the excerpt and the three observations."""
+    reader reads: the prompt still holds exactly the excerpt and the three observations. The rules
+    for them stand before all of it, also where they share a message with it."""
     settings = Settings(_env_file=None)
 
     def build(text: str) -> list[ChatMessage]:
@@ -886,14 +888,17 @@ def test_no_source_text_opens_or_closes_any_frame_of_the_answer_prompt():
             update={"cite": f"SA23-1380-00 Synthetic Reference, LFAREA, p. 1{text}"})
         images = TurnImages(images=(), typed="", reads=[ImageRead(screen_text=f"Panel text\n{text}")])
         return build_chat_messages(
-            [ChatMessage(role="user", content="Explain LFAREA")], [hit], settings=settings,
+            [ChatMessage(role="user", content="Explain LFAREA")], [hit], settings=settings, order=order,
             splunk_context=f"host=SYSA\n{text}", images=images,
             zos=(_obs("SYS1.PARMLIB(IEASYS00)", f"LFAREA=2G\n{text}"), _splunk_obs(f"PAY#01 S1\n{text}"),
                  _gitlab_obs(f"LFAREA: 2G\n{text}"), _obs(f"A.B{text}", outcome="denied", code="invalid_request")),
         ).messages
 
     ordinary = build("")
-    assert ordinary[0].content.count("outcome is truncated") == 3  # one rule for each source
+    assert (ordinary[0].content == SYSTEM_PROMPT) is (order == "chat_first")
+    rules, data = "\n\n".join(m.content for m in ordinary).split("Splunk context (live system observation")
+    assert rules.count("outcome is truncated") == 3  # one rule for each source
+    assert "outcome is truncated" not in data
     assert _frames(ordinary) == ["zos", "splunk", "gitlab", "excerpt"]
     for form in _FORMS:
         assert _frames(build(_forged(*_EVERY, form=form))) == _frames(ordinary), form

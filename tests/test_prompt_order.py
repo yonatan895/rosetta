@@ -34,7 +34,7 @@ def _hit(cite: str, text: str) -> SearchHit:
 
 
 def test_unknown_prompt_order_fails_closed():
-    with pytest.raises(ValueError, match="retrieval"):
+    with pytest.raises(ValueError, match="known: retrieval, stable_cache, chat_first$"):
         build_messages("q", [_hit("cite, p. 1", "body")], order="nope")  # type: ignore[arg-type]
 
 
@@ -886,3 +886,59 @@ def test_the_english_decline_sentence_joins_only_a_hebrew_question_with_the_mark
         prepared = build_messages(query, hits, complexity="simple", settings=settings)
     system = prepared.messages[0].content
     assert system == SYSTEM_PROMPT + (SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION if sentence else "")
+
+
+# --------------------------------------------- PROMPT_ORDER=chat_first
+
+_SUMMARY = "The chat was about IEA500I. The person runs two systems and has already restarted one. " * 40
+
+
+@pytest.mark.parametrize(("question", "turn", "keys", "older", "case"), [
+    ("What does IEA500I mean?", {}, {}, 4, set()),
+    (_CODING_QUERY, {"coding": True}, {"llm_max_model_len": 6700}, 4, {"own texts", "turns out", "excerpts out"}),
+    (_CODING_QUERY, {"coding": True, "earlier_chat": _SUMMARY},
+     {"llm_max_model_len": 34700, "chat_compact_at_tokens": 32000}, 200, {"own texts", "turns out", "summary"}),
+], ids=["a question with no text of its own", "code in a full window", "code after a summary in a full window"])
+def test_chat_first_moves_what_follows_the_system_prompt_to_the_last_message_and_nothing_else(
+        question, turn, keys, older, case):
+    """The system message is one constant text; the rest of it opens the last message, once. The words, their
+    number, the packing and what is left out are those of `retrieval`, and the prompt counted is the one sent."""
+    from dataclasses import replace
+
+    from rosetta.agent.answer import SYSTEM_PROMPT, build_chat_messages
+    from rosetta.agent.tokenizer import FallbackTokenizer
+    from rosetta.config import Settings
+    from rosetta.ports import ChatMessage
+
+    class Recording(FallbackTokenizer):
+        def count_messages(self, messages, *, reasoning_effort=None):
+            self.counted = messages
+            return super().count_messages(messages)
+
+    stale, recent, _ = _chat_history(older)
+    settings = Settings(_env_file=None, **{**_MECHANICS_BUDGET, **keys})
+    hits = [_hit(f"SA22-0000-00 Ref, p. 1-{n}", f"Passage {n} explains the message. " * 60) for n in range(9)]
+
+    def built(order):
+        tokenizer = Recording()
+        prepared = build_chat_messages([*stale, *recent, ChatMessage(role="user", content=question)], hits,
+                                       settings=settings, tokenizer=tokenizer, order=order, **turn)
+        assert tokenizer.counted == prepared.messages
+        return prepared
+
+    today, moved = built("retrieval"), built("chat_first")
+    system, *earlier, last = [m.content for m in today.messages]
+    own = system.removeprefix(SYSTEM_PROMPT).strip("\n")
+    assert case == {name for name, holds in {
+        "own texts": own, "turns out": today.turns_omitted, "excerpts out": today.evidence.omitted_indices,
+        "summary": _SUMMARY[:80] in last}.items() if holds}
+    assert [m.content for m in moved.messages] == [SYSTEM_PROMPT, *earlier, f"{own}\n\n{last}" if own else last]
+    assert sum(len(m.content) for m in moved.messages) == sum(len(m.content) for m in today.messages)
+    assert replace(moved, messages=today.messages) == today
+
+
+def test_chat_first_is_retrieval_where_there_is_no_chat():
+    def built(order):
+        return build_messages(_CODING_QUERY, [_hit("SA22-0000-00 Ref, p. 1-6", "Body.")], coding=True, order=order)
+
+    assert built("chat_first") == built("retrieval")

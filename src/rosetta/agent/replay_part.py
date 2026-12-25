@@ -93,5 +93,5 @@ def replay_part(output: AnswerCoreOutput, *, live: bool, at_level: bool) -> Repl
         reasoning_effort=None if at_level else asked.reasoning_effort,
         temperature=asked.temperature, research_mode=asked.research_mode,
         tool_research=asked.tool_research,
-        prompt_sha256=None if prompt is None else text_digest(prompt.messages[0].content),
+        prompt_sha256=None if prompt is None else text_digest(prompt.system_text),
     )

@@ -86,6 +86,8 @@ PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
 # LLM_REASONING_EFFORT_THOROUGH: "highest" is the highest effort LLM_REASONING_EFFORTS lists.
 ThoroughEffort = Literal["highest", "low", "medium", "high", "xhigh"]
 SplitMerge = Literal["by_document", "by_evidence"]
+# Where the parts of the answer prompt stand (answer.order_prompt_blocks).
+PromptOrder = Literal["retrieval", "stable_cache", "chat_first"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
 # (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
 # are per source, so a tool of a source that has them is covered by them. A new name is a new
@@ -340,8 +342,9 @@ class Settings(BaseSettings):
     # answer/chat search a longer message via a derived query. splunk_context truncates.
     query_max_chars: int = Field(default=2000, ge=200, le=20000)
     splunk_context_max_chars: int = Field(default=4000, ge=500, le=200_000)
-    # "stable_cache" puts the static instruction block first for vLLM prefix reuse.
-    prompt_order: Literal["retrieval", "stable_cache"] = Field(default="retrieval")
+    # For a model server that keeps the beginnings of prompts: "stable_cache" puts the static instruction
+    # block first; "chat_first" keeps a chat's system message the same (docs/agent.md#chat-first).
+    prompt_order: PromptOrder = Field(default="retrieval")
     # JCL/REXX/HLASM/C coding requests take the complex path and coding prompt extension.
     answer_coding_mode_enabled: bool = True
     # SPL requests take the complex path and SPL extension (wins over coding mode); off

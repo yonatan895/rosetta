@@ -9,6 +9,7 @@ from typing import get_args
 import httpx
 import pytest
 
+from rosetta.agent import answer
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer_core import AnswerCoreInput
 from rosetta.agent.replay_part import chat_origin, replay_part
@@ -149,12 +150,12 @@ def _records(site):
     return found
 
 
-def _ask_and_rate(monkeypatch, site, *, key="true"):
+def _ask_and_rate(monkeypatch, site, *, key="true", question=QUESTION):
     chat = [{"role": "user", "content": EARLIER}]
     with _agent(monkeypatch, key=key) as client:
         first = client.post("/v1/chat", headers=ORDINARY, json={"messages": chat}).json()
         chat += [{"role": "assistant", "content": first["choices"][0]["message"]["content"]},
-                 {"role": "user", "content": QUESTION}]
+                 {"role": "user", "content": question}]
         site.answer = "OLD-ANSWER reissue it.\n\nCitations:\n- [1]\n"
         done = client.post("/v1/chat", headers=ORDINARY, json={"messages": chat})
     assert done.status_code == 200
@@ -211,6 +212,18 @@ def test_after_an_index_rebuild_only_the_own_search_is_asked(monkeypatch, site, 
     report = capsys.readouterr().out
     assert f"the index no longer holds 1 of the 1 excerpts as they were {lost}" in report
     assert set(_rows(report)) == {"then", "own search"} and len(site.prompts) == 2
+
+
+def test_a_changed_instruction_is_told_also_where_it_stands_in_the_last_message(monkeypatch, site, capsys):
+    """PROMPT_ORDER=chat_first takes the text for a question's class out of the system message."""
+    monkeypatch.setenv("PROMPT_ORDER", "chat_first")
+    _ask_and_rate(monkeypatch, site, question="Write JCL that copies a data set")
+    cases, told = site.case(), []
+    for text in (answer.SYSTEM_PROMPT_CODING_EXTENSION, "\nCoding Protocol: another text.\n"):
+        monkeypatch.setattr(answer, "SYSTEM_PROMPT_CODING_EXTENSION", text)
+        assert replay.main(["--in", str(cases)]) == 0
+        told.append(replay.PROMPT_CHANGED in capsys.readouterr().out)
+    assert told == [False, True]
 
 
 def test_a_record_without_a_part_is_asked_alone_and_says_so(monkeypatch, site, capsys):
