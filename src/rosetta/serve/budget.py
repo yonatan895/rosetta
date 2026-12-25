@@ -138,37 +138,6 @@ class DeploymentPlan(BaseModel):
     def slack_mib(self) -> float:
         return self.host_total_vram_mib - self.reserve_mib - self.total_footprint_mib
 
-    def explain(self) -> str:
-        lines = [
-            (
-                f"Budget {self.profile_name}: "
-                f"host {self.host_total_vram_mib:.0f} MiB, reserve {self.reserve_mib:.0f} MiB"
-            )
-        ]
-        for s in self.servers:
-            flags = (
-                f"--runner {s.runner}"
-                + (f" --convert {s.convert}" if s.convert != "none" else "")
-                + (" --enforce-eager" if s.enforce_eager else "")
-                + (" --enable-prefix-caching" if s.enable_prefix_caching else " --no-enable-prefix-caching")
-                + (" --language-model-only" if s.language_model_only else "")
-            )
-            lines.append(
-                f"  {s.role} {s.model_id}: footprint {s.footprint_mib:.0f} MiB "
-                f"-> gpu-memory-utilization {s.gpu_memory_utilization:.2f}, "
-                f"max-model-len {s.max_model_len} ({flags})"
-            )
-            lines.extend(f"    note: {n}" for n in s.notes)
-        lines.append(
-            f"Total {self.total_footprint_mib:.0f} MiB + reserve "
-            f"{self.reserve_mib:.0f} = "
-            f"{self.total_footprint_mib + self.reserve_mib:.0f} / "
-            f"{self.host_total_vram_mib:.0f} MiB host "
-            f"-> FIT ({self.slack_mib:.0f} MiB slack)"
-        )
-        lines.extend(f"warning: {w}" for w in self.warnings)
-        return "\n".join(lines)
-
 
 def _compiled_margin(spec: ModelSpec) -> float:
     if spec.compiled_margin_mib is not None:

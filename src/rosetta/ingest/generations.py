@@ -38,11 +38,10 @@ from rosetta.ingest.completion import (
     publish_lock_path,
     release_run_lock,
 )
-from rosetta.ingest.generation_errors import (  # noqa: F401 - the module's public names
+from rosetta.ingest.generation_errors import (
     EXIT_OK,
     EXIT_REFUSED,
     EXIT_UNREADABLE,
-    EXIT_USAGE,
     Refused,
     Unreadable,
 )

@@ -772,7 +772,7 @@ def test_candidate_rows_are_recognised_by_content(tmp_path):
     out = tmp_path / "candidates.jsonl"
     assert _cli(out)[0] == 0
     lines = out.read_text().splitlines()
-    assert lines and all(gc.is_candidate_record(line) for line in lines)
+    assert lines and all(ds.is_candidate_record(line) for line in lines)
 
 
 @pytest.mark.parametrize(
@@ -785,7 +785,7 @@ def test_candidate_rows_are_recognised_by_content(tmp_path):
 )
 def test_any_row_with_candidate_status_is_a_candidate(line):
     """The status decides, with or without the generator's other fields."""
-    assert gc.is_candidate_record(line) and ds.is_candidate_record(line)
+    assert ds.is_candidate_record(line)
 
 
 @pytest.mark.parametrize(
@@ -802,7 +802,7 @@ def test_any_row_with_candidate_status_is_a_candidate(line):
     ],
 )
 def test_other_records_are_not_candidates(line):
-    assert not gc.is_candidate_record(line)
+    assert not ds.is_candidate_record(line)
 
 
 # A file this generator wrote must not be accepted by any golden reader.
@@ -1013,7 +1013,7 @@ def test_verify_golden_refuses_a_generated_file(generated, capfd):
     "name", ["golden.jsonl", "paraphrase.jsonl", "sections.jsonl", "expert_golden_seed.jsonl"])
 def test_no_tracked_eval_set_holds_a_candidate_row(name):
     lines = (ROOT / "evals" / name).read_text(encoding="utf-8").splitlines()
-    assert lines and not any(gc.is_candidate_record(line) for line in lines)
+    assert lines and not any(ds.is_candidate_record(line) for line in lines)
 
 
 def test_scan_holds_one_compact_record_per_point_and_shares_repeated_identity_values():

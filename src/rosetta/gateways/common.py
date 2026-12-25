@@ -64,6 +64,7 @@ log = logging.getLogger("gateway")
 CONFIG_ENV: Final = "GATEWAY_CONFIG_FILE"
 HEALTH_PATH: Final = "/healthz"
 MCP_PATH: Final = "/mcp"
+AUTH_MODES: Final = ("oidc", "bearer")
 _NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 def load_config(
@@ -87,6 +88,14 @@ def load_config(
     return config_from_document(
         doc, gateway, require_auth=require_auth, limit_defaults=limit_defaults
     )
+
+
+def auth_mode(environ: Mapping[str, str], name: str) -> str:
+    """How this gateway's callers prove who they are, from its variable `name`: oidc unless it says bearer."""
+    mode = environ.get(name, "oidc").strip().lower() or "oidc"
+    if mode not in AUTH_MODES:
+        raise GatewayConfigError(f"{name} must be oidc or bearer")
+    return mode
 
 
 # --- tools and argument validation ----------------------------------------------------

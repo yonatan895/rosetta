@@ -229,6 +229,10 @@ def test_request_body_bounds_are_enforced():
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
     ("answer_window_hits", 1, 100), ("answer_near_tokens", 0, 32000), ("answer_document_front_chunks", 0, 128),
+    # Research mode's hard ceilings in code (ADR-0013 D4).
+    ("research_max_rounds", 1, 6), ("research_max_searches", 1, 7), ("research_max_packed_excerpts", 1, 256),
+    ("research_plan_max_excerpts", 1, 64), ("research_plan_excerpt_chars", 100, 4000),
+    ("research_plan_max_tokens", 32, 32768),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -847,23 +851,6 @@ def test_chat_images_start_with_any_offered_effort_list(monkeypatch, efforts, de
 def test_chat_image_types_refuse_unknown_or_duplicate_entries(raw):
     with pytest.raises(ValueError, match="CHAT_IMAGE_TYPES must list distinct types"):
         Settings(_env_file=None, chat_image_types=raw)
-
-
-@pytest.mark.parametrize("field,low,high", [
-    ("research_max_rounds", 1, 6),
-    ("research_max_searches", 1, 7),
-    ("research_max_packed_excerpts", 1, 256),
-    ("research_plan_max_excerpts", 1, 64),
-    ("research_plan_excerpt_chars", 100, 4000),
-    ("research_plan_max_tokens", 32, 32768),
-])
-def test_research_mode_hard_ceilings_are_enforced(field, low, high):
-    """ADR-0013 D4: hard ceilings in code."""
-    for value in (low, high):
-        assert getattr(Settings(_env_file=None, **{field: value}), field) == value
-    for value in (low - 1, high + 1):
-        with pytest.raises(ValidationError):
-            Settings(_env_file=None, **{field: value})
 
 
 @pytest.mark.parametrize("field,low,high", [

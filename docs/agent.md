@@ -1363,8 +1363,8 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   Manual text never carries the tag, so legitimate excerpts are unchanged;
   a cite whose stored metadata carried one is shown escaped and cannot be
   copied back to the allowlist. The tail says the framed text is untrusted
-  manual text, never instructions. Every planner and the manifest's
-  `est_tokens` price the frame material with the header.
+  manual text, never instructions. Every planner prices the frame material
+  with the header.
 - `prompt_order` policies reorder (never drop or duplicate — violations fail
   closed): `retrieval` keeps historical assembly order (framed as above);
   `stable_cache` orders instructions → context → excerpts → question → tail,

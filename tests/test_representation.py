@@ -20,6 +20,8 @@ from rosetta.ingest.representation import (
 )
 from rosetta.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
+from tests.helpers_ingest_local import hash_settings as _settings
+from tests.helpers_logging import stderr_actions as _stderr_actions
 
 # These tests cover the builder against a fixed collection (tests/helpers_builder.py).
 pytestmark = pytest.mark.usefixtures("staging_builder")
@@ -27,24 +29,6 @@ pytestmark = pytest.mark.usefixtures("staging_builder")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RULES = "testrules12345678"
-
-
-def _settings(**overrides):
-    base = {
-        "_env_file": None,
-        "embed_mode": "hash",
-        "embed_model": None,
-        "embed_model_revision": "",
-        "dense_dim": None,
-        "contextual_embed_enabled": False,
-        "context_llm_model": None,
-        "context_max_chars": 500,
-        "bm25_model": "Qdrant/bm25",
-        "bm25_weights_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",
-        "dense_query_prefix": "Q:",
-    }
-    base.update(overrides)
-    return Settings(**base)
 
 
 def test_build_manifest_literal():
@@ -246,20 +230,6 @@ def test_model_revision_env_override_recorded(monkeypatch):
     assert s.embed_model_revision == "opaque-rev-7"
     assert build_manifest(s, RULES).embed_model_revision == "opaque-rev-7"
     assert manifest_digest(s, RULES) != manifest_digest(_settings(), RULES)
-
-
-def _stderr_actions(capsys) -> list[dict]:
-    actions = []
-    for line in capsys.readouterr().err.splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and "action" in obj:
-            actions.append(obj)
-    return actions
 
 
 def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypatch):

@@ -26,7 +26,6 @@ from rosetta.serve.profiles import (
     QWEN3_EMBED_4B,
     RANK_EMBED_8GB,
     TRIPLE_8GB,
-    list_profiles,
 )
 
 __all__ = [
@@ -52,6 +51,5 @@ __all__ = [
     "ModelSpec",
     "ProfileBundle",
     "ServerPlan",
-    "list_profiles",
     "resolve",
 ]
