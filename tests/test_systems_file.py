@@ -5,6 +5,7 @@ refused is sent again by a new pod."""
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import stat
 from pathlib import Path
@@ -12,9 +13,12 @@ from typing import Any
 
 import pytest
 import yaml
-from scripts.airgap import systems_file
+from scripts.airgap import check_app_ownership, systems_file
 
 from rosetta import zos_systems
+from rosetta.coding_loop.gateway import GatewayModel
+from rosetta.coding_loop.prompt import Prompt
+from rosetta.config import Settings
 from rosetta.mcp import __main__ as mcp_main
 from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
@@ -83,18 +87,58 @@ JOBS = _BEFORE + "    jobs:\n" + _BLOCK.replace("    #  ", "     ")
     ("job_prefix: DEMO ", "job_prefix: LONGER ", "job_prefix", "must be the first one to four characters of a job name"),
     ("MACLIB, ", "MACLIB(X), ", "macro_libraries", "connectors.test.jobs.macro_libraries must hold data set names"),
     ("results: data_sets", "results: tape", "results", "connectors.test.jobs.results must be one of: data_sets, spool"),
-    ("        // MSGLEVEL=(1,1),TIME=(1,0)", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
+    ("        // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
     ("[SYST]", "[SYST, SYSU]", "enabled: true", "must set system: this entry speaks for several, and jobs run on one of them"),
     ("enabled: true", "enabled: true\n      system: SYSA", "system: SYSA", "jobs.system must be one of the systems of this entry"),
 ], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "results", "job-card", "which-system", "another-system"])
 def test_a_jobs_block_is_judged_by_the_job_librarys_rules_and_the_line_is_named(tmp_path, old, new, at, says):
-    assert old in JOBS
-    text = JOBS.replace(old, new)
+    _refused_at(tmp_path, JOBS, "jobs:", old, new, at, says)
+
+
+def _refused_at(folder, text, block, old, new, at, says):
+    """With `new` for `old` the file is refused, naming the line of the first `at` from `block` on."""
+    assert old in text
+    text = text.replace(old, new, 1)
     with pytest.raises(ValueError) as refused:
-        _selected(tmp_path, text)
-    test = text.index("\n  test:")
-    line = text[:text.index(at, text.index("jobs:", test))].count("\n") + 1
+        _selected(folder, text)
+    line = text[:text.index(at, text.index(f" {block}", text.index("\n  test:")))].count("\n") + 1
     assert str(refused.value).startswith(f"systems.yaml line {line}: ") and says in str(refused.value)
+
+
+# The programs block in it switched on too, with the line that its JOB statement then needs.
+PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("      #   ", "        ").replace(
+    "SYSTEM=SYST\n", "SYSTEM=SYST\n        //*MAIN FAILURE=CANCEL\n").replace("\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
+
+
+@pytest.mark.parametrize(("old", "new", "at", "says"), [
+    ("tasks_a_day: 10", "rounds: 10", "rounds", "a field that connectors.test.jobs.programs does not take (docs/deploy.md#zos-programs"),
+    ("        key_secret: zos-programs-key ", "        # none ", "enabled: true", "connectors.test.jobs.programs must set key_secret"),
+    ("languages: [rexx] ", "languages: [rexx, basic] ", "languages", "jobs.programs.languages must be a list with one or more of: "),
+    ("sysname: SYST ", "sysname: syst.example ", "sysname", "jobs.programs.sysname must be the system's own name, 1 to 8 characters in upper case"),
+    ("gateway_ip: 192.0.2.40", "gateway_ip: [192.0.2.40, 192.0.2.0/24]", "gateway_ip", "gateway_ip must be an IPv4 address without a prefix length, or a list of at most 4"),
+    ("prefix: DEMO.RUNS", "prefix: DEMO.WORK.PROGRAMS.OF.USERS", "prefix: DEMO.WORK.P", "jobs.programs.prefix must be a data set name of two"),
+    ("tasks_a_day: 10", "tasks_a_day: 0", "tasks_a_day", "jobs.programs.tasks_a_day must be a whole number from 1 to 1000"),
+], ids=["a-field", "no-key", "language", "system", "address", "prefix", "a-day"])
+def test_a_programs_block_is_judged_by_the_rules_of_what_runs_them(tmp_path, old, new, at, says):
+    _refused_at(tmp_path, PROGRAMS, "programs:", old, new, at, says)
+
+
+@pytest.mark.parametrize(("old", "new", "at", "says"), [
+    ("//*MAIN FAILURE=CANCEL", "//*MAIN CLASS=X", "//*MAIN", "jobs.job_card: job statement, line 3: "),
+    ("max_sessions: 2", "max_sessions: 1", "enabled: true", "needs ftp.max_sessions of 2 or more, or none"),
+    ("    # connection: zosmf ", "    zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}\n    connection: zosmf ", "enabled: true",
+     "jobs.programs runs over FTP only"),
+    ("key_secret: zos-programs-key", "key_secret: zos-user-prod", "", "is the Secret of connectors.prod.user_secret"),
+], ids=["may-run-twice", "one-session", "over-zosmf", "a-users-secret"])
+def test_programs_are_refused_where_they_could_run_twice_or_keep_all_others_out(tmp_path, old, new, at, says):
+    if at:
+        _refused_at(tmp_path, PROGRAMS, "jobs:", old, new, at, says)
+    text = PROGRAMS.replace(old, new, 1)
+    with pytest.raises(ValueError, match=re.escape(says)):
+        _selected(tmp_path, text)
+    # Off, none of it matters yet but the names of the Secrets.
+    if at:
+        _selected(tmp_path, text.replace("        enabled: true", "        enabled: false"))
 
 
 # --- the objects ------------------------------------------------------------------------------
@@ -193,6 +237,79 @@ def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_
     values["zosRead"]["connectors"][1]["jobs"]["system"] = "SYSA"
     done = _helm_render(values)
     assert done.returncode != 0 and "jobs.system must be one of the systems of its entry" in done.stderr
+
+
+_GATEWAY = {"LLM_BASE_URL": "https://models.example.invalid:4000/v1", "LLM_MODEL_REASONING": "writer", "GATEWAY_API_KEY_SECRET": "model-keys",
+            "GATEWAY_CA_CONFIGMAP": "gateway-ca", "LLM_EXTRA_BODY": '{"top_k":5}', "LLM_EFFORT_TRANSPORT": "chat_template",
+            "LLM_REASONING_EFFORTS": "medium,high", "LLM_REASONING_EFFORT_COMPLEX": "high",
+            "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "9000", "LLM_MAX_MODEL_LEN": "60000"}
+
+
+def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_its_one_pod(tmp_path):
+    off = PROGRAMS.replace("        enabled: true", "        enabled: false")
+    without = _objects(_values(tmp_path, off, **_GATEWAY))
+    assert without == _objects(_values(tmp_path, off.partition("      programs: ")[0], **_GATEWAY))
+    values = _values(tmp_path, PROGRAMS, **_GATEWAY)
+    found, name = _objects(values), "rag-mcp-ftp-test"
+    assert set(found) - set(without) == {("PersistentVolumeClaim", name)} and {key for key in without if found[key] != without[key]} == {
+        ("Deployment", name), ("NetworkPolicy", name), ("Deployment", "rag-agent")}
+    # One process has the password of the z/OS user, and it alone has the key of the programs, not the agent's.
+    for secret in ("zos-user-test", "zos-programs-key"):
+        assert [key for key, one in found.items() if secret in json.dumps(one)] == [("Deployment", name)]
+    pod = found["Deployment", name]
+    assert "model-keys" not in json.dumps(pod) and "model-keys" in json.dumps(found["Deployment", "rag-agent"])
+    assert pod["spec"]["replicas"] == 1 and pod["spec"]["strategy"] == {"type": "Recreate"}
+    assert len(pod["spec"]["template"]["spec"]["containers"]) == 1
+    env, before = _env(pod), _env(without["Deployment", name])
+    held = json.loads(env["MCP_JOBS"].replace("$$", "$"))
+    assert held.pop("programs") == {
+        "path": "/data/programs.sqlite3", "languages": ["rexx"], "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
+    assert held == json.loads(before["MCP_JOBS"].replace("$$", "$"))
+    # The store is on a claim that no deploy deletes, and the one new way out is the gateway's address.
+    mounts = {one["mountPath"]: one["name"] for one in pod["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]}
+    volumes = {one["name"]: one for one in pod["spec"]["template"]["spec"]["volumes"]}
+    assert volumes[mounts["/data"]]["persistentVolumeClaim"] == {"claimName": name}
+    assert volumes[mounts["/etc/gateway-ca"]]["configMap"]["name"] == "gateway-ca"
+    claim = found["PersistentVolumeClaim", name]
+    assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep" and claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+    check_app_ownership.check(claim, claim["metadata"]["namespace"])  # else the next deploy is refused
+    ways, new = without["NetworkPolicy", name]["spec"]["egress"], found["NetworkPolicy", name]["spec"]["egress"]
+    assert new == [*ways, {"to": [{"ipBlock": {"cidr": "192.0.2.40/32"}}], "ports": [{"protocol": "TCP", "port": 4000}]}]
+    two = _objects(_values(tmp_path, PROGRAMS.replace("gateway_ip: 192.0.2.40", "gateway_ip: [192.0.2.40, 192.0.2.41]"), **_GATEWAY))
+    assert [one["ipBlock"]["cidr"] for one in two["NetworkPolicy", name]["spec"]["egress"][-1]["to"]] == ["192.0.2.40/32", "192.0.2.41/32"]
+    # The model is called as the agent calls it, but for the key.
+    values["tunables"]["agent"]["LLM_TEMPERATURE"] = 0.7  # as a models file sets it
+    warm, asked = _objects(values), []
+    for one in (_env(warm["Deployment", name]), _env(warm["Deployment", "rag-agent"])):
+        given = {key.lower(): value for key, value in one.items() if isinstance(value, str) and key.lower() in Settings.model_fields}
+        model = GatewayModel(Settings(_env_file=None, **given | {"llm_api_key": "k"}))
+        asked.append((model.url, model.body(Prompt("s", "u"))))
+    assert asked[0] == asked[1] and (asked[0][1]["top_k"], asked[0][1]["temperature"]) == (5, 0.7)
+    assert env["SSL_CERT_FILE"] == "/etc/gateway-ca/ca-bundle.crt"
+    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
+    assert systems.programs == {"SYST": ("rexx",)} and "programs" not in _env(without["Deployment", "rag-agent"])["ZOS_SYSTEMS"]
+    assert ("    programs that a model writes: ON in rexx for the same groups, who see, stop and delete each other's; at most 10 a day for each user, kept 30 days; "
+            "run on SYST under DEMO.RUNS; model key from Secret zos-programs-key") in systems_file.describe(_selected(tmp_path, PROGRAMS))
+    # In a dry run no program goes on.
+    dry = _objects(_values(tmp_path, PROGRAMS, **_GATEWAY, ZOS_READ_DRY_RUN="true"))
+    assert "zos-programs-key" not in json.dumps(list(dry.values())) and ("PersistentVolumeClaim", name) not in dry
+
+
+def test_an_operator_whose_programs_could_come_to_any_system_is_told(tmp_path):
+    for text, told in ((PROGRAMS, False), (PROGRAMS.replace(",SYSTEM=SYST", ""), True), (JOBS.replace(",SYSTEM=SYST", ""), False)):
+        notes = [line for line in systems_file.describe(_selected(tmp_path, text)) if "NOTE: job_card names no system. If another one than SYST can" in line]
+        assert bool(notes) is told
+
+
+@pytest.mark.parametrize(("text", "over", "says"), [
+    (PROGRAMS.replace("        gateway_ip: ", "        # "), {}, "jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL"),
+    (PROGRAMS, {"LLM_BASE_URL": "http://192.0.2.41:4000/v1"}, "jobs.programs.gateway_ip lacks the address in LLM_BASE_URL"),
+    (PROGRAMS, {"GATEWAY_API_KEY_SECRET": "zos-programs-key"}, "jobs.programs.key_secret is the Secret of GATEWAY_API_KEY_SECRET: it must have its own"),
+    (PROGRAMS, {"LLM_BASE_URL": "", "LLM_MODEL_REASONING": ""}, "jobs.programs needs LLM_BASE_URL"),
+], ids=["no-address", "another-address", "the-agents-key", "no-model"])
+def test_programs_that_would_not_reach_their_model_with_their_own_key_are_refused(tmp_path, text, over, says):
+    with pytest.raises(AssertionError, match=re.escape(f"systems.yaml: connectors.test: {says}")):
+        _values(tmp_path, text, **_GATEWAY | over)
 
 
 @pytest.mark.parametrize("path", [("secretName",), ("bridgeToken", "secretName"), ("systems",)], ids="-".join)
@@ -313,7 +430,7 @@ _SINGLE = "NAMESPACE=ns\nZOS_READ_SECRET={}\n"
 
 
 def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00Z", pods: object = _pods(), text: str = EXAMPLE,
-               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true"):
+               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true", missing: str = "no-key-is"):
     """The real check over a scripted kubectl, which keeps the one ConfigMap it is given. The Secrets zos-user-test
     and zos-user-copy hold one password."""
     make_bin_tree(tmp_path, ["common.sh", "preflight.sh", "systems_file.py", "models_file.py", "logon_stops.py"])
@@ -326,6 +443,7 @@ def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00
     kubectl.write_text(f"""#!/bin/sh
 printf '%s\\n' "$*" >> {tmp_path}/calls.log
 case "$*" in
+  *go-template*{missing}*) ;;
   *go-template*) printf present ;;
   *"get pods -l app=rag-mcp-ftp --"*) cat {tmp_path}/pods.json ;;
   *" exec "*) {f"echo {breaker}" if breaker else "exit 1"} ;;
@@ -405,6 +523,12 @@ def test_a_site_that_never_had_the_file_is_told_and_goes_on(tmp_path):
     assert ("==> Notice: z/OS refused the logons of the bridge, and Secret zos-user-test was not changed since: a new bridge pod "
             "sends that password once more.") in done.stdout
     assert "Notice" not in _preflight(tmp_path, "False", pods=_pods(connector=""), env=env).stdout
+
+
+def test_a_deploy_stops_where_the_programs_have_no_key_for_the_model(tmp_path):
+    for text, stops in ((PROGRAMS, True), (JOBS, False)):
+        done = _preflight(tmp_path, "False", check="require_zos_connector_secrets", text=text, missing="llm-api-key")
+        assert ("required Secret key is missing or empty: llm-api-key" in done.stderr) is stops, done.stderr
 
 
 def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):
