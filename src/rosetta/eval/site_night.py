@@ -644,10 +644,6 @@ class Night:
                              run=self.batch)
 
     @property
-    def spent(self) -> int:
-        return self.gate.spent
-
-    @property
     def by_hand(self) -> bool:
         return scheduled_minute(self.job) is None
 
