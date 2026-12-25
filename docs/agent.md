@@ -5003,7 +5003,7 @@ trap queries stay on the manuals path.
     it writes under `Citations:` is dropped by citation validation, and
     `citations` holds manual cites only.
   - *Limits and audit:* one call per turn, `zowe_mcp_timeout_s`, no retry beyond
-    the connect phase, no polling, no cache (every asking turn is a new read). `zowe_mcp_dry_run`
+    the connect phase, whose attempts share that time, no polling, no cache (every asking turn is a new read). `zowe_mcp_dry_run`
     plans, logs and states `dry_run` without calling. The `live_fetch` log
     line carries request id, route, tool, target name, code, byte count and
     the caller's `X-Zos-Audit-Tag` (64 lower-case hex; the docs Pipe's keyed

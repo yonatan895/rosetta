@@ -15,7 +15,7 @@ import pytest
 from rosetta.agent import gitlab_tool, live_state
 from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
 from rosetta.agent.read_list import ReadList
-from rosetta.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
+from rosetta.agent.zowe_mcp import JOB_REPLY_S, HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
 from rosetta.config import Settings
 
 
@@ -128,6 +128,24 @@ def test_call_tool_rejects_off_allowlist_without_http() -> None:
     with pytest.raises(ZoweMCPError, match="not allowlisted"):
         client.call_tool("job_submit", {})
     assert calls == []
+    client.close()
+
+
+def test_the_attempts_to_connect_share_one_timeout() -> None:
+    """A lost node or a policy that drops the packets answers no attempt, and the question waits for
+    all of them: as long as for a bridge that hangs, an order for a job included."""
+    waits = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        waits.append(request.extensions["timeout"])
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"content": []}, "text": "", "lines": []})
+
+    client = HttpZoweMCP(_settings(zowe_mcp_timeout_s=15.0, http_connect_retries=2),
+                         client=httpx2.Client(transport=_transport(handler)))
+    client.call_tool("dataset_read", {"dataset": "A.B"})
+    client.call_tool("dataset_read", {"dataset": "A.B"}, 6.0)
+    client.order_job("SYST", {}, within_s=300.0)
+    assert [(wait["connect"], wait["read"]) for wait in waits] == [(5.0, 15.0), (2.0, 6.0), (5.0, 300.0 + JOB_REPLY_S)]
     client.close()
 
 
