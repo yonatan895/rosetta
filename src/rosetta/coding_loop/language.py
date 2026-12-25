@@ -1,8 +1,8 @@
 """What a language is to the coding loop (ADR-0028).
 
 One loop works on the programs of every language. What differs between them stands in a record for each and nowhere else: the loop, the
-store, the comparison, the orders and the texts ask the record and name no language. The table of the languages is `LANGUAGES` of
-`zos_jobs/form.py`; `languages/` has a module for each with its record, and beside it the steps of its programs (`frame.py`).
+store, the comparison, the orders and the texts ask the record and name no language. A record is a module's in `languages/`, or `described.py`
+makes it from a file, ours or a site's.
 """
 
 from __future__ import annotations

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
@@ -42,6 +43,7 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
     zos,
 )
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
+    DESCRIBED,
     HELD,
     OTHERS,
     PREFIX,
@@ -55,6 +57,7 @@ from tests.test_coding_loop import (  # noqa: F401  (fixture)
     start_zosmf,
 )
 from tests.test_job_orders import Dying, Site, frames_of
+from tests.test_systems_file import LANGUAGE
 from tests.test_zos_jobs import BLOCK, connector, held_port, quick  # noqa: F401  (fixture)
 
 KEY = "sk-" + "k" * 20
@@ -161,7 +164,7 @@ class Gateway:
 
 def block(tmp_path, path="programs.sqlite3", **changes):
     return BLOCK | {"job_card": STATEMENT, "programs": {
-        "path": str(tmp_path / path), "languages": ["rexx"], "prefix": PREFIX, "sysname": "SYSA", "tasks_a_day": 10, "keep_days": 30} | changes}
+        "path": str(tmp_path / path), "languages": ["rexx"], "described": {"rexx": DESCRIBED["rexx"]}, "own": [], "prefix": PREFIX, "sysname": "SYSA", "tasks_a_day": 10, "keep_days": 30} | changes}
 
 
 @pytest.fixture
@@ -181,7 +184,7 @@ class Chat:
         self.patch, stream = monkeypatch, client.fake_llm.chat_stream
 
         async def chat_stream(messages, reasoning_effort=None, temperature=None):
-            if messages[0].content != for_tests(language("rexx"), "").system:
+            if messages[0].content != for_tests("REXX", "").system:
                 async for event in stream(messages, reasoning_effort, temperature):
                     yield event
                 return
@@ -488,9 +491,11 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
 
 
 @pytest.mark.parametrize("does, says, copied, seen", [
-    ("COPIES", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", "ok, on SYSA"),
+    ("COPIES", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
+        "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("SUM", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", (
-        "failed: its job J00T0000, JOB00002, ended without the copy that its program should make. Its log may say why"), "ok, on SYSA"),
+        "failed: its job J00T0000, JOB00002, ended without the copy that its program should make. Its log may say why"), (
+        "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
         "could pass its tests, so leave the language out of `languages`"))])
@@ -502,7 +507,30 @@ def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goe
     told = connector(system, tmp_path, block(tmp_path, languages=["clist"]))[1]("self-test").json()
     system.close()
     assert told["text"].endswith(f"\na run of a CLIST program: {copied}\na fault in a CLIST program is seen: {seen}")
-    assert told["ok"] is (copied == seen)
+    assert told["ok"] is ("failed" not in copied + seen)
+
+
+SITE4 = yaml.safe_load(LANGUAGE)["languages"]["site4"]
+
+
+@pytest.mark.parametrize("chat", [{"languages": ["site4"], "described": {"site4": SITE4}, "own": ["site4"]}], indirect=True)
+def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch, tmp_path):
+    monkeypatch.setitem(PROGRAMS, "MISTAKE", lambda step: step.said("ST4012E LINE 2 - WHAT IS MISTAKE?") or 0)
+    form, closed = MINE.replace("rexx", "site4"), texts.NOT_TRIED.format(title="Site/4", system="SYSA")
+    assert chat.says(form) == closed
+    told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
+    assert told["ok"] and told["text"].endswith("\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
+                                                "Line 2: MISTAKE ST4012E LINE 2 - WHAT IS MISTAKE?")
+    agree = program_orders._OFFERED.search(chat.says(form))[1]
+    # With another description, in the same store, what waits for a yes waits for the self-test again.
+    other = block(tmp_path, languages=["site4"], described={"site4": SITE4 | {"title": "Site/5"}}, own=["site4"])
+    order = {"action": "program-agree", "owner": "a" * 64, "id": agree.split()[1]}
+    assert closed.replace("Site/4", "Site/5") in connector(chat.site.system, tmp_path, other)[1](**order).text
+    gateway.programs = ["for the self-test", "MISTAKE", "SUM"]
+    chat.says(agree)
+    done = chat.until("passes the 2 agreed tests")
+    assert "Version 2 passes" in done and "\n```site4\n" in done
+    assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT IS MISTAKE?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
 
 
 def elsewhere(system):

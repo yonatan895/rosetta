@@ -117,12 +117,10 @@ class RunJobs:
             program = trial.name
         else:
             parameter = re.sub(rf"\A(%?){ONE}\b", rf"\g<1>{trial.name}", parameter)
-        # A program can be bound with one that was made ready before it.
-        ours = (f"{self.prefix}.{run_id}.STEPLIB",) if trial.others else ()
         steps = layout.template.render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
             "PARM": parameter, "ARGUMENT": trial.argument, **went_well(layout.makes),
-            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries, "CALLLIBS": (*ours, *system.call_libraries)})
+            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries})
         return [*system.job_statement.render(system.job_name(run_id), run_id),
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
 

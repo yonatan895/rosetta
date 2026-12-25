@@ -31,12 +31,13 @@ _IN_COND_MAX = 2
 _DIR = Path(__file__).with_name("templates")
 _GO, _LIBRARIES, _SYMBOLS = ((_DIR / name).read_text(encoding="utf-8") for name in ("go.jcl", "libraries.jcl", "symbols.jcl"))
 # The libraries of a run with several files. Each has the name of the DD statement by which a step finds the programs in it.
-_LIBRARY = ("SYSEXEC", "SYSPROC", "STEPLIB")
+_LIBRARY = ("SYSEXEC", "SYSPROC", _MODULES := "STEPLIB")
+_CALLED = "SYSLIB"  # by which the binder finds what a program calls
 _OF_ALL = ("IN", "OUT", "SAID")  # data sets that a run has once
 _STEP_RE = re.compile(r"^//(\S+) +EXEC\b", re.MULTILINE)
-_DD_RE = re.compile(r"^//(\S+) +DD (?:.*,\n// +)*.*\n", re.MULTILINE)
-_DATA_SET_RE = re.compile(r"(@WORK@\.@ID@\.|&&)([A-Z][A-Z0-9]*)")
-_LIB_RE = re.compile(rf"\bDSN=(?:@WORK@\.@ID@\.|&&)LIB(?!\w)(\({ONE}\))?")
+_PIECE_RE = re.compile(r"^//(\S*) +DD (?:.*,\n// +)*.*\n|^.*\n", re.MULTILINE)  # a DD statement, or another line
+_DATA_SET_RE = re.compile(r"(@WORK@\.@ID@\.|&&)([A-Z#$][A-Z0-9#$]*)")
+_MEMBER_RE = re.compile(rf"{_DATA_SET_RE.pattern}\({ONE}\)")
 _SAID0_RE = re.compile(r"^//SAID0 .*?(?=^@MAKE@$)", re.MULTILINE | re.DOTALL)
 
 
@@ -54,8 +55,9 @@ def went_well(makes: Mapping[str, int]) -> dict[str, tuple[str, ...]]:
 
 
 def library_of(language: Language) -> str | None:
-    """The library in which other files of a run find a program in this language. None: they cannot, so it is the one that is started."""
-    return next((name for name, dd in _dds(_run_part(language)).items() if name in _LIBRARY and _LIB_RE.search(dd)), None)
+    """The library in which other files of a run find a program in this language: the DD statement by which its own step finds the member
+    that was made. None: they cannot, so it is the one that is started."""
+    return next((name for name, dd in _dds(_run_part(language)).items() if name in _LIBRARY and _made(language) in _DATA_SET_RE.findall(dd)), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +90,12 @@ def _run_part(language: Language) -> str:
     return language.steps.partition("@BEGUN@\n")[2]
 
 
+def _made(language: Language) -> tuple[str, str] | None:
+    """The library in which the steps of a language put the program that they made ready, as they name it."""
+    found = _MEMBER_RE.search(_make_part(language))
+    return (found[1], found[2]) if found else None
+
+
 def _dds(steps: str) -> dict[str, str]:
     """The DD statements by their names, each with the lines that belong to it: more data sets, or in-stream data."""
     found: dict[str, str] = {}
@@ -108,14 +116,31 @@ def _of_file(steps: str, language: Language, n: int, name: str) -> str:
     """Steps of a language for the file with this number, which stands under this name in a library of the run."""
     for step in map(re.escape, language.makes):
         steps = re.sub(rf"^//{step}(?: (?= +EXEC\b)|(?= EXEC\b))", lambda label: f"{label[0].rstrip()}{n}", steps, flags=re.MULTILINE)
-        steps = re.sub(rf"(?<=,){step}(?=\))|(?<![\w.]){step}(?=\.(?:RC|RUN|ABEND)\b)", lambda asked: f"{asked[0]}{n}", steps)
+        steps = re.sub(rf"(?<=,){step}(?=\))|(?<=\*\.){step}(?=\.)|(?<![\w.]){step}(?=\.(?:RC|RUN|ABEND)\b)", lambda asked: f"{asked[0]}{n}", steps)
+    library = library_of(language)
 
-    def fitted(dd: re.Match[str]) -> str:
-        if found := _LIB_RE.search(dd[0]):
-            disposition, member = ("OLD", f"({name})") if found[1] else ("SHR", "")
-            return f"//{dd[1]:<8} DD DISP={disposition},\n//         DSN=@WORK@.@ID@.{library_of(language)}{member}\n"
-        return _DATA_SET_RE.sub(lambda one: one[0] if one[2] in _OF_ALL else f"{one[0]}{n}", dd[0])
-    return _DD_RE.sub(fitted, steps)
+    def fitted(piece: re.Match[str]) -> str:
+        sets = _DATA_SET_RE.findall(piece[0])
+        if library and piece[1] is not None and _made(language) in sets:
+            disposition, member = ("OLD", f"({name})") if _MEMBER_RE.search(piece[0]) else ("SHR", "")
+            return _library_dd(piece[1], library, disposition, member)
+        # In data, && is no data set.
+        return _DATA_SET_RE.sub(lambda one: one[0] if one[2] in _OF_ALL or one[1] == "&&" and piece[1] is None else f"{one[0]}{n}", piece[0])
+    return _PIECE_RE.sub(fitted, steps)
+
+
+def _library_dd(name: str, library: str, disposition: str = "SHR", member: str = "") -> str:
+    return f"//{name:<8} DD DISP={disposition},\n//         DSN=@WORK@.@ID@.{library}{member}\n"
+
+
+def _bound(steps: str) -> str:
+    """The binder also finds the modules of the run by which a program calls another file without looking for it at run time."""
+    first, *others = re.split(r"(?m)^(?=//\S+ +EXEC\b)", steps)
+    for at, step in enumerate(others):
+        if f"@WORK@.@ID@.{_MODULES}(" in step:
+            ours, dd = _library_dd(_CALLED, _MODULES), _dds(step).get(_CALLED)
+            others[at] = step.replace(dd, ours + "".join(_unnamed(dd))) if dd else step + ours
+    return first + "".join(others)
 
 
 class Frame:
@@ -176,7 +201,7 @@ class Frame:
         kinds = []
         for n, one in enumerate(files, 1):
             language = one.language
-            make += _of_file(_make_part(language), language, n, one.name)
+            make += _bound(_of_file(_make_part(language), language, n, one.name))
             makes |= {f"{step}{n}": most for step, most in language.makes.items()}
             once = {kind for _, kind in _DATA_SET_RE.findall(_run_part(language))}
             kinds.append({kind: f"{kind}{number[language.name] if kind in once else n}" for _, kind in _DATA_SET_RE.findall(language.steps)
