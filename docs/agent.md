@@ -4556,36 +4556,25 @@ Only the user's own messages count, never an answer, an excerpt or a read text. 
 <a id="zos-jobs"></a>
 ### Jobs on a z/OS test system
 
-**Status:** built, off, proposed ([ADR-0027](adr/0027-jobs-on-a-test-system.md)). On only for a system whose entry in the systems file has a
-`jobs` block ([first set-up](deploy.md#zos-jobs)); without one nothing of this section applies and every byte is as before.
-**Decision owners:** `agent/job_orders.py` (what is an order, and the texts), `app._job_order` (who may), `src/rosetta/zos_jobs/` (the job). **Evidence:**
-[orders](../tests/test_job_orders.py), [the service](../tests/test_zos_jobs.py), the Pipe tests.
+A permitted user can order an assembly or a disassembly on a z/OS test system in the docs Pipe and read the report in the chat (proposed). It is off without a `jobs` block in the systems file. [Deploy](deploy.md#zos-jobs) owns the set-up and the limits, [ADR-0027](adr/0027-jobs-on-a-test-system.md) the decision; `agent/job_orders.py` reads the orders, `src/rosetta/zos_jobs/` runs the job.
 
-| A user writes (in any case, with "please" or not) | What happens |
+| A user writes | What happens |
 |---|---|
-| `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job. The code block is needed: source pasted without one is refused |
-| `assemble that on SYST`, `assemble block 2 on SYST` | the code block of the last answer, byte for byte; with several the user is asked which |
-| `disassemble member X of library Y.Z on SYST`, also `section S` | one job |
-| `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, with `page 2` | reads what the job left. `that job` instead of the id is the last one of this chat |
-| `jobs on SYST` | the jobs that this service keeps there: id, kind, time, state and, with results on the spool, job number |
-| `delete ID` | deletes what the job left; the id must be written out |
+| `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job |
+| `assemble that on SYST`, `assemble block 2 on SYST` | one job with the code block of the last answer |
+| `disassemble member X of library Y.Z on SYST`, also `… section S` | one job |
+| `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, also `… page 2` | shows what the job left; `that job` is the last one of this chat |
+| `jobs on SYST` | lists the jobs that this service keeps there |
+| `delete ID` | deletes what the job left |
 
-- **Only the newest message, and only when it is the order alone** beside a code block. It is read by code before search and planning. No model is offered a job, so a planner, an
-  investigation, a replay or a text that was read cannot start one. What is almost an order is answered with how to write one, and nothing is sent: also an order
-  with a greeting beside it.
-- **Code blocks** are taken byte for byte, also in a list item, with tildes, or with a longer fence around a shorter one. Where it is not certain which lines begin and end the blocks (a last
-  line missing, a block in a quote, a fence in the middle of a line), nothing is sent and the answer says so.
-- **No default system.** An order without a system is answered with the question which one, also when only one is permitted. For an id it is the system that this chat named with it,
-  else the only permitted one.
-- **Who.** The signed [group statement](#tool-groups) is checked at every order and every reading against the groups of the block. Everybody it permits sees every job there. Others read that jobs are not open to
-  them. Only a streaming question from the docs Pipe, without images, can be an order.
-- **The answer** opens with the mark of a z/OS reading (`SYST:ID`), then the fixed sentence of the service, then listing or messages as data. No model writes any of it. A later
-  question may have the model explain the messages. The rules for live readings hold: it is not in the feedback store, gets no [state of play](#state-of-play), and has an [age](#reading-age).
-- **All sessions in use.** Where the site limits the connector's [sessions](deploy.md#zos-jobs), an order or a reading that gets none in time sends nothing and says that all are in use.
-- **Sent once.** The step `job` is reported before the connector is called, and neither the agent nor the Pipe repeats it. When the outcome is not known the answer says so and names the way to look.
-  "Regenerate", or two models side by side, are two orders. At a site with jobs a question that contains a word like "assemble" is not asked again after a lost connection either.
-- **Time.** An order waits up to 45 s for the job, less when the turn has less. After that it gives the id to ask with.
-- **Log.** `job_order` with `outcome`, `order`, `system`, `job`, `submitted`; a refusal is `tool_permission` with source `zos_jobs`.
+- **Only a person starts a job.** Code reads the order from the newest message, which must be the order alone beside its code block. No model, read text or earlier message can start one. What is almost an order is answered with how to write one, and nothing is sent.
+- **The source is sent as it stands.** When it is not certain where a code block begins and ends, nothing is sent.
+- **No default system.** Without one the answer asks which. For an id it is the system that this chat named with it, else the only one open to the user.
+- **Who.** The user's [groups](#tool-groups) are checked at every order and every reading. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
+- **Never sent twice.** Neither the agent nor the Pipe repeats an order. When its outcome is not known, the answer says so and how to look. "Regenerate", or two models side by side, are two orders.
+- **Time.** An answer waits up to 45 s for the job and then gives the id to ask with.
+- **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated, and like any live read it has an [age](#reading-age) and gets no [state of play](#state-of-play). The last chunk has `job: true`.
+- **Log.** `job_order` has `outcome`, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key
