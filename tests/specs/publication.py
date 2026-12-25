@@ -647,7 +647,7 @@ class Broken:
     catches: str
     defect: str
     fix: str
-    max_builds: int | None = None  # a smaller bound than the configuration's that still reaches it
+    max_builds: int | None = None  # a smaller bound than the configuration's, with the same shortest trace
 
 
 BROKEN = {
@@ -662,7 +662,7 @@ BROKEN = {
     "progress_unbound": Broken(
         "dispose-publish", "WriterExclusion",
         "found in review: another existing --progress file let dispose run beside a held publish lock",
-        "require_bound_inventory (E_PROGRESS_UNBOUND)", max_builds=3),
+        "require_bound_inventory (E_PROGRESS_UNBOUND)"),
     "reader_missing_control_reads_as_no_tombstone": Broken(
         "dispose-read", "ReaderRefusesTombstoned",
         "found in review: one false collection_exists answer served a retiring build",

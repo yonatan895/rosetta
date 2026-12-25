@@ -7,15 +7,20 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import traceback
+from typing import get_protocol_members
 
 import pytest
 
+from rosetta.agent import app as app_mod
+from rosetta.agent.resources import AgentResources
 from rosetta.ingest.representation import (
     read_manifest_record_async,
     resolve_serving_generation,
 )
 from rosetta.ingest.rules_version import extraction_rules_version
+from rosetta.ports import AsyncQdrantReader, QdrantReader
 from tests.fakes import AliasQdrant, manifest_envelope
 from tests.helpers_ingest_local import hash_settings as _settings
 
@@ -695,51 +700,12 @@ async def test_a_probe_fault_on_the_tombstoned_build_read_is_not_cached_and_reco
     assert not qd.writes
 
 
-def test_serving_read_surface_accepts_real_clients_and_rejects_writes(tmp_path):
-    """Read-only credentials stay the runtime boundary; this pins the code-level one that the
-    qa:typecheck checker enforces on real sync/async clients."""
-    import subprocess
-    import sys
-
-    command = [sys.executable, "-m", "mypy", "--strict", "--follow-imports=silent", "--no-incremental"]
-    good = tmp_path / "good.py"
-    good.write_text("""
-import qdrant_client
-
-from rosetta.ports import AsyncQdrantReader, AsyncReaderAdapter, QdrantPoints, QdrantReader
-
-
-def readers(
-    a: qdrant_client.AsyncQdrantClient, s: qdrant_client.QdrantClient, w: QdrantPoints
-) -> list[AsyncQdrantReader | QdrantReader]:
-    return [a, s, w]
-
-
-def adapted(s: qdrant_client.QdrantClient) -> AsyncQdrantReader:
-    return AsyncReaderAdapter(s)
-
-
-def writer(s: qdrant_client.QdrantClient) -> QdrantPoints:
-    return s
-""")
-    bad = tmp_path / "bad.py"
-    bad.write_text("""
-from rosetta.agent.resources import AgentResources
-from rosetta.ports import AsyncQdrantReader, QdrantReader
-
-
-def bad(res: AgentResources, a: AsyncQdrantReader, s: QdrantReader) -> None:
-    res.qdrant.upsert("c", points=[])
-    a.delete_collection("c")
-    s.update_collection_aliases([])
-""")
-    checked = subprocess.run([*command, str(good), str(bad)], capture_output=True, text=True, check=False)
-    assert checked.returncode == 1, checked.stdout + checked.stderr
-    out = checked.stdout
-    assert str(good) not in out
-    error_lines = [line for line in out.splitlines() if ": error:" in line]
-    assert len(error_lines) == 3 and all(line.startswith(f"{bad}:") for line in error_lines)
-    assert '"AsyncQdrantReader" has no attribute "upsert"' in out
-    assert '"AsyncQdrantReader" has no attribute "delete_collection"' in out
-    assert '"QdrantReader" has no attribute "update_collection_aliases"' in out
-    assert "Found 3 errors in 1 file (checked 2 source files)" in out
+def test_the_readers_the_agent_is_given_offer_no_write():
+    """Read-only credentials stay the runtime boundary; this pins the code-level one. The type
+    check over src refuses a call a reader does not declare and a client that is no reader."""
+    reads = {"collection_exists", "get_collection", "get_aliases", "scroll", "retrieve", "query_points",
+             "query_batch_points"}
+    assert get_protocol_members(AsyncQdrantReader) == reads | {"close"}
+    assert get_protocol_members(QdrantReader) == reads | {"collection_cluster_info", "cluster_status"}
+    assert [f.type for f in dataclasses.fields(AgentResources) if f.name == "qdrant"] == ["AsyncQdrantReader"]
+    assert app_mod.__annotations__["qdrant"] == "AsyncQdrantReader"

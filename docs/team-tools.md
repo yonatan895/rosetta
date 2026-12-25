@@ -127,7 +127,7 @@ The `backend` section:
 
 **Tools,** all read-only: `list_projects`, `get_project`, `list_repository_tree`, `read_file`, `search_code`, `list_commits`, `list_merge_requests`,
 `get_merge_request`, `get_merge_request_diffs`, `list_issues`, `get_issue`, `list_issue_notes`, `list_pipelines`, `list_pipeline_jobs` and `read_job_log`. The agent gets
-`read_file` and `read_job_log` only.
+`read_file`, `read_job_log`, `search_code`, `list_repository_tree` (one directory), `list_pipelines` and `list_pipeline_jobs` only.
 
 - A list that leaves rows out ends with `[gateway: <n> more <rows> not shown; call <tool> again with start=<s> and the other arguments unchanged]`. Past the last page it can read, it says that the
   request must be narrowed. Only `list_projects` does not say so: it shows one page of each group, the last active projects first; ask for more with `page` or `search`.

@@ -1854,7 +1854,7 @@ resolve_tool_research() {
 }
 
 # The tools of tool research; operator_keys.py --write writes them from src/rosetta/tool_names.py.
-TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines"
+TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs"
 
 describe_tool_research() {
     printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"

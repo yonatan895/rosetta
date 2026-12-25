@@ -1491,7 +1491,8 @@ async def _attach_tool_research(
                 observation = await splunk_search(splunk_gateway, splunk_offers, asked, tag, timeout_s,
                                                   investigation=start is not None)
             else:
-                observation = await gitlab_read(gitlab_gateway, asked, tag, timeout_s)
+                observation = await gitlab_read(gitlab_gateway, asked, tag, timeout_s, gitlab_schemas or {},
+                                                max_chars=PLAN_OBSERVATION_CHARS)
             return observation
         finally:
             # A call the stage stopped waiting for is audited as the timeout it is stated as.

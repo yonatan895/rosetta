@@ -1417,12 +1417,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         exit_evidence="no site's airgap.env sets it",
         review_by="2027-06-01",
     ),
-    # read_file and read_job_log (ADR-0017 D4): the agent as the GitLab gateway's second caller.
+    # The GitLab tools (ADR-0017 D4): the agent as the GitLab gateway's second caller.
     OperatorKey(
         "TOOL_RESEARCH_GITLAB_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
         "Operator-created Secret name holding the agent's own bearer for the GitLab gateway (key agent-secret, at "
-        "least 32 characters; required with read_file or read_job_log listed), read by the agent and the gateway; "
-        "never GITLAB_GATEWAY_SECRET.",
+        f"least 32 characters; required with {_tunables.tool_names.listed(_tunables.tool_names.of('gitlab'), 'or')} "
+        "listed), read by the agent and the gateway; never GITLAB_GATEWAY_SECRET.",
         _EX_MAP, helm_path="toolResearch.gitlab.secretName",
         acts_with=f"TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS={'/'.join(_tunables.tool_names.of('gitlab'))}", lifecycle="site-fact",
     ),

@@ -28,21 +28,16 @@ from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.zosmf_backend import ZosmfService, ZosmfSession
 from rosetta.zos_names import matches_dataset_pattern, same_batch_job
 from tests.fake_zosmf import HEBREW, PASSWORD, USER, DataSet, Job, Zosmf, from_ebcdic, world
-from tests.test_mcp_ftp_bridge import FakeFTP, _FakeDataConn, _generate_tls_fixtures
+from tests.test_mcp_ftp_bridge import FakeFTP, _FakeDataConn, certs  # noqa: F401  (fixture)
 
 LOGON = "/zosmf/services/authenticate"
 TOOLS = ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read")
 type Answer = dict[str, Any]
 
 
-@pytest.fixture(scope="module")
-def pki(tmp_path_factory) -> dict[str, Path]:
-    return _generate_tls_fixtures(tmp_path_factory.mktemp("pki"))
-
-
-def _server_side(pki: dict[str, Path], name: str = "good") -> ssl.SSLContext:
+def _server_side(files: dict[str, Path], name: str = "good") -> ssl.SSLContext:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(pki[f"{name}_crt"], pki[f"{name}_key"])
+    tls.load_cert_chain(files[f"{name}_crt"], files[f"{name}_key"])
     return tls
 
 
@@ -52,16 +47,16 @@ def _config(**given: Any) -> FTPConfig:
 
 
 @pytest.fixture
-def up(pki) -> Iterator[Callable[..., tuple[Zosmf, ZosmfService]]]:
+def up(certs) -> Iterator[Callable[..., tuple[Zosmf, ZosmfService]]]:  # noqa: F811
     """Start a stand-in and a service that is set up for it."""
     started = []
 
     def start(style: str = "book", *, cert: str = "good", breaker: LogonBreaker | None = None, config: dict[str, Any] | None = None,
               **behaviour: Any) -> tuple[Zosmf, ZosmfService]:
         z = Zosmf(style, **behaviour)
-        port = z.start(_server_side(pki, cert))
+        port = z.start(_server_side(certs, cert))
         started.append(z)
-        cfg = _config(**{"backend": "zosmf", "port": port, "ca_file": str(pki["ca_crt"]), **(config or {})})
+        cfg = _config(**{"backend": "zosmf", "port": port, "ca_file": str(certs["ca_crt"]), **(config or {})})
         return z, ZosmfService(cfg, breaker or LogonBreaker(backend="zosmf"))
 
     yield start
@@ -275,14 +270,14 @@ def test_both_connections_answer_a_case_alike_or_differ_as_written_down(up, case
 
 
 def test_one_logon_serves_every_call_and_the_password_goes_to_one_place(up) -> None:
-    z, service = up(faults={"logon_slow"})
-    assert isinstance(service.open(), ZosBackend)
+    z, service = up(faults={"logon_slow"}, slow_s=0.1)
     with ThreadPoolExecutor(6) as pool:
         assert all(entry.location == "online" for entry in pool.map(lambda _: service.open().describe_dataset("PROD.NEXT"), range(12)))
-    assert z.logons == 1
+    assert z.logons == 1 and isinstance(service.open(), ZosBackend)
     assert [path for _, path, headers in z.requests if "Authorization" in headers] == [LOGON]
     assert {method for method, path, _ in z.requests if path != LOGON} == {"GET"}
     z.tokens.clear()  # it lived its time
+    z.faults.clear()
     assert not _ask(service)["isError"] and z.logons == 2
 
 
@@ -328,8 +323,8 @@ def test_a_logon_that_is_no_refusal_counts_as_over_ftp(up, behaviour: dict[str, 
 
 @pytest.mark.parametrize(("cert", "ca", "host"), [("ss", "ca_crt", "localhost"), ("wrong", "ca_crt", "localhost"), ("good", None, "localhost")],
                          ids=["another-authority", "another-name", "no-authority-given"])
-def test_a_server_that_is_not_the_one_named_never_sees_the_password(up, pki, cert: str, ca: str | None, host: str) -> None:
-    z, service = up(cert=cert, config={"ca_file": str(pki[ca]) if ca else None, "host": host})
+def test_a_server_that_is_not_the_one_named_never_sees_the_password(up, certs, cert: str, ca: str | None, host: str) -> None:  # noqa: F811
+    z, service = up(cert=cert, config={"ca_file": str(certs[ca]) if ca else None, "host": host})
     assert _words(_ask(service)) == "tls_error: z/OS server verification failed"
     assert (z.logons, z.requests) == (0, [])
     assert service.why_stopped() is None  # no password went out, so nothing is counted
@@ -431,9 +426,9 @@ class _Wire(http.client.HTTPConnection):
 
 
 @pytest.fixture
-def wired(monkeypatch, pki) -> Callable[..., Callable[..., Answer]]:
+def wired(monkeypatch, certs) -> Callable[..., Callable[..., Answer]]:  # noqa: F811
     """Ask through a service whose server gives the answers in `other`; the rest is answered well."""
-    service = ZosmfService(_config(backend="zosmf", ca_file=str(pki["ca_crt"])), LogonBreaker(backend="zosmf"))
+    service = ZosmfService(_config(backend="zosmf", ca_file=str(certs["ca_crt"])), LogonBreaker(backend="zosmf"))
     monkeypatch.setattr(service, "token", lambda _spent=None: ("LtpaToken2=x", True))
 
     def ask(arguments: dict[str, Any], other: dict[str, bytes], requests: list[str] | None = None) -> Answer:
@@ -564,21 +559,24 @@ def test_nothing_is_recalled_where_no_entry_is_looked_at_first(up) -> None:
 def test_a_text_whose_end_is_not_proven_is_never_shown_as_whole(up, fault: str, read: str, lines: str, spool: str) -> None:
     _, service = up(faults={fault}, config={"timeout_s": 0.6, "spool_stream_max_s": 0.6})
     started = time.monotonic()
-    assert read in _words(_ask(service, dataset="PROD.TEXT.FIXED"))
-    assert lines in _words(_ask(service, "dataset_lines", dataset="PROD.TEXT.FIXED", find=["NOWHERE"]))
-    assert spool in _words(_ask(service, "jes_spool_read", job_id="JOB00123", ddname="JESMSGLG"))
-    assert time.monotonic() - started < 4
+    with ThreadPoolExecutor(3) as pool:
+        said = [pool.submit(_ask, service, name, **arguments) for name, arguments in (
+            ("dataset_read", {"dataset": "PROD.TEXT.FIXED"}),
+            ("dataset_lines", {"dataset": "PROD.TEXT.FIXED", "find": ["NOWHERE"]}),
+            ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}))]
+    assert [due in _words(one.result()) for due, one in zip((read, lines, spool), said, strict=True)] == [True] * 3
+    assert time.monotonic() - started < 4  # a text that comes byte by byte takes five seconds
 
 
 def test_a_call_ends_with_its_own_time_but_the_answer_to_a_logon_is_waited_for(up) -> None:
-    z, service = up(faults={"logon_slow"}, password="another", config={"call_timeout_s": 0.4, "spool_stream_max_s": 0.2})
+    z, service = up(faults={"logon_slow"}, password="another", slow_s=0.4, config={"call_timeout_s": 0.4, "spool_stream_max_s": 0.2})
     assert _words(_ask(service)) == "timeout: z/OS operation timed out"
     assert service.why_stopped() is not None and z.logons == 1  # the refusal came after the call's time, and it counts
-    z, service = up(config={"call_timeout_s": 0.4, "spool_stream_max_s": 0.2})
+    z, service = up(config={"call_timeout_s": 0.1, "spool_stream_max_s": 0.05})
     service.open()
     z.faults.add("slow")
     assert _words(_ask(service)) == "timeout: z/OS operation timed out"
-    z.faults = {"tso_timeout"}
+    z, service = up(faults={"tso_timeout"})
     assert _words(_ask(service)) == "timeout: z/OS operation timed out"
     z.faults = {"drop_once"}  # a busy server: asked once more
     assert not _ask(service)["isError"] and z.logons == 1
@@ -621,13 +619,18 @@ def test_the_process_serves_four_calls_at_once_and_speaks_of_z_os(up, monkeypatc
     apps = []
     monkeypatch.setattr(mcp_main, "serve_http", lambda app, *_: apps.append(app))
     assert mcp_main.main(["--transport", "http"]) == 0
-    z.faults.add("slow")
+    z.faults.add("held")
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "dataset_read", "arguments": {"dataset": "PROD.NEXT"}}}
+    said, until = "", time.monotonic() + 10
     with TestClient(apps[0]) as client, ThreadPoolExecutor(6) as pool:
-        replies = list(pool.map(lambda _: client.post("/mcp", json=body, headers={"Authorization": "Bearer tok"}).json(), range(6)))
-    assert all("NEXT" in reply["result"]["content"][0]["text"] for reply in replies)
+        replies = [pool.submit(client.post, "/mcp", json=body, headers={"Authorization": "Bearer tok"}) for _ in range(6)]
+        while (z.open < 4 or "waiting=" not in said) and time.monotonic() < until:
+            time.sleep(0.01)
+            said += capsys.readouterr().err
+        z.go.set()
+    assert all("NEXT" in reply.result().json()["result"]["content"][0]["text"] for reply in replies)
     assert z.most_open == 4 and z.logons == 1
-    said = capsys.readouterr().err
+    said += capsys.readouterr().err
     assert "mcp bridge: z/OS session wait limit=4 open=4 waiting=1\n" in said and "ftp" not in said.lower()
 
     (tmp_path / "ca.pem").write_text("no certificate", encoding="utf-8")
