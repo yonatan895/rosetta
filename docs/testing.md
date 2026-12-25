@@ -70,7 +70,7 @@ status, and one failure does not cancel the others. Each runner prints
 its slowest 20 durations for checking balance. Equal test counts do not
 guarantee equal duration; measure every shard job before claiming a speedup.
 
-Reproduce CI shard N with that job's three `--unit-*` flags:
+Reproduce CI shard N in one process (CI shares it out over four, `--unit-processes=4`):
 `sh scripts/tools/run-task.sh qa:unit -- -p tests.ci_shard --unit-shards=8 --unit-shard=N --unit-durations=tests/unit-durations.json`.
 Invalid shard numbers and empty selections fail through pytest.
 Without the option, local and air-gapped GitLab runs retain the full suite.
