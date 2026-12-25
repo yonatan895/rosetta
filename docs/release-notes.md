@@ -4502,6 +4502,8 @@ Nothing is removed from the extension surface.
 - With `ANSWER_SCRIPT_PLACES_ENABLED` on, such a program from a manual could stand in the prompt as an example of REXX. It is passed over now.
 - You do nothing. With the key off, as shipped, nothing changes.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-25 A model can write JCL programs too, off by default (proposed 2026-12-25)
 
 - With `jcl` in `languages` a user writes "new jcl program on SYST" for one step or more. It is corrected from JCL errors, missing data sets and return codes.
