@@ -253,3 +253,21 @@ class PointStore:
             )
         ]
         return SimpleNamespace()
+
+
+def hash_settings(**overrides):
+    base = {
+        "_env_file": None,
+        "embed_mode": "hash",
+        "embed_model": None,
+        "embed_model_revision": "",
+        "dense_dim": None,
+        "contextual_embed_enabled": False,
+        "context_llm_model": None,
+        "context_max_chars": 500,
+        "bm25_model": "Qdrant/bm25",
+        "bm25_weights_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",
+        "dense_query_prefix": "Q:",
+    }
+    base.update(overrides)
+    return Settings(**base)

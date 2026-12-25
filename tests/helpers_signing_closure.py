@@ -45,6 +45,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'eval of the shell assignments scripts/airgap/map_values.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_models'):
         (None, 'eval of the quoted assignments scripts/airgap/models_file.py prints (reached)'),
+    ('scripts/airgap/common.sh', '$_preset'):
+        (None, 'eval of the quoted assignments scripts/airgap/presets.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_limits'):
         (None, 'eval of the quoted assignments scripts/airgap/limits_file.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_systems'):
@@ -731,15 +733,23 @@ def derive(root: Path, entry_points: Iterable[str],
     return frozenset(referrers(root, entry_points, reviewed, root_variables))
 
 
-def import_paths(root: Path, entry_points: Iterable[str],
-                 reviewed: Mapping[tuple[str, str], tuple[str | None, str]] = REVIEWED,
-                 root_variables: Mapping[tuple[str, str], str] = ROOT_VARIABLES
-                 ) -> tuple[frozenset[str], frozenset[str]]:
-    """The directories (not the root) where a repository import of the closure resolves, and every
-    top-level repository name it imports: scripts/gap_codeowners.py SIGNING_IMPORT_DIRS and _NAMES."""
-    run = _run(root, entry_points, reviewed, root_variables)
-    dirs = frozenset(base for bases in run.resolved.values() for base in bases if base)
-    return dirs, frozenset(run.resolved)
+def pinned(root: Path, entry_points: Iterable[str]) -> dict[str, frozenset[str]]:
+    """The tuples of scripts/gap_codeowners.py: derive(), the directories (not the root) where a repository
+    import of the closure resolves, and every top-level repository name it imports."""
+    run = _run(root, entry_points, REVIEWED, ROOT_VARIABLES)
+    return {'SIGNING_CLOSURE': frozenset(run.closure),
+            'SIGNING_IMPORT_DIRS': frozenset(base for bases in run.resolved.values() for base in bases if base),
+            'SIGNING_IMPORT_NAMES': frozenset(run.resolved)}
+
+
+def write(path: Path, values: Mapping[str, Iterable[str]]) -> None:
+    """Set these tuples in `path`, sorted, one entry a line."""
+    text = path.read_text(encoding='utf-8')
+    for name, items in values.items():
+        literal = f'{name} = (\n' + ''.join(f'    {item!r},\n' for item in sorted(items)) + ')'
+        text, found = re.subn(rf'(?m)^{name} = \([^)]*\)$', lambda _, new=literal: new, text)
+        assert found == 1, name
+    path.write_text(text, encoding='utf-8')
 
 
 def referrers(root: Path, entry_points: Iterable[str],
@@ -781,5 +791,8 @@ def _run(root: Path, entry_points: Iterable[str], reviewed: Mapping[tuple[str, s
 if __name__ == '__main__':
     from scripts.gap_codeowners import SIGNING_ENTRY_POINTS
 
-    for path, referrer in referrers(REPO, SIGNING_ENTRY_POINTS).items():
-        print(f'{path}  <- {referrer}')
+    if sys.argv[1:] == ['--write']:
+        write(REPO / 'scripts/gap_codeowners.py', pinned(REPO, SIGNING_ENTRY_POINTS))
+    else:
+        for path, referrer in referrers(REPO, SIGNING_ENTRY_POINTS).items():
+            print(f'{path}  <- {referrer}')

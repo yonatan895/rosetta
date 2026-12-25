@@ -44,6 +44,7 @@ from rosetta.mcp.backend import (
     DatasetListing,
     DatasetRow,
     DirectoryBackend,
+    FileNotListed,
     JesUnavailable,
     JobFiltersNotSet,
     JobNotListed,
@@ -75,7 +76,6 @@ from rosetta.mcp.name_forms import (
     MEMBER_FORM_ENV,
     NameForms,
     check_form,
-    render,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
 from rosetta.zos_names import (
@@ -142,7 +142,6 @@ JES_UNAVAILABLE: Final = "jes_unavailable"
 TIMEOUT: Final = "timeout"
 UPSTREAM_ERROR: Final = "upstream_error"
 INVALID_PARAMS: Final = "invalid_params"
-NOT_CONFIGURED: Final = "not_configured"
 NOT_TEXT: Final = "not_text"
 NOT_ONLINE: Final = "not_online"
 # Without a list of its own the bridge says what the server's one reply can mean, and no more.
@@ -160,7 +159,7 @@ NOT_IN_CODE_PAGE_MESSAGE = (
     "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
-JOB_FILTERS_MESSAGE = (  # with `jes_unavailable` (proposed 2026-12-24)
+JOB_FILTERS_MESSAGE = (  # with `jes_unavailable` (accepted 2026-12-25)
     "the z/OS server did not confirm the job filters (owner, name, status) of this request, "
     "so it is not known whether the job exists")
 
@@ -184,7 +183,7 @@ LISTING_NO_DATES_LINE = (
     "Members are listed by name."
 )
 LISTING_EMPTY_LINE = "No member matches."
-# Instead of it when lines could not be read or the reading stopped (proposed 2026-12-24).
+# Instead of it when lines could not be read or the reading stopped (accepted 2026-12-25).
 LISTING_NONE_SHOWN_LINE = "No matching member is shown."
 LISTING_LEFT_OUT_LINE = "Directory lines left out because they could not be read as members: {n}."
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
@@ -218,7 +217,7 @@ JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}
 JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
 )
-# (proposed 2026-12-24)
+# (accepted 2026-12-25)
 JOBS_FILTERS_LINE = "This list may be incomplete, because z/OS did not confirm the filter: {names}."
 COMPLETION_AS_LISTED = "completion as listed: "
 CLASS_OR_COMPLETION_AS_LISTED = "class or completion as listed: "
@@ -277,11 +276,6 @@ _OPEN_LIST_RE = re.compile(
     r"(?:(?:[^\n]{0,1000}[-+,][ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n|[^\n]{0,1000}\n(?=// {13}\S)))"
     rf"{{1,{VALUE_CARDS}}}"
 )
-
-# Compatibility aliases pointing to the typed backend errors in `backend.py`.
-_JesUnavailable = JesUnavailable
-_LogonFailed = LogonFailed
-_TlsVerificationError = TlsError
 
 
 class _CallerLeft(TimeoutError):
@@ -576,11 +570,6 @@ class FTPConfig:
             return codecs.lookup(f"cp{int(number):03d}").name
         except LookupError:
             return "ascii"
-
-    def wire_name(self, dsn: str, member: str | None = None) -> str:
-        """A validated data set or member name in its configured fixed wire form (`auto` has no
-        single form: it raises; commands go through `name_forms`)."""
-        return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
 # One refused logon stops all further ones. A password that went out and whose answer was not recorded
@@ -1372,9 +1361,6 @@ def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
     return UPSTREAM_ERROR, "FTP request failed"
 
 
-_classify_ftp_error = _classify_error
-
-
 def _resolve_config(backend: Any, config: FTPConfig | None) -> FTPConfig:
     if config is not None:
         return config
@@ -1585,7 +1571,8 @@ def send_unlisted(
 ) -> dict[str, Any]:
     """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
     remembered; a new name past a limit is `names_held` and nothing is sent. A job that JES does not
-    list is counted like a refusal and reads as `not_on_spool`."""
+    list is counted like a refusal and reads as `not_on_spool`; a log that a listed job does not have
+    stays `not_found` and is not counted."""
     verdict, charge = config.refused_names.ask(name, caller)
     if verdict == "repeated":
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
@@ -1599,7 +1586,7 @@ def send_unlisted(
         refused = isinstance(result, ToolError) and result.name_refused
     finally:
         config.refused_names.settle(name, charge, refused=refused, read=read)
-    if isinstance(result, ToolError) and result.code == NOT_FOUND:
+    if isinstance(result, ToolError) and result.code == NOT_FOUND and result.name_refused:
         if result.no_job:
             return _tool_error(NOT_ON_SPOOL, NOT_ON_SPOOL_MESSAGE)
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
@@ -2093,7 +2080,7 @@ def jes_spool_read(
             raise SourceNotFound("another job was listed")
         if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
             return _tool_error(DENIED, "requested z/OS target is not permitted")
-        if not detail.spool_files:
+        if not detail.spool_files and not detail.server_limit:
             # Cannot verify DDNAME (e.g. JESINTERFACELEVEL=1): fail closed, no spool read.
             return _tool_error(DENIED, "requested z/OS target is not permitted")
         spool_dds = {
@@ -2103,19 +2090,12 @@ def jes_spool_read(
             # The spool id is the site's numbering, read from this job's own table: the lowest id
             # of that DD among the ids a spool id may name (1 and up); a job with none: not found.
             of_dd = [num for num, (dd, _) in spool_dds.items() if dd == wanted_dd and num >= 1]
-            if not of_dd:
-                if detail.server_limit:  # the file may be one the server did not list
-                    raise UpstreamError("the job's files were not all listed")
-                raise SourceNotFound("the job has no such file")
-            sid_num = min(of_dd)
-            sid = str(sid_num)
-        else:
-            assert sid is not None  # exactly one of the two, checked above
-            sid_num = int(sid)
-        if sid_num not in spool_dds:
-            if detail.server_limit and cfg.backend == ZOSMF:  # as above; over FTP it stays as it was
+            sid = str(min(of_dd)) if of_dd else None
+        if sid is None or int(sid) not in spool_dds:
+            if detail.server_limit:  # the file may be one that was not listed, or not readable
                 raise UpstreamError("the job's files were not all listed")
-            raise SourceNotFound("the job has no such file")
+            raise FileNotListed("the job has no such file")
+        sid_num = int(sid)
         ddname, byte_count = spool_dds[sid_num]
         if ddname not in ALLOWED_JES_DDS:
             return _tool_error(DENIED, "requested z/OS target is not permitted")
@@ -2157,25 +2137,11 @@ def jes_spool_read(
 # Importing `rosetta.mcp.bridge` never loads `ftplib` or `rosetta.mcp.ftp_backend`.
 _FTP_COMPAT_EXPORTS: frozenset[str] = frozenset({
     "FTPSession",
-    "FtpDirectory",
-    "FtpZosBackend",
-    "NameCommand",
-    "SESSION_STAGES",
     "TEXT_FORMAT_SITES",
     "TransportProbeResult",
-    "_capped_retr",
-    "_is_level2_header",
-    "_jes_mode",
-    "_parse_job_line",
-    "_parse_spool_table_line",
-    "_pin_text_format",
-    "build_verified_tls_context",
     "connect",
-    "connect_backend",
     "ftp_directory",
     "probe_transport",
-    "retr_name",
-    "site_reply",
 })
 
 
@@ -2206,7 +2172,6 @@ __all__ = [
     "LISTING_ORDER_LINE",
     "LISTING_TOOLS",
     "LOGON_FAILED",
-    "NOT_CONFIGURED",
     "NOT_FOUND",
     "NOT_ONLINE",
     "NOT_ONLINE_MESSAGE",

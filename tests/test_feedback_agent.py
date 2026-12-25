@@ -357,7 +357,7 @@ _PASTED = "PASSWORD=Zq7xSECRET1\nLOGON OPER01/Zq7xSECRET2\nALTUSER OPER01 PASSWO
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("too_much", [None, "pwd." * 125_000])
+@pytest.mark.parametrize("too_much", [None, pytest.param("pwd." * 125_000, id="too-long-to-screen")])
 async def test_every_text_is_screened_for_passwords_before_it_leaves(monkeypatch, too_much):
     """ADR-0005: every record and comment, whether live and failed turns are kept or not. A text that
     cannot be screened, or whose screening would hold up the running turns (here some seconds in one

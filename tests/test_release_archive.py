@@ -27,7 +27,6 @@ from tests.helpers_airgap import gen_other_pub, gen_sign_keypair, sign_sums
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "release_archive.py"
-REPOSITORY = "ghcr.io/yonatan895/qdrant-pdf-rag-release-archive"
 PACKAGE = "qdrant-pdf-rag-release-archive"
 
 FAKE_ORAS = r'''

@@ -507,6 +507,8 @@ def test_markdown_code_is_verbatim_and_prose_is_wrapped(tmp_path):
     ("# Title\n\n```\nopen fence\n", "never closed"),
     ("# Title\n\nArrow \u21d2 here\n", "line 3: character U\\+21D2"),
     ("\n\n", "no H1"),
+    ("# Title\n\nSection\n-------\n", "setext"),
+    ("```\ncode\n```\n# Title\n", "must start with one H1"),
 ])
 def test_markdown_refusals(tmp_path, text, reason):
     src = tmp_path / "HOUSE-AI-DRAFT-X.md"
@@ -630,17 +632,6 @@ def test_markdown_thematic_break_is_dropped(tmp_path):
     result = convert_guide(tmp_path, "# Guide\n\n## A\n\nOne.\n\n---\n\nTwo.\n", "HOUSE-AI-DRAFT-HR")
     _, chunks = ingest(result.path)
     assert chunks[0].text == "A\n\nOne.\n\nTwo."
-
-
-@pytest.mark.parametrize("text, reason", [
-    ("# Title\n\nSection\n-------\n", "setext"),
-    ("```\ncode\n```\n# Title\n", "must start with one H1"),
-])
-def test_markdown_unsupported_structure_is_refused(tmp_path, text, reason):
-    src = tmp_path / "HOUSE-AI-DRAFT-X.md"
-    src.write_text(text, encoding="utf-8")
-    with pytest.raises(t2p.ConversionError, match=reason):
-        t2p.plan_markdown(src)
 
 
 # --- check: existing PDFs (Word exports) ---------------------------------------

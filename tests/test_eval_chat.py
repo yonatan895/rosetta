@@ -10,14 +10,13 @@ import httpx2
 import pytest
 
 from rosetta.eval.chat import (
-    DEFAULT_FOLLOW_UP,
     arm_entry,
     follow_up_query,
     select_entries,
     session_messages,
 )
 from rosetta.eval.datasets import GoldenEntry
-from rosetta.eval.follow_up import FOLLOW_UPS, RESTATE_FOLLOW_UPS
+from rosetta.eval.follow_up import DEFAULT_FOLLOW_UP, FOLLOW_UPS, RESTATE_FOLLOW_UPS
 
 
 def _entry(entry_id: str = "g-1", query_class: str = "message_id") -> GoldenEntry:

@@ -36,7 +36,6 @@ class DocumentTooLarge(ValueError):
         super().__init__(f"document exceeds ingest bound: {dimension} {actual} > {limit}")
         self.dimension = dimension
         self.limit = limit
-        self.actual = actual
 
 
 def require_embed_inputs_within(texts: Iterable[str], limit: int, *, extra: int = 0) -> None:

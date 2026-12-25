@@ -44,7 +44,7 @@ _SET = {"FEEDBACK_ENABLED": "false", "METRICS_ENABLED": "false", "ZOWE_MCP_ENABL
 
 FIXED, SEARCHED = "same excerpts", "own search"
 
-# The operator's texts (proposed 2026-12-24).
+# The operator's texts (accepted 2026-12-25).
 NOT_KEPT = {
     "live_source": "not asked again: the answer or its chat used z/OS, Splunk or GitLab, so its input is not stored",
     "image": "not asked again: the question had an image, and images are not stored",

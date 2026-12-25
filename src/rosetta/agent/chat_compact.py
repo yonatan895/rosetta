@@ -115,7 +115,7 @@ NAMES_LABEL: Final = "Names in the summarised messages:"
 CITED_LABEL: Final = "Manual pages the summarised answers cited (not checked again):"
 READS_LABEL: Final = "Live reads in the summarised messages:"
 # At a site with several z/OS systems: what `zos_systems.named_last` says of the summarised messages. It stands right
-# under the model's text, so an earlier release takes it for a line of that. Proposed 2026-12-24.
+# under the model's text, so an earlier release takes it for a line of that. Accepted 2026-12-25.
 SYSTEM_LABEL: Final = "z/OS system the user named last in the summarised messages:"
 READ_BEFORE: Final = "{marker} An earlier answer in this chat used a live read."
 # Ends a list of names or of pages of which a prompt has no room for all. Only a site that raised

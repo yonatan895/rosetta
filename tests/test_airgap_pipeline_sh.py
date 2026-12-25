@@ -140,6 +140,8 @@ def test_pipeline_live_gateway_probe_gates_ingest(pipe_tree, probe_exit, skip_in
         assert stages[4:] == (["smoke"] if skip_ingest else ["ingest", "smoke"])
         assert "PIPELINE STAGES COMPLETE" in r.stdout
         assert ("ingest NOT RUN" in r.stdout) is skip_ingest
+        # Without an ingest the smoke may have found nothing published: only its own report says so.
+        assert ("smoke passed" in r.stdout) is not skip_ingest
         assert "Full application/release acceptance remains separate" in r.stdout
     assert "OPERATIONAL & ACCEPTED" not in r.stdout
 
@@ -184,7 +186,7 @@ def test_a_rules_change_builds_the_new_generation_before_the_deploy(pipe_tree):
     assert ("retire_legacy.sh --rollback --confirm mainframe_manuals --to mainframe_manuals__genA, then"
             in r.stdout)
     assert "STAGE 4/5: CORPUS INGESTION (DONE before the deploy)" in r.stdout
-    assert "Remove INGEST_REINGEST from airgap.env now" in r.stdout
+    assert "Remove INGEST_REINGEST from airgap.env now: left on, the next ingest of a changed corpus is refused." in r.stdout
     assert "deployment, ingest and smoke passed" in r.stdout
 
 

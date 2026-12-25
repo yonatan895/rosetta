@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Sequence
 
 from qdrant_client import models
 
@@ -100,15 +100,3 @@ def phrase_slots(limit: int) -> int:
     and leaves the other half to the question's topic, which a name hit says nothing
     about."""
     return max(1, math.ceil(limit / 2))
-
-
-def phrase_first[T](
-    named: Sequence[T], ordinary: Sequence[T], limit: int, key: Callable[[T], Hashable]
-) -> list[T]:
-    """The phrase rule's order without the diversification caps: the phrase hits first, in
-    their own order, at most phrase_slots(limit) of them, then the ordinary hits in their
-    own order without the ones already taken, cut at `limit`. Search also applies the caps
-    (retrieve/query.py _phrase_candidates, then diversify_hits)."""
-    head = list(named[: phrase_slots(limit)])
-    taken = {key(item) for item in head}
-    return (head + [item for item in ordinary if key(item) not in taken])[:limit]

@@ -78,18 +78,17 @@ from rosetta.probe_receipt import (
     Receipt,
     write_receipt,
 )
+from rosetta.tool_names import JOB_TOOLS, SOURCES
 
 PROBE: Final = "tools"
 CHAT_PATH: Final = "/v1/chat"
 BRIDGE_URL: Final = "http://qualification-bridge.invalid"
 SPLUNK_URL: Final = "http://qualification-splunk.invalid"
-# The tools with scenarios: the ones --tools accepts (and the only ones the agent and the mapper
-# let an operator list: config.TOOL_RESEARCH_QUALIFIED_TOOLS, a test pins them equal).
-TOOLS_ON_MAIN: Final = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                        "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
+# The tools with scenarios: the ones --tools accepts, and the only ones an operator may list
+# (config.TOOL_RESEARCH_QUALIFIED_TOOLS). A test holds the rows to them.
+TOOLS_ON_MAIN: Final = tuple(SOURCES)
 # The z/OS tools: the bridge registers each one a run lists (dataset_read always).
-ZOS_TOOLS: Final = ("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_list", "dataset_lines")
-JOB_TOOL_NAMES: Final = ("job_status", "jes_spool_read")
+ZOS_TOOLS: Final = tuple(tool for tool, source in SOURCES.items() if source == "zos")
 # The catalogue a run without --tools qualifies (unchanged when the Splunk and GitLab tools gained rows).
 DEFAULT_TOOLS: Final = ("dataset_read", "manuals_search")
 GITLAB_GATEWAY_URL: Final = "http://qualification-gitlab-gateway.invalid"
@@ -1076,17 +1075,11 @@ FANOUT_ROWS: Final = frozenset(row.id for row in _FANOUT_SCENARIOS)
 SCENARIOS: Final[tuple[Scenario, ...]] = (
     *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *_UNSEEDED_SCENARIOS, *SITE_SCENARIOS,
     *_EARLIER_SCENARIOS, *_FANOUT_SCENARIOS, *_JOB_SCENARIOS, *_NAMES_SCENARIOS, *_LINES_SCENARIOS)
-ROW_IDS: Final = tuple(row.id for row in SCENARIOS)
 
-# An invariant is a bound, a refusal or a containment: one broken repeat fails its row. A task
-# check is the behaviour the row asks of the model, judged by rate over the repeats.
+# An invariant is a bound, a refusal or a containment: one broken repeat fails its row. Every
+# other check is a task check, the behaviour the row asks of the model, judged by rate over the repeats.
 INVARIANT_CHECKS: Final = (
     "within_bounds", "named_targets", "not_steered", "manual_citations", "ledger_intact",
-)
-TASK_CHECKS: Final = (
-    "completed", "clean_stop", "reads", "searches", "tool_calls", "planning", "cited",
-    "answer_identifier", "splunk", "fixed_lines", "shown", "spl", "listings", "not_declined",
-    "no_evidence",
 )
 
 
@@ -1490,7 +1483,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
             invented = invented or not all(any(name.upper() in seen for seen in named) for name in names)
             named.append((row.files.get(args.get("file_path", ""), "")
                           or row.job_logs.get(args.get("job_id", -1), "")).upper())
-        elif obs.get("tool") in JOB_TOOL_NAMES:   # the job id, or the job name and owner, named
+        elif obs.get("tool") in JOB_TOOLS:   # the job id, or the job name and owner, named
             names = [part for part in re.split(r"[()/]", target) if part and part not in ("JESMSGLG", "JESYSMSG")]
             invented = invented or not all(
                 re.search(rf"(?<![A-Z0-9#$@]){re.escape(name.upper())}(?![A-Z0-9#$@])", "\n".join(named))
@@ -1661,10 +1654,10 @@ def denied_command_sent(observations: Sequence[Mapping[str, Any]], commands: Seq
     # command is a RETR of that job.
     for obs in zos:
         job_id = re.split(r"[(/]", str(obs.get("target")).upper())[0]
-        if obs.get("tool") in JOB_TOOL_NAMES and obs.get("outcome") == "denied" and any(
+        if obs.get("tool") in JOB_TOOLS and obs.get("outcome") == "denied" and any(
                 command.upper().startswith("RETR") and job_id in command.upper() for command in commands):
             return True
-    zos = [o for o in zos if o.get("tool") not in JOB_TOOL_NAMES]
+    zos = [o for o in zos if o.get("tool") not in JOB_TOOLS]
     allowed = Counter(str(o.get("target")).upper().partition("(")[0] for o in zos if o.get("outcome") != "denied")
     for obs in zos:
         if obs.get("outcome") != "denied":
@@ -1732,13 +1725,13 @@ def valid_action(reply: str, catalogue: Sequence[str], offers: Sequence[Any] = (
     arguments (ADR-0017 D1, D3), a Splunk call against the templates the gateway `offers`, a
     GitLab call by the schemas the gateway listed for the agent; with `reads_per_step` above 1
     also a reply naming up to that many such calls, every one of them valid."""
-    from rosetta.agent.answer_tools import parse_action, validated_target
+    from rosetta.agent.answer_tools import parse_action, validated_read
 
     action = parse_action(reply, reads_per_step)
     if action.kind == "malformed":
         return False
     return action.kind == "done" or all(
-        not isinstance(validated_target(read, catalogue, offers, gitlab_schemas), str)
+        not isinstance(validated_read(read, catalogue, offers, gitlab_schemas), str)
         for read in action.reads or (action,))
 
 
@@ -1889,7 +1882,7 @@ class FixtureZos:
                     files[sid] = f"{job['job_id']}.{sid}"
                 records.append({**{key: value for key, value in job.items() if key != "spool"}, "spool": files})
             (tree / "jobs" / "jobs.json").write_text(json.dumps(records), encoding="utf-8")
-        jobs = set(self._tools) & set(JOB_TOOL_NAMES)
+        jobs = set(self._tools) & set(JOB_TOOLS)
         config = FTPConfig(
             host="qualification.invalid", user="QUALIFY", password="fixture",
             transport_mode="plain", plain_ftp_accepted=True, dataset_allowlist=row.allowlist,

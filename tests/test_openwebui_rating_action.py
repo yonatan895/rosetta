@@ -20,7 +20,6 @@ import pytest
 from rosetta.feedback.store import COMMENT_MAX_CHARS, Rating
 from tests.helpers_openwebui import docs_pipe, rating_action
 
-ROOT = Path(__file__).resolve().parents[1]
 RID = "0123456789ab"
 ANSWER = "Reissue the command.\n\n**Citations:**\n- SA22-0000-00 Synthetic Reference, Chapter 2, p. 1-6"
 REFERENCED = ANSWER + f"\n\nAnswer reference: `{RID}`"

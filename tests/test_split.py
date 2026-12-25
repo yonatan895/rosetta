@@ -10,10 +10,6 @@ def _split(query: str) -> tuple[list[str], str]:
     return split_query(query, comparative_enabled=True)
 
 
-def _single(query: str) -> tuple[list[str], str]:
-    return split_query(query, comparative_enabled=False)
-
-
 _SPLIT_CASES = {
     "versus-splits-into-entity-paths": (
         "Compare documented JES2 versus JES3 spool concepts.",

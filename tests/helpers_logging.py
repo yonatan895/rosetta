@@ -9,6 +9,7 @@ caller's stack, into whatever that test captures.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -39,3 +40,17 @@ def restored_logging() -> Iterator[None]:
         for server, (server_handlers, propagate) in zip(servers, routing, strict=True):
             server.handlers[:] = server_handlers
             server.propagate = propagate
+
+
+def stderr_actions(capsys) -> list[dict]:
+    actions = []
+    for line in capsys.readouterr().err.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and "action" in obj:
+            actions.append(obj)
+    return actions

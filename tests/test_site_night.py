@@ -233,8 +233,6 @@ class FakeAgents:
 
 PLAN = sn.Plan(rows=48, window_minutes=240, max_calls=5000, pause_s=1.0, unit_calls=3,
                passage_calls=2)
-# The fake clock's seconds for one generated part: two calls of 6 s per passage, a pause each.
-PART_S = sn.PART_PASSAGES * 2 * (6 + PLAN.pause_s)
 
 
 def sim_batch(world: World) -> Any:

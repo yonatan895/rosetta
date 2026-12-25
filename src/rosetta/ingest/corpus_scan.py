@@ -53,7 +53,6 @@ class OutOfRootLinkError(CorpusScanError):
     code = "corpus_symlink_outside_root"
 
     def __init__(self, rels: list[str]) -> None:
-        self.rels = rels
         super().__init__(
             f"{self.code}: {len(rels)} corpus file(s) are symlinks resolving outside the "
             f"corpus root (refusing before any parse): {', '.join(rels[:10])}"
@@ -64,7 +63,6 @@ class UnreadableSubtreeError(CorpusScanError):
     code = "corpus_subtree_unreadable"
 
     def __init__(self, rels: list[str]) -> None:
-        self.rels = rels
         super().__init__(
             f"{self.code}: {len(rels)} corpus director(ies)/file(s) cannot be traversed, so "
             f"the walk would be partial (refusing before any publication): {', '.join(rels[:10])}"

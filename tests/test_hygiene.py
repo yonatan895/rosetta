@@ -244,7 +244,6 @@ CITATION_LINES = (
 # Client error and log text is a fixed contract: operators, tests and hand-copied
 # Splunk searches match it byte for byte, so these exact strings keep their
 # citation. Each entry allows that many occurrences in that file only.
-FIXED_CONTRACT = "fixed contract: client error or log text"
 GUARD = "tests/test_hygiene.py"
 CITATION_FIXED: dict[tuple[str, str], int] = {
     ('charts/rosetta/templates/_helpers.tpl',

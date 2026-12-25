@@ -597,13 +597,6 @@ def _chunks(text: str) -> list[str]:
     return [c for c in text.split() if _WORDLIKE.search(c)]
 
 
-def source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str, int]]:
-    """(word, line number) for every word the unified document must hold, in order: carried
-    header lines first, then the body. List labels count as words of their line (the label
-    check proves what they say)."""
-    return [(w, n) for w, n, _, _ in _tagged_source_words(doc, roles)]
-
-
 def _template_chunks(template: str) -> list[str]:
     """A level text's words as a printed label's words: a chunk holding a number always counts."""
     return [c for c in template.split() if _WORDLIKE.search(re.sub(r"%[1-9]", "1", c))]
@@ -617,8 +610,10 @@ def _line_words(text: str) -> list[str]:
 
 
 def _tagged_source_words(doc: dict[str, Any], roles: dict[int, Role]) -> list[tuple[str, int, int | None, Seg]]:
-    """source_words, each word tagged with the numbering record whose printed label it is part of,
-    and with the line of the Markdown it must stand on (render's forms: every line of a lines kind
+    """(word, line number, ...) for every word the unified document must hold, in order: carried
+    header lines first, then the body. List labels count as words of their line (the label check
+    proves what they say). Each word is tagged with the numbering record whose printed label it is
+    part of, and with the line of the Markdown it must stand on (render's forms: every line of a lines kind
     and of an unwrapped cell is its own Markdown line; a one-line kind and a wrapped table row are
     one; the label stands on the first line, the image markers on the last)."""
     recs: dict[int, list[tuple[int, dict[str, Any]]]] = {}

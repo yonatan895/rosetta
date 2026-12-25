@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from rosetta.eval import datasets as _datasets
 from rosetta.eval.datasets import (
     DEV,
     HOLDOUT_FILENAME,
@@ -36,9 +35,6 @@ if TYPE_CHECKING:
     from rosetta.ports import QdrantReader
 
 log = logging.getLogger(__name__)
-
-# The content identity of a candidate row lives with the readers that refuse it.
-is_candidate_record = _datasets.is_candidate_record
 
 # Classes a single passage can carry. comparative needs several documents,
 # negative is an abstain class, doc_number and version ask about the document

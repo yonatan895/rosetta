@@ -1204,10 +1204,19 @@ def test_what_stands_before_the_heading_of_a_job_list_counts_too(
     assert out["structuredContent"] == {"truncated": True, **facts}
 
 
-def test_a_log_whose_files_the_server_did_not_all_list_is_not_reported_as_absent() -> None:
+@pytest.mark.parametrize(("rows", "log"), [
+    ([*JES_LIST_JOB00123[:5], _LIMIT], {"ddname": "JESYSMSG"}),
+    ([*JES_LIST_JOB00123[:5], _LIMIT], {"spool_id": "3"}),
+    ([*JES_LIST_JOB00123[:6], "         003 JES2              A JESYSM?G        920"], {"spool_id": "3"}),
+    ([*JES_LIST_JOB00123[:2], _LIMIT], {"spool_id": "3"}),
+    ([_JES_HEAD, _LIMIT], {"spool_id": "3"}),
+    ([_JES_HEAD, "PAYROLL  JOB00123"], {"spool_id": "3"}),
+], ids=["cut-by-name", "cut-by-id", "file-row", "cut-after-the-job", "cut-before-the-job", "job-row"])
+def test_a_log_whose_files_the_server_did_not_all_list_is_not_reported_as_absent(rows: list[str], log: dict) -> None:
+    """A list that was cut, or that holds a row nobody can read, proves no absence of a job or of its log."""
     fake = FakeFTP()
-    fake.jes_list_by_job["JOB00123"] = [*JES_LIST_JOB00123[:5], _LIMIT]
-    out = bridge.jes_spool_read(bridge.FTPSession(fake, _jes_config()), "JOB00123", ddname="JESYSMSG")
+    fake.jes_list_by_job["JOB00123"] = rows
+    out = bridge.jes_spool_read(bridge.FTPSession(fake, _jes_config()), "JOB00123", **log)
     assert out["content"][0]["text"].startswith("upstream_error:")
 
 
@@ -1308,6 +1317,21 @@ def test_refused_job_logs_count_as_refused_names_whatever_the_filters_said(refus
         said = NOT_ON_SPOOL if answer.startswith(b"250") else REFUSED
         assert texts == [f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}" if refused else said] * 4 + [HELD] * 4
         assert [c for c in srv.received_commands if c.startswith("LIST")] == [f"LIST {job}" for job in jobs[:4]]
+
+
+def test_a_listed_job_that_has_lost_the_log_is_no_refused_name() -> None:
+    """JES listed the job for the user, and nothing more was sent: there is no refusal to count, and
+    the person's next new job is still asked for."""
+    fake, jobs = FakeFTP(), [f"JOB0012{n}" for n in range(8)]
+    for job in jobs:
+        fake.jes_list_by_job[job] = [_JES_HEAD, f"PAYROLL  {job} READER   OUTPUT A        RC=0000", *JES_LIST_JOB00123[2:5]]
+    cfg = _jes_config(jes_jobname_prefixes=(), jes_owner_prefixes=(), security_product_decides=("jobs",))
+    texts = [server.handle_request(
+        {**_READ_CALL, "params": {"name": "jes_spool_read", "_meta": {server.CALLER_META: "a" * 64},
+                                  "arguments": {"job_id": job, "ddname": "JESMSGLG"}}},
+        cfg, lambda _cfg: fake)["result"]["content"][0]["text"] for job in jobs]
+    assert texts == ["not_found: no such dataset, member, path, job, or spool file"] * 8
+    assert not any(command.startswith("RETR") for command in fake.commands)
 
 
 @pytest.mark.parametrize(("args", "replies", "first"), [
@@ -2614,7 +2638,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(certs) -> N
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -2628,7 +2652,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(certs) -> N
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -2642,7 +2666,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(certs) -> N
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -4916,11 +4940,13 @@ def test_dataset_read_with_attributes_describes_the_exact_name_then_reads_the_sa
      "z/OS data set is not confirmed on disk; it was not read or recalled"),
 ])
 def test_dataset_read_with_attributes_refuses_before_retr(row: str, code: str, message: str) -> None:
-    reply, fakes = _bridge_call("dataset_read", {"dataset": "SYS1.LINKLIB(IEFBR14)"},
-                                _ml_config(dataset_attributes=True), lists={"'SYS1.LINKLIB'": [DS_HEADER, row]},
-                                files={"'SYS1.LINKLIB(IEFBR14)'": b"\x00\x01"})
-    assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
-    assert fakes[0].commands == ["LIST 'SYS1.LINKLIB'", "QUIT"]
+    for asked in ("SYS1.LINKLIB(IEFBR14)", "SYS1.LINKLIB"):  # nor is it only "a library" without the member
+        reply, fakes = _bridge_call("dataset_read", {"dataset": asked},
+                                    _ml_config(dataset_attributes=True, dataset_allowlist=("SYS1.LINKLIB",)),
+                                    lists={"'SYS1.LINKLIB'": [DS_HEADER, row]},
+                                    files={"'SYS1.LINKLIB(IEFBR14)'": b"\x00\x01"})
+        assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
+        assert fakes[0].commands == ["LIST 'SYS1.LINKLIB'", "QUIT"]
 
 
 def test_a_second_directory_backend_needs_no_change_above_the_interface() -> None:
@@ -5778,7 +5804,7 @@ def test_auto_is_accepted_by_every_validator_and_never_rendered_as_a_name() -> N
         assert getattr(_config(**{field: "auto"}), field) == "auto"
         assert model_config.zos_name_form(site_key, "auto", member=member) == "auto"
     with pytest.raises(ValueError, match="must hold"):
-        _config(member_form="auto").wire_name("USER.JCL", "JOBCARD")
+        name_forms.render("auto", "USER.JCL", "JOBCARD")
 
 
 def test_site_probe_cli_refuses_a_library_or_prefix_it_cannot_list(monkeypatch, capsys) -> None:

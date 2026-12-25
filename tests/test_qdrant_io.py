@@ -306,11 +306,12 @@ def test_a_chunk_built_outside_the_chunker_stores_no_reading_position():
 
 
 def test_physical_page_span_round_trips_payload_to_citation():
-    from rosetta.agent.cites import valid_citations
+    from rosetta.agent.answer import parse_answer
     from rosetta.ingest.chunk import make_chunks
     from rosetta.ingest.ibm_pdf import ParsedDoc
     from rosetta.ingest.qdrant_io import upsert_chunks
     from rosetta.retrieve.query import _to_hit
+    from tests.fakes import make_evidence
 
     class UpsertRecordingClient(RecordingClient):
         def __init__(self):
@@ -333,7 +334,8 @@ def test_physical_page_span_round_trips_payload_to_citation():
         (point,) = client.upserted_points
         assert (point.payload["page_start"], point.payload["page_end"]) == (0, 2)
         hit = _to_hit(models.ScoredPoint(id=str(point.id), version=1, score=1.0, payload=point.payload), 1.0)
-        assert valid_citations(f"Answer.\n\nCitations:\n- {hit.cite}\n", {hit.cite}) == [hit.cite]
+        copied = parse_answer(f"Answer.\n\nCitations:\n- {hit.cite}\n", make_evidence([hit.cite]))
+        assert copied.citations == [hit.cite]
         return hit.cite
 
     assert cite_for(["", "", ""]) == "WX10-0001-00 Widget Guide, Chapter 1. Widgets, p. PDF 1–3"
@@ -843,6 +845,73 @@ def test_passthrough_reads_raise_what_the_client_raises(response):
             read()
         errors.append((type(caught.value), str(caught.value)))
     assert errors[0] == errors[1]
+
+
+def _as_the_server_prints(body: bytes) -> bytes:
+    """Python's JSON with its small numbers written as the pinned server writes them: 0.0000325
+    and 1.5e-7 where Python prints 3.25e-05 and 1.5e-07."""
+    import re
+
+    def plain(number):
+        sign, digit, more, zeros = number.groups()
+        return sign + b"0." + b"0" * (int(zeros) - 1) + digit + (more or b"")
+
+    body = re.sub(rb"(-?)(\d)(?:\.(\d+))?e-0([56])(?=[],])", plain, body)
+    return re.sub(rb"e-0(\d)(?=[],])", rb"e-\1", body)
+
+
+def test_a_seal_made_from_the_answers_text_is_the_seal_of_the_decoded_points(caplog):
+    """Schema 1 through the REST client hashes the numbers as the server wrote them; the same
+    pass over the client's decoded points gives the same seal, for stored 32-bit values of every
+    magnitude and for a text it was not proven on, which it says once and reads decoded."""
+    import json
+    import random
+
+    import httpx
+    import numpy as np
+
+    from rosetta.ingest.copy_passthrough import Unproven
+    from rosetta.ingest.seal import _floats_as_json, data_seal
+
+    changes = {
+        "none": lambda point: None,
+        "point": lambda point: point["payload"].update(vector={"a": 1}, wide=1),
+        "vector": lambda point: point["vector"]["dense"].__setitem__(5, 1),
+        "vector ": lambda point: point["vector"]["bm25"]["values"].__setitem__(0, 1),
+    }
+    for reason, change in changes.items():
+        rng = random.Random(4096)
+        points = [p for p in _awkward_points(12) if isinstance(p["id"], str)]
+        for point in points:
+            dense = [float(str(np.float32(rng.choice((1, -1)) * 10 ** rng.uniform(-9, 1)))) for _ in range(300)]
+            point["vector"] = {"dense": [*dense, 0.0, -0.0, 1.0, 1e-4, 1e-05], "bm25": point["vector"]["bm25"]}
+        change(points[5])
+        server = _QdrantRest(points)
+        answers: list[bytes] = []
+
+        def handle(request, answer=server.handle, answers=answers):
+            response = answer(request)
+            answers.append(_as_the_server_prints(response.content))
+            return httpx.Response(response.status_code, content=answers[-1])
+
+        server.handle = handle
+        client = server.client()
+        decoded = SimpleNamespace(scroll=client.scroll, retrieve=client.retrieve)
+        caplog.clear()
+        with caplog.at_level("INFO", logger="ingest"):
+            from_text, from_points = (
+                data_seal(reader, "src", build_id="b", alias="a", physical="src", gen_fp="g",
+                          corpus_fp="c", page_size=3) for reader in (client, decoded))
+        said = [json.loads(m)["reason"] for m in caplog.messages if "seal_text" in m]
+        assert said == [*([] if reason == "none" else [reason.strip()]), "client"], reason
+        assert from_text == from_points and from_text["count"] == len(points) == 8
+        assert any(b",0.00001]" in body for body in answers)  # not Python's 1e-05
+    # Forms this server never writes are read and printed too: a closing zero, 17 digits. What is
+    # no JSON number is refused, also where its digits and points add up: "" before "..5", "1.".
+    assert _floats_as_json(b"0.50,-12.5,0.12345678901234567") == b"0.5,-12.5,0.12345678901234566"
+    for text in (b"1.5,,..5", b"1.5,1."):
+        with pytest.raises(Unproven):
+            _floats_as_json(text)
 
 
 def test_a_client_without_the_rest_transport_copies_decoded_and_says_why(caplog):

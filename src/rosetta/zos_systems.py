@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """Several z/OS systems, one connector for each z/OS service user (docs/agent.md#several-zos-systems,
-ADR-0012, proposed amendment of 2026-12-24).
+ADR-0012, amendment accepted 2026-12-25).
 
 The deployment renders the site's systems file as ZOS_SYSTEMS (`load`). `choose` decides which systems a
 turn may read: code does, from the user's own messages and groups and the site map, and the model may only
@@ -46,7 +46,7 @@ _IN_NAME: Final = re.compile(rf"(?<![\w#$@.&-]){_DOTTED}(?![\w#$@-])", re.IGNORE
 # What stands around a name in a planner's argument that was copied from a question.
 _AROUND: Final = "'\"` "
 
-# proposed 2026-12-24, as every text below
+# accepted 2026-12-25, as every text below
 QUESTION: Final = (
     "Which z/OS system do you mean? Name one of: {systems}. No z/OS system was read for this answer."
 )
@@ -166,13 +166,13 @@ class TurnSystems:
         """The one question the answer opens with when a read was wanted and no system is known."""
         return QUESTION.format(systems=", ".join(one.name for one in self.site.systems))
 
-    def lane(self, target: str) -> str:
-        """The connector of a target, as a name for its reads in flight."""
-        connector = self.config.connector_of(split_system(target)[0])
+    def lane(self, system: str) -> str:
+        """The connector of a system, as a name for its reads in flight."""
+        connector = self.config.connector_of(system)
         return f"zos/{connector.id}" if connector else "zos"
 
     def lanes(self) -> frozenset[str]:
-        return frozenset(self.lane(on_system(one, "X")) for one in self.systems)
+        return frozenset(map(self.lane, self.systems))
 
     def take(self, args: Mapping[str, Any] | None) -> tuple[dict[str, Any], str] | None:
         """A z/OS request without its system, and the system it goes to; None when it names one that this

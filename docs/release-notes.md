@@ -4154,12 +4154,10 @@ Nothing is removed from the extension surface.
 - Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
   "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
-- Where the first places of a request for a script are on: a conversion with a named target gets the places of the target. With a job
-  below, "Write this in REXX" and "I need our job as a REXX exec" get those for REXX; "Convert this exec to a job" gets those for JCL.
-  Any other request that names two languages, in its words or by the code in it, gets no approved script, no example and no
-  guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec" with the exec below. The same holds for a
-  conversion with a word such as "not", "without" or "instead". A job or a step counts as JCL, an exec as REXX. Name only the language
-  you want.
+- Where the first places of a request for a script are on: a request that names two languages, in its words or by the code in it, gets no
+  approved script, no example and no guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec", and also
+  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). Name only the
+  language you want.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
@@ -4185,7 +4183,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 A z/OS job is not called absent when the search for it was refused (proposed 2026-12-24)
+## 2026-12-24 A z/OS job is not called absent when the search for it was refused
 
 For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and for `member_list`. No key is added.
 
@@ -4239,11 +4237,11 @@ Nothing is removed from the extension surface.
 - To see it: turn the key on, deploy, ask a question and a follow-up, rate the second answer Bad, then run the command.
 - **Exports:** an ordinary export leaves the chat messages out and says so; add `--with-replay` for a backup.
 - **Going back** to an earlier release: take the key out of `airgap.env` first. The store opens there as it is.
-- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment, proposed).
+- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment).
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 A data set that an earlier answer read can be read again (proposed 2026-12-24)
+## 2026-12-24 A data set that an earlier answer read can be read again
 
 For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security product alone decides which data sets are read. No key is added.
 
@@ -4316,11 +4314,10 @@ Nothing is removed from the extension surface.
   file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
-- Known limits: a request that names two languages gets no approved script, no example and no guidance for a language, in English and in
-  Hebrew alike, unless it asks for a conversion with a named target ("Convert this job to REXX"). A job or a step counts as JCL and an
-  exec as REXX, and code in the message counts too: "Write a job that runs this exec" with the exec below gets none of them. A language
-  that is ruled out and is the only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only
-  the language you want.
+- Known limits: a request that names two languages, or one beside code in another, gets no approved script, no example and no guidance for
+  a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert this job to
+  REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). A language that is ruled out and is the
+  only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only the language you want.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
@@ -4343,5 +4340,56 @@ For sites that keep long chats whole with `CHAT_COMPACT_AT_TOKENS`. No key is ad
 - **Answers were not compared yet.** A model can keep less strictly to an instruction in a message than to one in the system text. Compare the answers of long
   chats in both orders before you keep the value.
 - To go back: take the line out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A setting that has no effect says so (proposed 2026-12-24)
+
+- **New: one line for each key that is set and changes nothing**, with the reason, from `airgap:config -- check`, `airgap:validate` and `airgap:deploy`. For example:
+  `RERANK_CANDIDATES has no effect on the service: RERANK_ENABLED is off`. Nothing is refused for it, and no exit code changes ([rules](deploy.md#no-effect)).
+  The notice about `INVESTIGATION_READS` without a z/OS, Splunk or GitLab tool is now such a line.
+- **A model window without room for any question is refused before the deployment**, for the site and for each model. Until now a window that left
+  1 to 399 tokens beside the reserves passed with a notice, the agent started, and every question was refused ([window](deploy.md#window-reserves)).
+- **Unknown names in the operator file** are now one notice together, not one each.
+- You do nothing. The first run may name keys that you set long ago: switch their feature on, or take them out.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 One line for five measured search and reading settings, off by default (proposed 2026-12-24)
+
+- **New, optional: `SETTINGS_PRESET`** in `airgap.env`, `recommended` or `deep-reading`. It sets five existing keys to values that were
+  measured together. `deep-reading` reads up to twice as much further text ([keys, values and the shipped ones](deploy.md#settings-preset)).
+- **You do nothing if you do not want it.** Without the line every rendered object and every prompt is as before.
+- **What it brings:** on our test questions more of the facts that an answer needs reach the model. The answers themselves were not measured.
+  The prompt gets longer, so the first word can come later.
+- **To try it:** set `SETTINGS_PRESET=recommended`, run `airgap:validate` and `airgap:deploy`. No index is built.
+- **A key that you write yourself wins,** and `airgap:config -- show` says where each value comes from.
+- **To go back:** remove the line and deploy. An earlier release does not know the key: it says so, ignores the line and runs as shipped.
+- **A new notice in `airgap:validate`,** with or without a preset: when `ANSWER_HIT_LIMIT` is at or above `ANSWER_SELECT_CANDIDATES`, the
+  call that lets the model choose its passages never runs. That was so before; now it is said.
+- **What a preset sets** changes in a later release only with a line here.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A build that was given up is removed with one command, and small faults corrected (proposed 2026-12-24)
+
+No key is added and no default changes. You do nothing, but for the first point when you need it.
+
+- **Removing a build that never served.** A refused or abandoned ingest leaves a full copy of the corpus on the Qdrant disks. Now
+  `sh scripts/airgap/generations.sh dispose-unpublished --collection NAME` shows what it would remove, and the same command with
+  `--execute --plan-digest DIGEST` removes the build, its snapshots and its record on the work volume. It refuses a build that is or ever was
+  published, and no reader stops. It replaces the deletions by hand that earlier guides described
+  ([runbook](install_and_ops.md#remove-an-unpublished-build)).
+- **Interrupted ingest with `INGEST_DENSE_REUSE`.** One failed request in the sample check of a resumed build made it embed every document again.
+  Now nothing is dropped: the ingest stops and says so, and the same ingest run again goes on.
+- **First installation.** Before the first ingest the smoke test names the next step and no longer fails, and the pipeline's last line says that the
+  ingest did not run.
+- **z/OS job logs over FTP.** A log was called absent although only part of the job's list could be read. It is now a failed read. A log that a listed
+  job does not have no longer counts among a person's 4 refused names in 15 minutes.
+- **Chat.** When an answer breaks off before its first word, the second try is shown while it is written. A z/OS connector that takes no connection
+  holds a question for one timeout, not three. A very long list on one line no longer stops the other chats of the pod for seconds.
+  "Differences between" and "vs." are read as a comparison, as "difference between" was.
+- **Dashboard.** A library read without a member counts as `empty`, no longer as `unavailable`.
+- **Tools for operators.** The Argo CD helpers run with Python 3.9. The rank sweep prints its comparison although one question always fails.
 
 Nothing is removed from the extension surface.

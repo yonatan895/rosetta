@@ -262,6 +262,24 @@ def test_text_listing_names_unmanaged_collections_and_never_prints_keys(tmp_path
     assert "data bytes not reported" in text
 
 
+def test_the_listing_says_what_becomes_of_each_build_that_was_never_published(tmp_path):
+    store = three_generations()
+    copying, stopped, held, aliased = (f"{ALIAS}__gen{c * 28}" for c in "0123")
+    store.collections.update({copying: {}, stopped: {}, stopped + "__completions": {}, aliased: {}})
+    publish(store, "dddddddd-0000-4000-8000-000000000004", held, 400.0, aliases=False)
+    store.aliases["made-by-hand"] = aliased
+    removed, finished = "dispose-unpublished removes it", "the next ingest finishes it"
+    path = progress(tmp_path)
+    for recorded in (None, copying, stopped, held):
+        if recorded:
+            write_publish_state(path, build_attempt(ALIAS, recorded, "g", "c"))
+        _, lines = run(store, tmp_path, "list", "--progress", str(path))
+        said = {name: [fate for fate in (removed, finished) if any(name in line and fate in line for line in lines)]
+                for name in (copying, stopped, held, aliased, P1, P3)}
+        assert said == {**{name: [finished if name == recorded else removed] for name in (copying, stopped, held)},
+                        aliased: [], P1: [], P3: []}
+
+
 def test_dry_run_prints_the_plan_and_deletes_nothing(tmp_path):
     store = three_generations()
     before = json.dumps([{k: [s.name for s in v] for k, v in p.items()} for p in store.snapshots])

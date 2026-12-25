@@ -14,11 +14,12 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import PurePosixPath
 
 import pytest
-from scripts.airgap import image_manifest
+from scripts.airgap import image_manifest, reference_docs
 
 from tests.helpers_airgap import (
     REFDOCS_FIXTURE_SETS,
@@ -309,9 +310,15 @@ def test_pack_outside_git_repo_fails_closed(pack_tree):
 
 def test_pack_success_builds_verified_tarball(pack_tree):
     tmp_path, skopeo_log, head, _key = pack_tree
+    # Work on another branch is no part of the release, so it must not travel under its signature.
+    other = subprocess.run(["git", "commit-tree", "-p", head, "-m", "not merged", "HEAD^{tree}"], cwd=tmp_path, check=True,
+                           capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "branch", "other", other], cwd=tmp_path, check=True)
     r, _ = _run_pack(pack_tree)
     assert r.returncode == 0, r.stderr
     dist = tmp_path / "dist"
+    refs = subprocess.run(["git", "bundle", "list-heads", str(dist / "repo.bundle")], cwd=tmp_path, check=True, capture_output=True, text=True)
+    assert refs.stdout.splitlines() == [f"{head} HEAD", f"{head} refs/heads/main"]
 
     for name in (
         "bootstrap.sh",
@@ -878,6 +885,42 @@ def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monk
     assert again.returncode == 0 and out.read_bytes() == first
 
 
+@pytest.mark.parametrize("broken", [None, "set-1"])
+def test_reference_docs_builder_downloads_several_sets_at_once(tmp_path, monkeypatch, broken):
+    """The downloads are most of the packing time. Two of them must be under way together (the barrier
+    ends the test otherwise), the member is the one a cache gives, and a wrong archive still refuses the pack."""
+    archives = {f"set-{n}": tar_gz([tar_file(f"{DOC_ROOT}/LICENSE", b"MIT\n"), tar_file(f"{DOC_ROOT}/docs/{n}.md", b"x\n")])
+                for n in range(2)}
+    (tmp_path / "manifest.json").write_text(json.dumps({"schema_version": 1, "sets": [
+        {"id": name, "component": name, "version": "1", "source": "fixture", "url": f"https://example.invalid/{name}",
+         "sha256": sha256_bytes(data), "license": "MIT", "license_files": ["LICENSE"], "include": ["docs/**"]}
+        for name, data in archives.items()]}))
+    (tmp_path / "cache").mkdir()
+    for data in archives.values():
+        (tmp_path / "cache" / sha256_bytes(data)).write_bytes(data)
+    (tmp_path / "project.tar").write_bytes(gzip.decompress(tar_gz([tar_file("LICENSE", b"project licence\n")])))
+    together = threading.Barrier(2, timeout=5)
+
+    def download(url, target):
+        together.wait()
+        name = url.rpartition("/")[2]
+        target.write_bytes(b"other bytes" if name == broken else archives[name])
+
+    def build(out, *cache):
+        return reference_docs.main(["build", "--manifest", str(tmp_path / "manifest.json"), "--project-tar", str(tmp_path / "project.tar"),
+                                    "--work", str(tmp_path / "work"), "--source-sha", "a" * 40, "--mtime", "1700000000",
+                                    "--output", str(tmp_path / out), *cache])
+
+    monkeypatch.setattr(reference_docs, "download", download)
+    assert build("downloaded.tar.gz") == (1 if broken else 0)
+    assert not list((tmp_path / "work").iterdir())
+    if broken:
+        assert not (tmp_path / "downloaded.tar.gz").exists()
+    else:
+        assert build("cached.tar.gz", "--cache", str(tmp_path / "cache"), "--offline") == 0
+        assert (tmp_path / "downloaded.tar.gz").read_bytes() == (tmp_path / "cached.tar.gz").read_bytes()
+
+
 @pytest.mark.parametrize(("entries", "needle"), [
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/../escape.md", b"x")], "absolute, escapes or is unusual"),
     ([*GOOD_DOC_ENTRIES, tar_file("/etc/doc.md", b"x")], "absolute, escapes or is unusual"),
@@ -949,12 +992,24 @@ def test_reference_docs_builder_ignores_a_link_outside_the_kept_subset(tmp_path)
 
 
 @pytest.mark.parametrize(("kwargs", "needle"), [
-    ({"pin": "0" * 64}, "is not in the offline cache"),
-    ({"license_files": ("LICENSE", "NOTICE")}, "licence file NOTICE is missing from the archive"),
-], ids=["sha-mismatch", "missing-licence"])
-def test_reference_docs_builder_fails_closed_on_pin_or_licence_drift(tmp_path, kwargs, needle):
+    pytest.param({"pin": "0" * 64}, "is not in the offline cache", id="sha-mismatch"),
+    pytest.param({"license_files": ("LICENSE", "NOTICE")}, "licence file NOTICE is missing from the archive",
+                 id="missing-licence"),
+    # A doc set with no upstream licence is never shipped.
+    pytest.param({"license_files": ()}, "a set must name its licence files", id="no-licence-files"),
+    pytest.param({"license_files": (), "license": "NOASSERTION"},
+                 "every set needs an upstream redistribution licence", id="unlicensed"),
+    pytest.param({"license": "NOASSERTION"}, "every set needs an upstream redistribution licence",
+                 id="unlicensed-with-files"),
+    # The set id names a shipped directory and the pin a cache file; neither may carry a
+    # final newline that a `$`-anchored pattern would accept.
+    pytest.param({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated", id="id-newline"),
+    pytest.param({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits", id="pin-newline"),
+])
+def test_reference_docs_builder_refuses_a_set_it_may_not_ship(tmp_path, kwargs, needle):
     result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1 and needle in result.stderr
+    assert result.returncode == 1
+    assert needle in result.stderr
     assert not out.exists()
 
 
@@ -967,31 +1022,6 @@ def test_reference_docs_builder_refuses_a_cached_archive_with_other_bytes(tmp_pa
     result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, pin=pin.name, cache=False)
     assert result.returncode == 1
     assert "cached archive does not match the pinned sha256" in result.stderr
-    assert not out.exists()
-
-
-@pytest.mark.parametrize(("kwargs", "needle"), [
-    ({"license_files": ()}, "a set must name its licence files"),
-    ({"license_files": (), "license": "NOASSERTION"}, "every set needs an upstream redistribution licence"),
-    ({"license": "NOASSERTION"}, "every set needs an upstream redistribution licence"),
-], ids=["no-licence-files", "unlicensed", "unlicensed-with-files"])
-def test_reference_docs_manifest_refuses_a_set_without_a_licence(tmp_path, kwargs, needle):
-    """A doc set with no upstream licence is never shipped."""
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1
-    assert needle in result.stderr
-    assert not out.exists()
-
-
-@pytest.mark.parametrize("kwargs,needle", [
-    ({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated"),
-    ({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits"),
-], ids=["id", "pin"])
-def test_reference_docs_manifest_refuses_a_trailing_newline_in_id_or_pin(tmp_path, kwargs, needle):
-    """The set id names a shipped directory and the pin names a cache file; neither
-    may carry a final newline that a `$`-anchored pattern would accept."""
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1 and needle in result.stderr
     assert not out.exists()
 
 
