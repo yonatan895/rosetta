@@ -44,7 +44,7 @@ GIT_ENV = {
     **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
     "GIT_AUTHOR_NAME": "Prove Tester", "GIT_AUTHOR_EMAIL": "prove@example.invalid",
     "GIT_COMMITTER_NAME": "Prove Tester", "GIT_COMMITTER_EMAIL": "prove@example.invalid",
-    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.environ["GIT_CONFIG_SYSTEM"],
 }
 # The release commit: what git tracks. scripts/ci is excluded from the image by .dockerignore.
 TRACKED: dict[str, tuple[int, bytes]] = {
@@ -74,7 +74,6 @@ REFS = {
     "agent": f"{REGISTRY}/rosetta-agent:{{sha}}",
     "ingest": f"{REGISTRY}/rosetta-ingest:{{sha}}",
     "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
-    "charts": f"{REGISTRY}/rosetta-charts:{{sha}}",
 }
 AGENT_IMAGE = f"{REGISTRY}/rosetta-agent:tag"
 # role -> (kind, workload name, container, image role)
@@ -219,7 +218,6 @@ ENABLED = {
 STUB_KC = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$KC_LOG"
 case "$*" in
-  *'get applications.argoproj.io/rosetta '*) cat "$HELM_DIR/application.json" ;;
   *'get deployments,statefulsets,replicasets,pods -o json'*)
     # The listing read again after the smoke is "$PODS_FILE.after" when a test wrote one.
     if [ -f "$PODS_FILE.read" ] && [ -f "$PODS_FILE.after" ]; then cat "$PODS_FILE.after"; else cat "$PODS_FILE"; fi
@@ -362,8 +360,8 @@ class Site:
         root.mkdir()
         self.tmp.mkdir(parents=True)
         make_bin_tree(root, ["common.sh", "prove.sh", "smoke.sh", "code_tree.py", "image_identity.sh",
-                             "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh",
-                             "argocd_application.py"], bytecode=False)
+                             "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh"],
+                      bytecode=False)
         copy_gap_tools(root)
         for name in ("kubectl", "oc"):
             write_stub(root / "bin" / name, STUB_KC)
@@ -385,8 +383,7 @@ class Site:
         for role in REFS:
             self.push(role, _registry_manifest(role))
         write_signed_manifest(root / "dist", "\n".join([
-            f"sha: {self.sha}", *(f"{role}_config_digest: {_digest(f'config-{role}')}" for role in REFS),
-            f"charts_digest: {DIGESTS['charts']}"]) + "\n")
+            f"sha: {self.sha}", *(f"{role}_config_digest: {_digest(f'config-{role}')}" for role in REFS)]) + "\n")
         (self.state / "helm").mkdir()
         self.record(RECORDED.format(image=AGENT_IMAGE))
         self.listing(rollout())
@@ -952,48 +949,6 @@ def test_a_record_without_the_agent_deployment_is_not_compared(ask, tmp_path: Pa
     assert ask({"items": rollout()}, "template", "ns", str(tmp_path / "recorded")) == (2, [], [message])
 
 
-def _argo_site(site: Site, *, drifted: str = "") -> list[dict]:
-    """The same release as Argo CD applied it: its Application, and its manifest recorded on every workload."""
-    items = rollout()
-    for item in items:
-        if item["kind"] in ("Deployment", "StatefulSet"):
-            item["metadata"]["labels"] = {"app.kubernetes.io/instance": "ns_rosetta"}
-            item["metadata"]["annotations"]["kubectl.kubernetes.io/last-applied-configuration"] = json.dumps(
-                {"kind": item["kind"], "spec": item["spec"]})
-    site.listing(items)
-    (site.state / "helm/application.json").write_text(json.dumps({"status": {
-        "operationState": {"phase": "Succeeded"},
-        "sync": {"status": "OutOfSync" if drifted else "Synced", "revisions": [DIGESTS["charts"]] * 2},
-        "resources": [{"kind": "Service", "name": "rag-agent", "status": drifted or "Synced"}]}}))
-    return items
-
-
-def test_a_release_argo_cd_applied_is_proved_without_helms_record(site: Site) -> None:
-    _argo_site(site)
-    result = site.run(ARGOCD_PROJECT="apps", QDRANT_OPERATOR_SECRET_ENABLED="true")
-    assert result.returncode == 0, result.stderr
-    assert ("receipt: in sync with the signed charts; 2 workload templates as Argo CD applied them "
-            "(2 containers, 5 variables, 2 mounts, 4 volumes)") in result.stdout
-    assert "that the Application's values are this checkout's render" in result.stdout
-    assert site.calls("helm.log") == []
-
-
-@pytest.mark.parametrize(("drifted", "message"), [
-    ("OutOfSync", "FAIL: the cluster differs from the release: Service/rag-agent OutOfSync"),
-    # Argo CD shows no variable that was only added: the comparison covers workloads other than the agent.
-    ("", "FAIL: a pod template is not the one Argo CD applied (1 field(s) differ; first 1: qdrant: containers[qdrant].env[ADDED])"),
-], ids=["out-of-sync", "variable-added-by-hand"])
-def test_a_cluster_changed_after_argo_cd_applied_it_is_not_proved(site: Site, drifted, message) -> None:
-    items = _argo_site(site, drifted=drifted)
-    if not drifted:
-        qdrant = next(item for item in items if item["kind"] == "StatefulSet")
-        qdrant["spec"]["template"]["spec"]["containers"][0]["env"] = [{"name": "ADDED", "value": "secret-looking"}]
-        site.listing(items)
-    result = site.run(ARGOCD_PROJECT="apps", QDRANT_OPERATOR_SECRET_ENABLED="true")
-    _refused(result, "check c (served code)", message)
-    assert "secret-looking" not in result.stdout + result.stderr
-
-
 # --- what the operator reads ---------------------------------------------------------------------
 
 
@@ -1007,7 +962,7 @@ def test_the_checks_left_to_a_person_are_one_list_in_the_owner_document_and_in_t
     # Each has its command, or says that it has none.
     assert all("`" in line or "(no command)" in line or "](eval.md#at-a-site)" in line for line in owner)
     prove = (REPO / "scripts/airgap/prove.sh").read_text(encoding="utf-8")
-    assert f'echo "{LEFT_TO_A_PERSON}"' in prove and f'echo "{NOT_CHECKED.replace("Helm's record is", "$RECORD")}"' in prove
+    assert f'echo "{LEFT_TO_A_PERSON}"' in prove and f'echo "{NOT_CHECKED}"' in prove
 
 
 # --- how a run ends ------------------------------------------------------------------------------

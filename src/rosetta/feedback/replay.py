@@ -122,18 +122,18 @@ async def _excerpts(app: Any, collection: str, part: ReplayPart) -> tuple[list[A
     from rosetta.retrieve.query import hit_from_payload, retrieve_payload_fields
 
     ids = [e.id for e in part.excerpts]
-    places = {e.id: e.placed_as for e in part.excerpts}
+    places = {e.id: (e.placed_as, e.placed_for or "") for e in part.excerpts}
     found: dict[str, Any] = {}
     for at in range(0, len(ids), _FETCH_BATCH):
         for record in await app.qdrant.retrieve(collection, ids[at:at + _FETCH_BATCH], with_payload=True):
             hit = hit_from_payload(str(record.id), record.payload or {}, 0.0)
-            kind = places[hit.chunk_id]
+            kind, languages = places[hit.chunk_id]
             if kind == "shelf":
                 # Its text is that of its file, joined from the passages as it was then.
-                hit = await whole_script(
-                    app.qdrant, collection, record, retrieve_payload_fields(app.settings), 0.0) or hit
+                script = await whole_script(app.qdrant, collection, record, retrieve_payload_fields(app.settings), 0.0)
+                hit = hit if script is None else script.as_placed(kind, script.parts(), languages)
             elif kind is not None:
-                hit = hit.as_placed(kind)
+                hit = hit.as_placed(kind, languages=languages)
             found[hit.chunk_id] = hit
     hits = [found[e.id] for e in part.excerpts if e.id in found]
     changed = sum(e.id in found and text_digest(found[e.id].text) != e.sha256 for e in part.excerpts)

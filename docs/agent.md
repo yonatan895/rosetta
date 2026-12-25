@@ -603,21 +603,23 @@ coding mode the key does nothing.
 
 | The message | Gets |
 |---|---|
-| asks for a new script, also beside code that it shall run or convert | guidance; when it is in one known language, also an approved script and an example |
+| asks for a new script, also beside code that it shall run or convert | guidance; when it names one or two of the four languages, also an approved script or an example for each |
 | holds code and asks for a change of it | guidance |
 | asks about a script that exists, or reports an error; also in doubt, for SPL, and for a change of code of an earlier turn | nothing |
 
 | Place, in this order | Taken from | At most |
 |---|---|---|
-| the site's guidance | documents with the product label `guidance` | 2 passages, those for the script's language first; those for another language are left out |
-| an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script, whole, and only with a cosine closeness of 0.7 or more |
-| an example from a manual | a passage whose form shows a script from its opening to its end | 1 passage |
+| the site's guidance | documents with the product label `guidance` | 2 passages, those for the script's language first, one for each of two; those for another language are left out |
+| an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script for each language, whole, and only with a cosine closeness of 0.7 or more |
+| an example from a manual | a passage whose form shows a script from its opening to its end | 1 passage; of two languages, only for one without an approved script |
 
 - *Room.* The places replace as many of the last excerpts as they have passages, so the prompt does not grow.
-- *The language* is the only one that the message names, in words or by its code. A job, a step or a proc counts as JCL, an exec
-  as REXX. It stays open when two are named, as in most conversions, when none is, and for a language without a folder, such as
-  COBOL. Then only guidance that names no language is placed. To leave the language open a name counts in any case, in the
-  plural and beside any sign.
+- *The language* is what the message names, in words or by its code. A job, a step or a proc counts as JCL, an exec as REXX. It stays
+  open when none is named, when three are, and for a language without a folder, such as COBOL. Then only guidance that names no
+  language is placed.
+- *Two languages* (proposed 2026-12-25), as in most conversions: both are served, the labels name them, and the model is told that
+  the request decides which is written. Their approved scripts share the room of one (12,000 characters, 8 passages); when both do not
+  fit, only the shorter is shown. As a second language a name counts in any case, in the plural and beside any sign.
 - *Known limits.* Names are counted, not understood: "REXX is no option. Write a script" is read as a request for REXX. An example whose
   lines the PDF reading tore apart is not taken, so there is often none for HLASM and JCL.
 - *A request with `product` or `version`* searches only documents with that label. Guidance and approved scripts have labels of their
@@ -631,7 +633,8 @@ coding mode the key does nothing.
   text must have the SHA-256 of the file it came from. The index loses most blank lines and blanks at line ends, so a script with
   these is not placed ([how to write one](install_and_ops.md#approved-scripts)).
 - *When one that was found is left out* the log says `approved script not placed (<reason>); passage <id>`. The reasons are `too long` (over
-  12,000 characters), `it has more than 8 passages in the index`, `no room among the excerpts`, `no room in the prompt` and
+  12,000 characters), `it has more than 8 passages in the index`, `no room beside the approved script in the other language`, `no room among the
+  excerpts`, `no room in the prompt` and
   `its text in the index does not equal the file; possible causes: ...`.
 - *Search.* An identifier in a request for a new script is a word and no filter ([retrieval](retrieval.md#script-requests)).
 - *Failure.* The read costs no model call and has 10 seconds (`EVIDENCE_TIMEOUT_S`). When it fails, the excerpts stay as they are
@@ -841,7 +844,8 @@ search or read. The budget of the stage divided by the rounds is the time that e
 | research mode, 30 s | 2 (default) / 6 | 15 s / 5 s |
 | tool research, 20 s | 6 (default) / 12 | 3.3 s / 1.6 s |
 
-So more rounds need more budget. Set the keys in one deploy: `ROUTE_TIMEOUT_S`, the deadline below it, then the budget.
+So more rounds need more budget. Raise `ROUTE_TIMEOUT_S` first, pass the [long answer check](deploy.md#long-answer-check), and
+set the deadline below it and the budget with the next deploy. Research mode without live tools can do it in one.
 
 - *Research mode:* deadline = budget + 90 (95 with rerank) + time for the answer. For the answer count 232 seconds, the longest that a
   model needed at medium effort. A budget of 900 needs a deadline of 1222 and a route of 1223; with rerank 5 more each.
@@ -1477,7 +1481,9 @@ A `manuals_search` passes the checks of a user's question and keeps the request'
 
 Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They work together like this:
 
-- Every call to a source counts: step 0, lists, refused and failed calls. Searches of the manuals count apart.
+- Every call to a source counts: step 0, lists, refused and failed calls. Two refusals count only in the total: one that the correction
+  of [ADR-0017 S22](adr/0017-tool-directed-research.md) makes good, and a search whose text the bridge cannot send. Searches of the manuals
+  count apart.
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.
@@ -1521,7 +1527,7 @@ Each is off by default; the link leads to its key, cost and check.
 
 - <a id="tool-research-without-excerpts"></a>**Without excerpts** (proposed; [key](deploy.md#tool-research-without-excerpts)). A question for which the manuals have nothing is researched live all the same. If a read brings text, the answer rests on it: `hits` and `citations` are empty and the state is `unverified_draft`, or `insufficient_evidence` when the model declines. If none does, the user gets the usual no-evidence text below the list of reads. A search that finds nothing is then not offered again, and the loop goes on.
 - **Text that counts** for this is the source's own. An empty member or list, or only a line that the agent, the bridge or a gateway added, does not count. A completed Splunk or line search without a result does, because that is its finding.
-- **Earlier reads** (proposed; [key](deploy.md#earlier-reads)). The planner sees which reads earlier answers of the chat state: source, tool, target, outcome and age, never their text. Only a line exactly as the agent writes it, whose target passes this request's checks, is listed. The list permits nothing. Not in it: searches of the manuals, job reads, general Splunk searches and failed GitLab reads. On an error the list is empty and the log says `earlier reads not listed (<type>)`.
+- **Earlier reads** (proposed; [key](deploy.md#earlier-reads)). The planner sees which reads earlier answers of the chat state: source, tool, target, outcome and age, never their text. Only a line exactly as the agent writes it, whose target passes this request's checks, is listed. The list permits nothing. Not in it: searches of the manuals, job reads, general Splunk searches, GitLab's searches and lists, and failed GitLab reads. On an error the list is empty and the log says `earlier reads not listed (<type>)`.
 - **Several reads per step** (proposed; [key](deploy.md#reads-per-step)). The model may also reply `{"reads": [{"tool": …, "args": …}, …]}`, and these reads run at the same time. A refused one is dropped and counted in `refused_reads`; the loop ends only when all are refused. For the whole agent process each source has a limit on the reads beside the first. A z/OS read keeps its place until the bridge has answered, even when nobody waits for it any more.
 - **Replan** ([key](deploy.md#tool-research-replan)). After a step that made no call (no valid action, or every read refused) the planner is told why and asked once more, but not twice in a row. Not after a trap, a failed planning call or a limit on steps or time.
 - **Guidance** ([key](deploy.md#tool-research-guidance)). The planner sees up to 8 names of the site that fit the question, and after a call that brought nothing what was wrong, with up to 3 close names. Up to 3 such corrections a turn keep the loop going, in place of Replan. When a data set could not be read, the answer names those that fit. The bridge still decides each read.
@@ -1715,7 +1721,8 @@ messages.
 ## HTTP/model fallback and lifecycle policy
 
 This section says which failed calls are made again, and how often. A new retry, fallback or time limit changes behaviour: it
-needs a bounded setting, a test and a line here.
+needs evidence for the failure that it answers, a bounded setting of its own, a test and a line here. Nothing is asked again once text
+of the answer was shown.
 
 | Operation | When it fails |
 |---|---|
@@ -1804,7 +1811,7 @@ The finished prompt is counted once in each round of cutting, normally one. `LLM
 | Value | Source |
 |---|---|
 | `tokenize` | `/tokenize` of the model server, with the template arguments of the answer |
-| `completion_usage` | the same request with `max_tokens: 1`; the count is `usage.prompt_tokens` of the reply. For a gateway without `/tokenize` |
+| `completion_usage` | the same request with `max_tokens: 1`; the count is `usage.prompt_tokens` of the reply. For a gateway without `/tokenize`. Both requests must reach the same replica of the model server, or it reads the prompt twice |
 | `auto` (default) | `/tokenize`; where that is not served, `completion_usage` |
 | `estimate` | the agent's own estimate; the server is never asked |
 
@@ -2107,7 +2114,7 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 | A user writes | What happens |
 |---|---|
-| `new rexx program on SYST`, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `new rexx program on SYST` or `new hlasm program on SYST`, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
 | `agree CODE on SYST` | the work begins |
 | `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
 | `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run |

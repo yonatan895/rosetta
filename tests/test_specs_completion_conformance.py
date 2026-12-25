@@ -26,7 +26,7 @@ def write_tracked(corpus, revision: int, parts: int = 20) -> None:
     with fitz.open() as pdf:
         pdf.new_page().insert_textbox(fitz.Rect(72, 72, 520, 760), text, fontsize=8)
         pdf.set_toc([[1, f"Part {p}", 1] for p in range(parts)])
-        pdf.save(corpus / TRACKED)
+        pdf.save(corpus / TRACKED, no_new_id=True)  # the same bytes in each process: the ids of the points follow from them
 
 
 class World:
@@ -296,7 +296,7 @@ def test_an_empty_revision_then_a_fixed_file_conforms_and_recovers(world):
 
     with fitz.open() as pdf:
         pdf.new_page()
-        pdf.save(world.corpus / TRACKED)
+        pdf.save(world.corpus / TRACKED, no_new_id=True)
     world.c.environment("edit to an empty document")
     assert world.run() == 1
     publish_state_path(world.progress, ALIAS).unlink()

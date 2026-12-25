@@ -15,11 +15,11 @@ from rosetta.agent.answer import _PASTED_CODE_RE, _hebrew_coding_words
 from rosetta.agent.script_order import (
     AFTER,
     LANGUAGE_WORDS,
+    SCRIPT_LANGUAGES,
     SEAM_RE,
     Ordered,
     ScriptLanguage,
     holds_code,
-    known,
     mentioned,
     named,
     ordered_thing,
@@ -34,10 +34,11 @@ from rosetta.retrieve.hebrew import has_hebrew
 
 
 class ScriptRequest(NamedTuple):
-    """'new': to be written. 'change': the message holds the code and asks for a change of it."""
+    """'new': to be written. 'change': the message holds the code and asks for a change of it. The language is the only one that the
+    message names; for a new script there can be two, and the message decides which is written, not this reader."""
 
     kind: Literal["new", "change"]
-    language: ScriptLanguage | None
+    languages: tuple[ScriptLanguage, ...]
 
 
 # ---- what is asked for -------------------------------------------------------------------------
@@ -128,16 +129,21 @@ def _own_languages(thing: str, rest: str = "") -> set[str]:
         {"JCL"} if _JCL_THING_RE.search(thing) else {"REXX"} if _EXEC_THING_RE.search(thing) else set())
 
 
-def _only_language(message: str, own: set[str], pasted: set[str]) -> ScriptLanguage | None:
-    """The one language that the message names: in its words or in 'own', that of what is ordered or changed. None for two,
-    'pasted' among them, whatever is said of them and however they are written, for one without a shelf and for one that the
-    words may rule out."""
+def _languages(message: str, own: set[str], pasted: set[str]) -> tuple[ScriptLanguage, ...]:
+    """The one or two languages that the message names: in its words, in 'own', those of what is ordered or changed, or by the code
+    in it. Of two the request decides, whatever it says of them. None for three and for one without a shelf; none for a single one
+    that is not named plainly or that the words may rule out."""
     text = prose(message)
     own = {*named(text), *own}  # not a job or an exec that is only mentioned, nor "ה-REXX שלנו" (our REXX)
     text = SEAM_RE.sub(" ", text)
     every = own | pasted | mentioned("\n".join([text, *_LABEL_RE.findall(message)])) | {
         *(["JCL"] if _JCL_RE.search(text) else []), *(["REXX"] if _EXEC_RE.search(text) else [])}
-    return known(own.pop()) if len(own) == len(every) == 1 and not _RULED_OUT_RE.search(text) else None
+    found = tuple(language for language in SCRIPT_LANGUAGES if language in every)
+    if len(found) != len(every) or len(found) > 2:
+        return ()
+    if len(found) == 2:  # in "a script that lists the jobs in class C" the C is a letter
+        return found if own or "C" not in found or "C" in named(text.upper()) else ()
+    return found if own and not _RULED_OUT_RE.search(text) else ()
 
 
 def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> ScriptRequest | None:
@@ -167,7 +173,7 @@ def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> Scrip
         not languages.isdisjoint(pasted) for languages in (_own_languages(part.words), set(named(part.other))) if languages)
     change = within or _CHANGE_RE.search(message) is not None
     # Code below a new script is what it works on: "a script that runs this" can be in any language.
-    language = _only_language(message, asked | pasted if change or order is None else asked, pasted)
+    languages = _languages(message, asked | pasted if change or order is None else asked, pasted)
     if not held or (asks and asked and asked.isdisjoint(pasted) and not within):
-        return ScriptRequest("new", language) if wanted else None
-    return ScriptRequest("change", language) if wanted or change else None
+        return ScriptRequest("new", languages) if wanted else None
+    return ScriptRequest("change", languages if len(languages) == 1 else ()) if wanted or change else None

@@ -97,7 +97,6 @@ SIGNING_CLOSURE = (
     'requirements.lock.txt',
     'scripts/__init__.py',
     'scripts/airgap/bootstrap.sh',
-    'scripts/airgap/charts_image.py',
     'scripts/airgap/check_app_ownership.py',
     'scripts/airgap/check_pod_images.py',
     'scripts/airgap/check_route_exposure.py',
@@ -174,7 +173,6 @@ SIGNING_IMPORT_DIRS = (
 )
 SIGNING_IMPORT_NAMES = (
     'allowlist',
-    'charts_image',
     'check_app_ownership',
     'config_file',
     'dependency_lock',

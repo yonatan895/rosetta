@@ -484,7 +484,7 @@ def no_end(system):
 
 
 def no_checker(system):
-    system.failing = "CHECK"
+    system.ends = {"CHECK": 12}
 
 
 NOT_TRIED = "not tried"
