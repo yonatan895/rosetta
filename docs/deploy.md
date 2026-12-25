@@ -6353,6 +6353,8 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 | `groups` | `ZOS_TOOL_GROUPS` | 1 to 8 Open WebUI groups that may use this connector; every admin role must be in every entry. All entries together name at most 8 different groups |
 | `user_secret`, `token_secret` | `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET` | a Secret of its own each; one that stands twice, or two that hold one password or one token, are refused |
 | `ftp.host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form`, `max_sessions` | the `ZOS_FTP_*` key of that name | as for a site with one system |
+| `connection` | | `ftp` (when left out) or `zosmf`: [over z/OSMF](#zosmf). The other connection's block may stay in the file and renders nothing |
+| `zosmf.host`, `host_ip`, `port`, `ca_file`, `code_page` | | for `connection: zosmf` |
 | `hints` | | up to 12, each a `name` (44 characters) and what the site `says` of it (160) |
 | `enabled` | | `false` leaves the connector out of the next deploy and touches no other |
 
@@ -6375,6 +6377,75 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
   Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
   pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
 - **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
+
+<a id="zosmf"></a>
+**Reading a system over z/OSMF instead of FTP** (proposed 2026-12-24,
+[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf)).
+z/OSMF is z/OS's own HTTPS service. Each entry of the [systems file](#systems-file) chooses its connection; left out it is `ftp`, and nothing changes.
+**It was built from IBM's books and tested only with a stand-in, never with a real z/OSMF.** So start with a test system and with the site check below.
+
+```yaml
+  test:
+    connection: zosmf          # ftp when left out: the one word to change, and to change back
+    zosmf:
+      host: syst.example.invalid
+      host_ip: 192.0.2.35
+      ca_file: zos-ca.pem
+    ftp: {...}                 # may stay for the way back; it renders nothing
+```
+
+| Field of `zosmf` | |
+|---|---|
+| `host` | the name in the server's certificate |
+| `host_ip` | the one IPv4 address that the network rule admits; may be left out when `host` is that address |
+| `port` | 443 when left out; the rule admits this port only, and no passive ports |
+| `ca_file` | the certificate authority as PEM. Required: the certificate and its name are always checked, and nothing turns that off |
+| `code_page` | the EBCDIC code page of texts, such as `IBM-1047`; left out, z/OSMF's own default |
+
+*Before you change the word.*
+1. The platform team starts z/OSMF with its REST services for data sets and files and for jobs, and gives name, address, port and authority.
+2. The security team permits the service user what IBM's z/OSMF configuration guide lists for these two services; for data sets that includes a TSO segment, because z/OSMF
+   reads them in a TSO address space of that user. Ask whether the user can then also log on at a terminal, and close that if so. Which data sets and jobs may be read stays decided by the
+   security product alone.
+3. The firewall admits the bridge to the new port. Leave the FTP rule until you no longer need the way back.
+4. Change the word, run `airgap:validate` and `airgap:deploy`. The names `rag-mcp-ftp-NAME`, the label and the Secret with its keys `ftp-user` and `ftp-password` stay.
+5. Run the site check once. It only reads, logs on once at most, and not at all while logons are stopped:
+
+```sh
+oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp-NAME -- python3 -m rosetta.mcp --site-probe \
+  --dataset 'LIBRARY(MEMBER)' --library LIBRARY --job-id JOBnnnnn --migrated A.MIGRATED.DATASET --receipt /tmp/receipt.jsonl
+```
+
+The receipt holds counts, closed words and the numbers of refused answers, never a name, a text or a password. `inconclusive` means: not named, or answered in a way the bridge does not know.
+
+| Check | What it proves |
+|---|---|
+| `zosmf.tls` | the certificate, before any password is sent |
+| `zosmf.token` | the one logon |
+| `zosmf.info` | that the token is taken, and which release answers |
+| `zosmf.entry`, `zosmf.read` | the data set is listed as on disk; its text can be read |
+| `zosmf.members` | the member list of the library |
+| `zosmf.recall_refused` | a migrated data set stays migrated when it is asked for. Ask the storage team to confirm it |
+| `zosmf.jobs`, `zosmf.spool` | the job, its files and its `JESMSGLG` |
+
+*What is the same.* Tools, limits, screening, frames, the audit tag and what users read. **One refused logon [stops all logons](#zos-logon-stop)** of the user: the bridge, the site check and both
+connections keep one count in the pod, and the check before a deploy also refuses a change of the connection while a refused password is unchanged. Nothing is recalled from migration or mounted from tape.
+
+*What differs.*
+- One logon serves all calls until z/OSMF ends its token; then the bridge logs on once more. FTP logs on for each call.
+- At most 4 calls are served at once by each connector, because z/OSMF reads data sets in TSO address spaces, of which z/OS admits few. Further calls wait as under [the session limit](#zos-session-cap).
+  The first read after a pause may be slow: the address space starts.
+- Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
+- A read of a library without a member ends as a failed request, not as "not found". A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
+- Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
+
+*When it does not work.* The log names an answer by numbers only:
+- `mcp bridge: the z/OSMF logon got no token: status=401 returnCode=8 reasonCode=28`: the password was refused. Reason 12: it has expired; 28: the user is revoked; others: password or permission. Go on as
+  under [the stop](#zos-logon-stop); do not try again first.
+- `mcp bridge: z/OSMF answer not understood: ...`: the bridge met an answer it does not know and said "failed" to the user, never "not found". Send the line to the maintainer: it holds no name.
+- `tls_error` in the site check: the authority in `ca_file` did not sign the certificate, or the name in it is not `host`. No password was sent.
+
+*The way back.* Write `connection: ftp`, or take the line out, and deploy.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,

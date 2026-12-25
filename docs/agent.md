@@ -4748,6 +4748,9 @@ trap queries stay on the manuals path.
   `--probe` runs a logon-free `AUTH TLS` connectivity probe without credentials;
   `--site-probe` runs the read-only ADR-0012 D8 site probe with one logon and
   prints a text-free JSON-lines receipt (`mcp/site_probe.py`, ADR-0012 D8(c)).
+  With `MCP_ZOS_BACKEND=zosmf` (proposed 2026-12-24) the bridge reads over z/OSMF instead
+  (`mcp/zosmf_backend.py`, `MCP_ZOSMF_HOST`, `_PORT`, `_CA_FILE`, `_CODE_PAGE`; [guide](deploy.md#zosmf)): always
+  verified TLS, one logon for all calls under the same breaker and count, and "z/OS" for "FTP" in its messages. The policy above it is the same code.
   Every session sets explicit passive mode (`ftp.set_pasv(True)`). HTTP mode
   offloads blocking FTP I/O via `asyncio.to_thread`, enforces bearer caller auth
   (`MCP_BRIDGE_AUTH_TOKEN`, except `GET /healthz` and `GET /readyz`), and stops logons after a

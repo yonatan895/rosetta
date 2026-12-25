@@ -327,6 +327,8 @@ src/rosetta/
     dataset_lines.py  # dataset_lines: the lines of one data set that hold a text, from a stream with a ceiling
     directory.py      # DirectoryBackend types and DIR listing parsers (member_list, dataset_list, dataset attributes)
     ftp_backend.py    # Default FTP/FTPS ZosBackend implementation (TYPE A, SITE pins, passive mode, name forms, FtpDirectory)
+    zosmf_backend.py  # z/OSMF ZosBackend implementation (HTTPS, one logon under the shared breaker, never a recall)
+    zosmf_probe.py    # Read-only site check of the z/OSMF connection
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery
     site_probe.py     # Read-only D8 FTP site probe
     mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)

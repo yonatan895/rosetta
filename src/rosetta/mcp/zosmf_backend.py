@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""The z/OSMF connection behind ``ZosBackend`` (ADR-0012 as amended, proposed 2026-12-25): reads only.
+"""The z/OSMF connection behind ``ZosBackend`` (ADR-0012 as amended, proposed 2026-12-24): reads only.
 
 z/OSMF is z/OS's own HTTPS service. One service user logs on once, at the authentication service, inside the
 logon breaker that the FTP connection uses too; every other request carries the token of that logon. The
