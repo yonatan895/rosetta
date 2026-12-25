@@ -210,7 +210,7 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         'jes_spool_read takes "job_id" (JOB and 5 to 7 digits, or J and 7 digits) and "ddname", '
         "which is JESMSGLG or JESYSMSG."
     ),
-    "system": (  # proposed 2026-12-24, only at a site with several z/OS systems
+    "system": (  # accepted 2026-12-25, only at a site with several z/OS systems
         'That request named no system, or one that is not listed above. Give "system", exactly one of those listed.'
     ),
     "unnamed_job": (

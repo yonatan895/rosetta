@@ -59,7 +59,7 @@ SHELF_CLOSENESS: Final = 0.7
 # counted: with every line 80 characters long that is 145 lines.
 SHELF_MAX_CHARS: Final = 12_000
 _SHELF_READ: Final = 8
-# Why a script is not placed (proposed 2026-12-24): the digest says that a text differs, never where.
+# Why a script is not placed (accepted 2026-12-25): the digest says that a text differs, never where.
 NOT_ITS_FILE: Final = (
     "its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text"
     " above the script, heading marks or repeated headings, no closed code block")

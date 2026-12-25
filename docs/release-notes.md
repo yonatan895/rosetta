@@ -4182,7 +4182,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 A z/OS job is not called absent when the search for it was refused (proposed 2026-12-24)
+## 2026-12-24 A z/OS job is not called absent when the search for it was refused
 
 For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and for `member_list`. No key is added.
 
@@ -4236,11 +4236,11 @@ Nothing is removed from the extension surface.
 - To see it: turn the key on, deploy, ask a question and a follow-up, rate the second answer Bad, then run the command.
 - **Exports:** an ordinary export leaves the chat messages out and says so; add `--with-replay` for a backup.
 - **Going back** to an earlier release: take the key out of `airgap.env` first. The store opens there as it is.
-- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment, proposed).
+- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment).
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 A data set that an earlier answer read can be read again (proposed 2026-12-24)
+## 2026-12-24 A data set that an earlier answer read can be read again
 
 For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security product alone decides which data sets are read. No key is added.
 

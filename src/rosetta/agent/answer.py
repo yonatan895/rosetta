@@ -1036,7 +1036,7 @@ TAIL_EXCERPT_NUMBERS = (
     "numbers do not replace the 'Citations:' section.\n"
 )
 
-# The first places of a request for a script (docs/agent.md#script-places, proposed 2026-12-24), by
+# The first places of a request for a script (docs/agent.md#script-places, accepted 2026-12-25), by
 # the kind of place, in their order: the name in the label above the excerpt and in the tail's one
 # line, and that line's sentence. Only for the kinds in the prompt; without one, no byte changes.
 SCRIPT_PLACE_TEXTS: dict[ScriptPlace, tuple[str, str]] = {

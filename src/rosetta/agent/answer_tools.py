@@ -272,7 +272,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "invalid_arguments": "the model asked for a read with arguments that are not permitted",
     "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
     "repeated_action": "the model asked for a read it had already made",
-    "system_not_known": "it is not known which z/OS system is meant",  # proposed 2026-12-24
+    "system_not_known": "it is not known which z/OS system is meant",  # accepted 2026-12-25
     "search_limit": "the limit on follow-up searches of the manuals was reached",
     "packed_cap": (
         "the limit on excerpts that follow-up searches of the manuals can add was reached"
