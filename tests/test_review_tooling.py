@@ -755,6 +755,20 @@ class TestCiUnitPartition(unittest.TestCase):
                                 self.assertFalse(proof["collect"]["passed"])
 
 
+    def test_a_test_that_hangs_ends_its_process_and_is_named_in_the_log(self):
+        """The rest of the shard is still reported; without a whole record there is no proof."""
+        with tempfile.TemporaryDirectory() as directory, patch("sys.stdout", new_callable=io.StringIO) as log:
+            root = pathlib.Path(directory)
+            self.coverage_tree(root, "import time\ndef test_a_waits():\n    time.sleep(60)\ndef test_b():\n    pass\n"
+                                     "def test_c():\n    pass\ndef test_d():\n    pass\n")
+            plugin = root / "tests/ci_shard.py"
+            plugin.write_text(plugin.read_text().replace("TEST_LIMIT_S = 240", "TEST_LIMIT_S = 1"))
+            code, proof = run_shard(root, sys.executable, 1, root / "result.xml", root, processes=2)
+            self.assertEqual((code, set(proof)), (1, {"schema_version", "shard", "collect"}))
+            self.assertIn("It ended inside this test: tests/test_sample.py::test_a_waits", log.getvalue())
+            self.assertIn("in test_a_waits", log.getvalue())  # its stack
+            self.assertEqual(len(list(ET.parse(root / "result.xml").iter("testcase"))), 1)
+
     def test_shards_cover_each_selected_case_once_and_preserve_failure(self):
 
         with tempfile.TemporaryDirectory() as td:
@@ -863,7 +877,8 @@ class TestCiUnitPartition(unittest.TestCase):
                     out = root / f"out-{shard}"
                     out.mkdir()
                     xml = out / "result.xml"
-                    options = ({"durations": pathlib.Path("tests/unit-durations.json")} if balanced else {})
+                    # The round-robin shards run in two processes each: the proof is the same as from one.
+                    options = ({"durations": pathlib.Path("tests/unit-durations.json")} if balanced else {"processes": 2})
                     code, proof = run_shard(root, sys.executable, shard, xml, out, shards=4, **options)
                     self.assertEqual(code, 0)
                     record = validate(proof, shard, xml.read_bytes(), input_hashes(root), shards=4)
