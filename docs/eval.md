@@ -70,7 +70,7 @@ compares the scores with a recorded baseline.
 | `--golden`, `--check PATH`, `--update-baseline PATH` | other files |
 | `--check`, `--no-check` | require the gate; measure only |
 | `--update-baseline` | records; refused after a failed query or on an index that cannot be served |
-| `--label-draft` with `--docs` | drafts rows for a person to edit ([section 7](#7-golden-corpus-discipline)) |
+| `--label-draft` with `--docs` (task `eval:draft`) | drafts rows for a person to edit ([section 7](#7-golden-corpus-discipline)) |
 
 **Exit codes:** 0 gate passed, or none asked for; 1 regression or failed query; 2 the gate could not be applied
 or the call was refused. `gate.status` in the report says `passed`, `failed`, `skipped` or `not_requested`.
@@ -167,7 +167,7 @@ two runs ask the same rows.
   authority.
 - HTTP errors, broken responses, answers searched by words alone (`word_search_only`) and answers whose
   reranker failed (`rerank_failed`) are **error rows**: they do not measure the configuration under test.
-- Every golden row expects `accepted` (answer) or `insufficient_evidence` (abstain); exceptions stand with a
+- Every dev row expects `accepted` (answer) or `insufficient_evidence` (abstain); exceptions stand with a
   note in `EXPECTED_STATE_OVERRIDES` of `scripts/build_golden_corpus.py`. The set states the requirement, not
   what the agent happens to do.
 
@@ -179,6 +179,7 @@ two runs ask the same rows.
 - `false_refusal_rate`: answer rows that declined. `unsafe_answer_rate`: trap rows that failed for any
   reason, also a missing gold string.
 - `inferred_citations`, `by_verification_state`, `state_mismatches`, `by_class` and `by_failure` count.
+- `turn_split` (summary line "turn time") says where a turn's time went. Runs over HTTP lack it.
 
 **Comparing two runs.** The evaluator sends temperature 0; users get `LLM_TEMPERATURE` (0.2). Compare single
 runs at 0, or repeat the changed rows at least three times with `--temperature 0.2` and compare the
@@ -296,9 +297,9 @@ characters. The export carries that share only as a range (`0`, `<0.05`, `<0.2`,
 or transcript. `gold_retrieved` and the citation rates use a search for the typed question in every arm. Diagrams
 and photos are not measured.
 
-Turn images on at a site only when `probe_gateway.py --probe-image` passes there, the `image+ask` pass rate on
-`message_id` rows is within a margin of the `text` arm that the maintainer sets, and both arms' reading errors are
-reported beside it.
+Recommended before images are turned on at a site: `probe_gateway.py --probe-image` passes there, the `image+ask`
+pass rate on `message_id` rows is within a margin of the `text` arm that the maintainer sets, and both arms'
+reading errors are reported beside it.
 
 <a id="at-a-site"></a>
 ### At a site (before/after an upgrade)
@@ -522,6 +523,7 @@ release default. One passage per question favours shallow depth.
 **A comparison** asks every row (`SITE_EVAL_ROWS`) three times at temperature 0: `base-1` with the
 serving configuration, `candidate` with the arm's keys, and `base-2` with the serving configuration
 again, which shows how much answers differ anyway. Without an arm only the two baseline runs are asked.
+
 Each run is an agent process of its own inside the pod, without feedback, metrics, traces, z/OS reads
 or tool research. A comparison belongs to one release, index build, model, set of settings and row
 count; a change of any of them closes it without a result.
@@ -998,15 +1000,16 @@ What the question sets are, who may read them, and how they change.
 
 - **The holdout guards against regressions and is not independent:** 71 of its 76 rows informed shipped choices
   ([audit](records/2026-10-21-holdout-contamination-audit.md)). Independent proof is [section 11](#release-acceptance).
-- **Both sets are frozen by a `.sha256` file.** `scripts/build_golden_corpus.py` makes them from
-  `evals/expert_golden_seed.jsonl` and a live collection. It also rewrites the holdout: run it in a scratch
-  checkout and compare only the holdout's digest.
+- **Both sets have a `.sha256` file**: the gate refuses a changed dev set, every reader a changed holdout.
+  `scripts/build_golden_corpus.py` makes them from `evals/expert_golden_seed.jsonl` and a live collection. It also
+  rewrites the holdout: run it in a scratch checkout and compare only the holdout's digest.
 - **To change them:** rebuild, get zero `FAIL` from `eval:verify-golden`, then commit sets, digests and new
   baselines together, in a pull request of their own.
 - `eval:verify-golden` checks every expectation against the running collection: documents, headings, pages, message
   ids, traps and duplicate questions. Weak traps only warn; `scripts/verify_golden.py --strict` also fails on missing
   labels and on thin classes.
-- Every row states the `expected_verification_state` it requires ([section 5](#answer-eval)).
+- Dev rows state the `expected_verification_state` they require ([section 5](#answer-eval)); the holdout gets that
+  field when it is frozen anew.
 
 ### 7.1 Generated gold candidates
 
@@ -1056,9 +1059,10 @@ python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --ou
 
 **Using them.** Rows carry the source chunk and its section (`gold_chunk_ids`), so `eval_retrieval.py` and
 `replay_sweep.py` also score by chunk and section, split by word overlap (`low` below 0.3, `high` from 0.6). Report by
-that split: a question that repeats its passage favours word search. `replay_sweep.py --attribute` sorts each row at
-the cuts 16/5, 8/3 and 32/5 (hits / per document): `hit`, `a` a sibling chunk was served, `b` found but cut off, `c`
-not found. Before you decide with such a set, check that it can lose and that it reproduces a known direction.
+that split: a question that repeats its passage favours word search.
+
+`replay_sweep.py --attribute` sorts each row at the cuts 16/5, 8/3 and 32/5 (hits / per document): `hit`, `a` a
+sibling chunk was served, `b` found but cut off, `c` not found. Before you decide with such a set, check that it can lose and that it reproduces a known direction.
 
 <a id="benchmarks"></a>
 ## 8. Benchmarks (`benchmark.py`, `loadtest.py`)
