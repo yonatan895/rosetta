@@ -2092,6 +2092,9 @@ def test_classify_query_complexity():
 
 CODING_REQUESTS = [
     "Write a REXX exec that lists the members of a PDS",
+    "I need job steps that copy a file and end with 4 if it is empty",
+    "Update this exec\n/* REXX */\nsay 1",
+    "Add a step to this job\n//S1 EXEC PGM=IEFBR14",
     "write me a JCL job to copy a sequential data set with IEBGENER",
     "Generate an HLASM program that issues a WTO",
     "Can you create a cataloged PROC for the nightly backup?",
@@ -2142,7 +2145,7 @@ CODING_REQUESTS = [
     "DFSORT control cards: keep only records with an A in column 1",
     "Would you mind building us a macro in assembler that sets up a save area?",
     "Extend this so that it also prints the total and ends with 4 if there is none:\n/* REXX */\nsay 1",
-    "I need a REXX that reads DD INPUT and prints how often S0C7 and S0C4 occur, one argument for the job name",
+    "I need a REXX that reads DD INPUT and prints how often S0C7 and S0C4 occur, return code 4 if none does",
     # ... or when the code below says it.
     "I need this in REXX\n//S1 EXEC PGM=IEFBR14",
     "I need a REXX exec out of this job\n//S1 EXEC PGM=IEFBR14",
@@ -2217,6 +2220,19 @@ NON_CODING_REQUESTS = [
     "We need the job below in a REXX library\n//S1 EXEC PGM=IEFBR14",
     "Is this in REXX too?\n//S1 EXEC PGM=IEFBR14",
     "I need a REXX that reads the job log. Which function gives the return code?",
+    # A verb that works on a job is no order, whatever stands beside it; its own imperative says nothing about a script.
+    "Hold a job in the input queue",
+    "Purge a job from the output queue",
+    "Move a job to another node",
+    "Guard a proc with a RACF profile",
+    "Call an exec from a CLIST",
+    "Omit a step with the COND parameter",
+    "Bind a C program with a side deck",
+    "Free a job that waits for a tape",
+    # Steps and a procedure for a person.
+    "I need steps to rebuild a broken catalog",
+    "Give me the steps for adding a page data set, it must stay online",
+    "We need a procedure to move a volume that holds system data",
     # A fenced console message is not code: the message-id rule holds.
     "Why do I get this?\n```\nIEF453I MYJOB - JOB FAILED - JCL ERROR\n```",
 ]

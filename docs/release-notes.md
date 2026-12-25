@@ -4139,18 +4139,20 @@ Nothing is removed from the extension surface.
 
 - "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Metal C function int f(...) that
   ...", "REXX: a small exec that ..." and "Sort this by column 1. JCL please." were not. They are now, in the chat and in
-  `/v1/answer`. The verb no longer matters: the message must name a new script, say what it must do, and ask nothing.
+  `/v1/answer`. The message must order a new script, say what it must do, and ask nothing.
 - What changes for such a message: it gets the instructions for code, as "Write a ..." does, so the answer has another style. The
   settings for hard questions apply to it too (`LLM_REASONING_EFFORT_COMPLEX` and the like); by default they are the same as for any
   other question. Where the script check is on, it checks these answers too. No instruction text changed.
 - A question stays a question: "Do I need JCL to define a GDG base?", "JCL to COBOL symbol passing". So does a report: "JCL to sort a
   file ends with ICE046A", "Our exec reads DD INPUT and returns 8". Beside a message identifier or a completion code the message must
   say more of what the script does; "Write a ..." does not have to.
-- Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"), and
-  "how about a REXX that ...". Start with "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that
+- An instruction to an operator stays a question too: "Delete a job from the output queue", "I need steps to recover a catalog".
+- Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
+  "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that
   runs every night to be moved".
 - Where the first places of a request for a script are on: code of another language below the order no longer decides. "Write a REXX
-  exec that submits this job", "Write this in REXX" and "our job as a REXX exec" get the places for REXX, not for JCL. "Write
+  exec that submits this job", "Write this in REXX" and "our job as a REXX exec" get the places for REXX, not for JCL. "Convert this
+  exec to a job" gets those for JCL, and a language that the message rules out ("not in JCL") never decides. "Write
   another step in this exec" is a change of the exec. With code below, "I need this in REXX" is a request for a script too.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,

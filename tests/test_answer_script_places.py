@@ -4,13 +4,15 @@ in-memory collection, through the resources that serve them."""
 from __future__ import annotations
 
 import logging
+import re
+import time
 from pathlib import Path
 
 import pytest
 from qdrant_client import models
 from qdrant_client.async_qdrant_client import AsyncQdrantClient
 
-from rosetta.agent import script_places, script_request
+from rosetta.agent import script_order, script_places, script_request
 from rosetta.agent.answer import EXCERPT_CLOSE, EXCERPT_OPEN, build_messages, priced_excerpt_tokens
 from rosetta.agent.answer_core import (
     AnswerCoreInput,
@@ -186,11 +188,13 @@ _ENTRY = "COPYIT   CSECT\n         STM   14,12,12(13)\n         LR    12,15"
 @pytest.mark.anyio
 @pytest.mark.parametrize(("language", "body", "said"), [
     ("jcl", "\n".join(_LINES["jcl"](n) for n in range(1, 200)), "too long"),
+    ("jcl", _JOB + "\n```\n" + "".join(f"\n## Part {n}\n\nNote {n}.\n" for n in range(9)) + "\n```\nend",
+     "it has more than 8 passages in the index"),
     ("jcl", "//S1 EXEC PGM=SORT\n//SYSIN DD *\n* by name\n\n  SORT FIELDS=(1,8,CH,A)\n/*", _UNPROVEN),
     ("jcl", "//S1 EXEC PGM=A\n//SYSUT1 DD *\nFIRST\n\n\nFOURTH\n/*", _UNPROVEN),
     ("hlasm", f"{_ENTRY}\n\n         MYIO  OPEN\n         BR    14", _UNPROVEN),
     ("rexx", "/* REXX */\nif a then\n\n  say 'a'\nexit 0", _UNPROVEN),
-], ids=["over-the-limit", "a-control-statement-moved", "empty-records-lost", "a-macro-call-moved", "an-indent-lost"])
+], ids=["over-the-limit", "many-short-passages", "a-control-statement-moved", "empty-records-lost", "a-macro-call-moved", "an-indent-lost"])
 async def test_an_approved_script_that_is_not_shown_to_be_its_file_is_left_out_and_logged(tmp_path, caplog, language, body, said):
     asked = _ASKS[language]
     _, points = _approved(tmp_path, body, language, asked=asked)
@@ -454,7 +458,44 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     (f"שכתב את הצעד האחרון ב-JCL הזה\n{_JOB}", ScriptRequest("change", "JCL")),
     (f"כתוב תוכנית שמריצה JCL\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
     ("Add a step to this exec that prints the date\n/* REXX */\nsay 1", ScriptRequest("change", "REXX")),
+    # The target is a kind of code: a job, a step and a proc are JCL, an exec is REXX.
+    (f"Turn this exec into a batch job\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
+    (f"Rewrite this as a job step\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
+    (f"Convert the job below to an exec\n{_JOB}", ScriptRequest("new", "REXX")),
+    (f"Make this job a proc\n{_JOB}", ScriptRequest("change", "JCL")),
+    (f"תהפוך את הסקריפט הזה לג'וב\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
+    (f"Change this job from class A to C\n{_JOB}", ScriptRequest("change", "JCL")),
+    (f"אני רוצה להמיר את ה-JCL הזה ל-REXX\n{_JOB}", ScriptRequest("new", "REXX")),
+    (f"Rewrite in C\n{_PASTED_EXEC}", ScriptRequest("new", "C")),
+    # A language that is ruled out is never the one.
+    ("Not JCL: write a REXX exec that copies a file", ScriptRequest("new", "REXX")),
+    ("Write a script that copies a file, not in REXX or JCL", ScriptRequest("new", None)),
+    ("I do not know REXX, write a script that copies a file", ScriptRequest("new", None)),
+    ("Write a script, not JCL but REXX, that copies a file", ScriptRequest("new", "REXX")),
+    (f"Convert this exec, but not to JCL\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
+    ("לא JCL, תכתוב REXX שמעתיק קובץ", ScriptRequest("new", "REXX")),
+    ("אני לא רוצה JCL, תכתוב REXX שמעתיק קובץ", ScriptRequest("new", "REXX")),
+    ("כתוב סקריפט בלי REXX שמעתיק קובץ", ScriptRequest("new", None)),
     ("A small C program for batch: it reads DD INPUT and prints each line. Return code 8 if it is empty.", ScriptRequest("new", "C")),
 ])
 def test_a_message_asks_for_a_new_script_a_change_or_neither(asked, wanted):
     assert script_request.script_request(asked, _HEBREW) == wanted
+
+
+def test_the_time_of_every_pattern_grows_with_the_length_of_the_message():
+    def seconds(pattern: re.Pattern[str], text: str) -> float:
+        # A pattern that begins as a sentence does is only matched at the start of one.
+        anchored = pattern.pattern.startswith(tuple(
+            group + lead for group in ("", "(?:") for lead in (script_order._LEAD, script_order._HE_LEAD)))
+        read, best = pattern.match if anchored else pattern.search, 9.0
+        for _ in range(3):
+            start = time.process_time()
+            read(text)
+            best = min(best, time.process_time() - start)
+        return best
+
+    patterns = {name: value for module in (script_order, script_request) for name, value in vars(module).items()
+                if isinstance(value, re.Pattern)}
+    slow = [(name, unit) for name, pattern in patterns.items() for unit in ("\n", " ", "\t", " \n", "a", "א", "not a ", "write a ")
+            if seconds(pattern, unit * (16_000 // len(unit))) > 8 * seconds(pattern, unit * (4_000 // len(unit))) + 0.02]
+    assert len(patterns) > 30 and slow == []

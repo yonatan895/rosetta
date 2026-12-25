@@ -1067,22 +1067,25 @@ code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id r
 the same day) needs none of these verbs. A message is one when three things hold:
 
 1. *It names a new thing to be made*: a language or a kind of code ("a job", "an exec", "HLASM subroutine", "DFSORT control
-   cards"), not "the", "my" or "our" one. It stands where an order stands: after a want ("I need", "we could use", "looking for") or after any
-   verb at the start of a sentence, also after "can you"; as the opening words ("REXX: ...", "Metal C function int f(...)"); or
-   alone in a sentence ("JCL and control statements please"). The verbs that make something are not listed. Those that ask, operate or
-   suppose are ("explain", "submit", "assume"). A program or a function counts only when the message names one of
-   the languages; a program in another language is no order.
+   cards"), not "the", "my" or "our" one. It stands where an order stands: after a want ("I need", "we could use", "looking for") or after a
+   verb that makes something ("create", "build", "prepare") at the start of a sentence, also after "can you"; as the opening words
+   ("REXX: ...", "Metal C function int f(...)"); or alone in a sentence ("JCL and control statements please"). Any other verb works on
+   a job that is there: "Delete a job from the output queue" is a lookup. A program or a function counts only when the message names one
+   of the languages; a program in another language is no order. "Steps" and "a procedure" count only as "job steps", "a cataloged
+   procedure" or with a language: "I need steps to recover a catalog" is a lookup.
 2. *It says what the thing must do.* The kinds of marks are counted: what it does or is for, return codes, conditions, columns and lengths,
-   DD names, arguments, data set names, a C prototype, attributes such as reentrant, a demand ("must", "please", "no ...") and a further
-   imperative. A want needs one; opening words and a language alone need two, and opening words also a colon, a comma, a demand or a
+   DD names, data set names, a C prototype, attributes such as reentrant, a demand ("must", "please", "no ...") and an
+   imperative other than the verb of the order. A want or a verb needs one; opening words and a language alone need two, and opening words also a colon, a comma, a demand or a
    prototype, because "REXX that reads SYSIN leaves out a line" is a report. "JCL to sort a file" needs no second mark.
 3. *It asks nothing.* One question anywhere makes it a lookup, with or without its sign ("..., is this true"). "Could you write ..."
    orders.
 
-Beside a message identifier or a completion code three kinds of marks are needed: a few words are a report. With code in the message,
-an imperative about it with two kinds of marks is a request too ("Extend this exec so that it ends with 4 if there is no input"), and so
-is a want or an imperative for that code in one of the four languages ("I need this in REXX"). The rule reads
-words, not meaning. It misses an order that never names the thing ("same idea, but run REPORT when UPDATE ends with 4")
+Beside a message identifier or a completion code three kinds of marks are needed: a few words are a report. With code in the message
+and neither of these, no mark is needed: the code says what it must do. Then an order, an imperative that changes the code ("Update this
+exec"), a new part of it ("Add a step to this job") and a want or an imperative for it in one of the four languages ("I need this in REXX")
+are requests. The rule reads
+words, not meaning. It misses an order that never names the thing ("same idea, but run REPORT when UPDATE ends with 4") and one with
+another verb and no code ("My job has the step LOAD. Add a step that ..."),
 and takes a want about something that exists ("we need a job that runs every night to be moved") for an order. In other doubt
 the message is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always recognised. The
 [first places](#script-places) use the same reader. Pure words, one pass, no model call.
@@ -1639,8 +1642,9 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 
   In doubt it is the last row. A follow-up that only changes the code already in the chat is searched as before.
 - *The language* is that of the script to be written: the target of a conversion, else the one named with the thing that is
-  ordered ("a REXX exec that submits JCL" is REXX), else the only one in the message. A job, a step or a procedure that is ordered
-  is JCL; the word "job" elsewhere is not. For two languages without a target, and for one without a folder (COBOL, PL/I, CLIST),
+  ordered ("a REXX exec that submits JCL" is REXX), else the only one in the message. A job, a step or a proc that is ordered
+  is JCL, also as the target of a conversion, where an exec is REXX ("Convert this exec to a job" is JCL); the word "job" elsewhere is not.
+  A language that the message rules out ("not in JCL", "I do not want REXX", `בלי JCL`) is never the one. For two languages without a target, and for one without a folder (COBOL, PL/I, CLIST),
   there is no approved script and no example, and of the guidance only what names no language.
 - *Code in the message* never replaces the language that the words order: "Write a REXX exec that submits this JCL" with a job
   below it asks for a new REXX exec. So does "Write this in REXX", "our job as a REXX exec" or "make this a REXX exec": what is
@@ -1665,9 +1669,10 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   request's product and version bound the places like every search.
 - *An approved script is given whole or not at all.* Ingest splits a document of more than about 3,500 characters into passages that
   repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it. It is not placed when the
-  document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with its title), when it is not shown to be the
+  document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with its title) or more than 8 passages, when it is not shown to be the
   text of its file, or when the excerpts or the prompt have no room for it. Then one warning says so:
   `approved script not placed (<reason>); passage <id>`, with the reason `too long`,
+  `it has more than 8 passages in the index` (proposed 2026-12-24; also a short document with many headings),
   `its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block`
   (proposed 2026-12-24), `no room among the excerpts` or `no room in the prompt`.
 - *Shown to be the text of its file.* Every passage has the SHA-256 of the file it was read from (`sha256`). The program puts back what

@@ -4028,7 +4028,7 @@ variable: manifests, release values, the output of validate and deploy, and ever
   example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
 - **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
   script may follow. Put only scripts on the shelf that a
-  reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 12,000 characters with
+  reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
   its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
   comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
   keep them, and a script is sent only when its text is shown to be that of the file you added. When a script

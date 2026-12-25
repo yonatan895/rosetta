@@ -201,7 +201,10 @@ async def _whole_script(
     ordered = (reading_order(revision, records) if more is None else None) or []
     passages = [hit_from_payload(str(r.id), r.payload or {}, point.score) for r in ordered]
     joined = _joined(passages) if passages else None
-    if more is not None or (joined is not None and len(joined) > SHELF_MAX_CHARS):
+    if more is not None:
+        _not_placed(f"it has more than {_SHELF_READ} passages in the index", str(point.id))
+        return None
+    if joined is not None and len(joined) > SHELF_MAX_CHARS:
         _not_placed("too long", str(point.id))
         return None
     text = joined and _proven(joined, passages, str((ordered[0].payload or {}).get("sha256")))

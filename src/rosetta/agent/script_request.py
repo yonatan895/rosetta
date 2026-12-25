@@ -14,15 +14,13 @@ from typing import Final, Literal, NamedTuple
 from rosetta.agent.answer import _PASTED_CODE_RE, _hebrew_coding_words
 from rosetta.agent.script_order import (
     AFTER,
-    BEFORE,
-    LANGUAGE,
     LANGUAGE_WORDS,
-    Existing,
     Ordered,
     ScriptLanguage,
     holds_code,
     known,
     named,
+    not_ruled_out,
     ordered_thing,
     orders_a_script,
     part_of_code,
@@ -45,15 +43,6 @@ _CLAUSE: Final = (
     r"(?:^|[.!?:;]\s+|\n)[ \t]*(?:(?i:hi|hello|please|pls|ok|okay|now|then|so|and|also|next|thanks)\b[\s,]*){0,3}"
     r"(?i:(?:can|could|would|will)\s+you\s+(?:please\s+|kindly\s+)?|(?:i|we)(?:['’]d|\s+would)\s+like\s+you\s+to\s+"
     r"|(?:i|we)\s+(?:want|need)\s+you\s+to\s+|help\s+me\s+(?:to\s+)?)?")
-_WORD: Final = (
-    r"(?:(?!(?i:of|this|these|that|my|our|your|their|the|about|for|why|how|what|which|whether|in|on|with|from|to|and|or"
-    r"|down|again)\b)[\w/+\#-]+\s+)")
-_CONVERT_RE: Final = re.compile(
-    _CLAUSE + r"(?i:convert|translate|port|turn|rewrite|migrate|transform|change)\b(?P<from>[^.?!\n]{0,160}?)"
-    r"\b(?i:to|into|as|in)\s+(?:(?i:an?)\s+)?" + _WORD + r"{0,3}?(?=" + BEFORE + LANGUAGE + AFTER + r")", re.MULTILINE)
-_HE_CONVERT_RE: Final = re.compile(
-    r"(?<![א-ת])(?:המר|המירי|המירו|להמיר|תמיר|תמירי|תרגם|תרגמי|תרגמו|לתרגם|תתרגם|שכתב|שכתבי|לשכתב|תשכתב)(?![א-ת])"
-    r"(?P<from>[^.?!\n]{0,160}?)(?<![א-ת])[לב][-־]?\s?(?=" + LANGUAGE + AFTER + r"(?!\s+(?:הזה|הזאת|הזו|שלי|שלנו)))")
 _CHANGE_RE: Final = re.compile(
     _CLAUSE + r"(?i:change|modify|rewrite|refactor|extend|adapt|update|simplify|restructure|convert|turn|write|create|make)\s+"
     r"(?:(?i:me)\s+)?(?:(?i:an?|another)\s+(?:(?i:new)\s+)?(?i:version)\s+(?i:of)\s+)?"
@@ -88,7 +77,7 @@ def _pasted_language(message: str) -> ScriptLanguage | None:
         return known(languages[0])
     if re.search(r"(?i)/\*\s*rexx\b", message):
         return "REXX"
-    if re.search(r"(?m)^\s*#include\s*[<\"]", message):
+    if re.search(r"(?m)^[ \t]*#include[ \t]*[<\"]", message):
         return "C"
     return "HLASM" if re.search(r"(?im)^\S*[ \t]+csect\b", message) else None
 
@@ -132,13 +121,6 @@ def _ordered_languages(order: Ordered) -> set[str]:
     return set(languages)
 
 
-def _target(message: str, hebrew: bool) -> Existing | None:
-    """What is to be put into a language, and that language: a conversion, or existing code written again."""
-    if match := _CONVERT_RE.search(message) or _HE_CONVERT_RE.search(message):
-        return Existing(match.group("from"), match.lastgroup or "")
-    return remade(message, hebrew)
-
-
 def _is_part(message: str, pasted: ScriptLanguage | None) -> bool:
     """Whether the message wants a new part of the code in it: "a step in this exec", not "a step in our job
     that runs this exec", and not a part in another language."""
@@ -153,11 +135,11 @@ def written_language(message: str, hebrew: bool = False) -> ScriptLanguage | Non
     """The language of what is to be written: the target of a conversion, else the one named with the thing
     that is ordered (a job, a step or a procedure is JCL), else the only one the message names. None for two
     without a target and for a language without a shelf."""
-    if target := _target(message, hebrew):
+    if target := remade(message, hebrew):
         return known(target.other)
     order = ordered_thing(message, hebrew)
     languages = _ordered_languages(order) if order else set()
-    languages = languages or set(named(message))
+    languages = languages or set(named(not_ruled_out(message)))
     return known(languages.pop()) if len(languages) == 1 else None
 
 
@@ -178,7 +160,7 @@ def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> Scrip
             return None
         wanted = wanted or produce
     language = written_language(message, hebrew)
-    target = _target(message, hebrew)
+    target = remade(message, hebrew)
     held = _holds_code(message)
     pasted = _pasted_language(message) if held else None
     if target is not None and target.other not in (named(target.words) or [pasted or ""]):
