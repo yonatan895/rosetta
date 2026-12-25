@@ -2742,7 +2742,6 @@ def main(argv: list[str] | None = None) -> int:
             require_no_retired_keys(os.environ)
             print("\n".join(qdrant_sizing(os.environ)))
             return 0
-            return 0
         validate_operator_booleans(os.environ)
         network_policy(os.environ)
         feedback_config(os.environ)

@@ -2163,6 +2163,8 @@ def test_the_unit_job_loads_exactly_the_github_producer_plugins(tmp_path, shell,
     if variant in EXTRA_PLUGINS:
         (tmp_path / 'extra_plugin.py').write_text('')
         line = line.replace('-p plugin_probe', f'-p plugin_probe -p {EXTRA_PLUGINS[variant][0]}')
+    if variant != 'job':
+        line += ' tests/test_budget.py'  # The job itself collects the whole tree; a mutation shows on any file.
     steps = unit_steps(line)
     if variant == 'autoload left on':
         steps = steps.replace(AUTOLOAD_OFF + '\n', '')

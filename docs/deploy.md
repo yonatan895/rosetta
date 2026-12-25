@@ -7018,7 +7018,7 @@ else follows from the entry.
 - **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, with its
   [birth fields](#key-birth-rule) and, when it waits for another key, `acts_with`, read from the code that uses it. Then run
   `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
-  `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
+  `OPERATOR_ENV_KEYS` list, the example block and the chart schema's `tunables` subtree
   (`--check` fails when any of them drifts; the generated regions are never edited by hand),
   and `.venv/bin/python scripts/extension_surface.py --write` (a `--check` drift line names
   the generator to run). `tests/test_tunables_registry.py` proves every entry from the

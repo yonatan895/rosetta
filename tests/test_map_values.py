@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.helpers_airgap import run_main
+
 REPO = Path(__file__).resolve().parent.parent
 MAPPER = REPO / "scripts" / "airgap" / "map_values.py"
 CHART = REPO / "charts" / "rosetta"
@@ -123,11 +125,7 @@ def mapper_env(monkeypatch):
 
     def run_mapper(*argv):
         out = Path(tempfile.mkdtemp()) / "release-values.yaml"
-        r = subprocess.run(
-            ["python3", str(MAPPER), "--out", str(out), *argv],
-            capture_output=True, text=True, cwd=REPO, check=False,
-        )
-        return r, out
+        return run_main("map_values.py", "--out", str(out), *argv, env=os.environ), out
 
     return run_mapper
 
