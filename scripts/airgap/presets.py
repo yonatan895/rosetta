@@ -19,7 +19,7 @@ import sys
 from collections.abc import Mapping
 
 SELECT_KEY = "SETTINGS_PRESET"
-# Each list is written out in full, so that a release's defaults report names every change in it. A list
+# Each list is written out in full, so that a release's defaults report shows a change in it. A list
 # changes only with the maintainer's approval, a line in the release notes and the table in docs/deploy.md.
 # tests/test_tunables_registry.py holds what may stand here.
 PRESETS: dict[str, dict[str, str]] = {

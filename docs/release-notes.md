@@ -4292,8 +4292,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-25 One line for five measured search and reading settings, off by default (proposed 2026-12-24)
 
-- **New, optional: `SETTINGS_PRESET`** in `airgap.env`, `recommended` or `deep-reading`. It gives five keys that you already know the values
-  that were measured together. `deep-reading` reads up to twice as much further text ([keys, values and the shipped ones](deploy.md#settings-preset)).
+- **New, optional: `SETTINGS_PRESET`** in `airgap.env`, `recommended` or `deep-reading`. It sets five existing keys to values that were
+  measured together. `deep-reading` reads up to twice as much further text ([keys, values and the shipped ones](deploy.md#settings-preset)).
 - **You do nothing if you do not want it.** Without the line every rendered object and every prompt is as before.
 - **What it brings:** on our test questions more of the facts that an answer needs reach the model. The answers themselves were not measured.
   The prompt gets longer, so the first word can come later.

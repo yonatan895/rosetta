@@ -6822,18 +6822,19 @@ list of search and reading settings that were measured together. Unset, the rele
 
 | Key | What it decides | as shipped | `recommended` | `deep-reading` |
 |---|---|---|---|---|
-| `RETRIEVE_IDENTIFIER_FILL_ENABLED` | whether places that the exact hits of an identifier question leave free are filled | `false` | `true` | `true` |
+| `RETRIEVE_IDENTIFIER_FILL_ENABLED` | for a question that names an identifier: whether places that its exact hits leave free are filled | `false` | `true` | `true` |
 | `RETRIEVE_MAX_CHUNKS_PER_DOC` | how many hits one manual may hold | `5` | `10` | `10` |
 | `RETRIEVE_SPLIT_MERGE` | how the two sides of a comparison become one list | `by_document` | `by_evidence` | `by_evidence` |
 | `ANSWER_SELECT_CANDIDATES` | how many passages the model chooses from | `40` | `80` | `80` |
 | `ANSWER_NEAR_TOKENS` | how much further text around the hits an answer reads, in tokens | `0` | `6000` | `12000` |
 
 - **What it brings.** On our test questions more of the facts that an answer needs reach the model. The answers
-  themselves were not measured. To compare them at your site, let one [evaluation arm](#scheduled-site-evaluation) go back:
+  themselves were not measured, and more text is not always a better answer. To compare them at your site, let one
+  [evaluation arm](#scheduled-site-evaluation) go back:
   `SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:0+ANSWER_SELECT_CANDIDATES:40+RETRIEVE_IDENTIFIER_FILL_ENABLED:false+RETRIEVE_MAX_CHUNKS_PER_DOC:5`.
   An arm cannot hold `RETRIEVE_SPLIT_MERGE`, and one that repeats a value of the preset is refused.
-- **What it costs.** The prompt gets longer: in the answer call by at most the tokens of the last row, in the selection call by
-  40 more passages. So the first word can come later.
+- **What it costs.** The prompt gets longer: the answer call reads up to the last row's tokens of further text, the selection
+  call 40 more passages. So the first word can come later.
 - **Use it.** Set `SETTINGS_PRESET=recommended` and run `airgap:validate` and `airgap:deploy`. Both print one line,
   `Preset recommended: 5 keys, none overridden`, and `airgap:config -- show` marks each value `[set (preset recommended)]`.
 - **Override one key.** Write the key as usual, in `airgap.env` or in `models.yaml` for that model alone. Your value wins, and the
