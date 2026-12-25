@@ -1,19 +1,25 @@
-"""scripts/airgap/ingest.sh fail-close and operability tests.
+"""scripts/airgap/ingest.sh: what it refuses, the Job it renders, and its watch over the running Job.
 
-Hermetic: dry-run rendering of the production ingest Job, NFS storage refusal,
-sizing, PULL_SECRET wiring and patches, with real Helm and stubbed cluster calls.
-"""
+Hermetic: real Helm renders the chart, and the cluster is one shell script over a few files."""
 
 import contextlib
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
+import time
 
 import pytest
+import yaml
+from scripts.airgap import check_ingest_patch
 
 from tests.helpers_airgap import (
+    D53595E_SHAPED_ENV,
     REPO,
+    RETIRED_ENV_KEYS,
     STUB_TOOL,
     assert_no_placeholders,
     assert_pull_secret_wired,
@@ -30,8 +36,10 @@ from tests.helpers_airgap import (
     release_identity,
     rendered_container,
     rendered_env,
+    retired_keys_listed,
     run_sh,
     session_processes,
+    sha256_bytes,
     system_path,
     write_client_stub,
     write_git_identity_stub,
@@ -50,6 +58,7 @@ case "$*" in *--for=condition=failed*) exec sleep 60 ;; esac
 exit 0
 """
 
+
 @pytest.fixture
 def ingest_tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "ingest.sh", "map_values.py"])
@@ -59,6 +68,16 @@ def ingest_tree(tmp_path):
     write_stub(tmp_path / "bin" / "helm", STUB_TOOL)
     install_rendering_helm(tmp_path)
     return tmp_path, tmp_path / "kc-args.log"
+
+
+@pytest.fixture
+def watch_tree(tmp_path):
+    """No more than _watch needs."""
+    for name in ("bin", "dist", "scripts/airgap"):
+        (tmp_path / name).mkdir(parents=True)
+    for name in ("common.sh", "one_shot_job.sh"):
+        shutil.copy(REPO / "scripts/airgap" / name, tmp_path / "scripts/airgap")
+    return tmp_path, None
 
 
 def _run_ingest(tree, *extra_env, policy: tuple[str, str, str] | None = ("1", "1", "1"), runner=run_sh):
@@ -92,54 +111,406 @@ def _run_ingest(tree, *extra_env, policy: tuple[str, str, str] | None = ("1", "1
     return runner(tmp_path / "scripts" / "airgap" / "ingest.sh", env, tmp_path)
 
 
-def _copy_collection_preset(tree):
-    tmp_path, _ = tree
-    target = tmp_path / "scripts" / "airgap"
-    target.mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "scripts" / "airgap" / "collection-policy.env", target)
+def _rendered(tree):
+    return (tree[0] / "dist/ingest-rendered.yaml").read_text()
 
+
+def _ref(name, key):
+    return {"secretKeyRef": {"name": name, "key": key}}
+
+
+OLD_UID = "0a000000-0000-4000-8000-00000000000a"
+NEW_UID = "0b000000-0000-4000-8000-00000000000b"
+
+# At most one job/ingest: the file `job` holds uid|deletionTimestamp|conditions between runs. OUTCOME is what the Job does
+# while the launcher waits; its first pod fails and its second goes on. A client that blocks leaves a file NAME-lasts.
+CLUSTER = r"""#!/bin/sh
+printf '%s\n' "$*" >> operations
+uid() { [ ! -e job ] || cut -d'|' -f1 job; }
+ends() { echo "$(uid)||$1=True," > job; }
+until_there() { until [ -e "$1" ]; do /bin/sleep 0.02; done; }
+lasts() { : > "$1-lasts"; exec /bin/sleep 60; }
+case "$*" in
+  *'get pvc ingest-work'*) echo persistentvolumeclaim/ingest-work ;;
+  *'get job ingest'*deletionTimestamp*) [ "$READ" != fails ] || exit 1; [ ! -e job ] || cat job ;;
+  *'get job ingest'*creationTimestamp*) echo 2026-01-02T03:04:05Z ;;
+  *'get job ingest'*uncountedTerminatedPods*) printf %s "$COUNTERS" ;;
+  *'get job ingest'*status.active*) printf %s "${COUNTERS%%\{*}" ;;
+  *'get job ingest'*) [ "$READ" != fails ] || exit 1; uid ;;
+  *"get events --field-selector involvedObject.uid=$REFUSED_UID,"*)
+    printf '%s\n' "$EVENT"; [ "$EVENTS" != fail ] || exit 1 ;;
+  *'get events --field-selector involvedObject.uid='*) ;;
+  *'get events --field-selector '*) printf '%s\n' "$EVENT" ;;  # it names no uid: the events of earlier Jobs too
+  *"get pods -l batch.kubernetes.io/controller-uid=$NEW_UID "*) printf %s "$PODS" ;;
+  *'get pods -l job-name=ingest '*)
+    [ "$LOOK" != lasts ] || lasts follower
+    echo 'ingest-first Failed'
+    [ ! -e first-followed ] || echo 'ingest-second Running' ;;
+  *'logs -f ingest-first') echo 'first pod failure'; : > first-followed; exit 1 ;;
+  *'logs -f ingest-second') echo 'second pod progress'; lasts follower ;;
+  *'logs job/ingest --tail=1 '*) printf 'earlier\n{"path": "x.pdf", "action": "upsert"}\033[2J\n' ;;
+  'delete --raw '*)
+    [ "$DELETE" != lasts ] || lasts delete
+    [ "$DELETE" != refused ] || exit 1
+    [ "$DELETE" != raced ] || echo '0e000000-0000-4000-8000-00000000000e||' > job
+    grep -q "\"Foreground\".*\"uid\":\"$(uid)\"" dist/ingest-delete-options.json || exit 1
+    # The Job stays until its pod, which may hold the publisher lock, has stopped.
+    echo "$(uid)|2026-01-02T03:04:06Z|" > job ;;
+  *'wait --for=delete job/ingest --timeout=300s '*) rm -f job ;;
+  'apply -f dist/ingest-rendered.yaml') [ ! -e job ] || exit 24; echo "$NEW_UID||" > job ;;
+  *'wait --for=condition=failed job/ingest '*)
+    [ "$OUTCOME" = fails ] || lasts failed
+    until_there follower-lasts; until_there complete-lasts; ends Failed ;;
+  *'wait --for=condition=complete job/ingest '*)
+    [ "$DIST" != read-only ] || chmod 555 dist
+    case "$OUTCOME" in
+      completes) ends Complete ;;
+      completes-after-the-check) until_there paused-5; ends Complete ;;
+      completes-in-the-hold) until_there "$HOLD_STARTED"; /bin/sleep 0.2; ends Complete ;;
+      completes-as-the-wait-ends) ends Complete; exit 1 ;;
+      gone) rm job; exit 1 ;;
+      open) until_there paused-2; exit 1 ;;
+      *) [ "$DIST" != read-only-at-the-stop ] || {
+             trap 'chmod 555 dist; kill "$!"; exit 143' TERM
+             /bin/sleep 60 & : > complete-lasts; wait
+         }
+         lasts complete ;;
+    esac ;;
+esac
+"""
+# The pauses of the watch: 2 s between two looks for pods, 5 s between two quota checks. The first of each ends at once.
+PAUSE = """#!/bin/sh
+[ -e "paused-$1" ] || { : > "paused-$1"; exit; }
+: > "pause-$1-lasts"
+exec /bin/sleep 60
+"""
+
+
+@contextlib.contextmanager
+def _session(script, args, env, tree):
+    """The script in a session of its own, which ends with the test at the latest."""
+    write_client_stub(tree / "bin/kubectl", CLUSTER)
+    write_stub(tree / "bin/sleep", PAUSE)
+    env = {"NEW_UID": NEW_UID, "OUTCOME": "completes", "INGEST_TIMEOUT": "3600", **env}
+    proc = subprocess.Popen(["sh", str(script), *args], env=env, cwd=tree, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        yield proc
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+        if (tree / "dist").exists():
+            (tree / "dist").chmod(0o755)
+
+
+def _ingest(ingest_tree, *args, **env):
+    """The whole of ingest.sh against CLUSTER."""
+    return _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), *env.items(),
+                       runner=lambda script, env, tree: _session(script, args, env, tree))
+
+
+def _part(tree, lines, **env):
+    """These shell lines alone, after two of the files that ingest.sh sources."""
+    script = tree[0] / "scripts/airgap/part.sh"
+    script.write_text(f'. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/one_shot_job.sh"\n{lines}')
+    return _session(script, (), {"PATH": system_path(tree[0] / "bin"), "NAMESPACE": "test-ns", **env}, tree[0])
+
+
+def _watch(tree, **env):
+    """The last step of ingest.sh alone: it watches the Job that was just applied."""
+    (tree[0] / "job").write_text(f"{NEW_UID}||\n")
+    return _part(tree, 'KC=kubectl\nwatch_one_shot_job ingest "$INGEST_TIMEOUT" airgap:ingest follow\n', **env)
+
+
+def _end(proc, within=15):
+    """Its exit code and output, once it and every process that it started have ended."""
+    try:
+        stdout, stderr = proc.communicate(timeout=within)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"still running: {session_processes(proc.pid)}")
+    assert session_processes(proc.pid) == [], f"an observer outlived the launcher (exit {proc.returncode})"
+    return proc.returncode, stdout, stderr
+
+
+def _watched(tree, **env):
+    with _watch(tree, **env) as proc:
+        return _end(proc)
+
+
+def _said(tree, lines, **env):
+    with _part(tree, lines, **env) as proc:
+        code, stdout, stderr = _end(proc)
+    assert code == 0, stderr
+    return stdout
+
+
+def _launch(ingest_tree, *args, **env):
+    """One run of ingest.sh against the Job that the run before it left: exit code, stderr, the changes it asked for."""
+    operations = ingest_tree[0] / "operations"
+    operations.write_text("")
+    with _ingest(ingest_tree, *args, **env) as proc:
+        code, _, stderr = _end(proc)
+    return code, stderr, re.findall(r"^(?:-n \S+ )?(delete|apply|create|patch) ", operations.read_text(), re.MULTILINE)
+
+
+def _until(tree, proc, *clients):
+    deadline = time.monotonic() + 15
+    while missing := [name for name in clients if not (tree[0] / f"{name}-lasts").exists()]:
+        assert proc.poll() is None, proc.communicate()
+        assert time.monotonic() < deadline, f"{missing} did not start"
+        time.sleep(.01)
+
+
+# ------------------------------------------------------------ the rendered Job
 
 def test_ingest_dryrun_renders_clean_manifest(ingest_tree):
     r = _run_ingest(ingest_tree)
     assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    # Identical default runs share a render; every field oracle stays explicit.
+    rendered = _rendered(ingest_tree)
     assert_no_placeholders(rendered)
-    assert "reg.internal:5000/rosetta-ingest:" in rendered
     assert "claimName: my-manuals-pvc" in rendered
-    assert 'value: "4"' in rendered or "value: 4" in rendered
-    assert 'value: "http://vllm:8000/v1"' in rendered
-    assert re.search(r"(?m)^\s*- name: EMBED_MODEL_REVISION$", rendered)
-    assert rendered_env(rendered, "ingest")["EMBED_MODEL_REVISION"] == "rev-1"
-    assert rendered_env(rendered, "ingest")["IMAGE_SHA"] == IMAGE_SHA
-    block = _ingest_qdrant_block((ingest_tree[0] / 'dist' / 'ingest-rendered.yaml').read_text())
-    assert re.search(r"(?m)^\s*key: api-key$", block)
-    assert rendered_container(rendered, "ingest")["args"] == [
-        "--src", "/corpus", "--progress", "/work/inventory.jsonl",
-    ]
-    assert "INGEST_ALIAS_PUBLISH" not in rendered_env(rendered, "ingest")  # retired key
-    assert '"--reingest"' not in rendered
-    assert '"--retire-doc"' not in rendered
-    assert re.search(r'(?m)^\s*value: "false"$', rendered)
-    assert 'value: "http://openobserve:5080/api/default"' in rendered
-    assert "value: rosetta-ingest" in rendered
     assert "imagePullSecrets: []" in rendered
-    assert "name: custom-registry-secret" not in rendered
-    # Qdrant writer key plus the OpenObserve OTLP auth header (bundled backend).
+    # The writer key, and the header for the bundled OpenObserve: no other Secret.
     assert rendered.count("secretKeyRef") == 2
-    assert "name: openobserve-credentials" in rendered
-    assert "EMBED_API_KEY" not in rendered
-    assert "CONTEXT_LLM_API_KEY" not in rendered
-    assert "RERANK_API_KEY" not in rendered
-    assert "CONTEXT_LLM_MODEL" in rendered
-    assert "volumes:" in rendered
-    assert "__GATEWAY_API_KEY_SECRET__" not in rendered
+    job = rendered_container(rendered, "ingest")
+    assert job["image"] == f"reg.internal:5000/rosetta-ingest:{IMAGE_SHA}"
+    assert job["args"] == ["--src", "/corpus", "--progress", "/work/inventory.jsonl"]
+    assert job["resources"] == yaml.safe_load((REPO / "charts/rosetta/values.yaml").read_text())["ingest"]["resources"]
+    expected = {
+        "QDRANT_API_KEY": _ref("qdrant-apikey", "api-key"),
+        "EMBED_BASE_URL": "http://vllm:8000/v1", "EMBED_MODEL_REVISION": "rev-1", "IMAGE_SHA": IMAGE_SHA,
+        "INGEST_WORKERS": "4", "CONTEXTUAL_EMBED_ENABLED": "false", "CONTEXT_LLM_MODEL": "",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://openobserve:5080/api/default",
+        "OTEL_EXPORTER_OTLP_HEADERS": _ref("openobserve-credentials", "otlp-headers"),
+        "OTEL_SERVICE_NAME": "rosetta-ingest",
+        "EMBED_API_KEY": None, "CONTEXT_LLM_API_KEY": None, "RERANK_API_KEY": None,
+        "INGEST_ALIAS_PUBLISH": None,  # retired
+    }
+    env = rendered_env(rendered, "ingest")
+    assert {name: env.get(name) for name in expected} == expected
     assert "Gateway keys off" in r.stdout
+    # The launcher waits as long as the Job may run.
+    common = (REPO / "scripts/airgap/common.sh").read_text()
+    deadline = re.search(r"^INGEST_JOB_DEADLINE_S=\$\{INGEST_JOB_DEADLINE_S:-(\d+)\}$", common, re.MULTILINE).group(1)
+    assert f"job/ingest --timeout={deadline}s" in r.stdout
+    assert "the Job may run on after this launcher stops waiting" not in r.stdout
 
 
-# --- CI-rehearsal overrides never reach the release path --------------------
+FILE_PEERS = "http://peer-0:6333, http://peer-1:6333,\n\thttp://peer-2:6333"
+SITE_ENV = f"""\
+CORPUS_PVC=file-pvc-should-lose
+INGEST_TIMEOUT=7200
+PULL_SECRET=custom-registry-secret
+GATEWAY_API_KEY_SECRET=gateway-api-keys
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector.platform:4318
+QDRANT_SHARD_NUMBER=5
+QDRANT_REPLICATION_FACTOR=4
+QDRANT_PEER_URLS='{FILE_PEERS}'
+OPENWEBUI_SECRET=owui-secrets
+OPENWEBUI_HOST=docs.apps.example.internal
+OPENWEBUI_OIDC_PROVIDER_URL=https://idp.example.internal/.well-known/openid-configuration
+OPENWEBUI_OIDC_CLIENT_ID=docs-frontend
+OPENWEBUI_OIDC_ALLOWED_ROLES=staff
+OPENWEBUI_OIDC_ADMIN_ROLES=docs-admins
+OPENWEBUI_IDP_EGRESS_CIDRS=10.20.0.0/24
+SPLUNK_GATEWAY_ENABLED=true
+SPLUNK_GATEWAY_SECRET=splunk-gw
+GITLAB_GATEWAY_ENABLED=true
+GITLAB_GATEWAY_SECRET=gitlab-gw
+ZOS_READ_ENABLED=true
+ZOS_READ_SECRET=zos-read
+ZOS_FTP_TRANSPORT_MODE=ftps
+ZOS_FTP_CA_FILE=/nonexistent/zq-site-ca.pem
+TOOL_RESEARCH_ENABLED=true
+TOOL_RESEARCH_TOOLS=dataset_read,manuals_search
+TOOL_RESEARCH_PIPE_SECRET=tool-research-pipe
+"""
 
-PATCHING_KUBECTL = f"""#!{__import__("sys").executable}
+
+def test_ingest_with_the_seven_openwebui_inputs_renders_only_the_job(ingest_tree):
+    """A site with every part on. The Job takes its own settings from the caller, the file and the preset, in this
+    order. The parts that only deploy renders are off for it: none of their inputs is asked for."""
+    from rosetta.ingest.early_refusal import _retirement
+
+    tree, kc_log = ingest_tree
+    shutil.copy(REPO / "scripts/airgap/collection-policy.env", tree / "scripts/airgap")
+    # The settings that a refused ingest prints go into the file as they are.
+    printed = _retirement("SA22-0000-00", "ibm|zos|2.5|abc", approved=False).partition("run: ")[2].split(" and ")
+    (tree / "site.env").write_text(SITE_ENV + "\n".join(printed) + "\n", encoding="utf-8")
+    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(tree / "site.env")), ("AIRGAP_DRYRUN", "true"),
+                    ("OPENWEBUI_ENABLED", "true"), ("QDRANT_SHARD_NUMBER", "2"), policy=None)
+    assert r.returncode == 0, r.stderr
+    rendered = _rendered(ingest_tree)
+    assert_no_placeholders(rendered)
+    assert "claimName: my-manuals-pvc" in rendered and "file-pvc-should-lose" not in rendered
+    assert_pull_secret_wired(rendered, "custom-registry-secret")
+    assert rendered_container(rendered, "ingest")["args"][-3:] == [
+        "--retire-doc", "SA22-0000-00@ibm|zos|2.5|abc", "--authorize-from-catalog"]
+    expected = {
+        "QDRANT_SHARD_NUMBER": "2", "QDRANT_REPLICATION_FACTOR": "4", "QDRANT_WRITE_CONSISTENCY_FACTOR": "2",
+        "QDRANT_PEER_URLS": FILE_PEERS, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector.platform:4318",
+        "EMBED_API_KEY": _ref("gateway-api-keys", "embed-api-key"),
+        "CONTEXT_LLM_API_KEY": _ref("gateway-api-keys", "context-llm-api-key"),
+        "LLM_API_KEY": None, "RERANK_API_KEY": None,  # the Job calls neither model
+    }
+    env = rendered_env(rendered, "ingest")
+    assert {name: env.get(name) for name in expected} == expected
+    assert "Gateway keys wired" in r.stdout
+    values = (tree / "dist/rosetta-ingest-values.yaml").read_text()
+    assert [part for part in ("teamTools", "zosRead", "toolResearch") if part in values] == []
+    assert [part for part in ("rag-openwebui", "rag-splunk-gateway", "rag-gitlab-gateway", "rag-mcp-ftp")
+            if part in rendered] == []
+    assert "ROUTE_DESTINATION_CA_FILE" not in r.stderr
+    # Another spelling of a preview is one too.
+    assert "[dryrun]" in r.stdout and not kc_log.exists()
+    assert "job/ingest --timeout=7200s" in r.stdout
+    assert "the Job may run on after this launcher stops waiting" in r.stdout
+
+
+def test_ingest_direct_peers_roundtrip_and_precedence(ingest_tree):
+    """On Task's command line: a value keeps its blanks, and beats the environment, which beats the file."""
+    tree, _ = ingest_tree
+    shutil.copy(REPO / "Taskfile.yml", tree)
+    shutil.copytree(REPO / "taskfiles", tree / "taskfiles")
+    (tree / "site.env").write_text("GATEWAY_BASE_URL=https://file-gateway/v1\nGATEWAY_API_KEY_SECRET_KEY=file-key\n"
+                                   "QDRANT_PEER_URLS=http://file-peer:6333\n")
+    peers = " http://override-0:6333 ,\thttp://override-1:6333,http://override-2:6333 "
+
+    def task(script, env, cwd):
+        cli = (f"QDRANT_PEER_URLS={peers}", "GATEWAY_BASE_URL=https://sample-api/v1", "GATEWAY_API_KEY_SECRET_KEY=api-key")
+        return subprocess.run([str(REPO / ".tools/bin/task"), "airgap:ingest", *cli], env=env, cwd=cwd, text=True,
+                              capture_output=True, check=False)
+
+    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(tree / "site.env")), ("GATEWAY_BASE_URL", "https://ambient-gateway/v1"),
+                    ("GATEWAY_API_KEY_SECRET", "shared"), ("EMBED_BASE_URL", ""), ("EMBED_MODEL", "embedding-v1"),
+                    ("CONTEXTUAL_EMBED_ENABLED", "true"), ("CONTEXT_LLM_MODEL", "fast"),
+                    policy=("6", "3", "2"), runner=task)
+    assert r.returncode == 0, r.stderr
+    expected = {
+        "QDRANT_PEER_URLS": peers, "EMBED_BASE_URL": "https://sample-api/v1", "EMBED_MODEL": "embedding-v1",
+        "CONTEXT_LLM_BASE_URL": "https://sample-api/v1", "CONTEXT_LLM_MODEL": "fast",
+        "EMBED_API_KEY": _ref("shared", "api-key"), "CONTEXT_LLM_API_KEY": _ref("shared", "api-key"),
+    }
+    env = rendered_env(_rendered(ingest_tree), "ingest")
+    assert {name: env.get(name) for name in expected} == expected
+
+
+def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tree):
+    """The blanks around an entry go, those inside stay, and the publisher's plan takes the arguments."""
+    from rosetta.ingest.identity import source_rev_key
+    from rosetta.ingest.inventory import InventoryRecord
+    from rosetta.ingest.publish import plan_approved_removals
+
+    rev = source_rev_key("IBM", "z/OS communications server", "3.1", "a" * 64)
+    assert "z/os communications server" in rev
+    r = _run_ingest(ingest_tree, ("INGEST_REINGEST", "true"),
+                    ("INGEST_RETIRE_DOCS", f"  SA23-1380-09@{rev}  ,\n  SA22-0000-00  "))
+    assert r.returncode == 0, r.stderr
+    rendered = _rendered(ingest_tree)
+    assert_no_placeholders(rendered)
+    args = rendered_container(rendered, "ingest")["args"]
+    entries = [f"SA23-1380-09@{rev}", "SA22-0000-00"]
+    assert args[-5:] == ["--reingest", "--retire-doc", entries[0], "--retire-doc", entries[1]]
+    stored = {f"/corpus/{doc_id}.pdf": InventoryRecord(
+        path=f"/corpus/{doc_id}.pdf", sha256="a" * 64, rules_version="r" * 16, status="upserted", chunks=1,
+        doc_id=doc_id, source_rev=source_rev) for doc_id, source_rev in (("SA23-1380-09", rev), ("SA22-0000-00", "rev2"))}
+    plan, retired = plan_approved_removals((args[-3], args[-1]), stored)
+    assert retired == frozenset({"SA23-1380-09", "SA22-0000-00"})
+    assert plan["SA23-1380-09"]["revs"] == {rev}
+    assert plan["SA22-0000-00"]["whole"] is True
+
+
+def test_production_preset_is_the_owner_decision():
+    """6 shards, 3 replicas, 2 acknowledged writes: a decision of the owner, not a default. Local lanes override it."""
+    lines = (REPO / "scripts/airgap/collection-policy.env").read_text().splitlines()
+    assert {"QDRANT_SHARD_NUMBER=6", "QDRANT_REPLICATION_FACTOR=3", "QDRANT_WRITE_CONSISTENCY_FACTOR=2"} <= set(lines)
+
+
+# -------------------------------------------------------------------- refusals
+
+@pytest.mark.parametrize(("extra_env", "message"), [
+    pytest.param({"EMBED_MODEL_REVISION": "  "}, "EMBED_MODEL_REVISION must be a non-blank",
+                 id="ingest_whitespace_embed_revision_fails_closed"),
+    pytest.param({"INGEST_RETIRE_DOCS": "SA22-0000-00@"}, "empty side of '@'",
+                 id="ingest_retire_docs_empty_side_fails_closed"),
+    pytest.param({"INGEST_RETIRE_DOCS": 'SA22-0000-00"bad'}, "malformed INGEST_RETIRE_DOCS",
+                 id="ingest_malformed_retire_docs_fails_closed"),
+    pytest.param({"INGEST_AUTHORIZE_FROM_CATALOG": "true"}, "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS",
+                 id="ingest_authorize_without_retire_docs_fails_closed"),
+    pytest.param({"INGEST_REINGEST": "maybe"}, "must be true/false", id="ingest_invalid_maintenance_bool_fails_closed"),
+    pytest.param({"INGEST_TIMEOUT": "1h"}, "INGEST_TIMEOUT must be a whole number of seconds",
+                 id="ingest_malformed_timeout_fails_closed"),
+    pytest.param({"AIRGAP_DRYRUN": "on"}, "AIRGAP_DRYRUN must be", id="ingest_unknown_dryrun_value_fails_closed"),
+    pytest.param({"STORAGE_CLASS": "nfs-storage-class"}, "looks like NFS", id="ingest_refuses_nfs_storage"),
+    pytest.param({"CORPUS_PVC": ""}, "required variables unset: CORPUS_PVC", id="ingest_missing_corpus_pvc_fails_closed"),
+    pytest.param({"GATEWAY_API_KEY_SECRET": "Bad_Name!"}, "GATEWAY_API_KEY_SECRET must be a DNS-subdomain name",
+                 id="ingest_gateway_secret_bad_name_fails_closed"),
+    pytest.param({"INGEST_MEMORY_LIMIT": "500m"}, "INGEST_MEMORY_LIMIT", id="ingest_invalid_sizing_fails_closed"),
+    # No preset in this tree: never a silent 1/1/1.
+    pytest.param({"QDRANT_SHARD_NUMBER": "", "QDRANT_REPLICATION_FACTOR": "", "QDRANT_WRITE_CONSISTENCY_FACTOR": ""},
+                 "collection distribution policy is incomplete", id="ingest_collection_policy_absent_fails_closed"),
+    pytest.param({"QDRANT_SHARD_NUMBER": "6", "QDRANT_REPLICATION_FACTOR": "3", "QDRANT_WRITE_CONSISTENCY_FACTOR": "2"},
+                 "FAIL: QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: ",
+                 id="ingest_direct_peers_never_inferred_fails_closed"),
+])
+def test_invalid_configuration_fails_closed(ingest_tree, extra_env, message):
+    result = _run_ingest(ingest_tree, *extra_env.items())
+    assert result.returncode == 1, result.stderr
+    assert message in result.stderr
+    assert not (ingest_tree[0] / "dist/ingest-rendered.yaml").exists() and not ingest_tree[1].exists()
+
+
+def test_ingest_collection_policy_invalid_fails_closed(watch_tree):
+    """The judging function alone; test_invalid_configuration_fails_closed shows that ingest.sh asks it."""
+    said = _said(watch_tree, """\
+for copies in two 0 -1 1.5 2x 1 2; do
+    (QDRANT_REPLICATION_FACTOR=$copies; validate_collection_policy required; echo "$copies is taken") 2>&1 || true
+done
+""", QDRANT_SHARD_NUMBER="1", QDRANT_WRITE_CONSISTENCY_FACTOR="2")
+    *malformed, too_few, taken = said.splitlines()
+    assert malformed == [f"FAIL: QDRANT_REPLICATION_FACTOR must be a positive integer (got '{copies}')"
+                         for copies in ("two", "0", "-1", "1.5", "2x")]
+    assert "writes could never acknowledge" in too_few
+    assert taken == "2 is taken"
+
+
+def test_ingest_qdrant_readonly_key_fails_closed(ingest_tree):
+    """The ingest writes: a read-only key in the render stops the run, beside the writer key or in its place."""
+    template = ingest_tree[0] / "charts/rosetta/templates/ingest-job.yaml"
+    writer = "                  key: api-key\n"
+    text = template.read_text()
+    assert writer in text
+    template.write_text(text.replace(writer, writer + """\
+            - name: QDRANT_READ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: read-only-api-key
+                  name: qdrant-apikey
+"""))
+    r = _run_ingest(ingest_tree)
+    assert r.returncode == 1
+    assert "wires a read-only Qdrant key into the ingest path" in r.stderr
+    (ingest_tree[0] / "in-its-place.yaml").write_text(text.replace("key: api-key", "key: read-only-api-key"))
+    with _part(ingest_tree, "check_ingest_qdrant_key in-its-place.yaml ingest\n") as proc:
+        code, _, stderr = _end(proc)
+    assert code == 1
+    assert "must wire QDRANT_API_KEY to secretKeyRef key api-key" in stderr
+
+
+def test_ingest_refuses_a_d53595e_shaped_env_before_any_cluster_call(ingest_tree):
+    tree, kc_log = ingest_tree
+    (tree / "d53595e.env").write_text(D53595E_SHAPED_ENV)
+    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(tree / "d53595e.env")))
+    assert r.returncode != 0, r.stdout
+    assert sorted(retired_keys_listed(r.stderr)) == sorted(RETIRED_ENV_KEYS), r.stderr
+    assert "sentinel-" not in r.stdout + r.stderr
+    assert not kc_log.exists() and not list(tree.glob("dist/*rendered*"))
+
+
+# ------------------------------------------- sizing, and the patch of a CI rehearsal
+
+PATCHING_KUBECTL = f"""#!{sys.executable}
 import json, sys, yaml
 args = sys.argv[1:]
 if args[:2] != ["patch", "--local"]:
@@ -167,1304 +538,385 @@ def merge(base, patch):
 doc = yaml.safe_load(open(args[args.index("-f") + 1]))
 sys.stdout.write(yaml.safe_dump(merge(doc, json.loads(args[args.index("-p") + 1]))))
 """
-
-RESOURCE_PATCH = {"spec": {"template": {"spec": {"containers": [{
-    "name": "ingest",
-    "resources": {"requests": {"cpu": "250m", "memory": "512Mi"},
-                  "limits": {"cpu": "1", "memory": "1Gi"}}}]}}}}
+SIZES = {"requests": {"cpu": "750m", "memory": "3Gi"}, "limits": {"cpu": "3", "memory": "6Gi"}}
+SIZING = {"INGEST_CPU_REQUEST": "750m", "INGEST_MEMORY_REQUEST": "3Gi", "INGEST_CPU_LIMIT": "3", "INGEST_MEMORY_LIMIT": "6Gi"}
 
 
-def _write_patch(tree, patch, name="patch.json"):
-    import json
-
-    path = tree[0] / name
-    path.write_text(json.dumps(patch))
-    return str(path)
+def _job(pod=None, **fields):
+    """A Job, or a patch of one, with these fields in its container and in its pod."""
+    return {"spec": {"template": {"spec": {"containers": [{"name": "ingest", **fields}], **(pod or {})}}}}
 
 
-def _container_patch(**fields):
-    return {"spec": {"template": {"spec": {"containers": [{"name": "ingest", **fields}]}}}}
+def _patch(tree, patch):
+    """The settings of a run with this patch, and a client that applies one."""
+    write_stub(tree[0] / "bin/kubectl", PATCHING_KUBECTL)
+    (tree[0] / "patch.json").write_text(json.dumps(patch))
+    return "INGEST_EXTRA_PATCH", str(tree[0] / "patch.json")
 
 
-def _use_patching_kubectl(tree):
-    for name in ("kubectl", "oc"):
-        write_stub(tree[0] / "bin" / name, PATCHING_KUBECTL)
+def test_ingest_sizing_equals_what_the_resource_patch_produced(ingest_tree):
+    jobs = []
+    for sizing in ((_patch(ingest_tree, _job(resources=SIZES)), ("CI_REHEARSAL", "1")), SIZING.items()):
+        r = _run_ingest(ingest_tree, *sizing)
+        assert r.returncode == 0, r.stderr
+        jobs.append(rendered_container(_rendered(ingest_tree), "ingest"))
+    assert jobs[0] == jobs[1]
+    assert jobs[0]["resources"] == SIZES
 
 
-@pytest.mark.parametrize("operator_file", [False, True], ids=["release-path", "operator-file"])
-def test_extra_patch_is_refused_without_ci_rehearsal(ingest_tree, operator_file):
-    """The opt-in is process environment only: airgap.env travels to the air gap."""
-    _use_patching_kubectl(ingest_tree)
-    patch = _write_patch(ingest_tree, RESOURCE_PATCH)
-    if operator_file:
-        (ingest_tree[0] / "airgap.env").write_text("CI_REHEARSAL=1\n")
-    r = _run_ingest(ingest_tree, ("INGEST_EXTRA_PATCH", patch))
-    assert r.returncode != 0
+def test_extra_patch_is_refused_without_ci_rehearsal(ingest_tree):
+    """The opt-in counts in the process environment only, because airgap.env travels to the air gap. The refusal names
+    the keys that a site uses instead."""
+    (ingest_tree[0] / "airgap.env").write_text("CI_REHEARSAL=1\n")
+    r = _run_ingest(ingest_tree, _patch(ingest_tree, _job(resources=SIZES)))
+    assert r.returncode == 1
     assert "INGEST_EXTRA_PATCH is a CI-rehearsal override" in r.stderr
-    rendered = ingest_tree[0] / "dist/ingest-rendered.yaml"
-    assert not rendered.exists() or "cpu: 250m" not in rendered.read_text()
+    assert [key for key in SIZING if key not in r.stderr] == []
+    assert "cpu: 750m" not in _rendered(ingest_tree)
 
 
-def test_resource_only_patch_is_accepted_in_a_ci_rehearsal(ingest_tree):
-    _use_patching_kubectl(ingest_tree)
-    patch = _write_patch(ingest_tree, RESOURCE_PATCH)
-    r = _run_ingest(ingest_tree, ("INGEST_EXTRA_PATCH", patch), ("CI_REHEARSAL", "1"))
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    assert "cpu: 250m" in rendered
-
-
-@pytest.mark.parametrize("patch", [
-    _container_patch(env=[{"name": "EMBED_MODE", "value": "hash"}]),
-    _container_patch(env=[{"name": "ALLOW_HASH_MODE", "value": "true"}]),
-    _container_patch(image="evil.example/ingest:latest"),
-    _container_patch(securityContext={"privileged": True}),
-    _container_patch(volumeMounts=[{"name": "extra", "mountPath": "/extra"}]),
-    {"spec": {"template": {"spec": {"containers": [{"name": "sidecar", "image": "evil/x"}]}}}},
-    {"spec": {"template": {"spec": {"volumes": [{"name": "h", "hostPath": {"path": "/"}}]}}}},
-    {"spec": {"template": {"spec": {"serviceAccountName": "cluster-admin"}}}},
-], ids=["hash-mode", "allow-hash", "image", "privileged", "mount", "sidecar", "hostpath", "serviceaccount"])
-def test_hostile_patch_is_refused_after_the_patch_is_applied(ingest_tree, patch):
-    _use_patching_kubectl(ingest_tree)
-    path = _write_patch(ingest_tree, patch)
-    r = _run_ingest(ingest_tree, ("INGEST_EXTRA_PATCH", path), ("CI_REHEARSAL", "1"))
-    assert r.returncode != 0
+def test_hostile_patch_is_refused_after_the_patch_is_applied(ingest_tree):
+    r = _run_ingest(ingest_tree, _patch(ingest_tree, _job(env=[{"name": "EMBED_MODE", "value": "hash"}])), ("CI_REHEARSAL", "1"))
+    assert r.returncode == 1
     assert "INGEST_EXTRA_PATCH may only change container resources" in r.stderr
+    assert "EMBED_MODE" not in rendered_env(_rendered(ingest_tree), "ingest")
 
 
-@pytest.mark.parametrize("value", ["true", "yes", "TRUE"])
-def test_ingest_dryrun_spellings_never_apply_or_delete(ingest_tree, value):
-    """The natural spelling of a preview must not mutate the cluster."""
-    r = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", value))
-    assert r.returncode == 0, r.stderr
-    log = ingest_tree[1].read_text() if ingest_tree[1].exists() else ""
-    assert "apply" not in log and "delete" not in log
-    assert "[dryrun]" in r.stdout
+def test_the_patch_check_accepts_changed_resources_only(tmp_path):
+    ingest = {"image": "reg.internal/ingest:1", "resources": {"limits": {"cpu": "16"}}, "env": [{"name": "DENSE_DIM", "value": "768"}]}
+    hash_mode = _job(**{**ingest, "env": [{"name": "EMBED_MODE", "value": "hash"}]})
+    changed = {
+        "hash mode": hash_mode,
+        "hash allowed": _job(**{**ingest, "env": [*ingest["env"], {"name": "ALLOW_HASH_MODE", "value": "true"}]}),
+        "image": _job(**{**ingest, "image": "evil.example/ingest:latest"}),
+        "privileged": _job(**ingest, securityContext={"privileged": True}),
+        "mount": _job(**ingest, volumeMounts=[{"name": "extra", "mountPath": "/extra"}]),
+        "sidecar": _job({"containers": [{"name": "ingest", **ingest}, {"name": "sidecar", "image": "evil/x"}]}),
+        "host path": _job({"volumes": [{"name": "h", "hostPath": {"path": "/"}}]}, **ingest),
+        "service account": _job({"serviceAccountName": "cluster-admin"}, **ingest),
+        "resources": _job(**{**ingest, "resources": SIZES}),
+    }
+
+    def verdict(before, after):
+        for name, job in (("before", before), ("after", after)):
+            (tmp_path / name).write_text(yaml.safe_dump(job))
+        return check_ingest_patch.main(["", str(tmp_path / "before"), str(tmp_path / "after")])
+
+    verdicts = {name: verdict(_job(**ingest), job) for name, job in changed.items()}
+    assert verdicts == {**dict.fromkeys(changed, 1), "resources": 0}
+    assert verdict(hash_mode, hash_mode) == 1  # not a change of the patch, but still never applied
 
 
-@pytest.mark.parametrize("value", [" 1", "1\n", "on", "2"])
-def test_ingest_refuses_unknown_dryrun_values_before_any_call(ingest_tree, value):
-    r = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", value))
-    assert r.returncode != 0
-    assert "AIRGAP_DRYRUN must be" in r.stderr
-    assert not ingest_tree[1].exists()
+# ------------------------------------------------------ the launcher and its Job
+
+def test_a_job_has_ended_when_it_is_gone_or_finished_or_being_deleted(watch_tree):
+    states = {"": "ended", f"{OLD_UID}||Complete=True,": "ended", f"{OLD_UID}||Failed=True,": "ended",
+              f"{OLD_UID}|2026-01-02T03:04:05Z|": "ended", f"{OLD_UID}||": "works",
+              f"{OLD_UID}||SuccessCriteriaMet=False,Complete=False,": "works"}
+    said = _said(watch_tree, "".join(f"""\
+printf %s '{state}' > job
+KC=kubectl
+read_job ingest
+if job_ended; then echo ended; else echo works; fi
+""" for state in states))
+    assert dict(zip(states, said.split(), strict=True)) == states
 
 
-# One job/ingest with a state (the file `job`: uid|deletionTimestamp|conditions), kept between
-# runs of the launcher. OUTCOME is what the new Job does while the launcher waits.
-JOB_KC = """#!/bin/sh
-printf '%s\\n' "$*" >> operations
-uid() { [ ! -e job ] || cut -d'|' -f1 job; }
-case "$*" in
-  *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
-  *"get job ingest"*deletionTimestamp*) [ "$READ" != fails ] || exit 1; [ ! -e job ] || cat job ;;
-  *"get job ingest"*creationTimestamp*) echo 2026-01-02T03:04:05Z ;;
-  *"get job ingest"*) uid ;;
-  *"logs job/ingest --tail=1"*) printf 'earlier\\n{"path": "x.pdf", "action": "upsert"}\\033[2J\\n' ;;
-  "delete --raw "*)
-    [ "$DELETE" != refused ] || exit 1
-    [ "$DELETE" != raced ] || echo '0e000000-0000-4000-8000-00000000000e||' > job
-    grep -q "\\"Foreground\\".*\\"uid\\":\\"$(uid)\\"" dist/ingest-delete-options.json || exit 1
-    # The Job stays until its pod, which may hold the publisher lock, has stopped.
-    echo "$(uid)|2026-01-02T03:04:06Z|" > job ;;
-  *"wait --for=delete"*) rm -f job ;;
-  "apply -f dist/ingest-rendered.yaml") [ ! -e job ] || exit 24; echo "$NEW_UID||" > job ;;
-  *"wait --for=condition=complete"*)
-    case "$OUTCOME" in
-      complete) echo "$NEW_UID||Complete=True," > job ;;
-      completes-as-the-wait-ends) echo "$NEW_UID||Complete=True," > job; exit 1 ;;
-      gone) rm job; exit 1 ;;
-      *) exit 1 ;;
-    esac ;;
-  *"wait --for=condition=failed"*) exec sleep 60 ;;
-esac
-"""
-OLD_UID = "0a000000-0000-4000-8000-00000000000a"
-NEW_UID = "0b000000-0000-4000-8000-00000000000b"
-
-
-def _launch(ingest_tree, *args, **env):
-    """One run against the Job left by the run before it, and the changes it asked for."""
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", JOB_KC)
-    (tree / "operations").unlink(missing_ok=True)
-    settings = {"AIRGAP_DRYRUN": "0", "OUTCOME": "complete", "NEW_UID": NEW_UID, **env}
-
-    def run(script, env, cwd):
-        return subprocess.run(["sh", str(script), *args], env=env, cwd=cwd, capture_output=True, text=True,
-                              timeout=60, check=False)
-
-    result = _run_ingest(ingest_tree, *settings.items(), runner=run)
-    log = tree / "operations"
-    changes = [line for line in (log.read_text().splitlines() if log.exists() else [])
-               if line.startswith(("delete", "apply", "create", "patch")) or " delete " in line]
-    return result, changes
-
-
-@pytest.mark.parametrize("job", [
-    None, f"{OLD_UID}||Complete=True,", f"{OLD_UID}||Failed=True,", f"{OLD_UID}|2026-01-02T03:04:05Z|",
-], ids=["missing", "complete", "failed", "being-deleted"])
-def test_a_job_that_has_ended_is_replaced_and_so_is_its_successor(ingest_tree, job):
-    tree, _ = ingest_tree
-    if job:
-        (tree / "job").write_text(job + "\n")
-    result, changes = _launch(ingest_tree)
-    assert result.returncode == 0, result.stderr
-    assert [line.split()[0] for line in changes] == (["delete", "apply"] if job else ["apply"])
-    again, changes = _launch(ingest_tree, NEW_UID=OLD_UID)
-    assert again.returncode == 0, again.stderr
-    assert [line.split()[0] for line in changes] == ["delete", "apply"]
-    assert (tree / "job").read_text() == f"{OLD_UID}||Complete=True,\n"
+def test_no_new_ingest_starts_beside_a_job_it_could_not_judge_or_remove(ingest_tree):
+    """The first run finds no Job. A refused run leaves the earlier Job, and the next ordinary one replaces it."""
+    job = ingest_tree[0] / "job"
+    for env, code, changes, needle, left in (
+        ({"NEW_UID": OLD_UID}, 0, ["apply"], "", f"{OLD_UID}||Complete=True,\n"),
+        ({"READ": "fails"}, 1, [], "whether an ingest is running is not known", f"{OLD_UID}||Complete=True,\n"),
+        ({"DELETE": "refused"}, 1, ["delete"], "is not gone yet", f"{OLD_UID}||Complete=True,\n"),
+        ({}, 0, ["delete", "apply"], "", f"{NEW_UID}||Complete=True,\n"),
+        ({"DELETE": "raced"}, 1, ["delete"], "another job/ingest was created", "0e000000-0000-4000-8000-00000000000e||\n"),
+    ):
+        result = _launch(ingest_tree, **env)
+        assert (result[0], result[2], job.read_text()) == (code, changes, left), (env, result[1])
+        assert needle in result[1]
 
 
 def test_a_running_ingest_is_kept_until_its_own_uid_is_confirmed(ingest_tree):
-    """The refusal changes nothing, however often it is met; the command it prints is the one way on."""
-    tree, _ = ingest_tree
+    """A refusal changes nothing; the command that it prints is the one way on."""
+    job = ingest_tree[0] / "job"
     running = f"{OLD_UID}||SuccessCriteriaMet=False,\n"
-    (tree / "job").write_text(running)
+    job.write_text(running)
+    refusals = []
     for args, needle in (((), "has not finished, so no new ingest was started"),
-                         ((), "has not finished, so no new ingest was started"),
                          (("--replace-running", "--confirm", NEW_UID), "names another Job than the running job/ingest"),
                          (("--replace-running",), "go together")):
-        result, changes = _launch(ingest_tree, *args)
-        assert (result.returncode, changes, (tree / "job").read_text()) == (1, [], running), result.stderr
-        assert needle in result.stderr
-    refusal, _ = _launch(ingest_tree)
-    assert re.search(r"Started: 2026-01-02T03:04:05Z \(\d+ h \d+ min ago\)", refusal.stderr)
-    assert 'Its last log line: {"path": "x.pdf", "action": "upsert"}[2J\n' in refusal.stderr
-    assert "Watch it: kubectl -n test-ns logs -f job/ingest" in refusal.stderr
-    command = re.search(r"instead: CORPUS_PVC=\S+ sh scripts/airgap/ingest\.sh (.+)", refusal.stderr).group(1)
-    result, changes = _launch(ingest_tree, *command.split())
-    assert result.returncode == 0, result.stderr
-    assert [line.split()[0] for line in changes] == ["delete", "apply"]
+        code, stderr, changes = _launch(ingest_tree, *args)
+        assert (code, changes, job.read_text()) == (1, [], running), stderr
+        assert needle in stderr
+        refusals.append(stderr)
+    assert re.search(r"Started: 2026-01-02T03:04:05Z \(\d+ h \d+ min ago\)", refusals[0])
+    assert 'Its last log line: {"path": "x.pdf", "action": "upsert"}[2J\n' in refusals[0]
+    assert "Watch it: kubectl -n test-ns logs -f job/ingest" in refusals[0]
+    command = re.search(r"instead: CORPUS_PVC=\S+ sh scripts/airgap/ingest\.sh (.+)", refusals[0]).group(1).split()
+    code, stderr, changes = _launch(ingest_tree, *command)
+    assert (code, changes) == (0, ["delete", "apply"]), stderr
     # The same command again, from the shell history: its Job is gone.
-    result, changes = _launch(ingest_tree, *command.split())
-    assert (result.returncode, changes) == (1, [])
-    assert "nothing to replace" in result.stderr
+    code, stderr, changes = _launch(ingest_tree, *command)
+    assert (code, changes) == (1, [])
+    assert "nothing to replace" in stderr
 
 
-@pytest.mark.parametrize(("env", "job", "left", "needle"), [
-    pytest.param({"READ": "fails"}, f"{OLD_UID}||", OLD_UID, "whether an ingest is running is not known", id="unreadable"),
-    pytest.param({"DELETE": "refused"}, f"{OLD_UID}||Failed=True,", OLD_UID, "is not gone yet", id="delete-refused"),
-    pytest.param({"DELETE": "raced"}, f"{OLD_UID}||Failed=True,", "0e000000", "another job/ingest was created",
-                 id="another-launcher-was-first"),
-])
-def test_no_new_ingest_starts_beside_a_job_it_could_not_judge_or_remove(ingest_tree, env, job, left, needle):
-    tree, _ = ingest_tree
-    (tree / "job").write_text(job + "\n")
-    result, changes = _launch(ingest_tree, **env)
-    assert result.returncode == 1
-    assert needle in result.stderr
-    assert not any(line.startswith("apply") for line in changes)
-    assert (tree / "job").read_text().startswith(left)
-    (tree / "job").write_text(f"{OLD_UID}||Failed=True,\n")
-    assert _launch(ingest_tree)[0].returncode == 0
-
-
-@pytest.mark.parametrize(("value", "waits"), [("", None), ("7200", 7200), ("1h", 0)],
-                         ids=["unset-follows-the-job", "set-is-obeyed", "malformed"])
-def test_the_launcher_waits_as_long_as_the_job_may_run_unless_told_otherwise(ingest_tree, value, waits):
-    common = (REPO / "scripts" / "airgap" / "common.sh").read_text()
-    deadline = int(re.search(r"^INGEST_JOB_DEADLINE_S=\$\{INGEST_JOB_DEADLINE_S:-(\d+)\}$", common, re.MULTILINE).group(1))
-    result = _run_ingest(ingest_tree, ("INGEST_TIMEOUT", value))
-    if waits == 0:
-        assert result.returncode == 1 and "INGEST_TIMEOUT must be a whole number of seconds" in result.stderr
-        return
-    assert result.returncode == 0, result.stderr
-    assert f"job/ingest --timeout={waits or deadline}s" in result.stdout
-    assert ("the Job may run on after this launcher stops waiting" in result.stdout) is (waits is not None)
-
+# -------------------------------------------------------------------- the watch
 
 @pytest.mark.parametrize(("outcome", "code"), [
     ("open", 124), ("completes-as-the-wait-ends", 0), ("gone", 1),
 ])
-def test_the_end_of_the_wait_is_not_the_end_of_the_job(ingest_tree, outcome, code):
-    result, _ = _launch(ingest_tree, OUTCOME=outcome, INGEST_TIMEOUT="7")
-    assert result.returncode == code, result.stderr
-    assert ("ingest Job did not complete successfully" in result.stderr) is (code == 1)
-    assert ("(INGEST_TIMEOUT: 7 s) and did not stop the Job: it may still run" in result.stderr) is (code == 124)
-    # The next run: refused while the Job may run, an ordinary replacement otherwise.
-    again, changes = _launch(ingest_tree)
-    assert (again.returncode, bool(changes)) == ((1, False) if code == 124 else (0, True)), again.stderr
+def test_the_end_of_the_wait_is_not_the_end_of_the_job(watch_tree, outcome, code):
+    returncode, _, stderr = _watched(watch_tree, OUTCOME=outcome, INGEST_TIMEOUT="7")
+    assert returncode == code, stderr
+    assert ("ingest Job did not complete successfully" in stderr) is (code == 1)
+    assert ("(INGEST_TIMEOUT: 7 s) and did not stop the Job: it may still run" in stderr) is (code == 124)
 
 
-@pytest.mark.parametrize("job_succeeds", [
-    False,  # a failed Job; the success path reaps through the same stop_job_observers call
-])
-def test_ingest_logs_follow_retry_and_stop_owned_stream(ingest_tree, job_succeeds):
-    """A failed first pod must not hide the retry or leave its logs child alive."""
-    import os
-    from pathlib import Path
-
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", """#!/usr/bin/env python3
-import os,signal,sys,time
-from pathlib import Path
-a=sys.argv[1:]
-if 'pvc' in a:
- print('persistentvolumeclaim/ingest-work')
-elif 'pods' in a:
- if any('items[0].status.phase' in x for x in a):print('Failed')
- elif Path('first-followed').exists():print('ingest-first Failed\\ningest-second Running')
- else:print('ingest-first Failed')
-elif 'logs' in a:
- if 'ingest-second' in a:
-  def stopped(*_):
-   Path('stream-stopped').touch()
-   sys.exit(0)
-  signal.signal(signal.SIGTERM,stopped)
-  print('second pod progress',flush=True)
-  Path('stream-pid').write_text(str(os.getpid()))
-  Path('second-followed').touch()
-  time.sleep(60)
- else:
-  print('first pod failure',flush=True)
-  Path('first-followed').touch()
-  sys.exit(1)
-elif '--for=condition=failed' in a and os.environ['JOB_SUCCEEDS']=='true':
- time.sleep(60)
-elif 'wait' in a:
- deadline=time.monotonic()+8
- while not Path('second-followed').exists():
-  if time.monotonic()>deadline:sys.exit(2)
-  time.sleep(.02)
- sys.exit(0 if os.environ['JOB_SUCCEEDS']=='true' else 1)
-""")
-    result = _run_ingest(ingest_tree, ('AIRGAP_DRYRUN', '0'), ('JOB_SUCCEEDS', str(job_succeeds).lower()))
-    assert "first pod failure" in result.stdout
-    assert "second pod progress" in result.stdout, result.stdout + result.stderr
-    assert result.returncode == (0 if job_succeeds else 1)
-    assert (tree / "stream-stopped").exists(), "launcher did not terminate its stream"
-    pid = int((tree / "stream-pid").read_text())
-    assert not Path(f"/proc/{pid}").exists(), f"owned logs child {pid} survived launcher exit"
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+def test_ingest_returns_at_once_when_the_job_has_failed_for_good(watch_tree):
+    """A retry's log is followed like the first pod's. The Failed condition ends the watch long before INGEST_TIMEOUT, so
+    a chained `ingest && deploy` skips the deploy while the earlier release keeps answering."""
+    code, stdout, stderr = _watched(watch_tree, OUTCOME="fails")
+    assert code == 1, stderr
+    assert stdout.index("first pod failure") < stdout.index("second pod progress")
+    assert "ingest Job did not complete successfully" in stderr
+    assert not (watch_tree[0] / "dist/ingest-failed").exists()
 
 
-def test_ingest_returns_at_once_when_the_job_has_failed_for_good(ingest_tree):
-    """The Failed condition ends the launcher in follow mode too, long before INGEST_TIMEOUT, so a
-    chained `ingest && deploy` skips the deploy while the earlier release keeps answering."""
-    import time
-
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", """#!/bin/sh
-case "$*" in
-  *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
-  *"get pods"*) echo "ingest-a Failed" ;;
-  *"logs"*) echo "ingest pod log" ;;
-  *"wait --for=condition=complete"*) exec sleep 120 ;;
-  *"wait --for=condition=failed"*) sleep 1; exit 0 ;;
-esac
-""")
-    started = time.monotonic()
-    result = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), ("INGEST_TIMEOUT", "86400"))
-    elapsed = time.monotonic() - started
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "ingest Job did not complete successfully" in result.stderr
-    assert elapsed < 60, f"the launcher waited {elapsed:.0f}s for a Job that had already failed"
-    assert not (tree / "dist" / "ingest-failed").exists()
-
-
-@pytest.mark.parametrize(("cancel_signal", "cancel_stage", "read_only_dist"), [
-    ("SIGTERM", "logs", ""), ("SIGINT", "pods", ""),
+@pytest.mark.parametrize(("start", "cancel_signal", "env"), [
+    pytest.param(_ingest, "SIGTERM", {}, id="SIGTERM-logs-"),
+    pytest.param(_watch, "SIGINT", {"LOOK": "lasts"}, id="SIGINT-pods-"),
     # dist/ turns read-only under the run (a remount, a permission change), before the stop
-    # (no stop record can be written) or as the stop lands (the record cannot be removed):
-    # the stop still ends the launcher and its observers as usual.
-    pytest.param("SIGTERM", "logs", "wait", id="SIGTERM-logs-dist-read-only-before-the-stop"),
-    pytest.param("SIGTERM", "logs", "stop", id="SIGTERM-logs-dist-read-only-at-the-stop"),
+    # (no stop record can be written) or as the stop lands (the record cannot be removed).
+    pytest.param(_watch, "SIGTERM", {"DIST": "read-only"}, id="SIGTERM-logs-dist-read-only-before-the-stop"),
+    pytest.param(_watch, "SIGTERM", {"DIST": "read-only-at-the-stop"}, id="SIGTERM-logs-dist-read-only-at-the-stop"),
 ])
-def test_ingest_cancellation_reaps_local_observers(ingest_tree, cancel_signal, cancel_stage, read_only_dist):
-    import os
-    import signal
-    import subprocess
-    import time
-    from pathlib import Path
-
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", """#!/usr/bin/env python3
-import os,signal,sys,time
-from pathlib import Path
-a=sys.argv[1:]
-with open('operations', 'a') as f: f.write(' '.join(a)+'\\n')
-if 'pvc' in a:
- print('persistentvolumeclaim/ingest-work')
-elif '--for=condition=failed' in a:
- time.sleep(60)
-elif 'wait' in a or os.environ['CANCEL_STAGE'] in a:
- name='wait' if 'wait' in a else 'observer'
- if name=='wait' and os.environ['READ_ONLY_DIST']=='wait':
-  os.chmod('dist', 0o555)
- if os.environ['READ_ONLY_DIST']=='stop':
-  def stopped(*_):
-   os.chmod('dist', 0o555)
-   os._exit(143)
-  signal.signal(signal.SIGTERM, stopped)
- # Publish the pid atomically: the test reads the file as soon as it exists.
- Path(name+'-pid.tmp').write_text(str(os.getpid()))
- os.replace(name+'-pid.tmp', name+'-pid')
- time.sleep(60)
-elif 'pods' in a:
- print('ingest-first Running')
-""")
-
-    def start(script, env, cwd):
-        return subprocess.Popen(["sh", str(script)], env=env, cwd=cwd,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, start_new_session=True)
-
-    # Repeat to prove no stale process/output handle blocks the next invocation.
-    for _ in range(2):
-        for name in ("wait-pid", "observer-pid"):
-            (tree / name).unlink(missing_ok=True)
-        proc = _run_ingest(ingest_tree, ('AIRGAP_DRYRUN', '0'), ('CANCEL_STAGE', cancel_stage),
-                           ('READ_ONLY_DIST', read_only_dist), runner=start)
-        try:
-            deadline = time.monotonic() + 10
-            while not all((tree / name).exists() for name in ("wait-pid", "observer-pid")):
-                if proc.poll() is not None:
-                    pytest.fail(f"launcher exited before observers started: {proc.communicate()}")
-                assert time.monotonic() < deadline, "observers did not start"
-                time.sleep(.02)
-            children = [int((tree / name).read_text()) for name in ("wait-pid", "observer-pid")]
-            operations = (tree / "operations").read_text()
-            proc.send_signal(getattr(signal, cancel_signal))
-            proc.wait(timeout=5)
-            assert session_processes(proc.pid) == [], f"an observer outlived the launcher (exit {proc.returncode})"
-            _, stderr = proc.communicate(timeout=5)
-            assert proc.returncode == (143 if cancel_signal == "SIGTERM" else 130), stderr
-            assert "job/ingest in namespace test-ns may still be running" in stderr
-            assert (tree / "operations").read_text() == operations
-            for pid in children:
-                assert not Path(f"/proc/{pid}").exists(), f"owned observer {pid} survived"
-        finally:
-            # Kill the group even when an assertion fails, so a regression leaks no children.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate(timeout=5)
-            if read_only_dist:
-                (tree / "dist").chmod(0o755)
+def test_ingest_cancellation_reaps_local_observers(ingest_tree, start, cancel_signal, env):
+    with start(ingest_tree, OUTCOME="runs", **env) as proc:
+        _until(ingest_tree, proc, "complete", "failed", "follower", "pause-5")
+        operations = (ingest_tree[0] / "operations").read_text()
+        proc.send_signal(getattr(signal, cancel_signal))
+        code, _, stderr = _end(proc, within=5)
+    assert code == (143 if cancel_signal == "SIGTERM" else 130), stderr
+    assert "job/ingest in namespace test-ns may still be running" in stderr
+    assert (ingest_tree[0] / "operations").read_text() == operations
+    # Nothing that this launcher left stops the next one.
+    code, _, stderr = _watched(ingest_tree)
+    assert code == 0, stderr
 
 
-def test_an_ingest_whose_dist_turns_read_only_still_ends_with_the_job(ingest_tree):
-    """dist/ turns read-only while the Job runs (a remount, a permission change); the Job
-    completes: the launcher still exits 0 and leaves no observer behind."""
-    import os
-    import signal
-
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", f"""#!/bin/sh
-case "$*" in
-  *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
-  *--for=condition=complete*) chmod 555 "{tree / 'dist'}" ;;
-  *--for=condition=failed*) exec sleep 60 ;;
-esac
-exit 0
-""")
-
-    def start(script, env, cwd):
-        return subprocess.Popen(["sh", str(script)], env=env, cwd=cwd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True)
-
-    proc = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), runner=start)
-    try:
-        proc.wait(timeout=15)
-        assert session_processes(proc.pid) == [], f"an observer outlived the launcher (exit {proc.returncode})"
-        _, stderr = proc.communicate(timeout=5)
-        assert proc.returncode == 0, stderr
-    finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate(timeout=5)
-        (tree / "dist").chmod(0o755)
+def test_an_ingest_whose_dist_turns_read_only_still_ends_with_the_job(watch_tree):
+    code, _, stderr = _watched(watch_tree, DIST="read-only")
+    assert code == 0, stderr
 
 
-@pytest.mark.parametrize("variable", ["STOP_MARKER", "OSJ_STOP_RECORD"])
-def test_an_inherited_variable_never_stands_in_for_the_stop_record(ingest_tree, variable):
-    """The launcher names its stop record itself: a variable in its environment that names
-    an existing file is not read as a stop, and the file is left alone."""
-    tree, _ = ingest_tree
-    foreign = tree / "dist" / "foreign-stop"
-    foreign.parent.mkdir(exist_ok=True)
+def test_an_inherited_variable_never_stands_in_for_the_stop_record(watch_tree):
+    """The launcher names its stop record itself: a file that its environment names is no stop, and stays as it is."""
+    foreign = watch_tree[0] / "dist/foreign-stop"
     foreign.write_text("not the launcher's\n")
-    result = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), (variable, "dist/foreign-stop"))
-    assert result.returncode == 0, result.stderr
-    assert "observer cancelled" not in result.stderr
+    code, _, stderr = _watched(watch_tree, OSJ_STOP_RECORD="dist/foreign-stop")
+    assert code == 0, stderr
     assert foreign.read_text() == "not the launcher's\n"
 
 
 @fork_window_proof
-def test_ingest_ends_when_the_stop_reaches_a_child_before_its_own_code(ingest_tree):
-    """The Job completes at once; the log observer (and the failed-Job probe's client)
-    take the launcher's stop before their first command. The launcher still exits 0
-    within seconds and leaves no process behind. A run usually takes under a second; a stop
-    that lands just before a held child starts its hold leaves that hold to run out (5 s,
-    helpers_airgap.HOLD_NEW_CHILD_C), so a run can take about 5.3 s, and the 15 s bound
-    allows for that."""
-    import os
-    import signal
-    import time
+def test_ingest_ends_when_the_stop_reaches_a_child_before_its_own_code(watch_tree):
+    """The Job completes while the log follower, and the client that waits for a failed Job, are still held before
+    their first command (helpers_airgap.HOLD_NEW_CHILD_C) and drop the launcher's stop. No uid: no quota check."""
+    tree = watch_tree[0]
+    code, _, stderr = _watched(watch_tree, READ="fails", OUTCOME="completes-in-the-hold", LD_PRELOAD=str(hold_preload(tree)),
+                               HOLD_AFTER_TRAP="1", HOLD_STARTED=str(tree / "held"), HOLD_PROOF=str(tree / "stopped-in-hold"))
+    assert code == 0, stderr
+    assert (tree / "stopped-in-hold").exists(), "no stop reached a held child: the window was not placed"
+    assert not list((tree / "dist").glob("*-stopping.*")), "the stop record outlived the launcher"
 
-    tree, _ = ingest_tree
-    preload = hold_preload(tree)
-    proof = tree / "hold-proof"
-    write_client_stub(tree / "bin/kubectl", """#!/bin/sh
-case "$*" in
-  *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
-  *"wait --for=condition=failed"*) exec sleep 60 ;;
-esac
-exit 0
-""")
 
-    def start(script, env, cwd):
-        env = {**env, "LD_PRELOAD": str(preload), "HOLD_AFTER_TRAP": "1", "HOLD_PROOF": str(proof)}
-        return subprocess.Popen(["sh", str(script)], env=env, cwd=cwd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True)
-
-    proc = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), runner=start)
-    try:
-        started = time.monotonic()
-        try:
-            _, stderr = proc.communicate(timeout=15)
-        except subprocess.TimeoutExpired:
-            pytest.fail(f"launcher still running 15 s after the Job completed: {session_processes(proc.pid)}")
-        assert proc.returncode == 0, stderr
-        assert time.monotonic() - started < 15
-        assert session_processes(proc.pid) == [], "a child outlived the launcher"
-        assert proof.exists(), "no stop reached a held child: the window was not placed"
-        assert not list((tree / "dist").glob("*-stopping.*")), "the stop record outlived the launcher"
-    finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate(timeout=5)
-
-# --- a ResourceQuota refusal stops the wait instead of the timeout --
-
-QUOTA_STUB = """#!/usr/bin/env python3
-import os,signal,sys,time
-from pathlib import Path
-a=sys.argv[1:]
-with open('operations', 'a') as f: f.write(' '.join(a)+'\\n')
-if 'pvc' in a:
- print('persistentvolumeclaim/ingest-work')
-elif 'wait' in a and '--for=delete' in a:
- pass
-elif 'wait' in a and '--for=condition=failed' in a:
- time.sleep(60)
-elif 'delete' in a:
- if os.environ.get('REFUSAL_DELETE_FAILS') == 'true': sys.exit(1)
- if os.environ.get('REFUSAL_DELETE_SECONDS'):
-  Path('delete-pid.tmp').write_text(str(os.getpid()))
-  os.replace('delete-pid.tmp', 'delete-pid')
-  time.sleep(float(os.environ['REFUSAL_DELETE_SECONDS']))
-elif 'job' in a and any('deletionTimestamp' in x for x in a):
- pass  # no earlier Job, and none left at the end of the wait
-elif 'events' in a and '--field-selector' in a:
- Path('events-checked').touch()
- if os.environ.get('EVENTS_FAIL') == 'true': sys.exit(1)
- selector=a[a.index('--field-selector')+1]
- if selector == 'involvedObject.uid=' + os.environ['EVENT_UID'] + ',reason=FailedCreate':
-  print(os.environ['EVENT_MESSAGE'])
-elif 'job' in a and any('metadata.uid' in x for x in a):
- print(os.environ['JOB_UID'], end='')
-elif 'pods' in a and 'batch.kubernetes.io/controller-uid=' + os.environ['JOB_UID'] in a:
- Path('pods-checked').touch()
- print(os.environ.get('POD_LIST', ''), end='')
-elif 'job' in a and any('status.active' in x for x in a):
- Path('status-checked').touch()
- status=os.environ['JOB_STATUS']
- if not any('uncountedTerminatedPods' in x for x in a): status=status.split('{')[0]
- print(status, end='')
-elif 'wait' in a:
- Path('wait-pid').write_text(str(os.getpid()))
- deadline=time.monotonic()+float(os.environ['WAIT_SECONDS'])
- while time.monotonic() < deadline:
-  if os.environ.get('WAIT_FOR') and Path(os.environ['WAIT_FOR']).exists():
-   time.sleep(.3)
-   sys.exit(0)
-  time.sleep(.02)
- sys.exit(1)
-"""
-
-# Sentinel figures and quota name: the event text must never reach the output.
+# A ResourceQuota refusal ends the wait instead of the timeout. The figures and the quota's name are sentinels.
 QUOTA_EVENT = ('Error creating: pods "ingest-7q2xk" is forbidden: exceeded quota: sentinel-quota-name, '
-               'requested: {requested}, used: limits.cpu=5551,limits.memory=5552Gi, '
-               'limited: limits.cpu=12341,limits.memory=12342Gi')
+               'requested: {}, used: limits.cpu=5551,limits.memory=5552Gi, limited: limits.cpu=12341,limits.memory=12342Gi')
+SENTINELS = re.compile("sentinel-quota-name|777[1-3]|555[12]|1234[12]|ingest-7q2xk")
+REFUSED = {"OUTCOME": "runs", "REFUSED_UID": NEW_UID, "COUNTERS": "   {}",
+           "EVENT": QUOTA_EVENT.format("limits.cpu=7771,limits.memory=7772Gi")}
 
 
-QUOTA_JOB_UID = "0b5e3c1a-0000-4000-8000-000000000001"
-
-
-def _quota_env(**overrides):
-    env = {'AIRGAP_DRYRUN': '0', 'INGEST_TIMEOUT': '3600', 'JOB_UID': QUOTA_JOB_UID, 'EVENT_UID': QUOTA_JOB_UID,
-           'JOB_STATUS': '   {}', 'WAIT_SECONDS': '60', 'WAIT_FOR': '',
-           'EVENT_MESSAGE': QUOTA_EVENT.format(requested='limits.cpu=7771,limits.memory=7772Gi')}
-    env.update(overrides)
-    return tuple(env.items())
-
-
-@pytest.mark.parametrize(("requested", "keys", "other"), [
-    pytest.param('limits.cpu=7771,limits.memory=7772Gi', ['INGEST_CPU_LIMIT', 'INGEST_MEMORY_LIMIT'], False,
-                 id='limits'),
-    pytest.param('requests.cpu=7771', ['INGEST_CPU_REQUEST'], False, id='cpu-request'),
-    pytest.param('memory=7772Gi', ['INGEST_MEMORY_REQUEST'], False, id='bare-memory-is-request'),
-    pytest.param('pods=7773', [], True, id='unsized-resource'),
-    pytest.param(None, [], True, id='failed-quota-unset-resource'),
-])
-def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree, requested, keys, other):
-    import time
-    from pathlib import Path
-
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
-    started = time.monotonic()
-    message = (QUOTA_EVENT.format(requested=requested) if requested else
-               'Error creating: pods "ingest-7q2xk" is forbidden: failed quota: sentinel-quota-name: '
-               'must specify requests.ephemeral-storage')
-    result = _run_ingest(ingest_tree, *_quota_env(EVENT_MESSAGE=message))
-    elapsed = time.monotonic() - started
-    output = result.stdout + result.stderr
-    assert result.returncode == 1, output
-    assert elapsed < 30, f"quota refusal waited {elapsed:.0f}s"
-    assert "ResourceQuota refused the ingest Job's pod" in result.stderr
-    named = re.findall(r"lower ([A-Z_, ]+) in airgap\.env", result.stderr)
-    assert [k.strip() for k in named[0].split(",")] == keys if keys else not named
-    labels = {'INGEST_CPU_REQUEST': 'CPU requests', 'INGEST_MEMORY_REQUEST': 'memory requests',
-              'INGEST_CPU_LIMIT': 'CPU limits', 'INGEST_MEMORY_LIMIT': 'memory limits'}
-    for key in keys:
-        assert labels[key] in result.stderr
-    assert ("quota resource the INGEST_* sizing keys do not set" in result.stderr) is other
-    assert "the refused ingest Job was removed; rerun airgap:ingest" in result.stderr
-    for sentinel in ("sentinel-quota-name", "7771", "7772", "7773", "5551", "12341", "ingest-7q2xk"):
-        assert sentinel not in output
-    assert "did not complete successfully" not in result.stderr
-    operations = (tree / "operations").read_text()
+def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree):
+    """The refused Job is removed under its own uid only, foreground, by bounded requests."""
+    with _ingest(ingest_tree, **REFUSED) as proc:
+        code, stdout, stderr = _end(proc)
+    assert code == 1, stderr
+    assert "ResourceQuota refused the ingest Job's pod" in stderr
+    assert "refused on CPU limits, memory limits: lower INGEST_CPU_LIMIT, INGEST_MEMORY_LIMIT in airgap.env" in stderr
+    assert "the refused ingest Job was removed; rerun airgap:ingest" in stderr
+    assert "did not complete successfully" not in stderr
+    assert not SENTINELS.search(stdout + stderr)
+    operations = (ingest_tree[0] / "operations").read_text()
+    assert "-n test-ns wait --for=condition=complete job/ingest --timeout=3600s\n" in operations
     assert "--sort-by=.lastTimestamp" not in operations  # no unscoped events dump
-    # The refused Job is deleted only under its own uid (another Job named
-    # ingest is never removed), foreground, with the API request bounded.
-    refused = [line for line in operations.splitlines() if line.startswith("delete --raw ")]
-    assert refused == [("delete --raw /apis/batch/v1/namespaces/test-ns/jobs/ingest "
-                        "-f dist/ingest-delete-options.json --request-timeout=30s")]
-    options = json.loads((tree / "dist" / "ingest-delete-options.json").read_text())
-    assert options == {"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Foreground",
-                       "preconditions": {"uid": QUOTA_JOB_UID}}
-    assert any(line.startswith("-n test-ns wait --for=delete job/ingest --timeout=300s") for line in
-               operations.splitlines())
-    pid = int((tree / "wait-pid").read_text())
-    assert not Path(f"/proc/{pid}").exists(), f"owned wait child {pid} survived"
-    assert not (tree / "dist" / "ingest-quota-refused").exists()
+    assert re.findall("^.*delete.*$", operations, re.MULTILINE) == [
+        "delete --raw /apis/batch/v1/namespaces/test-ns/jobs/ingest -f dist/ingest-delete-options.json --request-timeout=30s",
+        "-n test-ns wait --for=delete job/ingest --timeout=300s --request-timeout=30s"]
+    assert json.loads((ingest_tree[0] / "dist/ingest-delete-options.json").read_text()) == {
+        "kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Foreground", "preconditions": {"uid": NEW_UID}}
+    assert not (ingest_tree[0] / "job").exists() and not (ingest_tree[0] / "dist/ingest-quota-refused").exists()
+
+
+def test_a_quota_refusal_names_the_sizing_keys_to_lower(watch_tree):
+    """The two functions that read the event and write the text, for its other forms."""
+    unsized = "refused on a quota resource the INGEST_* sizing keys do not set: free that quota"
+    events = {
+        QUOTA_EVENT.format("requests.cpu=7771"): "refused on CPU requests: lower INGEST_CPU_REQUEST in airgap.env",
+        QUOTA_EVENT.format("memory=7772Gi"): "refused on memory requests: lower INGEST_MEMORY_REQUEST in airgap.env",
+        QUOTA_EVENT.format("pods=7773"): unsized,
+        ('Error creating: pods "ingest-7q2xk" is forbidden: failed quota: sentinel-quota-name: '
+         "must specify requests.ephemeral-storage"): unsized,
+    }
+    said = _said(watch_tree, "".join(f"""\
+echo '{event}' > event
+one_shot_quota_keys event > keys
+report_one_shot_quota_refusal keys ingest airgap:ingest 2>&1
+""" for event in events))
+    assert not SENTINELS.search(said)
+    first = "::error::the namespace ResourceQuota refused the ingest Job's pod"
+    reports = [report.splitlines()[1:] for report in said.split(first)[1:]]
+    assert [len(report) for report in reports] == [1] * len(events)
+    for (report,), text in zip(reports, events.values(), strict=True):
+        assert report.startswith(f"::error::{text}")
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param({'EVENT_UID': 'uid-old', 'WAIT_FOR': 'events-checked'}, id='stale-event-of-replaced-job'),
-    pytest.param({'JOB_STATUS': '1   {}', 'WAIT_FOR': 'status-checked'}, id='pod-created-after-refusal'),
+    pytest.param({"REFUSED_UID": OLD_UID}, id='stale-event-of-replaced-job'),
+    pytest.param({"COUNTERS": "1   {}"}, id='pod-created-after-refusal'),
     # The Job's counters lag: a pod exists before .status.active counts it.
-    pytest.param({'POD_LIST': 'pod/ingest-7q2xk', 'WAIT_FOR': 'pods-checked'}, id='pod-listed-before-counters'),
+    pytest.param({"PODS": "pod/ingest-7q2xk"}, id='pod-listed-before-counters'),
     # A finished pod waits in uncountedTerminatedPods before succeeded/failed rise.
-    pytest.param({'JOB_STATUS': '   {"succeeded":["uid-pod"]}', 'WAIT_FOR': 'status-checked'},
-                 id='pod-uncounted-after-finishing'),
-    pytest.param({'EVENTS_FAIL': 'true', 'WAIT_FOR': 'events-checked'}, id='events-unreadable'),
+    pytest.param({"COUNTERS": '   {"succeeded":["uid-pod"]}'}, id='pod-uncounted-after-finishing'),
+    pytest.param({"EVENTS": "fail"}, id='events-unreadable'),
 ])
-def test_ingest_quota_check_never_stops_a_progressing_job(ingest_tree, case):
+def test_ingest_quota_check_never_stops_a_progressing_job(watch_tree, case):
     """Only a refusal of this run's Job, before any pod, ends the wait."""
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
-    result = _run_ingest(ingest_tree, *_quota_env(WAIT_SECONDS='15', **case))
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "ResourceQuota" not in result.stderr
-    assert (tree / case['WAIT_FOR']).exists()
-    operations = (tree / "operations").read_text().splitlines()
-    assert not any("delete" in line.split() for line in operations)
+    code, _, stderr = _watched(watch_tree, **{**REFUSED, "OUTCOME": "completes-after-the-check", **case})
+    assert code == 0, stderr
+    assert "ResourceQuota" not in stderr
+    assert "delete" not in (watch_tree[0] / "operations").read_text()
 
 
-def test_ingest_quota_refusal_delete_failure_still_fails_with_instruction(ingest_tree):
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
-    result = _run_ingest(ingest_tree, *_quota_env(REFUSAL_DELETE_FAILS='true'))
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "ResourceQuota refused the ingest Job's pod" in result.stderr
-    assert "could not remove the refused ingest Job; delete it with: kubectl -n test-ns delete job ingest" in result.stderr
-    assert "was removed" not in result.stderr
+def test_ingest_quota_refusal_delete_failure_still_fails_with_instruction(watch_tree):
+    code, _, stderr = _watched(watch_tree, **REFUSED, DELETE="refused")
+    assert code == 1, stderr
+    assert "ResourceQuota refused the ingest Job's pod" in stderr
+    assert "could not remove the refused ingest Job; delete it with: kubectl -n test-ns delete job ingest" in stderr
+    assert "was removed" not in stderr
 
 
 @pytest.mark.parametrize(("cancel_signal", "to_group", "exit_code"), [("SIGTERM", False, 143), ("SIGINT", True, 130)])
-def test_ingest_refused_job_delete_stays_interruptible(ingest_tree, cancel_signal, to_group, exit_code):
+def test_ingest_refused_job_delete_stays_interruptible(watch_tree, cancel_signal, to_group, exit_code):
     """The observers' cleanup ignores TERM/INT; the delete must not."""
-    import os
-    import signal
-    import subprocess
-    import time
-    from pathlib import Path
-
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
-
-    def start(script, env, cwd):
-        return subprocess.Popen(["sh", str(script)], env=env, cwd=cwd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True)
-
-    proc = _run_ingest(ingest_tree, *_quota_env(REFUSAL_DELETE_SECONDS='60'), runner=start)
-    try:
-        deadline = time.monotonic() + 20
-        while not (tree / "delete-pid").exists():
-            if proc.poll() is not None:
-                pytest.fail(f"launcher exited before the delete started: {proc.communicate()}")
-            assert time.monotonic() < deadline, "refused-Job delete did not start"
-            time.sleep(.02)
-        delete_pid = int((tree / "delete-pid").read_text())
-        sent = time.monotonic()
-        if to_group:
-            os.killpg(proc.pid, getattr(signal, cancel_signal))
-        else:
-            proc.send_signal(getattr(signal, cancel_signal))
-        _, stderr = proc.communicate(timeout=10)
-        assert time.monotonic() - sent < 5
-        assert proc.returncode == exit_code, stderr
-        assert "delete it with: kubectl -n test-ns delete job ingest" in stderr
-        assert "was removed" not in stderr
-        assert not Path(f"/proc/{delete_pid}").exists(), f"delete child {delete_pid} survived"
-    finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate(timeout=5)
+    with _watch(watch_tree, **REFUSED, DELETE="lasts") as proc:
+        _until(watch_tree, proc, "delete")
+        (os.killpg if to_group else os.kill)(proc.pid, getattr(signal, cancel_signal))
+        code, _, stderr = _end(proc, within=5)
+    assert code == exit_code, stderr
+    assert "delete it with: kubectl -n test-ns delete job ingest" in stderr
+    assert "was removed" not in stderr
 
 
-def test_ingest_quota_check_is_off_without_the_job_uid(ingest_tree):
-    tree, _ = ingest_tree
-    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
-    result = _run_ingest(ingest_tree, *_quota_env(JOB_UID='', WAIT_SECONDS='1'))
-    # The wait alone decides: here it times out and the old failure path runs.
-    assert result.returncode == 1
-    assert "did not complete successfully" in result.stderr
-    operations = (tree / "operations").read_text()
-    assert " events --field-selector" not in operations
-    # A timeout may leave a running ingest: the generic failure path never deletes.
-    assert "delete --raw" not in operations and "delete job" not in operations
+def test_ingest_quota_check_is_off_without_the_job_uid(watch_tree):
+    """The Job cannot be read, and the wait alone decides. It may still run, so nothing is deleted."""
+    code, _, stderr = _watched(watch_tree, **{**REFUSED, "OUTCOME": "open", "REFUSED_UID": ""}, READ="fails")
+    assert code == 124, stderr
+    assert "cannot be read, so whether it finished is not known" in stderr
+    operations = (watch_tree[0] / "operations").read_text()
+    assert "events --field-selector" not in operations and "delete" not in operations
 
 
-@pytest.mark.parametrize("extra_env,exit_code,messages", [
-    pytest.param({'EMBED_MODEL_REVISION': '  '}, None, ('EMBED_MODEL_REVISION must be a non-blank',),
-                 id='ingest_whitespace_embed_revision_fails_closed'),
-    pytest.param({'INGEST_ALIAS_PUBLISH': 'false'}, None, ('INGEST_ALIAS_PUBLISH (retired in ',),
-                 id='ingest_retired_in_place_switch_fails_closed'),
-    pytest.param({'INGEST_RETIRE_DOCS': 'SA22-0000-00@'}, None, ("empty side of '@'",),
-                 id='ingest_retire_docs_empty_side_fails_closed'),
-    pytest.param({'INGEST_RETIRE_DOCS': 'SA22-0000-00"bad'}, None, ('malformed INGEST_RETIRE_DOCS',),
-                 id='ingest_malformed_retire_docs_fails_closed'),
-    pytest.param({'INGEST_REINGEST': 'maybe'}, None, ('must be true/false',),
-                 id='ingest_invalid_maintenance_bool_fails_closed'),
-    pytest.param({'STORAGE_CLASS': 'nfs-storage-class'}, 1, ('looks like NFS',),
-                 id='ingest_refuses_nfs_storage'),
-    pytest.param({'CORPUS_PVC': ''}, 1, ('required variables unset: CORPUS_PVC',),
-                 id='ingest_missing_corpus_pvc_fails_closed'),
-    pytest.param({'GATEWAY_API_KEY_SECRET': 'Bad_Name!'}, 1, ('GATEWAY_API_KEY_SECRET must be a DNS-subdomain name',),
-                 id='ingest_gateway_secret_bad_name_fails_closed'),
-])
-def test_invalid_configuration_fails_closed(ingest_tree, extra_env, exit_code, messages):
-    result = _run_ingest(ingest_tree, *extra_env.items())
-    assert result.returncode != 0 if exit_code is None else result.returncode == exit_code, result.stderr
-    for message in messages:
-        assert message in result.stderr
-
-
-# ------------------------------------------------------- Qdrant least privilege
-
-def _ingest_qdrant_block(rendered):
-    lines = rendered.splitlines()
-    start = next(i for i, l in enumerate(lines) if "- name: QDRANT_API_KEY" in l)
-    return "\n".join(lines[start : start + 5])
-
-
-@pytest.mark.parametrize("copresent", [False, True], ids=["readonly-only", "copresent-readonly"])
-def test_ingest_qdrant_readonly_key_fails_closed(ingest_tree, copresent):
-    """Ingest owns corpus mutation: a render wiring the read-only key must stop
-    the run, and a co-present read-only key must not hide behind api-key."""
-    tmp_path, _ = ingest_tree
-    stub = (tmp_path / "charts/rosetta/templates/ingest-job.yaml")
-    text = stub.read_text()
-    if not copresent:
-        stub.write_text("\n".join(
-            l.replace("key: api-key", "key: read-only-api-key") if l.strip() == "key: api-key" else l
-            for l in text.splitlines()) + "\n")
-        needle = "key api-key"
-    else:
-        anchor = "                  key: api-key\n"
-        assert anchor in text
-        stub.write_text(text.replace(anchor, anchor + (
-            "            - name: QDRANT_READ_API_KEY\n"
-            "              valueFrom:\n"
-            "                secretKeyRef:\n"
-            "                  key: read-only-api-key\n"
-            "                  name: qdrant-apikey\n")))
-        needle = "read-only"
-    r = _run_ingest(ingest_tree)
-    assert r.returncode != 0
-    assert needle in r.stderr
-
-
-def test_ingest_retire_docs_rendered_with_alias_publish(ingest_tree):
-    r = _run_ingest(
-        ingest_tree,
-        ("INGEST_REINGEST", "true"),
-        ("INGEST_RETIRE_DOCS", "SA22-0000-00,\nSA22-7777-01@rev-1"),
-    )
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert "--reingest" in rendered_container(rendered, "ingest")["args"]
-    assert rendered_container(rendered, "ingest")["args"][-4:-2] == ["--retire-doc", "SA22-0000-00"]
-    assert rendered_container(rendered, "ingest")["args"][-2:] == ["--retire-doc", "SA22-7777-01@rev-1"]
-    assert "INGEST_ALIAS_PUBLISH" not in rendered_env(rendered, "ingest")
-    assert_no_placeholders(rendered)
-
-
-@pytest.mark.parametrize("with_retire", [True, False])
-def test_ingest_authorize_from_catalog_renders_only_with_retire_docs(ingest_tree, with_retire):
-    """Mapped end to end into the production Job; without INGEST_RETIRE_DOCS it refuses
-    before rendering."""
-    extra = [("INGEST_AUTHORIZE_FROM_CATALOG", "true")]
-    if with_retire:
-        extra.append(("INGEST_RETIRE_DOCS", "SA22-0000-00@ibm|zos|2.5|abc"))
-    r = _run_ingest(ingest_tree, *extra)
-    if not with_retire:
-        assert r.returncode != 0
-        assert "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS" in r.stderr
-        return
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert rendered_container(rendered, "ingest")["args"][-3:] == [
-        "--retire-doc", "SA22-0000-00@ibm|zos|2.5|abc", "--authorize-from-catalog",
-    ]
-    assert_no_placeholders(rendered)
-
-
-@pytest.mark.parametrize("with_retire", [True, False])
-def test_ingest_authorize_from_catalog_from_airgap_env_file_only(ingest_tree, with_retire):
-    """Set only in airgap.env (not exported), it still reaches map_values.py."""
-    tmp_path, _ = ingest_tree
-    lines = ["INGEST_AUTHORIZE_FROM_CATALOG=true"]
-    if with_retire:
-        # The line a refused ingest prints goes into the file as it is.
-        from rosetta.ingest.early_refusal import _retirement
-
-        lines = _retirement("SA22-0000-00", "ibm|zos|2.5|abc", approved=False).partition("run: ")[2].split(" and ")
-    env_file = tmp_path / "site.env"
-    env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)))
-    if not with_retire:
-        assert r.returncode != 0
-        assert "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS" in r.stderr
-        return
-    assert r.returncode == 0, r.stderr
-    rendered = (tmp_path / "dist" / "ingest-rendered.yaml").read_text()
-    assert rendered_container(rendered, "ingest")["args"][-3:] == [
-        "--retire-doc", "SA22-0000-00@ibm|zos|2.5|abc", "--authorize-from-catalog",
-    ]
-    assert_no_placeholders(rendered)
-
-
-def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tree):
-    """Interior spaces survive word splitting; per-entry outer whitespace is stripped;
-    the args validate against retirement planning."""
-    import yaml
-
-    from rosetta.ingest.identity import source_rev_key
-    from rosetta.ingest.inventory import InventoryRecord
-    from rosetta.ingest.publish import plan_approved_removals
-
-    rev = source_rev_key("IBM", "z/OS communications server", "3.1", "a" * 64)
-    assert "z/os communications server" in rev
-
-    retire_input = f"  SA23-1380-09@{rev}  ,  SA22-0000-00  "
-    r = _run_ingest(ingest_tree, ('INGEST_RETIRE_DOCS', retire_input))
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert_no_placeholders(rendered)
-
-    parsed = yaml.safe_load(rendered)
-    container = parsed["spec"]["template"]["spec"]["containers"][0]
-    args = container["args"]
-
-    retire_args = [args[i + 1] for i, arg in enumerate(args) if arg == '--retire-doc' and i + 1 < len(args)]
-    assert retire_args == [f"SA23-1380-09@{rev}", "SA22-0000-00"]
-
-    # The backend retirement planner accepts exactly the parsed args.
-    inv = {
-        "/corpus/doc1.pdf": InventoryRecord(
-            path="/corpus/doc1.pdf",
-            sha256="a" * 64,
-            rules_version="r" * 16,
-            status="upserted",
-            chunks=1,
-            doc_id="SA23-1380-09",
-            source_rev=rev,
-        ),
-        "/corpus/doc2.pdf": InventoryRecord(
-            path="/corpus/doc2.pdf",
-            sha256="b" * 64,
-            rules_version="r" * 16,
-            status="upserted",
-            chunks=1,
-            doc_id="SA22-0000-00",
-            source_rev="rev2",
-        ),
-    }
-    plan, retired = plan_approved_removals(tuple(retire_args), inv)
-    assert retired == frozenset({"SA23-1380-09", "SA22-0000-00"})
-    assert plan["SA23-1380-09"]["revs"] == {rev}
-    assert plan["SA22-0000-00"]["whole"] is True
-
-
-PEERS = "http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333"
-
-
-def test_ingest_collection_policy_absent_fails_closed(ingest_tree):
-    """No preset and no explicit selection: refuse before rendering, never a silent 1/1/1 downgrade."""
-    r = _run_ingest(ingest_tree, policy=None)
-    assert r.returncode == 1
-    assert "collection distribution policy is incomplete" in r.stderr
-    assert "1/1/1" in r.stderr
-
-
-def test_ingest_collection_policy_preset_supplies_production_tuple(ingest_tree):
-    """The checked-in preset is the lowest-precedence default: an unset
-    operator selection renders the production 6/3/2 tuple."""
-    _copy_collection_preset(ingest_tree)
-    # A distributed policy needs its direct peers (refused without; see below).
-    r = _run_ingest(ingest_tree, ("QDRANT_PEER_URLS", PEERS), policy=None)
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "6"$', rendered)
-    assert re.search(r'(?m)^\s*- name: QDRANT_REPLICATION_FACTOR\n\s*value: "3"$', rendered)
-    assert re.search('(?m)^\\s*- name: QDRANT_WRITE_CONSISTENCY_FACTOR\\n\\s*value: "2"$', rendered)
-    assert_no_placeholders(rendered)
-
-
-def test_ingest_collection_policy_precedence_caller_over_file_over_preset(ingest_tree):
-    _copy_collection_preset(ingest_tree)
-    env_file = ingest_tree[0] / "policy.env"
-    env_file.write_text(
-        "QDRANT_SHARD_NUMBER=2\n"
-        "QDRANT_REPLICATION_FACTOR=2\n"
-        "QDRANT_WRITE_CONSISTENCY_FACTOR=1\n"
-    )
-    r = _run_ingest(ingest_tree, ('AIRGAP_ENV', str(env_file)), ("QDRANT_PEER_URLS", PEERS), policy=None)
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "2"$', rendered)
-    assert re.search(r'(?m)^\s*- name: QDRANT_REPLICATION_FACTOR\n\s*value: "2"$', rendered)
-    assert re.search('(?m)^\\s*- name: QDRANT_WRITE_CONSISTENCY_FACTOR\\n\\s*value: "1"$', rendered)
-    # An explicit caller selection beats both the file and the preset.
-    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)), ("QDRANT_PEER_URLS", PEERS), policy=("6", "3", "2"))
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "6"$', rendered)
-    assert re.search(r'(?m)^\s*- name: QDRANT_REPLICATION_FACTOR\n\s*value: "3"$', rendered)
-    assert re.search('(?m)^\\s*- name: QDRANT_WRITE_CONSISTENCY_FACTOR\\n\\s*value: "2"$', rendered)
-
-
-def test_ingest_collection_policy_invalid_fails_closed(ingest_tree):
-    for bad in ("two", "0", "-1", "1.5", "2x"):
-        r = _run_ingest(ingest_tree, ("QDRANT_REPLICATION_FACTOR", bad))
-        assert r.returncode != 0, bad
-        assert "QDRANT_REPLICATION_FACTOR" in r.stderr, bad
-
-
-def test_production_preset_is_the_owner_decision():
-    """The checked-in preset is the owner decision (6 shards / RF 3 / W 2),
-    not an inferred default. Local lanes override it explicitly."""
-    from tests.helpers_airgap import REPO as repo
-
-    text = (repo / "scripts" / "airgap" / "collection-policy.env").read_text()
-    for line in (
-        "QDRANT_SHARD_NUMBER=6",
-        "QDRANT_REPLICATION_FACTOR=3",
-        "QDRANT_WRITE_CONSISTENCY_FACTOR=2",
-    ):
-        assert line in text.splitlines()
-
-
-def test_ingest_follows_the_agent_tracing_decision(ingest_tree):
-    # The Job follows the agent's tracing decision (bundled OpenObserve unless an
-    # endpoint is given); the retired JAEGER_ENABLED switch is refused.
-    r = _run_ingest(ingest_tree)
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert rendered_env(rendered, "ingest")["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://openobserve:5080/api/default"
-    r = _run_ingest(ingest_tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.platform:4318"))
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert rendered_env(rendered, "ingest")["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://collector.platform:4318"
-
-
-def test_ingest_pull_secret_wired_when_set(ingest_tree):
-    r = _run_ingest(ingest_tree, ("PULL_SECRET", "custom-registry-secret"))
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert "name: custom-registry-secret" in rendered
-    # The wired item must stay inside the pod-spec mapping: a fixed-indent insert
-    # escapes it and kubectl rejects the manifest ("did not find expected key").
-    assert_pull_secret_wired(rendered, "custom-registry-secret")
-
-
-def test_ingest_cli_corpus_pvc_beats_env_file(ingest_tree):
-    env_file = ingest_tree[0] / "case.env"
-    env_file.write_text("CORPUS_PVC=file-pvc-should-lose\n")
-    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)))
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert "claimName: my-manuals-pvc" in rendered
-    assert "file-pvc-should-lose" not in rendered
-
-
-def test_ingest_gateway_keys_wired_when_secret_set(ingest_tree):
-    import re
-
-    r = _run_ingest(ingest_tree, ("GATEWAY_API_KEY_SECRET", "gateway-api-keys"))
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    for env_name, data_key in (
-        ("EMBED_API_KEY", "embed-api-key"),
-        ("CONTEXT_LLM_API_KEY", "context-llm-api-key"),
-    ):
-        assert rendered_env(rendered, "ingest")[env_name] == {
-            "secretKeyRef": {"key": data_key, "name": "gateway-api-keys"}
-        }
-    # The ingest Job never touches the reasoning/rerank legs (anchored:
-    # CONTEXT_LLM_API_KEY contains LLM_API_KEY as a substring).
-    assert not re.search(r"^- name: LLM_API_KEY$", rendered, re.MULTILINE)
-    assert "RERANK_API_KEY" not in rendered
-    assert "__GATEWAY_API_KEY_SECRET__" not in rendered
-    assert_no_placeholders(rendered)
-    assert "Gateway keys wired" in r.stdout
-
-
-@pytest.mark.parametrize(("override", "via_task"), [(False, False), (True, True)])
-def test_ingest_direct_peers_roundtrip_and_precedence(ingest_tree, override, via_task):
-    file_peers = "http://peer-0:6333, http://peer-1:6333,\n\thttp://peer-2:6333"
-    caller_peers = " http://override-0:6333 ,\thttp://override-1:6333,http://override-2:6333 "
-    env_file = ingest_tree[0] / "peers.env"
-    env_file.write_text("QDRANT_PEER_URLS='" + file_peers + "'\n")
-    extra = [("AIRGAP_ENV", str(env_file))]
-    if override:
-        extra.append(("QDRANT_PEER_URLS", caller_peers))
-    runner = run_sh
-    if via_task:
-        shutil.copy(REPO / "Taskfile.yml", ingest_tree[0])
-        shutil.copytree(REPO / "taskfiles", ingest_tree[0] / "taskfiles")
-
-        def runner(script, env, cwd):
-            cli = ["QDRANT_PEER_URLS=" + env.pop("QDRANT_PEER_URLS")] if override else []
-            return subprocess.run(
-                [str(REPO / ".tools/bin/task"), "airgap:ingest", *cli],
-                env=env, cwd=cwd, text=True, capture_output=True, check=False,
-            )
-
-    result = _run_ingest(ingest_tree, *extra, policy=("6", "3", "2"), runner=runner)
-    assert result.returncode == 0, result.stderr
-    rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    assert rendered_env(rendered, 'ingest')['QDRANT_PEER_URLS'] == (caller_peers if override else file_peers)
-
-
-def test_ingest_does_not_infer_direct_peers(ingest_tree):
-    """With 6/3/2 and no peer list the launcher infers none: it refuses before rendering
-    the Job or touching the cluster, with the same text as validation."""
-    result = _run_ingest(ingest_tree, policy=("6", "3", "2"))
-    assert result.returncode == 1
-    assert result.stderr.strip().splitlines()[-1].startswith(
-        "FAIL: QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: "
-    )
-    assert not (ingest_tree[0] / "dist/ingest-rendered.yaml").exists()
-    assert not ingest_tree[1].exists() or "apply" not in ingest_tree[1].read_text()
-
-
-@pytest.mark.parametrize("via_task", [True])
-def test_shared_gateway_ingest_and_context_refs(ingest_tree, via_task):
-    path = ingest_tree[0] / "gateway.env"
-    path.write_text("GATEWAY_BASE_URL=https://file-gateway/v1\nGATEWAY_API_KEY_SECRET_KEY=file-key\n")
-    runner = run_sh
-    if via_task:
-        shutil.copy(REPO / "Taskfile.yml", ingest_tree[0])
-        shutil.copytree(REPO / "taskfiles", ingest_tree[0] / "taskfiles")
-
-        def runner(script, env, cwd):
-            cli = [f"{key}={env.pop(key)}" for key in ("GATEWAY_BASE_URL", "GATEWAY_API_KEY_SECRET_KEY")]
-            env["GATEWAY_BASE_URL"] = "https://ambient-gateway/v1"
-            return subprocess.run([str(REPO / ".tools/bin/task"), "airgap:ingest", *cli],
-                                  env=env, cwd=cwd, text=True, capture_output=True, check=False)
-
-    result = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(path)), ("EMBED_BASE_URL", ""),
-                         ("GATEWAY_BASE_URL", "https://sample-api/v1"),
-                         ("GATEWAY_API_KEY_SECRET", "shared"), ("GATEWAY_API_KEY_SECRET_KEY", "api-key"),
-                         ("EMBED_MODEL", "embedding-v1"), ("CONTEXTUAL_EMBED_ENABLED", "true"),
-                         ("CONTEXT_LLM_MODEL", "fast"), runner=runner)
-    assert result.returncode == 0, result.stderr
-    rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    values = rendered_env(rendered, "ingest")
-    assert values["EMBED_BASE_URL"] == "https://sample-api/v1"
-    assert values["CONTEXT_LLM_BASE_URL"] == "https://sample-api/v1"
-    assert values["EMBED_MODEL"] == "embedding-v1"
-    assert values["CONTEXT_LLM_MODEL"] == "fast"
-    entries = {entry["name"]: entry for entry in rendered_container(rendered, "ingest")["env"]}
-    for key in ("EMBED_API_KEY", "CONTEXT_LLM_API_KEY"):
-        assert entries[key]["valueFrom"]["secretKeyRef"] == {"name": "shared", "key": "api-key"}
-
-
-# ------------------------------------------------- registry image identity
+# ---------------------------------------- the packed image, and a gap release's stages
 
 INGEST_REF = f"reg.internal:5000/rosetta-ingest:{IMAGE_SHA}"
 INGEST_CONFIG = "sha256:" + "c" * 64
 INGEST_STUB_SKOPEO = r"""#!/bin/sh
-printf 'skopeo %s\n' "$*" >> "$KC_LOG"
 for a in "$@"; do case "$a" in docker://*) ref="${a#docker://}" ;; esac; done
-f="$SKOPEO_REGISTRY/$(printf '%s' "$ref" | tr '/:@' '___').raw"
-[ -f "$f" ] || { echo "manifest unknown" >&2; exit 1; }
-cat "$f"
+cat "$SKOPEO_REGISTRY/$(printf '%s' "$ref" | tr '/:@' '___').raw" 2>/dev/null || { echo "manifest unknown" >&2; exit 1; }
 """
 
 
-def _release_ingest(tree, config=INGEST_CONFIG):
-    """Packed MANIFEST + loaded registry; returns the registry manifest digest."""
-    import hashlib
-    import json
-
-    tmp_path, _ = tree
-    write_stub(tmp_path / "bin" / "skopeo", INGEST_STUB_SKOPEO)
-    # A claimed release: signed MANIFEST chain and a resolvable checkout.
-    write_signed_manifest(tmp_path / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n")
-    write_git_identity_stub(tmp_path, IMAGE_SHA)
-    raw = json.dumps({"config": {"digest": config}, "layers": [{"digest": "sha256:" + "e" * 64}]}).encode() + b"\n"
-    reg = tmp_path / "registry"
-    reg.mkdir(exist_ok=True)
-    (reg / (INGEST_REF.replace("/", "_").replace(":", "_") + ".raw")).write_bytes(raw)
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
+def _serve(tree, config=INGEST_CONFIG):
+    """The registry serves an image with this config under the release's tag; returns the manifest's digest."""
+    raw = f'{{"config": {{"digest": "{config}"}}, "layers": [{{"digest": "sha256:{"e" * 64}"}}]}}\n'
+    (tree[0] / "registry").mkdir(exist_ok=True)
+    (tree[0] / "registry" / (re.sub("[/:@]", "_", INGEST_REF) + ".raw")).write_text(raw)
+    return "sha256:" + sha256_bytes(raw.encode())
 
 
-def _run_release_ingest(tree):
-    return _run_ingest(tree, ('AIRGAP_DRYRUN', '0'), ('SKOPEO_REGISTRY', str(tree[0] / 'registry')))
+def _release_ingest(tree, **manifest):
+    """A claimed release: a signed manifest, a resolvable checkout, and a client for the registry."""
+    write_stub(tree[0] / "bin" / "skopeo", INGEST_STUB_SKOPEO)
+    write_signed_manifest(tree[0] / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n", **manifest)
+    write_git_identity_stub(tree[0], IMAGE_SHA)
 
 
-def test_ingest_release_renders_job_image_by_verified_digest(ingest_tree):
-    digest = _release_ingest(ingest_tree)
+def _run_release_ingest(tree, *env):
+    return _run_ingest(tree, ('AIRGAP_DRYRUN', '0'), ('SKOPEO_REGISTRY', str(tree[0] / 'registry')), *env)
+
+
+def test_ingest_registry_identity_refuses_before_any_cluster_call(ingest_tree):
+    """An image that the registry does not serve, or another one under its tag, refuses before any change. Once the
+    packed image is loaded, the next run starts the Job by the digest that it verified."""
+    _release_ingest(ingest_tree)
+    for load, needle in ((lambda: None, f"cannot read back registry image {INGEST_REF}"),
+                         (lambda: _serve(ingest_tree, "sha256:" + "f" * 64), "is not the packed image")):
+        load()
+        r = _run_release_ingest(ingest_tree)
+        assert r.returncode == 1
+        assert needle in r.stderr
+        assert "apply" not in ingest_tree[1].read_text().split()
+    digest = _serve(ingest_tree)
     r = _run_release_ingest(ingest_tree)
     assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert f"image: reg.internal:5000/rosetta-ingest@{digest}" in rendered
-    assert f"rosetta-ingest:{IMAGE_SHA}" not in rendered.replace("value:", "")
+    assert rendered_container(_rendered(ingest_tree), "ingest")["image"] == f"reg.internal:5000/rosetta-ingest@{digest}"
 
 
-@pytest.mark.parametrize(("damage", "needle"), [
-    ("swapped", "is not the packed image"),
-    ("missing", f"cannot read back registry image {INGEST_REF}"),
-], ids=["swapped-tag", "missing-image"])
-def test_ingest_registry_identity_refuses_before_any_cluster_call(ingest_tree, damage, needle):
-    """A tag that is not the packed image, or an image the registry does not
-    serve, refuses before any cluster call; a reload makes the next run pass."""
-    if damage == "swapped":
-        _release_ingest(ingest_tree, config="sha256:" + "f" * 64)
-    else:
-        _release_ingest(ingest_tree)
-        (ingest_tree[0] / "registry" / (INGEST_REF.replace("/", "_").replace(":", "_") + ".raw")).unlink()
-    r = _run_release_ingest(ingest_tree)
-    assert r.returncode != 0
-    assert needle in r.stderr
-    assert not ingest_tree[1].exists() or "apply" not in ingest_tree[1].read_text().split()
-    _release_ingest(ingest_tree)  # the registry now serves the packed image
-    assert _run_release_ingest(ingest_tree).returncode == 0
-
-
-OWUI_SEVEN_INPUTS = (
-    ("OPENWEBUI_ENABLED", "true"), ("OPENWEBUI_SECRET", "owui-secrets"),
-    ("OPENWEBUI_HOST", "docs.apps.example.internal"),
-    ("OPENWEBUI_OIDC_PROVIDER_URL", "https://idp.example.internal/.well-known/openid-configuration"),
-    ("OPENWEBUI_OIDC_CLIENT_ID", "docs-frontend"), ("OPENWEBUI_OIDC_ALLOWED_ROLES", "staff"),
-    ("OPENWEBUI_OIDC_ADMIN_ROLES", "docs-admins"), ("OPENWEBUI_IDP_EGRESS_CIDRS", "10.20.0.0/24"),
-)
-
-
-def test_ingest_with_the_seven_openwebui_inputs_renders_only_the_job(ingest_tree):
-    """A configured default-on site without ROUTE_DESTINATION_CA_FILE (deploy-only) still ingests."""
-    r = _run_ingest(ingest_tree, *OWUI_SEVEN_INPUTS)
-    assert r.returncode == 0, r.stderr
-    assert "ROUTE_DESTINATION_CA_FILE" not in r.stderr
-    rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert "claimName: my-manuals-pvc" in rendered and "rag-openwebui" not in rendered
-
-
-# --- first-class ingest sizing ----------------------------------------------
-
-INGEST_SIZING = {
-    "INGEST_CPU_REQUEST": "750m", "INGEST_MEMORY_REQUEST": "3Gi",
-    "INGEST_CPU_LIMIT": "3", "INGEST_MEMORY_LIMIT": "6Gi",
-}
-
-
-def _chart_ingest_resources():
-    import yaml
-
-    return yaml.safe_load((REPO / "charts/rosetta/values.yaml").read_text())["ingest"]["resources"]
-
-
-def test_ingest_sizing_defaults_and_keys_reach_the_rendered_job(ingest_tree):
-    r = _run_ingest(ingest_tree)
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    assert rendered_container(rendered, "ingest")["resources"] == _chart_ingest_resources()
-    r = _run_ingest(ingest_tree, *INGEST_SIZING.items())
-    assert r.returncode == 0, r.stderr
-    rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    assert rendered_container(rendered, "ingest")["resources"] == {
-        "requests": {"cpu": "750m", "memory": "3Gi"}, "limits": {"cpu": "3", "memory": "6Gi"}}
-
-
-def test_ingest_sizing_equals_what_the_resource_patch_produced(ingest_tree):
-    """The keys replace INGEST_EXTRA_PATCH: same Job, byte for byte."""
-    _use_patching_kubectl(ingest_tree)
-    patch = _write_patch(ingest_tree, {"spec": {"template": {"spec": {"containers": [{
-        "name": "ingest", "resources": {"requests": {"cpu": "750m", "memory": "3Gi"},
-                                         "limits": {"cpu": "3", "memory": "6Gi"}}}]}}}})
-    old = _run_ingest(ingest_tree, ("INGEST_EXTRA_PATCH", patch), ("CI_REHEARSAL", "1"))
-    assert old.returncode == 0, old.stderr
-    patched = rendered_container((ingest_tree[0] / "dist/ingest-rendered.yaml").read_text(), "ingest")
-    new = _run_ingest(ingest_tree, *INGEST_SIZING.items())
-    assert new.returncode == 0, new.stderr
-    keyed = rendered_container((ingest_tree[0] / "dist/ingest-rendered.yaml").read_text(), "ingest")
-    assert keyed == patched
-
-
-@pytest.mark.parametrize("name,value", [
-    ("INGEST_CPU_REQUEST", "lots"), ("INGEST_MEMORY_LIMIT", "500m"),
-    ("INGEST_CPU_LIMIT", "2"), ("INGEST_MEMORY_REQUEST", "33Gi"),
-])
-def test_invalid_ingest_sizing_is_refused_before_any_cluster_call(ingest_tree, name, value):
-    r = _run_ingest(ingest_tree, (name, value))
-    assert r.returncode != 0
-    assert name in r.stderr and value not in r.stderr
-    assert not ingest_tree[1].exists(), "no kubectl call may precede the refusal"
-
-
-def test_extra_patch_outside_ci_names_the_sizing_keys_to_use(ingest_tree):
-    patch = _write_patch(ingest_tree, RESOURCE_PATCH)
-    r = _run_ingest(ingest_tree, ("INGEST_EXTRA_PATCH", patch))
-    assert r.returncode != 0
-    assert "INGEST_EXTRA_PATCH is a CI-rehearsal override" in r.stderr
-    for key in INGEST_SIZING:
-        assert key in r.stderr, key
-
-
-# --- Retired airgap.env keys ---
-
-
-def test_ingest_refuses_a_d53595e_shaped_env_before_any_cluster_call(ingest_tree):
-    from tests.helpers_airgap import D53595E_SHAPED_ENV, RETIRED_ENV_KEYS, retired_keys_listed
-
-    env_file = ingest_tree[0] / "d53595e.env"
-    env_file.write_text(D53595E_SHAPED_ENV)
-    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)))
-    assert r.returncode != 0, r.stdout
-    assert sorted(retired_keys_listed(r.stderr)) == sorted(RETIRED_ENV_KEYS), r.stderr
-    assert "sentinel-" not in r.stdout + r.stderr
-    log = ingest_tree[1]
-    assert not log.exists() or log.read_text() == ""
-    assert not ((ingest_tree[0]) / "dist").exists() or not list((ingest_tree[0] / "dist").glob("*rendered*"))
-
-
-# --- a gap rehearsal's ingest never targets the live namespace ---------
+def _gap_release(tree):
+    """A gap release in the workspace; returns the settings of its operator."""
+    _serve(tree)
+    _release_ingest(tree, origin="gap", key=gap_release_key())
+    return (("SNEAKERNET_TRUSTED_PUB", str(release_anchor())), ("SNEAKERNET_GAP_TRUSTED_PUB", str(gap_release_anchor())),
+            ("AIRGAP_UNVERIFIED_CHECKOUT", ""), ("CI_REHEARSAL", ""))
 
 
 def test_gap_rehearsal_ingest_refuses_the_live_namespace_before_any_cluster_write(ingest_tree):
     """A rehearsal airgap.env copied from the live one names the live namespace:
     refused before any apply so the candidate's data never reaches the live release."""
-    tmp_path, kc_log = ingest_tree
-    _release_ingest(ingest_tree)
-    write_signed_manifest(tmp_path / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n",
-                          origin="gap", key=gap_release_key())
-    copy_gap_tools(tmp_path)
-    (tmp_path / "airgap.env").write_text("NAMESPACE='test-ns'\n")
-    installed_workspace(tmp_path, "NAMESPACE='test-ns'\nINTERNAL_REGISTRY='reg.live'\n")
-    stage = (("NAMESPACE", ""), ("AIRGAP_DRYRUN", "0"), ("SKOPEO_REGISTRY", str(tmp_path / "registry")),
-             ("SNEAKERNET_TRUSTED_PUB", str(release_anchor())),
-             ("SNEAKERNET_GAP_TRUSTED_PUB", str(gap_release_anchor())),
-             ("AIRGAP_UNVERIFIED_CHECKOUT", ""), ("CI_REHEARSAL", ""),
-             ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tmp_path / "installed")),
-             ("GAP_REHEARSAL_KUBE_CONTEXT", "rehearsal-ctx"))
-    refused = _run_ingest(ingest_tree, *stage)
+    tree, kc_log = ingest_tree
+    settings = _gap_release(ingest_tree)
+    copy_gap_tools(tree)
+    (tree / "airgap.env").write_text("NAMESPACE='test-ns'\n")
+    installed_workspace(tree, "NAMESPACE='test-ns'\nINTERNAL_REGISTRY='reg.live'\n")
+    refused = _run_release_ingest(ingest_tree, *settings, ("NAMESPACE", ""),
+                                  ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tree / "installed")),
+                                  ("GAP_REHEARSAL_KUBE_CONTEXT", "rehearsal-ctx"))
     assert refused.returncode == 1
     assert "the rehearsal deploy would target the installed release's namespace" in refused.stderr
     calls = kc_log.read_text().splitlines() if kc_log.exists() else []
     assert set(calls) <= {"config", "current-context"}, "only the context lookup ran"
-    assert not (tmp_path / "dist" / "ingest-rendered.yaml").exists()
+    assert not (tree / "dist" / "ingest-rendered.yaml").exists()
 
 
 def test_the_next_ingest_from_a_promoted_gap_workspace_needs_its_identity(ingest_tree):
-    """Refused until the promotion is declared with that bundle's identity, then runs."""
-    tmp_path, kc_log = ingest_tree
-    _release_ingest(ingest_tree)
-    write_signed_manifest(tmp_path / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n",
-                          origin="gap", key=gap_release_key())
-    anchors = (("AIRGAP_DRYRUN", "0"), ("SKOPEO_REGISTRY", str(tmp_path / "registry")),
-               ("SNEAKERNET_TRUSTED_PUB", str(release_anchor())),
-               ("SNEAKERNET_GAP_TRUSTED_PUB", str(gap_release_anchor())),
-               ("AIRGAP_UNVERIFIED_CHECKOUT", ""), ("CI_REHEARSAL", ""))
-    refused = _run_ingest(ingest_tree, *anchors)
+    """Refused until the promotion is declared with that bundle's identity. The declared ingest records nothing, only a
+    promotion deploy that rolls out does; from then on an ingest needs no declaration."""
+    tree, kc_log = ingest_tree
+    settings = _gap_release(ingest_tree)
+    refused = _run_release_ingest(ingest_tree, *settings)
     assert refused.returncode == 1
     assert "this checkout is a gap release (origin: gap)" in refused.stderr
     assert not kc_log.exists(), "no cluster call before the stage is known"
-    ok = _run_ingest(ingest_tree, *anchors, ("GAP_PROMOTE_IDENTITY", release_identity(tmp_path / "dist")))
-    assert ok.returncode == 0, ok.stderr
-    assert "==> Gap release promotion: release identity" in ok.stdout
-    assert (tmp_path / "dist" / "ingest-rendered.yaml").exists()
-    # A declared ingest records no promotion (only a promotion deploy
-    # that rolls out does), so the next undeclared ingest is still refused.
-    assert not (tmp_path / "dist" / "gap-promotion.txt").exists()
-    assert "recorded" not in ok.stdout
-    (tmp_path / "dist" / "ingest-rendered.yaml").unlink()
-    kc_log.unlink(missing_ok=True)
-    still = _run_ingest(ingest_tree, *anchors)
-    assert still.returncode == 1
-    assert "this checkout is a gap release (origin: gap)" in still.stderr
-    assert not kc_log.exists()
-    # Once a promotion deploy has recorded it, the next ingest needs no export.
-    record_gap_promotion(tmp_path, release_identity(tmp_path / "dist"), "test-ns", "reg.internal:5000")
-    again = _run_ingest(ingest_tree, *anchors)
-    assert again.returncode == 0, again.stderr
-    assert "(recorded at promotion in dist/gap-promotion.txt)" in again.stdout
-    assert (tmp_path / "dist" / "ingest-rendered.yaml").exists()
-
-
-def test_ingest_render_opts_out_of_the_splunk_gateway(ingest_tree):
-    """The Job render switches Open WebUI off, so the gateway goes off too; no gateway input is read."""
-    r = _run_ingest(ingest_tree, ("SPLUNK_GATEWAY_ENABLED", "true"), ("SPLUNK_GATEWAY_SECRET", "splunk-gw"))
-    assert r.returncode == 0, r.stderr
-    dist = ingest_tree[0] / "dist"
-    assert "teamTools" not in (dist / "rosetta-ingest-values.yaml").read_text()
-    assert "rag-splunk-gateway" not in (dist / "ingest-rendered.yaml").read_text()
-
-
-def test_ingest_render_opts_out_of_the_gitlab_gateway(ingest_tree):
-    """Likewise for the GitLab gateway: Open WebUI off would refuse it, so the Job render turns it off."""
-    r = _run_ingest(ingest_tree, ("GITLAB_GATEWAY_ENABLED", "true"), ("GITLAB_GATEWAY_SECRET", "gitlab-gw"))
-    assert r.returncode == 0, r.stderr
-    dist = ingest_tree[0] / "dist"
-    assert "teamTools" not in (dist / "rosetta-ingest-values.yaml").read_text()
-    assert "rag-gitlab-gateway" not in (dist / "ingest-rendered.yaml").read_text()
-
-
-def test_ingest_render_opts_out_of_zos_reads(ingest_tree):
-    """Open WebUI off would leave the z/OS role guard no role list, so z/OS reads go off too;
-    no z/OS input (not even the CA file) is read."""
-    r = _run_ingest(ingest_tree, ("ZOS_READ_ENABLED", "true"), ("ZOS_READ_SECRET", "zos-read"),
-                    ("ZOS_FTP_TRANSPORT_MODE", "ftps"), ("ZOS_FTP_CA_FILE", "/nonexistent/zq-site-ca.pem"))
-    assert r.returncode == 0, r.stderr
-    dist = ingest_tree[0] / "dist"
-    assert "zosRead" not in (dist / "rosetta-ingest-values.yaml").read_text()
-    assert "rag-mcp-ftp" not in (dist / "ingest-rendered.yaml").read_text()
-
-def test_ingest_render_opts_out_of_tool_research(ingest_tree):
-    """Tool research is an answer-path mode: with dataset_read listed, the Job render that
-    switches z/OS reads off must switch the mode off too, not refuse."""
-    env_file = ingest_tree[0] / "site.env"
-    env_file.write_text("ZOS_READ_ENABLED=true\nTOOL_RESEARCH_ENABLED=true\n"
-                        "TOOL_RESEARCH_TOOLS=dataset_read,manuals_search\n"
-                        "TOOL_RESEARCH_PIPE_SECRET=tool-research-pipe\n", encoding="utf-8")
-    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)))
-    assert r.returncode == 0, r.stderr
-    assert "toolResearch" not in (ingest_tree[0] / "dist" / "rosetta-ingest-values.yaml").read_text()
+    identity = release_identity(tree / "dist")
+    declared = _run_release_ingest(ingest_tree, *settings, ("GAP_PROMOTE_IDENTITY", identity))
+    assert declared.returncode == 0, declared.stderr
+    assert "==> Gap release promotion: release identity" in declared.stdout and "recorded" not in declared.stdout
+    assert not (tree / "dist" / "gap-promotion.txt").exists()
+    record_gap_promotion(tree, identity, "test-ns", "reg.internal:5000")
+    recorded = _run_release_ingest(ingest_tree, *settings)
+    assert recorded.returncode == 0, recorded.stderr
+    assert "(recorded at promotion in dist/gap-promotion.txt)" in recorded.stdout
