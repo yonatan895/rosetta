@@ -18,6 +18,7 @@ from rosetta.goals import texts
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of, since
 
+CHARS_A_TOKEN = 2.5  # of listings and programs, which take more tokens than prose
 Message = dict[str, Any]
 
 
@@ -94,6 +95,20 @@ def calls_of(sent: Sequence[Message]) -> list[Message]:
 
 def answered(sent: Sequence[Message]) -> set[str]:
     return {message["tool_call_id"] for message in sent if message["role"] == "tool"}
+
+
+def size(rows: Sequence[Row]) -> float:
+    """Tokens of the conversation as it stands: the last request and its answer as the server counted them, and an estimate for what was
+    added since."""
+    found, used = 0.0, {"in": 0, "out": 0}
+    for kind, body, _ in rows:
+        if kind == "used":
+            used = body
+        elif kind == "message" and body["role"] == "assistant" and used["in"]:
+            found = used["in"] + used["out"]
+        elif kind in ("start", "question", "message"):
+            found = (0 if kind == "start" else found) + len(json.dumps(body, ensure_ascii=False)) / CHARS_A_TOKEN
+    return found
 
 
 def fit(text: str, most: int) -> str:
@@ -191,6 +206,11 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
         if why and not any(one.get("content") == texts.LAST.format(why=why) for one in said):
             log.add(task, ("message", {"role": "user", "content": texts.LAST.format(why=why)}))
             continue
+        if not why and size(rows) > limits.conversation and any(one["role"] == "assistant" for one in sent):
+            note = await model([*sent, {"role": "user", "content": texts.HANDOVER}], specs, False)
+            log.add(task, note.used, ("start", [*(one for one in sent if one["role"] == "system"), {
+                "role": "user", "content": texts.GO_ON.format(state=state(), note=note.message.get("content") or "(nothing)")}]))
+            continue
         reply = await model(sent, specs, not why)
         message = {"role": "assistant", **reply.message}
         if why:
@@ -204,8 +224,3 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
         if message.get("tool_calls"):
             message["tool_calls"] = [{**call, "id": f"c{made + k}"} for k, call in enumerate(message["tool_calls"])]
         log.add(task, reply.used, ("message", message))
-        if reply.prompt_tokens > 0.8 * limits.window and message.get("tool_calls"):
-            note = await model([*sent, {"role": "user", "content": texts.HANDOVER}], specs, False)
-            start = [one for one in sent if one["role"] == "system"]
-            log.add(task, note.used, ("start", [*start, {
-                "role": "user", "content": texts.GO_ON.format(state=state(), note=note.message.get("content") or "(nothing)")}]))

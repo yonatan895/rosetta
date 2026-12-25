@@ -16,7 +16,7 @@ class Limits:
     tokens: int = 20_000_000  # sent and answered, over all model calls of the goal
     source_calls: int = 100  # to one source
     hours: float = 12.0  # of work since the user's last order: only against a hang
-    window: int = 262_144  # tokens of the model's window; at 80 % a new conversation begins
+    window: int = 262_144  # tokens: the model's window, or this much of a larger one
     result_chars: int = 40_000  # of one result, and twice that for all of one step; the model asks for the rest by line
     run_minutes: float = 60.0  # then no end of a run is waited for any more
     clear_minutes: float = 10.0  # for the data of a run to be deleted, before the task rests and says what is left
@@ -36,6 +36,12 @@ class Limits:
     def one_result(self) -> int:
         """Characters, less in a small window."""
         return min(self.result_chars, self.window // 6)
+
+    @property
+    def conversation(self) -> int:
+        """Tokens after which a new one begins. The longest answer (3/20 of the window), the results of one step (2/15) and the note for the
+        new one with its own answer still fit behind it."""
+        return self.window * 11 // 20
 
     def agreed(self) -> dict[str, int]:
         return {"calls": self.calls, "jobs": self.jobs, "hand_ins": self.hand_ins, "tokens": self.tokens}

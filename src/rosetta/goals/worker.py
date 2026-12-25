@@ -26,7 +26,7 @@ from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, newest, of
 from rosetta.goals.loop import Message, Reply, Stop, go
 from rosetta.goals.model import NoTools
-from rosetta.goals.page import SMALL, Page, line, page, sources, state_of
+from rosetta.goals.page import SMALL, Page, line, page, sources, state_of, when
 from rosetta.goals.place import NotReady, Place
 from rosetta.goals.reads import Reads, Sources
 from rosetta.goals.second import second_tests
@@ -41,6 +41,9 @@ _YES = re.compile(r"\W*(?:(?:yes|i agree|agreed?|ok|okay|go ahead|start(?: it)?|
 
 
 class Model(Protocol):
+    @property
+    def silent_since(self) -> float | None: ...
+
     async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply: ...
 
     async def check(self) -> None: ...
@@ -94,6 +97,8 @@ class Worker:
     def _page(self, task: str, order: Order, said: str = "") -> Page:
         rows = self.log.rows(task)
         found = page(task, rows, self._sees(rows, order.groups), rows[0].body["owner"] == order.owner, self._waits(task, rows))
+        if (silent := self.model.silent_since) and not said and found.task["state"] == "works":
+            said = texts.SILENT.format(at=when(silent))
         if said:
             found.parts.insert(0, ("say", [said]))
         return found
@@ -138,9 +143,10 @@ class Worker:
 
     def _agree(self, order: Order) -> Page:
         for task in self._own(order.owner):
-            rows = self.log.rows(task)
-            if rows[0].body["system"] in self._systems(order.groups) and any(Proposal.from_text(body["text"]).code == order.code for body in of(rows, "proposal")):
-                return self._page(task, order, self._agreed(task, rows, order))
+            header, *proposals = self.log.rows(task, "task", "proposal")
+            if header.body["system"] in self._systems(order.groups) and any(
+                    Proposal.from_text(one.body["text"]).code == order.code for one in proposals):
+                return self._page(task, order, self._agreed(task, self.log.rows(task), order))
         return _said(texts.NO_PROPOSAL.format(code=order.code))
 
     def _agreed(self, task: str, rows: Sequence[Row], order: Order) -> str:
@@ -218,7 +224,7 @@ class Worker:
         found: dict[str, list[Row]] = {}
         for task, row in self.log.all("task", "question", "end", "stopped"):
             found.setdefault(task, []).append(row)
-        for _, task in sorted((rows[-1].at, task) for task, rows in found.items() if self._waits(task, rows)):
+        for _, task in sorted((rows[-1].at, task) for task, rows in found.items() if rows[0].kind == "task" and self._waits(task, rows)):
             at_work = Counter(found[one][0].body["owner"] for one in self._at_work if one in found)
             if len(self._at_work) < self.limits.tasks_at_once and at_work[found[task][0].body["owner"]] < self.limits.tasks_of_a_user:
                 self._at_work[task] = asyncio.create_task(self._work(task))

@@ -82,6 +82,8 @@ class Script:
         self.heard: list[str] = []  # by the second writer
         self.may: list[bool] = []
 
+    silent_since: float | None = None
+
     async def check(self) -> None:
         pass
 

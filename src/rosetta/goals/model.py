@@ -78,6 +78,7 @@ class GoalModel:
         self._settings, self._client, self._sleep = settings, client, sleep
         self._url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
         self._name, self._args = settings.llm_model_reasoning, settings.model_request_args()
+        self.silent_since: float | None = None  # when the gateway stopped to answer
         self._answer = min(ANSWER_TOKENS + settings.llm_thinking_reserve_tokens_complex, settings.llm_max_model_len * 3 // 20)
 
     async def once(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
@@ -102,14 +103,13 @@ class GoalModel:
             reply.raise_for_status()
             return await _reply(chunks(reply))
 
-    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool,
-                  waiting: Callable[[bool], None] = lambda waits: None) -> Reply:
+    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
         """The answer, however long the gateway cannot give one; `Stop` when a person must act first."""
         tries = 0
         while True:
             try:
                 reply = await self.once(messages, tools, may_call)
-                waiting(False)
+                self.silent_since = None
                 return reply
             except httpx2.HTTPStatusError as fault:
                 code = fault.response.status_code
@@ -118,7 +118,7 @@ class GoalModel:
                 why = f"status {code}"
             except (httpx2.HTTPError, EOFError, TimeoutError, ValueError) as fault:
                 why = error_type(fault)
-            waiting(True)
+            self.silent_since = self.silent_since or time.time()
             wait = WAITS_S[min(tries, len(WAITS_S) - 1)]
             tries += 1
             log.warning(json_log("goals", "model_waits", why=why, wait_s=wait))

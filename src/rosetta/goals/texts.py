@@ -138,6 +138,7 @@ DELETED: Final = "Task {code} is deleted, with all that was kept of it."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
 RIGHTS_OLD: Final = ("Your last word to this task is more than {hours} hours old. Rosetta acts with your rights only as long as you come back to it, so "
                      "the task waits.")
+SILENT: Final = "The model server gives no answer since {at}. It is asked again until it does, and the task goes on then."
 RIGHTS_GONE: Final = "Your groups may no longer have programs written for {system}, so the task waits."
 
 # For the user, about a task
@@ -165,7 +166,8 @@ TO_ANSWER: Final = {
     "asks": ("To answer: `answer task {code}: <your answer>`. Write whole sentences: who writes the held-back tests reads your answer and not "
              "the question."),
     "doubts": "The programs are wrong: `answer task {code}: <what is wrong, in your words>`. The model reads your words and still not the test.",
-    "proposes": "To have something changed, a test for example: `answer task {code}: <what is to change>`",
+    "proposes": ("To have something changed, a test for example: `answer task {code}: <what is to change>`. The model reads your words, so do "
+                 "not write there what a held-back test holds."),
     "paused": "To go on: `answer task {code}: go on`",
     "passed": "To have something changed: `answer task {code}: <what is to change>`",
     "not_finished": "To go on with it: `answer task {code}: <what it should know or do>`"}

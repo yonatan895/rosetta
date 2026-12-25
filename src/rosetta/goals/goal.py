@@ -340,14 +340,14 @@ class Goal:
                     raise Refused(texts.KEPT.format(n=keep) if keep else texts.NO_RUN)
                 used = {body["id"] for _, (_, body, _) in self.log.all("job")}
                 run_id, mark = next(pair for pair in iter(self._ids, None) if pair[0] not in used)
-                job = {"id": run_id, "mark": mark, "work": work, "shown": case.test.shown, "test": case.test.name, "run": run}
-                self.log.add(self.task, ("job", job))
+                job = {"id": run_id, "work": work, "shown": case.test.shown, "test": case.test.name}
+                self.log.add(self.task, ("sent", {"id": run_id, "mark": mark, **run}), ("job", job))
             await self._finish(job)
 
     async def _finish(self, job: Mapping[str, Any]) -> None:
         """Send a run, or after a restart send the same one again, and write down how it ended."""
-        until = next(row.at for row in self.rows() if row.kind == "job" and row.body["id"] == job["id"]) + self.limits.run_minutes * 60
-        sent = {**job["run"], "id": job["id"], "mark": job["mark"]}
+        sent, at = next((row.body, row.at) for row in self.rows() if row.kind == "sent" and row.body["id"] == job["id"])
+        until = at + self.limits.run_minutes * 60
         evidence: Mapping[str, Any] | None = NOT_KNOWN
         cannot = ""
         where: dict[str, Any] = {}
@@ -455,7 +455,7 @@ class Goal:
                       f"Not tested: {proposal.not_tested}", "The tests that you may see:",
                       *(tests_text([case.test], case.start) for case in proposal.shown), f"Held back from you: {len(proposal.held)}."]
             stored = files(rows, proposal)
-            room = self.limits.window // max(1, len(stored))  # characters, so about a third of the window for all of them
+            room = self.limits.window // 2 // max(1, len(stored))  # characters, so about a fifth of the window for all of them
             for one in proposal.files:
                 text = f"\n```\n{fit(stored[one.name], room)}\n```" if one.name in stored else " not written yet"
                 parts.append(f"{one.name} ({one.language}): {one.does}.{text}")

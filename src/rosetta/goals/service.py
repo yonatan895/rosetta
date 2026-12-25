@@ -11,6 +11,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import replace
 from typing import Any, Literal
 
 import httpx2
@@ -58,11 +59,11 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with working() as worker:
             app.state.worker = worker
-            tasks = [asyncio.create_task(worker.run()), asyncio.create_task(worker.tidy())]
+            app.state.tasks = [asyncio.create_task(worker.run()), asyncio.create_task(worker.tidy())]
             try:
                 yield
             finally:
-                await worker.end(tasks)
+                await worker.end(app.state.tasks)
 
     app = FastAPI(title="rosetta goals", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
@@ -78,8 +79,10 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
         log.error(json_log("goals", "order_failed", error=error_type(exc)))
         return error(500, "internal_error", "the order could not be handled")
 
-    @app.get("/healthz")
-    def healthz() -> dict[str, str]:
+    @app.get("/healthz", response_model=None)
+    async def healthz(request: Request) -> dict[str, str] | JSONResponse:
+        if any(one.done() and one.exception() for one in request.app.state.tasks):  # a restart goes on from the log
+            return error(503, "not_working", "the worker ended through a fault")
         return {"status": "ok"}
 
     @app.post("/orders", response_model=None)
@@ -116,7 +119,9 @@ async def working(settings: Settings) -> AsyncIterator[Worker]:
         sources = Sources(settings, live_reads.LiveClients(zowe, splunk, offers or (), gitlab, schemas), catalogue,
                           manuals(client, settings.goals_search_url) if settings.goals_search_url else None)
         try:
-            yield Worker(rows, sources, Limits(window=settings.llm_max_model_len), GoalModel(settings, client), place)
+            limits = Limits()
+            limits = replace(limits, window=min(limits.window, settings.llm_max_model_len))
+            yield Worker(rows, sources, limits, GoalModel(settings, client), place)
         finally:
             rows.close()
             if zowe is not None:

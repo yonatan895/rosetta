@@ -44,7 +44,7 @@ SEARCH_S = 60.0
 SEARCH_WAITS_S = (2.0, 10.0, 30.0)
 FIRST_QUERY_CHARS = 500  # of the goal, in the search before the first turn
 HELD_RECORD_MIN = 4  # characters: a shorter record of a held-back test says nothing
-_ANY = {"type": "object"}  # the record's own line says what a tool takes
+_ANY = {"type": "object", "properties": {}}  # the record's own line says what a tool takes
 
 Search = Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]]
 
