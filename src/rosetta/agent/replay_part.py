@@ -1,7 +1,7 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """What a feedback record keeps so that its answer can be asked for again (ADR-0005, replay of rated
 answers; docs/agent.md#replay-part): the chat as it stood in the prompt, and the supplied excerpts by
-id, digest and range, never their text. Built only with FEEDBACK_REPLAY_ENABLED. `feedback/screen.py`
+id, digest, range and kind of place, never their text. Built only with FEEDBACK_REPLAY_ENABLED. `feedback/screen.py`
 screens it with the rest of the record, and `feedback/replay.py` reads it.
 
 A client sends the earlier answers back as text, and nothing in that text says who wrote it. So the
@@ -84,11 +84,12 @@ def replay_part(output: AnswerCoreOutput, *, live: bool, at_level: bool) -> Repl
         *(m.content for m in earlier), asked.product or "", asked.version or ""))
     if chars > REPLAY_MAX_CHARS or len(entries) > REPLAY_MAX_EXCERPTS:
         return ReplayPart(not_kept="too_long")
-    texts = {hit.chunk_id: hit.text for hit in output.hits}
+    hits = {hit.chunk_id: hit for hit in output.hits}
     return ReplayPart(
         history=[ReplayMessage(role=m.role, content=m.content) for m in earlier if m.role != "system"],
-        excerpts=[ReplayExcerpt(id=e.chunk_id, sha256=text_digest(texts[e.chunk_id]),
-                                start=e.start_char, end=e.included_chars) for e in entries],
+        excerpts=[ReplayExcerpt(id=e.chunk_id, sha256=text_digest(hits[e.chunk_id].text),
+                                start=e.start_char, end=e.included_chars,
+                                placed_as=hits[e.chunk_id].placed_as() or None) for e in entries],
         product=asked.product, version=asked.version,
         reasoning_effort=None if at_level else asked.reasoning_effort,
         temperature=asked.temperature, research_mode=asked.research_mode,

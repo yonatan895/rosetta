@@ -3,6 +3,7 @@ what it was made from, leaves the store by an export, and is asked again on the 
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import get_args
 
@@ -24,9 +25,10 @@ from rosetta.feedback.store import (
     ReplayPart,
 )
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
-from rosetta.retrieve.query import hit_from_payload
+from rosetta.retrieve.query import async_search, hit_from_payload
 from tests.helpers_agent_local import agent_client
 from tests.helpers_openwebui import docs_pipe
+from tests.test_answer_script_places import _ASKED, _JOB, _MANUALS, _SITE, _approved, _index
 from tests.test_openwebui_docs_pipe import run_pipe
 
 ORDINARY = {"X-Rosetta-Chat": "ordinary"}
@@ -134,10 +136,10 @@ def site(monkeypatch, tmp_path, servable_representation_gate):
     return site
 
 
-def _agent(monkeypatch, *, key="true"):
+def _agent(monkeypatch, *, key="true", **env):
     return agent_client(monkeypatch, tokenizer=None, env={
         "FEEDBACK_ENABLED": "true", "FEEDBACK_URL": "http://feedback.internal",
-        "FEEDBACK_API_KEY": "feedback-test-token", "FEEDBACK_REPLAY_ENABLED": key})
+        "FEEDBACK_API_KEY": "feedback-test-token", "FEEDBACK_REPLAY_ENABLED": key, **env})
 
 
 def _records(site):
@@ -147,6 +149,14 @@ def _records(site):
     found = [store.answer(rid) for (rid,) in ids]
     store.close()
     return found
+
+
+def _rate_the_last(site):
+    rid = _records(site)[-1]["request_id"]
+    store = FeedbackStore(site.db)
+    store.add_rating(Rating(request_id=rid, rating="bad", reasons=["wrong"], comment=COMMENT))
+    store.close()
+    return rid
 
 
 def _ask_and_rate(monkeypatch, site, *, key="true"):
@@ -159,11 +169,7 @@ def _ask_and_rate(monkeypatch, site, *, key="true"):
         done = client.post("/v1/chat", headers=ORDINARY, json={"messages": chat})
     assert done.status_code == 200
     site.prompts.pop(0)
-    rid = _records(site)[-1]["request_id"]
-    store = FeedbackStore(site.db)
-    store.add_rating(Rating(request_id=rid, rating="bad", reasons=["wrong"], comment=COMMENT))
-    store.close()
-    return rid
+    return _rate_the_last(site)
 
 
 def _rows(report):
@@ -211,6 +217,45 @@ def test_after_an_index_rebuild_only_the_own_search_is_asked(monkeypatch, site, 
     report = capsys.readouterr().out
     assert f"the index no longer holds 1 of the 1 excerpts as they were {lost}" in report
     assert set(_rows(report)) == {"then", "own search"} and len(site.prompts) == 2
+
+
+class Kept:
+    """An index in memory that outlives the agents that read it."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    async def close(self):
+        pass
+
+
+@pytest.mark.parametrize("steps", [pytest.param(1, id="one-passage"), pytest.param(60, id="several-passages")])
+def test_an_answer_from_an_approved_script_is_asked_again_with_the_whole_script_in_its_place(
+        monkeypatch, site, tmp_path, capsys, steps):
+    """The record holds a place's kind: the reader's run gets the very prompt of then, guidance, script and
+    example under their labels. A script that differs in the index now is counted as changed."""
+    job = "\n".join([_JOB, *(f"//S{n} EXEC PGM=IEBGENER,PARM='ORIGINAL STEP {n} OF A SYNTHETIC JOB'" for n in range(1, steps))])
+    chunks, script = _approved(tmp_path / "shelf", job)
+    index = Kept(asyncio.run(_index([*_MANUALS, *_SITE, *script])))
+    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", lambda *_args, **_kwargs: index)
+    monkeypatch.setattr(app_mod, "retrieve_search", async_search)
+    with _agent(monkeypatch, QDRANT_COLLECTION="c", ANSWER_SCRIPT_PLACES_ENABLED="true") as client:
+        assert client.post("/v1/chat", headers=ORDINARY, json={
+            "messages": [{"role": "user", "content": _ASKED}]}).status_code == 200
+    _rate_the_last(site)
+    kinds = [excerpt["placed_as"] for excerpt in _records(site)[-1]["replay"]["excerpts"]]
+    assert sorted(kind for kind in kinds if kind) == ["example", "guidance", "guidance", "shelf"] and None in kinds
+    assert replay.main(["--in", str(site.case())]) == 0
+    then, fixed, _searched = site.prompts
+    assert fixed == then and job in then[-1][1] and (len(chunks) > 1) is (steps > 1)
+    assert "note: same excerpts" not in capsys.readouterr().out
+
+    asyncio.run(index.client.set_payload("c", {"text": "another text"}, points=[script[-1].id]))
+    assert replay.main(["--in", str(site.case())]) == 0
+    assert f"the index no longer holds 1 of the {len(kinds)} excerpts as they were (0 gone, 1 changed)" in capsys.readouterr().out
 
 
 def test_a_record_without_a_part_is_asked_alone_and_says_so(monkeypatch, site, capsys):

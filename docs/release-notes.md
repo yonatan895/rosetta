@@ -4139,18 +4139,28 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 More wordings are read as a request for a script
+## 2026-12-24 An order for a script is read as one, whatever its wording
 
-- "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Give me a REXX that ...",
-  "JCL to sort a file" and "C program: ..." were not. They are now, in the chat and in `/v1/answer`.
+- "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Metal C function int f(...) that
+  ...", "REXX: a small exec that ..." and "Sort this by column 1. JCL please." were not. They are now, in the chat and in
+  `/v1/answer`. The message must order a new script, say what it must do, and ask nothing.
 - What changes for such a message: it gets the instructions for code, as "Write a ..." does, so the answer has another style. The
   settings for hard questions apply to it too (`LLM_REASONING_EFFORT_COMPLEX` and the like); by default they are the same as for any
   other question. Where the script check is on, it checks these answers too. No instruction text changed.
 - A question stays a question: "Do I need JCL to define a GDG base?", "JCL to COBOL symbol passing". So does a report: "JCL to sort a
-  file ends with ICE046A". Beside a message identifier or a completion code the new wordings do not count; "Write a ..." does.
-- Many wordings are still not recognised, for example "help me with JCL that ...", "do you have a REXX that ..." and "REXX that ..." as the
-  first words. Start with "Write a ..." then.
-- Hebrew requests ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
+  file ends with ICE046A", "Our exec reads DD INPUT and returns 8". Beside a message identifier or a completion code the message must
+  say more of what the script does; "Write a ..." does not have to.
+- An instruction to an operator stays a question too: "Delete a job from the output queue", "I need steps to recover a catalog".
+- Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
+  "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with
+  "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
+- Where the first places of a request for a script are on: a conversion with a named target gets the places of the target. With a job
+  below, "Write this in REXX" and "I need our job as a REXX exec" get those for REXX; "Convert this exec to a job" gets those for JCL.
+  Any other request that names two languages, in its words or by the code in it, gets no approved script, no example and no
+  guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec" with the exec below. The same holds for a
+  conversion with a word such as "not", "without" or "instead". A job or a step counts as JCL, an exec as REXX. Name only the language
+  you want.
+- Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
 - To see it: ask "JCL to copy a data set". It is now handled as "Write JCL to copy a data set" is.
@@ -4287,5 +4297,34 @@ For sites with tool research or investigations on. No key is added.
   refuses still does, and a refused logon still ends it at once.
 - **Unchanged:** the bridge still counts such a job log among a person's 4 refused names in 15 minutes.
 - You do nothing. The bridge and the agent come from the same release.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A request for a script starts from your own rules and examples (off by default)
+
+- **New key:** `ANSWER_SCRIPT_PLACES_ENABLED` (`false`, measured). With it on, a message that asks for a new script in JCL,
+  REXX, HLASM or C is no longer searched like a question: a step name or an abend code in it does not narrow the search. A question
+  about a script that exists ("Why does my JCL end with S0C4?") is answered as before, and "Rewrite this JCL so that ..." with the
+  code in the message gets your guidance only.
+- The first excerpts are then up to two sections of your guidance (`house/guidance/<date>/`), one of your approved scripts
+  (`site/scripts-jcl/<date>/` and the same for `rexx`, `hlasm` and `c`) and one whole example from a manual. They replace the last
+  excerpts. Without these folders only the manual example is placed. The prompt says which excerpts these are: the model is told to
+  follow the guidance for how a script is written, to keep the structure of the approved script and to use the manual example for
+  syntax only.
+- An approved script is sent whole or not at all: at most 12,000 characters, which is 145 lines of 80 columns. Use comment
+  lines instead of blank lines and leave no blanks at the end of a line: a script is sent only when its text is shown to be that of the
+  file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
+- The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
+  you turn the key on.
+- Known limits: a request that names two languages gets no approved script, no example and no guidance for a language, in English and in
+  Hebrew alike, unless it asks for a conversion with a named target ("Convert this job to REXX"). A job or a step counts as JCL and an
+  exec as REXX, and code in the message counts too: "Write a job that runs this exec" with the exec below gets none of them. A language
+  that is ruled out and is the only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only
+  the language you want.
+- To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
+  ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
+- With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
+  counts every setting that shapes an answer.
+- To go back, remove the key and deploy.
 
 Nothing is removed from the extension surface.

@@ -281,7 +281,7 @@ if release_runs gitlab_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
 fi
 # The z/OS bridge connects per call, never at start: not Ready is a pod or config
 # fault (a refused setting exits 2 with a fixed line).
-if [ -n "${AIRGAP_SYSTEMS:-}" ] && [ "$ZOS_READ_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+if release_runs zos_bridge. && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     # Every connector is asked before a failure is told, so that one does not hide another.
     _wait=$(at_least_rollout_wait 180)
     _not_ready=""

@@ -4025,6 +4025,53 @@ line is only as good as the header: run the book check before ingest
 ([install and ops](install_and_ops.md), "The site book check"). Going back:
 remove the line and re-run `airgap:deploy`.
 
+<a id="script-places"></a>
+**The first places of a request for a script** (proposed 2026-12-24). Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_SCRIPT_PLACES_ENABLED` (`true`/`false`, default `false`). Unset renders no
+variable: manifests, release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** Only for a message that asks for a new script, such as "Write a JCL job that ...". A name in the message (a step, a
+  member, an abend code) no longer narrows the search. The first excerpts are kept for up to two sections of your own guidance,
+  one of your approved scripts and one whole example from a manual. They replace the last excerpts, so the number of
+  excerpts does not grow. The prompt says which excerpts they are and what each kind is for: the guidance is followed for how a
+  script is written, the approved script keeps its structure, the example serves for syntax only
+  ([agent contract](agent.md#script-places)).
+- **What it leaves alone.** A question about a script that exists ("Why does my JCL end with S0C4?", "Fix this job") is answered as
+  with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
+  without a folder, such as COBOL or CLIST, gets only the guidance that names no language. With
+  `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
+- **Known limits.** A request that names two languages, in English or in Hebrew, gets no approved script, no example and no guidance
+  for a language, only the guidance that names none: the program does not work out which of the two you want. A job or a step counts as
+  JCL and an exec as REXX, also when it is only mentioned, and the language of code in the message counts too. Such requests are "Write
+  a job that runs this exec" with the exec below, "Write a REXX exec that submits this job", "Write a REXX exec that lists the jobs of a
+  user" and `תכתוב ג'וב שמריץ את ה-exec הזה`. The exception is a conversion with a named target: "Convert this job to REXX" gets the
+  places for REXX, unless a word such as "not" or "without" is in it too. Name only the language you want, and put code between lines of
+  three backticks: outside them a word in the code, such as "job", can count as a language. The wrong language is still possible when
+  the only one named is not the one you want: "REXX is no option. Write a script", "Write a program that is called from REXX", "Change the
+  class of this job to C". Its guidance and an approved script in it may then be shown to the model. The request itself always reaches
+  the model unchanged.
+- **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
+  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
+  scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
+  example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
+- **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
+  script may follow. Put only scripts on the shelf that a
+  reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
+  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
+  comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
+  keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
+  that was found is not sent, the agent's log has one line,
+  `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
+  for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
+  with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
+  are checked in the same way.
+- **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
+- **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
+  your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ..." and name one
+  language: other wordings may not be read as a request for a script, and then nothing changes. `script_guidance`, `script_shelf` and
+  `script_example` in the response show how many excerpts of each kind the prompt had.
+- **What is not measured.** The answers of a model. Measured is only what stands among the excerpts.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="script-check"></a>
 **The form check of scripts.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
 of the agent: `ANSWER_SCRIPT_CHECK_ENABLED` (`true`/`false`). Unset renders no variable: manifests,

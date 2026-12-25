@@ -3711,7 +3711,7 @@ PDF_SCOPE_ENTRY_MODULES = (
 # probed like serving entries so the PDF library never becomes a dependency of theirs. The
 # scheduled evaluation runs in the agent image; it is not a serving entry for the static walk
 # because it loads the docs Pipe by file path, which that walk cannot follow.
-NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
+NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.feedback.replay", "rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
                                 "rosetta.eval.keypoints", "rosetta.eval.judge_rule_compare",
                                 "rosetta.eval.citation_classes", "rosetta.agent.site_map_check",
                                 "rosetta.eval.site_map_first_read")

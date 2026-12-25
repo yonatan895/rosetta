@@ -650,6 +650,26 @@ def test_record_carries_supplied_evidence_identities_and_finalize_time(feedback_
     assert record.telemetry["extraction_rules_version"] == extraction_rules_version()
 
 
+def test_a_record_names_a_script_placed_first_without_its_text_and_a_temporary_chat_leaves_none(
+        feedback_client, monkeypatch):
+    async def places(*_args, **_kwargs):
+        return [agent_hit(text="//CANARY EXEC PGM=A", chunk_id="s", cite="An approved script").as_placed("shelf")]
+
+    monkeypatch.setattr("rosetta.agent.resources.read_places", places)
+    monkeypatch.setattr(app_mod.settings, "answer_script_places_enabled", True)
+    monkeypatch.setattr(app_mod, "retrieve_search", lambda *_a, **_k: (
+        [agent_hit(), agent_hit(chunk_id="other", text="Another entry")], "nl", {}))
+    asked = "Write a JCL job that copies a file"
+    chat = {"messages": [{"role": "user", "content": asked}]}
+    answer = feedback_client.post("/v1/answer", json={"query": asked}).json()
+    assert answer["script_shelf"] == 1 and "CANARY" in answer["supplied_evidence"][0]["text"]
+    assert feedback_client.post("/v1/chat", json=chat).json()["choices"][0]["message"]["content"]
+    assert [record.supplied[0] for record in _records()] == ["An approved script"] * 2
+    assert not [record for record in _records() if "CANARY" in repr(record)]
+    assert feedback_client.post("/v1/chat", json={**chat, "temporary_chat": True}).status_code == 200
+    assert len(_records()) == 2
+
+
 def test_shutdown_unpublishes_the_client(monkeypatch, synthetic_pdf, servable_representation_gate):
     monkeypatch.setenv("FEEDBACK_ENABLED", "true")
     monkeypatch.setenv("FEEDBACK_URL", "http://feedback.internal")

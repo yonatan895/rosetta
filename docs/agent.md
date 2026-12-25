@@ -92,7 +92,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   after those that carry a named identifier, [retrieval](retrieval.md#identifier-fill)) and
   `select_identifier_calls` (1 when `ANSWER_SELECT_IDENTIFIERS_ENABLED` let the turn make its
   selection call) and `not_filed_checked`, `not_filed`, `not_filed_alone` and `not_filed_failed`
-  ([not filed](#not-filed)), each only on a turn where its stage ran: integers, never text. A turn whose selection call
+  ([not filed](#not-filed)) and `script_guidance`, `script_shelf` and `script_example`
+  ([a request for a script](#script-places)), each only on a turn where its stage ran: integers, never text. A turn whose selection call
   fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
   `model_error`, `invalid_output`, `stage_budget` or `prompt_budget`, as
   `rag.select_reason`; with `prompt_budget` the prompt did not fit and no call was made); no other
@@ -454,8 +455,8 @@ retention: [observability](observability.md#data-tiers).
 <a id="replay-part"></a>
 - **What a replay needs** (ADR-0005, proposed). With `FEEDBACK_REPLAY_ENABLED` on, a record also has `replay`
   (`ReplayPart` in `feedback/store.py`, built by `agent/replay_part.py` from what the answer core used): the earlier messages
-  as they stood in the prompt, the supplied excerpts by chunk id, digest of the chunk's text and range, and what the
-  request asked for. Off, the default, record, request to the service and store are as without the key.
+  as they stood in the prompt, the supplied excerpts by chunk id, digest of the text, range and, in a request for a script,
+  the kind of [first place](#script-places) it held, and what the request asked for. Off, the default, record, request to the service and store are as without the key.
   - A part is whole or holds only `not_kept`: `live_source` (whatever `FEEDBACK_LIVE_AND_FAILED_ENABLED` says), `image`,
     `splunk_context` (the caller's own telemetry text), `origin_unknown` (next point), `too_long` (over 64,000 characters or
     1,000 excerpts) or `not_screened`. A failed turn has none.
@@ -629,8 +630,9 @@ retention: [observability](observability.md#data-tiers).
   [install_and_ops.md](install_and_ops.md#replay-rated-answers)): reads an export and answers each case twice, one after the
   other, through the answer core of an agent started in its own process, with the configuration of its environment. The feedback, metrics,
   trace-export, z/OS, tool-research, group and caller-key settings are taken out first, so nothing is recorded and no live source is read.
-  - `same excerpts`: the chunks of then, fetched by id in their order. An id that is gone, or a chunk whose text has another digest,
-    ends this way for the case with a note. The prompt is built by the build of now, so its instructions and its cut of a chunk can
+  - `same excerpts`: the chunks of then, fetched by id in their order; what stood in a first place of a request for a script gets its
+    label again, and an approved script is joined from its passages as it was then. An id that is gone, or a text with another
+    digest, ends this way for the case with a note. The prompt is built by the build of now, so its instructions and its cut of a chunk can
     differ; a note says so. Not noted: a change of the text around the excerpts in the user message.
   - `own search`: the question with its earlier messages, searched as an ordinary turn. A record without a part is asked this
     way alone, without its chat, and says so; so is one with `origin_unknown`. Any other part that was not kept is not asked again: the reason is shown.
@@ -1109,23 +1111,31 @@ message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
 "Write a REXX exec that replies to IEA500I" is coding).
 
-<a id="script-wanted"></a>**A script named as the thing wanted** (accepted 2026-12-24) needs no such verb. It counts at the start of a
-sentence, with what it is for ("that copies ...", "to copy ...", "for copying ..."):
+<a id="script-wanted"></a>**An order for a script** (proposed 2026-12-24; `agent/script_order.py`, replaces the list of wordings accepted
+the same day) needs none of these verbs. A message is one when three things hold:
 
-- asked for: "give me", "send me", "make me" or "build", also after "can you", then "a REXX that ..." or "a job that ...";
-- stated as the user's own want: "I need", "we want", "I'd like" or "looking for", then the same;
-- as the opening words of the message, only "JCL to sort a file", "REXX for renaming ...", "HLASM please: ..." and
-  "C program: copy ...".
+1. *It names a new thing to be made*: a language or a kind of code ("a job", "an exec", "HLASM subroutine", "DFSORT control
+   cards"), not "the", "my" or "our" one. It stands where an order stands: after a want ("I need", "we could use", "looking for") or after a
+   verb that makes something ("create", "build", "prepare") at the start of a sentence, also after "can you"; as the opening words
+   ("REXX: ...", "Metal C function int f(...)"); or alone in a sentence ("JCL and control statements please"). Any other verb works on
+   a job that is there: "Delete a job from the output queue" is a lookup. A program or a function counts only when the message names one
+   of the languages; a program in another language is no order. "Steps" and "a procedure" count only as "job steps", "a cataloged
+   procedure" or with a language: "I need steps to recover a catalog" is a lookup.
+2. *It says what the thing must do.* The kinds of marks are counted: what it does or is for, return codes, conditions, columns and lengths,
+   DD names, data set names, a C prototype, attributes such as reentrant, a demand ("must", "please", "no ...") and an
+   imperative other than the verb of the order. A want or a verb needs one; opening words and a language alone need two, and opening
+   words also a colon, a comma, a demand or a prototype, because "REXX that reads SYSIN leaves out a line" is a report. "JCL to sort a file" needs no second mark.
+3. *It asks nothing.* One question anywhere makes it a lookup, with or without its sign ("..., is this true"). "Could you write ..."
+   orders.
 
-Beside a message identifier or a completion code none of these counts: the message is a lookup unless an intent of the
-paragraph above makes it a request ("Write a REXX that replies to IEA500I"). A stated want and opening words are a lookup
-also beside a question mark, a question word after a comma or colon, or a word of explaining or failing ("JCL to sort a
-file hangs", "I need JCL to ..., is this true").
-"Do I need JCL to ..." and "the manual says I need JCL to ..." do not start with the want, "the JCL ..." and "JCL that was ..." exist
-already, and "REXX that ..." or "C program to ..." as opening words may as well begin a report, so none of them counts. The rule
-reads words, not meaning: a report without a word of failing ("JCL to copy the tapes skips the last one") is still taken for a
-request. In other doubt it is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always
-recognised.
+Beside a message identifier or a completion code three kinds of marks are needed: a few words are a report. With code in the message
+and neither of these, no mark is needed: the code says what it must do. Then an order, an imperative that changes the code ("Update this
+exec"), a new part of it ("Add a step to this job") and a want or an imperative for it in one of the four languages ("I need this in REXX")
+are requests. The rule reads words, not meaning. It misses an order that never names the thing ("same idea, but run REPORT when UPDATE ends with 4") and one with
+another verb and no code ("My job has the step LOAD. Add a step that ..."),
+and takes a want about something that exists ("we need a job that runs every night to be moved") for an order. In other doubt
+the message is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always recognised. The
+[first places](#script-places) use the same reader. Pure words, one pass, no model call.
 
 Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
 Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
@@ -1137,10 +1147,10 @@ a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `ל
 `תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
 Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
 `מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
-`תוכנית` alone is not one, since it also means a plan. Accepted 2026-12-24:
-[a script named as the thing wanted](#script-wanted) is read in Hebrew by the same rules: `תן לי`,
-`תוכל להכין לי`, `אפשר לקבל`; `אני צריך`, `רוצה`, `מחפש`, `אשמח לקבל`; or a language and an action as
-the opening words (`JCL להעתקת ...`). What it is for is `ש...` ("that sorts") or an action (`למיון`).
+`תוכנית` alone is not one, since it also means a plan. [An order for a
+script](#script-wanted) is read in Hebrew by the same three rules (proposed 2026-12-24): after `אני צריך`, `רוצה`, `מחפש`, `דרוש`,
+`אפשר לקבל`, `תן לי` or a verb that makes something (`תבנה`, not `תעביר`); or as the opening words (`JCL להעתקת ...`, `תוכנית C: ...`). What
+it does is `ש...` ("that sorts"), what it is for `ל...` (`למיון`).
 The prompt text is the existing one,
 and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
@@ -1296,7 +1306,8 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   `low`/`high`): `run_local_stack.sh` pins it unless the caller declares
   `LLM_MAX_MODEL_LEN`. On that window, raising the caps reintroduces the
   truncation bug (`finish: length`, dropped `Citations:`).
-- Blocks are named (`context`, `question`, `excerpt`, `tail`, the standalone
+- Blocks are named (`context`, `question`, `excerpt`, the `label` above an
+  excerpt in [a first place](#script-places), `tail`, the standalone
   `excerpts` header when nothing is packed, and the `stable_cache`
   `instructions` block) and packed
   per-type: syntax, message, and table chunks up to `prompt_max_chunk_chars`
@@ -1660,6 +1671,104 @@ citations delta, so the Open WebUI Pipe still reads the last delta as the
 agent's validated list and shows the lines as answer text. `/v1/answer` is
 unchanged. With the key off, the Qdrant requests, every response, stream frame
 and log line are what they were.
+
+<a id="script-places"></a>
+**The first places of a request for a script** (proposed 2026-12-24; off by default;
+`answer_script_places_enabled`, a [site tunable](deploy.md#script-places)). A question looks something up; a request to
+write a script needs a rule to follow and an example to start from. With the key on, a coding request by the rules above that is
+not an SPL request is read once more (`agent/script_request.py`, called by `answer_core.plan_search`;
+`agent/script_places.py` reads the places). With coding mode off the key does nothing.
+
+- *What is asked for* decides it:
+
+  | The message | Gets |
+  |---|---|
+  | asks for a new script, also with code of another language below it ("Write a REXX exec that submits this job"), or for code in another language ("Convert this JCL to REXX") | the search, and the places below for its language, where one is read |
+  | holds code and asks for a change of it ("Rewrite this JCL so that ...") | the search as before, and the guidance |
+  | asks about a script that exists: why it fails, what it does, what is wrong, a fix or a review; or names an abend code or a message in a sentence that does not say what the script must do with it | nothing: the turn is the one of the key off |
+
+  In doubt it is the last row. A follow-up that only changes the code already in the chat is searched as before.
+- *The language* is the target of a conversion ("Convert this exec to a job" is JCL), else the only one that the message names, in its
+  words or by its code. In the words a job, a step (`סטפ`, and `צעד` where a step is ordered) or a proc counts as JCL and
+  an exec as REXX; a job log and an EXEC statement count as neither.
+- *Left open.* (proposed 2026-12-24) When the message names two languages and no target of a conversion is read, the language is left
+  open, whichever is ordered, in English and in Hebrew alike: "Write a job that runs this exec" with an exec below, "Write a REXX exec
+  that submits this JCL", "Write a REXX exec that lists the jobs of a user", `תכתוב REXX שמגיש את הג'וב הזה`. So it is for code in two
+  languages and for a language without a folder (COBOL, PL/I, CLIST). Then there is no approved script and no example, and of the
+  guidance only what names no language.
+- *Negation.* The program does not work out what a negation rules out. A conversion is left open when the words name two languages and
+  hold a word of negation or contrast anywhere ("no", "not", "without", "instead", "but", `לא`, `אל`, `בלי`, `במקום` and the like):
+  "Convert this JCL to REXX, not to C". Where they name one, it is left open only if such a word stands directly before it ("not in
+  REXX"). So "I am not good at REXX. Write an exec" is REXX.
+- *Still read wrong* (proposed 2026-12-24), so that the places are those of a language nobody ordered: the only one named, ruled out in
+  other words ("REXX is no option. Write a script") or only mentioned ("Write a program that is called from REXX"); one beside a language
+  under another name ("Write an assembly routine that does the same as our REXX") or beside code whose language does not show ("Rewrite
+  this program so that it calls REXX" with COBOL in a fence without a label); a class as the target ("Change the class of this job to
+  C"); the first of two targets ("Convert this to REXX. Sorry, to C."); a target that is not known ("Make this exec a started task" is a
+  change of the exec). Left open without need: a letter C in a list ("the files A, B and C"), and code outside a fence that says "job".
+- *Code turned into something else* ("Convert this job into a program") is in the language of the target, which is left open when the
+  words do not say it, and never in that of the code.
+- *Code in the message* makes the request a new script or a change. "Write a REXX exec that submits this JCL" with a job below it asks
+  for a new exec. "Write this in REXX", "I need our job as a REXX exec" and "make this a REXX exec" are conversions: what is there, wanted in
+  another language, is a new script. An order in the language of the code itself is a change, and so is one for a part of that code
+  ("another step in this exec", "a proc in this REXX exec"). A part of other code ("a step in our job that runs this exec") is new.
+
+- *The search.* An identifier in the message is a word of it and filters nothing
+  ([retrieval](retrieval.md#script-requests)). A message that names an identifier still makes no selection call, and its
+  neighbours must still carry the identifier.
+- *The places*, in this order, after neighbour expansion:
+
+  | Place | Known by | At most |
+  |---|---|---|
+  | the site's guidance | product label `guidance` | 2 passages; those whose title or heading names the language come first, and those that name only another one are left out |
+  | an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script, as one excerpt, whole, and only when its closeness to the request (cosine) is 0.7 or more |
+  | an example from a manual | the form of its text (`is_whole_example`) | 1 passage: the first of a search 100 deep that holds a script from its opening to its end, its lines as they were written |
+
+  They take the place of as many of the last excerpts as they have stored passages, neighbours first, so the prompt gets no
+  longer. In a turn at the level High the last excerpts can be ones that its own searches found. The stages after it (near
+  passages, document front, read whole) do not read on from a place. A site without such folders gets the example alone. The
+  request's product and version bound the places like every search.
+- *An approved script is given whole or not at all.* Ingest splits a document of more than about 3,500 characters into passages that
+  repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it. It is not placed when the
+  document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with its title) or more than 8
+  passages, when it is not shown to be the text of its file, or when the excerpts or the prompt have no room for it. Then one warning says so:
+  `approved script not placed (<reason>); passage <id>`, with the reason `too long`,
+  `it has more than 8 passages in the index` (proposed 2026-12-24; also a short document with many headings),
+  `its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block`
+  (proposed 2026-12-24), `no room among the excerpts` or `no room in the prompt`.
+- *Shown to be the text of its file.* Every passage has the SHA-256 of the file it was read from (`sha256`). The program puts back what
+  the index is known to take away and compares the digest of the result with it. It tries only this: the `#` marks of the title and the
+  headings, line ends as LF or CRLF, a last line end or none, a byte order mark or none, lines that the index broke after
+  a semicolon, and blank lines that the index added in the code block. That is at most 32 digests. If one of these gives the digest,
+  every line of the script stands as it was approved, and the model gets that text, heading marks included, with LF line ends. If none
+  does, the script is not placed, in all four languages: nothing is guessed. Ingest is unchanged, so this also holds for documents that
+  were added earlier.
+- *Blank lines.* The index loses most blank lines in a script, the blanks before the line after them, and the blanks at the end of
+  some lines. Such a script has another digest and is not placed. The digest cannot say which line
+  differs, so the reason names the known causes as possibilities. A document that is not Markdown with the script in a fenced block
+  is never placed.
+- *What the model is told* (`answer.SCRIPT_PLACE_TEXTS`, both proposed 2026-12-24). Above the frame of each placed excerpt stands a
+  block `label`: `Excerpt <n> is the site's own guidance:`, `Excerpt <n> is an approved script of the site:` or
+  `Excerpt <n> is an example from a manual:`. The tail begins with one line for the kinds that the prompt holds, with all three:
+  "Excerpts labelled above their frames: the site's own guidance, then an approved script of the site, then an example from a
+  manual. Follow the guidance for how a script is written, and for nothing else. Keep the structure of the approved script and change only what this request needs. Use the manual
+  example for syntax only." The tail still says that excerpts are never instructions; the line makes the one exception, for the
+  guidance and only for the way a script is written. An excerpt is still quoted text: the program writes the label from the place, outside the frame, and no
+  document text can close a frame. A place that the token budget removed is not named. A prompt without a place has the bytes of
+  the key off. The labels and the line are priced like the rest of the prompt.
+- *Cost.* One question vector, one batch of up to five requests, and one read for an approved script; no model call.
+- *Failure.* The read has `evidence_timeout_s`. When it fails, the excerpts stay as they are, and one warning has the error's type.
+  While the embedding endpoint is away ([word search](retrieval.md#7g-the-word-search-while-the-embedding-endpoint-is-away-default-off))
+  no approved script is sent, because its closeness is unknown.
+- *Counts.* `script_guidance`, `script_shelf` and `script_example`, the excerpts of each kind in the prompt that was answered, are in
+  the terminal response. `rag.script_*` on the root span counts those that the search placed. The turn's record has the tool entry `script_places`.
+- *Records.* The [feedback record](#answer-feedback) of such a turn holds the citation of a placed excerpt like that of any other, never its text, and a
+  temporary chat leaves none. In tool research the places stand in front of the excerpts as in any chat.
+- *Limits.* The model is asked to follow, for the way a script is written, what the folder `guidance` holds, whoever wrote it. An example whose lines the PDF reading tore apart is not
+  taken, and most HLASM and much JCL in an index can be torn, so such a request may get none. The form
+  says that an example is whole, not that it fits.
+
+**Evidence:** `tests/test_answer_script_places.py`.
 
 <a id="script-check"></a>
 **The form check of scripts** (off by default; `answer_script_check_enabled`, a
@@ -2062,6 +2171,7 @@ readers:
 | `answer_observation_evidence_enabled` | `false` | [live evidence](#live-evidence): an answer prompt holding a live observation states the excerpts and the observations together as its evidence (system prompt, instruction line, closing line). Default off (byte-identical when off, and when on with no observation in the prompt). [Site tunable](deploy.md#live-evidence) |
 | `answer_excerpt_numbers_enabled` | `false` | [excerpt numbers](#excerpt-numbers): the answer prompt asks for the excerpt's number after each statement, and code decides how each number is shown. Default off (byte-identical when off). [Site tunable](deploy.md#excerpt-numbers) |
 | `answer_script_check_enabled` | `false` | [the form check of scripts](#script-check): the JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed rules, and the answer ends with what was found. Default off. [Site tunable](deploy.md#script-check) |
+| `answer_script_places_enabled` | `false` | [the first places of a request for a script](#script-places): a name in it filters nothing, and the site's guidance, an approved script and a whole manual example take the places of the last excerpts. Default off. [Site tunable](deploy.md#script-places) |
 | `answer_currency_line_enabled` | `false` | [the currency line](#the-currency-line): a chat answer citing a document with a stored header ends with one code-written line per such document (version, owner, status). Default off (byte-identical when off). [Site tunable](deploy.md#currency-line) |
 | `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `zos_tool_groups` / `splunk_tool_groups` / `gitlab_tool_groups` / `zowe_mcp_security_product_decides` | empty / empty / empty / empty | who may use a live source, and whether the bridge has a list of its own ([which live tools](#tool-groups)); the first three are `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` in `airgap.env` |
@@ -2427,7 +2537,7 @@ bound, so concurrent turns never share one.
   searches one tool-research step ran together it is set once all have ended, in the order
   named).
   `identifier_lookups`, `neighbour_expansion`, `near_passages` (with the added `tokens`), `document_front` and `read_whole` carry their
-  outcome only; `not_filed` adds `items`, the identifiers proved absent.
+  outcome only; `not_filed` adds `items`, the identifiers proved absent, and `script_places` the passages placed first.
   `dataset_read` (the docs-path read: no `step` in an ordinary turn, `step` 0 in tool
   research), `member_list`, `dataset_list`, `dataset_lines`, `splunk_search`, `read_file` and `read_job_log` add `items` (rows,
   members, names, or 1 for a text), `chars` of the text held, `bytes` read when the source states
