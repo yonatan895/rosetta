@@ -2711,7 +2711,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`. A release that knows another one does not add it |
+| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`, `[hlasm]` or `[rexx, hlasm]`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs. A release that knows another language does not add it |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |

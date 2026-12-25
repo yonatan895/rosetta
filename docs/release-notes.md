@@ -4489,3 +4489,11 @@ Nothing is removed from the extension surface.
 - removed `bundle_layout:manifest charts_config_digest`; retired by ADR-0009
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write HLASM programs too, off by default (proposed 2026-12-25)
+
+- Where a model writes programs on a test system, `languages: [rexx, hlasm]` adds HLASM: a user writes "new hlasm program on SYST".
+  Each version is assembled, bound and run, and corrected by the messages or by the statement at which it failed.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this. Without `hlasm` in the list no such program runs.
+
+Nothing is removed from the extension surface.

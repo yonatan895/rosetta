@@ -732,8 +732,7 @@ def test_a_template_that_breaks_a_promise_fails_at_the_start(zos, user, tmp_path
 def test_a_record_of_another_data_set_is_never_given_as_the_users_line():
     found = scan([" ** ASMA029E Incorrect register - 25",
                   " ** ASMA435I Record 10 in DEMO.MACLIB(LOADREG) on volume: LIB001",
-                  " ** ASMA254I *** MNOTE ***",
-                  "                  131+  12,*** OPERAND MISSING            02-CHECKIT",
+                  " ** ASMA254I *** MNOTE ***     131+  12,*** OPERAND MISSING            02-CHECKIT",
                   "                  132         DROP  11",
                   " ** ASMA045W Register not used - 11",
                   " ** ASMA435I Record 26 in DEMO.SRC on volume: WORK01"], "DEMO.SRC")
