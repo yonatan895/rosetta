@@ -167,7 +167,8 @@ class SpoolMarks:
             return _NO_OUTPUT
         if job is None:
             return None
-        if not job.whole:  # an output that is not listed would count as an empty one
+        # An output that is not listed, or not with the name of its step, would count as an empty one.
+        if not job.whole or ("", "", "SYSUT2") in job.by_step:
             return _NO_OUTPUT
 
         def written(step: str) -> list[list[str]]:
@@ -222,9 +223,9 @@ class SpoolMarks:
 
 def _of_the_job(job: SpoolJob, ddname: str) -> tuple[int, ...]:
     """Its own files with this name. JES lists them under a name of its own, before all others: steps of the frame wrote to the spool before
-    the program did."""
+    the program did. A list can have the system's messages under no name, and a step of a program always has one."""
     _, step, within = min(((files[0], *key[:2]) for key, files in job.by_step.items()), default=(0, "", ""))
-    return job.by_step.get((step, within, ddname), ())
+    return job.by_step.get((step, within, ddname)) or job.by_step.get(("", "", ddname), ())
 
 
 def _printed(at: RunSession, job: SpoolJob, own: Sequence[Step], room: int) -> list[str]:

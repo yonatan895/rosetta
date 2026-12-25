@@ -1235,7 +1235,7 @@ def test_a_job_that_did_not_run_to_its_end_is_told_as_what_jes_shows(zos, user, 
 
 @pytest.mark.parametrize("how, reason", [
     ("not listed", Reason.NO_OUTPUT), ("refused", Reason.NO_OUTPUT), ("listed without files", Reason.NO_OUTPUT),
-    ("files gone", Reason.NO_OUTPUT), ("cut", Reason.FTP_FAILED), ("no number", Reason.NO_NUMBER)])
+    ("files gone", Reason.NO_OUTPUT), ("cut", Reason.FTP_FAILED), ("no number", Reason.NO_NUMBER), ("no row read", Reason.NOT_READ)])
 def test_an_ended_job_without_visible_output_is_told_as_that(zos, user, how, reason):
     def run(zos, job_id, work):
         spooled(LISTED)(zos, job_id, work)
@@ -1243,6 +1243,8 @@ def test_an_ended_job_without_visible_output_is_told_as_that(zos, user, how, rea
             del zos.spool[JOB]
         elif how == "listed without files":
             zos.spool[JOB].files = []
+        elif how == "no row read":  # so nothing shows whose output this is
+            zos.spool[JOB].files = [(f"{ddname[:7]}?", lines) for ddname, lines in zos.spool[JOB].files]
         zos.replies = {
             "refused": {f"LIST {JOB}": "550 LIST fails: NODE1.DEMOJOB.DEMOJOBA.JOB04711. User not authorized."},  # [UG 141], for RETR
             "files gone": {f"RETR {JOB}.2": f"550 No spool files available for {JOB}"},  # [UG 148]
@@ -1259,6 +1261,8 @@ def test_an_ended_job_without_visible_output_is_told_as_that(zos, user, how, rea
         assert "none of its output is visible to this service" in told(report)
     assert system.part(report.job_id, "LIST", 1, within_s=2).reason is reason
     assert len(zos.jobs) == 1
+    if how == "no row read":  # what may still be there is not told as deleted
+        assert (system.delete(report.job_id, within_s=2).reason, JOB in zos.spool, len(zos.data)) == (reason, True, 3)
 
 
 def test_a_refused_delete_leaves_the_result_readable(zos, user):

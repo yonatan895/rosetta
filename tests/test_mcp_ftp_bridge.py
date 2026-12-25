@@ -316,6 +316,17 @@ JES_LIST_JOB00999 = [
 ]
 
 
+# The other table that the IP User's Guide prints for a job ("JES examples").
+JES_LIST_BY_RECORDS = [
+    "JOBNAME  JOBID    OWNER    STATUS  CLASS",
+    "PAYROLL  JOB00123 READER   OUTPUT  D 3 spool files RC=0000",
+    "         ID  STEPNAME PROCSTEP C DDNAME   REC-COUNT COMMENT",
+    "         001 JESE              H JESJCL          14 ",
+    "         002 JESE              H JESMSGLG        35",
+    "         003                   A JESYSMSG        27 ",
+]
+
+
 def _job(files: dict[str, bytes] | None = None, rows: list[str] = JES_LIST_JOB00123, job: str = "JOB00123") -> FakeFTP:
     """A host that lists the job with these rows and holds these spool files of it."""
     fake = FakeFTP()
@@ -634,9 +645,9 @@ def test_job_status_exact_target_and_prefix_allowlist_guardrails() -> None:
 
 def test_jes_spool_read_option_4a_list_prefix_dd_scope_and_type_a() -> None:
     # The two logs, named by the spool id or by the DD, whose id is the job's own, from the same LIST table.
-    for asked, sid, dd in (({"spool_id": "2"}, "2", "JESMSGLG"), ({"spool_id": "3"}, "3", "JESYSMSG"),
-                           ({"ddname": "JESMSGLG"}, "2", "JESMSGLG"), ({"ddname": "jesysmsg"}, "3", "JESYSMSG")):
-        fake = _job({sid: b"IEF142I PAYROLL ENDED RC=0\n"})
+    for asked, sid, dd, *rows in (({"spool_id": "2"}, "2", "JESMSGLG"), ({"spool_id": "3"}, "3", "JESYSMSG"),
+                                  ({"ddname": "JESMSGLG"}, "2", "JESMSGLG"), ({"ddname": "jesysmsg"}, "3", "JESYSMSG", JES_LIST_BY_RECORDS)):
+        fake = _job({sid: b"IEF142I PAYROLL ENDED RC=0\n"}, *rows)
         out = bridge.jes_spool_read(_jes(fake), "job00123", **asked)
         assert out["isError"] is False and "IEF142I PAYROLL ENDED RC=0" in _said(out)
         assert f"target=JOB00123.{sid}({dd})" in _said(out)

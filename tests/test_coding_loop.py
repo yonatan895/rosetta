@@ -1728,6 +1728,31 @@ def test_a_run_whose_files_are_not_all_listed_is_not_known(tmp_path, zos, start_
     assert (done.end, done.jobs, done.runs[0].evidence.unknown) == (End.NOT_KNOWN, 1, Unknown.NO_OUTPUT)
 
 
+def by_records(row):
+    """The other table that the IP User's Guide prints ("JES examples"): the number of files stands beside the job, no step beside the
+    system's messages, and behind the count of records is a column for a comment. The guide shows no row with one."""
+    for one, other in (("A        RC", "A 7 spool files RC"), ("--------", ""), ("BYTE-COUNT", "REC-COUNT COMMENT"),
+                       ("JES2              X JESYSMSG", "                  X JESYSMSG")):
+        row = row.replace(one, other)
+    return "" if row.startswith("7 spool") else f"{row} HELD" if " OUTC " in row else row
+
+
+@pytest.mark.parametrize("written, found, told", [
+    (by_records, (Ran.ENDED, None, ("0",)), ""),
+    (lambda row: row.replace("X SYSUT2", "X SYS?T2") if " OUTC " in row else row, (Ran.NOT_KNOWN, Unknown.NO_OUTPUT, ()), "rows not read: 1"),
+    (lambda row: "JESENTRYLIMIT of 200 reached.  Additional entries not displayed" if " OUTC " in row else row,
+     (Ran.NOT_KNOWN, Unknown.NO_OUTPUT, ()), "cut by the server: True"),
+    (lambda row: row.replace(" OUTC ", "      "), (Ran.NOT_KNOWN, Unknown.NO_OUTPUT, ()), ""),
+], ids=["the other table", "a row that cannot be read", "cut by the server", "a row without its step"])
+def test_a_run_over_ftp_is_judged_only_by_a_whole_list_of_its_files(tmp_path, zos, monkeypatch, capfd, written, found, told):
+    listed = SpooledJob.listed
+    monkeypatch.setattr(SpooledJob, "listed", lambda self, number: list(map(written, listed(self, number))))
+    done, _ = World(tmp_path / "w", zos, "spool").play("SUM", tests=(AgreedTest("E", ("0",), ()), SHOWN, HELD))
+    first, said = done.runs[0].evidence, capfd.readouterr().err
+    assert (first.ran, first.unknown, first.output) == found
+    assert (told in said, "SYS?T2" in said, "is not whole" in said) == (True, False, bool(told))
+
+
 @pytest.mark.parametrize("sent", [False, True], ids=["before a run", "while one runs"])
 def test_a_logon_that_zosmf_refuses_ends_a_task(tmp_path, zos, made, start_zosmf, sent):  # noqa: F811
     z, service = behind_zosmf(zos, start_zosmf)
