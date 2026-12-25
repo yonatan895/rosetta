@@ -6545,7 +6545,7 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - At most 4 calls are served at once by each connector, because z/OSMF reads data sets in TSO address spaces, of which z/OS admits few. Further calls wait as under [the session limit](#zos-session-cap).
   The first read after a pause may be slow: the address space starts.
 - Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
-- A read of a library without a member ends as a failed request, not as "not found". A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
+- A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
 - Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
 - [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
   runs jobs stays on FTP for its reads too.
