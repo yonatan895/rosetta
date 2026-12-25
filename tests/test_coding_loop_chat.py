@@ -196,6 +196,7 @@ class Chat:
         history = self.said.setdefault(user, [])
         response, self.prompts = _post_as(self.client, list(groups), _chat_payload(message, history=history))
         text, self.final = _shown(response, True)
+        self.buttons = docs_pipe._offered(self.final)
         self.steps = [(one["progress"]["kind"], one["progress"]["state"]) for one in frames_of(response) if "progress" in one]
         history += [{"role": "user", "content": message}, {"role": "assistant", "content": text}]
         return text
@@ -233,15 +234,15 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert (drafted, proposed, form) == (program_orders.DRAFTED, texts.PROPOSED, f"```text\n{MINE}\n```")
     assert "test B, held back" in form and "at most 6 versions, 40 jobs and 8 answers of the model, within 30 minutes" in limits
     assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
-    assert chat.final["orders"] == [f"agree {CODE} on SYSA"]
+    assert chat.buttons == [f"agree {CODE} on SYSA"]
     # A model that may read all of this starts nothing, and neither does a word that names no code.
     assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
-    assert system.jobs == [] and gateway.calls == [] and chat.final["orders"] == [f"agree {CODE} on SYSA"]
-    assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and "orders" not in chat.final  # an example is no offer
+    assert system.jobs == [] and gateway.calls == [] and chat.buttons == [f"agree {CODE} on SYSA"]
+    assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and chat.buttons == []  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
-    assert chat.final["orders"] == GOES_ON
+    assert chat.buttons == GOES_ON
     done = chat.until("passes the 2 agreed tests")
-    assert "orders" not in chat.final
+    assert chat.buttons == []
     mark, end, means, _, program, _, evidence, _, agreed = done.split("\n\n", 8)
     assert agreed == f"```text\n{MINE}\n```"
     assert re.fullmatch(r"\[z/OS observation\] SYSA:programs: read from z/OS, acquired_at 20[-0-9T:]+Z, outcome: complete\.", mark)
@@ -323,12 +324,12 @@ def test_a_running_program_is_stopped_and_only_one_of_a_user_is_at_work(chat, ga
     chat.says(MINE)
     chat.says(f"agree {CODE} on SYSA")
     chat.until("1 of 40 jobs")
-    assert chat.final["orders"] == GOES_ON
+    assert chat.buttons == GOES_ON
     code = program_orders._OFFERED.search(chat.says(other))[1]
     assert chat.says(code).startswith("Not started: another one of your programs is at work on SYSA, and 1 at a time is allowed.")
-    assert chat.final["orders"] == [code]  # it still waits for the yes
+    assert chat.buttons == [code]  # it still waits for the yes
     stopped = chat.says("stop program on SYSA")
-    assert stopped == texts.STOPPED.format(system="SYSA", code=CODE) and chat.final["orders"] == GOES_ON[:1]
+    assert stopped == texts.STOPPED.format(system="SYSA", code=CODE) and chat.buttons == GOES_ON[:1]
     ended = chat.until("Stopped on request.", f"result of program {CODE}")
     assert "may still run on SYSA until its own time limit" in ended and len(system.jobs) == 1
     assert chat.says("stop program") == texts.NOT_STOPPED.format(system="SYSA")
@@ -416,7 +417,7 @@ def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_kno
     chat.site.system.execute = lambda *_: None  # the job does not end
     for message, user in ((MINE.replace("Add the", "Sum up the"), "b"), (MINE, "a"), ("disassemble M of A.LOAD on SYSA", "b")):
         chat.says(message, user)
-    job = chat.final["orders"][0]
+    job = chat.buttons[0]
     text = chat.says("Show me my tasks, please.", groups=("builders", "others"))
     mark, yours, mine, theirs, jobs, silent = text.split("\n\n")
     assert mark.startswith("[z/OS observation] SYSA:jobs: read from z/OS, acquired_at 20") and (yours, theirs) == (my_tasks.YOURS, my_tasks.JOBS)
@@ -425,7 +426,7 @@ def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_kno
     assert re.fullmatch(rf"{when}\| disassembly on SYSA \| no sign of its end yet \| `{job}` \|", jobs.split("\n", 2)[2])
     assert silent == "The connector of SYSB gave no answer. Ask again."
     # It changes nothing, so the docs Pipe may ask again for it where no reading of z/OS must be spared.
-    assert chat.steps == [("read", "started"), ("read", "done")] and chat.final["orders"] == GOES_ON[:1] and chat.prompts == []
+    assert chat.steps == [("read", "started"), ("read", "done")] and chat.buttons == GOES_ON[:1] and chat.prompts == []
     chat.says(f"delete program {CODE}")
     assert my_tasks.NONE in chat.says("my tasks on SYSA")
 

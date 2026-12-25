@@ -205,7 +205,7 @@ def test_a_job_whose_end_was_not_seen_offers_the_order_for_its_result(tools, sit
     site.system.run = lambda *_: None
     text, final = _shown(_post_as(tools, ["builders"], _chat_payload("disassemble M of A.LOAD on SYSA"))[0], True)
     name = text.split()[2].removeprefix("SYSA:").rstrip(":")
-    assert f"no sign yet that it ended. Ask: result of {name}." in text and final["orders"] == [f"result of {name} on SYSA"]
+    assert f"no sign yet that it ended. Ask: result of {name}." in text and docs_pipe._offered(final) == [f"result of {name} on SYSA"]
 
 
 @pytest.mark.parametrize("sentences, orders", [
