@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import re
+import signal
 import sqlite3
 import ssl
 import subprocess
@@ -38,6 +39,14 @@ purge = _load("purge_chats")
 ca_trust = _load("ca_trust")
 tool_grants = _load("tool_grants")
 wait_answers = _load("wait_answers")
+
+
+@pytest.fixture(autouse=True)
+def _the_handler_of_a_script_ends_with_its_test():
+    """purge_chats.main() handles SIGTERM as long as its container lives; here the process has other tests to run."""
+    before = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, before)
 
 
 # ------------------------------------------------------------ Pipe installer
