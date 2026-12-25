@@ -25,7 +25,7 @@ from rosetta.agent import (
 )
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import EarlierRead, answer_reads, parse_line
-from rosetta.agent.gitlab_tool import GitLabObservation
+from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
 from rosetta.agent.live_state import ZosDatasetList, ZosListing, ZosObservation
 from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.splunk_tool import SplunkObservation
@@ -153,16 +153,17 @@ def test_every_line_a_writer_emits_parses_back_to_exactly_its_reads_fields():
         if isinstance(obs, ZosObservation | SplunkObservation) or obs.has_content:  # type: ignore[union-attr]
             line = obs.ledger_line(omitted)  # type: ignore[union-attr]
             assert _parse(line) == _fields(obs, omitted), line
-    # The same lines numbered under the ledger's header, in call order, among the searches and
-    # the stop sentence the list never takes; a GitLab read without text names no target.
+    # The same lines numbered under the ledger's header, in call order, among the searches, a GitLab
+    # list and the stop sentence the list never takes; a GitLab read without text names no target.
     calls = [obs for obs, _ in made]
     cuts = [omitted for obs, omitted in made if obs.has_content]  # type: ignore[attr-defined]
     for start in range(0, len(calls), 12):
         chunk = calls[start:start + 12]
         chunk_cuts = tuple(c for obs, c in made[start:start + 12] if obs.has_content)  # type: ignore[attr-defined]
         searched = [*chunk[:2], answer_tools.ManualsSearch(2, "complete", 5, 2),
-                    answer_tools.ManualsSearch(2, "unavailable"), *chunk[2:]]
-        text = _ledger(*searched, stop="source_call_limit", omitted=chunk_cuts)
+                    answer_tools.ManualsSearch(2, "unavailable"), *chunk[2:],
+                    GitLabRows("search_code", 'project=grp/proj text="A"', "complete", None, _AT, "{}", 2, rows=1)]
+        text = _ledger(*searched, stop="source_call_limit", omitted=(*chunk_cuts, 0))
         want = [_fields(obs, c) for obs, c in made[start:start + 12]
                 if not (isinstance(obs, GitLabObservation) and not obs.has_content)]
         assert _answer(text + "\n\nThe answer.") == want

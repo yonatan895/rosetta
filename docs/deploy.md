@@ -3598,6 +3598,7 @@ everybody else is answered from the manuals. `TOOL_RESEARCH_TOOLS` names the too
 | `job_status`, `jes_spool_read` | [One job's status and its log](#tool-research-job-tools) | The same, and a list of job prefixes |
 | `splunk_search`, `splunk_explore` | [Splunk](#owui-splunk-search) | The Splunk gateway and the [long answer check](#long-answer-check) |
 | `read_file`, `read_job_log` | [One GitLab file; the end of one CI job's log](#owui-gitlab-reads) | The GitLab gateway |
+| `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` | [Finding the file or the job to read](#gitlab-search) | The same, and more GitLab calls |
 
 *To add a z/OS tool* name it here and in `ZOS_READ_ENABLED_TOOLS`, set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or
 more (each list, search, status and read is one call), qualify the model with the whole list as in step 1, then
@@ -3707,6 +3708,13 @@ one CI job's log, through the [GitLab gateway](#gitlab-gateway-deploy). `TOOL_RE
 Secret with `agent-secret` in the same form, never a GitLab token; create it before the deploy. For all users
 together the gateway allows the agent 4 calls at once and 120 a minute; a read above that comes back as
 unavailable.
+
+<a id="gitlab-search"></a>
+**Searching GitLab** (`search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs`; proposed)
+finds the file, pipeline or job in a project that the question names by its full path. List them beside the two
+reads and set `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5 or more (from a job name to its log are five calls) and
+`TOOL_RESEARCH_MAX_STEPS` to 10; then qualify, validate and deploy. The token needs no further right. The
+groups in `GITLAB_TOOL_GROUPS` then also see names of branches and jobs, and states and times of pipelines.
 
 The total limits of either gateway count its Team model and the agent together. To rotate an `agent-secret`
 change the Secret, then restart the agent and that gateway.
@@ -4265,7 +4273,7 @@ gateway is ready; [its log](team-tools.md#splunk-agent-templates) names those th
 This section switches on the [GitLab gateway](team-tools.md#gitlab-gateway): the pod `rag-gitlab-gateway`, through which the Docs chat reads the site's GitLab with one team token and changes nothing. `GITLAB_GATEWAY_ENABLED` is off by default. It works alone or beside Splunk's gateway.
 
 The two ways to it, the caller modes (`GITLAB_GATEWAY_AUTH_MODE`) and the network rules are [those of Splunk](#splunk-gateway-deploy), with `GITLAB_TOOL_GROUPS` for the groups and `GITLAB_GATEWAY_EGRESS_CIDRS` for GitLab's addresses. The agent uses it when `TOOL_RESEARCH_TOOLS` lists
-`read_file` or `read_job_log`.
+a GitLab tool.
 
 **Setting it up.** Step 1 needs the owner of the GitLab group, steps 2 and 3 the platform team.
 1. **GitLab side.** A group access token on the team's group with the role Reporter, the scope `read_api` only, and an expiry date. The owner confirms that every member of `GITLAB_TOOL_GROUPS` may read every project of step 5 with their own account. Write it down, and ask again when the team or the
@@ -5107,7 +5115,7 @@ the example, `scripts/airgap/limits.schema.json` for an editor, the chart's sche
 | `openobserve.storage_size` | 10Gi | 5Gi to 10Ti | Size of the volume for logs, metrics and traces. It can only grow. | OpenObserve drops new records without a message, and the dashboard stops at that time. | It counts against the storage quota. An existing volume grows only if its storage class allows it. It never shrinks: once the volume has grown, a smaller size, or taking this line out, makes the deploy fail. The highest value is not measured. | OPENOBSERVE_RETENTION_DAYS and tracing.sample_ratio. | nothing: the volume grows |
 | `plan.excerpt_chars` | 1000 | 300 to 8000 | Characters of each manual excerpt that the model sees while it chooses the next read. | Nothing is shown. The model sees only a part of a longer excerpt, so it can miss a name in the rest. | An excerpt is seldom longer than 8000 characters. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | plan.excerpts multiplies it; LLM_MAX_MODEL_LEN. | rag-agent |
 | `plan.excerpts` | 8 | 8 to 64 | Manual excerpts that the model sees while it chooses the next read. | Nothing is shown. The model chooses without the further excerpts; the answer can still use them. | 64 excerpts of 1000 characters are about 18000 tokens, and every planning call reads all of them again, so each step becomes slower. The highest value is not measured. | ANSWER_HIT_LIMIT: there are no more excerpts than it gives. plan.excerpt_chars multiplies it. | rag-agent |
-| `reads.planner_chars` | 4000 | 2000 to 60000 | Characters of each live read that the model sees while it chooses the next read. | Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. How much of the result the answer uses is a limit of its own, reads.window_share. | With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | TOOL_RESEARCH_LISTING_ROWS: a member list is cut to the smaller of the two, at about 60 characters a row. | rag-agent |
+| `reads.planner_chars` | 4000 | 2000 to 60000 | Characters of each live read that the model sees while it chooses the next read. | Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. Of a GitLab search or list only the rows that fit are taken, and the model can ask for the next ones. How much of the result the answer uses is a limit of its own, reads.window_share. | With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | TOOL_RESEARCH_LISTING_ROWS: a member list is cut to the smaller of the two, at about 60 characters a row. | rag-agent |
 | `reads.window_share` | 0.25 | 0.1 to 0.6 | Part of the model's free window that all live reads of one answer share. | The answer says of a read that only part of it was used, or that it was left out for space. | A long question may take half of the window, so above 0.6 nothing is left for the manuals. Raise it for deep reads of members, not for ordinary questions. The highest value is not measured. | LLM_MAX_MODEL_LEN. It bounds zos.max_read_bytes, gitlab.max_read_bytes and splunk.max_result_bytes. | rag-agent |
 | `rerank.passage_chars` | 3000 | 1000 to 10000 | Characters of each passage that the reranker is given; a passage it refuses is sent once more at two thirds. | Nothing is shown. A fact later in a passage does not count for the order of the results. | A stored passage has at most 8191 bytes, so 10000 characters hold any of them whole. A Hebrew or a listing token is about 1.2 characters: 3000 characters need a reranker window of 2500 tokens. A passage beyond the window is refused or cut there. The highest value is not measured. | The window of the served reranker, RERANK_BATCH_SIZE and RERANK_TIMEOUT_S. | rag-agent |
 | `search.embed_wait_s` | 10 | 1 to 60 | Seconds after which an embedding endpoint that has not answered counts as away. With WORD_SEARCH_FALLBACK_ENABLED on it is the wait of each question and of the readiness check; with it off, of the readiness check alone. | With the fallback on: "At least one search for this answer could use only the words of the question", and the pod stays ready. With it off: three readiness checks in a row that fail take the pod out of service. | After a minute the user has gone. The readiness check ends after 11 seconds in all, so with the fallback off a value above 10 changes nothing. The highest value is not measured. | WORD_SEARCH_FALLBACK_ENABLED. | rag-agent |
@@ -5258,7 +5266,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
-| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines | unset gives the model every tool the site allows |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs | unset gives the model every tool the site allows |
 | `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
 | `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |

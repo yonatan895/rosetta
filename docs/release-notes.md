@@ -4454,6 +4454,14 @@ You do nothing: keys, defaults, refusals and rendered objects are as before. For
 
 Nothing is removed from the extension surface.
 
+<<<<<<< b1d8e0244
+## 2026-12-25 Searching GitLab from a question, off by default (proposed 2026-12-24)
+
+Four more names for `TOOL_RESEARCH_TOOLS` find the GitLab file or job that a question does not name exactly:
+`search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` ([how to try them](deploy.md#gitlab-search)).
+Without them nothing changes but two texts: refusals about the GitLab tools' settings name all six, and the gateway's
+start-up line counts six tools for the agent.
+=======
 ## 2026-12-25 Pasted JCL and dumps are read right; a password in a model address is refused (proposed 2026-12-24)
 
 - **Chat.** A step named `S010` in pasted JCL is no completion code; the codes of a pasted dump are read.
@@ -4461,5 +4469,6 @@ Nothing is removed from the extension surface.
 - An ingest no longer logs each request to the store.
 
 No key, default or index changes.
+>>>>>>> ab1ca9c2cad56193365a27a5dbdfbae3820734c3
 
 Nothing is removed from the extension surface.

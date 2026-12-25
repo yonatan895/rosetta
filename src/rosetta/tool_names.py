@@ -23,6 +23,10 @@ SOURCES: Mapping[str, str] = MappingProxyType({
     "splunk_explore": "splunk",
     "dataset_list": "zos",
     "dataset_lines": "zos",
+    "search_code": "gitlab",
+    "list_repository_tree": "gitlab",
+    "list_pipelines": "gitlab",
+    "list_pipeline_jobs": "gitlab",
 })
 JOB_TOOLS = ("job_status", "jes_spool_read")
 

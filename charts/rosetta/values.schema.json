@@ -98,7 +98,7 @@
       "LLM_REASONING_EFFORT_QUICK": {"type": "string", "enum": ["lowest", "low", "medium", "high", "xhigh"]},
       "LLM_REASONING_EFFORT_THOROUGH": {"type": "string", "enum": ["highest", "low", "medium", "high", "xhigh"]},
       "LLM_TEMPERATURE": {"type": "number", "minimum": 0, "maximum": 2},
-      "LLM_TOOLS": {"type": "string", "pattern": "^(?:none|dataset_read|manuals_search|splunk_search|read_file|read_job_log|member_list|job_status|jes_spool_read|splunk_explore|dataset_list|dataset_lines)(?:,(?:none|dataset_read|manuals_search|splunk_search|read_file|read_job_log|member_list|job_status|jes_spool_read|splunk_explore|dataset_list|dataset_lines)){0,10}$"},
+      "LLM_TOOLS": {"type": "string", "pattern": "^(?:none|dataset_read|manuals_search|splunk_search|read_file|read_job_log|member_list|job_status|jes_spool_read|splunk_explore|dataset_list|dataset_lines|search_code|list_repository_tree|list_pipelines|list_pipeline_jobs)(?:,(?:none|dataset_read|manuals_search|splunk_search|read_file|read_job_log|member_list|job_status|jes_spool_read|splunk_explore|dataset_list|dataset_lines|search_code|list_repository_tree|list_pipelines|list_pipeline_jobs)){0,14}$"},
       "NAME_SWEEP_ENABLED": {"type": "boolean"},
       "NAME_SWEEP_MAX_CHUNKS": {"type": "integer", "minimum": 1, "maximum": 5000},
       "NAME_SWEEP_TIMEOUT_S": {"type": "number", "minimum": 1, "maximum": 120},
@@ -1066,7 +1066,7 @@
         "gitlab": {
           "type": "object",
           "additionalProperties": false,
-          "description": "read_file and read_job_log (ADR-0017 D4): the agent's own bearer Secret at the GitLab gateway (key agent-secret); never its value.",
+          "description": "The GitLab tools (ADR-0017 D4): the agent's own bearer Secret at the GitLab gateway (key agent-secret); never its value.",
           "properties": {
             "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
           }

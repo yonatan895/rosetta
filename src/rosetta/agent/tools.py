@@ -14,7 +14,7 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from rosetta.agent.gitlab_tool import GitLabObservation, gitlab_request
+from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows, gitlab_request
 from rosetta.agent.live_state import (
     ZosDatasetList,
     ZosJobLog,
@@ -166,6 +166,53 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "observation."
     ), usage=(
         'read_job_log takes "project" and "job_id", the job\'s number without quotes.'
+    )),
+    "search_code": ToolRecord(partial(gitlab_request, "search_code"), GitLabRows, unsent=_UNCHECKED, line=(
+        "- search_code: searches the files of one GitLab project for a text and returns the places "
+        "that hold it: the path, the number of the first line shown and the lines around the match. "
+        'Arguments: {"project": "<exact project path, for example group/project>", "query": "<plain '
+        'text of 2 to 200 characters, for example PAYROLL1>"}, optionally "ref": "<branch or tag>" '
+        '(the default branch when omitted) and "start": <number> for the next matches. Use it when a '
+        "name is known (a job, program, data set or message) but not the file that holds it. The path "
+        "of a match counts as named. A search that finds nothing shows only that this project and "
+        "branch hold no match."
+    ), usage=(
+        'search_code takes "project" and "query", a plain text of 2 to 200 characters, and optionally '
+        '"ref" and "start", a whole number from 0.'
+    )),
+    "list_repository_tree": ToolRecord(partial(gitlab_request, "list_repository_tree"), GitLabRows, unsent=_UNCHECKED, line=(
+        "- list_repository_tree: lists the files and directories of one directory of a GitLab "
+        "project, not of the directories below it. Arguments: "
+        '{"project": "<exact project path, for example group/project>"}, optionally "path": "<exact '
+        'directory without a leading or closing slash, for example ci/jobs>" (the top directory when '
+        'omitted), "ref": "<branch or tag>" (the default branch when omitted) and "start": <number> '
+        "for the next entries. Use it when the directory is known but not the name of the file. Type "
+        "blob is a file, type tree a directory. The path of an entry counts as named."
+    ), usage=(
+        'list_repository_tree takes "project", and optionally "path", one exact directory without a '
+        'leading or closing slash and without a blank, "ref" and "start", a whole number from 0.'
+    )),
+    "list_pipelines": ToolRecord(partial(gitlab_request, "list_pipelines"), GitLabRows, unsent=_UNCHECKED, line=(
+        "- list_pipelines: lists the CI pipelines of one GitLab project, newest first: number, "
+        "status, branch, source, time and commit. Arguments: "
+        '{"project": "<exact project path, for example group/project>"}, optionally "ref": "<branch '
+        'or tag>", "status": "<one of created, pending, running, success, failed, canceled, skipped, '
+        'manual, scheduled>" and "start": <number> for the next pipelines. Use it to find the pipeline '
+        "of a failed or a recent run. The number of a pipeline it shows counts as named."
+    ), usage=(
+        'list_pipelines takes "project", and optionally "ref", "status", one of the words listed above, '
+        'and "start", a whole number from 0.'
+    )),
+    "list_pipeline_jobs": ToolRecord(partial(gitlab_request, "list_pipeline_jobs"), GitLabRows, unsent=_UNCHECKED, line=(
+        "- list_pipeline_jobs: lists the jobs of one CI pipeline of a GitLab project: number, name, "
+        "stage, status and times. Arguments: "
+        '{"project": "<exact project path, for example group/project>", "pipeline_id": <pipeline '
+        'number, for example 4711>}, optionally "start": <number> for the next jobs. Use it for a '
+        "pipeline named by its number in the query, an excerpt or an observation, to find the job "
+        "whose log matters. The number of a job it shows counts as named."
+    ), usage=(
+        'list_pipeline_jobs takes "project" and "pipeline_id", the pipeline\'s number without quotes, '
+        'and optionally "start", a whole number from 0.'
     )),
     "manuals_search": ToolRecord(_query, None, line=(
         "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
