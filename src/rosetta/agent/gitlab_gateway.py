@@ -12,7 +12,7 @@ from rosetta.agent.gitlab_tool import (
     failed,
     observation_from_result,
 )
-from rosetta.agent.source_result import Read, utc_now
+from rosetta.agent.source_result import SourceRead, utc_now
 
 GitLabToolError = GatewayCallError
 
@@ -21,7 +21,7 @@ class GitLabGateway(GatewayClient):
     CODES: ClassVar[frozenset[str]] = OUTCOME_CODES
 
 
-async def read(gateway: GitLabGateway | None, asked: Read, tag: str, timeout_s: float) -> GitLabObservation:
+async def read(gateway: GitLabGateway | None, asked: SourceRead, tag: str, timeout_s: float) -> GitLabObservation:
     """One checked read through the gateway with the user's audit tag, as an observation. No client is
     `denied` with no call; a failed call is its fixed outcome with no text."""
     if gateway is None:

@@ -23,8 +23,8 @@ from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
-    Read,
     Shortfall,
+    SourceRead,
     SourceResult,
     gateway_body,
     stated,
@@ -224,7 +224,7 @@ def _times(request: Mapping[str, Any]) -> str:
     return f"time={span(request)}" if {"earliest", "latest"} & set(request) else ""
 
 
-def explore_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> Read | None:
+def explore_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> SourceRead | None:
     """The general search of a permitted request; None for a request outside the closed words or a value
     outside its characters. Whether its names and values fit together is the gateway's to say, with the
     reason. The request itself is sent and never shown."""
@@ -254,7 +254,7 @@ def explore_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: 
         shown = f"{head}{f' fields={','.join(names)}' if names else ''}{tail}"
         if len(shown) <= SHOWN_MAX:
             break
-    return Read(TOOL, f"{shown} request={text}", {"request": json.loads(text)}, shown)
+    return SourceRead(TOOL, f"{shown} request={text}", {"request": json.loads(text)}, shown)
 
 
 _EXPLORE_OUTCOMES: Final[Mapping[str, OutcomeText]] = {
@@ -321,13 +321,13 @@ def splunk_protocol(observations: Sequence[object]) -> str:
     return SYSTEM_PROMPT_SPLUNK_SEARCH_EXTENSION if general else SYSTEM_PROMPT_SPLUNK_EXTENSION
 
 
-def failed(read: Read, code: str, acquired_at: str | None = None, note: str = "") -> ExploreObservation:
+def failed(read: SourceRead, code: str, acquired_at: str | None = None, note: str = "") -> ExploreObservation:
     """A general search that brought no rows, with the gateway's reason when it gave one."""
     outcome, known = stated(_EXPLORE_OUTCOMES, code)
     return ExploreObservation(target=read.shown, days=0, outcome=outcome, code=known, acquired_at=acquired_at, note=note)
 
 
-def observation_from_result(read: Read, result: Mapping[str, Any]) -> ExploreObservation:
+def observation_from_result(read: SourceRead, result: Mapping[str, Any]) -> ExploreObservation:
     """The observation of one gateway answer. A note outside the gateway's own characters is no note of
     this gateway: the call failed."""
     acquired = utc_now()

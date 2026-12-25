@@ -25,6 +25,7 @@ from rosetta.retrieve.filters import (
     member_text,
     parse_query,
 )
+from rosetta.zos_names import names_apart
 
 if TYPE_CHECKING:
     from rosetta.ports import Tokenizer
@@ -143,7 +144,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
               for v in _first_seen(line.translate(_ASCII_UPPER), MSG_RE)),
             *(PastedIdentifier("system_code", v) for v in find_query_system_codes(line)),
             *(PastedIdentifier("member", v) for v in _first_seen(member_text(line), MEMBER_RE)),
-            *(PastedIdentifier("doc_number", v) for v in _first_seen(line, DOCNO_RE)),
+            *(PastedIdentifier("doc_number", v) for v in _first_seen(names_apart(line), DOCNO_RE)),
         )
         for identifier in found:
             if identifier.value.isascii():
@@ -174,7 +175,7 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     terms.extend(_code_term(c) for c in find_query_system_codes(message) if c not in known)
     # Case-sensitive pattern: the folded one admits every `step01` token of a listing.
     terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)
-    terms.extend(d for d in _first_seen(message, DOCNO_RE) if d not in known)
+    terms.extend(d for d in _first_seen(names_apart(message), DOCNO_RE) if d not in known)
     return list(dict.fromkeys(terms))[:MAX_DERIVED_IDENTIFIERS]
 
 

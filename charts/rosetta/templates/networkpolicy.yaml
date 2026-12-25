@@ -1,5 +1,5 @@
 {{- if .Values.networkPolicy.enabled }}
-# Agent pods only, ingress only (Qdrant has rag-qdrant-ingress; OpenObserve, the
+# Agent pods only, ingress only (Qdrant has rag-qdrant-ingress, OpenObserve its own policy; the
 # ingest Job and egress are untouched). Selector, ports and peers track the Deployment, Service and
 # ServiceMonitor; kubelet probes are not pod ingress. No Route reaches the agent.
 apiVersion: networking.k8s.io/v1

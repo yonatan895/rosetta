@@ -31,7 +31,7 @@ from rosetta.agent import answer_research, answer_tools, gitlab_tool
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.live_state import ZosObservation
-from rosetta.agent.source_result import Read
+from rosetta.agent.source_result import SourceRead
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult
 from rosetta.retrieve.query import SearchHit
@@ -155,7 +155,7 @@ class _Doubles:
         content = json.dumps({"reads": asks} if self.cfg.per_step > 1 else asks[0])
         return ChatResult(content=content, finish_reason="stop")
 
-    async def read(self, asked: Read, step: int, timeout_s: float) -> answer_tools.Observation:
+    async def read(self, asked: SourceRead, step: int, timeout_s: float) -> answer_tools.Observation:
         tool, target = asked.tool, asked.key
         self.read_calls.append((tool, target, step))
         if target in self._slow:

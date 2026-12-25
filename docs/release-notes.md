@@ -4401,3 +4401,27 @@ for each ([steps](install_and_ops.md#approved-scripts)). It says `ready` or what
 password. It does not find every one: read each member first.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A name after a Hebrew prefix is read as a name (proposed 2026-12-25)
+
+- A Hebrew prefix may touch a data set, job, system, message or book number, or stand before it with a hyphen or a maqaf:
+  `ב-PROD.X.JCL(ABC)` reads `PROD.X.JCL(ABC)`. Such a read was refused. A name that stands in no text still is.
+- You do nothing. English is read as before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
+
+- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- A deletion can be answered with "was asked for": then ask again.
+- With FTP nothing changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 OpenObserve is open to its own namespace only (proposed 2026-12-25)
+
+Pods of other namespaces no longer reach OpenObserve on port 5080. Traces, metrics, the dashboard and the console through
+`port-forward` work as before, and no pod restarts. For a sender in another namespace, add a policy of your own: policies add
+up. `AGENT_NETWORK_POLICY=false` lifts the rule. [Going back](install_and_ops.md#going-back) as usual.
+
+Nothing is removed from the extension surface.

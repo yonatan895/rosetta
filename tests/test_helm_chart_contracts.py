@@ -1003,6 +1003,10 @@ def test_networkpolicy_disabled_renders_nothing_and_leaves_the_rest_unchanged():
     off = run_new_template(_policy_values(metrics={'enabled': True}, networkPolicy={'enabled': False}))
     policies = {POLICY_KEY, QDRANT_POLICY_KEY}
     assert policies <= set(on) and not policies & set(off)
+    # OpenObserve's policy keeps its egress half.
+    backend = on["NetworkPolicy", "openobserve-egress-deny"]["spec"]
+    del backend["ingress"]
+    backend["policyTypes"].remove("Ingress")
     assert {k: v for k, v in on.items() if k not in policies} == off
 
 
@@ -2942,10 +2946,12 @@ def test_openobserve_backend_contract():
 
 
 def test_openobserve_egress_policy_denies_all():
-    spec = run_new_template({})["NetworkPolicy", "openobserve-egress-deny"]["spec"]
+    policy = run_new_template({})["NetworkPolicy", "openobserve-egress-deny"]
+    spec = policy["spec"]
     assert spec["podSelector"] == {"matchLabels": {"app": "openobserve"}}
-    assert spec["policyTypes"] == ["Egress"]
-    assert "egress" not in spec and "ingress" not in spec
+    assert spec["policyTypes"] == ["Egress", "Ingress"] and "egress" not in spec
+    assert policy_allows(policy, "ns", {}, 5080, {"app": "ingest"})
+    assert not policy_allows(policy, "other", {}, 5080, {"app": "ingest"})
 
 
 def test_external_endpoint_is_the_generic_otlp_escape_hatch():

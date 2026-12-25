@@ -146,7 +146,7 @@ def test_more_texts_of_a_manuals_form_letters_than_one_read_holds_prove_nothing(
 @pytest.mark.parametrize(("text", "named"), [
     ("What does ief999x mean?", [(_MESSAGE, "IEF999X", True)]),
     ("12.01.07 JOB01234  $HASP999 ZZQ711I STEP DONE", [(_MESSAGE, "HASP999", False), (_MESSAGE, "ZZQ711I", False)]),
-    ("מה המשמעות של ההודעה ZZQ711I?", [(_MESSAGE, "ZZQ711I", True)]),
+    ("מה המשמעות של ההודעה ZZQ711I ושל ההודעה ה-ZZQ71I?", [(_MESSAGE, "ZZQ711I", True), (_MESSAGE, "ZZQ71I", True)]),
     ("Job ZZQ711I read USER.ZZQ712I and MSG=ZZQ713I", []),
     ("00000010 FFFF001A ZZQ711I 0000001A FFFF001B", []),
     ("abend S0C4, then ABEND=S000 U0000, model S9F9", [(_CODE, "0C4", True)]),
@@ -190,7 +190,7 @@ _LINE = "Not in the indexed manuals: ZZQ711I."
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("question", ["What does message ZZQ711I mean?", "מה המשמעות של ההודעה ZZQ711I?", "zzq711i",
+@pytest.mark.parametrize("question", ["What does message ZZQ711I mean?", "מה המשמעות של ההודעה ה-ZZQ711I?", "zzq711i",
                                       "Message ZZQ711I: how do I fix?"])
 async def test_a_question_about_an_absent_identifier_gets_a_refusal_and_titles(question):
     output, prompt, _ = await _turn(question, _Index("ZZQ711I"))
