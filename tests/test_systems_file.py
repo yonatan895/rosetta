@@ -256,9 +256,9 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     assert pod["spec"]["replicas"] == 1 and pod["spec"]["strategy"] == {"type": "Recreate"}
     assert len(pod["spec"]["template"]["spec"]["containers"]) == 1
     env, before = _env(pod), _env(without["Deployment", name])
-    held = json.loads(env["MCP_JOBS"].replace("$", "$"))
+    held = json.loads(env["MCP_JOBS"].replace("$$", "$"))
     assert held.pop("programs") == {"path": "/data/programs.sqlite3", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
-    assert held == json.loads(before["MCP_JOBS"].replace("$", "$"))
+    assert held == json.loads(before["MCP_JOBS"].replace("$$", "$"))
     # The store is on a claim that no deploy deletes, and the one new way out is the gateway's address.
     mounts = {one["mountPath"]: one["name"] for one in pod["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]}
     volumes = {one["name"]: one for one in pod["spec"]["template"]["spec"]["volumes"]}
@@ -277,7 +277,7 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
         asked.append((model.url, model.body(Prompt("s", "u"))))
     assert asked[0] == asked[1] and (asked[0][1]["top_k"], asked[0][1]["temperature"]) == (5, 0.7)
     assert env["SSL_CERT_FILE"] == "/etc/gateway-ca/ca-bundle.crt"
-    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$", "$"))
+    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
     assert systems.programs == {"SYST"} and "programs" not in _env(without["Deployment", "rag-agent"])["ZOS_SYSTEMS"]
     assert ("    programs that a model writes: ON for the same groups, each user sees their own; at most 10 a day for each user, kept 30 days; "
             "run under DEMO.RUNS; model key from Secret zos-programs-key") in systems_file.describe(_selected(tmp_path, PROGRAMS))
