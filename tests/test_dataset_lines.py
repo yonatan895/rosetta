@@ -7,7 +7,6 @@ import json
 import random
 import re
 from itertools import count
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,7 +21,7 @@ from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.mock import MockZosBackend
 from rosetta.ports import ChatMessage
 from tests.test_answer_tools import Reads, ScriptedModel, _prompts, _run, _settings
-from tests.test_mcp_ftp_bridge import _generate_tls_fixtures, _MiniFTPSServer
+from tests.test_mcp_ftp_bridge import _MiniFTPSServer, certs  # noqa: F401  (fixture)
 
 LISTING = "QTST.ASM.LISTING"
 _ROW = re.compile(r"(\d+)([:-]) (.*)")
@@ -259,10 +258,10 @@ def test_a_search_opens_no_data_set_that_a_read_would_not(over: dict, entry: Dat
 
 
 @pytest.mark.parametrize("mode", ["plain", "ftps"])
-def test_after_a_search_that_stopped_early_the_next_read_works_in_the_same_slot(mode: str, tmp_path: Path) -> None:
+def test_after_a_search_that_stopped_early_the_next_read_works_in_the_same_slot(mode: str, certs) -> None:  # noqa: F811
     """Over a real socket: the rest of the transfer is neither waited for nor aborted by a command, the
     session's one slot is free again, and no failed logon is counted."""
-    certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
+    certs = certs if mode == "ftps" else {}
     text = b"QTST LINE\r\n" * 2_000_000
     with _MiniFTPSServer(certfile=certs.get("good_crt"), keyfile=certs.get("good_key"),
                          text={f"RETR '{LISTING}'": text, "RETR 'QTST.SMALL'": b"CAP-OK\r\n"}) as srv:

@@ -53,6 +53,21 @@ def _ask_no_name_server_for_a_host_of_the_tests() -> None:
 _ask_no_name_server_for_a_host_of_the_tests()
 
 
+def _let_no_commit_wait_for_the_disk() -> None:
+    """Our databases ask for each commit to reach the disk, 5 ms and more each time. No test cuts the power."""
+    import sqlite3
+
+    class Connection(sqlite3.Connection):
+        def execute(self, sql, *parameters):
+            return super().execute("PRAGMA synchronous=OFF" if sql.startswith("PRAGMA synchronous=") else sql, *parameters)
+
+    real = sqlite3.connect
+    sqlite3.connect = lambda *args, **kwargs: real(*args, **{"factory": Connection} | kwargs)
+
+
+_let_no_commit_wait_for_the_disk()
+
+
 def _know_each_settings_field_once() -> None:
     """For every Settings built, pydantic-settings works out the variable names and the kind of all
     its fields again, 3 ms and more. They follow from the class, so here once is enough."""
