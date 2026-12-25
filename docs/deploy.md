@@ -2809,111 +2809,20 @@ Kind run; the same scripts' logic is covered hermetically by
 <a id="kind-egress-boundary"></a>
 #### Egress boundary in the Kind lanes
 
-Every Kind lane bootstraps the signed bundle and runs the operator flow (image
-import, validate, deploy, ingest, smoke, application contracts, fault and
-lifecycle sequences) with public egress blocked by the kernel packet filter,
-not by mocking. `scripts/ci/egress_gate.sh` owns the rules and
-`scripts/ci/egress_probe.py` owns the probe.
+For people who change a Kind lane: each lane runs the operator's steps, from the bundle's check to deploy, ingest, tests, faults and rollback, with no way to the internet, as at the site. `scripts/ci/egress_gate.sh` sets packet filter rules, and `scripts/ci/egress_probe.py` tries them.
 
-- **Before the boundary** (public network allowed): tool installs, the Kind
-  node image, the registry image, the provisioner and the platform stand-ins'
-  third-party images (real LiteLLM and PostgreSQL; the provisioner's helper
-  image is pre-pulled on every node). These stand in for what the platform
-  already provides in the gap. The helper scripts come from a separate
-  checkout, never from the operator workspace.
-- **Behind the boundary**: bundle verification, extraction and `bootstrap.sh`
-  (a fresh workspace from the bundle only), every later operator step, and all
-  pods. Host processes run with a dedicated primary group whose `iptables`
-  OUTPUT owner-match accepts only loopback and the Kind network and REJECTs
-  everything else, DNS included. A `DOCKER-USER` rule REJECTs traffic leaving
-  the Kind network, which covers node image pulls and pod egress. Only bundle
-  images, loaded into the lane's authenticated TLS registry, can be pulled.
-- **Not blocked**: the GitHub runner agent, the Docker daemon and its embedded
-  resolver (a pod can resolve a public name but cannot connect), the setup
-  steps, and the post-mortem and teardown steps. IPv6 is gated only when
-  `ip6tables` exists (a warning otherwise). This is a rehearsal boundary, not a
-  security control; gated commands run with `no_new_privs` so they cannot lift it.
-- **Proof in each run**: a public-reachability control before the gate; a probe
-  that must fail for public addresses and names, and a failed public download,
-  behind it; the registry and API controls that must still succeed; the same
-  blocked probe from the mock-vLLM pod and the application pod, with an
-  in-cluster control; and non-zero REJECT packet counters for both rule
-  classes. `egress_gate.sh run` refuses to start when the rules are absent.
-  Pod egress is also denied in the cluster: the boundary step applies a default-deny
-  egress NetworkPolicy (kindnet, the Kind CNI, enforces egress) to the lane namespace
-  allowing only cluster DNS, pods of that namespace and the API server (a
-  CI-only manifest; the product chart has no egress option). The host rules alone
-  were seen to miss a pod connect to a public address.
-  Because that policy stops pod connects before the host, a probe from each Kind
-  node's own network namespace (outside NetworkPolicy) exercises the host rule, so
-  `require-hits nodes` proves the host and node-forward rules; the pod-level
-  NetworkPolicy is proven by the pod probes only (no counter). The
-  `kind-lifecycle-chart` lane's `$NS-chart` namespace has no egress policy and
-  relies on the host rules alone.
-  The counters and rules are retained as `diagnostics/egress-gate-*.txt`.
-- **Maintenance**: a step added after the boundary must use the gated `shell:`
-  or be listed as post-mortem in `tests/test_egress_gate.py`. A new public
-  dependency of the operator flow fails the lane by design; supply it from the
-  bundle or the platform stand-ins, never by loosening the rules.
+- *Before the rules:* the tools, the images of Kind, of the registry and of the stand-ins for the platform (a real LiteLLM and PostgreSQL). The helper scripts come from a checkout of their own, never from the operator's workspace.
+- *Behind them:* every step of the operator and all pods. Only images of the bundle can be pulled, from the lane's own registry.
+- *Not blocked:* the GitHub runner, the Docker daemon with its resolver (a pod can resolve a public name but not connect), and the steps after a failure and at the end. This is a rehearsal, not a security control.
+- *Tried in each run:* a public address answers before the rules; behind them none does, from the host, the nodes and the pods, while the registry and the API server still answer; and the rules counted refused packets. The counts are in `diagnostics/egress-gate-*.txt`.
 
-The `kind-lifecycle-chart` lane behind the boundary is the single A to repeat A
-to B to failed B to rollback sequence: the injected failed B fails at the image
-pull against the internal registry, rollback restores A, B is redeployed, A is
-redeployed explicitly, and the next ordinary `pipeline.sh` deploy then succeeds.
-A and B differ by one rollout mark on the same signed images and chart;
-two separately signed releases and the hotfix import loop remain open site work.
+**A new step behind the rules** uses the gated `shell:`, or stands in `tests/test_egress_gate.py` as a step after a failure. A step that needs something public fails the lane, because the site could not run it either: put what it needs into the bundle or the stand-ins, and never loosen the rules.
 
-Only computation behind LiteLLM is deterministic in the Kind lanes. The existing
-`mock_vllm.py` uses explicit model IDs, 1024-dimensional embeddings, an explicit
-`EMBED_MODEL_REVISION` stand-in (`mock-embed@ci`), synthetic
-citation output and controlled faults. Mock citations establish interface
-behavior, not answer quality. The mock, CI deployment helpers and gateway module
-are excluded from application images and production manifests.
+**Only the models are not real.** `mock_vllm.py` answers with fixed vectors and invented citations, so the lanes show that the parts work together and not that answers are good. Both models are called through the real gateway. The lane `shared-gateway` sets only `GATEWAY_BASE_URL` and
+`GATEWAY_API_KEY_SECRET_KEY`; the others name each model's address and key. `scripts/ci/check_gateway_rendering.py` compares addresses, model names and Secret references with the settings in the rendered objects.
 
-The rehearsal now configures **both** embedding and reasoning URLs through the
-real test gateway. The `pipeline`, gateway fault and lifecycle lanes keep
-explicit per-operation URLs and per-leg Secret keys; the `shared-gateway` lane
-instead sets only `GATEWAY_BASE_URL` and `GATEWAY_API_KEY_SECRET_KEY=api-key`
-(one virtual key for both mock models) so `common.sh` fallback and the shared
-Secret reference are exercised live. Service existence is awaited before readiness checks. Fault
-transitions wait for the requested mock state through the actual upstream Service,
-so a rollout's success cannot leave a test hitting the old backend state.
-The gateway's configuration and strict-finish module share a projected volume;
-there is no nested read-only `subPath` mount to fail during container creation.
-
-`scripts/ci/check_gateway_rendering.py` checks the selected source mode and
-parses the final rendered Kubernetes YAML through `kubectl patch --local`
-with an empty merge patch. It matches each resource/container/env identity:
-agent LLM/embed/rerank and ingest embed/context URLs and mandatory Secret
-name/data-key references, including dormant legs. Quote formatting is not
-an invariant: the rehearsal's local ingest resource patch can remove quotes
-without changing a reference. Missing/duplicate consumers, wrong precedence,
-wrong model aliases, optional or plaintext keys, and unresolved placeholders
-fail with an attributable nonsecret message. The gate's required
-`--context-model` expectation compares both the operator source and ingest
-`CONTEXT_LLM_MODEL`, independently of the reasoning alias. The shared-gateway
-lane explicitly expects an empty dormant context alias; configured aliases
-must round-trip exactly, including delimiters and whitespace. Its retained JSON
-projects only five consumer identities, sanitized endpoint locations, Secret reference
-names/keys, and fixed errors; no Secret data or unrestricted env/YAML dump.
-Local decoding has a 30-second timeout; diagnostic reference/host strings are
-bounded to 253 characters, with credential/query/fragment and nonstandard path
-data omitted from endpoint projections. These are CI diagnostic controls, not
-new model-operation timeouts or production defaults.
-The following reasoning/complete-stream and application-contract steps still
-must run successfully on the same final candidate bundle. Local rendering or
-synthetic signed-handoff tests do not supply that final-tree Kind evidence.
-
-`probe_gateway.py --require-reasoning --stream` fails when reasoning is absent,
-the stream reports an error, no successful finish arrives, or `[DONE]` is missing.
-The local/CI `strict_openai` provider rejects missing provider finish state before
-LiteLLM can turn it into a successful finish. This is the approved gateway-only
-LiteLLM import exception. Served model IDs and application contracts remain the
-same; production's platform gateway must provide equivalent protection.
-
-The production SCC fixes remove fixed Qdrant/OpenObserve identities and make the
-application's required work paths group-0 writable. OpenObserve uses `Recreate`
-for its single RWO volume, avoiding concurrent-writer locks during redeployment.
+The gateway in the lanes refuses a model's answer that has no end; the platform's gateway must do the same. The lane `kind-lifecycle-chart` deploys a release, repeats it, deploys the next, then a broken one, goes back and deploys once more. Two releases with signatures of their own, and the import of a hotfix, are tried only at a
+site.
 
 ### Image identity across archive and registry formats
 
