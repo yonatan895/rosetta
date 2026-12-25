@@ -7,6 +7,7 @@ model, no store, no cluster."""
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import os
 
@@ -1547,7 +1548,7 @@ def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the
     from rosetta.agent.answer_tools import LEDGER_HEADER
     from rosetta.gateways import common
 
-    # Hundreds of turns: a minute passes at each gateway call, so no rate limit is ever reached.
+    # Dozens of turns: a minute passes at each gateway call, so no rate limit is ever reached.
     now = [1000.0]
 
     def clock() -> float:
@@ -1575,14 +1576,22 @@ def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the
                            ("tool_research_plan_max_tokens", 32)):
             monkeypatch.setattr(started.app.settings, key, value)
         monkeypatch.setattr(started.app.settings, "llm_max_model_len", started.app.settings.llm_max_model_len)
-        # Every 20th window, then each window round every change of what the block holds (the
-        # step-0 block takes its share first, so a change can come more than once).
-        coarse = {window: _swept(started, model, row, plays, window, blocks)[0] for window in range(800, 5400, 20)}
-        flips = [window for window in coarse if window + 20 in coarse and coarse[window] != coarse[window + 20]]
-        assert flips, tool
+        def at(window: int) -> tuple[bool, bool, tq.Turn]:
+            return _swept(started, model, row, plays, window, blocks)
+
+        # Every 400th window, the exact cut in each step where what the block holds changes (the step-0
+        # block takes its share first, so a change can come more than once), then each window round it.
+        coarse = [(window, at(window)[0]) for window in range(800, 5601, 400)]
+        cuts = []
+        for (low, before), (high, after) in itertools.pairwise(coarse):
+            while before is not after and high - low > 1:
+                middle = (low + high) // 2
+                low, high = (middle, high) if at(middle)[0] is before else (low, middle)
+            cuts += [high] if before is not after else []
+        assert cuts, tool
         seen = set()
-        for window in sorted({w for flip in flips for w in range(flip - 5, flip + 26)}):
-            held, asked, turn = _swept(started, model, row, plays, window, blocks)
+        for window in sorted({w for cut in cuts for w in range(cut - 10, cut + 11)}):
+            held, asked, turn = at(window)
             if turn.error is not None or not blocks:   # the prompt does not fit at all
                 continue
             seen.add(held)
