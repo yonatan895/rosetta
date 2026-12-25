@@ -18,8 +18,8 @@ from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, dataset_lines, ftp_backend, server
 from rosetta.mcp.backend import DatasetAttributes
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
-from rosetta.mcp.mock import MockZosBackend
 from rosetta.ports import ChatMessage
+from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import Reads, ScriptedModel, _prompts, _run, _settings
 from tests.test_mcp_ftp_bridge import _MiniFTPSServer, certs  # noqa: F401  (fixture)
 

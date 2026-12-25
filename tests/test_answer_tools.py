@@ -3851,7 +3851,7 @@ async def test_a_long_list_is_read_page_by_page_and_no_match_is_lost(tmp_path: P
     found = [{**_MATCH, "path": f"jcl/PAY{n:03d}.jcl", "startline": n,
               "data": f"//PAY{n:03d} JOB <<<{n}>>>\n" + "//* a comment\n" * 30} for n in range(1, 46)]
     gl = _GitLab(tmp_path)
-    gl.fake.routes[_SEARCH] = _paged(found)
+    gl.fake.routes[_SEARCH] = _paged([*found[:22], {**_MATCH, "path": "x" * 60_000}, *found[22:]])  # one that fits no prompt
     await gl.start()
 
     def plan() -> str:
@@ -4445,6 +4445,7 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
     ("job_status", {"job_id": "JOB00123*"}), ("job_status", {"job_id": "JOB００123"}),
     ("job_status", {"job_id": "JOB00123", "owner": "READER"}),
     ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAYROLL"}),
+    ("job_status", {}),  # would list every job
     ("jes_spool_read", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESJCL"}),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
     ("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"}),

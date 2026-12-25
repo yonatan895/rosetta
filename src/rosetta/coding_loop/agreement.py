@@ -27,7 +27,7 @@ RETURN_CODES = (0, 4, 8, 12, 16, 20)
 _AGREED_LIMITS = ("rounds", "jobs", "model_calls", "minutes")
 _NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,38}[A-Za-z0-9_-])?")
 # "held back" in any writing: "held-back", "hold it back".
-HELD_BACK = r"h[eo]ld(?:[\W_]+[^\W_]+){0,2}?[\W_]*back"
+HELD_BACK = r"h[eo]ld(?:[\W_]+(?!and\b)[^\W_]+){0,2}?[\W_]*back"
 # A line that begins the tests of a proposal: "tests:", "The tests:", "## Tests", "**Tests:**".
 TESTS_BEGIN = r"(?:[^\w|\n]|_)*(?:the[^\w|\n]+)?tests(?:[^\w|\n]|_)*"
 # What tells that a line of a request belongs to a test, and how a person is told of it. In doubt it does.

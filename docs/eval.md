@@ -908,6 +908,8 @@ Whether an answer's claims follow from its excerpts is judged offline and never 
   the judged rates out, and cannot pass, when the reference has another one.
   `python -m rosetta.eval.judge_rule_compare --report REPORT` judges the answers of a `--keep-evidence-text` report
   under the old and the new rule and prints counts.
+- **A check of every claim while answering,** for example by a second model call, is a non-goal. Only a measured decision of its own
+  could change that.
 - Labels inform. No gate and no API state depends on a label; only an unreadable reply fails a row. Read
   `faithfulness_by_class` for syntax, diagnostic and version questions. Cases with high impact go to an expert
   ([section 11](#release-acceptance)).

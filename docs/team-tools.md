@@ -205,7 +205,7 @@ Each parameter has a lower-case name of up to 32 characters, not `earliest`, `la
 
 What stops a template at the start; the message names its position, and the [check command](#splunk-check-templates) says what to write instead:
 - `{name}` stands for a parameter, inside double quotes unless the parameter is an `integer`, and every parameter is used.
-- Quotes and parentheses balance. Outside quotes there is no backslash, `[` or `]`, and a backtick only calls a macro of `allowed_macros`: `` `name(a,b)` ``, each argument a `{param}`, a word of `A-Za-z0-9_.:*-` or a
+- Quotes and parentheses balance. Outside quotes there is no backslash, `[` or `]`, and a backtick only calls a macro of `allowed_macros`: `` `name(a,b)` ``, each argument a `{param}` (never an `mvs_name` or `mvs_dataset`), a word of `A-Za-z0-9_.:*-` or a
   quoted text without quote, backslash, comma, pipe, backtick or brace.
 - No word sets an index or a time, such as `index`, `earliest` or `savedsearch`.
 - After a pipe stands no command that writes, sends, runs something or reads elsewhere, such as `outputlookup`, `sendemail`, `map`, `inputlookup`, `tstats`, `join` or `append`.
@@ -322,7 +322,7 @@ A call makes up to 10 searches, one after the other. Searches after the first co
 | `check` | A `field`, `value` and `earliest` that you know to be there |
 | `fields` | Up to 40 fields, each with the keys below |
 | `splunk_name`, `kind`, `about`, `examples` | Its name in Splunk; `name`, `number` or `text`; what the model reads of it, and up to 5 values of an open field |
-| `open` | `true` shows it; left out, it is hidden |
+| `open` | `true` shows it, only for what everybody who may search may read; left out, it is hidden |
 | `indexed`, `share`, `present` | `true` when it is indexed; the part of the events that one usual value selects, and the part that hold the field, each as a number up to 1 |
 | `digits` | Of an indexed number that every event writes with leading zeros: how many digits (1 to 12). Without it a filter on a number does not make the search smaller |
 

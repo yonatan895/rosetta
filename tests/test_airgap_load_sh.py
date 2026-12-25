@@ -46,7 +46,6 @@ TAR = {
     "agent": f"app-agent-{IMAGE_SHA}.tar",
     "openwebui": "openwebui-image.tar",
     "openwebui_proxy": "openwebui-proxy-image.tar",
-    "charts": "charts-image.tar",
     "oauth_proxy": "oauth-proxy-image.tar",
 }
 ALWAYS = ("qdrant", "openobserve", "otelcol", "ingest", "agent")
@@ -486,6 +485,8 @@ def test_load_refuse_then_fix_next_run_passes(load_tree):
     assert image_manifest.image_config(_stored(load_tree, REF["qdrant"]).read_bytes())[0] == _config_of("someone-else")
 
     _make_artifacts(bundle, optional=("oauth_proxy",))
+    entries = {line.split(": ")[0] for line in (bundle / "MANIFEST.txt").read_text().splitlines()}
+    assert {"oauth_proxy_digest", "oauth_proxy_config_digest"} <= entries  # as in a bundle with the console
     unlisted = bundle / TAR["openwebui"]
     unlisted.write_bytes(b"of the bundle before this one")
     # A registry may write the manifest anew. It is the same image, and the digest to pin is the registry's.
@@ -523,21 +524,6 @@ def test_load_verifies_optional_signed_member_like_the_others(load_tree):
         for tag in TAG.values())
     for ref in (f"{registry}/{tag}" for tag in TAG.values()):
         assert f"verified {ref}@{_digest(_stored(load_tree, ref).read_bytes())}\n" in run.stdout
-
-
-def test_the_charts_artifact_is_pushed_only_for_argo_cd_and_must_keep_its_exact_digest(load_tree):
-    """ADR-0016: without ARGOCD_PROJECT load needs no new registry repository. With it, a registry that rewrites the
-    manifest (same config, which load accepts for an image) is refused: Argo CD reads by digest."""
-    _make_artifacts(load_tree / "dist", optional=("charts",))
-    helm = _run_load(load_tree, AIRGAP_DRYRUN="1")
-    assert "Loaded 5 images" in helm.stdout and "rosetta-charts" not in helm.stdout
-    argo = _run_load(load_tree, ARGOCD_PROJECT="apps")
-    assert argo.returncode == 0, argo.stderr
-    assert "Loaded 6 images" in argo.stdout
-    assert "--preserve-digests" in next(line for line in _calls(load_tree, "copy") if "rosetta-charts" in line)
-    _set_pushed(load_tree / "dist", "charts", _manifest(_config_of("charts"), b"layer-charts"))
-    rewritten = _run_load(load_tree, ARGOCD_PROJECT="apps")
-    assert rewritten.returncode == 1 and "the registry changed it" in rewritten.stderr
 
 
 def test_load_runs_no_stdlib_shadow_next_to_the_verifier(load_tree):

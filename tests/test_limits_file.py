@@ -40,6 +40,7 @@ from rosetta.ports import ChatMessage
 from rosetta.retrieve import rerank
 from rosetta.retrieve.query import SearchHit
 from tests.helpers_airgap import REPO, make_bin_tree, system_path
+from tests.helpers_helm import parsed
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
 SUPPLIED = "supplied-text-never-shown"
@@ -243,7 +244,7 @@ def test_a_changed_limit_reaches_its_pods_and_restarts_no_other(tmp_path: Path, 
         assert mapped.returncode == 0, mapped.stderr
         shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
         assert shown.returncode == 0, shown.stderr
-        seen.append({(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.safe_load_all(shown.stdout) if doc})
+        seen.append(parsed(shown.stdout))
     before, after = seen
     assert before.keys() == after.keys()
     for pod in limits.INGEST_PODS[:1] if ingest else ("agent", "openwebui", "splunkGateway", "gitlabGateway", "zosBridge"):

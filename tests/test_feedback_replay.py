@@ -29,7 +29,15 @@ from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import async_search, hit_from_payload
 from tests.helpers_agent_local import agent_client
 from tests.helpers_openwebui import docs_pipe
-from tests.test_answer_script_places import _ASKED, _JOB, _MANUALS, _SITE, _approved, _index
+from tests.test_answer_script_places import (
+    _ASKED,
+    _JOB,
+    _MANUALS,
+    _NAMES_TWO,
+    _SITE,
+    _approved,
+    _index,
+)
 from tests.test_openwebui_docs_pipe import run_pipe
 
 ORDINARY = {"X-Rosetta-Chat": "ordinary"}
@@ -233,22 +241,26 @@ class Kept:
         pass
 
 
-@pytest.mark.parametrize("steps", [pytest.param(1, id="one-passage"), pytest.param(60, id="several-passages")])
+@pytest.mark.parametrize(("steps", "asked", "languages"), [
+    pytest.param(1, _ASKED, None, id="one-passage"), pytest.param(60, _ASKED, None, id="several-passages"),
+    pytest.param(1, _NAMES_TWO, ["JCL", "REXX", "JCL"], id="two-languages")])
 def test_an_answer_from_an_approved_script_is_asked_again_with_the_whole_script_in_its_place(
-        monkeypatch, site, tmp_path, capsys, steps):
-    """The record holds a place's kind: the reader's run gets the very prompt of then, guidance, script and
-    example under their labels. A script that differs in the index now is counted as changed."""
+        monkeypatch, site, tmp_path, capsys, steps, asked, languages):
+    """The record holds a place's kind, and its languages where the request named two: the reader's run gets the very prompt
+    of then, guidance, script and example under their labels. A script that differs in the index now is counted as changed."""
     job = "\n".join([_JOB, *(f"//S{n} EXEC PGM=IEBGENER,PARM='ORIGINAL STEP {n} OF A SYNTHETIC JOB'" for n in range(1, steps))])
-    chunks, script = _approved(tmp_path / "shelf", job)
+    chunks, script = _approved(tmp_path / "shelf", job, asked=asked)
     index = Kept(asyncio.run(_index([*_MANUALS, *_SITE, *script])))
     monkeypatch.setattr("qdrant_client.AsyncQdrantClient", lambda *_args, **_kwargs: index)
     monkeypatch.setattr(app_mod, "retrieve_search", async_search)
     with _agent(monkeypatch, QDRANT_COLLECTION="c", ANSWER_SCRIPT_PLACES_ENABLED="true") as client:
         assert client.post("/v1/chat", headers=ORDINARY, json={
-            "messages": [{"role": "user", "content": _ASKED}]}).status_code == 200
+            "messages": [{"role": "user", "content": asked}]}).status_code == 200
     _rate_the_last(site)
-    kinds = [excerpt["placed_as"] for excerpt in _records(site)[-1]["replay"]["excerpts"]]
-    assert sorted(kind for kind in kinds if kind) == ["example", "guidance", "guidance", "shelf"] and None in kinds
+    excerpts = _records(site)[-1]["replay"]["excerpts"]
+    kinds = [excerpt["placed_as"] for excerpt in excerpts]
+    assert [excerpt["placed_for"] for excerpt in excerpts if "placed_for" in excerpt] == (languages or [])
+    assert sorted(kind for kind in kinds if kind) == ["example"] * (languages is None) + ["guidance", "guidance", "shelf"] and None in kinds
     assert replay.main(["--in", str(site.case())]) == 0
     then, fixed, _searched = site.prompts
     assert fixed == then and job in then[-1][1] and (len(chunks) > 1) is (steps > 1)

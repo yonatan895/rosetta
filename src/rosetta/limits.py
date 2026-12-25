@@ -174,7 +174,7 @@ LIMITS: tuple[Limit, ...] = (
         ("The least time in seconds that the deploy waits for each workload to become ready. Kubernetes then also "
          "lets a workload stand still for ten times as long before it calls it failed, because the waits follow "
          "each other. 0 keeps both as the release has them (waits of 120 to 990 as shipped)."),
-        ("\"rollout of ... did not succeed within ...\", or the same for a gateway or Argo CD: the release is "
+        ("\"rollout of ... did not succeed within ...\", or the same for a gateway: the release is "
          "applied, and the later steps of the deploy did not run."),
         ("Two hours for one workload is a fault, not a slow start. A high value only delays the message of a "
          "deploy that failed."),

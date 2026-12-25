@@ -3,7 +3,6 @@ image, and the signed bundle that it writes. Also here: which workflow may sign,
 docs, whose archives are untrusted."""
 
 import gzip
-import io
 import json
 import os
 import re
@@ -15,7 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
-from scripts.airgap import image_manifest, reference_docs
+from scripts.airgap import reference_docs
 from scripts.dependency_lock import LockError
 from scripts.image_inventory import check_containerfile_bases, inventory
 
@@ -296,19 +295,6 @@ def test_pack_success_builds_verified_tarball(pack_tree):
                 "reference_docs_sha256": docs_sha, "reference_docs_sets": "2"}
     assert {key: manifest.get(key) for key in expected} == expected
 
-    # The charts artifact: both charts of the packed commit, the vendored one unpacked, bound by digest.
-    with tarfile.open(dist / "charts-image.tar") as archive:
-        # Without them skopeo cannot unpack the archive for a user who is not root.
-        assert {"blobs", "blobs/sha256"} <= {item.name for item in archive if item.isdir()}
-        image = image_manifest.read_archive(archive)
-        layer = json.loads(image.manifest_raw)["layers"][0]["digest"].removeprefix("sha256:")
-        blob = archive.extractfile(f"blobs/sha256/{layer}").read()
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
-        names = archive.getnames()
-        assert archive.extractfile("charts/rosetta/Chart.yaml").read() == b"name: rosetta\n"
-    assert "charts/qdrant/Chart.yaml" in names and not any(name.endswith(".tgz") for name in names)
-    assert f"charts_digest: {image.digest}" in (dist / "MANIFEST.txt").read_text().splitlines()
-
     sbom = json.loads((dist / "sbom.json").read_text())
     assert sbom["image_sha"] == head
     assert {image["name"]: image["digest"] for image in sbom["images"]} == {
@@ -320,7 +306,7 @@ def test_pack_success_builds_verified_tarball(pack_tree):
 
     # The tarball holds these members and no other; the signed list has the checksum of each.
     signed = {"bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", TASK_ASSET, "task-pin.txt", "task-LICENSE",
-              *members.values(), "charts-image.tar", "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json",
+              *members.values(), "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json",
               "THIRD-PARTY-NOTICES.txt", "sneakernet-signing.pub"}
     tarball = dist / f"qdrant-pdf-rag-{head}.tar"
     with tarfile.open(tarball) as archive:

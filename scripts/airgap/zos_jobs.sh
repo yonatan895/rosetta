@@ -6,7 +6,7 @@
 #
 # jcl prints the finished job as z/OS would get it, with an example id, and sends nothing. self-test writes, reads and deletes one
 # data set under the prefix, runs one job that copies a line, reads its output and deletes it, and prints one line for each stage.
-# Where a model writes programs, it also writes their store and asks the model for one word.
+# Where a model writes programs, it also writes their store, asks the model for one word, and runs a program of ours in each language.
 # Both run in the connector's pod, which has the z/OS password; this shell never sees it. It needs exec on the namespace.
 # Exit codes: 0 done, 1 a stage failed, 2 refused or no answer.
 

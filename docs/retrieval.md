@@ -367,6 +367,10 @@ of a passage; it takes up to 3.6 KB a passage, 18 MB at the maximum.
 and never scans instead: for a rare name, Qdrant would read the whole collection to fill one page,
 and no bound here could stop it.
 
+**What the unit tests do not prove.** Without a server the client's phrase match is a substring test
+that minds the case; the server compares whole lower-cased words. Only `qa:sim` shows a name in
+another case or with a Hebrew prefix.
+
 **Checking a sweep.** This command in the agent pod prints counts only, never the name or any text,
 and works without `NAME_SWEEP_ENABLED`:
 

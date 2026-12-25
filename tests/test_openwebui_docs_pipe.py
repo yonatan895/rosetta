@@ -3480,6 +3480,29 @@ def test_round_trip_a_summary_of_a_larger_window_serves_a_smaller_one(monkeypatc
     assert sum(len(m.content) for m in llm.prompts[-1]) < 4 * 49_152
 
 
+def test_each_entry_holds_a_chat_to_the_threshold_of_its_own_model(monkeypatch):
+    """The first model summarises at 32,000 tokens, the one behind High at 100,000. The first goes on from
+    the summary; High has room for the chat and gets every message, the summary beside them."""
+    from rosetta.agent import chat_compact
+    from rosetta.ports import ChatMessage
+
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, "32000")
+    monkeypatch.setenv("RAG_LEVELS", '{"high": {"images": false, "compact_at": 100000}}')
+    early, check = _history(2, 400), ""
+    for turn in early:
+        check = chat_compact.chain(check, ChatMessage(**turn))
+    block = chat_compact.render(chat_compact.Block("Goal: restart the region", 2, 2, check, 32_000))
+    messages = _next([*early, {"role": "user", "content": QUESTION}], f"The newest answer.{block}")
+    kept = {}
+    for entry in ("quick", "standard", "thorough"):
+        fake = FakeAgent()
+        run_pipe(fake, messages=messages, body_extra={"model": f"{FUNCTION_ID}.{entry}"})
+        sent = [turn["content"] for turn in fake.bodies()[0]["messages"]]
+        assert sum("Goal: restart the region" in text for text in sent) == 1
+        kept[entry] = [turn["content"] in sent for turn in early]
+    assert kept == {"quick": [False, False], "standard": [False, False], "thorough": [True, True]}
+
+
 def test_a_connection_lost_during_the_summary_leaves_a_complete_answer(compact_on):
     """The answer had finished: its list, sources and final status stay, with no failure text. The
     same break without the key is a cut-off answer, as before."""

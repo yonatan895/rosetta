@@ -2136,7 +2136,7 @@ def test_retired_key_table_entries_are_complete_and_fixed():
         "INGEST_ALIAS_PUBLISH", "CHAT_CONDENSE_ENABLED", "QDRANT_TAG", "QDRANT_STORAGE_SIZE",
         "NAME_SWEEP_MAX_PAGES", "QUERY_HEBREW_VARIANT_MAX_TERMS", "ANSWER_CUT_OFF_LINE_ENABLED",
         "ZOS_READ_APPROVED_ROLES", "SPLUNK_GATEWAY_APPROVED_ROLES", "GITLAB_GATEWAY_APPROVED_ROLES",
-        "TEAM_TOOLS_GROUP_ID",
+        "TEAM_TOOLS_GROUP_ID", "ARGOCD_PROJECT",
     ]
     for _key, ref, message in RETIRED_KEYS:
         assert re.fullmatch(r"[0-9a-f]{7}", ref) and message

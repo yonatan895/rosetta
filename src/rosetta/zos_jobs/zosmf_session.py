@@ -59,8 +59,9 @@ from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
 
 # Five tracks hold 3,490 records of 80 in blocks of 27,920, more than SOURCE_LINES_MAX.
 _SOURCE: Final = {"dsorg": "PS", "alcunit": "TRK", "primary": 5, "secondary": 0, "recfm": "FB", "lrecl": RECORD_CHARS, "blksize": RECORD_CHARS * 349, "unit": "3390"}
-# With these numbers z/OSMF says that the internal reader got no job: it is none, or a header of ours does not fit the system's JES.
-_NOTHING_SUBMITTED: Final = frozenset({(6, 4, 13), (6, 4, 16), (6, 4, 17), (6, 4, 31)})
+# With these numbers z/OSMF says that the internal reader got no job: it is none, a header of ours does not fit the system's JES, or the user
+# may not submit (6, 12, 2).
+_NOTHING_SUBMITTED: Final = frozenset({(6, 4, 13), (6, 4, 16), (6, 4, 17), (6, 4, 31), (6, 12, 2)})
 # Every status there is. The book writes null for one that "cannot be determined", and that is no sign that a job still runs.
 _STATUSES: Final = frozenset({"INPUT", "ACTIVE", "OUTPUT"})
 _JCL_MAX_BYTES: Final = 64 * 1024

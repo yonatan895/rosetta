@@ -21,7 +21,6 @@ import os
 import shlex
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -66,6 +65,7 @@ from rosetta.gateways import splunk_file
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import backend, bridge, dataset_lines, knowledge
 from tests.helpers_agent_local import write_certificate
+from tests.helpers_airgap import run_main
 from tests.helpers_helm import (
     CHART,
     FAKE_CA,
@@ -73,8 +73,10 @@ from tests.helpers_helm import (
     REPO,
     base_values,
     env_map,
+    helm,
     merge_values,
-    run,
+    parsed,
+    refusals,
     run_new_template,
 )
 from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe, rating_action
@@ -83,7 +85,6 @@ from tests.test_openwebui_rating_action import run_action
 from tests.test_served_models import model as served_model
 
 VALUES_YAML = CHART / "values.yaml"
-MAP_VALUES = REPO / "scripts" / "airgap" / "map_values.py"
 VALID_PEM_CA = (REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text(encoding="utf-8")
 PIPE_SECRET = "pipe_secret_0123456789abcdef0123456789"
 ENTRY_SECRET = "entry_secret_0123456789abcdef012345678"
@@ -151,17 +152,8 @@ def _zos_chart_values(extra: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def _helm_render(values: dict[str, Any], *, skip_schema: bool = False) -> subprocess.CompletedProcess[str]:
-    merged = merge_values(base_values(), values)
-    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
-        yaml.safe_dump(merged, handle)
-        values_path = Path(handle.name)
-    try:
-        cmd = ["helm", "template", "test", str(CHART), "--namespace", "ns", "-f", str(values_path)]
-        if skip_schema:
-            cmd.append("--skip-schema-validation")
-        return run(cmd, cwd=REPO)
-    finally:
-        values_path.unlink(missing_ok=True)
+    return helm("template", "test", CHART, "--namespace", "ns", *(["--skip-schema-validation"] if skip_schema else []),
+                values=merge_values(base_values(), values))
 
 
 def _base_zos_env(tmp_path: Path) -> dict[str, str]:
@@ -203,14 +195,7 @@ def _base_zos_env(tmp_path: Path) -> dict[str, str]:
 def _run_mapper(env: dict[str, str], out: Path, *flags: str) -> subprocess.CompletedProcess[str]:
     clean = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR")}
     clean.update(env)
-    return subprocess.run(
-        [sys.executable, "-I", str(MAP_VALUES), "--out", str(out), *flags],
-        cwd=REPO,
-        env=clean,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    return run_main("map_values.py", "--out", str(out), *flags, env=clean)
 
 
 # ---------------------------------------------------------------------------
@@ -414,8 +399,8 @@ def test_airgap_zos_bounds_accept_valid_overrides_and_preserve_default_off_and_o
     out_raised = tmp_path / "raised.yaml"
     res = _run_mapper(raised, out_raised)
     assert res.returncode == 0, res.stderr
-    parsed = yaml.safe_load(out_raised.read_text(encoding="utf-8"))
-    assert parsed["tunables"]["agent"]["ZOWE_MCP_TIMEOUT_S"] == 30.0
+    written = yaml.safe_load(out_raised.read_text(encoding="utf-8"))
+    assert written["tunables"]["agent"]["ZOWE_MCP_TIMEOUT_S"] == 30.0
 
     # With z/OS reads off, unwired bridge/agent mismatch values are inert and do not alter rendered values.
     off_base = {**base, "ZOS_READ_ENABLED": "false"}
@@ -426,85 +411,21 @@ def test_airgap_zos_bounds_accept_valid_overrides_and_preserve_default_off_and_o
     assert out_off_a.read_bytes() == out_off_b.read_bytes()
 
 
-@pytest.mark.parametrize(
-    ("extra", "expected_fragment"),
-    [
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 65536}}},
-            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
-        ),
-        (
-            {"zosRead": {"ftp": {"maxBytes": 131072}}, "tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 131072}}},
-            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
-        ),
-        (
-            {"zosRead": {"ftp": {"maxBytes": 524288}}, "tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 524288}}},
-            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
-        ),
-        (
-            {"zosRead": {"ftp": {"spoolStreamMaxSeconds": 5}}, "tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 6}}},
-            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
-        ),
-        (
-            {"zosRead": {"ftp": {"spoolStreamMaxSeconds": 15}}},
-            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": True}}},
-            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": "+Inf"}}},
-            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 262144.5}}},
-            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": None}}},
-            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 8}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 8.0}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 6}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": True}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": "+Inf"}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": "NaN"}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
-        ),
-        (
-            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": None}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
-        ),
-    ],
-)
-def test_helm_render_refuses_mismatched_zos_bridge_agent_bounds(
-    extra: dict[str, Any], expected_fragment: str
-) -> None:
-    """Helm template guard fails closed on unrendered bridge overrides, bad types/inf and tight agent bounds."""
-    schema_res = _helm_render(_zos_chart_values(extra), skip_schema=False)
-    assert schema_res.returncode != 0
+_UNWIRED = "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp"
+_LESS_BYTES = "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES"
+_LESS_TIME = "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S"
 
-    tmpl_res = _helm_render(_zos_chart_values(extra), skip_schema=True)
-    assert tmpl_res.returncode != 0
-    assert expected_fragment in tmpl_res.stderr
+
+@pytest.mark.parametrize(("agent", "ftp", "says"), [
+    *(({"ZOWE_MCP_MAX_BYTES": most, "ZOWE_MCP_TIMEOUT_S": seconds}, {}, {_LESS_BYTES, _LESS_TIME}) for most, seconds in (
+        (65536, 8), (True, 8.0), ("+Inf", 6), (262144.5, True), (None, "+Inf"), (65536, "NaN"), (65536, None))),
+    ({"ZOWE_MCP_MAX_BYTES": 131072}, {"maxBytes": 131072}, {_UNWIRED, _LESS_BYTES}), ({"ZOWE_MCP_MAX_BYTES": 524288}, {"maxBytes": 524288}, {_UNWIRED}),
+    ({"ZOWE_MCP_TIMEOUT_S": 6}, {"spoolStreamMaxSeconds": 5}, {_UNWIRED, _LESS_TIME}), ({}, {"spoolStreamMaxSeconds": 15}, {_UNWIRED})])
+def test_the_chart_refuses_mismatched_zos_bridge_agent_bounds(agent: dict[str, Any], ftp: dict[str, Any], says: set[str]) -> None:
+    """Unrendered bridge overrides, wrong types, infinity and tight agent bounds, also where the schema is not asked."""
+    values = _zos_chart_values({"zosRead": {"ftp": ftp}, "tunables": {"agent": agent}})
+    refused = "\n".join(refusals(merge_values(base_values(), values), CHART, "--skip-schema-validation"))
+    assert {text for text in (_UNWIRED, _LESS_BYTES, _LESS_TIME) if text in refused} == says
 
 
 def test_helm_render_accepts_valid_zos_overrides_and_keeps_valid_renders_clean() -> None:
@@ -512,7 +433,7 @@ def test_helm_render_accepts_valid_zos_overrides_and_keeps_valid_renders_clean()
     default_on = _helm_render(_zos_chart_values())
     assert default_on.returncode == 0, default_on.stderr
     # The bridge's call deadline is the agent's wait: its default when the tunable is unset.
-    default_docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(default_on.stdout) if d}
+    default_docs = parsed(default_on.stdout)
     default_bridge = env_map(default_docs["Deployment", "rag-mcp-ftp"], "bridge")
     assert default_bridge["MCP_FTP_CALL_TIMEOUT_S"]["value"] == f"{Settings.model_fields['zowe_mcp_timeout_s'].default:g}"
 
@@ -530,7 +451,7 @@ def test_helm_render_accepts_valid_zos_overrides_and_keeps_valid_renders_clean()
         skip_schema=True,
     )
     assert raised_cap.returncode == 0, raised_cap.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(raised_cap.stdout) if d}
+    docs = parsed(raised_cap.stdout)
     assert env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_MAX_BYTES"]["value"] == "524288"
     assert env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_TIMEOUT_S"]["value"] == "30"
 
@@ -851,7 +772,7 @@ def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings]
     assert mapped.returncode == 0, mapped.stderr
     shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
     assert shown.returncode == 0, shown.stderr
-    docs = {(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.safe_load_all(shown.stdout) if doc}
+    docs = parsed(shown.stdout)
     agent_env = env_map(docs["Deployment", "rag-agent"])
     first = Settings(_env_file=None, **{
         name.lower(): item["value"] for name, item in agent_env.items()
@@ -1096,6 +1017,7 @@ def test_a_model_key_and_a_rating_reach_the_agent_over_tls_verified_by_name(
     monkeypatch.setenv("RAG_AGENT_TLS_URL", f"https://localhost:{port}")
     monkeypatch.setenv("ENABLE_VALVE_ENCRYPTION", "true")
     pipe_file = fresh_docs_pipe()
+    monkeypatch.setattr(pipe_file, "ASK_AGAIN_AFTER_S", 0)
     for module in (pipe_file, rating_action):
         monkeypatch.setattr(module, "SERVICE_CA", str(tmp_path / "tls.crt"))
     key = "sk-canary-user-key-Q7xx81"

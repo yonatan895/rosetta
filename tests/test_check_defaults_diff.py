@@ -18,12 +18,10 @@ class Repo:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
         self.git("init", "-q", "-b", "main")
-        self.git("config", "user.email", "scanner@example.invalid")
-        self.git("config", "user.name", "scanner")
-        self.git("config", "commit.gpgsign", "false")
 
     def git(self, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True,
+        return subprocess.run(["git", "-c", "user.email=scanner@example.invalid", "-c", "user.name=scanner",
+                               "-c", "commit.gpgsign=false", *args], cwd=self.root, check=True, capture_output=True,
                               text=True).stdout
 
     def commit(self, files: dict[str, str], tag: str) -> None:
@@ -529,19 +527,19 @@ OTHERS = "- `PATTERN`, `MFR_VM_MIN_FREE_GIB`, tools/vm.py:5, tools/vm.py:6\n"
 
 
 @pytest.fixture
-def gate(tmp_path):
+def gate(tmp_path, capsys):
     repo = Repo(tmp_path / "repo")
     repo.commit(GATE_BASE, "base")
     repo.commit(GATE_HEAD, "head")
     body = tmp_path / "body.md"
 
-    def check(text: str) -> tuple[int, str]:
+    def check(text: str, *, start: bool = False) -> tuple[int, str]:
         body.write_text(text, encoding="utf-8")
-        done = subprocess.run(
-            [sys.executable, str(SCRIPT), "check", "--pr-body", str(body), "--base", "base",
-             "--head", "head", "--repo", str(repo.root)], capture_output=True, text=True,
-            check=False)
-        return done.returncode, done.stdout + done.stderr
+        argv = ["check", "--pr-body", str(body), "--base", "base", "--head", "head", "--repo", str(repo.root)]
+        if start:
+            done = subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True, check=False)
+            return done.returncode, done.stdout + done.stderr
+        return cdd.main(argv), "".join(capsys.readouterr())
 
     check.repo = repo  # type: ignore[attr-defined]
     return check
@@ -564,7 +562,7 @@ def test_a_missing_site_fails_with_the_fixed_message_and_the_list(gate):
 
 
 def test_no_section_fails(gate):
-    code, out = gate("## Summary\n\n`MIN_FREE_GIB` and everything else.\n")
+    code, out = gate("## Summary\n\n`MIN_FREE_GIB` and everything else.\n", start=True)
     assert code == 1
     assert out.startswith('FAIL: the PR body has no "Defaults and constants" section')
 

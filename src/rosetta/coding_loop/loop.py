@@ -28,6 +28,7 @@ from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
 type Model = Callable[[Prompt, float], str]
 
 POLL_S = 2.0
+_PAUSE_MAX_S = 60.0
 TRIES = 3  # to reach the system before a run is sent, and to look for its end once the time is over
 _LOOK_S = 60.0  # what a look or a cleaning may take when the task has no time left
 _NOT_RUN: dict[Ran, Why] = {Ran.NOT_SENT: Why.NOT_SENT, Ran.ELSEWHERE: Why.ELSEWHERE, Ran.NOT_STARTED: Why.NOT_STARTED}
@@ -42,7 +43,7 @@ class Loop:
         self._runs = runs
         self._model = model
         self._sleep = sleep
-        self._tries = 0
+        self._failed = 0  # attempts in a row that did not reach the system
 
     def work_once(self) -> bool:
         """Look after the runs of ended tasks, then bring the oldest task at work to its end. False when there is none. To be called
@@ -51,7 +52,7 @@ class Loop:
         task_id = self._work.next()
         if task_id is None:
             return False
-        self._tries = 0
+        self._failed = 0
         try:
             while True:
                 task = self._work.task(task_id)
@@ -206,14 +207,18 @@ class Loop:
             # After `send` the next step finds an open run, looks for it and never comes back here.
             why = exc.why if isinstance(exc, NotReady) else Why.NO_CONNECTION
             log(f"coding task={task.id} run={run.id} not ready: {why} error={type(exc).__name__}")
-            self._tries += 1
-            final = (isinstance(exc, NotReady) and exc.final) or self._tries >= TRIES
+            self._failed += 1
+            final = (isinstance(exc, NotReady) and exc.final) or self._failed >= TRIES
             if final and self._work.task(task.id).open_run is None:
                 return self._work.end(task.id, End.STOPPED, why)
-            self._sleep(POLL_S)
+            self._pause()
             return None
-        self._tries = 0
+        self._failed = 0
         return None
+
+    def _pause(self) -> None:
+        """Longer after each failure in a row, so that a short outage ends no task."""
+        self._sleep(min(POLL_S * 4 ** self._failed, _PAUSE_MAX_S))
 
     def _await(self, task: Task, run: Run) -> None:
         """Look for the end of a run that was sent, until the task's time is over or the user says stop. The last look is always after
@@ -230,11 +235,12 @@ class Loop:
                 evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.LOGON)
             except LINK_ERRORS as exc:
                 log(f"coding task={task.id} run={run.id} not read yet: error={type(exc).__name__}")
+                self._failed += 1
                 tries += over is not None
                 if tries >= TRIES:
                     evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NOT_REACHED)
                 else:
-                    self._sleep(POLL_S)
+                    self._pause()
         self._work.evidence(run.id, evidence)
         log(f"coding task={task.id} run={run.id} job={run.number} ran={evidence.ran} unknown={evidence.unknown}"
             + (f" system={evidence.system}" if evidence.system else ""))
@@ -250,7 +256,9 @@ class Loop:
         """Look again and again in one session."""
         while True:
             over = self._over(task)  # before the look, so that one look follows it
-            if (evidence := at.look(run, trial)) is not None:
+            evidence = at.look(run, trial)
+            self._failed = 0
+            if evidence is not None:
                 return evidence
             if over is not None:
                 return Evidence(Ran.NOT_KNOWN, unknown=over)
