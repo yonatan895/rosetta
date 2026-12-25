@@ -846,7 +846,7 @@ A site that ran the OAuth console Route upgrades in four steps:
 
 ### 4.4.3 Answer-feedback service (optional, default off, ADR-0005)
 
-With it on, the agent keeps every finalized answer as a quality record, and
+With it on, the agent keeps every finalized answer, those of temporary chats excepted, as a quality record, and
 Open WebUI's rating Action rates answers through `/v1/feedback`. The records hold
 question and answer text, so they live only in the feedback service's own claim.
 Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
@@ -998,7 +998,7 @@ cannot say which one mattered (the report lists the releases and corpus builds i
 Alternate when you can, A, B, A, B over comparable days, because groups from different weeks
 differ in their questions too; answers under one digest from separate deploys add up in one
 group. Records follow `FEEDBACK_RETENTION_DAYS`, so export before A expires. Turns that read
-z/OS, Splunk or GitLab, and turns that failed, are never in the comparison, kept or not. The report is
+z/OS, Splunk or GitLab, turns of temporary chats and turns that failed are never in the comparison, kept or not. The report is
 monitoring, not a pass rate: use it to choose what to measure with the
 [evaluation](eval.md), which asks both configurations the same questions.
 
@@ -1112,7 +1112,8 @@ the probe's long passage; and a long question, which takes room of its own: the 
 still be too small for a long question with a long passage. Ask the platform team for the window and for how the server treats
 longer input.
 
-To fill the corpus claim from the bastion, go through a pod that mounts it. The agent
+To fill the corpus claim from the bastion, go through a pod of your own that mounts it
+writable (the ingest Job mounts it read-only). The agent
 and ingest images have no `tar`, so `oc cp` into a pod running either fails; stream
 the archive into the pod's Python instead (`/corpus` being the pod's mount of the claim):
 

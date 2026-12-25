@@ -186,7 +186,7 @@ def test_a_rules_change_builds_the_new_generation_before_the_deploy(pipe_tree):
     assert ("retire_legacy.sh --rollback --confirm mainframe_manuals --to mainframe_manuals__genA, then"
             in r.stdout)
     assert "STAGE 4/5: CORPUS INGESTION (DONE before the deploy)" in r.stdout
-    assert "Remove INGEST_REINGEST from airgap.env now" in r.stdout
+    assert "Remove INGEST_REINGEST from airgap.env now: left on, the next ingest of a changed corpus is refused." in r.stdout
     assert "deployment, ingest and smoke passed" in r.stdout
 
 

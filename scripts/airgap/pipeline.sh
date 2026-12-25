@@ -132,7 +132,7 @@ run "$KC" -n "$NAMESPACE" exec deploy/rag-agent -- python3 /app/scripts/probe_ga
 if [ "$INGEST_PERFORMED" -eq 1 ]; then
     echo ""
     echo ">>> STAGE 4/5: CORPUS INGESTION (DONE before the deploy)"
-    echo "    Remove INGEST_REINGEST from airgap.env now: left on, every later ingest re-embeds the whole corpus."
+    echo "    Remove INGEST_REINGEST from airgap.env now: left on, the next ingest of a changed corpus is refused."
 elif [ "$SKIP_INGEST" -eq 1 ]; then
     echo ""
     echo ">>> STAGE 4/5: CORPUS INGESTION (SKIPPED via --skip-ingest)"

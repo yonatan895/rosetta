@@ -5541,10 +5541,11 @@ is the site procedure for the service-account role.
    ```
 
    5. [Check it](team-tools.md#splunk-check-templates), before any deploy or restart. The first command needs no
-      cluster; the second runs the example in the gateway pod, once the gateway runs:
+      cluster, but the project's Python packages (the development environment), which a bastion does not have; the second
+      checks it in the gateway pod, once the gateway runs, and with `--run` also runs the example:
 
    ```sh
-   PYTHONPATH=src python3 -m rosetta.gateways.splunk --check-templates abends_by_feed.json
+   PYTHONPATH=src .venv/bin/python -m rosetta.gateways.splunk --check-templates abends_by_feed.json
    oc exec -i deploy/rag-splunk-gateway -- \
      python3 -m rosetta.gateways.splunk --check-templates - --run < abends_by_feed.json
    ```
@@ -6612,8 +6613,8 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    `ZOS_BRIDGE_NODES` to pin the bridge to those nodes, or permit every
    schedulable worker. Either way the site opens the firewall from the
    permitted addresses to the LPAR on TCP 21 and `PASSIVEDATAPORTS`.
-2. Create the Secrets (never in `airgap.env` or git):
-   `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
+2. Create the Secrets (never in `airgap.env` or git). The password is typed after `read`, so it is in no shell history:
+   `read -rs PW; printf %s "$PW" | oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-file=ftp-password=/dev/stdin; unset PW`;
    the bridge bearer in its own Secret:
    `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-bridge --from-file=bridge-token=/dev/stdin`;
    and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
