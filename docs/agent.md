@@ -4815,382 +4815,79 @@ clock, so on a later day it could give that reading as the present state. In a c
 <a id="source-observations"></a>
 ## Source observations (live z/OS state)
 
-Decision owner: [ADR-0003](adr/0003-zowe-mcp-read.md) as
-[ADR-0012](adr/0012-zos-dataset-read-pilot.md) amends it. Status: **capability
-off by default**; the Docs routes are wired for the dataset-read pilot
-and the chart deploys the bridge only with `ZOS_READ_ENABLED=true`
-([deploy: z/OS reads](deploy.md#zos-read-deploy), which owns the bridge
-deployment, its NetworkPolicy and the render refusals). With `zowe_mcp_enabled=false`
-(the default) no route plans or makes a source call and prompts, responses and
-logs are unchanged. Search never calls an LLM; routing is deterministic and
-trap queries stay on the manuals path.
+A source observation is what one live read of z/OS, Splunk or GitLab brought: its text, its time and its outcome. This section says what the z/OS bridge does, which read an ordinary chat makes and what every result states. z/OS reads are off by default; [deploy](deploy.md#zos-read-deploy) owns the set-up, [ADR-0012](adr/0012-zos-dataset-read-pilot.md) the decisions.
 
-- **Surface:** the agent HTTP API is query traffic (no PUT/PATCH/DELETE; POST
-  only on search/answer/chat) plus the rating forward
-  (`/v1/feedback`; ADR-0005, default off). It never
-  writes the corpus or a source.
-  With feedback enabled, the agent's only stored-data writes go to the
-  feedback service: a bounded rating from that route, and one answer
-  record (question, answer, citations, telemetry) per finalized answer from
-  the answer and chat routes (never `/v1/search`). The source port is
-  separate from manual evidence and is not a query/command proxy.
-- **Approved pilot operations (ADR-0012):** the FTP bridge
-  (`python -m rosetta.mcp`) registers `MCP_ENABLED_TOOLS` (default
-  `dataset_read` only; opt-in `dataset_read,job_status,jes_spool_read`;
-  `uss_read` remains unapproved and is refused even if named). `dataset_read`
-  enforces an operator-configured exact-name allowlist (`MCP_DATASET_ALLOWLIST`)
-  and a library list of exact partitioned dataset names
-  (`MCP_LIBRARY_ALLOWLIST`, ADR-0012 D2 as amended), which admits one named
-  member `LIB(MEMBER)` of a listed library, never the bare library or a prefix
-  match; it validates qualifiers and members before any FTP command (refusing quotes,
-  wildcards, relative GDG references, and PDS-without-member `NLST` fallback).
-  Each read, and the site probe's data set check, sends one `RETR` of the whole
-  fully qualified name inside one pair of quotes, a member inside them
-  (`RETR 'LIB(MEMBER)'`; `RETR 'DSN'` for a sequential data set). Those are the
-  defaults of the site keys `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM`
-  (`src/rosetta/mcp/name_forms.py`; [deploy](deploy.md#zos-name-forms)), which the
-  reads and the `LIST` of an entry or of members all use. Set to `auto`
-  (ADR-0012 D2 as amended 2026-12-16), the bridge tries the known forms of that
-  kind in order, once each, until one succeeds, and keeps that form for the
-  process. The agent sees the same codes as with a fixed form, with two
-  differences: when every form is refused and one form's reply was a 550, the
-  answer is `not_found` (a fixed default form refused with another 5xx answers
-  `upstream_error`); and a name whose default form is refused but another form
-  reads is read rather than refused.
-  Opt-in `job_status` and `jes_spool_read` require exact targets checked against
-  bridge-side JES jobname/owner prefix allowlists (`MCP_JES_JOBNAME_PREFIXES`,
-  `MCP_JES_OWNER_PREFIXES`), and `jes_spool_read` verifies both prefix and DD
-  scope (`JESMSGLG`/`JESYSMSG` only) via `LIST <JOBID>` before explicit
-  `TYPE A` and `RETR`. `job_status` by `job_id` also sends `LIST <JOBID>`
-  (a bare `LIST` is bounded by JESENTRYLIMIT), and an unknown job is
-  `not_found`. <a id="zos-job-list"></a>A job id is `JOB` and 5 to 7 digits or `J` and 7
-  digits (`zos_names.BATCH_JOB_ID`): JES writes a number above 99999, and on
-  some systems every number, the second way, so two ids are one job when their
-  numbers are equal, and a log is asked for by the id the server listed. `RC=`
-  and `ABEND=` with a code, `JCL ERROR`, `SYS FAIL`, `-DUP-` and `-HELD-` are the
-  known completions; any other text there is shown after "completion as listed:"
-  in a safe character set, at most 40 characters, and is never made a code. The
-  job class before it may be blank (this rule and its label are accepted
-  2026-12-24): a word is the class when it starts in the
-  class column (seven or eight characters after the start of the status) and the
-  rest of the row is understood with it. A word that starts further on, also one
-  of a single character, is shown as completion. A longer word in the column that
-  leaves the row unexplained, such as a lone one after `OUTPUT`, is shown after
-  "class or completion as listed:". A list by name and owner opens with a counted line for
-  each thing it left out: the server said that its own limit cut the list (before
-  the heading, among the rows or in the closing reply), lines that could not be read
-  as jobs, and rows of started tasks, TSO sessions and job groups. It then
-  states `truncated` in `structuredContent`, so the agent takes it as a part. A
-  log that is missing from a file list which the server cut, or which holds a row that
-  cannot be read, is `upstream_error`, not `not_found`, whether it was asked for by
-  DD name or by spool id. Both JES tools require the JESINTERFACELEVEL=2
-  `LIST` header and otherwise fail closed with `jes_unavailable` before any
-  `RETR`. <a id="zos-job-filters"></a>The filters (accepted 2026-12-25): z/OS answers a `SITE JESOWNER`,
-  `JESJOBNAME` or `JESSTATUS` that its security product refuses with code 200 and keeps the old
-  filter. A filter counts as set when the whole reply is `200 SITE command was accepted`, or when
-  the reply to `LIST` names all three as asked (`JESOWNER=`, `JESJOBNAME=`, `JESSTATUS=`); one that names
-  another value takes it back. A listed job that fits the request is shown in any case; a list by name and owner then has a
-  line that names the filters, and `truncated` with `filters_not_set`. With no such job the call is `jes_unavailable`, with a
-  message of its own, and never "not found". A job log refused then still counts as one refused name. With the
-  filters confirmed, the log of a job that is not listed is `not_found`, or `not_on_spool` where the security product decides; the bridge counts it as
-  one refused name there, and a 550 stays `not_readable`. A log that a listed job does not have is `not_found` and counts as no
-  refused name, because JES showed the job and nothing more was sent. `250 No tasks found`, or
-  a 250 that names the three filters, with no line listed is "No matching jobs.", also when it is the only reply.
-- **Member listing and data set attributes (proposed amendment of ADR-0012
-  D2, ADR-0003 decision 2 and ADR-0017 D3, pending the maintainer; off):**
-  `member_list` is registered only when `MCP_ENABLED_TOOLS` names it
-  (`ZOS_READ_ENABLED_TOOLS`, refused without a library list). The agent's
-  client lists it among the bridge's closed tools, so a bridge that registers
-  it starts the agent as one without it; the agent calls it only while
-  `TOOL_RESEARCH_TOOLS` lists it ([tool-directed research](#tool-directed-research)).
-  It takes `library`, one exact name equal to an `MCP_LIBRARY_ALLOWLIST`
-  entry, and an optional `prefix` of 1 to 8 member characters; any other
-  argument, a member, wildcard, quote or symbol is refused with no FTP command.
-  The bridge reads the library's own entry (`LIST '<LIB>'`) and lists nothing
-  (`not_online`) unless it shows a volume serial, then sends one
-  `LIST '<LIB>(<PREFIX>*)'` with the `*` it writes itself. Rows are read by the
-  DIR listing headers the z/OS Communications Server IP User's Guide documents
-  (text library with statistics, load library), names checked against the
-  member grammar and the prefix, then written by the bridge newest changed
-  first (members without statistics after, by name; no user id) inside the
-  z/OS frame, cut at a row end to `MCP_FTP_MAX_BYTES`, with reading stopped
-  after 10,000 directory lines (`zos.max_listing_lines` of [limits.yaml](deploy.md#limits-file)); fixed lines state what is not shown. After the
-  entry showed the library on disk, the reply `550 No members found` is a
-  complete listing with no rows; any other 550 is `not_found`.
-  `structuredContent` holds counts only. `MCP_DATASET_ATTRIBUTES=true`
-  (`ZOS_READ_DATASET_ATTRIBUTES`, rendered only when true) makes
-  `dataset_read` read the exact name's entry first (`LIST '<DSN>'`) and return
-  `recfm`, `lrecl`, `blksize`, `dsorg` and `location` (closed values or
-  `unknown`) in `structuredContent`; a data set of undefined record format is
-  refused `not_text`, and a library (`PO`, `PO-E`) named without a member
-  `is_library` (proposed 2026-12-24), all before any `RETR`; the bridge looks
-  at the entry also without the key where the security product decides, and
-  where it does not look the reply stays that of the `RETR`. The read fails closed: `RETR`
-  is sent only when the whole reply, blank lines aside, is exactly one known
-  header and one full row for the exact name with a volume serial; any other
-  reply is `not_online`, and a
-  failed lookup is that command's own error, with no read. Both sit behind
-  `mcp/directory.py`'s `DirectoryBackend` (`list_members`,
-  `describe_dataset`), FTP first; `--site-probe --library <LIB> [--prefix <P>]`
-  adds the counts-only `zos.member_list` check, and with the key on
-  `--site-probe --dataset` adds `zos.dataset_entry` (confirmed on disk or
-  not, closed values and reply codes only).
-- **Data set names by a pattern (amendment of ADR-0012 D2 accepted 2026-12-24; off):**
-  `dataset_list` is registered only when `MCP_ENABLED_TOOLS` names it. Its one argument `pattern` is
-  `zos_names.dataset_pattern`: the first qualifier written out, at least one of `*`, `%` or `**` in a later one.
-  With lists, a pattern that fits no listed name is `denied` with no FTP command. The bridge sends
-  `SITE NOAUTORECALL`, `NOAUTOMOUNT` and `DATASETMODE`, each of which must be confirmed (else `upstream_error`, a fixed
-  log line and no list), then one `LIST` of the quoted pattern. It reads at most `zos.max_listing_lines` lines and
-  as long as a job log's stream may take. It keeps the rows whose name fits the pattern by its own rule, hides
-  and counts names that no list entry admits, and writes each as name, kind and `on disk`, `not on disk` or `not confirmed on
-  disk`, sorted by name. `structuredContent` holds counts and the cap (`line_cap`, `time_cap`, `byte_cap`), never a
-  name. A 550 is `not_found`, or `not_readable` where the security product decides, and counts there as one refused name.
-- **Lines of a data set (amendment of ADR-0012 D2 accepted 2026-12-24; off):**
-  `dataset_lines` (`mcp/dataset_lines.py`) is registered only when `MCP_ENABLED_TOOLS` names it. It takes `dataset` with `find`,
-  `from_line` or both (`zos_lines.lines_wanted`), and applies `dataset_read`'s own checks first: the lists or the security product,
-  the refused-name limits, and the look at the entry where a read looks (`bridge.entry_for_read`). Then one `RETR` in TYPE A with a read's
-  settings, looked through while it arrives, for at most `zos.max_log_scan_bytes` and as long as a job log's stream may take. Text is
-  held in blocks of 512 KiB with 64 KiB before and after, so memory does not grow with the data set. A block is searched as it came and
-  screened only when it may hold a match; what is counted and shown is the screened line, so a hidden value is not found and cannot be
-  guessed. Where the lines before a block's margin are gone, a line whose secret may have begun there is hidden. A line over 1,000
-  characters is cut around its match with a mark. A transfer that is not needed to its end is stopped by closing both connections, with no
-  `ABOR`: the session ends, its slot is free, and it is no failed logon. `structuredContent` holds line numbers, counts and the cap
-  (`byte_cap`, `time_cap`, `row_cap`, `not_judged`), never a text. A text with a character that `MCP_FTP_ENCODING` does not hold is
-  `not_in_code_page` before any session. No absence is claimed where it cannot be judged (`not_judged`): replacement characters in the
-  lines, or a text not found that is right-to-left or holds a character that the reason names: `the characters ! | ¢ [ ] ^ and ¬ may arrive from z/OS as other ones`. Sequence numbers in columns 73 to 80 are part of the line, as in a read.
-- **Bridge transport, auth, screening & reliability:**
-  `MCP_FTP_TRANSPORT_MODE` pins either verified FTPS (`ftps`, default: CA bundle
-  `MCP_FTP_CA_FILE`, `CERT_REQUIRED`, hostname check, `PROT P`, zero downgrade
-  fallback) or owner-accepted plain FTP (`plain` + `MCP_FTP_PLAIN_ACCEPTED=true`);
-  `--probe` runs a logon-free `AUTH TLS` connectivity probe without credentials;
-  `--site-probe` runs the read-only ADR-0012 D8 site probe with one logon and
-  prints a text-free JSON-lines receipt (`mcp/site_probe.py`, ADR-0012 D8(c)).
-  With `MCP_ZOS_BACKEND=zosmf` (proposed 2026-12-24) the bridge reads over z/OSMF instead
-  (`mcp/zosmf_backend.py`, `MCP_ZOSMF_HOST`, `_PORT`, `_CA_FILE`, `_CODE_PAGE`; [guide](deploy.md#zosmf)): always
-  verified TLS, one logon for all calls under the same breaker and count, and "z/OS" for "FTP" in its messages. The policy above it is the same code.
-  Every session sets explicit passive mode (`ftp.set_pasv(True)`). HTTP mode
-  offloads blocking FTP I/O via `asyncio.to_thread`, enforces bearer caller auth
-  (`MCP_BRIDGE_AUTH_TOKEN`, except `GET /healthz` and `GET /readyz`), and stops logons after a
-  refused one (`logon_failed`): one logon is under way at a time however many calls arrive at once,
-  and after a refusal later callers are refused without contacting the server until an operator acts
-  ([a new pod or `POST /admin/reset-logon-breaker`](deploy.md#zos-logon-stop)); time never starts them
-  again, and `GET /readyz` answers 503 meanwhile. Each logon is counted before it is sent and the count cleared by
-  a good one; two in a row without a recorded answer, or a count that cannot be written, stop them too. Only session setup is bounded, reads
-  run concurrently. `MCP_FTP_MAX_SESSIONS` (site key `ZOS_FTP_MAX_SESSIONS`;
-  unset or 0: no limit and nothing changes) caps the FTP sessions the HTTP
-  bridge process has open at once (`bridge.SessionCap`): a call takes a slot
-  after the policy check and before its connection is opened and gives it back
-  once `QUIT` was tried and the socket is closed; with no slot it waits, in
-  the order calls reach the cap, until `MCP_FTP_TIMEOUT_S` after its request
-  arrived (the logon slot's wait takes what is left of that deadline), then
-  answers `timeout` and opens nothing; a waiting call whose HTTP client
-  disconnected is woken and opens nothing either. It bounds the connections
-  the bridge holds open, not what a stalled FTP server still counts as logged
-  on after the bridge closed its side; stdio mode serves one call at a time
-  and is not counted ([deploy](deploy.md#zos-session-cap)). Every tool call
-  runs under one total deadline from its arrival, `MCP_FTP_CALL_TIMEOUT_S`
-  (the chart's copy of the agent's `ZOWE_MCP_TIMEOUT_S`, 15 s by default;
-  unset, as in a bridge started by hand, no total deadline):
-  when it passes, `bridge.CallDeadline` shuts down the session's sockets, the
-  session is closed and the call answers `timeout`, however the FTP waits
-  inside it restarted, except that the reply to a `PASS` already sent is read
-  up to one FTP timeout past it so the logon breaker counts a refusal, and a
-  read's name form is learned when its `RETR` is accepted
-  ([deploy](deploy.md#zos-call-deadline)). The session's
-  `close()` always closes the control connection after `QUIT`, answered or
-  not, within `ftp_backend.QUIT_WAIT_S` (1 s), and a result complete before it stands. A read stopped at a cap
-  sends `ABOR` under the same bound; without an answer the connection is closed with no `QUIT`, and the cut result
-  stands, marked as cut. `dataset_read` and `job_status` output is capped at
-  `MCP_FTP_MAX_BYTES` with a truncation suffix. `jes_spool_read` keeps the
-  start and end of a job log instead: a file whose screened and neutralized text fits the cap
-  less 1 KiB returns whole, a longer one keeps its first quarter and last three
-  quarters around an `[... z/OS bridge omitted about N bytes ...]` marker
-  (forged lookalikes in the data, the observation delimiters' included, are
-  neutralized in each part before it is measured and trimmed), the framed result fits
-  `MCP_FTP_MAX_BYTES` (keep `ZOWE_MCP_MAX_BYTES` at least that large, or the
-  agent's head-only cap drops the tail), and the BEGIN header and `structuredContent`
-  (`truncated`, `window` `full|head_tail|head_only`, `total_bytes`,
-  approximate `omitted_bytes`, `stream_complete`) carry the window facts.
-  `MCP_FTP_SPOOL_STREAM_MAX_BYTES` (default 16 MiB, at least the cap) and
-  `MCP_FTP_SPOOL_STREAM_MAX_S` (8.0 at the default call timeout and the same
-  share, 8/15, of a longer one; must stay below it) stop a longer stream, which closes the
-  connection without `ABOR` and returns the head with a stop marker; a
-  `LIST` BYTE-COUNT above that ceiling reads the head only. Text reads send
-  `SITE NOTRAILINGBLANKS` and `SITE SBSENDEOL=CRLF` before `TYPE A`; an
-  unconfirmed reply proceeds and is logged by reply code only (ADR-0012 D6,
-  D8(d)). Text reads stay in `TYPE A`
-  end to end (the server translates EBCDIC); `MCP_FTP_ENCODING` is the code
-  page of the server's ASCII output (default `latin-1`, because z/OS FTP usually sends
-  ISO8859-1 and bytes above 0x7F such as `¬` or `¢` are invalid UTF-8; set `utf-8` only if the site
-  configures UTF-8 output), not the dataset's EBCDIC page. The bridge strips control/bidi characters, and
-  redacts PEM private keys (also one cut open by the byte cap), RACF/TSO/JCL password and passphrase operands
-  (`PASSWORD(...)`, `PHRASE('...')`, `PW`/`PASS`/`PWD`, the `NEW*`
-  forms, `KEYMASKED`/`KEYENCRYPTED`/`SESSKEY`; any case, quoted or bare,
-  also when the byte cap cuts them open), TSO `LOGON user/password`, `=`/`:`
-  password, secret and token assignments, `password <value>` and
-  Bearer/Basic credentials, then wraps outputs in untrusted observation
-  delimiters. Logon secrets that batch input writes without such a keyword are recognised by
-  where they stand (`mcp/logon_screen.py`): the input of a step that runs the FTP client, a
-  block of lines followed by FTP subcommands, NETRC entries, Connect:Direct node ids, Teradata
-  `LOGON`, SQL `CONNECT`, user information in a URL, and the password options of `curl`, the
-  LDAP utilities and `sshpass`. Inside a recognised logon an unsure word is redacted, so a user
-  id, a port or a sequence number can go with the secret; the lines around it stay readable. At a
-  byte-cap cut or a job-log gap the lines that would show a logon can be missing, so less is
-  needed to recognise one there. The values of a password operand are read up to its closing
-  bracket: a pair of old and new value, and up to five further cards where the statement is
-  continued. The list of kinds is closed. Not recognised: the sign-on commands of other
-  subsystems and products, abbreviated keywords, a keyword broken over two cards, a lone logon
-  with nothing around it that shows one, a secret built by a program or a CLIST, and a secret kept in a site's own format.
-  `HttpZoweMCP` maps `isError` responses to fixed messages and stable codes only
-  (never echoing upstream text).
-- **Feedback suppression (ADR-0012 Option 7A):** `_record_feedback` in
-  `agent/app.py` suppresses recording whenever the turn read a source
-  (`_feedback_suppressed`), any message in chat history carries `ZOS_OBSERVATION_MARKER`
-  (`[z/OS observation]`), or the finalized answer carries that marker, while
-  normal manual-only turns continue recording when `FEEDBACK_ENABLED=true`.
-  A turn that planned a read sets `feedback_suppressed` whatever its outcome.
-  Such a turn, and a follow-up in a chat whose history carries the marker,
-  report `feedback_suppressed: true` in the final frame (only for a request
-  that may read, below; any other request gets the reads-off frame, and the
-  marker-history suppression itself still applies), and the docs Pipe
-  then omits its `Answer reference:` line (the feedback store refuses a
-  rating for an id it holds no record of). All of this holds while
-  `FEEDBACK_LIVE_AND_FAILED_ENABLED` is off; with it on these turns are recorded as
-  [live turns](#live-and-failed-turns).
-- **Docs-path read (ADR-0012 D1, D6).** Owner:
-  `live_state.observe_docs_question`, called only by
-  `/v1/chat*` (`_attach_zos_observation`).
-  - *Who may read (ADR-0012 D3(e)):* only a user of a group in `ZOS_TOOL_GROUPS`
-    ([which live tools](#tool-groups)), in addition to what follows. The agent has no login, so with
-    reads on a request may plan the ordinary Docs read (live or dry run)
-    only when it carries exactly one `X-Zos-Pipe-Secret` equal to `zowe_mcp_pipe_secret`
-    (`ZOWE_MCP_PIPE_SECRET`, the docs Pipe's secret from an operator Secret
-    both pods reference) and exactly one well-formed `X-Zos-Audit-Tag`.
-    Owner: `live_state.entry_tag` (`zos_read`), asked once, at entry. The compare
-    is `hmac.compare_digest` over the SHA-256 digests of both values. The
-    configured value counts only when it is at least 32 of A-Z a-z 0-9 _ -
-    after stripping surrounding whitespace; otherwise no request makes the
-    ordinary Docs read (a read in an admitted tool-research turn is admitted
-    by the mode's own secret, ADR-0017 D4) (no
-    log line says so; render and deploy refuse that configuration). The
-    tag's value is never compared or trusted: any well-formed tag works and
-    it still authorizes nothing, but a request without one never reads, so
-    no read is unattributed. Every other request (missing, wrong, empty,
-    non-ASCII, oversized or duplicated secret; missing, malformed or
-    duplicated tag) takes the reads-off path byte for byte: the same prompt,
-    response headers and body, log lines and spans, no `zos_observation` or
-    `feedback_suppressed` field and no history notice, so a caller never
-    learns that a read was possible. The secret gates reads only: the answer
-    itself, retrieval and every other route ignore it.
-  - *Plan:* deterministic, from the user's own text for this turn only (never
-    history, Splunk context, the condensed or image-read search text, or
-    excerpts), and only when retrieval returned excerpts. The candidate is a
-    whole whitespace-delimited token (`live_state._docs_target`), less only
-    the sentence punctuation around it: leading `( [ { "` or a backtick; trailing
-    `. , ; : ? ! "` or a backtick, and a closing bracket the token never opened. Of a
-    token of a pasted DD statement it is the value of `DSN=` or `DSNAME=`, whole up to its comma:
-    what follows a closing quote belongs to it. It is the
-    target only when the whole of it is an ASCII dataset or member name
-    (qualifiers `[A-Z#$@][A-Z0-9#$@-]{0,7}`, name at most 44 characters,
-    member `[A-Z#$@][A-Z0-9#$@]{0,7}`): bare in upper case with three
-    qualifiers or a member, or inside one pair of single quotes in any ASCII
-    case (sent in ASCII upper case) with two or more qualifiers. The bridge
-    argument, the citation line, `zos_observation.target` and the audit line
-    carry that exact string. A token that carries such a name but is not one
-    (a relative GDG or wildcard form, `%`, an over-long member or qualifier,
-    a stray quote or bracket, a JCL symbol, any non-ASCII character) makes no call: the
-    turn reads `denied` (`invalid_request`) and the stem is never read. So does a name
-    with its relative generation written apart (`NAME (-1)`, `NAME (0)`), shown as
-    `NAME(-1)`; a generation told in words ("the previous generation of NAME") is not
-    recognised, and the read names the data set it read. The
-    first name or refused token in the text decides. No such token, a trap
-    query or no excerpts: no call, no notice, an ordinary manuals turn. Job
-    ids and USS paths plan nothing. The bridge owns the allowlist; the agent
-    holds no copy.
-  - *Observation:* exact `target`, `acquired_at` (agent clock when the bridge
-    replied; null when no call was made), `observed_at` (null: FTP gives
-    none), `outcome`, a stable `code` for every outcome other than
-    `complete`, `truncated` and a byte count, returned as `zos_observation`
-    in the JSON body, the SSE `final` and the chat finish chunk.
-  - *Outcomes:* `complete`; `truncated` (`byte_cap`: the bridge's cap,
-    `zowe_mcp_max_bytes`, or the prompt share below); `not_found`; `denied`
-    (`denied`, `invalid_request`, `not_text`); `dry_run`; `unavailable` (`timeout`,
-    `logon_failed`, `tls_error`, `jes_unavailable`, `not_online`, `not_configured`,
-    `unauthorized`, `tool_error`, `upstream_error`, and any unknown code as
-    `upstream_error`); `no_target` (`is_library`: a library was named without a member). `not_text`,
-    `not_online` and `is_library` come only from a bridge that looks at the entry first
-    (`MCP_DATASET_ATTRIBUTES` on, or no list of data sets). `partial` is not produced by a
-    single planned read.
-    <a id="source-result"></a>The words are one closed type for the z/OS,
-    Splunk, GitLab and manuals-search results (`source_result.Outcome`): a
-    result with any other word, a cut without the code of what cut it, or a
-    call without an answer and without a code cannot be built. A code the
-    agent does not know, or one that is no word, is `upstream_error`, and a cut a
-    bridge or gateway states in words the agent does not know is a cut.
-  - *Completeness:* `shortfall` states why a result does not support "none",
-    "all" or a count, None when it is the whole of what was asked: cut at a row,
-    byte or time limit or to fit the prompt; timed out, busy, refused, not found,
-    failed or not made; late data or no proof (a Splunk search inside its
-    data's lag, one that counts indexed fields only, one over data set use, or a
-    site with no step end or where that could not be checked); held back (a member listing with unreadable directory lines: it reads
-    `complete`, and its ledger line ends with `live_state.LISTING_UNREAD`; a data set list with unreadable
-    lines or with names the bridge's lists do not permit). A z/OS
-    or GitLab job log its bridge or gateway shortened is `truncated`. The models are told in fixed words
-    ([ADR-0017](adr/0017-tool-directed-research.md) S19): rule 4 of each source's
-    protocol for a cut read, a sentence of the planning prompt, and the
-    `job_status` and `manuals_search` tool lines. The word `shortfall` itself is in no
-    prompt, answer or log.
-  - *Reads that brought nothing:* on every turn, with tool research or without, a
-    read without an answer (not found, refused, busy, timed out, failed, dry run)
-    is stated to the answer model after the observation blocks, before the
-    question (`source_result.nothing_read`): one entry with the ledger's own line
-    for each, so the model is told no more than the user reads, then what they do not show. It passes
-    `neutralize_frames`, is priced with the fixed content before the
-    observations' share, and is absent when every read was answered.
-    The fixed lines of a search without rows are never cut to that share, and a listing's closing
-    lines only together with a member row: `truncated` would say that more exist. A follow-up
-    search of the manuals is not in it.
-  - *Prompt:* a read that returned text adds the z/OS Observation Protocol to
-    the system prompt and one context block before the question: a header
-    with target, `acquired_at` and outcome, then the text between
-    `--- BEGIN/END UNTRUSTED Z/OS OBSERVATION ---` lines. The agent owns that
-    frame: it drops the bridge's delimiter lines, drops control and bidi
-    characters again (redaction stays the bridge's `screen_zos_text`; the
-    answer core does not import the bridge), neutralizes delimiter and
-    excerpt-tag lookalikes, names only the planned target and always closes
-    the frame. The block gets at most `ZOS_WINDOW_SHARE` (a quarter;
-    `reads.window_share` of [limits.yaml](deploy.md#limits-file)) of the
-    window left by the fixed content and the previous turn, priced at the
-    estimator's upper bound; a longer text is cut at a line end with a
-    visible marker and reads `truncated`. Every other outcome adds no
-    protocol and no block, only the entry above.
-  - *Answer:* the agent, not the model, writes the first line of the answer
-    (the first stream token). With text in the prompt it is the distinct
-    citation, `[z/OS observation] <target>: read from z/OS, acquired_at <t>,
-    outcome: <outcome>.`; otherwise `z/OS read of <target> not used ...,
-    outcome: <outcome> (<code>): <fixed text>. This answer uses the manuals
-    only.`, without the marker. A follow-up in a marked chat, its no-evidence answer included, opens with a
-    fixed marker line, so the chat stays marked when its first turns are
-    trimmed. The model is told never to cite the observation; a marker line
-    it writes under `Citations:` is dropped by citation validation, and
-    `citations` holds manual cites only.
-  - *Limits and audit:* one call per turn, `zowe_mcp_timeout_s`, no retry beyond
-    the connect phase, whose attempts share that time, no polling, no cache (every asking turn is a new read). `zowe_mcp_dry_run`
-    plans, logs and states `dry_run` without calling. The `live_fetch` log
-    line carries request id, route, tool, target name, code, byte count and
-    the caller's `X-Zos-Audit-Tag` (64 lower-case hex; the docs Pipe's keyed
-    HMAC, ADR-0012 D3(d); [construction](#openwebui-docs-pipe)), which every
-    read now has (above). It authorizes nothing. Logs and spans never carry
-    source text, the read secret or whether a request presented it.
-  - *Tool-directed research (ADR-0017):* on an opted-in turn this read is step 0
-    of the [bounded loop](#tool-directed-research), which may add model-named
-    reads through the same grammar, bridge and audit line; that section owns
-    the loop, the ledger and the `observations` list. The mode is entered with
-    a secret of its own, sent in this read's header pair, and that secret
-    admits a read made in the mode: such a turn reads while z/OS reads are on
-    and `dataset_read` is listed, and this read's secret is not asked for.
-    "Who may read" above is unchanged for every request without the field.
-  - *Not yet built (each blocks enabling reads at a site):* the D8 dry run.
-- **Gate:** enabling needs the named investigation, written source-owner and
-  site-security approvals, `EgressIP` RACF terminal-alias binding, and phased
-  validation (ADR-0012 D8).
+The agent has no z/OS logon. It sends one named target to the bridge (`rosetta/mcp`, pod `rag-mcp-ftp`), which checks the target again and reads it. No read changes z/OS, another source or the corpus, and `/v1/search` never reads a source.
+
+### What the z/OS bridge does
+
+It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by default. `uss_read` is not approved and is refused even when named. Each tool sends fixed FTP commands, after the target passed every check:
+
+| Tool | On z/OS |
+|---|---|
+| `dataset_read` | one `RETR` of the whole name in quotes |
+| `member_list` (proposed) | one `LIST` of the library's entry and, when it is on disk, one of its members |
+| `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
+| `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |
+| `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name and owner |
+| `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of its `JESMSGLG` or `JESYSMSG` |
+
+- **One exact name.** A quote, a wildcard, a relative generation or a library without a member is refused before any command.
+- **Permitted names** are the site's lists, or [what the security product lets the z/OS user read](deploy.md#zos-no-lists).
+- **No recall.** With `ZOS_READ_DATASET_ATTRIBUTES=true`, and always where the security product decides, the bridge looks at the data set's entry first. It reads nothing that is not proven to be on disk (`not_online`), has an undefined record format (`not_text`) or is a library named without a member (`is_library`, proposed).
+- **Size.** A read keeps the start of the text. A job log keeps its first quarter and its last three quarters, with a mark where the middle is missing ([limits](deploy.md#limits-file)).
+- **Errors** have a fixed message and a code, never text of z/OS.
+
+Sessions, times, logon stop and name forms: [deploy](deploy.md#zos-session-cap).
+
+<a id="zos-job-list"></a>
+### What a job list says
+
+- A job id is `JOB` and 5 to 7 digits, or `J` and 7. Two ids with the same number are the same job.
+- `RC=` and `ABEND=` with a code, `JCL ERROR`, `SYS FAIL`, `-DUP-` and `-HELD-` are known completions. Other text is shown after "completion as listed:", or "class or completion as listed:" when it may be the job class, and is never taken for a code.
+- A list by name and owner starts with one line for each thing it left out: jobs beyond the server's own limit, lines that could not be read, and started tasks, TSO sessions and job groups. It then reads `truncated`.
+- z/OS can refuse the filters for owner, name and status and still answer with code 200. The bridge counts a filter as set only when z/OS confirms it. Without that a job that fits is shown and the list names the filter and reads `truncated`; when no job fits, the answer is `jes_unavailable`, never "not found".
+- A log is `not_found` when JES lists the job without it. When JES does not list the job it is `not_found` too, or `not_on_spool` (proposed) where the security product decides; there it counts as a [refused name](deploy.md#zos-no-lists).
+
+### Secrets taken out of z/OS text
+
+Before text leaves the bridge, control characters are removed and secrets become `[REDACTED]`: PEM private keys, password and passphrase operands (`PASSWORD(...)`, `PHRASE(...)`, `PW=` and their `NEW` forms), assignments to a password, secret or token, `Bearer` and `Basic` values, and TSO `LOGON user/password`. Logon secrets without such a word are recognised by where they stand (`mcp/logon_screen.py`, which the GitLab gateway uses too):
+
+- the input of a step that runs the FTP client, and lines followed by FTP subcommands;
+- NETRC entries, Connect:Direct node ids, Teradata `LOGON` and SQL `CONNECT`;
+- user information in a URL, and the password options of `curl`, the LDAP utilities and `sshpass`.
+
+Inside such a logon an unsure word is removed too, so a user id or a port may go with the secret. The list is closed. **Not recognised:** the sign-on commands of other subsystems and products, abbreviated keywords, a keyword split over two cards, a lone logon with nothing around it that shows one, a secret built by a program or a CLIST, and a site's own formats.
+
+### The read of an ordinary chat (Docs-path read)
+
+A turn on `/v1/chat*` reads at most one data set: the first that the user's own text of this turn names exactly. No model decides it (`agent/live_state.py`).
+
+- **Who.** The request needs exactly one `X-Zos-Pipe-Secret` equal to `ZOWE_MCP_PIPE_SECRET`, exactly one `X-Zos-Audit-Tag` of 64 lower-case hex digits, and a user whose [groups permit z/OS](#tool-groups). Any other request is answered as if reads were off, without a word about it, so a caller does not learn that a read was possible. The tag is only logged; it permits nothing.
+- **Which name.** Without quotes, in capitals: three or more qualifiers, or a member (`A.B(M)`). In single quotes: two or more qualifiers in any case. In a pasted DD statement: the value of `DSN=` or `DSNAME=`.
+- **Not quite a name.** A pattern, a relative generation such as `NAME(-1)`, a JCL symbol or a stray quote reads nothing, and the answer says `denied (invalid_request)`. "The previous generation of NAME" is not recognised: NAME itself is read.
+- **No read at all,** and no word about it: no such name, a trap question, or no excerpt from the manuals.
+- **One call,** without retry or cache. With `ZOS_READ_DRY_RUN=true` it is planned, logged and stated as `dry_run`, and nothing is sent.
+
+The agent writes the first line of the answer: `[z/OS observation] <name>: read from z/OS, acquired_at <time>, outcome: complete.`, or `z/OS read of <name> not used, … This answer uses the manuals only.` A later answer in such a chat opens with `[z/OS observation] An earlier answer in this chat used text read from z/OS.`, so the chat stays marked when its first messages are dropped. For the feedback store these are [live turns](#live-and-failed-turns).
+
+<a id="source-result"></a>
+### What every source call states
+
+The response has one entry for each call, in `observations` (tool research) or `zos_observation`: `target` (null for a GitLab read without text), `acquired_at` (null when no call was made), `observed_at` (always null), `outcome`, `code`, `truncated` and `bytes`. An entry of `observations` also has `source` and `tool`, that of a list `rows`, and that of a Splunk search `rows`, `rows_received` and `window_days`.
+
+| Outcome | Codes | Meaning |
+|---|---|---|
+| `complete` | none | all that was asked for |
+| `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged` | a part; there may be more |
+| `not_found` | `not_found`, `not_readable`, `not_on_spool` | it is not there; with the last two the z/OS user may also lack permission |
+| `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes |
+| `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
+| `no_target` | `is_library` | a library was named without a member |
+| `dry_run` | `dry_run` | planned and not sent |
+
+A code the agent does not know becomes `upstream_error`. No text of a source is passed on in an error.
+
+- **What a result proves.** Only a whole result supports "none", "all" or a count. These do not: a cut result, a call that was refused, late or failed, a list with unreadable lines or with names held back, and a Splunk search whose data may still arrive. The models are told so in fixed words. `shortfall` in `agent/source_result.py` decides it for every source.
+- **Reads that brought nothing** reach the answering model in the words the user reads, with the statement that they never prove that something does not exist or did not happen.
+- **In the prompt** a text stands between `--- BEGIN UNTRUSTED Z/OS OBSERVATION` and `--- END …` lines (Splunk and GitLab likewise). One that does not fit its share of the window is cut at a line end and reads `truncated`. The model is told never to cite it.
