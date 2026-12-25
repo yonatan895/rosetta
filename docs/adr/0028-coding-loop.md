@@ -231,8 +231,9 @@ The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
 file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
 writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the list of a job's statements and the
-messages on them, which the tests take from IBM's books; that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the shell of z/OS and
-IBM's SDK make of the texts for Java, which ran on Linux only; and the points that ADR-0027 names.
+messages on them, which the tests take from IBM's books; and the points that ADR-0027 names.
+
+For Java also: that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the shell of z/OS and IBM's SDK make of the texts that ran on Linux only.
 
 ## Rejected
 
