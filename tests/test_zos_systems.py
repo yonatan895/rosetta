@@ -554,15 +554,18 @@ def test_a_chat_cut_at_any_place_is_about_the_same_systems_as_the_whole_one(zos,
     for _ in range(200):
         said = [" ".join(rng.choices(_SPOKEN, k=rng.randint(1, 3))) for _ in range(rng.randint(2, 7))]
         chat = [turn for text in said for turn in ({"role": "user", "content": text}, {"role": "assistant", "content": "On SYSB."})][:-1]
+        cuts = {}
+        for at in range(2, len(chat), 2):
+            left = docs_pipe.left_out(chat, chat[at:])
+            assert left == docs_pipe.left_out([chat[1], *chat], [chat[1], *chat[at:]])  # behind a summary's block
+            cuts[at] = left["complete"], app_mod.ChatRequest.model_validate(
+                json.loads(json.dumps({"messages": chat[at:], "left_out": left}))).said_before()
         for groups in (("admins",), ("staff",), ("testers",)):
             whole = _turn(*said, groups=groups, config=config)
             changed.add(whole.systems)
-            for at in range(2, len(chat), 2):
-                left = docs_pipe.left_out(chat, chat[at:])
-                assert left == docs_pipe.left_out([chat[1], *chat], [chat[1], *chat[at:]])  # behind a summary's block
-                before = app_mod.ChatRequest.model_validate(json.loads(json.dumps({"messages": chat[at:], "left_out": left}))).said_before()
+            for at, (complete, before) in cuts.items():
                 cut = _turn(*before, *said[at // 2:], groups=groups, config=config)
-                if left["complete"]:
+                if complete:
                     assert (cut.systems, cut.why) == (whole.systems, whole.why), (said, at)
                     # A summary of the messages that were left out leads there too.
                     stated = zos_systems.from_summary(zos_systems.named_last(config, _SITE, groups, before))
