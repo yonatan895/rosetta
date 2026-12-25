@@ -1073,15 +1073,15 @@ def test_a_result_on_the_spool_is_found_by_its_id_and_stays_until_somebody_delet
 
 @pytest.mark.parametrize("log, reason, words", [
     ("IEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0000", None, "Disassembled on SYSA, job JOB04711."),
-    ("IEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0004", Reason.INCOMPLETE,
+    ("IEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0000\nIEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0004", Reason.INCOMPLETE,
      "may be incomplete. The job's log shows return code 4 for step DASM. Ask:"),
     ("IEF142I DEMOJOBA FIN - STEP WAS EXECUTED - COND CODE 0000", Reason.INCOMPLETE,
      "may be incomplete. The job's log does not show how step DASM ended. Ask:"),
     ("IEF450I DEMOJOBA DASM - ABEND=SD37 U0000 REASON=00000004", Reason.INCOMPLETE,
      "may be incomplete. Step DASM ended abnormally, code SD37. Ask:"),
-], ids=["code 0", "code 4", "no code", "no space"])
+], ids=["code 0", "code 4 after a restart", "no code", "no space"])
 def test_only_a_return_code_0_makes_a_source_on_the_spool_whole(zos, user, log, reason, words):
-    zos.run = spooled(SOURCE_BACK, log=(log,))
+    zos.run = spooled(SOURCE_BACK, log=log.splitlines())
     system = service(zos, user, results="spool")
     report = system.disassemble("A.LOAD", "M", within_s=5)
     assert (report.state, report.reason, report.text) == (State.READ, reason, ("L1       CSECT", "         END"))
