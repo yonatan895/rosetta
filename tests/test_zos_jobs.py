@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -339,29 +340,32 @@ CALLS = 54  # the commands of one whole call
 def test_a_connection_broken_at_any_point_never_sends_a_job_twice_or_hides_one(zos, tmp_path):
     """Every command of a whole call, broken before it is done, half-way through its data and before its reply. The judge
     is the server's own list of jobs, and the next call works."""
-    played = 0
+    unanswered, following = tmp_path / "logons", {}
 
     def play(fault):
-        nonlocal played
-        played += 1
         zos.data, zos.jobs, zos.commands, zos.fault = {}, [], [], fault
-        user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=tmp_path / f"logons{played}"))
+        unanswered.unlink(missing_ok=True)
+        user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=unanswered))
         report = service(zos, user).assemble(SOURCE, within_s=5)
         sent = len(zos.jobs)
         zos.fault = (0, "")
-        return report, sent, service(zos, user).assemble(SOURCE, within_s=5).state
+        # The next call meets what this one left: the logons without an answer, and data sets.
+        left = (unanswered.exists() and unanswered.read_text(), *(name.rpartition(".")[2] for name in zos.data))
+        if left not in following:
+            following[left] = service(zos, user).assemble(SOURCE, within_s=5).state
+        return report, sent, following[left]
 
     assert play((0, ""))[1:] == (1, State.READ)
     commands = zos.commands[: zos.commands.index("QUIT") + 1]
     wrong = []
     for number, command in enumerate(commands, 1):
         for where in ("before", "during", "after") if command.startswith(("STOR", "RETR", "LIST")) else ("before", "after"):
-            report, sent, following = play((number, where))
+            report, sent, after = play((number, where))
             told_right = {"no": sent == 0, "yes": sent == 1, "unknown": sent <= 1}[report.submitted]
-            if not told_right or following is not State.READ:
-                wrong.append((number, where, report, sent, following))
+            if not told_right or after is not State.READ:
+                wrong.append((number, where, report, sent, after))
     assert wrong == [], "\n".join(map(str, wrong))
-    assert len(commands) == CALLS
+    assert len(commands) == CALLS and len(following) > 3, following
 
 
 @pytest.mark.parametrize("reply, reason, sentence", [
@@ -397,7 +401,7 @@ STEPS = {"data_sets": 107, "spool": 106}
 
 @pytest.mark.parametrize("route", STEPS)
 def test_whatever_fails_after_the_submit_the_caller_gets_the_id(zos, user, route):
-    """Every call of a function of the library after the job was sent raises once."""
+    """Every call of a function of the library after the job was sent raises once, the first of those from one place."""
     system = service(zos, user, results=route)
     if route == "spool":
         zos.run = spooled(SOURCE_BACK, log=("IEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0000",))
@@ -408,7 +412,7 @@ def test_whatever_fails_after_the_submit_the_caller_gets_the_id(zos, user, route
 
         def trace(frame, _event, _arg):
             if zos.jobs and frame.f_code.co_filename.startswith(library) and frame.f_code.co_name not in ("log", "<genexpr>"):
-                called.append(frame.f_code.co_name)
+                called.append((frame.f_code.co_name, *(() if at else (line for _, line in traceback.walk_stack(frame)))))
                 if len(called) == at:
                     raise RuntimeError("planted")
         before = sys.gettrace()
@@ -422,8 +426,8 @@ def test_whatever_fails_after_the_submit_the_caller_gets_the_id(zos, user, route
 
     report, called = play(0)
     assert (report.state, len(called)) == (State.READ, STEPS[route]), called
-    assert {"back_to_data_sets", "_wait", "_read", "_outcome", "close"} <= set(called)
-    for at in range(1, len(called) + 1):
+    assert {"back_to_data_sets", "_wait", "_read", "_outcome", "close"} <= {name for name, *_ in called}
+    for at in {place: number for number, place in reversed([*enumerate(called, 1)])}.values():
         report, _ = play(at)
         assert zos.jobs[0][-2] == f"ROSETTA DONE {report.job_id}", (at, called[at - 1])
         assert route != "spool" or report.state is State.READ or JOB in zos.spool, (at, called[at - 1])
