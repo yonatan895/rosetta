@@ -253,8 +253,8 @@ def resolve(rows: Sequence[Mapping[str, Any]], client: QdrantReader, collection:
                 break
         pages[doc_id] = found
     questions: list[Question] = []
-    missing = 0
-    for row in rows:
+    missing: list[int] = []
+    for number, row in enumerate(rows, start=1):
         if "chunk_id" in row:
             expected = {row["chunk_id"]} & stored
         else:
@@ -262,9 +262,10 @@ def resolve(rows: Sequence[Mapping[str, Any]], client: QdrantReader, collection:
         if expected:
             questions.append(Question(row["question"].strip(), frozenset(expected)))
         else:
-            missing += 1
+            missing.append(number)
     if missing:
-        raise Refused("expected", f"{missing} of {len(rows)} questions")
+        named = ", ".join(map(str, missing[:20])) + (" and more" if len(missing) > 20 else "")
+        raise Refused("expected", f"{len(missing)} of {len(rows)} questions: number {named}")
     return list(dict.fromkeys(questions))
 
 

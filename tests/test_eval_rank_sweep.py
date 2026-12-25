@@ -221,6 +221,7 @@ def test_a_set_that_cannot_be_scored_is_refused_whole_and_never_quoted(store, ro
     with pytest.raises(rs.Refused) as refused:
         rs.resolve(rs.parse_rows([json.dumps(good), json.dumps(row)]), store, COLLECTION)
     assert refused.value.code == code
+    assert code != "expected" or refused.value.detail == "1 of 2 questions: number 2"
     assert "SA00" not in refused.value.detail and "point" not in refused.value.detail
 
 

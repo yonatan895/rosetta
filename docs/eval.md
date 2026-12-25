@@ -1726,7 +1726,7 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
   ranking only. `--questions` is the operator's own JSONL, one object a line, with exactly
   `question` and `chunk_id`; or `question`, `doc_id` and `page` (the PDF page, from 1) or
   `page_label` (the printed page), where any chunk on that page counts as right. A set with one
-  expected passage missing from the serving generation is refused whole, by line number. An
+  expected passage missing from the serving generation is refused whole, by the question's number. An
   evaluation set (rows with `query`), the frozen holdout, a file inside a git work tree and
   a file others can read are refused.
 - **Settings.** The baseline is rerank off with the serving caps; the serving caps and blend are
