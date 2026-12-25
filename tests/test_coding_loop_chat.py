@@ -10,7 +10,6 @@ import http.server
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -56,7 +55,7 @@ from tests.test_coding_loop import (  # noqa: F401  (fixture)
     start_zosmf,
 )
 from tests.test_job_orders import Dying, Site, frames_of
-from tests.test_zos_jobs import BLOCK, connector, quick  # noqa: F401  (fixture)
+from tests.test_zos_jobs import BLOCK, connector, held_port, quick  # noqa: F401  (fixture)
 
 KEY = "sk-" + "k" * 20
 REQUEST = "Add the numbers in IN."
@@ -570,9 +569,7 @@ class Pod:
     """The connector as its pod runs it: a process of its own, which is started again when it is gone."""
 
     def __init__(self, system, tmp_path):
-        self.held = socket.socket()  # bound and never listening: the port stays the pod's while no pod is there
-        self.held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.held.bind(("127.0.0.1", 0))
+        self.held = held_port()  # the port stays the pod's while no pod is there
         self.port = self.held.getsockname()[1]
         self.process, self.starts, self.log = None, 0, tmp_path / "log"
         self.env = {
