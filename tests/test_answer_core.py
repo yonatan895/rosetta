@@ -55,17 +55,8 @@ from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
 from tests.fakes import HttpxStreamFake
 from tests.helpers_agent_local import agent_hit
-
-
-def _settings(**overrides) -> Settings:
-    return Settings(
-        _env_file=None,
-        llm_base_url="http://llm.internal/v1",
-        llm_model_reasoning="test-reasoning-model",
-        embed_mode="hash",
-        allow_hash_mode=True,
-        **overrides,
-    )
+from tests.helpers_agent_local import model_settings as _settings
+from tests.helpers_agent_local import recording_root as _recording_root
 
 
 def _hit() -> SearchHit:
@@ -2905,12 +2896,6 @@ def _select_deps(llm, search, **overrides) -> AnswerCoreDeps:
     settings = _settings(**{"answer_select_enabled": True, "answer_hit_limit": 3,
                             "answer_select_candidates": 6, **overrides})
     return AnswerCoreDeps(settings=settings, llm=ModelAdapter(llm), retrieve=search)
-
-
-def _recording_root():
-    from opentelemetry.sdk.trace import TracerProvider
-
-    return TracerProvider().get_tracer("test").start_span("root")
 
 
 def _select_attributes(root) -> dict:

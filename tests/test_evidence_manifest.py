@@ -25,22 +25,12 @@ from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
 from tests.fakes import make_evidence
+from tests.helpers_agent_local import model_settings as _settings
 
 # ~65-char header + 340 body = 406/excerpt: the 1000-char budget packs exactly two, and the
 # third would leave a sub-200 tail, so packing stops without a partial.
 _SUPPLIED_TEXT = "S" * 340
 _PARTIAL_TEXT = "P" * 500
-
-
-def _settings(**overrides) -> Settings:
-    return Settings(
-        _env_file=None,
-        llm_base_url="http://llm.internal/v1",
-        llm_model_reasoning="test-reasoning-model",
-        embed_mode="hash",
-        allow_hash_mode=True,
-        **overrides,
-    )
 
 
 def _hit(i: int, text: str | None = None) -> SearchHit:

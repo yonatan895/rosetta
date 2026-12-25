@@ -19,6 +19,7 @@ from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.config import Settings
 from rosetta.ports import AsyncReaderAdapter, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit, hit_from_payload, window_slot
+from tests.helpers_agent_local import recording_root as _root
 
 COLLECTION = "whole"
 QUESTION = "How is the widget service restarted?"
@@ -125,12 +126,6 @@ class _Model:
     def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
         self.calls.append(messages)
         return ChatResult(content="An answer [1].", finish_reason="stop", usage=self.usage)
-
-
-def _root():
-    from opentelemetry.sdk.trace import TracerProvider
-
-    return TracerProvider().get_tracer("test").start_span("root")
 
 
 async def _answer(client, hits, reader=None, **overrides):
