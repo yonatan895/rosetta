@@ -25,11 +25,7 @@ embedder). ASCII is one byte per character, so the character bound alone already
 5,886 tokens there. Not proven here: an input with the contextual prefix (off by default; it can
 add up to four bytes per character of Settings.context_max_chars) outside ASCII, and the local
 development profile's 4,096-token window (serve/profiles.QWEN3_EMBED_06B), where the largest
-real manual input measured 3,507 tokens.
-
-This replaces an earlier premise, a floor of 1.9 characters per token against a 4,096-token
-window, which real manual chunks break (down to about one character per token: each digit is a
-token), and a body bound taken from the longest body measured, which the chunker now bounds."""
+real manual input measured 3,507 tokens."""
 
 from __future__ import annotations
 
@@ -45,75 +41,43 @@ from rosetta.ingest.chunk import (
 from rosetta.ingest.embed_text import build_embed_text
 from rosetta.ingest.ibm_pdf import TITLE_MAX_CHARS, ParsedDoc
 
-SEPARATOR_LEN = 2  # "\n\n"
-MAX_BODY_CHARS = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + SEPARATOR_LEN
+MAX_BODY_CHARS = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + len("\n\n")
 LABEL_MAX_CHARS = 255  # product, version, doc_id: a path segment or a file stem
-HEADER_MAX_CHARS = 3 * LABEL_MAX_CHARS + 2
 CONTEXT_MAX_CHARS = Settings(_env_file=None).context_max_chars
 EMBED_INPUT_MAX_CHARS = (
-    HEADER_MAX_CHARS + TITLE_MAX_CHARS + HEADING_PATH_MAX_CHARS + CONTEXT_MAX_CHARS + MAX_BODY_CHARS + 4
+    3 * LABEL_MAX_CHARS + 2 + TITLE_MAX_CHARS + HEADING_PATH_MAX_CHARS + CONTEXT_MAX_CHARS + MAX_BODY_CHARS + 4
 )
 END_TOKENS = 1
 EMBED_WINDOW_TOKENS = 8192
 
-# Maximal realistic (not adversarial) header fields, in real manual shapes.
-PRODUCT = "z/OS"
-VERSION = "3.2"
-DOC_ID = "SA23-1380-70"
-TITLE = "z/OS MVS Initialization and Tuning Reference for Sysplex and Parallel Sysplex Environments"
-HEADING_PATH = (
-    "Chapter 1 System parameters > IEASYSxx (system initialization parameters) "
-    "> LFAREA (large frame area) > Syntax and parameter values"
+# Maximal realistic (not adversarial) product, version, doc_id, title and heading path, in real manual shapes.
+HEADER = (
+    "z/OS", "3.2", "SA23-1380-70",
+    "z/OS MVS Initialization and Tuning Reference for Sysplex and Parallel Sysplex Environments",
+    ("Chapter 1 System parameters > IEASYSxx (system initialization parameters) "
+     "> LFAREA (large frame area) > Syntax and parameter values"),
 )
-
-_UNIT = (
+# JCL-like filler, the tokenizer-entropy worst case; no blank lines, so one paragraph.
+DENSE = (
     "IEASYSxx LFAREA=(NNN,K,M),XCFAS=NO,PROGxx=APF ADD DSNAME=SYS1.USER.LINKLST,"
     "VOLUME=VOL123,CSVSYSINFO=YES,ALLOC=(xx),SVC=nnn,GRSCNFxx=CONFLICT,OPI=1,EXIT=01 "
-)
-
-
-def _syntax_dense(length: int) -> str:
-    """JCL-like filler, the tokenizer-entropy worst case; no blank lines, so one paragraph."""
-    repeated = _UNIT * (length // len(_UNIT) + 1)
-    return repeated[:length].rstrip()
-
-
-def _worst_case_pages() -> list[str]:
-    # para1 accumulates alone; para2 at SECTION_MAX_CHARS flushes it and seeds a block of
-    # tail(400) + "\n\n" + para2. The overlap keeps all 400 chars only when a word starts exactly
-    # where the tail starts, so para1 is the longest prefix up to 3,000 chars that puts one there.
-    dense = _syntax_dense(3000)
-    end = next(
-        n for n in range(len(dense), 0, -1)
-        if dense[n - SPLIT_OVERLAP_CHARS - 1] == " " and " " not in (dense[n - SPLIT_OVERLAP_CHARS], dense[n - 1])
-    )
-    return [dense[:end], _syntax_dense(SECTION_MAX_CHARS)]
-
-
-def _worst_case_embed_text() -> tuple[str, str]:
-    pages = _worst_case_pages()
-    parsed = ParsedDoc(
-        path=Path(f"{DOC_ID}.pdf"), sha256="0" * 64, doc_id=DOC_ID, title=TITLE, product=PRODUCT,
-        version=VERSION, vendor="IBM", toc=[[1, "Worst case", 1]], page_count=len(pages),
-    )
-    chunks = make_chunks(parsed, pages, [None] * len(pages))
-    assert chunks, "the worst case must produce chunks"
-
-    longest = max(chunks, key=lambda c: len(c.text))
-    embed_text = build_embed_text(PRODUCT, VERSION, DOC_ID, TITLE, HEADING_PATH, longest.text)
-    return embed_text, longest.text
+) * 25
 
 
 def test_the_worst_case_body_reaches_the_bound_and_its_input_stays_inside_it():
-    """The worst case must actually reach the worst body size, else the bound asserts pass
-    vacuously."""
-    embed_text, body = _worst_case_embed_text()
+    """The worst case must actually reach the worst body size, else the bound asserts pass vacuously. The first
+    paragraph accumulates alone; the second, at SECTION_MAX_CHARS, flushes it and seeds a block of the first's tail,
+    a blank line and itself. The overlap keeps all of the tail only when a word starts exactly where the tail starts."""
+    end = next(n for n in range(3000, 0, -1)
+               if DENSE[n - SPLIT_OVERLAP_CHARS - 1] == " " and " " not in (DENSE[n - SPLIT_OVERLAP_CHARS], DENSE[n - 1]))
+    product, version, doc_id, title, _ = HEADER
+    parsed = ParsedDoc(path=Path(f"{doc_id}.pdf"), sha256="0" * 64, doc_id=doc_id, title=title, product=product,
+                       version=version, vendor="IBM", toc=[[1, "Worst case", 1]], page_count=2)
+    chunks = make_chunks(parsed, [DENSE[:end], DENSE[:SECTION_MAX_CHARS].rstrip()], [None, None])
+    body = max((c.text for c in chunks), key=len)
     assert SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS <= len(body) <= MAX_BODY_CHARS
-    assert len(embed_text) <= EMBED_INPUT_MAX_CHARS
-    with_prefix = build_embed_text(
-        PRODUCT, VERSION, DOC_ID, TITLE, HEADING_PATH, body, context="x" * CONTEXT_MAX_CHARS
-    )
-    assert len(with_prefix) <= EMBED_INPUT_MAX_CHARS
+    for context in (None, "x" * CONTEXT_MAX_CHARS):
+        assert len(build_embed_text(*HEADER, body, context=context)) <= EMBED_INPUT_MAX_CHARS
 
 
 def test_every_part_at_its_bound_makes_the_stated_input_bound_and_ascii_fits_the_window():

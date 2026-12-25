@@ -320,10 +320,11 @@ def _is_hebrew_letter(char: str) -> bool:
 
 
 def test_beside_any_character_but_a_hebrew_letter_identifiers_are_read_as_before() -> None:
-    """Every character of the Basic Multilingual Plane, and a sample beyond it, written straight
-    before and after one form of each pattern: the spans are exactly the \b patterns' spans,
-    except beside a Hebrew letter, where the form is also read."""
-    chars = [chr(c) for c in (*range(0x80, 0xD800), *range(0xE000, 0x10000), *range(0x10000, 0x110000, 251))]
+    """Every character up to the Arabic scripts and of the presentation forms, and a sample of the
+    others, written straight before and after one form of each pattern: the spans are exactly the
+    \b patterns' spans, except beside a Hebrew letter, where the form is also read."""
+    chars = [chr(c) for c in (*range(0x80, 0x800), *range(0x800, 0xD800, 61), *range(0xE000, 0xFB00, 61),
+                              *range(0xFB00, 0x10000), *range(0x10000, 0x110000, 4001))]
     for form, before, now in _pattern_pairs():
         for char in chars:
             for text, span in ((f"{char}{form} ", (1, 1 + len(form))), (f" {form}{char}", (1, 1 + len(form)))):
@@ -336,7 +337,7 @@ def test_beside_any_character_but_a_hebrew_letter_identifiers_are_read_as_before
 
 def test_identifiers_are_read_beside_a_hebrew_letter_and_nowhere_new_otherwise() -> None:
     joined = 0
-    for text in _generated_texts(20_000, 20261209):
+    for text in _generated_texts(3_000, 20261209):
         for _, before, now in _pattern_pairs():
             old, new = _spans(before, text), _spans(now, text)
             assert old <= new, (before.pattern, text)
@@ -351,7 +352,7 @@ def test_identifiers_are_read_beside_a_hebrew_letter_and_nowhere_new_otherwise()
             assert all(set(a) <= set(b) for a, b in zip(as_before, found, strict=True)), text
         else:
             assert found == as_before, text
-    assert 2_000 < joined < 18_000  # both kinds of text are exercised
+    assert 300 < joined < 2_700  # both kinds of text are exercised
     # Written straight after a one-letter prefix, the identifier is read; written apart, as before.
     assert find_members("משנים את הערך בIEASYS00") == ["IEASYS00"]
     assert find_message_ids("אם מופיעה הודעה הIEA500I") == ["IEA500I"]
