@@ -7,6 +7,7 @@ owner file provides; an added item needs only a snapshot refresh.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -29,6 +30,33 @@ TASK_STUB = ('  pipeline:\n'
              '      - \'echo "airgap:pipeline was renamed: use airgap:run" >&2; exit 1\'\n'
              '\n'
              '  run:\n')
+
+
+# Files of the surface that the values mapper and the Qdrant overrides do not read.
+_NO_CHART_VALUE = {surface.EXAMPLE, surface.ADR_DIR, surface.IMPORT_SCRIPT, surface.GAP_RELEASE,
+                   surface.RELEASE_NOTES, surface.SNAPSHOT, Path("Taskfile.yml"), Path("taskfiles")}
+_CHART_VALUES: dict[str, list[str]] = {}
+
+
+@pytest.fixture(autouse=True)
+def chart_values_once(monkeypatch):
+    """The chart values are derived once for each content of the files they come from (four process starts)."""
+    derive = surface.chart_values
+
+    def chart_values(root: Path) -> list[str]:
+        read = hashlib.sha256()
+        for path in (root / relative for relative in surface.INPUTS if relative not in _NO_CHART_VALUE):
+            for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
+                name = file.relative_to(root)
+                if file.is_file() and "__pycache__" not in file.parts and (
+                        file.suffix != ".sh" or name == surface.QDRANT_OVERRIDES):
+                    read.update(f"{name}:{hashlib.sha256(file.read_bytes()).hexdigest()}\n".encode())
+        key = read.hexdigest()
+        if key not in _CHART_VALUES:
+            _CHART_VALUES[key] = derive(root)
+        return list(_CHART_VALUES[key])
+
+    monkeypatch.setattr(surface, "chart_values", chart_values)
 
 
 def test_snapshot_equals_the_surface_derived_from_the_code():
