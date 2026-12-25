@@ -3303,67 +3303,814 @@ failed, empty and cut-short reads ended with `STOP`. The cluster steps are not r
 <a id="docs-front-end"></a>
 ## Docs front end: Open WebUI (ADR-0007)
 
-**Naming.** *Rosetta* is the project's one name
-([ADR-0024](adr/0024-one-name-rosetta.md)): the Open WebUI model users pick, the Route host
-(suggested example `rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name, the
-user docs, the Python package, the chart, the images and the operations CLI. Identifiers stored or read
-outside one release keep their former names, among them the Pipe (Function) ID
-`mainframe_rag_docs`, the Helm release name, the namespace default and the bundle file name;
-ADR-0024 lists each with its reason. Open WebUI's own
-branding stays unmodified (ADR-0007 L1).
+This section is for whoever switches on, runs, upgrades or removes the web pages where people ask Rosetta:
+[switching on](#switching-the-pages-on), [sign-in](#sign-in), [answer levels](#the-three-answer-levels),
+[chats](#chats), [model keys](#caller-model-keys), [answer settings](#answer-settings), [live
+tools](#live-tools) with their [further settings](#further-settings-of-the-live-tools), [running and
+removing](#running-upgrading-and-removing), [proxy and prompts](#proxy-admin-key-and-shared-prompts).
 
-Open WebUI is the main docs platform and is **on by default**
-(ADR-0008), the only front end: there is no UI fallback (ADR-0018). It is a front end for the docs corpus and a
-client of the agent: its only models are the repository docs Pipe's three answer levels
-over `/v1/chat` ([answer levels](#owui-answer-levels)). It
-holds no gateway key and no model connection (unless a team tool is enabled:
-[Splunk gateway](#splunk-gateway-deploy), [GitLab gateway](#gitlab-gateway-deploy)), and it does no retrieval of its own. The image pin
-is recorded in `images.txt`; the 2026-10-24 Kind trials are interim and partial
-(runs 1-2 of the Kind qualification, not a clean pass; open residuals are listed
-in the trial records), and every pin import re-runs the ADR-0007 conditions
-(ADR-0008 item 2). The environment variable
-names, uvicorn TLS arguments, Functions API used by the Pipe installer and chat table layout
-used by the purge are those of the pinned v0.13.4 build (re-read for that pin; the tables the purge
-reads did not change from v0.12.3). The `openwebui` container also sets `ORT_DISABLE_TELEMETRY=1`,
-unconditionally: it is onnxruntime's opt-out from usage telemetry, set because the image carries its
-own Python packages and whether its onnxruntime loads, and at which version, has not been inspected
-(the init container and the purge sidecar on that image run repository scripts that import neither).
+Open WebUI is the only front end and is on by default. Its models are the agent's three [answer
+levels](#owui-answer-levels); it searches nothing itself and holds a model key only for a Team model
+([Splunk](#splunk-gateway-deploy), [GitLab](#gitlab-gateway-deploy)). Users, groups, model rows and chats stay
+in its database. Any other setting changed in its admin pages lasts until the next restart.
 
-**Enabling it at a site (default).** A site that does nothing gets Open WebUI, so the deploy
-refuses until the site supplies every required input. Both layers refuse before any cluster change:
+People see one name, *Rosetta*: use it for the host name and the sign-in client too. Stored identifiers keep
+older names, such as the Function id `mainframe_rag_docs` ([ADR-0024](adr/0024-one-name-rosetta.md)). Leave Open
+WebUI's own name, logo and theme unchanged: its licence allows others only with written permission.
 
-- `airgap.env` layer (`validate.sh`, `map_values.py`): refuses with one fixed message that names the
-  missing keys (never values), from `OPENWEBUI_SECRET`, `OPENWEBUI_HOST`,
-  `OPENWEBUI_OIDC_PROVIDER_URL`, `OPENWEBUI_OIDC_CLIENT_ID`, `OPENWEBUI_OIDC_ALLOWED_ROLES`,
-  `OPENWEBUI_OIDC_ADMIN_ROLES`, `OPENWEBUI_IDP_EGRESS_CIDRS`, and
-  names the opt-out `OPENWEBUI_ENABLED=false`. `ROUTE_DESTINATION_CA_FILE` is not an operator input on
-  the live path (deploy fetches the service CA); only a dry-run render of the Route needs it.
-- Chart layer (direct `helm template/upgrade`): the same eight inputs as chart values
-  (`openwebui.secretName`, `host`, `oidc.providerUrl`, `oidc.clientId`, `oidc.allowedRoles`,
-  `oidc.adminRoles`, `idpEgress.cidrs`, `route.destinationCA`); the render fails with a fixed message
-  naming the missing values and `--set openwebui.enabled=false`. The schema also refuses an absent or null `oidc.groupClaim`, `oidc.rolesClaim` and `idpEgress.port`
-  (a null port would otherwise render an egress rule open to all TCP ports). A half-configured Open WebUI is
-  never rendered, and there is no placeholder host or local-login fallback.
-- Opt out: `OPENWEBUI_ENABLED=false` in `airgap.env` (the mapper writes `openwebui.enabled: false`)
-  or `--set openwebui.enabled=false`. The opt-out render is byte-identical to a chart without Open
-  WebUI (tested).
-- Test inputs: `charts/rosetta/ci/openwebui-site-values.yaml` holds obviously fake values
-  (`example.invalid`, TEST-NET CIDR) for lint and render tests, `artifacts:app-helm-*` and the
-  `airgap:dryrun` stand-ins (with `openwebui-route-ca.pem` as the route CA). Never use them at a site.
+### Switching the pages on
+
+**Enabling it at a site (default).** Set these keys in `airgap.env`. While one is missing, `airgap:validate` and
+`airgap:deploy` stop before any change and name it.
+
+| Key | What goes in |
+|---|---|
+| `OPENWEBUI_SECRET` | Name of the Secret of step 2 below |
+| `OPENWEBUI_HOST` | Host name of the pages, for example `rosetta.apps.<cluster-domain>` |
+| `OPENWEBUI_OIDC_PROVIDER_URL` | The identity provider's discovery address, `https://<idp>/.well-known/openid-configuration` |
+| `OPENWEBUI_OIDC_CLIENT_ID` | Client id from the identity team |
+| `OPENWEBUI_OIDC_ALLOWED_ROLES` | Roles that may sign in, separated by commas without blanks |
+| `OPENWEBUI_OIDC_ADMIN_ROLES` | Roles that become Open WebUI admins, in the same form |
+| `OPENWEBUI_IDP_EGRESS_CIDRS` | IPv4 ranges of the provider (port `OPENWEBUI_IDP_EGRESS_PORT`, 443). Beside them the pod reaches only the agent, DNS and what a Team model needs |
+
+- The cluster needs OpenShift's Route API and a network plugin that enforces NetworkPolicy: only the policy
+  keeps the pod from reaching other systems.
+- Never put a second Route in front of the Service `rag-openwebui`, not even while the pages are off. The deploy
+  refuses while one exists.
+- `OPENWEBUI_STORAGE_SIZE` (10Gi) is the size of the claim `rag-openwebui-data` with the accounts and chats.
+- `OPENWEBUI_ENABLED=false` installs Rosetta without the pages.
+
+**Upgrade consequence for existing sites.** Without `OPENWEBUI_*` keys the next `airgap:validate` fails before
+any change and the running release stays. Supply the keys and the Secret, or set `OPENWEBUI_ENABLED=false`.
+
+**CA of the identity provider.** When an enterprise CA issued the provider's certificate, set
+`OPENWEBUI_IDP_CA_FILE` to a PEM file with that CA (root and intermediates); without it nobody can sign in. With
+a Team gateway on and `GATEWAY_CA_CONFIGMAP` set, put the CA into that bundle instead and leave this key unset.
+
+**Site procedure.**
+
+1. *Image.* The bundle brings the images of Open WebUI and its proxy; validate and deploy refuse one without
+   them. For the maker of the release: build from `images/openwebui/Containerfile` on the connected side, push,
+   and record the digest in `images.txt` before packing.
+2. *Secret.* Create it with `webui-secret-key` (`openssl rand -hex 32`) and `oidc-client-secret`.
+   `airgap.env.example` has the command.
+3. *Keys and deploy.* Set the keys above and run `sh scripts/tools/run-task.sh airgap:deploy`. The first start
+   prepares the database and may take some minutes.
+4. *First admin.* A member of an admin role signs in once, creates an API key in Open WebUI and adds it to the
+   Secret as `admin-api-key`. Run `airgap:deploy` again: it installs the docs Pipe (the Function that joins the
+   pages to the agent), the [shared prompts](#owui-shared-prompts) and the rating buttons. Until then it prints
+   `docs Pipe NOT installed`: a new site offers no model, and an upgraded one goes on with its old Pipe, whose
+   chats may be [missing from the feedback store](agent.md#temporary-chats).
+5. *Grants.* Give the group of your users read access to the three models: steps 1, 2, 5 and 6 of [the model
+   rows](#owui-model-rows). Then sign in as an ordinary user and ask one question: citations show as source
+   chips.
+
+**Ratings.** "Good answer" and "Bad answer" stand under each answer while `FEEDBACK_ENABLED` is on.
+`OPENWEBUI_RATINGS_ENABLED=false` leaves them out; `true` needs the feedback store. The deploy prints
+`rating Action installed` or `rating Action removed` ([contract](agent.md#openwebui-ratings)).
+
+### Sign-in
+
+**What the identity team registers.** One confidential OIDC client (AD FS, or Keycloak in front of it); the team
+gives you what the keys above ask for. There is no local login. Every claim must be in the **ID token**: Open
+WebUI asks userinfo only when the e-mail or the name is missing there, and then userinfo wins.
+
+| What | Value or key (default) | Note |
+|---|---|---|
+| Redirect URI | `https://<OPENWEBUI_HOST>/oauth/oidc/callback` | Exactly this address |
+| Client secret | data key `oidc-client-secret` | In the Secret, never in `airgap.env` |
+| Scopes | `OPENWEBUI_OIDC_SCOPES` (`openid email profile groups offline_access`) | The provider must permit each. Without a refresh token (`offline_access`) Open WebUI drops the provider's session near the token's expiry |
+| E-mail | `OPENWEBUI_OIDC_EMAIL_CLAIM` (`email`) | Without it the sign-in is refused (HTTP 400) |
+| Name | `OPENWEBUI_OIDC_USERNAME_CLAIM` (`name`) | Without it the e-mail is shown |
+| Groups | `OPENWEBUI_OIDC_GROUP_CLAIM` (`groups`) | Names, not SIDs (Keycloak: full group path off), read at every sign-in. A list, or one text split at `;` |
+| Roles | `OPENWEBUI_OIDC_ROLES_CLAIM` (`roles`) | A list, or one text split at `,` |
+
+- The provider gives **every** user the role `signed-in` beside the others: when the claim is missing Open WebUI
+  keeps the stored role, so a removed admin would stay admin. Neither role list may hold `signed-in` or `*`. A
+  provider without fixed values uses the [variant](#adfs-ldap-only-rule-form).
+- Keep the admin group small: an admin can read every chat through the database or a Function.
+
+**What a sign-in does.** An admin role makes the user an admin; an allowed role alone an ordinary user, also a
+former admin. With neither the sign-in is refused: the browser returns to `/auth?error=...` without a session.
+With no roles claim at all a returning user keeps the stored role and a new one waits as `pending`.
+
+**Revocation window.** A change at the provider counts at the next sign-in; an open session lasts up to 8 hours.
+To end it at once: Admin > Users, edit the user, "Sign out all devices". The account's API keys stay active and
+a refused sign-in leaves the stored role as it was, so demote or delete the account too; that counts from its
+next request. When the account made the installer's `admin-api-key`, replace that key.
+
+**Register Open WebUI with AD FS** (2016 or later). *(confirm)* marks behaviour of AD FS to check on the test
+client.
+
+1. *Client.* Create an application group with a server application (confidential, generated secret) and a Web
+   API whose identifier is the client id *(confirm)*: one for production, `rosetta`, and one to test with,
+   `rosetta-test`.
+2. *Scopes.* Permit `openid`, `profile`, `email` and `allatclaims`, and set
+   `OPENWEBUI_OIDC_SCOPES='openid profile email allatclaims'`. Only `allatclaims` brings the claims of your
+   rules into the ID token *(confirm)*. `groups` is no AD FS scope. Add `offline_access` only when AD FS accepts
+   it and returns a refresh token *(confirm)*.
+3. *Claim rules* on the Web API. The outgoing claim type is the plain name *(confirm)*:
+   - `upn` from the LDAP attribute User-Principal-Name, with `OPENWEBUI_OIDC_EMAIL_CLAIM=upn` (AD FS sends no
+     `email` without a rule);
+   - `name` from Display-Name, and `groups` from Token-Groups - Unqualified Names;
+   - `roles` for everybody, a custom rule: `=> issue(Type = "roles", Value = "signed-in");`
+   - `roles` for one AD group each, "Send Group Membership as a Claim" with a value of the allowed list
+     (`docs-user`) or of the admin list (`docs-admin`).
+4. *CA.* Export the one that issued the AD FS certificate as PEM, for `OPENWEBUI_IDP_CA_FILE`.
+5. *Egress.* `OPENWEBUI_IDP_EGRESS_CIDRS` takes the IPv4 addresses that `<adfs-host>` has from inside the
+   cluster.
+6. *Verify.* From the bastion fetch `https://<adfs-host>/adfs/.well-known/openid-configuration` with
+   `--cacert <ca.pem>`: `scopes_supported` must hold `allatclaims`. This address is
+   `OPENWEBUI_OIDC_PROVIDER_URL`. Run the [claims check](#adfs-claims-check), deploy, then sign in with three
+   test accounts:
+   - one in an allowed role and in one docs group that you made in Open WebUI first: listed with its UPN, role
+     `user`, member of the group;
+   - one without any role group: refused;
+   - an admin taken out of the admin group but left in the user group: `user` after the next sign-in.
+
+<a id="adfs-ldap-only-rule-form"></a>
+**Variant: a rule form that offers only LDAP attributes.** Neither `signed-in` nor role values can then be
+issued, so the groups serve as roles. Step 3 becomes:
+
+- *Rules:* User-Principal-Name to `upn`, Display-Name to `name`, and the **domain-qualified** group query
+  (`tokenGroups(domainQualifiedName)`, values `DOMAIN\group`) to `groups`.
+- *Keys:* `OPENWEBUI_OIDC_ROLES_CLAIM` is the group claim's name. Both role lists hold AD group names, in the
+  exact case of the token and in single quotes: `OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\docs-admins'`.
+- *Bare names* (the unqualified query) only when the identity team confirms in writing that the forest has one
+  domain and no trusts: elsewhere a group of the same name in another domain would make its members admins.
+- A user in neither docs group is still refused, because this query always brings the user's primary group. Keep
+  it.
+
+<a id="user-group-names"></a>
+**Groups that permit something** ([user groups](agent.md#user-groups), [live tools](#tool-groups)), with either
+form of the rules:
+
+- *Names.* The name in your settings must be exactly the group's name in Open WebUI, which must be the claim's
+  value. Use domain-qualified names, in single quotes, where the forest has several domains or a trust.
+- *Condition.* The provider must always send at least one group: with a missing or empty claim a returning user
+  keeps every stored group, also lost ones. AD FS meets this through the primary group; another provider needs a
+  rule that adds a fixed value.
+- *Prove it* before the first group permits anything and after each change of the rules: with a test account in
+  the group, sign in and see the group under Admin > Users; take the account out at the provider, sign out and
+  in, and see it gone.
+- *Cut access at once.* Take the person out of the group at the provider first, or the next sign-in adds it
+  back. Then an admin takes them out of the group in Open WebUI, which counts from their next question, and ends
+  their sessions.
+
+**Sign-out** ends that browser's session; whether AD FS ends its own is *(confirm)*. **Token size:** sign-out
+sends the whole ID token, with all groups, in the address of the provider's logout page, and AD FS by default
+takes 16384 bytes. Above 8000, where the claims check warns, test it. The Rosetta session ends in any case, so
+do not shorten the group claim. **The pod's log** names all groups of a user whose sign-in is refused.
+
+### The three answer levels
+
+<a id="owui-answer-depth"></a><a id="owui-answer-levels"></a>
+The picker always holds three Rosetta entries: Low, Medium (for new chats) and High. You set what a level means
+in [the `levels` block](#answer-levels); the [agent contract](agent.md#answer-levels) says what it does. All
+share the request deadline (270 s as shipped), so a long answer at High may end with the fixed deadline text.
+
+- *Grants.* A model shows only to a group with a read grant on it: grant all three. Whoever had only an entry
+  that is gone (research, tool research, State of play, a further model) sees no Rosetta model until then.
+- *Chats of an entry that is gone* go on with the default model. "Continue response" on an old answer does
+  nothing: send a new message. A tab left open during the upgrade says "Model not selected" or "Model not found"
+  until it is loaded again. API callers must use the three ids.
+- *Team models* are made by hand and no deploy removes one ([ADR-0010](adr/0010-team-tools-on-open-webui.md)).
+  In the list of models the three dots offer *Hide Model* and *Show Model*, which keep settings and grants;
+  *Delete* in Workspace → Models removes the row and its grants, never a chat. Never turn off or delete one of
+  the three levels: its row comes back without grants.
+- *Going back* to an earlier release brings its own entries back. Names given by hand stay until an admin
+  changes them.
+
+<a id="owui-model-rows"></a>
+**Once after an upgrade: rename the three models by hand.** Open WebUI shows the name in its own row of a model,
+and the deploy may not change that row; it prints a line that points here. A new site needs only steps 1, 2, 5
+and 6.
+
+| Model id | Name | Description | Earlier name |
+|---|---|---|---|
+| `mainframe_rag_docs.quick` | Rosetta – Low | For simple questions. | Rosetta – quick |
+| `mainframe_rag_docs.standard` | Rosetta – Medium | For most questions. | Rosetta |
+| `mainframe_rag_docs.thorough` | Rosetta – High | For hard questions. Takes longer. | Rosetta – thorough |
+
+1. Sign in as an admin (the labels are those of the English pages). Click your picture at the bottom left, then
+   **Settings**; under **Admin** and **AI** click **Models** (address `/admin/settings/models`).
+2. Click the pencil (**Edit**) in the row of the first model. Its id stands in grey under the name.
+3. Click the name and type the one from the table.
+4. Click the line **Description**. When it says *Custom* at the right, type the text in the field below it.
+5. Click **Access** at the top right. The group of your users must stand there with **READ**; if not, **Add
+   Access**, tick the group, **Add**. Close the window.
+6. Click **Save & Update** at the bottom right: "Model updated successfully" appears.
+7. Do steps 2 to 6 for the other two models.
+8. Optional, once you are sure not to go back: click **Available** (right of the search field), choose
+   **Unavailable**, and delete (three dots, **Delete**, **Delete**) only "Rosetta – research", "Rosetta – tool
+   research", "State of play" and "Rosetta – " with the name of a further model. Nobody but admins sees these
+   rows.
+9. Load the page again as an ordinary user: the picker shows exactly the three.
+
+### Chats
+
+**Retention.** `OPENWEBUI_RETENTION_DAYS` (1 to 3650, default 30) is how long a chat stays after its last
+change. Every hour the container `chat-purge` removes older ones with their share links and files, and old
+unused folders, from the volume's files too.
+
+- Each run logs one line: `chat purge ok: ...` or `chat purge FAILED (<code>); consecutive failures N`. A failed
+  run is repeated after 5 minutes. When the tables look unknown nothing is deleted.
+- `.mainframe-rag-purge.json` on the claim holds `consecutive_failures`, `total_failures` and `last_success`.
+  Alert when the first is above 0 for more than a day.
+- Backups of `rag-openwebui-data` hold chat text. Keep them inside the enterprise, at most for the window plus
+  one backup cycle.
+
+**Share links and temporary chats.** Three chart values under `openwebui.chats`, all off, without an
+`airgap.env` key. They are defaults: an admin can permit more to a group in Open WebUI, links that open without
+sign-in included.
+
+| Value | What it does |
+|---|---|
+| `share` | Users may share a chat as a link that opens after sign-in, for those the owner names: a copy or, in "continue" mode, the live chat to write in. Not while a live tool is [for only some users](#tool-groups) |
+| `shareWithAllUsers` | The owner may open the link to every signed-in user |
+| `temporaryEnforced` | Users who are no admins can start only temporary chats. Saved ones go on until the purge. The feedback store stays almost empty ([contract](agent.md#temporary-chats)) |
+
+A temporary chat is never saved, and a restart of the pod ends every open one. To enforce them for one group
+only, set that group's permission in Open WebUI instead.
+
+<a id="owui-chat-images"></a>
+**Pasted images.** Off, the browser refuses a pasted picture. With `CHAT_IMAGES_ENABLED=true` a user can paste
+one into a **temporary** chat: the reasoning model reads it, nothing is stored, and a banner tells users
+([contract](agent.md#chat-images)). A paste in a saved chat still gets Open WebUI's "no permission to upload"
+message. Turn it on in this order:
+
+1. Check that the model behind your gateway reads pictures:
+
+   ```sh
+   oc -n "$NAMESPACE" exec deploy/rag-agent -c agent -- \
+     python3 /app/scripts/probe_gateway.py --probe-image
+   ```
+
+   `PASS` (exit 0): it read the digits drawn. `FAIL` names the reason: `not-configured`, `unreachable`,
+   `refused <status>`, `no-reply` or `accepted-but-not-read` (it answered without the picture). For `no-reply`
+   with `finish_reason` `length` raise `--max-tokens` (1024).
+2. When the printed `image_tokens` is above `LLM_IMAGE_TOKEN_RESERVE` (256 to 65536, default 6144), set that key
+   to the figure, rounded up.
+3. Set `CHAT_IMAGES_ENABLED=true` and deploy. Remove the line and deploy to go back.
+
+The browser takes 3 pictures of 5 MB in a message and scales them to 2048 pixels. The agent's limits are
+`CHAT_IMAGE_MAX_BYTES` (1024 to 20971520, default 5242880), `CHAT_IMAGE_MAX_COUNT` (1 to 8, default 3) and
+`CHAT_IMAGE_MAX_PIXELS` (4096 to 33554432, default 4194304): a lower value refuses more, a higher one helps only
+callers of the API. The proxy keeps up to 55 MB of a chat's pictures on the node's disk until the answer ends.
+
+<a id="caller-model-keys"></a>
+### Model keys of users and departments (proposed)
+
+Off by default. With `CALLER_MODEL_KEYS_ENABLED=true` every question uses the user's own LiteLLM key, else their
+department's, never the site's. A user with neither is told how to enter one
+([contract](agent.md#caller-model-keys), [ADR-0026](adr/0026-callers-model-key.md)). It needs Open WebUI and
+OpenShift's service CA. Before you turn it on:
+
+- `LLM_BASE_URL` (or `GATEWAY_BASE_URL`) must begin with `https://`, with `GATEWAY_CA_CONFIGMAP` for a site CA,
+  because the keys cross the network. No key lifts this rule.
+- In LiteLLM give every key a budget, an expiry and the Rosetta model: the key alone decides what its holder may
+  use.
+- Back up `webui-secret-key` with Open WebUI's database, whose stored keys it decrypts. When it changes, users
+  must enter their keys again and the Pipe's own settings return to their defaults.
+- For department keys, prove the [group condition](#user-group-names) and create the Secret
+  `rag-group-statement` ([how](#tool-groups)).
+
+**Department keys.** Create the Secret with one data key for each department,
+`oc create secret generic rag-department-keys --from-file=storage=./storage.key`, and map the groups in single
+quotes: `DEPARTMENT_KEY_GROUPS='CORP\storage-team=storage,CORP\network=network'` (at most 12 pairs; a user in
+two groups gets the first). A replaced key is used within minutes, without a restart. A new department also
+needs its pair and a deploy. A renamed group matches nobody until its pair follows.
+
+**A user's own key.** In a chat: Controls, Valves, Functions, Rosetta, field *Model Key*, save. This needs Open
+WebUI's permissions for chat controls and chat valves, on by default. An empty field brings the department's key
+back. A key that LiteLLM refuses is reported to the user, not replaced by another.
+
+**The agent's certificate.** After the platform has renewed it, run `oc rollout restart deployment/rag-agent`
+before the old one expires; past that, every question ends with the "could not be reached" text.
+
+**What keeps the site's key:** Team models, titles and tags, the scheduled evaluation, `airgap:qualify-tools`,
+search and ingest. A client that asks the agent directly gets `model_key_missing`. Everybody sees the same
+models; whoever picks one that their key does not allow is told so.
+
+**Back out.** Remove both keys and deploy, also before going back to an earlier release. To end the use of
+stored keys for certain, revoke them in LiteLLM. Delete the Secret `rag-department-keys` by hand.
+
+### Answer settings
+
+Each of these changes how answers are made and is a [site tunable](#site-tunables) of the agent, off unless a
+default is given. None has been measured with your model: ask the same questions before and after a change.
+`oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep <KEY>` shows the value in use. To go back, remove the
+line and deploy; answers already in chats stay. With a [models file](#models-file) a key that has a field there
+is set in that field, for each model, and is refused in `airgap.env`.
+
+<a id="owui-research-mode"></a>
+**Research mode.** `RESEARCH_MODE_ENABLED=true`. At High, when no live tool is used, the model may search again
+for what the first search missed ([contract](agent.md#research-mode)); the status then says "Searched the
+documentation N times". It costs at least one model call before the first word. A site that lists only
+`manuals_search` among its [live tools](#owui-tool-research) gets its further searches from here.
+
+| Key | Values (default) | What it sets |
+|---|---|---|
+| `RESEARCH_MAX_ROUNDS` | 1 to 6 (2) | Planning calls, each with at most one search |
+| `RESEARCH_MAX_SEARCHES` | 1 to 7 (3) | Searches, the first included |
+| `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 (16) | Excerpts that a planning call sees |
+| `RESEARCH_PLAN_EXCERPT_CHARS` | 100 to 4000 (2000) | Characters of each |
+| `RESEARCH_STAGE_BUDGET_S` | 1 to 900 (30) | Seconds for planning and searching. At the shipped deadline of 270 s keep it below 180, with reranking below 175 |
+| <a id="research-select"></a>`RESEARCH_SELECT_ENABLED` | `true`, `false` (`false`) | Keeps the selection of `ANSWER_SELECT_ENABLED` at High; its model call spends the stage budget |
+
+<a id="research-packed-cap"></a>
+**Most excerpts after further searches.** `RESEARCH_MAX_PACKED_EXCERPTS` (1 to 256, default 24) counts the first
+search's excerpts, which always stay, and those that research mode or `manuals_search` adds: beside
+`ANSWER_HIT_LIMIT` 16 there is room for 8. Research mode needs it above that limit. Try 32. What the model's
+window cannot hold is cut from the end (`evidence_omitted`). A live-tool answer says
+`(excerpts found: N, added: M, in the answer: K)`: while K is below M a higher value brings nothing.
+
+<a id="state-of-play"></a>
+**State of play.** `STATE_OF_PLAY_ENABLED=true`. A user who sends `State of play` alone gets a draft of where
+that chat stands, made from the chat only ([contract](agent.md#state-of-play)). Nothing on the screen offers it,
+so tell your users. `STATE_OF_PLAY_MAX_TOKENS` (200 to 4000, default 900) limits its length.
+
+A chat with a live reading is refused. `STATE_OF_PLAY_ZOS_STRIP_ENABLED=true` (proposed) admits chats with z/OS
+readings: each answer that read is replaced by a line that says what was read and when. Text that a later answer
+quoted stays and can reach the draft, so turn it on only while everybody who reads the team's repository may
+read every permitted library ([ADR-0012](adr/0012-zos-dataset-read-pilot.md)).
+
+<a id="identifier-lookups"></a>
+**Lookups for a long pasted message.** `IDENTIFIER_LOOKUPS_ENABLED=true`. A message of more than 2,000
+characters, such as a job log, gets one exact lookup for each identifier in it, without a further model call.
+The answer opens with a line such as
+`No supplied excerpt has an entry for: IEASYS00, DFS058I. Not checked (too many identifiers or out of time): 12.`
+An entry under a family form (`IEASYSxx`) does not count as one ([contract](agent.md#long-messages)).
+
+| Key | Values (default) | What it sets |
+|---|---|---|
+| `IDENTIFIER_LOOKUPS_MAX` | 1 to 64 (24) | Lookups for one message |
+| `IDENTIFIER_LOOKUPS_CONCURRENCY` | 1 to 16 (4) | Lookups at the same time |
+| `IDENTIFIER_LOOKUPS_BUDGET_S` | 1 to 60 (10) | Seconds before the answer goes on without the rest. Keep it well below `REQUEST_DEADLINE_S` |
+| `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` | 1 to 64 (32) | Excerpts in all, those of the search included |
+
+<a id="currency-line"></a>
+**The currency line.** `ANSWER_CURRENCY_LINE_ENABLED=true`. Under an answer that cites documents with the
+unified form's header stands one line for each, such as ``Document SITE-PROC-BACKUP-2026: version `3.2`, owner
+`Storage team`, status `current`.`` ([contract](agent.md#the-currency-line)). It costs nothing and is only as
+good as the header: run the book check before ingest ([install and ops](install_and_ops.md), "The site book
+check").
+
+<a id="script-places"></a>
+**Own guidance and scripts for a new script.** `ANSWER_SCRIPT_PLACES_ENABLED=true`, with
+`ANSWER_CODING_MODE_ENABLED` on. "Write a JCL job that ..." gets up to two sections of your guidance
+(`house/guidance/<date>/`), a whole [approved script](install_and_ops.md#approved-scripts) close to the request
+and a manual example in place of its last excerpts ([contract](agent.md#script-places)); the response counts
+them (`script_guidance`, `script_shelf`, `script_example`). The model keeps the script's structure: put in only
+what a reviewer accepts. Users begin with "Write a ..." and name one language.
+`approved script not placed (<reason>)` in the log: make and ingest that document again.
+
+<a id="script-check"></a>
+**The form check of scripts.** `ANSWER_SCRIPT_CHECK_ENABLED=true`, with `ANSWER_CODING_MODE_ENABLED` on. JCL,
+REXX, HLASM and C in an answer are checked for columns, names, quotes and pairs (DO, END), and a section at the
+end lists what was found in which line ([contract](agent.md#script-check)). Nothing is changed, compiled or run:
+every script still needs a review. "Fix the script" hands the findings to the model. Try it on a script that
+works today: a finding there is a false alarm; report it.
+
+<a id="excerpt-numbers"></a>
+**Excerpt numbers in the text.** `ANSWER_EXCERPT_NUMBERS_ENABLED=true`. The model puts the excerpt's number
+after each statement: `[#3]`, or `[17: not a supplied excerpt]` when there is none
+([contract](agent.md#excerpt-numbers)). Nobody checks that the excerpt supports the statement. When you try it,
+look whether each number leads to the right page and every answer still ends in its `Citations:` list; without
+the list it is an unverified draft. [What an evaluation cannot show](eval.md#excerpt-number-arm).
+
+<a id="selection-by-need"></a>
+**Selection by need.** `ANSWER_SELECT_BY_NEED_ENABLED=true`, with `ANSWER_SELECT_ENABLED` on. The selection call
+lists what the question needs and picks excerpts for each need, so a question with several parts is answered
+from fewer excerpts that cover each part ([contract](agent.md#selection-by-need)). It adds no model call.
+
+Try it with about 20 real questions that name no message or member, half of them with several parts, some in
+Hebrew. In the responses `select_needs` should be 2 or more for several parts (0: the model ignored the form),
+`select_needs_empty` above 0 only for a part that the manuals lack, `select_fallback` no more frequent,
+`prompt_tokens` lower. Keep it only when no answer lost a part.
+`SITE_EVAL_ARMS=ANSWER_SELECT_BY_NEED_ENABLED:true` shows losses, not the gain: [generated
+questions](eval.md#scheduled-evaluation-at-a-site) mostly have one need. `ANSWER_SELECT_CANDIDATES=100` is worth
+trying too, one key at a time.
+
+<a id="read-whole"></a>
+**Read whole.** `READ_WHOLE_ENABLED=true`. When a hit comes from a Markdown or plain-text document or from a
+member of a converted library, the prompt gets all of it, which the model takes longer to read; manual sections
+are not read whole. The answer opens with a line such as
+`Documents read whole: 1 of 3; too long: 1; not read in time: 0; not found or incomplete: 1.`
+([contract](agent.md#read-whole)). The index must come from a release that marks text documents.
+
+| Key | Values (default) | What it sets |
+|---|---|---|
+| `READ_WHOLE_TOKEN_BUDGET` | 1024 to 786432 (65536) | Prompt tokens for all of them. Keep it well below `LLM_MAX_MODEL_LEN` |
+| `READ_WHOLE_MAX_DOCUMENTS` | 1 to 16 (4) | Documents tried for one answer |
+| `READ_WHOLE_MAX_CHUNKS` | 1 to 1024 (256) | Chunks of one document; a longer one is not read whole |
+| `READ_WHOLE_PAGE_SIZE` | 8 to 256 (64) | Chunks in one Qdrant request |
+| `READ_WHOLE_BUDGET_S` | 1 to 60 (10) | Seconds before the answer starts, never more than half of the time that the request has left |
+| `READ_WHOLE_LIBRARIES` | up to 64 document ids (none) | The `--name` values of libraries converted with `text_to_pdf library`. One that is not listed is read as a manual |
+| `READ_WHOLE_COMPANIONS` | up to 16 names (none) | Read beside a whole member: `DOC_ID` or `LIBRARY(MEMBER)`, for example the members that define system symbols. Single quotes around the list |
+
+Set the values first, with `READ_WHOLE_ENABLED` unset, and deploy: answers do not change. Then probe one long
+procedure from the operator host, and turn it on when that passes:
+
+```sh
+DOCUMENT=<doc id> [MEMBER=<MEMBER>] sh scripts/airgap/read_whole_probe.sh
+sh scripts/tools/run-task.sh airgap:read-whole-probe DOCUMENT=<doc id> [MEMBER=<MEMBER>]
+```
+
+Both do the same: they ask one fixed question, change nothing and print counts and times, no text: `read_whole`,
+`chunks_stored` and `chunks_packed` of the document, `companions_read`, `companion_chunks`, `prompt_tokens`,
+`stage_ms`, `first_token_ms`, `total_ms`, `finish`. Exit 0: read whole and answered; 1: not; 2: name refused; 3:
+error.
+
+<a id="document-front"></a>
+**The front of a named manual.** `ANSWER_DOCUMENT_FRONT_CHUNKS` (0 to 128, default 0, off). A question that
+names one manual by its number and nothing inside it ("What does SC99-0001 cover?") also gets the manual's first
+chunks. Try 20, about 20,000 prompt tokens; they take only what room is left. It needs an index with the
+[reading position](ingest.md#reading-position). `front_added` in the response counts them; at 0 the trace says
+why in `rag.document_front_reason` ([contract](agent.md#document-front)). `SITE_EVAL_ARMS` cannot measure it.
+
+<a id="not-filed"></a>
+**Not filed.** `ANSWER_NOT_FILED_ENABLED=true`. An answer about a message, completion code or manual number that
+no page documents opens with a line such as `Not in the indexed manuals: IEF999X.`, and the model is told not to
+explain it ([contract](agent.md#not-filed)). Only your ingested manuals lack it; the message may exist. It costs
+up to three Qdrant requests and 2 s. Check some named identifiers by hand: one that is in the manuals is a
+defect. Completion codes seldom get a line.
+
+<a id="near-passages"></a>
+**Near passages.** `ANSWER_NEAR_TOKENS` (0 to 32000, default 0, off). Passages at most 8 places from a hit that
+are close to the question join the prompt, up to this many tokens ([contract](agent.md#near-passages)). Try 6000
+with questions whose answer goes on past the passage found. It needs the [reading
+position](ingest.md#reading-position) and excludes the reading window. It costs a few small Qdrant requests.
+`near_added` in the response counts them; `rag.near_reason` in the trace says why it is 0. To compare:
+`SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:6000,ANSWER_HIT_LIMIT:32,ANSWER_WINDOW_ENABLED:true` ([site
+evaluation](#scheduled-site-evaluation)).
+
+<a id="reading-window"></a>
+**Reading window.** `ANSWER_WINDOW_ENABLED=true`, with `ANSWER_EXPAND_ENABLED` on. The best hits get the chunks
+before and after them in reading order ([contract](agent.md#reading-window)). The prompt grows about sixfold, so
+use it only with a model that has a large window; a small one gets fewer window chunks, never fewer hits. It
+needs the [reading position](ingest.md#reading-position): an older index is rebuilt once with `--reingest`, and
+until then the key changes nothing.
+
+| Key | Values (default) | What it sets |
+|---|---|---|
+| `ANSWER_WINDOW_PER_SIDE` | 1 to 32 (8) | Chunks before and after each hit |
+| `ANSWER_WINDOW_BUDGET` | 0 to 1024 (256) | Chunks that one answer adds in all |
+| `ANSWER_WINDOW_HITS` | 1 to 100 (8) | How many of the best hits get a window; each costs up to two Qdrant requests |
+
+### Live tools
+
+<a id="owui-tool-research"></a>
+**Tool-directed research.** Off by default. The model may read live sources while it answers, at every level,
+and each answer lists its reads ([contract](agent.md#tool-directed-research),
+[ADR-0017](adr/0017-tool-directed-research.md)). Only members of a source's [group list](#tool-groups) get it;
+everybody else is answered from the manuals. `TOOL_RESEARCH_TOOLS` names the tools, separated by commas:
+
+| Tool | What it reads | What it needs |
+|---|---|---|
+| `manuals_search` | The manuals again | Nothing more. Alone it starts no live turn |
+| `dataset_read` | One data set or member, from its start | [z/OS reads](#zos-read-deploy) on |
+| `member_list` | The members of one library | The same, and `ZOS_READ_LIBRARY_ALLOWLIST` or [no lists](#zos-no-lists) |
+| `dataset_list`, `dataset_lines` | [Names that fit a pattern](#dataset-list); [lines of a long data set](#dataset-lines) | The same as `dataset_read` |
+| `job_status`, `jes_spool_read` | [One job's status and its log](#tool-research-job-tools) | The same, and a list of job prefixes |
+| `splunk_search`, `splunk_explore` | [Splunk](#owui-splunk-search) | The Splunk gateway and the [long answer check](#long-answer-check) |
+| `read_file`, `read_job_log` | [One GitLab file; the end of one CI job's log](#owui-gitlab-reads) | The GitLab gateway |
+
+*To add a z/OS tool* name it here and in `ZOS_READ_ENABLED_TOOLS`, set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or
+more (each list, search, status and read is one call), qualify the model with the whole list as in step 1, then
+validate and deploy. To remove one take it out of both. With any tool but `manuals_search`
+`AGENT_NETWORK_POLICY` must be on and `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` empty, so no monitoring
+namespace reaches the agent.
+
+**Turning it on.**
+
+1. *Qualify the model* for the tools: `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>`, or
+   `sh scripts/tools/run-task.sh airgap:qualify-tools -- --tools <the tools to be listed>`. It only reads, works
+   while the mode is off, calls the model about 20 times a pass and needs about 165 MB of free memory in the
+   agent container. It counts for the one model asked (`--model-id`). Exit 0 is necessary, not sufficient ([what
+   it checks](eval.md#tool-research-qualification)).
+2. *The mode's secret,* a value used for nothing else:
+   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin`,
+   and `TOOL_RESEARCH_PIPE_SECRET=tools-pipe`.
+3. *The key of the audit tags,* only with z/OS reads off:
+   `openssl rand -hex 32 | oc -n <ns> create secret generic tools-audit --from-file=audit-key=/dev/stdin`, and
+   `TOOL_RESEARCH_AUDIT_SECRET=tools-audit` (data key `TOOL_RESEARCH_AUDIT_SECRET_KEY`, default `audit-key`).
+   With z/OS reads on leave it empty: the read's key serves both.
+4. *The keys:* `TOOL_RESEARCH_ENABLED=true` and, for example, `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`.
+   Run `airgap:validate`, whose line "Tool research" states the tools, and `airgap:deploy`.
+5. *Restart the agent* when the z/OS bridge or a gateway became ready after it: it reads their tools only at its
+   start.
+
+**Check after.**
+
+1. `oc -n "$NAMESPACE" rollout status deploy/rag-agent` finishes. A pod that does not start names the refused
+   setting in its log.
+2. `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode, the tools and a
+   reference to the secret. On `deploy/rag-openwebui` it shows `RAG_TOOL_RESEARCH=true` and
+   `RAG_TOOL_RESEARCH_ENTRY_SECRET`.
+3. In the agent's log line `tool_research_catalogue` the number `tools` equals `listed`. If not, `reason` says
+   why: for `bridge_tools_unreadable` run `oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once
+   `rag-mcp-ftp` is Ready.
+4. A permitted user asks about a permitted data set: the answer opens with the list of reads. A user outside the
+   groups is answered from the manuals; the log says why in `"action":"tool_permission"` (`source`, `reason`) or
+   `"action":"user_groups"`.
+
+**Time.** The model may read for the deadline (`REQUEST_DEADLINE_S`, unless the first key below is set) less the
+answer reserve and 1 s: 37 s at the shipped 270 s. A read still running then is listed as not finished. The
+deadline must be above the stage budget plus the reserve. From 300 s on it needs `LONG_ANSWER_CHECK_PASSED=true`
+and a longer [`ROUTE_TIMEOUT_S`](#route-timeout).
+
+| Key | Values (default) | What it limits |
+|---|---|---|
+| `TOOL_RESEARCH_DEADLINE_S` | 1 to 299, to 3599 after the check (`REQUEST_DEADLINE_S`) | Seconds of one answer with live tools |
+| `TOOL_RESEARCH_ANSWER_RESERVE_S` | 1 to 299 (232) | Seconds of it kept for writing the answer |
+| `TOOL_RESEARCH_STAGE_BUDGET_S` | 1 to 900 (20) | Seconds for planning and starting reads |
+| `TOOL_RESEARCH_MAX_STEPS` | 1 to 30 (6) | Planning calls |
+| `TOOL_RESEARCH_MAX_SOURCE_CALLS` | 1 to 30 (12) | Live reads of all sources together |
+| `TOOL_RESEARCH_MAX_ZOS_CALLS` | 1 to 20 (2) | z/OS calls of every kind, the read of a data set that the question names included |
+| `TOOL_RESEARCH_MAX_SPLUNK_CALLS` | 1 to 8 (2) | Splunk searches |
+| `TOOL_RESEARCH_MAX_GITLAB_CALLS` | 1 to 12 (2) | GitLab reads |
+| `TOOL_RESEARCH_MAX_SEARCHES` | 1 to 4 (2) | Further searches of the manuals |
+| `TOOL_RESEARCH_LISTING_ROWS` | 1 to 100 (50) | Rows kept of one list of members or data sets |
+| `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S` | 5 to 120 (60, 30) | Seconds of one call |
+
+For many reads raise the source's own key, `TOOL_RESEARCH_MAX_SOURCE_CALLS`, `TOOL_RESEARCH_MAX_STEPS` and
+`TOOL_RESEARCH_STAGE_BUDGET_S` together: the first one reached ends the reading. Refused z/OS names have their
+own limit, `zos.max_refused_names` of [limits.yaml](#limits-file).
+
+**Stopping z/OS reads.** For a group: take it out of `ZOS_TOOL_GROUPS` and deploy. For everybody: take the z/OS
+tools off `TOOL_RESEARCH_TOOLS`, set `ZOS_READ_ENABLED=false` and deploy; at once, see [take access
+away](#tool-groups). A new value of `ZOS_READ_PIPE_SECRET` stops nothing, because the mode's secret admits the
+read too. Taking only `dataset_read` off the list still leaves the read of a data set that the question names.
+
+**Rotating the mode's secret:**
+`openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`,
+then `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui`, then `airgap:validate`. While the two
+pods hold different values every question is answered, without live reads. After a new audit key restart
+`deploy/rag-openwebui` only; earlier tags can then not be linked to later ones.
+
+**Turning it off.** Remove both keys and deploy. When only z/OS reads go off and `manuals_search` stays listed,
+set `TOOL_RESEARCH_AUDIT_SECRET`; the read's former audit Secret keeps each user's tag.
+
+<a id="owui-splunk-search"></a>
+**The Splunk search** (`splunk_search`) runs fixed searches over your SMF records, and templates of yours marked
+`offer_to_agent`, through the [Splunk gateway](#splunk-gateway-deploy) ([what it
+offers](team-tools.md#splunk-agent-caller)). It needs one of the SMF keys or one such template; a source without
+its key is not offered. An SMF key is a list `name=value,name=value` of what your site calls things:
+
+| Key | Names |
+|---|---|
+| all three | `index` (one of the gateway's `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job` |
+| `TOOL_RESEARCH_SPLUNK_SMF30` | `step`, `procstep`, `program`, `completion`, `abend`, `subtype`. Optional: `job_number` tells two runs of a job apart, `subtype_value` when a step end is not `4`, `good_code` (such as `0000`) makes the search for failed steps faster |
+| `TOOL_RESEARCH_SPLUNK_SMF14_15` | `dataset`, `record_type`. Optional: `system` |
+| `TOOL_RESEARCH_SPLUNK_SMF62_64` | The same. Optional too: `opened`, `opened_value`. `system` in both keys turns on [searches over data set use](team-tools.md#splunk-data-set-use) |
+
+1. Set `ROUTE_TIMEOUT_S` to 302 or more, deploy, and pass the [long answer check](#long-answer-check).
+2. Create a Secret with the data key `agent-secret`, at least 32 of A-Z a-z 0-9 _ - and used for nothing else,
+   and name it in `TOOL_RESEARCH_SPLUNK_SECRET`. Set the SMF keys, `LONG_ANSWER_CHECK_PASSED=true` and a
+   `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route. The gateway's `backend.max_window_s` must be 86400
+   or more. Deploy.
+3. Qualify the model with the tool, add `splunk_search` to `TOOL_RESEARCH_TOOLS`, validate and deploy.
+
+<a id="splunk-searches-per-turn"></a>Before you raise `TOOL_RESEARCH_MAX_SPLUNK_CALLS` to 3 or more, look at the
+`srchJobsQuota` and disk quota of the shared Splunk user, which every caller's searches use up. The gateway
+starts at most 3 at once for the agent, or `limits.max_concurrent_total`; more wait. At 1 an empty search is not
+repeated over more days. `splunk_explore` is listed only beside `splunk_search` and needs `backend.catalogue`
+([how to write and try it](team-tools.md#splunk-explore)).
+
+<a id="owui-gitlab-reads"></a>
+**The GitLab reads** (`read_file`, `read_job_log`): one text file of a project by its exact path, or the end of
+one CI job's log, through the [GitLab gateway](#gitlab-gateway-deploy). `TOOL_RESEARCH_GITLAB_SECRET` names a
+Secret with `agent-secret` in the same form, never a GitLab token; create it before the deploy. For all users
+together the gateway allows the agent 4 calls at once and 120 a minute; a read above that comes back as
+unavailable.
+
+The total limits of either gateway count its Team model and the agent together. To rotate an `agent-secret`
+change the Secret, then restart the agent and that gateway.
+
+<a id="tool-research-job-tools"></a>
+**The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job and its
+`JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines. They never read `JESJCL`, `SYSPRINT`,
+`SYSOUT` or other spool files, never list jobs by a pattern and never change a job.
+
+To turn them on, name them in `ZOS_READ_ENABLED_TOOLS` with the jobs that may be read
+(`ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` or both), run the [site probe](#zos-read-deploy)
+with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as above
+(`sh scripts/airgap/qualify_tools.sh --tools job_status,jes_spool_read`).
+
+| Row of the probe | What to do |
+|---|---|
+| `zos.jes_interface_level2` `fail`, `jes_refused` | The z/OS user has no JES interface over FTP. Leave the tools off until the z/OS team enables it |
+| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
+| `zos.jes_spool_mapping` not `pass` | The job log does not stand where it should. Leave `jes_spool_read` off |
+
+`job_id_form` and `completion_form` say how the server writes a job's row. One list holds at most
+`JESENTRYLIMIT` entries, 200 unless the z/OS team changed it ([what a list leaves out](agent.md#zos-job-list)).
+
+<a id="dataset-list"></a>
+**Finding a library by a pattern** (`dataset_list`). The model may ask for the names that fit a pattern such as
+`PAY1.**.PARMLIB`, whose first qualifier is written out.
+
+- *Turn it on* best with the other two:
+  `sh scripts/airgap/qualify_tools.sh --tools dataset_read,member_list,dataset_list`.
+- *Users see* the names that your [lists](#zos-read-deploy) permit and the number of others. Where [the security
+  product decides](#zos-no-lists) they see **every cataloged name that fits, also of data sets that the z/OS
+  user may not read**. Leave the tool off when names say too much.
+- *z/OS* only searches the catalog: nothing is recalled or mounted. When the bridge logs
+  `mcp bridge: SITE <setting> unconfirmed` no list was asked for; the z/OS team knows why the FTP server refuses
+  that setting. Where the security product decides, an empty list counts as one [refused name](#zos-no-lists).
+- *Limits:* `zos.max_listing_lines` and `zos.max_read_bytes` of [limits.yaml](#limits-file), and 8 s. A list
+  that was cut says so: ask with a narrower pattern.
+- *Test:* ask "which data sets fit <first qualifier>.**.PARMLIB?" and compare with ISPF option 3.4. Report a
+  line "Lines left out" with the number and kind of data set.
+
+<a id="dataset-lines"></a>
+**Looking inside a long data set** (`dataset_lines`). An ordinary read returns only the start. This tool returns
+the lines that hold a text, with their numbers and 3 lines around each, or the lines from a number on, up to 200.
+
+- *Turn it on* together with `dataset_read`:
+  `sh scripts/airgap/qualify_tools.sh --tools dataset_read,dataset_lines`.
+- *It searches* what `dataset_read` may read, for 1 to 3 texts of 2 to 64 characters without wildcards; upper
+  and lower case are the same. Passwords and keys stay hidden. *Known limit:* with a Turkish, Greek or Central
+  European `ZOS_FTP_ENCODING`, `cp1252` or `iso8859-15` some accented letters are not found in the other case.
+- *It reads from line 1* each time, for 8 s and up to `zos.max_log_scan_bytes` of [limits.yaml](#limits-file)
+  (16 MiB, about 200,000 lines), and says when it stopped there. If that happens often, raise that limit or, for
+  the time, `ZOWE_MCP_TIMEOUT_S`.
+- *z/OS sees* one logon and one read for each search. The FTP server may log one that stops early as a transfer
+  that did not end.
+- *Test:* ask for a word far down in a listing that you know and compare the line number with ISPF. Then ask for
+  a word that is not there: the answer must name the last line as looked through.
+
+### Further settings of the live tools
+
+Each of these is a [site tunable](#site-tunables), off unless a default is given, and changes what the model is
+told or may ask for. Before you turn one on, run the [qualification](eval.md#tool-research-qualification) with
+the key off and with it on in the agent's environment. To go back, remove the line and deploy.
+
+<a id="live-evidence"></a>
+**Live reads as evidence.** `ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`. The model may answer from a live read
+that no manual explains, instead of declining. Such an answer stays an unverified draft, and a live read is
+never a citation ([contract](agent.md#live-evidence)).
+
+<a id="tool-research-without-excerpts"></a>
+**When the manuals have nothing.** `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true`, with the key above on. A
+question for which the manuals have nothing still makes live reads and is answered from them; when they bring no
+text either, the usual no-evidence text follows the list of reads
+([contract](agent.md#tool-research-without-excerpts)). It costs such a question up to `TOOL_RESEARCH_MAX_STEPS`
+planning calls and their reads.
+
+<a id="earlier-reads"></a>
+**Earlier reads of the chat.** `TOOL_RESEARCH_EARLIER_READS_ENABLED=true`. In a follow-up the planning call also
+gets the names of what earlier answers read, at most `TOOL_RESEARCH_EARLIER_READS_MAX` (1 to 24, default 12), so
+that the user need not name a member again. It gets no earlier text and no further permission. Where the
+security product decides, such a name counts as named by the user.
+
+<a id="reads-per-step"></a>
+**Several reads in one step** (proposed). `TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1). Above 1 the model
+may ask for several reads at once, which run together and each count against the limits above: a question with
+many reads needs fewer planning calls. Try 3. In the `turn_calls` log line several tool entries then have the
+same `step` ([turn record](agent.md#turn-record)). How many such further reads one agent pod has running, for
+all users together:
+
+| Key | Values (default) | How to choose |
+|---|---|---|
+| `TOOL_RESEARCH_ZOS_IN_FLIGHT` | 1 to 8 (2) | Twice this number for each pod, plus one for each question at once, must fit the FTP server's sessions for one user |
+| `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` | 1 to 8 (2) | Leave it, unless searches of the manuals wait |
+| `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` | 1 to 8 (1) | At most the gateway's 3 (or `max_concurrent_total`); reads above that come back as `busy` |
+| `TOOL_RESEARCH_GITLAB_IN_FLIGHT` | 1 to 8 (1) | At most the gateway's 4 |
+
+A z/OS read that hangs holds back the further z/OS reads of its pod until it ends; the log then says
+`tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
+
+<a id="source-call-times"></a>
+**Where the time of the live reads goes.** This prints one line for each source: the calls, the median and the
+slowest time, and the part that took most of it.
+
+```sh
+oc logs deploy/rag-agent --since=24h | oc exec -i deploy/rag-agent -- python3 -m rosetta.agent.turn_record
+```
+
+`oc logs deploy/...` reads one pod; with several use the pods' label. "Not stated" is time that no part covers.
+A search that was refused and asked again shows as pauses; its `cause` is in the gateway's log
+([logs](team-tools.md#gateway-runtime)).
+
+<a id="tool-research-replan"></a>
+**Planning a failed step again.** `TOOL_RESEARCH_REPLAN_ENABLED=true`. When the model's reply is malformed or
+asks only for reads that are refused, it is told so and may plan once more; a second such step in a row ends the
+reading. Each costs one planning call within the limits above. It has no effect while the next key is on.
+
+<a id="tool-research-guidance"></a>
+**Telling the model your z/OS names.** `TOOL_RESEARCH_GUIDANCE_ENABLED=true`. For a member of `ZOS_TOOL_GROUPS`
+the planning call gets up to eight names of `ZOS_READ_LIBRARY_ALLOWLIST` and `ZOS_READ_DATASET_ALLOWLIST` that
+fit the question, in your order: put the library that the system searches first at the front. After a wrong name
+it is told what was wrong, with up to three close names; three such corrections in a question cost no read.
+
+What may be read does not change, but the names stand in the agent pod's environment and in the prompts. With
+`ZOS_READ_DATASET_ALLOWLIST=security-product` they come from the [site map](#site-map) alone. Test: ask for a
+member of your own library by its kind, "prog00 from parmlib".
+
+<a id="tool-research-notes"></a>
+**Notes on long reads.** `TOOL_RESEARCH_NOTES_ENABLED=true`. Of a long read the planning call sees the start and
+the lines that match, instead of the first 4,000 characters, and it may keep short notes that nobody else sees.
+When the answer cannot hold every read whole, each gets a fair share with its matching lines. Planning replies
+become a little longer. Test: ask about a member whose deciding line stands near its end.
+
+<a id="investigation"></a>
+**An investigation of one problem.** `INVESTIGATION_READS` (0 to 30, default 0, off) is the most reads of one
+round. At the level High a user starts a message with the word `investigate`. The answer shows the possible
+causes and each read as it happens and ends with a report. `more` starts the next round,
+`more: look at the volume` steers it ([contract](agent.md#investigation)). It needs a live tool.
+
+- *Time:* a round lasts for `TOOL_RESEARCH_DEADLINE_S` less the reserve and holds a request place for all of it.
+  Raise the deadline, for example to 900 after the [long answer check](#long-answer-check).
+- *Load:* one read at a time, at most 20 on z/OS, and up to 20 model calls. A Splunk search leaves one place of
+  the gateway free; with `limits.max_concurrent_total: 1` a round gets none.
+- *Test:* set 10 and ask about a past problem whose cause you know. Compare the lines of the report with their
+  members, and read what is listed as not checked. A wrong cause with lines that fit it can still get the best
+  word.
+
+<a id="site-map"></a>
+**A site map tells the model where your libraries are.** The file names your systems and their symbols, your
+kinds of library in search order, members with stored command replies, and a few conventions. It permits
+nothing: with lists a library must stand on them too, and where the security product decides it is the main
+source of names.
+
+1. Copy `docs/site-map.example.yaml`, whose comments say how to write it, to `site-map.yaml` beside `airgap.env`
+   and put your names in. Take the symbols from `D SYMBOLS` on each system. A substring of a symbol is refused:
+   give it a symbol of its own.
+2. Set `SITE_MAP_FILE=site-map.yaml` and `TOOL_RESEARCH_GUIDANCE_ENABLED=true`. Keep the file as private as
+   `airgap.env`.
+3. Run `airgap:validate`. It names the place of an error. A `WARN` line names a symbol that a system does not
+   define; such names are not used there.
+4. Deploy and check it in the pod. The first form asks z/OS for nothing:
+
+   ```sh
+   oc exec deploy/rag-agent -c agent -- python3 -m rosetta.agent.site_map_check
+   oc exec deploy/rag-agent -c agent -- python3 -m rosetta.agent.site_map_check --read --system SYSA
+   ```
+
+   `--read` lists each library once and needs `member_list` in `ZOS_READ_ENABLED_TOOLS`. After two libraries
+   that were not given it stops and says how to go on, because such names count against a limit that all chats
+   share: read one library that works first.
+5. Ask "show me prog00 from parmlib": the list of reads shows the library.
+
+*What users see.* They may write the kind of library alone. A full name is read as written, but the library that
+a manual names (`SYS1.<KIND>`, or your `manual_names`) is replaced by yours, and the answer says so. The system
+is the one named, else the last one named in the chat, else your `default_system`, else the answer asks; the
+line under the reads states it.
+
+*Trying several libraries.* Set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 3 or more. A library that was read before does
+not count against the limit on [refused names](#zos-no-lists) until three members in a row were not given from
+it.
+
+*Daily facts.* With `facts` in the file the model reads the members in which a job of yours stores the replies
+to `D IPLINFO`, `D SYMBOLS` and the like, and the answer says how old the reply is. Rosetta issues no command.
+The z/OS user needs READ to that library.
+
+*Measure it:* [score the first read](eval.md#site-map-first-read) with your own questions before and after. Off:
+remove `SITE_MAP_FILE` and deploy.
+
+<a id="tool-research-follow"></a>
+**A job together with the members it uses.** `TOOL_RESEARCH_FOLLOW_ENABLED=true`, with `dataset_read` listed.
+One read of a question may bring a member and the procedures, INCLUDE, control, LOADxx, IEASYSxx and REXX
+members that it uses ([what is followed](agent.md#members-together)). The answer lists each name, where it
+stands and whether the model got it in full, in part or not. If many are left out for space, ask about one
+procedure of the job.
+
+- *Load:* up to 12 reads one after another, each with its own logon, counted as one z/OS call; a question makes
+  at most 20 z/OS and 30 live reads. It ends at the first refused logon and the second refused name. Set
+  [`ZOS_FTP_MAX_SESSIONS`](#zos-session-cap) with it, for example to 2: nothing else limits all questions
+  together.
+- *Where the security product decides,* list `member_list` in `TOOL_RESEARCH_TOOLS` and `ZOS_READ_ENABLED_TOOLS`
+  too; without it the call stops after two members that were not given.
+- *Time:* the members share `TOOL_RESEARCH_STAGE_BUDGET_S` with the planning. Raise it when names are often
+  listed as not reached.
+- With a [site map](#site-map) your PROCLIB libraries, REXX members and system symbols are found too.
+- *Test:* ask "which control members does the job in YOUR.JCL(JOBNAME) use?" and compare the list with the job.
+  `tool research follow call failed` in the log: the following failed and the answer uses the one member.
+
+<a id="tool-research-plan-effort"></a>
+**The effort of planning.** `TOOL_RESEARCH_PLAN_EFFORT` (`lowest`, `low`, `medium`, `high`, `xhigh`; default
+`lowest`) is the reasoning effort of the planning calls alone. It must be one of `LLM_REASONING_EFFORTS` and
+cannot be set with `LLM_EFFORT_TRANSPORT=none`. A higher one takes longer and more output: when answers end
+their reading with `plan_timeout`, `plan_length` or `malformed_reply`, raise `TOOL_RESEARCH_STAGE_BUDGET_S` and
+`TOOL_RESEARCH_PLAN_MAX_TOKENS` (32 to 32768, default 8192). Each change needs a new qualification; the receipt
+states `plan_effort`.
+
+### Running, upgrading and removing
+
+<a id="openwebui-shutdown"></a>
+**When the pod stops** it first finishes the answers being written: about 7 s when there is none, at most 300 s
+as shipped (the longest turn plus 30 s). There is one pod, so nobody can open the pages until the new one is
+ready; `airgap:deploy` says so and waits. A [chat summary](agent.md#chat-auto-compact) that was cut off is made
+after the next answer. To stop at once and lose the answers being written:
+`oc -n "$NAMESPACE" delete pod -l app=rag-openwebui --grace-period=1`.
 
 <a id="openwebui-automations-off"></a>
-**Scheduled prompts and the calendar are off.** `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false` are fixed in the
-chart; v0.13.4 turns both on by default. With automations on, its scheduler sends a stored prompt to a model with
-nobody there, as the prompt's owner and with the groups of their last sign-in, and the 30-day purge knows none of the
-tables that automations and calendars fill ([ADR-0007](adr/0007-open-webui-docs-front-end.md) V2 and S2,
-[ADR-0010](adr/0010-team-tools-on-open-webui.md) TD8). Before, only the proxy's allow-list kept both
-from being used through the UI. Off, the scheduler claims no automation and sends no calendar alert, both APIs answer 403,
-the UI does not show them and no model is given their tools.
-
-**Upgrade: scheduled prompts that exist stop.** They stop without a notice to their owner, and nothing is deleted: the rows
-stay on the claim. With this chart they could only be made in a chat with a Team model whose Builtin Tools are on: scheduled
-prompts by an admin, calendar events by any user. This reads whether there are any, before or after the upgrade. It changes
-nothing and prints how many each owner has, by e-mail address:
+**Scheduled prompts and the calendar are off,** because they would ask a model with nobody there and the
+retention purge does not know their tables ([ADR-0007](adr/0007-open-webui-docs-front-end.md)). Those made under
+an earlier release stop without a notice to their owner; nothing is deleted. This counts them for each owner, by
+e-mail address, and changes nothing:
 
 ```sh
 oc -n "$NAMESPACE" exec deploy/rag-openwebui -c chat-purge -- python3 -I -c '
@@ -3373,1743 +4120,30 @@ for what, rows in (("scheduled prompts", "automation WHERE is_active"), ("calend
     print(what + ":", db.execute("SELECT (SELECT email FROM user WHERE id = user_id), count(*) FROM " + rows + " GROUP BY user_id").fetchall() or "none")'
 ```
 
-There is no key for it. To keep them at a site, run
-`oc -n "$NAMESPACE" set env deploy/rag-openwebui -c openwebui ENABLE_AUTOMATIONS=true ENABLE_CALENDAR=true` after each
-`airgap:deploy`, which sets both to `false` again; the pod restarts, and a prompt that came due meanwhile runs once at once.
-Such a site departs from ADR-0007 V2 and S2 as described above.
-
-<a id="openwebui-shutdown"></a>
-**How the Open WebUI pod stops.** Open WebUI writes an answer in a task that its own stop does not wait for: with SIGTERM
-alone the answer is cut. So the `openwebui` container has a preStop hook (`wait_answers.py`), which waits while the pod
-has a connection open that it made itself (to the agent, or to a gateway for a Team model) and for 5 s after the last one.
-Its limit is the longest turn (the larger of `requestDeadlineSeconds` (with 0, `route.timeoutSeconds`) and
-`TOOL_RESEARCH_DEADLINE_S`) plus 5 s; the pod's grace period is that turn plus 30 s. No key is needed: it follows the
-deadlines.
-
-- With no answer being written a stop takes about 7 s. With one it takes as long as the answer, at most 300 s as shipped.
-- There is one pod, and the new one starts after the old one has ended, so during that wait nobody can open Open WebUI.
-  `airgap:deploy` waits that much longer for the rollout and says so in one line with the longest wait, "Open WebUI: waiting
-  for the old pod to end, at most 300 s: it may be finishing answers. Nobody can log in until the new pod is ready."
-- The longest turn does not include a [chat summary](agent.md#chat-auto-compact), which an ordinary answer may be followed
-  by for as long again. A stop that reaches its limit then loses the summary alone: the answer is complete and stored, and
-  the summary is due again after the next one.
-- The deploy that brings this in still stops the old pod in the old way (30 s, no hook).
-- To stop at once and lose the answers being written: `oc -n "$NAMESPACE" delete pod -l app=rag-openwebui --grace-period=1`.
-
-**Upgrade consequence for existing sites.** A site upgrading from a release that predates this
-default and whose `airgap.env` has no `OPENWEBUI_*` keys fails validation at the next
-`airgap:validate`/`airgap:deploy`, before any cluster change, and keeps running the previous
-release. Either supply the inputs and the Secret (procedure below) or set `OPENWEBUI_ENABLED=false`
-to keep today's render unchanged. Scripts and CI that call `map_values.py` or `helm template`
-directly need the same choice. The image pin must also be recorded and bundled (step 1 below) before
-an enabled deploy can pass.
-
-**What `OPENWEBUI_ENABLED=true` (`openwebui.enabled`) renders.** With it off, the render is
-byte-identical to a release without it (tested). The chart owns the objects and their
-hardening (`Deployment/rag-openwebui` with the chat-purge sidecar, `Service`, reencrypt
-`Route`, `NetworkPolicy/rag-openwebui`, the Pipe ConfigMap, the optional IdP CA
-ConfigMap); [ADR-0007](adr/0007-open-webui-docs-front-end.md) owns every condition those
-objects must satisfy, and [openwebui-dev.md#gate-map](openwebui-dev.md#gate-map) maps each
-gate to its proof. Two site-facing consequences: the ingress NetworkPolicy is the
-zero-egress control (it needs an enforcing CNI, and the site provides that evidence), and
-the Route-exposure preflight refuses any other Route in front of `rag-openwebui` whether
-the front end is on or off.
-
-IdP CA (optional, `OPENWEBUI_IDP_CA_FILE` / `openwebui.oidc.caBundle`): when the IdP's
-TLS certificate comes from an enterprise CA (usual for AD FS), the PEM becomes
-`ConfigMap/rag-openwebui-idp-ca` and a `ca-trust` init step mounts one combined bundle via
-`SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` for sign-in and token refresh; a changed CA rolls
-the pod. Without it, sign-in fails at the server-side discovery call; a public-CA IdP needs
-nothing. Mapping, the chart render and the init step each refuse an unreadable, blank,
-non-certificate or corrupted bundle with fixed text without printing the value, so a bad
-bundle cannot yield a Ready pod whose sign-ins fail. Token exchange stays disabled
-(`ENABLE_OAUTH_TOKEN_EXCHANGE=false`), and so does the ID-token cookie
-(`ENABLE_OAUTH_ID_TOKEN_COOKIE=false`, [below](#adfs-ldap-only-rule-form)). With the Splunk
-or GitLab gateway on and `GATEWAY_CA_CONFIGMAP` set, Open WebUI trusts that bundle instead:
-the IdP CA goes into it, and `OPENWEBUI_IDP_CA_FILE` left set makes the render refuse.
-
-**What the identity team registers.** One confidential OIDC client on the organisation's IdP
-(AD FS, or Keycloak in front of it):
-- Redirect URI: `https://<OPENWEBUI_HOST>/oauth/oidc/callback`. Scopes: `OPENWEBUI_OIDC_SCOPES`,
-  default `openid email profile groups offline_access` (the IdP must permit every scope; for
-  `offline_access` or its refresh-token equivalent: without a refresh token Open WebUI deletes the
-  session near token expiry and can fall back to an older session's token, per the Kind trial).
-  Client authentication by client secret.
-- The **ID token** must carry the e-mail claim (`OPENWEBUI_OIDC_EMAIL_CLAIM`, default `email`),
-  the group claim (`OPENWEBUI_OIDC_GROUP_CLAIM`, default `groups`) and the roles claim
-  (`OPENWEBUI_OIDC_ROLES_CLAIM`, default `roles`). Open WebUI v0.13.4 reads them from the ID
-  token. It calls userinfo only when the e-mail or username claim (`OPENWEBUI_OIDC_USERNAME_CLAIM`,
-  default `name`) is missing there, and userinfo wins on a conflict. AD FS userinfo returns only
-  `sub`, so AD FS issues these claims through issuance rules (below).
-- Group values must be **names, not SIDs** (AD FS "Token-Groups - Unqualified Names"; in Keycloak,
-  a group-membership mapper with full group path off). Groups are re-synced on every login.
-- Roles claim values: `OPENWEBUI_OIDC_ALLOWED_ROLES` lists the roles whose holders become Open
-  WebUI users (all employees in the pilot). `OPENWEBUI_OIDC_ADMIN_ROLES` lists the roles of the
-  named owners who are Open WebUI admins. Admins can still read chats through the database or a
-  Function (ADR-0007 S3), so keep that group small.
-- The roles claim must be in **every** ID token. The IdP issues the baseline value `signed-in`
-  to every user it authenticates, plus the group roles. Open WebUI v0.13.4 recomputes the role
-  at every sign-in only when the claim is present: if the claim is missing, an existing user
-  keeps the stored role, so a removed admin stays admin. Neither role list may contain
-  `signed-in` or `*`; validate and the chart refuse both. An IdP that cannot issue a constant
-  value uses the group claim as the roles claim instead (AD FS variant
-  [below](#adfs-ldap-only-rule-form)).
-- The team hands over: the discovery URL (`https://<idp>/.well-known/openid-configuration`), the
-  client id, the client secret (it goes into the Secret, never `airgap.env`), and the IdP's IPv4
-  CIDRs and port for the egress policy. If an enterprise CA issued the IdP's TLS certificate, they
-  also hand over that CA's PEM certificate(s) for `OPENWEBUI_IDP_CA_FILE`.
-
-**Register Open WebUI with AD FS.** AD FS 2016 or later. Placeholders: `<adfs-host>` is the
-federation service host and `<host>` is `OPENWEBUI_HOST`. Statements marked *(confirm on the test
-client)* are AD FS behaviour that could not be checked from a source here. The Open WebUI
-statements come from the v0.13.4 source in the pinned image.
-1. **Client.** Create an application group with a server application, which is a confidential
-   client authenticated by a generated shared secret. Add a Web API whose identifier is the
-   client id, so it can carry the scopes and rules below *(confirm on the test client)*. A
-   suggested names are `rosetta` (production) and `rosetta-test` (test client); they are only suggestions. The redirect URI is exactly
-   `https://<host>/oauth/oidc/callback`. The client id goes into `OPENWEBUI_OIDC_CLIENT_ID`, and
-   the secret goes into the Secret as `oidc-client-secret`.
-2. **Scopes.** Permit `openid`, `profile`, `email` and `allatclaims`, and set
-   `OPENWEBUI_OIDC_SCOPES=openid profile email allatclaims`. AD FS puts the claims from
-   issuance rules into the access token. They reach the ID token, which Open WebUI reads, only
-   when `allatclaims` is requested *(confirm on the test client)*. Leave out `groups`, which is
-   not an AD FS scope. Add `offline_access` only if AD FS accepts it for this client and returns a
-   refresh token (see above) *(confirm on the test client)*.
-3. **Claim rules** on the Web API. Each outgoing claim type is the plain name Open WebUI reads.
-   AD FS then emits that name as the JWT claim name *(confirm on the test client)*.
-   - E-mail: Open WebUI refuses a sign-in without the e-mail claim (HTTP 400). It reads one
-     top-level claim, lowercases it and does not check its format. AD FS emits no `email` claim
-     without a rule *(confirm on the test client)*. The usual choice is the UPN: map the LDAP
-     attribute User-Principal-Name to `upn` and set `OPENWEBUI_OIDC_EMAIL_CLAIM=upn`.
-   - Name: map Display-Name to `name`, the default `OPENWEBUI_OIDC_USERNAME_CLAIM`. When the name
-     is missing, Open WebUI uses the e-mail as the display name and also calls userinfo.
-   - Groups: map Token-Groups - Unqualified Names to the claim named in
-     `OPENWEBUI_OIDC_GROUP_CLAIM` (`groups`). These are names, not SIDs. Several values arrive as
-     a list. A single string value is split on `;`.
-   - Roles, baseline first. Add a custom rule that issues the baseline to every authenticated
-     user: `=> issue(Type = "roles", Value = "signed-in");`. Its `Type` is the
-     `OPENWEBUI_OIDC_ROLES_CLAIM` name. Then add one "Send Group Membership as a Claim" rule per
-     AD group, with the same outgoing type and a value listed in `OPENWEBUI_OIDC_ALLOWED_ROLES`
-     (for example `docs-user`) or in `OPENWEBUI_OIDC_ADMIN_ROLES` (for example `docs-admin`).
-     Several values arrive as a list. A single string is split on `,`. *(Confirm on the test
-     client that the custom rule's type is emitted as `roles` in the ID token.)*
-   - **What happens at each sign-in.** Open WebUI v0.13.4 recomputes the role from the claim at
-     every sign-in (`utils/oauth.py` `get_user_role`, called from the callback for an existing
-     user). The cases are pinned by a test in the pinned image:
-     - An admin role is present: the user becomes `admin`.
-     - Otherwise an allowed role is present: the user becomes `user`, so a removed admin is
-       demoted.
-     - Only `signed-in` is present: sign-in is refused. Open WebUI raises 403 internally and the
-       callback answers with a redirect to `/auth?error=...` and no session cookie
-       (`utils/oauth.py` `handle_callback`), so the browser shows an error on the sign-in page.
-     - No claim at all: an existing user keeps the stored role, and a new user is `pending`.
-       The baseline rule exists to prevent this case.
-   - **Revocation window.** The IdP change takes effect at the next sign-in. A session that is
-     already open stays valid until it expires (`JWT_EXPIRES_IN`, 8 hours). v0.13.x also has
-     renewable refresh-token sessions (`/api/v1/auths/sessions`, 90 days by default) that the IdP
-     never re-checks; the proxy refuses that API and the chart pins `SESSION_EXPIRES_IN=8h`,
-     so the 8-hour bound holds. An admin can end every session of an account at once
-     (Admin > Users, edit the user, "Sign out all devices": `POST /api/v1/users/{id}/sessions/revoke`;
-     the user's API keys stay active); v0.13.4 stores that revocation in the database
-     (`auth.session_stamp`, checked on every session token), so it works without Redis
-     *(source reading at v0.13.4, not yet exercised live)*. A refused sign-in
-     does not change the stored role. That user's API keys therefore keep their old role until
-     the next successful sign-in, or with no time limit for someone who never signs in again.
-     To remove an admin at once, also demote or delete the account in the Open WebUI admin UI.
-     That takes effect on the next request, because the role is read from the database on each
-     request. If the account owns the installer's admin API key, rotate the key.
-<a id="adfs-ldap-only-rule-form"></a>
-**Variant: a self-service rule form that offers only LDAP-attribute rules.** Some AD FS
-deployments give the application owner a form with fixed LDAP attribute queries only: no custom
-rules and no group-to-constant-value rules. The `signed-in` baseline and the role-value rules of
-step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 becomes:
-- **Rules.** User-Principal-Name to `upn` and Display-Name to `name`, as in step 3. For groups,
-  use the **domain-qualified** group-membership query (`tokenGroups(domainQualifiedName)`,
-  values `DOMAIN\group`).
-- **Settings.** `OPENWEBUI_OIDC_ROLES_CLAIM` equals `OPENWEBUI_OIDC_GROUP_CLAIM`: the group claim
-  is the roles claim. `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` are
-  domain-qualified AD group names. Single-quote each list in `airgap.env`, for example
-  `OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\docs-admins'`. A backslash outside single
-  quotes is refused (fixed message, value not shown). Names are comma-separated with no spaces. Open WebUI
-  v0.13.4 compares them exactly and case-sensitively with the claim values (`utils/oauth.py`
-  `get_user_role`; the configured names are trimmed, the claim values are not), so copy the case
-  the token carries.
-- **Why domain-qualified.** Group membership spans the forest and its trusts. A bare name such as
-  `docs-admins` also matches a same-named group in any other domain whose users can sign in
-  through this AD FS: that fails open, as a silent admin grant, and admins can read chats. A
-  lost backslash fails closed: `DOMAIN\docs-admins` becomes `DOMAINdocs-admins`, which matches
-  nobody. Bare names (the unqualified query) are an exception for a forest with one domain and
-  no trusts, which the identity team must confirm in writing.
-- **Revocation.** Token-Groups always includes the user's primary group (Domain Users), so the
-  claim is present in every token. A user in neither docs group carries only values that match
-  no configured role and is refused (redirected to `/auth?error=...` without a session), so the
-  guarantee above still holds without a
-  baseline. The chart's refusal of `*` and `signed-in` stays. A group literally named `*` cannot
-  be configured, and a claim value `*` matches nothing (only a configured `*` is a wildcard).
-- <a id="user-group-names"></a>**Groups that permit something** ([user groups](agent.md#user-groups)), in
-  either form of the claim rules:
-  - *Names.* A group name in the operator's configuration is compared exactly with the group's name in
-    Open WebUI, which must be the claim's value. Use domain-qualified names where the forest has several
-    domains or a trust, for the reason above. A name with a backslash is single-quoted in `airgap.env`.
-  - *Condition.* The identity provider must always send at least one group value. A sign-in with a
-    missing or empty group claim succeeds for a returning user and keeps every stored group, also those
-    the person has lost (run on the pinned image). Token-Groups meets the condition through the
-    primary group, in both forms above. Another identity provider needs a rule that adds a constant value.
-  - *Prove it at the site* before the first group permits anything: put a test account in the group at the
-    identity provider, sign in, and see the group on the account in Admin > Users. Remove the account
-    from that group at the identity provider, sign out and in again, and see that Open WebUI no longer
-    lists it. Repeat after every change of the claim rules.
-  - *Cut access at once.* Remove the person from the group at the identity provider first, or the next
-    sign-in adds it back. Then an admin removes them from the group in Open WebUI, which applies to their
-    next question, and ends their sessions ("Sign out all devices").
-- **Token size.** Every group of the user is in the ID token. By default Open WebUI v0.13.4
-  also sets the raw ID token as the `oauth_id_token` browser cookie on the sign-in callback
-  (`utils/oauth.py` `handle_callback`). The pod's allow-list proxy reads that response header into
-  nginx's default `proxy_buffer_size` of one 4 KiB page, so a large token failed the sign-in with
-  HTTP 502 (measured on the pinned nginx image and the chart's config). Nothing reads the cookie
-  back, so the chart sets `ENABLE_OAUTH_ID_TOKEN_COOKIE=false`. The callback
-  headers are then about 800 bytes whatever the token size, and Open WebUI keeps the token in its
-  database (`models/oauth_sessions.py`). One step still carries the whole token: sign-out (below)
-  puts it in the IdP logout URL. AD FS runs on Windows http.sys, which by default limits the
-  request line and headers to 16384 bytes (Microsoft's http.sys registry documentation; not
-  verified here). The claims check warns above 8000 bytes; above that, confirm sign-out on the
-  test client. No size remedy is needed for sign-in. If sign-out to the IdP fails for a very
-  large token, the Rosetta session is already gone: the sign-out response deletes its cookies
-  before the redirect. Do not shrink the group claim: in this form the shorter queries either
-  give bare names (fail open, above) or drop the primary group, and so lose the claim that
-  revocation relies on.
-- **Sign-out.** Open WebUI v0.13.4 (`routers/auths.py` `signout`) deletes its session cookies and,
-  for an OIDC session, sends the browser to the IdP's `end_session_endpoint` from discovery with
-  `id_token_hint` taken from the server-side OAuth session (not from a cookie). Whether AD FS then
-  ends its own SSO session is AD FS behaviour *(confirm on the test client)*. The chart has no
-  Redis, and v0.13.4 revokes a single session token only through Redis (`utils/auth.py`
-  `invalidate_token`); its database revocation covers only refresh-token sessions, which the
-  browser sign-in does not create and the proxy refuses. Sign-out therefore removes the browser's
-  Rosetta session, but a copied session token stays valid until it expires (8 hours) unless an
-  admin revokes the account's sessions (Revocation window, above).
-- **Logs.** A refused sign-in makes Open WebUI log a warning that lists the user's roles claim
-  values, that is, all their group names (v0.13.4 `get_user_role`). This is identity metadata in
-  the pod log, not chat content.
-- **Check.** Run the [claims check](#adfs-claims-check) in role-list mode before deploying. In
-  step 6, the refusal of the account in no docs group shows that the group claim arrives.
-
-4. **CA.** If the enterprise CA issued the AD FS TLS certificate, export that CA (root and any
-   intermediate) as PEM and set `OPENWEBUI_IDP_CA_FILE`. Without it, Open WebUI cannot reach the
-   discovery URL. With a Team gateway on and `GATEWAY_CA_CONFIGMAP` set, add the CA to that
-   bundle instead and leave `OPENWEBUI_IDP_CA_FILE` unset: the render refuses both
-   ([Splunk gateway](#splunk-gateway-deploy)).
-5. **Egress.** Set `OPENWEBUI_IDP_EGRESS_CIDRS` to the IPv4 addresses that `<adfs-host>` resolves
-   to from the cluster, and `OPENWEBUI_IDP_EGRESS_PORT` (443). Open WebUI calls discovery, token,
-   JWKS and, when needed, userinfo there.
-6. **Verify.** First fetch
-   `https://<adfs-host>/adfs/.well-known/openid-configuration` from the bastion (with
-   `--cacert` set to the CA file). It must return JSON whose `scopes_supported` includes
-   `allatclaims`. This URL is `OPENWEBUI_OIDC_PROVIDER_URL`. After deploy, sign in once with a
-   test account that is in an allowed-role group and in one docs group. The account must appear
-   in the Open WebUI admin user list with its UPN and the `user` role, not `pending`. It must also
-   be a member of that group; the chart does not create groups from the claim, so create the
-   group first. This shows that the ID token carried the e-mail, role and group claims. Then
-   prove revocation: sign in with a test account that is in no role group. It must be refused
-   (a redirect to `/auth?error=...` with no session cookie, shown as an error on the sign-in
-   page). That shows the baseline claim arrives. Next, remove
-   a test admin from the admin group, keeping it in the user group. At its next sign-in it must
-   show the `user` role.
-
-**Site procedure.**
-1. On the connected side, build the derived image from `images/openwebui/Containerfile` (upstream
-   slim digest plus one ownership layer), push it, and record its manifest digest in `images.txt`. Then pack and load: the bundle carries `openwebui-image.tar` only once the pin is
-   recorded, and validate/deploy refuse `OPENWEBUI_ENABLED=true` while the pin is
-   `sha256:PENDING` or does not match the chart and the bundle.
-2. Create the Secret (`OPENWEBUI_SECRET`) with `webui-secret-key` (`openssl rand -hex 32`) and
-   `oidc-client-secret`. Deploy checks that both keys are present before any mutation.
-3. Set the `OPENWEBUI_*` keys in `airgap.env` (see `airgap.env.example`) and run
-   `sh scripts/tools/run-task.sh airgap:deploy`. Deploy verifies the registry image
-   and then the running pod's digest (`check_pod_images`, role `openwebui`), waits for the
-   rollout (schema migrations at first start), and verifies the Route.
-4. First admin: a member of an admin role signs in once, creates an API key in Open WebUI, and
-   adds it to the Secret as `admin-api-key`. Re-run `airgap:deploy`. The pod does not roll when
-   the Pipe ConfigMap changes, and the kubelet refreshes the mounted files about once a minute,
-   so deploy first waits up to 180 s until the mounted Pipe, shared prompts (`prompts.json`) and
-   both installers hash to this release's files. If they still differ, it installs nothing and fails: wait a minute, then
-   re-run. If the files cannot be read in the pod at all (exec refused, pod not running), it
-   fails with kubectl's error instead. A rollback to a release without this wait (2cd8f67d)
-   can still end with the installer's `mounted docs Pipe does not match the repository file`
-   refusal; re-run deploy after a minute. The installer then runs inside the pod with the key on stdin. It refuses a mounted Pipe whose sha256 differs from the
-   repository file, sends the key only to the pod's own serving certificate, proves it is an
-   admin key on the admin-only Function listing (a refused key, including a non-admin one,
-   fails there and nothing is written), creates the Function when the listing lacks it (v0.13.4
-   answers an absent Function with 401, so a 401 on the Function itself never decides) or
-   updates it, reads it back by hash and activates it. Without the key, deploy prints
-   `docs Pipe NOT installed`: a first install offers no model, and an upgrade goes on answering with the Pipe
-   it had, whose chats may then be [missing from the feedback store](agent.md#temporary-chats).
-   With ratings on (`openwebui.ratings.enabled`, which follows `feedback.enabled`
-   when unset since the [default changes](#default-changes-1274); `airgap.env` `OPENWEBUI_RATINGS_ENABLED`) the same
-   run also installs the hash-checked rating Action, active and global, and prints
-   `rating Action installed`. Turned off again, the next run deletes it and prints `rating
-   Action removed`. Explicit true requires the feedback store.
-   Contract: [Open WebUI ratings](agent.md#openwebui-ratings).
-5. Give all signed-in users read access to each Rosetta model (one per answer level, below) in
-   the Open WebUI admin UI (the default visibility is an open Kind-trial item). Then sign in as an ordinary user and ask one
-   question: citations show as source chips.
-
-<a id="owui-answer-depth"></a><a id="owui-answer-levels"></a>
-**Answer levels.** The model picker of Open WebUI holds three Rosetta entries, whatever is switched on and however many
-models are served: Rosetta – Low, Rosetta – Medium and Rosetta – High ([ids and descriptions](#owui-model-rows)).
-What a level means is the site's setting ([the `levels` block](#answer-levels)); what the agent does with it, live tools
-included, is in the [agent contract](agent.md#answer-levels). The ids are those of the earlier depth entries, so grants and chats stay.
-`DEFAULT_MODELS` (chart, fixed) selects Medium for new chats.
-
-- **Grants.** Open WebUI shows a model only with its own read grant: grant all three to the docs group. Whoever had the
-  three depth entries needs nothing. A user who was granted only an entry that is gone (research, tool research, State of
-  play, a further model) sees **no** Rosetta model until the three are granted.
-- **Names.** A new site sees these names at once. A site that comes from an earlier release changes them
-  [once by hand](#owui-model-rows); until then the three levels work under their earlier names.
-- **Chats of an entry that is gone.** Opened in the browser, such a chat selects the user's own default model or
-  `DEFAULT_MODELS` (seen in v0.13.4, with the row of the entry kept and deleted alike), and the next message goes there. "Continue response" on an old answer looks up that answer's own model, finds none and does nothing: send a
-  new message. A browser tab that was open during the upgrade says "Model not selected" or "Model not found" until it is
-  loaded again. API callers must use one of the three ids.
-- **Hiding or removing further entries.** Team models ([ADR-0010](adr/0010-openwebui-team-tools-mcp.md)) are made by hand,
-  and the deploy never removes one. In the list of models (step 1 [below](#owui-model-rows)), *More Options* (the three dots) has *Hide Model*: it leaves the picker, its settings and grants stay, and *Show Model* brings it
-  back. The switch beside it turns the model off for everybody. *Delete* in Workspace → Models removes the row and its grants, never a
-  chat. In all three cases a chat that used the model selects the default model when it is opened, and its earlier answers stay
-  (source reading of v0.13.4, not observed live). A Team model whose
-  tools are now used at the three levels is no longer needed for them: hide it first, delete it after some weeks. Do not turn
-  off or delete one of the three: a deleted row comes back without its grants when an admin grants it again.
-- **Going back.** An earlier release lists its own entries again; the three keep the names they were given by hand until an admin
-  changes them back, and an entry whose row was deleted needs its grants again.
-- Every level shares the Pipe's `TIMEOUT_S` and the agent's request deadline (270 s, sized at medium effort). An answer at
-  High may end as the fixed deadline text; the site eval measures how often.
-
-<a id="owui-model-rows"></a>
-**Once after the upgrade: rename the three models by hand.** Open WebUI keeps a row for each model that an admin gave to a
-group, and shows the row's name in place of the Pipe's. The deploy cannot change a row: its API key may call only the
-Functions and Prompts APIs ([ADR-0007](adr/0007-open-webui-docs-front-end.md)). When it has updated the docs Pipe it prints a
-line that points here. A new site needs none of this: there an admin gives the three to the group (steps 1, 2, 5 and 6), and the rows get
-the new names. A description shows only when an admin types it (step 4).
-
-| Model id | Name | Description | Name until now |
-|---|---|---|---|
-| `mainframe_rag_docs.quick` | Rosetta – Low | For simple questions. | Rosetta – quick |
-| `mainframe_rag_docs.standard` | Rosetta – Medium | For most questions. | Rosetta |
-| `mainframe_rag_docs.thorough` | Rosetta – High | For hard questions. Takes longer. | Rosetta – thorough |
-
-The steps are those of the pinned Open WebUI v0.13.4 in English.
-
-1. Sign in to Open WebUI as an admin. Click your picture at the bottom left, then **Settings**. In the list on the left,
-   under **Admin** and **AI**, click **Models**. The address `/admin/settings/models` opens the same list.
-2. In the row of the first model click the pencil (**Edit**). The model id stands in grey under the name: find it in the table.
-3. Click the name, delete it and type or paste the table's name.
-4. Click the line **Description**. When it says *Custom* at the right, a field is open below it: type the description there.
-5. Click **Access** at the top right. The access list must hold the group of your docs users with **READ**. If it does not: click
-   **Add Access**, tick the group, click **Add**. Close the window with the cross.
-6. Click **Save & Update** at the bottom right. "Model updated successfully" appears and the list comes back.
-7. Do steps 2 to 6 for the other two models.
-8. Optional: delete the rows of the entries that are gone. In the list, click **Available** (right of the search field)
-   and choose **Unavailable**. In the row of each of these click the three dots (**More Options**), **Delete**, and **Delete** again: "Rosetta – research",
-   "Rosetta – tool research", "State of play", and "Rosetta – " with the name of a further model. Delete nothing else there.
-9. Sign in as an ordinary user of the group, or load the page again. The picker shows exactly Rosetta – Low, Rosetta – Medium and Rosetta – High.
-
-**If step 8 is not done,** nothing is wrong: a row whose entry the Pipe no longer lists is in nobody's picker, and is seen only by an admin under
-*Unavailable*. It keeps its grants for the case that you go back to the earlier release, so wait with it until you are sure.
-Deleting a row deletes its grants and never a chat.
-
-**Retention (ADR-0007 S2).** The window is `OPENWEBUI_RETENTION_DAYS` (`openwebui.retentionDays`),
-default **30 days**. An explicit null fails the render.
-- The chat-purge sidecar runs hourly. In one transaction it deletes the chats last updated before
-  the window, their share-link snapshots and every snapshot older than the window (a chat that
-  lives on is left unshared: its link stops working and its share grants go), every row that
-  references a deleted chat by `chat_id`, and file records with their uploads. Deletion runs with `secure_delete`;
-  the sidecar then truncates the WAL and runs `VACUUM`, so the text is gone from the claim's
-  files. Users may also delete their own chats. A release with a changed purge script restarts the pod.
-- An unexpected table layout or a timestamp that is not epoch seconds refuses to delete
-  anything. A busy database or a failed vacuum is a failed run. Each run logs one line of counts.
-  Failures are retried after 5 minutes and counted in `rag-openwebui-data/.mainframe-rag-purge.json`
-  (`consecutive_failures`, `total_failures`, `last_success`). The sidecar reloads the file on
-  start, so a pod restart does not reset the counters; the next successful run sets
-  `consecutive_failures` back to 0. Alert on `consecutive_failures` above 0 for more than a day.
-- Backups of `rag-openwebui-data` hold chat text. They are protected records that never leave
-  the enterprise, and their retention follows the same window: at most 30 days plus one backup
-  cycle.
-- Stale chat folders go in the same transaction: a folder last updated before the window
-  that, after the run's chat deletions, no chat or other row (an automation, for example) names in
-  `folder_id` and no folder names as its parent. A folder of unknown age (NULL `updated_at`) is
-  never purged, as the chat and file age rules never select a row of unknown age (maintainer
-  decision 2026-11-16). Nested stale folders go in the same run, leaves
-  first, counted as `folders`. Renaming, moving, expanding or collapsing a folder refreshes its
-  age; filing a chat in it does not. A folder in use, and its ancestors, keep their name, system
-  prompt text, icon and background image (ADR-0007 S2).
-
-**Share links and temporary chats (ADR-0007 S2).** Chart values under `openwebui.chats`,
-all off by default; there is no `airgap.env` key for them yet.
-- These values set the default user permissions. An admin can still change a group's permissions
-  in the Open WebUI admin UI, and v0.13.4 combines them most-permissive over the defaults.
-- `share` (`USER_PERMISSIONS_CHAT_SHARE`): users may share a chat as a link `/s/<token>`. The link
-  is a snapshot copy of the chat, opens only after sign-in, and only for its owner and the users or
-  groups the owner grants in the share dialog. In v0.13.4's "continue" mode, the owner instead lets
-  grantees read and write the live chat. `shareWithAllUsers`
-  (`USER_PERMISSIONS_CHAT_ALLOW_PUBLIC_SHARING`) also lets the owner open it to every signed-in
-  user. The no-auth "anyone" grant (`USER_PERMISSIONS_CHAT_ALLOW_OPEN_SHARING`) is pinned off in
-  the defaults; an admin can still grant it, or enable it for a group (ADR-0007 R3 residual).
-  Community sharing stays off. A snapshot is purged with its chat, or on its own once it is older
-  than the window.
-- Temporary chats (`USER_PERMISSIONS_CHAT_TEMPORARY`, pinned on) are never saved: the server
-  writes no chat row for a `temporary:` chat id. Since v0.13.x an answer in a temporary chat also
-  needs the browser's live socket registration, which the pod holds in memory (the chart has no
-  Redis). A pod restart (deploy, rollout, eviction) therefore loses every open temporary chat: the
-  conversation cannot continue and its text is gone; the user starts a new one (source
-  reading at v0.13.4). The feedback store does not record them either
-  ([contract](agent.md#temporary-chats)), so with `temporaryEnforced` on it stays almost empty.
-  `temporaryEnforced`
-  (`USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED`) stops non-admins from starting a saved chat: the
-  server refuses to create or import one. Admins are exempt, and a chat saved earlier can still be
-  continued and stays until the purge. To enforce for one group only, leave this off and set the group's permission in the
-  Open WebUI admin UI; v0.13.4 combines group permissions most-permissive, so any one group that
-  enforces it enforces it for its members.
-
-<a id="owui-chat-images"></a>
-**Pasted images (ADR-0007 amendment 2026-11-17).** Off by default. A screenshot pasted
-in a **temporary chat** travels inline as a data URL. The reasoning model reads it once to feed
-retrieval and sees it again with the answer call ([agent contract](agent.md#chat-images)).
-Nothing is uploaded or stored, and E1 adds no route. A paste in a saved chat still gets Open WebUI's "no permission to upload" toast.
-- **Off (the default).** The default render's one pasted-image change is a single Open WebUI variable,
-  `DEFAULT_MODEL_METADATA={"capabilities":{"vision":false}}`. Every model, the Rosetta entries
-  included, is declared not image-capable, so the browser refuses a paste up front. Without it,
-  the paste was silently dropped. The Pipe's fixed "images are not read" notice is the
-  backstop. The proxy config is unchanged byte for byte.
-- **Step 0, from the agent pod (required before turning it on):**
-
-  ```sh
-  oc -n "$NAMESPACE" exec deploy/rag-agent -c agent -- \
-    python3 /app/scripts/probe_gateway.py --probe-image
-  ```
-
-  It draws a per-run 6-digit nonce into a synthetic 400x130 PNG (800x260 for the 2x call). It
-  makes up to five requests, each bounded by `CHAT_IMAGE_READ_TIMEOUT_S` (`--timeout`
-  overrides). It prints one JSON row of numbers and flags, then `PASS` or
-  `FAIL not-configured|unreachable|refused <status>|no-reply|accepted-but-not-read`. It exits 0
-  only when the model returned the drawn digits. `accepted-but-not-read` means the gateway
-  answered without the image. `no-reply` with `finish_reason` `length` means raise
-  `--max-tokens` (default 1024). The `/tokenize` columns never change the exit code.
-  `image_tokens` is what one image costs. The agent prices each image at
-  `LLM_IMAGE_TOKEN_RESERVE` (default 6144, an estimate; 256..65536). If `image_tokens` exceeds
-  it, set `LLM_IMAGE_TOKEN_RESERVE` in `airgap.env` to the measured figure, rounded up
-  (`models.reasoning.imageTokenReserve`; unset renders no variable), before turning images on.
-- **Turning it on.** Add one `airgap.env` line, `CHAT_IMAGES_ENABLED=true`
-  (`models.reasoning.chatImagesEnabled`), and re-run `airgap:deploy`. It sets the agent's
-  `CHAT_IMAGES_ENABLED`. In Open WebUI it sets the Pipe switch `RAG_CHAT_IMAGES`, the browser
-  caps and one dismissible banner (`WEBUI_BANNERS`; the wording is a draft for the maintainer to
-  approve). Turning it off reverses each of these.
-- **Caps chain** (each hop admits what the next accepts):
-
-  | Hop | Per image | Per message | Pixels |
-  |---|---|---|---|
-  | Browser (`RAG_FILE_MAX_SIZE`, `RAG_FILE_MAX_COUNT`, `FILE_IMAGE_COMPRESSION_*`), checked before the paste | 5 MB (MiB) | 3 | downscaled to 2048 px, aspect kept |
-  | Agent (`CHAT_IMAGE_MAX_BYTES`, `_COUNT`, `_PIXELS`), latest user message only | 5242880 bytes | 3 | 4194304 |
-
-  The agent row is the only one an operator sets (`airgap.env` keys,
-  chart `models.reasoning.chatImageMaxBytes`/`chatImageMaxCount`/`chatImageMaxPixels`;
-  unset renders no variable). The browser caps, the docs Pipe valves
-  (`MAX_IMAGE_BYTES`, `MAX_IMAGES`) and the proxy body cap stay at the
-  defaults: a lower agent value refuses a larger image with the fixed
-  `unsupported_image` text, and a higher one has no effect on Open WebUI
-  chats (a direct `/v1/chat*` API caller does get it).
-
-  The proxy adds an exact `location = /api/chat/completions` with `client_max_body_size 55m`,
-  only while images are on. Every other path keeps 1m. The browser resends every earlier image
-  of a temporary chat each turn, so 55m holds the 1 MiB text cap plus 8 images base64-encoded
-  (53.3 MiB). Past it the user sees Open WebUI's generic error. The location repeats the
-  allow-list check and every directive of `location /`. nginx spools such a body to the proxy's
-  `/tmp` emptyDir (no size limit, node ephemeral storage) until the streamed answer ends, about
-  55 MiB per in-flight image turn at most. The maintainer accepted this buffering on 2026-11-17
-  (no `proxy_request_buffering off`).
-- **Admin edits.** With `ENABLE_PERSISTENT_CONFIG=false` these settings are not stored. The
-  environment applies at every start, and an admin-UI edit lasts only until the next restart
-  (ADR-0007 C1).
-
-<a id="owui-research-mode"></a>
-**Research mode (ADR-0013 D5).** Off by default. One `airgap.env` line,
-`RESEARCH_MODE_ENABLED=true` (chart `models.reasoning.researchModeEnabled`), sets
-the agent's `RESEARCH_MODE_ENABLED` (its bounded follow-up searches, [agent
-contract](agent.md#research-mode)), which the [answer level](#owui-answer-levels) High then uses. Unset (the default)
-renders no variable; an explicit `false` renders it as `"false"`. The Open WebUI objects are the same in each case.
-- **Before turning it on.** A site pilot is opt-in use, not measurement: it needs the stand-in
-  run that shows the bounds hold and trap and abstain behaviour are unchanged (ADR-0013 point 9).
-  The agent refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget plus
-  one search's per-leg timeouts stays below it; the chart's 270 s passes with the defaults.
-  Validate, and deploy before any change, refuse a selection outside that bound with a fixed
-  message that shows the seconds in effect, so the rollout is never started with it. They refuse
-  an `ANSWER_HIT_LIMIT` at or above [the packed cap](#research-packed-cap) the same way. The
-  stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
-  pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
-  30 s Qdrant timeouts, and with `RERANK_ENABLED` on the site tunable `RERANK_TIMEOUT_S`
-  (5 s unset) for each of its rerank requests but one, at least one, also when `RERANK_CONCURRENCY` sends several at once: there are
-  ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) of them as the pod will hold the keys, 2
-  unset and at most 38, so one timeout is counted unset (one request's timeout is not counted). Neither of
-  the first two has a key for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
-  `REQUEST_DEADLINE_S` above 120 (125 with rerank), and the 900 s ceiling one above 990
-  (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
-  deadline. Under the default 300 s route the largest budget that starts is 208 s (203 s
-  with rerank), and every budget below 180 s (175 s with rerank) starts at the chart's 270 s.
-- <a id="research-select"></a>**Keeping candidate selection.** The measured site tunable
-  `RESEARCH_SELECT_ENABLED` (`true`/`false`, unset false) lets a research turn keep
-  candidate selection while `ANSWER_SELECT_ENABLED` is on: the first search is the
-  selected list, and the follow-up hits append after it. Off, research turns bypass
-  selection as before and nothing changes. The selection call spends the stage budget
-  (`RESEARCH_STAGE_BUDGET_S`), whose clock then starts before it, so the start-up bound
-  above is unchanged and a slow call leaves less time for planning, never a longer turn
-  ([agent contract](agent.md#research-mode)). A nightly evaluation counts the extra call.
-- **Search and planning bounds.** Measured [site tunables](#site-tunables) of the agent:
-  - `RESEARCH_MAX_SEARCHES` (1 to 7, default 3): searches of a turn, the first included; a
-    round makes at most one, so the ceiling is the round ceiling plus one.
-  - `RESEARCH_PLAN_MAX_EXCERPTS` (1 to 64, default 16): excerpts shown to the planning call.
-  - `RESEARCH_PLAN_EXCERPT_CHARS` (100 to 4000, default 2000): characters of each of them.
-- **What users see.** Nothing to choose. An answer at High that needed follow-up searches says "Searched the documentation N
-  times" in its final status (the agent's count, first search included); the queries are never shown.
-- **What it costs.** At High, for a question that does not use live tools: at least one planning call before the first word,
-  and up to `RESEARCH_MAX_ROUNDS` of them, each with a search. Without `RESEARCH_SELECT_ENABLED` they take the place of the candidate selection
-  call. Low and Medium are unchanged. A turn that runs the tool stage does its own manuals searches and never research
-  mode's as well. A site that lists only `manuals_search` has no live source, so its follow-up searches come from research mode.
-- **Turning it off.** Remove the line (or set `false`) and re-run `airgap:deploy`. High then searches once.
-
-<a id="state-of-play"></a>
-**State of play.** Off by default. One site tunable, `STATE_OF_PLAY_ENABLED=true` in
-`airgap.env` (chart `tunables.agent.STATE_OF_PLAY_ENABLED`, [site tunables](#site-tunables)),
-sets both sides: the agent's switch for the `state_of_play` field ([agent
-contract](agent.md#state-of-play)) and, with Open WebUI on, `RAG_STATE_OF_PLAY=true` on the Open
-WebUI pod. A user then types `State of play` as a message of its own, at any level, in the chat to be written up; it is
-not in the model picker. Unset or `false` renders no Open WebUI variable, so the Open WebUI objects
-and every Pipe request are unchanged; `false` renders the agent variable as `"false"`.
-- **Tell the users.** Nothing on the screen offers it, so say in the team's own guide what to type.
-- **Answer length.** `STATE_OF_PLAY_MAX_TOKENS` (200..4000, unset 900, the rehearsed value)
-  caps the draft's text; the thinking reserve is added to it. It stops a runaway draft; the
-  draft's length is the prompt's job.
-- **z/OS readings.** `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (unset: off). Off, a chat that holds a
-  z/OS observation gets the fixed refusal and no draft; a chat that holds a Splunk or GitLab
-  observation gets it with the key on or off. On, each answer that read from z/OS is
-  replaced, before the model call, by a line naming what was read and when; what a later answer
-  quoted from a reading is not taken out and can reach the draft, and a person may commit the
-  draft to the team's repository. Turn it on only while every reader of that repository may read
-  every allowlisted library ([ADR-0012](adr/0012-zos-dataset-read-pilot.md), amendment of
-  2026-12-10). The lines it writes are proposed, pending the maintainer.
-- **Sharing a draft.** The draft is not shared with anybody. Sharing a chat, the draft included, is
-  the separate chart value `openwebui.chats.share` ("Share links and temporary chats" above),
-  off by default.
-
-<a id="caller-model-keys"></a>
-**Model keys of users and departments.** Off by default; proposed
-([ADR-0026](adr/0026-callers-model-key.md)). With `CALLER_MODEL_KEYS_ENABLED=true` in `airgap.env`
-(a [site tunable](#site-tunables)) a question's reasoning-model calls carry the user's own LiteLLM
-key, else their department's, never the site's; a user with neither gets a text that says how to enter
-a key ([contract](agent.md#caller-model-keys)). The one key also gives the agent a TLS port, sends Open
-WebUI's calls there and makes Open WebUI encrypt stored Function settings. Unset, no pod or request
-changes. It needs OpenShift's service CA; without Open WebUI the agent refuses every question.
-- **Before you turn it on.**
-  - The key crosses the network twice, to the agent and from the agent to LiteLLM, and both ways must
-    be encrypted. The switch brings the first. For the second `LLM_BASE_URL` (or `GATEWAY_BASE_URL`)
-    must begin with `https://`, with `GATEWAY_CA_CONFIGMAP` for a certificate of a site CA. With an
-    `http://` address `airgap:validate` and `airgap:deploy` stop before any change, and no key lifts that.
-  - In LiteLLM give every key a budget and an expiry, and allow it the Rosetta model. The key alone
-    decides what its holder may use.
-  - Back up the Secret key `webui-secret-key` with Open WebUI's database: it decrypts the stored settings.
-  - For department keys, prove the [group condition](#user-group-names) and create the Secret
-    `rag-group-statement` ([how](#tool-groups)) first: `DEPARTMENT_KEY_GROUPS` turns the signed
-    [group statement](agent.md#user-groups) on, also with no live source. Validate and deploy refuse
-    without that Secret.
-- **Department keys.** Put each key in a file and create the Secret, one data key per department:
-  `oc create secret generic rag-department-keys --from-file=storage=./storage.key`. Then map the
-  groups, in single quotes: `DEPARTMENT_KEY_GROUPS='CORP\storage-team=storage,CORP\network=network'`.
-  A user in two listed groups gets the first one. The agent alone mounts the Secret. `airgap:validate`
-  and `airgap:deploy` refuse a mapped entry that is absent or empty. To replace a key, update the
-  Secret: the next questions use it once the kubelet has refreshed the mount, without a restart. A new
-  entry also needs its pair in the mapping and a deploy. A renamed group matches nobody until the
-  mapping follows.
-- **A user's own key.** In a chat: Controls, Valves, type Functions, Rosetta, field *Model Key*, save.
-  Entering another key replaces it, and clearing the field removes it; the department key is then used.
-  A key that LiteLLM refuses is reported to the user and is not replaced by the department's. Users
-  need Open WebUI's chat controls and chat valves permissions, which are on by default.
-- **A changed `webui-secret-key`** makes every stored Function setting unreadable: each user who saved a
-  key is told that it is lost and enters it again, and the Pipe's own valves return to their defaults.
-- **The certificate.** The agent reads its serving certificate at start. After the platform has replaced
-  it, run `oc rollout restart deployment/rag-agent` before the old one expires; past that, every question
-  ends with the "could not be reached" text. Open WebUI reads the service CA for each call.
-- **What does not change.** Open WebUI shows one model list to everybody, whatever a key allows; a user
-  whose key does not allow the model is told so. Team models, chat titles and tags use Open WebUI's own
-  connection and the site's key. The scheduled site evaluation, `airgap:qualify-tools`,
-  search and ingest use the site's keys.
-  A client that asks the agent directly, such as the `answer` command of the operations CLI or an
-  acceptance check's direct turn, brings no key and gets `model_key_missing`.
-- **Back out.** Remove both keys and re-run `airgap:deploy`; do this before going back to an earlier
-  release, which does not know them. Answers then use the site's key again. Stored keys stay in Open
-  WebUI's database, encrypted, until the user saves the Rosetta settings again; to end their use
-  for certain, revoke them in LiteLLM. Settings that were encrypted stay readable with the
-  switch off and in the earlier release while `webui-secret-key` is the same. Delete the Secret
-  `rag-department-keys` by hand.
-
-<a id="research-packed-cap"></a>
-**Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
-optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 256; a
-measured [site tunable](#site-tunables) of the agent), sets the agent's
-`research_max_packed_excerpts`: the most retrieved excerpts a turn holds once research mode's
-follow-up searches, or tool research's manuals searches, have added theirs. Both modes read
-the one Setting, whichever switch is on ([agent contract](agent.md#research-mode)). The
-agent's default is 24, set from a measurement on the stand-in model; the key exists so a site
-can try another value on its own model without a new image. Unset (the default) renders no
-variable, so the agent keeps 24 and manifests, release values and the output of validate and
-deploy are unchanged.
-- **What the number does.** The first search's excerpts are never dropped or reordered, so a
-  turn holds at most the larger of the cap and the first search's own count. A value at or
-  below that count adds nothing. With `ANSWER_HIT_LIMIT` (16 by default) at or above the cap,
-  a first search that returns its full count would leave a follow-up search nothing to add, so
-  with research mode on validate, deploy and the agent's start-up refuse the pair:
-  `RESEARCH_MODE_ENABLED=true needs RESEARCH_MAX_PACKED_EXCERPTS above ANSWER_HIT_LIMIT`
-  and the two numbers in effect (24 beside 16 leaves the follow-up searches 8). A nightly
-  evaluation arm that would make the pair closes `arm_not_applicable`. With research mode off
-  nothing is refused: a listed `manuals_search` then has no place after a full first search. Neighbour-expansion excerpts are not counted, and the prompt budget still trims
-  from the tail.
-- **Trying a value at a site.** With research mode on, set for example
-  `RESEARCH_MAX_PACKED_EXCERPTS=32` in `airgap.env`, run `airgap:validate` (the summary names
-  the key and its value under "Site tunables set", and names it again as a measured key away
-  from its default) and `airgap:deploy`, which rolls the agent out.
-  `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep RESEARCH_MAX_PACKED_EXCERPTS`
-  shows the value the pod runs with. Ask the same questions before and after.
-- **What to watch.**
-  - *How many excerpts the searches added.* A tool-research answer states it per search: its
-    ledger line ends `(excerpts found: N, added: M, in the answer: K)`, and `K` below `M` means
-    the prompt budget trimmed some. A research-mode answer shows only "Research mode: N
-    searches"; its trace has `rag.research_new_hits` per round and
-    `rag.research_stop_reason` (`packed_cap` when the cap ended the loop).
-  - *Prompt size against the model window.* Each excerpt is at most 4,000 characters, so the
-    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64, 1,024,000 at 256) before
-    neighbour expansion adds its own. What does not fit `LLM_MAX_MODEL_LEN` is trimmed from
-    the tail, later searches first: the response's `evidence_omitted` counts it, and in the
-    trace `rag.hits` minus `rag.evidence` is the same number. A cap whose added excerpts are
-    mostly trimmed buys nothing.
-  - *Time.* A larger prompt takes the model longer to read; the request deadline is unchanged.
-- **Going back.** Remove the line and re-run `airgap:deploy`. The variable is no longer
-  rendered and the agent starts with 24 again; nothing else changes.
-- **Tool research.** The key bounds tool research only through `manuals_search`
-  ([below](#owui-tool-research)). Where that tool is not listed, the site observes the key
-  through research mode alone, and the ledger's "in the answer" count is out of reach there.
-
-<a id="identifier-lookups"></a>
-**Identifier lookups of a long pasted message.** Off by default. Five optional `airgap.env`
-keys, all [site tunables](#site-tunables) of the agent: `IDENTIFIER_LOOKUPS_ENABLED`
-(`true`/`false`), `IDENTIFIER_LOOKUPS_MAX` (1 to 64, default 24),
-`IDENTIFIER_LOOKUPS_CONCURRENCY` (1 to 16, default 4), `IDENTIFIER_LOOKUPS_BUDGET_S` (1 to
-60, default 10) and `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` (1 to 64, default 32). Unset (the
-default) renders no variable: manifests, release values, the output of validate and deploy,
-and every answer are unchanged.
-- **What it does.** A Docs message longer than the query length (2,000 characters) that
-  holds more identifiers than its retrieval query carries (a pasted job log) gets one exact
-  lookup per identifier, in the order they appear, and the answer opens with a line such as
-  `No supplied excerpt has an entry for: IEASYS00, DFS058I. Not checked (too many
-  identifiers or out of time): 12.` ([agent contract](agent.md#long-messages)). The line
-  claims nothing about the collection: an entry stored under a family form (`IEASYSxx` for
-  `IEASYS00`) is not an entry for the pasted identifier, so that identifier is named. No model call is added.
-- **What the numbers do.** `IDENTIFIER_LOOKUPS_MAX` lookups per message at most, later
-  identifiers counted as not checked; `IDENTIFIER_LOOKUPS_CONCURRENCY` Qdrant reads at
-  a time; after `IDENTIFIER_LOOKUPS_BUDGET_S` the lookups still running are dropped and the
-  answer goes on. A failed lookup is counted the same way and never fails the answer. `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` bounds the retrieved excerpts a turn
-  holds once the lookups have added theirs, by research mode's rule
-  ([packed cap](#research-packed-cap)): 32 beside 16 ordinary hits leaves 16 for entries.
-- **Time.** The budget adds at most its own seconds before the answer starts. Nothing
-  compares it with `REQUEST_DEADLINE_S` (270 s in the chart; the budget's maximum is 60 s):
-  keep it well below a deadline you lower, or a long paste can end in `deadline_exceeded`.
-- **Trying it at a site.** Set `IDENTIFIER_LOOKUPS_ENABLED=true`, run `airgap:validate`
-  (it names the key under "Site tunables set" and as a measured key away from its default)
-  and `airgap:deploy`. Paste a real job log in a Docs chat and compare the answer with the
-  key unset.
-- **What to watch.** The trace of a turn that looked up carries
-  `rag.identifier_lookup_identifiers`, `_searches`, `_absent`, `_failed` and `_added` (counts
-  only; no log line or metric changes). A larger prompt takes the model longer to read, and
-  `evidence_omitted` in the response counts excerpts the prompt budget trimmed.
-- **Going back.** Remove the lines and re-run `airgap:deploy`.
-
-<a id="currency-line"></a>
-**The currency line.** Off by default. One optional `airgap.env` key, a
-[site tunable](#site-tunables) of the agent: `ANSWER_CURRENCY_LINE_ENABLED`
-(`true`/`false`). Unset renders no variable: manifests, release values, the
-output of validate and deploy, and every answer are unchanged. With it on, a
-chat answer that cites a document whose stored chunks carry the unified
-form's header ends with one line per such document, such as ``Document
-SITE-PROC-BACKUP-2026: version `3.2`, owner `Storage team`, status `current`.``
-(each value an inline code span)
-([agent contract](agent.md#the-currency-line)). The values come from the
-cited chunks' own stored header; no model call or other read is added. The
-line is only as good as the header: run the book check before ingest
-([install and ops](install_and_ops.md), "The site book check"). Going back:
-remove the line and re-run `airgap:deploy`.
-
-<a id="script-places"></a>
-**The first places of a request for a script** (accepted 2026-12-25). Off by default. One optional `airgap.env` key, a
-[site tunable](#site-tunables) of the agent: `ANSWER_SCRIPT_PLACES_ENABLED` (`true`/`false`, default `false`). Unset renders no
-variable: manifests, release values, the output of validate and deploy, and every answer are unchanged.
-- **What it does.** Only for a message that asks for a new script, such as "Write a JCL job that ...". A name in the message (a step, a
-  member, an abend code) no longer narrows the search. The first excerpts are kept for up to two sections of your own guidance,
-  one of your approved scripts and one whole example from a manual. They replace the last excerpts, so the number of
-  excerpts does not grow. The prompt says which excerpts they are and what each kind is for: the guidance is followed for how a
-  script is written, the approved script keeps its structure, the example serves for syntax only
-  ([agent contract](agent.md#script-places)).
-- **What it leaves alone.** A question about a script that exists ("Why does my JCL end with S0C4?", "Fix this job") is answered as
-  with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
-  without a folder, such as COBOL, PL/I, CLIST or SQL, gets only the guidance that names no language. With
-  `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
-- **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
-  guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
-  this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
-  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
-  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (accepted 2026-12-25). A
-  new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
-  in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
-  code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
-  and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
-  called from REXX" and "Write a CSECT that C programs call", and that of the code in `תכתוב שני צעדים שמריצים את זה`. Guidance and an
-  approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
-- **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
-  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
-  scripts, one script a document ([how to make them](install_and_ops.md#approved-scripts)). Without these folders only the manual
-  example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
-- **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
-  script may follow. Put only scripts on the shelf that a
-  reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
-  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Make
-  the documents with the [tool](install_and_ops.md#approved-scripts) (proposed 2026-12-25): a script is sent only when its text is shown to
-  be that of the file you added. When a script
-  that was found is not sent, the agent's log has one line,
-  `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
-  for example. The check cannot say which of these it is, and it may be another. Make the document again with the tool, then
-  run an ordinary ingest. Scripts added before this release
-  are checked in the same way.
-- **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
-- **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
-  your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ..." and name one
-  language: other wordings may not be read as a request for a script, and then nothing changes. `script_guidance`, `script_shelf` and
-  `script_example` in the response show how many excerpts of each kind the prompt had.
-- **What is not measured.** The answers of a model. Measured is only what stands among the excerpts.
-- **Going back.** Remove the line and re-run `airgap:deploy`.
-
-<a id="script-check"></a>
-**The form check of scripts.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
-of the agent: `ANSWER_SCRIPT_CHECK_ENABLED` (`true`/`false`). Unset renders no variable: manifests,
-release values, the output of validate and deploy, and every answer are unchanged. With it on, the
-JCL, REXX, HLASM and C blocks of a coding answer are checked for their form: columns and
-continuation, names, quotes, pairs such as DO and END, labels. The answer ends with a section that
-says what was checked, what was not and why, and what was found in which line
-([agent contract](agent.md#script-check)). The scripts are not changed, and nothing is compiled, run
-or submitted: a script without a finding can still be wrong, and every script still needs a review.
-- **After a finding.** Correct the line yourself, or ask in the chat: "fix the script". The next
-  prompt holds the findings, and that answer is checked again. A bare "fix this" gets the findings
-  into the prompt too, but its answer is not checked: the message does not say that it is about code.
-- **Cost.** No model call; some milliseconds of processor time for each answer with a script.
-- **Trying it.** Set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and
-  ask for scripts of the kind your team writes. Paste a working script of your own and ask for a small
-  change: a finding in a line that works today is a false alarm; please report it. `script_checks` and
-  `script_findings` in the answer's log line count them.
-- **Going back.** Remove the line and re-run `airgap:deploy`. Earlier chat answers keep their section.
-
-<a id="excerpt-numbers"></a>
-**Excerpt numbers in the answer text.** Off by default. One optional `airgap.env` key, a
-[site tunable](#site-tunables) of the agent: `ANSWER_EXCERPT_NUMBERS_ENABLED` (`true`/`false`). Unset
-renders no variable: manifests, release values, the output of validate and deploy and every prompt
-are unchanged; a reference the model writes without being asked is shown in a chat as `[#3]`, so that
-it does not link to another source ([with the key off](agent.md#plain-excerpt-numbers)). With it on,
-the answer prompt asks for the excerpt's number after each statement. The reader sees `[#3]`, or
-`[17: not a supplied excerpt]` for a number that names none, and a chat answer lists what the numbers name before its `Citations:` list, which is made and
-checked as before. Nothing checks that the numbered excerpt supports the statement
-([agent contract](agent.md#excerpt-numbers)).
-- **Trying it.** Set it in a development deployment, re-run `airgap:validate` and
-  `airgap:deploy`, and ask the same questions with and without it. Does each number lead to a page
-  that says what the sentence says, and does every answer still end in its `Citations:` list? A
-  model that leaves the list out gives an unverified draft. It may also be listed in
-  `SITE_EVAL_ARMS`; [what that comparison cannot show](eval.md#excerpt-number-arm).
-- **Going back.** Remove the line and re-run `airgap:deploy`. Earlier chat answers keep the numbers
-  they were shown with.
-
-<a id="selection-by-need"></a>
-**Selection by need.** Off by default. One optional key, a [site tunable](#site-tunables) of the agent:
-`ANSWER_SELECT_BY_NEED_ENABLED` (`true`/`false`); with a models file it is set there, per model
-(`evidence.select_by_need`), and refused in `airgap.env`. That suits it: whether a model keeps to the reply form depends on the model. It needs
-`ANSWER_SELECT_ENABLED`, no re-ingest and no further model call. The selection call then lists what the
-question needs and picks excerpts for each need, and a question for which two needs or more each have an
-excerpt of their own is answered from what was picked instead of a list always filled to `ANSWER_HIT_LIMIT`
-([agent contract](agent.md#selection-by-need)). The maintainer approved the new instructions
-to the model on 2026-12-23.
-- **Which questions to ask.** About 20 real ones, each with and without the key, in a development
-  deployment: 8 with several parts ("how do I define it, who may start it, and what does it log"), 4
-  comparisons, 4 simple ones, 2 in Hebrew, 2 with a part that the manuals do not cover. None should
-  name a message or member: such a question is not selected from without `ANSWER_SELECT_IDENTIFIERS_ENABLED`.
-- **Which counts to read**, in the terminal response of each:
-
-  | Count | What it should be |
-  |---|---|
-  | `select_needs` | 2 or more for a question with several parts, 1 for a simple one. 0: the model ignored the form |
-  | `select_needs_empty` | above 0 for a part that the manuals do not cover, else mostly 0 |
-  | `select_fallback` | absent. `invalid_output` more often than without the key: the model does not keep to the form |
-  | `prompt_tokens` | lower on questions with several parts that were found, about the same on simple ones and where only one part was found |
-
-- **Then read the answers** to the questions with several parts side by side: is each part answered, from the
-  right page? Fewer excerpts are only worth having when no part is lost.
-- **When to keep it on.** Fallbacks are no more frequent than without the key, `select_needs` is 2 or more on most
-  questions with several parts, no answer lost a part it had, and some gained one. Otherwise turn it off,
-  or set it only for the model that passes. `ANSWER_SELECT_CANDIDATES=100` is worth trying with
-  it: first change one key, then the other.
-- **As an evaluation arm.** `SITE_EVAL_ARMS=ANSWER_SELECT_BY_NEED_ENABLED:true` shows whether the model keeps to
-  the form and whether anything is lost. It cannot show the gain: a
-  [generated question](eval.md#scheduled-evaluation-at-a-site) is written from one passage and mostly has one need.
-- **Going back.** Remove the line and re-run `airgap:deploy`.
-
-<a id="read-whole"></a>
-**Read whole.** Off by default. Eight optional `airgap.env` keys, all [site
-tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
-release values, the output of validate and deploy, and every answer are unchanged.
-- **What it does.** With `READ_WHOLE_ENABLED=true`, an answer whose hits come from a text
-  document (a migrated Markdown or plain-text procedure) or from a member of a converted
-  library packs every chunk of that document or member, in document order, instead of the
-  hit and its near neighbours, and opens with a line such as `Documents read whole: 1 of 3;
-  too long: 1; not read in time: 0; not found or incomplete: 1.`
-  ([agent contract](agent.md#read-whole)). A document counts as read whole only when the
-  store's count of its chunks equals what was fetched and every section's chunk numbers run
-  unbroken (each occurrence of a repeated heading starts again at 0, as ingest writes it). A
-  Markdown file whose title is followed directly by a heading with no text and then by one of
-  the same or a higher level is not read whole: the agent contract says why. Manual sections are not read whole. Nothing changes at ingest; the stage needs no
-  re-embed, but text documents are recognised only in a generation built by a release with
-  text-document ingest (an older one offers library members only).
-- **The keys, with their ranges and why the ceilings are there.**
-  - `READ_WHOLE_TOKEN_BUDGET` (1024 to 786432, default 65536): prompt tokens all documents read
-    whole may take, by the packer's estimate. The ceiling is three quarters of the largest
-    window the answer path accepts (1,048,576), so the question, the other excerpts, the
-    history and the output reserves keep room; set it below the site's own
-    `LLM_MAX_MODEL_LEN` less those reserves, or the prompt's trim cuts the documents again
-    (the line then counts them as too long).
-  - `READ_WHOLE_MAX_DOCUMENTS` (1 to 16, default 4): documents among an answer's hits it tries,
-    companions apart; the rest count as too long and are never read (their length is not
-    measured). Each tried document is
-    counted and then fetched only when its count is within `READ_WHOLE_MAX_CHUNKS`, so this
-    bounds the store's load per answer; 16 documents at the chunk ceiling would be far past
-    any window.
-  - `READ_WHOLE_MAX_CHUNKS` (1 to 1024, default 256): chunks of one document; a longer one is
-    packed as before. 1024 chunks of about 1,000 tokens fill the largest window, and the
-    order proof reads at most 1,024 chunks per section.
-  - `READ_WHOLE_PAGE_SIZE` (8 to 256, default 64): points per Qdrant read. 256 points of
-    stored text are about 1 MB in one response; smaller pages mean more round trips.
-  - `READ_WHOLE_BUDGET_S` (1 to 60, default 10): seconds the stage may take before the
-    answer starts (latency the user waits through); see the arithmetic below.
-  - `READ_WHOLE_LIBRARIES` (up to 64 document ids, comma-separated): the `--name` values of
-    libraries converted with `text_to_pdf library` (each id at most 128 characters).
-    Nothing stored marks a converted library, so a library not listed is read as a manual (not
-    whole); a manual listed here is read by top-level section.
-  - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
-    `LIBRARY(MEMBER)` for a member, for example the members that define system symbols; in
-    `airgap.env` single-quote a list that holds a member name: an unquoted `(` stops every task):
-    read after the hits' own documents when an answer read a member whole, from the budget left,
-    each once; one already read with a hit is not read or counted again. Unset: none.
-- **Store requests per answer, worst case.** One identity read, then for each document tried
-  (at most `READ_WHOLE_MAX_DOCUMENTS` among the hits plus one per companion) one count and at
-  most `ceil((READ_WHOLE_MAX_CHUNKS + 1) / READ_WHOLE_PAGE_SIZE)` scrolls: `1 + (D + C) x (1 +
-  ceil((K + 1) / P))`. At the defaults with no companions that is 1 + 4 x (1 + 5) = 25; at
-  every ceiling (16 documents, 16 companions, 1024 chunks, pages of 8) 1 + 32 x 130 = 4161, and
-  `READ_WHOLE_BUDGET_S` ends the stage first. Each fetched document holds at most
-  `READ_WHOLE_MAX_CHUNKS + 1` payloads.
-- **Time, against the request deadline.** The stage starts after retrieval, selection,
-  identifier lookups and expansion, at `t` seconds into the request, and ends by
-  `t + min(READ_WHOLE_BUDGET_S, (REQUEST_DEADLINE_S - t) / 2)`: the prompt build and the model
-  keep at least half of what was left, and at least `REQUEST_DEADLINE_S - t - 60` s at the
-  ceiling. At the chart's 270 s (under the 300 s route), with the default 10 s and a `t` of a
-  few seconds, the answer keeps about 250 s, and the stage can never run past the deadline.
-  With no request deadline set (`REQUEST_DEADLINE_S` unset or 0), `READ_WHOLE_BUDGET_S` alone
-  bounds the stage. The order proof is linear in a document's chunks (about 4 ms for 1,024 on
-  the build host), so the bound holds. What the stage cannot shorten is the model's own
-  reading of a longer prompt, which the probe below measures. A slow model still ends in
-  `deadline_exceeded` as before.
-- **What this host could not show.** Answer quality, and the time to the first token, with a
-  prompt of several hundred thousand tokens on the site model; and Qdrant's own speed on the
-  unindexed `heading_path` filter inside one `source_rev` (the local store has no index
-  behaviour to measure). The tests prove the packing, the order, the bounds and the line on
-  generated documents with a scripted model.
-- **The site probe (one document, read-only).** In the agent pod:
-  `python -m rosetta.eval.read_whole_probe --document <doc id> [--member <MEMBER>]`;
-  from the operator host, `DOCUMENT=<doc id> [MEMBER=<MEMBER>] sh scripts/airgap/read_whole_probe.sh`
-  runs that once through `exec` (Task entry: `sh scripts/tools/run-task.sh airgap:read-whole-probe
-  DOCUMENT=<doc id> [MEMBER=<MEMBER>]`). It reads the serving generation with the pod's read-only key,
-  reads that one document (or member) whole with the pod's other `READ_WHOLE_*` values, asks
-  one fixed question and prints one JSON line: `chunks_stored` (the store's count),
-  `chunks_packed` and `read_whole` (of the named document or member alone),
-  `companions_read` and `companion_chunks` (what the pod's `READ_WHOLE_COMPANIONS` brought,
-  reported apart), `prompt_tokens`, `stage_ms`, `first_token_ms`, `total_ms`, `finish`, and
-  12-hex digests of the document name, the release (`IMAGE_SHA`) and the model id; then a
-  summary line. No question, answer or document text. Exit 0 when read whole and finished
-  `stop`, 1 otherwise, 2 for a refused name, 3 for a probe error.
-- **Trying it at a site.** The probe reads the pod's own `READ_WHOLE_*` values (only the
-  switch is forced on; with `MEMBER` the named document is also read as a library), and with the switch off no answer reads them. So first set the
-  budget, chunk ceiling and library list with `READ_WHOLE_ENABLED` unset, run
-  `airgap:validate` (it names them as measured keys away from their default) and
-  `airgap:deploy`: answers do not change. Then probe one long procedure, and only then set
-  `READ_WHOLE_ENABLED=true`, deploy again and ask questions whose answer sits far apart in
-  one procedure. Turning it on by default is a later decision, made
-  on site measurements of the probe and of answers.
-- **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
-  excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
-
-<a id="document-front"></a>
-**Document front.** Off by default. One optional `airgap.env` key, a
-[site tunable](#site-tunables) of the agent: `ANSWER_DOCUMENT_FRONT_CHUNKS` (0 to 128, default
-0, off). Unset renders no variable: manifests, release values, the output of validate and
-deploy, and every answer are unchanged.
-- **What it does.** A question that names one stored manual by its document number and nothing
-  inside it ("What does SC99-0001 cover?") gets that manual's first N chunks, in reading order,
-  beside its ranked hits: the title page, overview and summary, which the question's own words
-  rarely rank. A question that also names a message id, a member, a system or abend code, or a
-  name in capitals that is not in the manual's title keeps its hits and prompt
-  ([agent contract](agent.md#document-front)). No model call and no search is added: at most one
-  Qdrant read, on questions naming one document only.
-- **What it does not recognise.** A return, reason or sense code given as a plain number ("return
-  code 8"), a page or chapter number, and a parameter or data set name typed in lower or mixed
-  case do not count as names. A question about one of them in one manual still gets the front
-  chunks, which take prompt room and may not help it.
-- **What it needs.** A generation that stores the reading position
-  ([ingest](ingest.md#reading-position)); on an older one the key adds nothing and
-  `front_added` is 0. The key itself needs no re-ingest.
-- **The number.** 20 is a first value to try, about 20,000 prompt tokens. The ranked hits keep
-  their room at any value: front chunks take only what the prompt has left, the first chunk
-  first, so a small `LLM_MAX_MODEL_LEN` gets fewer of them. In a chat they come before the turns
-  older than the previous exchange: a large number on a small window leaves out more of those. 128
-  bounds the read.
-- **Trying it at a site.** Set `ANSWER_DOCUMENT_FRONT_CHUNKS=20`, run `airgap:validate` (it names
-  the key as a measured key away from its default) and `airgap:deploy`. Ask what a manual covers,
-  naming it by number, and compare the answer with the key unset. `front_added` in the response
-  says how many chunks were added; at 0 the trace's `rag.document_front_reason` says why.
-- **What is not measured.** Whether answers improve. The scheduled site evaluation cannot show
-  it: its questions are written from one passage by a model that is not shown the document's
-  number, so the key is not one `SITE_EVAL_ARMS` may set. Compare two answer passes over
-  questions that name a manual.
-- **Going back.** Remove the line and re-run `airgap:deploy`.
-
-<a id="not-filed"></a>
-**Not filed** (accepted 2026-12-24). Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables) of the
-agent: `ANSWER_NOT_FILED_ENABLED` (`true`/`false`, default `false`). Unset renders no variable: manifests, release values, the
-output of validate and deploy, and every answer are unchanged.
-- **What it does.** Each message identifier, completion code and manual number of a question is looked up in the whole
-  index. One that no page documents is named in a line before the answer, `Not in the indexed manuals: IEF999X.`, and the
-  model is told not to explain it beyond what the question, a pasted text or a live read says. A question about nothing else gets the titles of the nearest pages instead of excerpts
-  ([agent contract](agent.md#not-filed)).
-- **When it says nothing.** The identifier is mentioned anywhere in the index in any spelling, a manual prints a range that holds
-  it (`IEF450I to IEF459I`) or a form that could stand for it (`IEA49xx`; not `IEFxxxI`, which names no message), a lookup failed or took more than 2 s, or the
-  word may be a job, volume or member name.
-- **What the line means.** The manuals that this site ingested do not hold it. The message may exist: a newer release, a
-  product whose manual is not ingested, or an application of the site.
-- **Cost.** At most three more requests to Qdrant before the answer, only for a question that names an identifier. No model
-  call and no new ingest.
-- **Trying it at a site.** Set `ANSWER_NOT_FILED_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask about a
-  message that exists, then about the same one with a number that does not. No line on the second may be right: see above.
-  Completion codes seldom get a line, since manuals print ranges and forms of most of them.
-- **What to watch.** The feedback report counts the answers with such a line (`not_filed`) and with a lookup that failed
-  (`not_filed_lookup_failed`). Look up some of the named identifiers in the manuals by hand: one that is there
-  is a defect; report it.
-- **What is not measured.** Answers of the site's own model, and the time of the lookups on the site's index.
-- **Going back.** Remove the line and re-run `airgap:deploy`.
-
-<a id="near-passages"></a>
-**Near passages.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
-of the agent: `ANSWER_NEAR_TOKENS` (0 to 32000, default 0, off); in a models file
-`evidence.near_tokens`, per model. Unset renders no variable: manifests, release values, the
-output of validate and deploy, and every answer are unchanged.
-- **What it does.** Of the passages at most 8 places before or after a hit in the same manual, the ones closest in
-  meaning to the question are added to the prompt, best first, until this many tokens are used
-  ([agent contract](agent.md#near-passages)). The hits and their neighbours stay. No model call and no new
-  embedding.
-- **Not together with the reading window.** The window adds the text around the hits whatever the question is.
-  `airgap:validate` and `airgap:deploy` refuse `ANSWER_NEAR_TOKENS` above 0 with `ANSWER_WINDOW_ENABLED=true`.
-- **What it needs.** A generation that stores the reading position ([ingest](ingest.md#reading-position)). On an
-  older one it adds nothing, `near_added` is 0 and the agent logs `near_passages_no_positions` once. The key
-  itself needs no re-ingest.
-- **Cost.** At most the number, in prompt tokens, per answer (by the agent's own estimate). In Qdrant: one read of
-  the hits, one small read per manual among them, one scoring request and reads of at most 32 texts, usually one or two and
-  at worst 8 at 16 hits and 50 at 100, all within the Setting `evidence_timeout_s` (10 s, no operator key). A failure leaves the answer with its hits.
-- **A small window.** The hits keep their room at any value; what does not fit is left out, lowest score first.
-  In a chat a high value takes room from the older turns, as the reading window does.
-- **Trying it at a site.** Set `ANSWER_NEAR_TOKENS=6000`, run `airgap:validate` and `airgap:deploy`, and ask a
-  question whose answer goes on past the passage found. `near_added` in the response says how many passages
-  joined; at 0 the trace's `rag.near_reason` says why. Or compare it on generated questions with the hit limit and the
-  window: `SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:6000,ANSWER_HIT_LIMIT:32,ANSWER_WINDOW_ENABLED:true`
-  ([site evaluation](#scheduled-site-evaluation)).
-- **What is not measured.** Answers of the site's own model.
-- **Going back.** Remove the line and re-run `airgap:deploy`.
-
-<a id="reading-window"></a>
-**Reading window.** Off by default. Four optional `airgap.env` keys, all [site
-tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
-release values, the output of validate and deploy, and every answer are unchanged.
-- **What it does.** With `ANSWER_WINDOW_ENABLED=true` (and neighbour expansion on, its
-  default), each retrieved hit whose document stores a reading position on every point gets
-  the chunks just before and after it in the document's reading order, across pages and
-  sections, instead of the near neighbours the two-page walk can prove
-  ([agent contract](agent.md#reading-window)). A hit in a document without the position keeps
-  the walk. **It needs a generation built by a release that stores the position**
-  ([ingest](ingest.md#reading-position)): that release changes the rules version, so the
-  site rebuilds its generation once (an ordinary ingest of the old one is refused until it
-  is rebuilt with `--reingest`); on an older generation the key changes nothing.
-- **The keys, with their ranges and why the ceilings are there.**
-  - `ANSWER_WINDOW_PER_SIDE` (1 to 32, default 8): chunks read before and after each hit. One
-    read per hit returns at most 2N+1 payloads, so 32 keeps a read within 65 points, the
-    walk's own read limit.
-  - `ANSWER_WINDOW_BUDGET` (0 to 1024, default 256): window chunks one answer adds, nearest
-    first and then by hit rank; 0 adds none. 1,024 chunks of about 1,000 tokens fill the
-    largest window. The prompt budget bounds them again: packing gives the retrieved hits
-    and every other entry their room first and drops the farthest window chunks first, so a
-    small `LLM_MAX_MODEL_LEN` gets a smaller window, never fewer retrieved hits.
-  - `ANSWER_WINDOW_HITS` (1 to 100, default 8): how many of the best-ranked hits, in the order
-    the answer packs them, get a window; the rest keep the walk, and a retrieved hit is still
-    never displaced. 100 is the hit limit's own ceiling; at or above the number of hits, every
-    hit gets one. In the lab replay at 8 a side and a cap of 256, windows around the best 8
-    hits reached about as many fact pages as windows around every hit at half the added tokens.
-- **Store requests per answer, worst case.** One identity read, one probe per distinct
-  document of a windowed hit and one range read per windowed hit: `1 + D + H` with `D <= H`, so
-  33 at the default 16 hits and 201 at 100 hits; the range reads return at most
-  `H x (2N + 1)` payloads (272 at the defaults, 6,500 at every ceiling). All run under
-  the Setting `evidence_timeout_s` (10 s, no operator key) as the walk's reads do; a timeout
-  packs the hits as found.
-- **Prompt size.** Measured in a lab on public manuals, 8 a side with a cap of 256 moved the
-  median prompt from about 18k to about 109k tokens: set it for a site that serves a large
-  window, and expect the model's reading of the longer prompt to lengthen the answer's time.
-- **What this host could not show.** Answer quality and time to the first token on the site
-  model, and Qdrant's speed on the new integer index at the site's size. The tests prove the
-  reads, the order, the cap and the prompt budget on generated documents and on the pinned
-  Qdrant server. Going back: unset the key and re-run `airgap:deploy`.
-
-<a id="owui-tool-research"></a>
-**Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
-`airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
-switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
-on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read`, `splunk_explore`, `dataset_list` and `dataset_lines` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
-operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
-with no scenarios in the site qualification command (ADR-0017 D8, D10;
-`config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
-validate, deploy and the agent's start-up refuse it. One chart block
-sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
-contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
-the Open WebUI pod, which makes the docs Pipe send the mode's secret with every question. No entry is added: at every
-[answer level](#owui-answer-levels) the agent offers the live sources that the user's groups permit, and answers everybody
-else from the manuals. With the mode off no manifest,
-release value or script output changes, whatever the keys below hold.
-- **The mode's own secret.** The agent takes a tool-research request only with the mode's
-  secret and one audit tag, and that secret is not the z/OS read's: `TOOL_RESEARCH_PIPE_SECRET`
-  (chart `toolResearch.pipeSecret.secretName`) names an operator-created Secret with data key
-  `pipe-secret`, at least 32 of A-Z a-z 0-9 _ - with no newline, required whenever a tool is
-  listed. The agent pod reads it as `TOOL_RESEARCH_ENTRY_SECRET` while the mode is on, and the
-  Open WebUI pod as `RAG_TOOL_RESEARCH_ENTRY_SECRET` only while a tool is listed. The docs
-  Pipe sends it in the header pair the z/OS read uses (`X-Zos-Pipe-Secret` beside the audit
-  tag), with every question and in the read secret's place. Without it, or with a wrong one, a question is answered from the
-  manuals. The agent compares a request that carries the `tool_research` field (an API client's) with this secret alone, so
-  the read's secret on such a request is refused as a wrong one is (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). So `manuals_search` needs nothing of the z/OS read: no bridge,
-  no z/OS service user, `ZOS_READ_ENABLED` as it is. `dataset_read` still needs z/OS reads
-  on with every guard, and those guards and the tool list are all a read in the mode needs:
-  the mode's secret admits the request, and a z/OS read inside the turn asks for no second
-  secret.
-- **What stops a z/OS read while tool research is on.** At the answer levels the docs Pipe sends the mode's secret, and that secret also admits the
-  ordinary read of a data set that a question names, whether `dataset_read` is on the tool list or not. So changing or
-  deleting the value of `ZOS_READ_PIPE_SECRET` stops no read of the docs Pipe's users. Three things do, each followed by
-  `airgap:deploy`: taking a group out of `ZOS_TOOL_GROUPS`, for its users;
-  `ZOS_READ_ENABLED=false`, for everybody (validate accepts it only once `dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status` and
-  `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`); and revoking the mode's own secret, which stops every live read of the docs Pipe's users, and no answer. Taking
-  `dataset_read` off the tool list only stops the reads that the model names.
-- **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
-  key is the read's (`ZOS_READ_AUDIT_SECRET`), so a user has the same tag on both paths:
-  leave `TOOL_RESEARCH_AUDIT_SECRET` empty (naming the read's Secret and data key again is
-  accepted; any other is refused). With z/OS reads off and Open WebUI on,
-  `TOOL_RESEARCH_AUDIT_SECRET` (chart `toolResearch.auditKey.secretName`; data key
-  `TOOL_RESEARCH_AUDIT_SECRET_KEY`, default `audit-key`) is required: printable ASCII from at
-  least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
-  `RAG_TOOL_RESEARCH_AUDIT_KEY`.
-- **The general Splunk search (`splunk_explore`).** Listed only beside `splunk_search`, whose rules below it shares, and
-  with `backend.catalogue` in `SPLUNK_GATEWAY_CONFIG_FILE`; validate, deploy and the chart refuse it otherwise. Writing the catalogue,
-  trying it and switching it off: [team tools](team-tools.md#splunk-explore).
-- **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
-  second caller, `service:rag-agent`, and runs the gateway's fixed SMF templates
-  ([team tools](team-tools.md#splunk-agent-caller)) and, when the site marks any, the site's
-  own templates marked `offer_to_agent` in the gateway configuration (step 5 of the
-  [gateway steps](#splunk-gateway-deploy); none by default). Keys: `TOOL_RESEARCH_SPLUNK_SECRET` (chart
-  `toolResearch.splunk.secretName`) names an operator-created Secret with data key
-  `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the agent's own bearer at the gateway, read
-  by the agent and the gateway pods; it is never `SPLUNK_GATEWAY_SECRET`, the mode's or a z/OS
-  read's Secret. `TOOL_RESEARCH_SPLUNK_SMF30`, `TOOL_RESEARCH_SPLUNK_SMF14_15` and
-  `TOOL_RESEARCH_SPLUNK_SMF62_64` (chart `toolResearch.splunk.smf.*`) are the site's names for
-  each SMF source, comma-separated `name=value`: `index` (one of the gateway's
-  `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job`, and for SMF 30
-  `step`, `procstep`, `program`, `completion`, `abend`, `subtype`, for the others `dataset`
-  and `record_type`, and optionally `system` in both, which turns on the
-  [searches over data set use](team-tools.md#splunk-data-set-use) (SMF 62 also `opened` and `opened_value`). SMF 30 takes three more, all optional ([what they do](team-tools.md#splunk-agent-caller)):
-  `job_number`, the field that holds the JES job identifier (SMF30JNM), so that two runs of one job can be told apart;
-  `subtype_value` when a step-end record's subtype is not written `4`, and `good_code`, for example
-  `good_code=0000`, which makes the failed-steps search faster (copy it from one good step's record
-  in Splunk). For the names themselves there is no default: a source left unset offers none of its templates, and
-  one source or one template of the site's own with `offer_to_agent` is required. While `splunk_search` is listed (and only then) the chart renders
-  the agent's `TOOL_RESEARCH_SPLUNK_URL` and secret, the gateway's `SPLUNK_GATEWAY_AGENT_SECRET`,
-  its `smf.json` names file, and an ingress rule for agent pods on the gateway's
-  NetworkPolicy. Validate, deploy and the chart refuse `splunk_search` without the Splunk gateway
-  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret, with neither an SMF block nor such a template, with a block whose keys
-  or values fall outside those rules or an index the gateway may not search, or with `AGENT_NETWORK_POLICY=false` or
-  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
-  are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
-  deployed and no monitoring namespace reaches the agent port (metrics stay on in-namespace).
-  Whenever `TOOL_RESEARCH_SPLUNK_SECRET` is set, listed or not, validate and deploy
-  also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
-  mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
-  site name is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). For the SMF templates the
-  planning prompt says to search one day unless the question needs a longer window, and to search
-  again with more days when nothing is found. The second search counts against
-  `TOOL_RESEARCH_MAX_SPLUNK_CALLS`: at 1 there is none, and an empty first search stays
-  the answer. A release that changes this prompt needs a new
-  [qualification](eval.md#tool-research-qualification) run for each model. The gateway-wide caps now
-  count both callers: size them for both.
-  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 8 (default 2).
-  Before setting 3 or more, look at the shared Splunk user's own search quota: its role's
-  `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
-  alerts running as that user count too. The gateway starts at most 3 searches at once for the
-  agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
-  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the [long
-  answer check](#long-answer-check) and an approved operation deadline, and validate, deploy, the chart and the agent's
-  start-up refuse `splunk_search` until both hold: `LONG_ANSWER_CHECK_PASSED=true` (chart
-  `toolResearch.splunk.pacedCheck`) and an operation deadline above 300 s. The recorded check lifts D6's interim rule, so the
-  operation deadline's bound is the Route's ([paced lift](agent.md#tool-research-paced-lift)).
-  To switch the tool on, in order: set `ROUTE_TIMEOUT_S` to 302 or more, deploy, and pass the check; set
-  `LONG_ANSWER_CHECK_PASSED=true` and
-  `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route (the mode's own deadline, so no other
-  request's deadline changes), with the keys above, and deploy; run the
-  [qualification](eval.md#tool-research-qualification) with the tool; then add
-  `splunk_search` to `TOOL_RESEARCH_TOOLS`, validate and deploy. Without the record the keys
-  above can be set and are written, and render nothing. Field names in the SMF keys follow the gateway's one rule
-  (`site_field_names` in `src/rosetta/gateways/smf_templates.json`): validate and deploy
-  refuse exactly the names the gateway refuses (search keywords, index and time modifiers, the
-  templates' own names except a field's own output name); the chart checks the shape only, so on a
-  helm-direct install a refused name renders and the gateway then refuses to start. The agent reads the
-  gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
-  the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
-  the Secret, then restart the agent and the gateway.
-- **The GitLab reads (`read_file`, `read_job_log`, ADR-0017 D4; ADR-0014 D4 as amended).** The
-  agent becomes the GitLab gateway's second caller, `service:rag-agent`, served only these two
-  tools: one text file of a project by its exact path, or the end of one CI job's log. Keys:
-  `TOOL_RESEARCH_GITLAB_SECRET` (chart `toolResearch.gitlab.secretName`) names an
-  operator-created Secret with data key `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the
-  agent's own bearer at the gateway, read by the agent and the gateway pods; it is never
-  `GITLAB_GATEWAY_SECRET`, `TOOL_RESEARCH_SPLUNK_SECRET`, the mode's or a z/OS read's Secret.
-  While `read_file` or `read_job_log` is listed (and only then) the chart renders the agent's
-  `TOOL_RESEARCH_GITLAB_URL` and secret, the gateway's `GITLAB_GATEWAY_AGENT_SECRET`, and an
-  ingress rule for agent pods on the gateway's NetworkPolicy. Validate, deploy and the chart
-  refuse either tool without the GitLab gateway (`GITLAB_GATEWAY_ENABLED=true`), with
-  `AGENT_NETWORK_POLICY=false` or `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set (the caller
-  paths of ADR-0012 D3 guard (c) are closed as for z/OS reads, so with a GitLab read listed no
-  agent ServiceMonitor is deployed and no monitoring namespace reaches the agent port), without
-  the Secret, with the Secret named as another of those Secrets,
-  or without `OPENWEBUI_OIDC_ALLOWED_ROLES`. No name or value is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The call ceiling
-  takes 1 to 12 (default 2). More reads are
-  reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6, at most 30; each read takes a
-  planning call), `TOOL_RESEARCH_MAX_SOURCE_CALLS` (all sources together, default 12, at most 30) and `TOOL_RESEARCH_STAGE_BUDGET_S`
-  (default 20 s, one budget for the whole stage, checked before each call): at 20 s six steps
-  fit only if each takes under 3.3 s, and one read may wait its 30 s timeout
-  ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
-  agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
-  together, and a turn reads one file or log at a time (with [several reads per step](#reads-per-step)
-  on, `TOOL_RESEARCH_GITLAB_IN_FLIGHT` more). A read over the calls in flight waits for a slot; one that
-  got none in half its time (`busy`), or is over the rate (`rate_limited`), is an `unavailable`
-  observation, counted and not retried, so at six
-  reads a turn about 20 turns a minute read before reads come back unavailable. The
-  gateway-wide caps count both callers: size them for both. More observations need more of the
-  model window: each block's header and frame sit outside the share its text is cut to, so a
-  turn holding the most blocks needs about 2,300 tokens of room after the reserves (about 1,600
-  before the wider ceilings, by the fallback count on synthetic text); below that the answer is
-  refused with `prompt_budget_exceeded` instead of cut. No block is dropped whole today. The
-  shipped window leaves far more; a site that serves a window near the reserves should keep the
-  call keys low. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
-  listed or not, validate and deploy read the Secret before any change and refuse a missing
-  Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_GITLAB_SECRET`), in bearer
-  mode one equal to Open WebUI's bearer, and in either mode one equal to the gateway's
-  `gitlab-token` (`E_TOOL_RESEARCH_GITLAB_SECRET_REUSED`): the agent holds a caller credential for
-  the gateway, never a GitLab token. No value is shown. The agent checks the shape again when it
-  starts and the gateway the difference from Open WebUI's bearer. A helm-direct install skips
-  validate: there a Secret that does not exist, or has no `agent-secret` key, leaves the one
-  gateway pod unable to start, which takes the Team model's GitLab tools down too: create it
-  before deploying. The agent reads the tools the gateway lists for it once at
-  start-up: restart the agent after the gateway is Ready, or its catalogue is empty and every
-  tool-research turn is refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
-- **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
-  a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  a z/OS tool (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`) without
-  `ZOS_READ_ENABLED=true`; a z/OS tool that the
-  bridge's `ZOS_READ_ENABLED_TOOLS` (`dataset_read` when unset) does not name, which would leave the
-  agent nothing to offer: add the tool to that list or remove it from `TOOL_RESEARCH_TOOLS`; a
-  tool without `TOOL_RESEARCH_PIPE_SECRET`;
-  that Secret named as any z/OS read Secret or as the audit-key Secret; with z/OS reads on,
-  a `TOOL_RESEARCH_AUDIT_SECRET` that is not the read's; with z/OS reads off and Open WebUI
-  on, a tool without `TOOL_RESEARCH_AUDIT_SECRET`. Validate and deploy also read the Secrets
-  before any change: a missing or empty key, a `pipe-secret` value outside the shape
-  (`E_TOOL_RESEARCH_PIPE_SECRET`), and the value of the z/OS read's Pipe secret
-  (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`) are refused; no value is shown. The two values are
-  compared on live runs with the mode on (`TOOL_RESEARCH_ENABLED=true`; not in a dry run), whenever both
-  `TOOL_RESEARCH_PIPE_SECRET` and `ZOS_READ_PIPE_SECRET` are set,
-  with z/OS reads on or off, because both travel in one header: two named Secrets that hold
-  one value are refused with reads off too, not only once reads are switched on. While
-  `ZOS_READ_PIPE_SECRET` is unset, or names a Secret that does not exist yet, there is no
-  value to compare, and the first run that has both values is the one that refuses an equal
-  pair. The mode alone, with
-  no tool, is accepted without any Secret and lists no entry. The z/OS tool's guards are the
-  z/OS read's own, so
-  every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: the groups in
-  `ZOS_TOOL_GROUPS`, no Route to the agent (the chart renders none and the Route exposure
-  check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
-  the Pipe secret and the audit key.
-- **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
-  listed, and every listed z/OS tool registered by the bridge (each listed z/OS tool in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
-  `ZOS_READ_LIBRARY_ALLOWLIST`, and `job_status` or `jes_spool_read` there a JES prefix list, unless
-  [the security product decides](#zos-no-lists)). The bridge may register `member_list` with it unlisted
-  here: the agent starts cleanly and never calls it. `manuals_search` is the agent's own retrieval and needs no
-  registration. The mode alone is accepted and lists no entry: the agent then offers nothing
-  and refuses every tool-research turn. A list with a z/OS tool the bridge's list does not name
-  is refused (above), because the agent offers the whole list or none of it.
-- <a id="tool-research-job-tools"></a>**The job tools** (`job_status`, `jes_spool_read`; ADR-0017
-  and ADR-0012 amendments proposed 2026-12-20, pending the maintainer). Off unless listed; no key of
-  their own. To turn them on: name them in `ZOS_READ_ENABLED_TOOLS` with
-  `ZOS_READ_JES_JOBNAME_PREFIXES` and/or `ZOS_READ_JES_OWNER_PREFIXES` (the jobs the read-only
-  id may look at), run the site probe with `--job-id <JOBnnnnn>` of one such job (below), then
-  add them to `TOOL_RESEARCH_TOOLS`, run `sh scripts/airgap/qualify_tools.sh --tools
-  job_status,jes_spool_read`, and `airgap:deploy`. A status and a log of one job are two z/OS
-  calls, which is the default `TOOL_RESEARCH_MAX_ZOS_CALLS` (2, at most 20), and step 0 counts
-  as one when `dataset_read` is listed: a job question usually needs the key raised, to 4 for
-  example. What they read: one exact job's status line (by id, or by exact name and owner), and
-  one exact job's `JESMSGLG` or `JESYSMSG`, the DD found in the bridge's own listing of the
-  job, a long log cut to its first and last lines. What they never read: `JESJCL`, `SYSPRINT`,
-  `SYSOUT` or any other spool file, a job off the prefix lists, a wildcard or prefix listing of
-  jobs; nothing is submitted, held, released or purged. The agent sends a job only when the
-  question, an excerpt or the text of a read this turn made names it (never the earlier-reads
-  list or a read's target); the bridge's prefix lists decide the rest.
-  **Check first:** whether a site's FTP server answers `SITE FILETYPE=JES` for the read-only id
-  (some JES3 systems, or an id without the JES interface, do not) is known only once the probe
-  has run. Where it does not, the site
-  probe's `zos.jes_interface_level2` check reads `fail` with reason `jes_refused` and the
-  server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
-  `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
-  take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
-  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; accepted 2026-12-25), the read-only id may not
-  change the filters in `settings`: a question by name and owner then shows only the jobs that z/OS still lists, as a list that
-  may be incomplete, or reads `unavailable`; ask by the job id. The security product decides that (RACF: READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX`
-  and `ISFCMD.DSP.*` in class `SDSF`). `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
-  log on this server; when it does not, keep `jes_spool_read` off. Its `job_id_form` (`JOB+5`,
-  `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
-  job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
-  one list (`JESENTRYLIMIT`, 200 entries unless the z/OS team changed it) is theirs to raise.
-- <a id="dataset-list"></a>**Finding a library by a pattern** (`dataset_list`; ADR-0012 and ADR-0017 amendments accepted 2026-12-24).
-  Off unless listed; no key of its own. The planner may then ask for the names that fit a pattern such as
-  `PAY1.**.PARMLIB`, list the members of one of them, and read one.
-  - *To turn it on:* add `dataset_list` to `ZOS_READ_ENABLED_TOOLS` and to `TOOL_RESEARCH_TOOLS` (best together with
-    `member_list` and `dataset_read`), and set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more: each list and each read is one call, and
-    the default of 2 ends before the read. Run `sh scripts/airgap/qualify_tools.sh --tools
-    dataset_read,member_list,dataset_list`, then `airgap:deploy`.
-  - *What a user can ask:* the first qualifier must be written out. A pattern such as `*.PARMLIB` is refused before any call.
-  - *What a user sees:* with [lists](#zos-read-deploy), only names that the lists permit, and how many others fit, without their names.
-    Where [the security product decides](#zos-no-lists), **every cataloged name that fits, also of data sets that the z/OS user may not
-    read**; reading one is still decided by the security product. If names say too much at your site, leave the tool off or keep the lists.
-  - *What z/OS does:* it searches the catalog and reads the volume entry of each name found. Nothing is recalled or mounted: the bridge switches both off for the
-    session first, and sends no list if z/OS does not confirm it. The answer then says that the read was not used, and the bridge's log has
-    `mcp bridge: SITE <setting> unconfirmed`: ask the z/OS team why the FTP server refuses that setting.
-  - *Bounds:* `zos.max_listing_lines` and `zos.max_read_bytes` of [limits.yaml](#limits-file), and 8 of the 15 seconds of a call. A list
-    that was cut says so. If that happens often, ask with a narrower pattern.
-  - *Refused lists:* where the security product decides, z/OS gives one reply for "nothing fits" and "not permitted", so a list that brings nothing counts as one
-    [refused name](#zos-no-lists).
-  - *First test:* ask "which data sets fit <first qualifier>.**.PARMLIB?" with a first qualifier of yours, and compare the names with
-    ISPF option 3.4 for the same pattern. A line "Lines left out" means that the server writes a row in a form the bridge does not know: send the
-    number and the kind of data set, not the names.
-  - *To turn it off:* remove the name from both keys and re-run `airgap:deploy`.
-- <a id="dataset-lines"></a>**Looking inside a long data set** (`dataset_lines`; ADR-0012 and ADR-0017 amendments accepted 2026-12-24).
-  Off unless listed; no key of its own. The planner may then ask for the lines of one data set or
-  member that hold a text, or for its lines from a number on, where an ordinary read returns only the start.
-  - *To turn it on:* add `dataset_lines` to `ZOS_READ_ENABLED_TOOLS` and to `TOOL_RESEARCH_TOOLS`, together with `dataset_read`.
-    Each search is one z/OS call, so set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more: the default of 2 is one read and one search. Run
-    `sh scripts/airgap/qualify_tools.sh --tools dataset_read,dataset_lines`, then `airgap:deploy`.
-  - *What may be searched:* exactly what `dataset_read` may read, by the same lists or the same security product, with the same user. No
-    data set is recalled that a read would not recall. Passwords and keys are hidden as in a read, and a search does not find them.
-  - *What is looked for:* 1 to 3 plain texts of 2 to 64 characters. Upper and lower case count as the same, and no character is a wildcard.
-    A text with characters outside the bridge's code page (`ZOS_FTP_ENCODING`) is refused before z/OS is asked. The answer never says that a text
-    is missing where that cannot be judged: when lines hold characters outside that code page, or when a text that was not found is
-    right-to-left or holds a character that the answer then names: `the characters ! | ¢ [ ] ^ and ¬ may arrive from z/OS as other ones`.
-    *Known limit:* with a Turkish, Greek or Central European code page, `cp1252` or `iso8859-15`, a few accented letters typed as a letter
-    and a separate accent are not found when the data set holds them in the other case; the answer then says that the text is missing.
-  - *What comes back:* each line that holds a text, with its number and the 3 lines before and after it, up to 200 lines or
-    the room of `zos.max_read_bytes`; then how far was looked, how many lines were found and where to go on.
-  - *How far it looks:* FTP sends a data set only from its start, so each search reads from line 1, up to `zos.max_log_scan_bytes` of
-    [limits.yaml](#limits-file) (16 MiB, about 200,000 lines of 80 characters) and for 8 of the 15 seconds of a call. A search that
-    stopped there says so, and does not say that the text is missing. If answers often stop at the bytes, raise that limit; if they
-    stop at the time, raise `ZOWE_MCP_TIMEOUT_S`.
-  - *What z/OS sees:* one logon and one read for each search, as for a read. A search that stops early closes the connection; it sends no
-    `ABOR`, and the next call logs on as every call does. The FTP server may write a message about a transfer that did not end.
-  - *First test:* take a listing of which you know a line far down, ask for a word of that line, and compare the number and the text with
-    ISPF. Then ask for a word that is not there: the answer must name the last line of the data set as looked through.
-  - *To turn it off:* remove the name from both keys and re-run `airgap:deploy`.
-- **Before turning it on.** Each tool is switched on only after its qualification receipt
-  (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
-  ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
-  `sh scripts/tools/run-task.sh airgap:qualify-tools -- --tools <the tools to be listed>`), read-only,
-  works with the mode still off, and exits 0 only when every row meets the thresholds
-  ([tool-research qualification](eval.md#tool-research-qualification)). Exit 0 is necessary,
-  not sufficient. Still owed before the switch: the maintainer's approval of the thresholds
-  (until then every receipt says `thresholds` `proposed`, and an exit 0 qualifies nothing);
-  the [long answer check](#long-answer-check) at the site (D8), recorded with the receipt; and, before the run, the agent container's memory
-  headroom, because the run loads a second agent app in that container (about 165 MB measured
-  in process with a mock model; a container that runs out of memory restarts, serving
-  included). The run calls the site's model about 20 times per pass on the pod's own gateway
-  key. For `dataset_read` only: z/OS reads are deployed and their probes
-  pass ([z/OS reads](#zos-read-deploy)). The manuals search needs none of that. The agent
-  refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget (20 s) and
-  the answer reserve (232 s) together stay strictly below it, whatever tools are listed.
-  Validate, and deploy before any change, refuse a selection outside that bound with a fixed
-  message that names the keys, so the rollout is never started with it. A
-  `REQUEST_DEADLINE_S` from 253 to 299 passes, the chart's 270 s (the key unset) included,
-  with `dataset_read`, `manuals_search`, both, or no tool. Those figures are the defaults:
-  the stage budget, the reserve and the mode's own deadline are [site tunables](#site-tunables)
-  (`TOOL_RESEARCH_STAGE_BUDGET_S`, `TOOL_RESEARCH_ANSWER_RESERVE_S`,
-  `TOOL_RESEARCH_DEADLINE_S`), and the check reads each as the agent pod will hold it, the
-  operator's value when the key is set and the agent's default otherwise
-  (`tunables.effective`; tests drive this rule and the agent's own with one table). Its
-  refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
-  strictly below that deadline instead, and the refusal names that key. A sum that reaches
-  the highest deadline that can be set (299 s, or one second below `ROUTE_TIMEOUT_S` with
-  `LONG_ANSWER_CHECK_PASSED=true`) fits under none, so its refusal names the two keys
-  of the sum and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
-  (no request deadline), the refusal asks for a request deadline above 0; when
-  `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
-  names that key.
-  The rule is ADR-0017 D2's, decided 2026-12-08.
-- **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
-  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads,
-    member lists, line searches and data set lists alike, step 0's included.
-  - `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab
-    together, step 0's included. For a turn of many reads raise this key, the source's own,
-    `TOOL_RESEARCH_MAX_STEPS` and `TOOL_RESEARCH_STAGE_BUDGET_S` together: the budget ends a turn
-    whatever the other three allow, and the time kept for the answer is never spent on reads.
-    More reads do not bring more refused names: the bridge's count of them stands
-    (`zos.max_refused_names` of [limits.yaml](#limits-file)).
-  - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
-    turn, apart from the first retrieval.
-  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): rows kept of one `member_list` result, newest changed
-    first, or of one `dataset_list` result, by name; later planning calls and the answer see the same rows.
-- **How long a turn investigates.** No tool timeout is counted at start-up, because a call
-  still running when the answer's reserved time begins is no longer awaited: the answer
-  lists it as not finished and is written from what is held. The investigation therefore has
-  `REQUEST_DEADLINE_S` less 233 s (the default reserve and its 1 s guard) from the start of
-  the request, the first retrieval included: 37 s at 270, 66 s at 299, 20 s at 253. A read may take the bridge timeout (15 s). A
-  search may take its embed and Qdrant timeouts (60 + 30 s, and 5 s more with rerank on),
-  longer than the investigation at any accepted deadline, so a search that slow is always
-  cut. A search whose embed or Qdrant call fails or times out before that point still ends
-  the turn with the fixed retrieval failure, as a failed first search does
-  ([agent contract](agent.md#tool-directed-research)).
-- **Turning it on.** Create the entry's Secret, without the trailing newline that the
-  preflight refuses:
-  `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin`,
-  and set `TOOL_RESEARCH_PIPE_SECRET=tools-pipe`. With z/OS reads off, also create the
-  audit-tag key
-  (`openssl rand -hex 32 | oc -n <ns> create secret generic tools-audit --from-file=audit-key=/dev/stdin`)
-  and set `TOOL_RESEARCH_AUDIT_SECRET=tools-audit`. Set `TOOL_RESEARCH_ENABLED=true` and
-  `TOOL_RESEARCH_TOOLS` to `dataset_read`, `manuals_search` or both, comma-separated
-  (`TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`), run `airgap:validate` (the summary
-  gains a "Tool research" line with the tool list) and `airgap:deploy`.
-- **A deployment that already lists a tool.** It must add one thing: the mode's
-  Secret (the first command above) and `TOOL_RESEARCH_PIPE_SECRET`. Until then validate and
-  deploy stop before any change with "TOOL_RESEARCH_TOOLS lists a tool without
-  TOOL_RESEARCH_PIPE_SECRET: ... Create the Secret (key pipe-secret) and set it, or clear
-  TOOL_RESEARCH_TOOLS". The guards and the tag stay as they were; what stops a
-  tool-research read changes (above), and with `manuals_search` alone listed a
-  tool-research turn no longer makes the read an ordinary turn makes: it reads a dataset
-  only while `dataset_read` is listed. This rule is the build's, pending the maintainer's approval (ADR-0017 D4). During that deploy, between the agent's
-  rollout and the install of the new docs Pipe, questions are answered as before the deploy.
-- **Check after.** In this order:
-  1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
-     that does not start names the refused Setting in its log.
-  2. Both sides carry the switch:
-     `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode,
-     the tool list and `TOOL_RESEARCH_ENTRY_SECRET` as a reference to the Secret (never its
-     value), and the same command on `deploy/rag-openwebui` shows `RAG_TOOL_RESEARCH=true`
-     and `RAG_TOOL_RESEARCH_ENTRY_SECRET` as the same reference.
-  3. The agent's start-up log line `tool_research_catalogue` has `tools` equal to `listed`.
-     With `tools=0` and a tool listed the line also carries `reason`, one fixed word
-     ([agent](agent.md#tool-directed-research)): `bridge_tools_unreadable` means the bridge's
-     tool list could not be read when the agent started, `zos_tool_not_registered` that it does
-     not register a listed tool (a deployment made outside validate); the mode stays refused until the
-     agent restarts (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp`
-     is Ready). With `manuals_search` alone no bridge is asked.
-  4. A signed-in user in a permitted group asks, at any level, about an allowlisted dataset. The answer starts
-     with the agent's list of calls, and the final status carries the z/OS observation part. A user outside the groups gets an
-     answer from the manuals to the same question. When the permitted user does too, repeat checks 1 to 3 and look at
-     [the groups](#tool-groups): the answer itself does not say why nothing was read. For a user outside a source's groups the agent's log does, in codes
-     (`"action":"tool_permission"` with `source` and `reason`, or `"action":"user_groups"`).
-- **Rotating the mode's secret.** Both pods read it from their environment at start. Replace
-  the value (same shape, no newline; never the z/OS read's value):
-  `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`,
-  then `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui` and wait for both.
-  Between the two restarts the values differ: every question is answered, and nothing live is read. Run `airgap:validate` after replacing the
-  value: it refuses the z/OS read's value here. Rotating the z/OS read's Pipe secret
-  ([z/OS reads](#zos-read-deploy)) does not touch tool research: the docs Pipe does not send that secret while a tool is
-  listed, so users keep reading z/OS through that window (above).
-  Rotating the mode's audit-tag key (z/OS reads off) breaks the link to earlier tags; restart
-  `deploy/rag-openwebui` only.
-- **Turning it off.** Remove both keys (or set `TOOL_RESEARCH_ENABLED=false` and clear
-  `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The three levels stay and answer from the manuals. Turning z/OS reads off needs
-  `dataset_read` removed from `TOOL_RESEARCH_TOOLS` first, and, when `manuals_search` stays
-  listed, `TOOL_RESEARCH_AUDIT_SECRET` set; validate refuses otherwise. Naming the read's
-  former audit Secret and data key there keeps each user's tag; a new key starts new tags.
-
-<a id="live-evidence"></a>
-**Live evidence in the answer prompt.** Off by default. One optional `airgap.env` key, a
-[site tunable](#site-tunables) of the agent: `ANSWER_OBSERVATION_EVIDENCE_ENABLED`
-(`true`/`false`). Unset renders no variable: manifests, release values, the output of
-validate and deploy, and every prompt are unchanged. With it on, an answer prompt that holds a
-live observation (a z/OS read, a Splunk search or a GitLab read, from tool research or a
-Docs-chat z/OS read) states the excerpts and the observations together as its evidence, so the
-model may answer from an observation that no excerpt explains instead of declining; an
-observation is still never a citation, and an answer resting on observations alone stays an
-unverified draft ([agent contract](agent.md#live-evidence)). A turn without an observation is
-unchanged. Before switching it on, run the
-[qualification](eval.md#tool-research-qualification) with the key set in the agent's
-environment: the rows where only the observation answers then gate the run. Going back:
-remove the line and re-run `airgap:deploy`.
-
-<a id="tool-research-without-excerpts"></a>
-**Tool research when the manuals have nothing.** Off by default. One optional `airgap.env`
-key, a [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED`
-(`true`/`false`), which needs `ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`: validate, the
-mapper and the agent's start-up refuse it true without that key
-(`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`),
-since only that key's wording lets an answer rest on what was read alone. Unset renders no
-variable, and every turn, prompt, call and client text is unchanged. With it on and a source
-tool (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
-`TOOL_RESEARCH_TOOLS`, a tool-research turn whose first retrieval finds no usable excerpt still
-makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
-loop while a source can still be called (the search is then not offered again in that turn),
-and a turn that read text is answered from it, with no citation (an empty z/OS member, GitLab
-file or job log, or a list that matched nothing, is no text, whatever cap lines the
-bridge, the gateway or the agent added; a Splunk search with no row is a finding). A turn whose reads brought
-no text ends with the same no-evidence text as with the key off, opened by the list of the
-reads it made ([agent contract](agent.md#tool-directed-research)). With `manuals_search` the only tool
-listed the key changes nothing. Cost: a question the manuals cannot answer now takes up to
-`TOOL_RESEARCH_MAX_STEPS` planning calls and its source calls, within the same ceilings and
-stage budget. Before switching it on, run the
-[qualification](eval.md#tool-research-qualification) with both keys set: the rows with no
-excerpt then gate the run. Going back: remove the line and re-run `airgap:deploy`.
-
-<a id="earlier-reads"></a>
-**Earlier reads named to the tool-research planner.** Off by default. Two optional
-`airgap.env` keys, [site tunables](#site-tunables) of the agent:
-`TOOL_RESEARCH_EARLIER_READS_ENABLED` (`true`/`false`) and
-`TOOL_RESEARCH_EARLIER_READS_MAX` (1 to 24, default 12). Unset renders no variable:
-manifests, release values, the output of validate and deploy, and every prompt are unchanged.
-With the first on, each planning call of a follow-up tool-research turn also lists the reads
-that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time and [age](agent.md#reading-age)),
-at most the second key's count of the newest, so the planner can read again a member an earlier
-answer read without the user typing its name. Names and outcomes only: no earlier read's text,
-which a follow-up still has to read again. The list authorises nothing: the tool list, the
-ceilings and each source's allowlist decide every read as before
-([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
-GitLab projects this request offers are listed. Where the security product alone decides which
-data sets are read, a listed data set counts as named by the user, so the planner may ask for it,
-or for another member of that library, again (accepted 2026-12-25). The cost is a longer planning prompt on
-follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
-per planning step: when the prompt with the list does not fit, the prompt without it is counted
-and sent, and that count is never started once the stage budget is spent. With
-`LLM_TOKEN_COUNT_SOURCE` counting by request, that is at most one more tokenizer request per
-planning step. Before
-switching it on, run the [qualification](eval.md#tool-research-qualification) with the key set
-in the agent's environment: its follow-up rows then gate the run. Going back: remove the lines
-and re-run `airgap:deploy`.
-
-<a id="reads-per-step"></a>
-**Several reads per tool-research planning step.** Off by default
-([ADR-0017](adr/0017-tool-directed-research.md#proposed-amendment-several-reads-per-planning-step),
-proposed, pending the maintainer). Five optional `airgap.env` keys, [site tunables](#site-tunables)
-of the agent. Unset renders no variable: manifests, release values, the output of validate and
-deploy, every prompt and every call are unchanged.
-
-- `TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1). Above 1 the planning prompt offers a second
-  reply form that names up to that many reads, and the reads of one step run at the same time.
-  A question several reads deep then needs a planning call per level instead of one per read.
-  Every ceiling stands: `TOOL_RESEARCH_MAX_STEPS` and the per-source call ceilings bound a turn
-  as before, and each read of a step counts.
-- `TOOL_RESEARCH_ZOS_IN_FLIGHT` and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (default 2),
-  `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` (default 1), each 1 to 8:
-  the further reads of tool-research steps one agent pod has in flight per source, for all its
-  users together. The first read of a step takes no slot, so a step of one read is made as with
-  the first key at 1, whatever other users ask; each further read of the step waits its turn,
-  no longer than the stage budget leaves, and is not made when that runs out. What the keys
-  bound is what several reads per step add, per pod and per source; beside it every concurrent
-  turn may have one more read in flight, as today, and nothing here bounds those.
-  A further z/OS read keeps its slot until the agent's request to the bridge has ended (the
-  bridge answered or failed, or the agent's client gave up: each wait of the request is at
-  most `ZOWE_MCP_TIMEOUT_S`, default 15 s, and a connection that cannot be made is tried
-  `HTTP_CONNECT_RETRIES` more times), not until its turn stops waiting for it (the
-  read's timeout, the answer reserve, a client that left). The bridge closes the FTP session
-  before it answers, so one pod never has more of the agent's requests to the bridge for further
-  reads in flight than the key. The cost is that one read that hangs holds back the further
-  z/OS reads of that pod
-until its request ends: they wait, are not made when their stage's time runs out, and steps
-  of one read go on. The agent then logs
-  `tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
-  Two things stay outside the key. The reads that take no slot (a step's first read, also one
-  a turn left behind) are not counted, as with the first key at 1. And a bridge call ends at its
-  own total deadline, the agent's timeout counted from the call's arrival at the bridge
-  ([call deadline](#zos-call-deadline)), so its session outlives the agent's request only by the
-  request's transit and the close; leave headroom under the FTP server's limit for that moment
-  and for a server slow to end sessions closed on it. Splunk, GitLab and manuals
-  reads give their slot back when the turn stops waiting: the agent cancels those requests
-  itself and the gateways count the calls in flight themselves. The keys are read at start
-  and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
-  session of the bridge's user, so keep that key times the agent pods, plus one session for
-  each turn expected at once (a turn that left counts too),
-under the site FTP server's sessions for one user, with headroom: on a stalled server a session
-  outlives its request, and the further reads' sessions were measured at about twice the key,
-  briefly three times in one run; the Splunk gateway holds the agent to 3 searches in
-  flight (or the site's `max_concurrent_total`) and the GitLab gateway to 4 calls, for all pods and every read, first or further. A call
-  over that waits at the gateway for at most half its time and then comes back as a
-  `busy` observation that counts and is not retried. So these two keys no longer keep the
-  gateways under their limits; they say how much of a queue one pod may build. Keep each at
-  or under its gateway's limit: with one user at a time 2 or 3 lets the searches of a step run
-  together, with many the default keeps the waits short.
-
-Turn it on: set `TOOL_RESEARCH_READS_PER_STEP=3` (or another value) and re-run `airgap:deploy`.
-Before that, run the [qualification](eval.md#tool-research-qualification) with the key set in the
-agent's environment: its rows of several levels then gate the run and its valid-action rate
-counts the new reply form. Check it: ask a tool-research question that needs several members; the
-answer's ledger lists the reads in the order the planner named them, the turn's `turn_calls` log
-line shows several tool entries with the same `step`, and its planning entries are fewer than its
-reads ([turn record](agent.md#turn-record)). Turn it off: remove the line and re-run
-`airgap:deploy`; the in-flight keys then do nothing.
-
-<a id="source-call-times"></a>
-**Where the time of the live reads goes.** One line per source, over whatever log you give it: the calls, the median
-and the slowest time, and the part that took most of it. Numbers and fixed words only:
-
-```sh
-oc logs deploy/rag-agent --since=24h | oc exec -i deploy/rag-agent -- python3 -m rosetta.agent.turn_record
-```
-
-`oc logs deploy/...` reads one pod; with several, read them with the pods' label. "Not stated" is time no part
-covers. A search that was refused and asked again shows as pauses; its `cause` is in the gateway's log
-([logs](team-tools.md)).
-
-<a id="tool-research-replan"></a>
-**A tool-research step that made no call is planned again.** Off by default. One optional
-`airgap.env` key, a [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_REPLAN_ENABLED`
-(`true`/`false`). Unset renders no variable: manifests, release values, the output of validate
-and deploy, and every prompt are unchanged. With it on, a planning reply that is not a valid
-action, or whose every read the agent refused (a tool that is not offered, arguments that are not
-permitted, a repeated read or search, a query a screen refuses but the trap screen, a tool whose
-limit was reached), no longer ends the investigation while steps and stage time remain: the next
-planning call is told, per such step, the fixed sentence the answer's ledger would state, and
-plans again. Once in a row: a second such step ends the turn as it does today. Each replan is one
-more planning call inside `TOOL_RESEARCH_MAX_STEPS`, `TOOL_RESEARCH_STAGE_BUDGET_S` and the
-answer reserve; the trap screen's refusal and every bound still end the turn
-([agent contract](agent.md#tool-directed-research)). Before switching it on, run the
-[qualification](eval.md#tool-research-qualification) with the key off and with it on and
-compare. Turn it off: remove the line and re-run `airgap:deploy`.
-
-<a id="tool-research-guidance"></a>
-**The tool-research planner is told the site's z/OS names and what was wrong with a request.** Off by
-default. One optional `airgap.env` key, a measured [site tunable](#site-tunables) of the agent:
-`TOOL_RESEARCH_GUIDANCE_ENABLED` (`true`/`false`). Unset renders no variable and every prompt is
-unchanged. With it on:
-
-- The planner sees the names of `ZOS_READ_LIBRARY_ALLOWLIST` and `ZOS_READ_DATASET_ALLOWLIST` that fit
-  the question, at most eight, in your order. Only a member of `ZOS_TOOL_GROUPS` gets them. There is no
-  second list to keep. Put the library the system searches first, first.
-- After a wildcard, a name off the lists or a member that was not found it is told exactly that, with up
-  to three close names, and goes on. Three such requests a turn that sent nothing to z/OS cost no read;
-  a member that was not found does, and so does a job outside your job name prefixes. To try several libraries, raise `TOOL_RESEARCH_MAX_ZOS_CALLS` (2 by default).
-- An answer whose z/OS read failed names what the lists offer.
-- What may be read does not change: the bridge and the security product decide each read.
-- With `ZOS_READ_DATASET_ALLOWLIST=security-product` there is no list, so names come from a
-  [site map](#site-map) or not at all; the texts and the corrections work either way.
-
-The names then stand in the agent pod's environment, as they do in the bridge's, and in the prompts sent to
-the model. `TOOL_RESEARCH_REPLAN_ENABLED` has no effect while this is on. Before switching it on, run the
-[qualification](eval.md#tool-research-qualification) with it off and on. To test it, ask for a member that is
-only in your own library, naming the kind of library alone ("prog00 from parmlib"). Turn it off: remove
-the line and re-run `airgap:deploy`.
-
-<a id="tool-research-notes"></a>
-**The tool-research planner sees the lines that matter and keeps notes.** Off by default. One optional
-`airgap.env` key, a measured [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_NOTES_ENABLED`
-(`true`/`false`). Unset renders no variable and every prompt is unchanged. With it on:
-
-- Of a long read the planner sees the start and the lines that match the question, its own notes or another
-  read, with how many lines are missing. Without it, it sees the first 4,000 characters. Every line of a read
-  has its number there, which costs a few tokens a line.
-- It may keep short notes on lines it was shown and sees them in its later steps. Nobody else sees them: not
-  the reader, the answer model, the feedback store or a log.
-- After a further search, the new excerpts are shown to it first.
-- When the answer cannot hold every read whole, each gets a fair share, and the lines that match are kept. The
-  lines of a cut read are marked as in the planner's view.
-
-It makes no further read and moves no limit; planning replies become a little longer
-(`TOOL_RESEARCH_PLAN_MAX_TOKENS`). Before switching it on, run the [qualification](eval.md#tool-research-qualification)
-with it off and on. To test it, ask about a member whose deciding line stands near its end, and a
-question that needs several long members; compare the reads made and the answer with the key off. Turn it off:
-remove the line and re-run `airgap:deploy`.
-
-<a id="investigation"></a>
-**An investigation of one problem.** Off by default. One optional `airgap.env` key, a measured
-[site tunable](#site-tunables) of the agent: `INVESTIGATION_READS` (0 to 30, 0 is off): the most reads of one round.
-It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing, and validate says so in a notice. With it above 0, a
-person at the [answer level](#owui-answer-levels) High starts a message with the word investigate (at Low and Medium the status above the answer says that an investigation needs High). The answer then shows a log of the possible causes and of every read
-as it happens, and ends with a report whose lines come from those reads. `more` starts the next round, and `more: look at the volume` steers it
-([how it works](agent.md#investigation)).
-
-- **Time.** A round runs until `TOOL_RESEARCH_DEADLINE_S` less `TOOL_RESEARCH_ANSWER_RESERVE_S`. At the defaults that is
-  short: raise the deadline, for example to 900, below `ROUTE_TIMEOUT_S`; from 300 on it needs the [long answer check](#long-answer-check). A round holds its place among the requests for all that time.
-- **Load.** One read at a time, at most 20 of them z/OS reads. A Splunk search of a round leaves one place of the gateway free;
-  with a total of one place it gets none. A round makes up to 20 model calls, each with the texts of the last step.
-- **To test it,** set 10, deploy, and ask about a past problem whose cause is known: check the cause, that each line of the report stands
-  in its member (one that says "of the part read" has another number there), and what is listed as not checked.
-- **What it cannot do:** a wrong cause with lines that fit it can still get the best word. The report says so.
-- **Turn it off:** remove the line and re-run `airgap:deploy`.
-
-<a id="site-map"></a>
-**A site map tells tool research where your libraries are.** Off without a file. The file names your systems
-and their system symbols, your kinds of library (parmlib, proclib, ...) in search order, the members a site
-job writes command replies to, and a few lines of conventions. It says where to look and permits nothing: the
-bridge and the security product decide each read. It is the main source of names where
-`ZOS_READ_DATASET_ALLOWLIST=security-product`; with lists, a library also has to be on them.
-
-1. Copy `docs/site-map.example.yaml` to `site-map.yaml` beside `airgap.env` and write your names. Write them as in
-   JCL, with symbols (`OPS.&SYSNAME..PARMLIB`: a period ends the symbol, so two stand before the next qualifier).
-   Put a name that starts with `&` in quotes. A substring of a symbol is refused: give that text a symbol of its
-   own in the file. Take the values from `D SYMBOLS` on each system.
-2. In `airgap.env` set `SITE_MAP_FILE=site-map.yaml` and `TOOL_RESEARCH_GUIDANCE_ENABLED=true`. The file holds your
-   library names: keep it where `airgap.env` is kept, not in a public place.
-3. Run `airgap:validate`. Only validate and deploy check the file; ingest and the generations job do not read it. A file it cannot take is refused with the place in it. A name whose symbol a system does
-   not define is a `WARN` line and is not used on that system.
-4. Deploy, then check it in the pod:
-
-   ```sh
-   oc exec deploy/rag-agent -c agent -- python3 -m rosetta.agent.site_map_check
-   oc exec deploy/rag-agent -c agent -- python3 -m rosetta.agent.site_map_check --read --system SYSA
-   ```
-
-   The first form asks z/OS for nothing. `--read` lists each library once and needs `member_list` in
-   `ZOS_READ_ENABLED_TOOLS`. It prints places in the file, never a name. It stops after two libraries that were
-   not given and says how to go on, because a name that does not exist or may not be read counts against a limit
-   that all chats share. While the bridge still has to learn the site's name form (`auto`), one such name can cost
-   up to four commands: read one library that works first, or set the form.
-5. Ask "show me prog00 from parmlib". The list of reads under the answer shows the library that was read.
-
-**What users see.** They may write the kind of library alone. A full name they write is read as written, and nothing
-takes its place. When a model asks for the library a manual names (`SYS1.<KIND>`, or a name you list under the kind's
-`manual_names`), the site's own is read instead, and the answer says so. A library that one of your own procedures
-names is read as asked. If a question names no system, the last one the user named in that chat is meant, else your
-`default_system`; without one the answer asks. At most three systems and six kinds are
-shown for one question, and the text says how many more fit. Under the reads the answer says of which system the names
-from the file are, and when that is the default. A system the file does not have is seen there: check that line. A library that was read or listed
-since the bridge started does not count against the limit on refused names, until three members in a row were
-not given from it, so a search through your usual libraries is safe. To let a turn try three libraries, set `TOOL_RESEARCH_MAX_ZOS_CALLS=3` or more (2 by default).
-
-**Daily facts.** With `facts` in the file the planner knows the members in which a site job stores the replies to
-`D IPLINFO`, `D SYMBOLS` and the like: one library per system, one member per command. The first line has to give
-the system, the command, and the date and time with the offset from UTC (`SYSA D IPLINFO 2026-12-23T06:00+02:00`, or
-`Z` for UTC); the rest is the reply as it came. The answer then says how old the reply is and when it is older than
-`old_after_hours`; without such a time it says that the age is not known. Rosetta reads these members like any other and
-never issues a command. The z/OS user needs READ to that library.
-
-**Measure it.** [Score the first read](eval.md#site-map-first-read) with your own questions, per model, before and
-after. Turn it off: remove `SITE_MAP_FILE` and re-run `airgap:deploy`.
-
-<a id="tool-research-follow"></a>
-**A job is read together with the members it uses.** Off by default. One optional `airgap.env` key, a
-measured [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_FOLLOW_ENABLED` (`true`/`false`). It needs
-tool research with `dataset_read` listed. With it on, one read of a question may bring a member and the members it
-uses: procedures, INCLUDE and control members, the members a LOADxx or IEASYSxx names, the REXX members a REXX calls
-([what is followed](agent.md#members-together)). The answer shows one line, and under it each name with
-the place where it stands and whether it was read.
-
-- **What z/OS sees.** At most 12 reads for such a call, one after another, each with its own logon and each decided by
-  the bridge and the security product as before. The call counts as one under `TOOL_RESEARCH_MAX_ZOS_CALLS`, so a question
-  makes 13 z/OS reads at most with the default of 2, and 17 with 6. Members counted, one question never makes more than 20
-  z/OS reads and 30 live reads in all; the call takes fewer members when less is left. It ends at the first refused logon and at the second refused name.
-  If the following of names itself fails, the answer says so and uses the one member; the agent's log then has `tool research follow call failed`.
-- **Set `ZOS_FTP_MAX_SESSIONS` with it**, for example to 2 ([session cap](#zos-session-cap)). Without it there is no limit
-  over all questions together, and no queue in which another person's read goes first.
-- **Where the security product decides** ([no lists](#zos-no-lists)), also list `member_list` in `TOOL_RESEARCH_TOOLS` and `ZOS_READ_ENABLED_TOOLS`. z/OS gives
-  one reply for a member that is missing and one that may not be read. With member lists, a procedure that
-  stands in the third library of a `JCLLIB` is found with 5 logons, and each further one takes 1; nine names missing in one library
-  take one try and one list. Without them, the call stops after two such replies.
-- **How much was used.** The answer says of each member whether the model got it in full, in part, or not at all because there was
-  no room. If members are often left out, the job is too large for the model's window: ask about one procedure of it.
-- **Time.** The members share `TOOL_RESEARCH_STAGE_BUDGET_S` (20 s by default) with the planning calls. Names left when it
-  ends are listed as not reached. Raise it if you see that often.
-- **With a [site map](#site-map)** procedures are also looked for in your PROCLIB libraries, REXX members are found, and
-  system symbols have values. Without one only `JCLLIB ORDER` and full names lead on.
-
-Before switching it on, run the [qualification](eval.md#tool-research-qualification) with it off and on. To test it, ask
-"which control members does the job in YOUR.JCL(JOBNAME) use?" and compare the list under the answer with the job. Turn it off:
-remove the line and re-run `airgap:deploy`.
-
-<a id="tool-research-plan-effort"></a>
-**The reasoning effort of tool-research planning.** One optional `airgap.env` key, a measured
-[site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_PLAN_EFFORT` (`lowest`, `low`,
-`medium`, `high` or `xhigh`). Unset, or `lowest`, every planning call of a tool-research turn
-is sent at the lowest effort `LLM_REASONING_EFFORTS` lists, as before; unset renders no variable,
-so manifests, release values, the output of validate and deploy, and every request are unchanged.
-Set to an effort, every planning call (the first attempt and its length retry) is sent at it, and
-its prompt-fit count and retry cap are taken at it. The answer call, research mode's planning,
-answer selection and every other auxiliary call keep their efforts; `LLM_REASONING_EFFORTS` would
-move the quick answer depth and those calls too. An effort `LLM_REASONING_EFFORTS` does not list,
-and any effort with `LLM_EFFORT_TRANSPORT=none` (which sends none), is refused by validate,
-deploy and the agent's start-up with a fixed message that names the keys; the chart schema refuses
-a word outside the five. What a higher effort changes inside a planning call: its reasoning counts
-against `TOOL_RESEARCH_PLAN_MAX_TOKENS` (default 8,192), and each call can take longer, while every
-planning call of a turn shares `TOOL_RESEARCH_STAGE_BUDGET_S` (default 20 s). So a turn can end
-with a reply cut by the length limit (`malformed_reply`, or `plan_length` with
-`LLM_LENGTH_RETRY_ENABLED`), with `plan_timeout`, or stop planning early when the stage budget is
-spent; if it does, raise those two keys. The start-up bound (stage budget plus answer reserve strictly
-below the operation deadline) still holds. Nothing here is measured. A change of the key needs a
-new [qualification](eval.md#tool-research-qualification) run: its receipt states the planning
-effort (`plan_effort`). Turn it off: remove the line and re-run `airgap:deploy`.
-
-**Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
-prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
-base and derived digests, the licence record, the re-run of every ADR-0007 condition, and an
-upgrade of a PVC copy. Upstream fixes land only on its latest release. If a published High or
-Critical advisory affects the running pin and stays unpatched for **14 days**, switch the front end
-off with the rollback flag below until a qualified import is deployed.
-
-**Rollback (K1).** Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. Helm removes the
-Deployment, Service, Route, NetworkPolicy and ConfigMap. The claim `rag-openwebui-data` is kept
-(`helm.sh/resource-policy: keep`), and nothing purges it while the front end is off. The agent
-is unchanged. A database that a
-newer pin has migrated rolls back only through the copy of the volume taken before the upgrade.
-Open WebUI runs its database migrations at start (`ENABLE_DB_MIGRATIONS`, default on): the
-first v0.13.4 start adds tables (comments, notifications, refresh-token sessions, chat view
-state) and columns, and the older image cannot open the result. Before the first start of a new
-pin, take that copy with [copy-out](#owui-copy-out); roll back with
-[restore](#owui-restore). To retire the front end
-for good, delete the claim explicitly (`oc delete pvc rag-openwebui-data`); no deploy path does
-that.
+To keep them, run
+`oc -n "$NAMESPACE" set env deploy/rag-openwebui -c openwebui ENABLE_AUTOMATIONS=true ENABLE_CALENDAR=true`
+after each `airgap:deploy`. The pod restarts, and a prompt that came due meanwhile runs at once.
+
+**Patch policy.** The maintainer brings in a new Open WebUI release about monthly
+([ADR-0007](adr/0007-open-webui-docs-front-end.md), P1). When a published High or Critical advisory for the
+running version has no fixed release after 14 days, switch the pages off as below until one is deployed.
+
+**Rollback (K1).** `OPENWEBUI_ENABLED=false` and `airgap:deploy` remove the pages. The claim
+`rag-openwebui-data` stays, and nothing purges it meanwhile. To retire the pages for good delete it:
+`oc delete pvc rag-openwebui-data`. A newer Open WebUI changes the database at its first start, and an older one
+cannot read the result: [copy it out](#owui-copy-out) before such an upgrade and [restore it](#owui-restore) to
+go back.
 
 <a id="owui-copy-restore"></a>
-**Copy-out and restore across a database migration.** K1 keeps the claim but cannot undo
-a migration. To roll back across an upgrade that migrates the database, restore a copy of the
-volume taken before the upgrade. The procedure needs only namespace-admin `oc` rights, the Open
-WebUI image the Deployment already runs (it is in the registry), and the bastion's disk. Release
-A is the running release and B the upgrade. Run both blocks on the bastion with `NAMESPACE`
-set as in A's `airgap.env` and `A_WORKSPACE` naming A's workspace, the one the
-[upgrade runbook](install_and_ops.md#upgrade-and-recovery-runbook) keeps for rollback.
-
-- **Data handling.** The copy holds chat text. Keep it on the bastion in A's workspace, mode 0600
-  (the blocks set `umask 077`), and never move it out of the enterprise. Delete it when the
-  upgrade is signed off and no rollback is planned, or after `OPENWEBUI_RETENTION_DAYS` (see
-  Retention above) at the latest.
-- **Why not a VolumeSnapshot.** It needs a VolumeSnapshotClass that namespace-admin may use, and a
-  site may not have one. The copy works on any RWO claim.
+**Copy-out and restore across a database change.** A is the running release, B the upgrade. Run both blocks on
+the bastion with `NAMESPACE` as in A's `airgap.env` and `A_WORKSPACE` the path of A's workspace, which the
+[upgrade runbook](install_and_ops.md#upgrade-and-recovery-runbook) keeps. Namespace-admin rights are enough. The
+copy holds chat text: leave it in that workspace (mode 0600), inside the enterprise, and delete it when the
+upgrade is signed off, at the latest after `OPENWEBUI_RETENTION_DAYS`.
 
 <a id="owui-copy-out"></a>
-**Copy out** (upgrade runbook step 3, right before B's `airgap:deploy`; Open WebUI stays down
-until B's deploy starts it):
+**Copy out** (upgrade runbook step 3, right before B's `airgap:deploy`; Open WebUI stays down until B's deploy
+starts it):
 
 ```sh
 umask 077
@@ -5152,15 +4186,12 @@ cat owui-db-A.sha256.pod                     # the two hashes must be equal
 oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
 ```
 
-- If anything above fails, **stop and resume A**:
-  `oc -n "$NAMESPACE" delete pod rag-openwebui-copy --ignore-not-found`, then
-  `oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=1`.
-- B's `airgap:deploy` starts Open WebUI again, with 1 replica. If `rag-openwebui` still shows
-  0/0 after the deploy, run `oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=1`. The
-  scale command is only a fallback: in the rehearsals the deploy brought it back to 1/1 by itself.
+- If anything fails, stop and resume A: `oc -n "$NAMESPACE" delete pod rag-openwebui-copy --ignore-not-found`,
+  then `oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=1`.
+- If `rag-openwebui` still shows 0/0 after B's deploy, run the same scale command.
 
 <a id="owui-restore"></a>
-**Restore** (rollback, upgrade runbook step 4, before A's `airgap:deploy`):
+**Restore** (on the way back to A, right before A's `airgap:deploy`; the upgrade runbook says when):
 
 ```sh
 umask 077
@@ -5176,64 +4207,22 @@ oc -n "$NAMESPACE" exec rag-openwebui-copy -- sh -c 'cd /data && sha256sum webui
 oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
 ```
 
-- **If any step of the restore fails, stop. Do not deploy A**, because A cannot start on a
-  partly restored or migrated database. Repeat the restore from the start; it empties the volume
-  first. Open WebUI stays down meanwhile, and the agent is unaffected.
+If a step fails, do not deploy A: it cannot start on a partly restored database. Repeat the restore from the
+start; it empties the volume first. Then run A's `airgap:deploy` from A's workspace. When Open WebUI ends with
+"Can't locate revision" the restore is incomplete: repeat it.
 
-Then run A's `airgap:deploy` from A's workspace (upgrade runbook step 4). A's Open WebUI must
-start cleanly. A "Can't locate revision" exit means the restore is incomplete: repeat the
-restore.
+### Proxy, admin key and shared prompts
 
-**What the rehearsal covers.** `kind-openwebui-operator` runs both blocks as written, under
-`set -eu` (it stops at the first failing command, as the stop rules require of the operator),
-with a restricted-v2 UID stand-in for the helper pod as for Open WebUI
-([acceptance lane](openwebui-dev.md#acceptance-lane)). A chat written after the copy-out is gone
-after the restore, and every chat recorded before it is back. On Kind a plain `-xf` fails on the
-mount root's mode as at a site (2026-11-24 rehearsal), so `--strip-components=1` is exercised.
-Kind's volumes have no `lost+found`
-(`--exclude=./lost+found` is covered only by a stub test with an unreadable `lost+found`).
-B is the same release there, so the lane does not exercise a migration.
+<a id="owui-proxy"></a>
+**Allow-list proxy.** Open WebUI hides some features only in its pages; their addresses, uploads for example,
+still work. So the nginx container `proxy` is the only way into the pod. It admits the paths of
+`charts/rosetta/files/openwebui/proxy.nginx.conf` and answers every other one with `403 denied`; it keeps no
+access log. Files, knowledge, audio, video, comments, notifications, sharing folders and changing prompts are
+refused. Chat folders work, but a folder's own system prompt has no effect. When a page fails on a refused path,
+decide first whether that feature is wanted.
 
-**Allow-list proxy (ADR-0007 E1).** Open WebUI disables some features in its UI
-only: `/api/v1/files` stores uploads with uploads off (found in a Kind trial of ADR-0007 V1), the
-`/api/v1/retrieval/process/*` routes check no feature flag, and knowledge and audio rest on
-permissions that admins bypass. The server also decodes percent-encoding before routing, so a
-raw-path Route cannot block `/api/v1/%66iles/` or `/api/v1%2Ffiles/`. The pod therefore runs
-an `nginx-unprivileged` sidecar (`proxy`, pinned in `images.txt`, bundled with the Open WebUI
-image as `openwebui-proxy-image.tar`) as its only listener. Open WebUI listens on
-`127.0.0.1:8080`. The Service, Route and probes target the proxy on 8443; the config is
-`charts/rosetta/files/openwebui/proxy.nginx.conf`, shipped verbatim in
-`ConfigMap/rag-openwebui-proxy`. It decides on nginx's decoded, normalised `$uri`
-(`merge_slashes on`), forwards the original request line, and answers `403 denied` for
-everything outside the allow-list. Access logs are off.
-
-Chat folders (`ENABLE_FOLDERS=true`) pass: the folder page `/folders/<id>`, and the folder
-API by id (hex and hyphens; v0.13.4 ids are uuid4) for list and create, read, delete, rename and
-settings, move, expand, mark read, the owner's chat list (`/{id}/shared/chats`, which the
-folder page uses) and, since v0.13.x, the folder page's filters (`/{id}/tags`,
-`/{id}/users`) and a chat's status on the folder board (`/{id}/chats/{chat id}/status`), all
-behind the folder's own read check. Folder sharing stays off. The proxy refuses
-the grant route `/api/v1/folders/{id}/access/update` (gated on the sharing permission since
-v0.13.x, refused here regardless), the shared-folder list `/api/v1/folders/shared`
-(the sidebar treats that refusal as an empty list) and a folder's automations.
-
-v0.13.x routes the proxy refuses: the refresh-token session API
-`/api/v1/auths/sessions*` (an explicit deny ahead of the allowed `auths` prefix; nginx takes the
-first matching entry), Tether (`/api/v1/tether`, which has no admin switch), comments
-(`/api/v1/comments`), video generation (`/api/v1/videos`) and the notifications inbox
-(`/api/v1/notifications`). The chart also pins `ENABLE_COMMENTS`, `ENABLE_NOTIFICATIONS`,
-`ENABLE_VIDEO_GENERATION`, `ENABLE_TOOL_PERMISSIONS_AUTO` and `ENABLE_TOOL_SEARCH` to `false`
-(the last two call an external endpoint by default); comment and notification rows would sit
-outside the chat purge. v0.13.4 also adds routes under prefixes the proxy already admits, each
-access-checked by the server (the v0.13.4 re-audit lists them): a chat's view state, parameters,
-tag colour and search snippet for its owner or reader, resuming one's own temporary chat, and
-admin-only rotation or deletion of another user's API key. An admin can therefore mint a key in
-another admin's name; the key still works only on the installer's endpoints (below). A folder's system prompt reaches the docs
-Pipe as a system turn, and the Pipe drops it. Its knowledge entries resolve to nothing, because
-no file, knowledge collection or note can exist (ADR-0007 V1).
-
-Site acceptance, with `$C` a signed-in user's session cookie and `$H` the Route host. Every
-request must return `403` (or `400` for the null byte) and must store nothing:
+**Site acceptance,** with `$C` the session cookie of a signed-in user and `$H` the Route host. Every request
+must return `403` (`400` for the null byte) and store nothing:
 
 ```sh
 for p in /api/v1/files/ /api/v1/files /API/v1/files/ //api/v1/files/ /api/v1/./files/ \
@@ -5251,53 +4240,33 @@ for p in /api/v1/files/ /api/v1/files /API/v1/files/ //api/v1/files/ /api/v1/./f
 done
 ```
 
-Then sign in and open a chat: a conversation must answer through each Rosetta model.
+Then open a chat: each Rosetta model must answer.
 
-**Re-audit the allow-list on every Open WebUI import (ADR-0007 P1).** Each import PR must (1) list
-the router prefixes and handlers of the new release (`main.py` `include_router`, each
-router's feature and permission checks) and sort them into server-enforced and UI-only; (2) record
-the table in the PR; (3) add nothing to the allow-list that is UI-only for a disabled feature;
-(4) re-run the nginx config test (`tests/test_openwebui_proxy_nginx.py`, pinned image) and the
-curl checks above; and (5) re-run a browser trace of the pilot flows (sign-in, chat, admin
-pages, Pipe install) to catch a path the UI newly needs. A UI error on a denied path is the
-signal to decide, not to widen the list by default.
+*At each import of a new Open WebUI* go through the list again. Sort the routes of the new release (`main.py`,
+`include_router`) into those that the server itself refuses while a feature is off and those that only the pages
+hide, and put that table into the pull request. Never admit one of the second kind for a feature that is off. Run
+`tests/test_openwebui_proxy_nginx.py` and the requests above, then click through sign-in, chat, the admin pages
+and the Pipe's installation to find a path that the pages newly need.
 
-**Admin API key (installer).** The Pipe and shared-prompt installers need one admin key. The
-chart sets `ENABLE_API_KEYS=true`, `USER_PERMISSIONS_FEATURES_API_KEYS=false` (users cannot
-create keys; admins bypass the permission) and `ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=true` with
-`API_KEYS_ALLOWED_ENDPOINTS=/api/v1/functions,/api/v1/prompts`, so a key works only on the
-Functions and Prompts APIs. Rotate or delete the key after an install if you prefer, but
-put one back before each upgrade: without it `deploy.sh` prints the explicit not-done notices and
-leaves the old Pipe and prompts in place. The settings are pending run-2 of the Kind
-qualification.
+**Admin API key (installer).** The deploy installs the docs Pipe and the shared prompts with `admin-api-key`.
+Such a key works only on `/api/v1/functions` and `/api/v1/prompts`, and users cannot create one. You may delete
+it after an install, but put one back before each upgrade: without it the old Pipe and prompts stay, and the
+deploy says so.
 
-**Shared prompts.** The chat `/` commands are repository-owned templates in
-`charts/rosetta/files/openwebui/prompts.json` (`{"prompts": [{"command", "name",
-"content"}]}`; commands are lowercase words joined by hyphens, plain text only). To change them,
-edit the file and re-run `airgap:deploy`; an empty list removes them all. After the docs Pipe,
-deploy runs `provision_prompts.py` in the pod with the admin key on stdin and the repository
-hashes of the file and of itself. It refuses a mounted copy that is not this release's (the
-ConfigMap mount can trail the release by a minute: wait, then re-run) and an invalid file, proves
-the key on the admin-only Function listing, and then converges: it creates, updates and removes
-the prompts it manages (marked in their metadata) and never writes any other prompt. A
-repository command held by a prompt it does not manage fails the deploy before any write. Every
-signed-in user gets read access only; since v0.12.4 the update route ignores sharing, so the
-installer restores that read grant through `/api/v1/prompts/id/{id}/access/update`. Users cannot create or import prompts
-(`USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS` and `_IMPORT` are pinned to `false`; stored XSS
-through prompts was CVE-2025-64495). The proxy admits the installer's prompt calls only from the
-pod's loopback (ADR-0007 E1), so the Route reaches no prompt write and the admin workspace
-cannot edit them either. The listing shows users the installing admin as the owner. Without the
-admin key deploy prints `shared prompts NOT provisioned`.
+<a id="owui-shared-prompts"></a>
+**Shared prompts** are the `/` commands of the chat, up to 50, in `charts/rosetta/files/openwebui/prompts.json`:
+`{"prompts": [{"command", "name", "content"}]}`. A command is lower-case words joined by hyphens, a content
+plain text of up to 4,000 characters. Edit the file and deploy, which names an entry that breaks a rule; an
+empty list removes them all. Without the admin key it prints `shared prompts NOT provisioned`.
 
-**Requirements.** The Route API (OpenShift; deploy refuses the front end without it) and an
-enforcing CNI. The Kind lanes do not enable the front end yet: an e2e run with it enabled needs
-a test IdP and the docs Pipe.
+Prompts that the deploy did not make are left alone, and one that already holds your command stops it. Users
+only read them, because a stored prompt could run a script in another user's browser.
 
 <a id="tool-groups"></a>
 ## Who may use a live tool: one group list for each source
 
-z/OS reads, the Splunk gateway and the GitLab gateway each have one key that names the Open WebUI
-groups whose members may use the source. It is the only place that says so.
+This section says how to give people access to z/OS, Splunk and GitLab through Rosetta, and how to take it away.
+One key for each source names the Open WebUI groups whose members may use it:
 
 | Source, when it is on | Key |
 |---|---|
@@ -5305,80 +4274,54 @@ groups whose members may use the source. It is the only place that says so.
 | `SPLUNK_GATEWAY_ENABLED=true` | `SPLUNK_TOOL_GROUPS` |
 | `GITLAB_GATEWAY_ENABLED=true` | `GITLAB_TOOL_GROUPS` |
 
-Unset permits nobody. A key holds up to 8 comma-separated [group names](#user-group-names), for example
-`SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`) may be wider: other
-people chat with the documents and use no live tool.
+A key holds up to 8 [group names](#user-group-names), separated by commas:
+`SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Unset, it permits nobody. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`)
+may be wider: the others are answered from the manuals.
 
-**Two ways lead to a source, and both read the same key.**
-- *The agent* asks for the user's group on every request
-  ([how](agent.md#tool-groups)). It cannot do that without the signed statement of the user's
-  groups, whose key is in the Secret `rag-group-statement`.
-- *A Team model* calls the Splunk or GitLab gateway from Open WebUI, and the agent does not see it. Between a
-  person outside the group and the source stand Open WebUI's grant on the tool server, which the pod
-  sets from the key when it starts, and the gateway's NetworkPolicy, which admits only the Open WebUI
-  pod and the agent. This way exists only while `TEAM_MODEL_EGRESS_CIDRS` is set. A site that uses no
-  Team model leaves it empty, and Open WebUI then has no tool server and no network path to a gateway.
+- *Admins:* every value of `OPENWEBUI_OIDC_ADMIN_ROLES` must be in the key of each source that is on, also when
+  no group has that name, because an admin can install code in the pod and so reach any tool.
+- *A Team model* reaches the Splunk or GitLab gateway from Open WebUI, past the agent, under the same key. That
+  way exists only while `TEAM_MODEL_EGRESS_CIDRS` is set: leave it empty when you use no Team model.
+- *Chats with live text* stay with their owner until the [purge](#chats), also after the owner has left the
+  group. While a source is on for only some of those who sign in, chat sharing is refused, earlier links
+  included. A member can still copy what they read, and an admin can read the database.
 
-**Refused before any change** by validate, deploy and the chart, naming keys and never groups:
-- a source that is on without its key;
-- a value of `OPENWEBUI_OIDC_ADMIN_ROLES` that is not in the key of every source that is on. An Open WebUI
-  admin can install code in that pod and grant themselves any tool, so an admin outside the group
-  would reach the source. Write the admin role into the key even when no Open WebUI group has its name;
-- in oidc mode, a gateway configuration whose `auth.allowed_groups` holds a name outside the key;
-- `rag-group-statement` missing, malformed, or equal to a value in another Secret that `airgap.env` names
-  (`E_GROUP_STATEMENT_SECRET`, `E_GROUP_STATEMENT_SECRET_REUSED`; validate and deploy only);
-- `openwebui.chats.share` or `openwebui.chats.shareWithAllUsers` while a source is on for only some of the
-  sign-in roles.
+**Site procedure,** before you open sign-in to people outside the group:
 
-**Chats that hold live text.** An answer built from a live read stays in its owner's chat until the
-[retention purge](#docs-front-end). While a source is on for only some of the sign-in roles, the proxy
-in the Open WebUI pod refuses the share routes, also for links made earlier. A person who leaves
-the group can still read their old chats, and nothing new is read for them. A member can copy or export
-what they read: no setting prevents that. An Open WebUI admin can read the database.
-
-**Site procedure.** Do it before you open sign-in to people outside the group.
-1. *Name the groups.* Take the group names from the identity team and prove the group claim with a test
-   account, as [group names](#user-group-names) says. The identity provider must always send at least
-   one group. Then, as an Open WebUI admin, create each group in Admin > Users > Groups, with exactly
-   the name that the claim sends and the key will hold. Sign-in never creates a group, and it puts a member
-   into one only at their next sign-in after the group exists. While the group does not exist, its
-   members are refused like everybody else.
-2. *Create the Secret.*
+1. *Groups.* Prove the group claim with a test account ([group names](#user-group-names)). As an Open WebUI
+   admin create each group under Admin > Users > Groups with exactly the name that the claim sends. Sign-in
+   never creates a group; it puts a member in at their next sign-in.
+2. *Secret,* for the signed statement of a user's groups ([how](agent.md#user-groups)); its value is used for
+   nothing else:
 
    ```sh
    openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic rag-group-statement --from-file=statement-key=/dev/stdin
    ```
-3. *Set the keys*, take out `ZOS_READ_APPROVED_ROLES`, `SPLUNK_GATEWAY_APPROVED_ROLES`,
-   `GITLAB_GATEWAY_APPROVED_ROLES` and `TEAM_TOOLS_GROUP_ID` (each is refused with its successor), and run
-   `airgap:validate`, then `airgap:deploy`. Keep sign-in as narrow as it was.
-4. *Remove earlier shares.* If chat sharing was ever on, have each member delete their shared links
-   in Open WebUI, or delete the shared chats. The proxy closes the share
-   routes, but a chat that was shared for joint use stays open to its grantee under the chat's own address.
-5. *With a Team model*, restart `deploy/rag-openwebui` if a group of step 1 was created after the pod
-   started, and check the names:
+3. *Keys.* Set them, take out `ZOS_READ_APPROVED_ROLES`, `SPLUNK_GATEWAY_APPROVED_ROLES`,
+   `GITLAB_GATEWAY_APPROVED_ROLES` and `TEAM_TOOLS_GROUP_ID`, and run `airgap:validate` and `airgap:deploy`.
+   Leave sign-in as narrow as it was.
+4. *Earlier shares.* If chat sharing was ever on, have members delete their shared links: a chat shared for
+   joint use stays open to the other person under its own address.
+5. *With a Team model,* restart `deploy/rag-openwebui` when a group was made or renamed after the pod started,
+   then check the names:
 
    ```sh
    oc -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/tool_grants.py --check
    ```
 
-   Every group must say `one group, granted`. An admin role that is no group says `no group has this name, and
-   an admin role needs none`, which is as good. The command exits 0 when every name says one of the two, else 1. Any
-   other name with no group, or with two, grants nothing. A
-   group created, renamed or replaced later counts from the next restart, which the check says.
-6. *Test with two accounts*, neither an admin.
-   - Inside the group: a question about something live shows its tool calls, and one naming a data set
-     starts with the `z/OS read of` line, at every level.
-   - Outside: the same questions give the documentation answer, which does not mention live tools. The agent log has
-     `"action":"tool_permission","outcome":"refused"` with reason `not_in_group`. No Team model and no tool server
-     is in the account's menus.
-   - If the inside account is refused with `no_groups`, read the `user_groups` line beside it: its
-     `reason` is explained in [user groups](agent.md#user-groups).
-7. *Open sign-in* to the others only now.
+   Each must say `one group, granted` or `no group has this name, and an admin role needs none` (exit 0, else
+   1).
+6. *Test* with two accounts that are no admins. Inside the group, a question about something live lists its
+   reads, and one that names a data set opens with the `z/OS read of` line. Outside, the same questions are
+   answered from the manuals, the agent's log has `"action":"tool_permission","outcome":"refused"` with
+   `not_in_group`, and the menus show no Team model and no tool server. If the inside account gets `no_groups`,
+   the `user_groups` line beside it has the [reason](agent.md#user-groups).
+7. *Open sign-in* to the others.
 
-**Take access away at once.** For one person, follow "Cut access at once" under
-[group names](#user-group-names); it applies to their next question on both ways. For everybody, scale the source down:
-`oc scale deploy/rag-mcp-ftp --replicas=0` (or `rag-splunk-gateway`, `rag-gitlab-gateway`). Then set its
-`*_ENABLED=false` and deploy, because the next deploy would start it again.
+**Take access away at once.** For one person see "Cut access at once" under [group names](#user-group-names).
+For everybody run `oc scale deploy/rag-mcp-ftp --replicas=0` (or `rag-splunk-gateway`, `rag-gitlab-gateway`;
+with a systems file `rag-mcp-ftp-<entry>` for each), then set the source's `*_ENABLED=false` and deploy, because
+the next deploy would start it again.
 
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)
@@ -7868,43 +6811,23 @@ production release. Complete the applicable live-stack acceptance separately.
 <a id="adfs-claims-check"></a>
 ## AD FS claims check (bastion, before any Open WebUI deploy)
 
-`scripts/openwebui/adfs_claims_check.py` proves, from the air-gapped bastion, that the AD FS
-client for Open WebUI issues the claims the chart reads. It is stdlib-only (`python3 -I`),
-talks only to the AD FS host, and checks `iss`, `aud`, `nonce`, `exp` and the claim
-expectations. It prints claim **names**, the roles claim's JSON type and value **count**, the ID
-token size in bytes, yes/no answers and, in role-list mode, the **configured** roles that
-matched. It never prints tokens, the secret, other claim values or identity, and
-every failure is one fixed line with a distinct exit code (2 usage, 3 TLS, 4 network, 5 callback, 6 token, 7 ID
-token, 8 claims, 10 access token). The ID token signature is **not** verified; this is a diagnostic only.
+This check shows whether AD FS issues what Open WebUI needs, before anything is deployed.
+`scripts/openwebui/adfs_claims_check.py` runs on the bastion with Python alone and talks only to AD FS. It
+prints claim names, counts, sizes and yes or no, never a token, the secret, an identity or a claim's value, and
+ends with the `OPENWEBUI_OIDC_*` lines for `airgap.env`. It does not verify the ID token's signature.
 
-Claim names are flags with the chart defaults: `--email-claim` (`email`), `--username-claim`
-(`name`), `--group-claim` (`groups`) and `--roles-claim` (`roles`). When a configured claim is
-absent, the script names the closest claim name the token carries (a rule form may emit its rule
-names or URIs as claim types). It always ends with the `OPENWEBUI_OIDC_*` lines for
-`airgap.env` that match what it found, with any value holding a backslash single-quoted.
+With the `signed-in` role of the [claim rules](#docs-front-end):
 
 ```sh
-python3 -I scripts/openwebui/adfs_claims_check.py \
+python3 -I scripts/openwebui/adfs_claims_check.py --paste \
+  --redirect-uri https://<openwebui-host>/oauth/oidc/callback \
   --issuer https://<adfs-host>/adfs --client-id <client-id> \
   --client-secret-file <file> --ca-bundle <ca.pem> \
   --roles-claim roles --email-claim upn --username-claim name \
   --baseline-role signed-in
 ```
 
-Flags also read `ADFS_ISSUER`, `ADFS_CLIENT_ID`, `ADFS_CLIENT_SECRET_FILE`, `ADFS_CA_BUNDLE`,
-`ADFS_ROLES_CLAIM`, `ADFS_GROUP_CLAIM`, `ADFS_EMAIL_CLAIM`, `ADFS_USERNAME_CLAIM`,
-`ADFS_BASELINE_ROLE`, `ADFS_ALLOWED_ROLES`, `ADFS_ADMIN_ROLES`,
-`ADFS_SCOPES` (default `openid profile email allatclaims`), `ADFS_CALLBACK_PORT` (8400), `ADFS_REDIRECT_URI` and `ADFS_TOTAL_TIMEOUT` (300).
-The secret is never an argument: without `--client-secret-file` it is prompted for. The
-script prints an authorize URL; open it in a browser that can reach AD FS and the bastion's
-loopback (for example through an SSH port forward of the callback port), sign in, and the
-script listens once on `http://127.0.0.1:<port>/callback` (180 s). Run it with a test account
-in a role group (expect exit 0), then with `--expect-baseline-only` and an account in no role
-group (the baseline must be the only value). `--decode-only <file>` analyses a saved ID token
-offline with the same output rules.
-
-**Role-list mode** ([LDAP-attribute-only rule form](#adfs-ldap-only-rule-form)). Pass the role
-lists as configured; they are checked like validate and the chart check them:
+With AD group names as roles ([the variant](#adfs-ldap-only-rule-form)):
 
 ```sh
 python3 -I scripts/openwebui/adfs_claims_check.py --paste \
@@ -7915,43 +6838,31 @@ python3 -I scripts/openwebui/adfs_claims_check.py --paste \
   --allowed-roles 'DOMAIN\docs-users' --admin-roles 'DOMAIN\docs-admins'
 ```
 
-It reports whether the claim is a list or a string (split on `,`), which configured roles
-matched, and the predicted Open WebUI v0.13.4 outcome: `admin`, `user` or refused (a redirect
-to `/auth?error=...` with no session cookie). Run it
-with a docs-group account (expect exit 0), then with `--expect-refused` and an account in
-neither docs group: it passes only if the claim is present and the prediction is a refusal.
-It fails when a configured role differs from a claim value only by letter case, a domain
-prefix or a removed backslash, or when the configured names are bare and the token's are
-domain-qualified (or the reverse); it names only the configured role. It warns on bare
-configured names, and when a bare name occurs in the token under more than one domain prefix
-(the count only). It warns when the ID token is above 8000 bytes (see "Token size" above).
+The script prints an address. Open it in a browser and sign in. AD FS then sends you to a page that does not
+exist yet, so an error page is expected: copy its whole address (with `?code=...&state=...`) and paste it at the
+hidden prompt at once, because the code expires within minutes and the run ends after 300 s (`--total-timeout`).
+Run it twice; exit 0 is a pass:
 
-**Paste mode (the default recommendation when the localhost redirect is not registered).**
-It needs only the real redirect URI and works before Open WebUI exists:
+| Test account | Add | What a pass shows |
+|---|---|---|
+| in an allowed or admin role | nothing | Every claim arrives. With group names it also says `admin` or `user` |
+| in no role group | `--expect-baseline-only`; with group names `--expect-refused` | The claim arrives and the sign-in would be refused |
 
-```sh
-python3 -I scripts/openwebui/adfs_claims_check.py --paste \
-  --redirect-uri https://<openwebui-host>/oauth/oidc/callback  # plus the flags above
-```
+For a missing claim or role it names the nearest one: another claim name, other letter case, a domain prefix, a
+lost backslash. It warns about bare group names and about a token above 8000 bytes ([token
+size](#docs-front-end)). Without `--client-secret-file` it asks for the secret. `--decode-only <file>` reads a
+saved token instead. `--help` lists the flags with their `ADFS_*` variables, except `ADFS_SCOPES`
+(`openid profile email allatclaims`), `ADFS_CALLBACK_PORT` (8400) and `ADFS_TOTAL_TIMEOUT` (300).
 
-It prints the authorize URL and starts no listener. Sign in; AD FS then redirects to the
-not-yet-deployed host and the router shows an error page. That is expected: copy the full
-address from the address bar (it holds `?code=...&state=...`) and paste it at the hidden
-prompt. Paste immediately: the code expires in minutes, and the whole run is bounded by
-`--total-timeout` (300 s). The script requires the scheme, host and path to equal
-`--redirect-uri`, checks the state, exchanges with the same URI, and never echoes the pasted
-URL or code.
+**Listener mode.** Without `--paste` it waits 180 s for the browser on `http://localhost:8400/callback`, which
+the browser must reach, for example through an SSH port forward. Register that address on the **test** client
+only and remove it afterwards.
 
-**Listener mode.** Without `--paste` the script sends `http://localhost:8400/callback`.
-Register that second redirect URI on the **test** client only, next to
-`https://<host>/oauth/oidc/callback`, and remove it when the check is done; the production
-client keeps only the HTTPS callback.
+**Exit codes:** 2 usage, 3 TLS, 4 network, 5 callback, 6 token, 7 ID token, 8 claims, 9 internal error, 10
+access token.
 
-**Access-token mode (team tools).** `--access-token` runs the same flow
-(or `--decode-only` on a saved access token) and reports on the **access token** in the token
-response: the token Open WebUI forwards to the team-tool gateways, never the ID token. AD FS
-issues it for `urn:microsoft:userinfo` when the client requests no other resource, and every
-gateway refuses that token. Run it before any gateway work at the site:
+**Access-token mode,** before any work on a team gateway at the site: a gateway checks the access token, and
+refuses the one that AD FS issues when the client asks for no resource.
 
 ```sh
 python3 -I scripts/openwebui/adfs_claims_check.py --paste --access-token \
@@ -7961,50 +6872,17 @@ python3 -I scripts/openwebui/adfs_claims_check.py --paste --access-token \
   --group-claim groups --team-group 'DOMAIN\team-group' [--gateway-audience <gateway-aud>]
 ```
 
-It prints claim names, the JWT `alg` and whether it has a key id, the `aud` count with yes/no
-for `urn:microsoft:userinfo` and for the client ID, which of the discovery `access_token_issuer`
-or `issuer` (or `--expect-iss`) the token's `iss` equals (set the gateway issuer to that one;
-AD FS access tokens usually carry `.../adfs/services/trust`), whether `sub` is present, the lifetime in seconds, whether
-a refresh token was issued, and the group claim's type, count and form. Token values (`aud`,
-`iss`, `sub`, groups) are never printed; only the **configured** team group and gateway
-audiences are named, with present/absent. It then prints one fixed line,
-`access token verdict: <code>`, most severe first, and exits 0 for `ok` and 10 otherwise:
+It shows which issuer the token names (set the gateway's issuer to that one; for AD FS usually
+`.../adfs/services/trust`), its lifetime, whether a refresh token came, and the form of the group claim. It
+warns below 600 s and without a refresh token. It ends with `access token verdict: <code>`: `ok` (exit 0) when a
+gateway with this issuer, audience and group can use the token, else (exit 10) a `FAIL` line with the reason.
+Record the code, never the token. Beyond the reason:
 
-| Verdict | Meaning |
-|---|---|
-| `absent` | the token response carries no access token |
-| `opaque` | not a JWT; no gateway can verify it |
-| `too_large` | above the gateways' 32 KiB token limit (many groups) |
-| `userinfo_audience` | issued for `urn:microsoft:userinfo`; every gateway refuses it |
-| `unsupported_alg` | not RS256 (the gateway default), or no key id |
-| `claims_missing` | no usable `sub`, `iss`, `aud` or `exp`, a non-string `aud` member, or a non-numeric `iat` or `nbf` |
-| `issuer_mismatch` | `iss` equals neither discovery issuer field (or `--expect-iss`) |
-| `expired` | `exp` is at least 30 s past (the gateways' clock leeway) |
-| `not_yet_valid` | `nbf` or `iat` is more than 30 s ahead: clock skew between AD FS and the cluster |
-| `no_groups` | the group claim (`--group-claim`, default `groups`) holds no non-empty string |
-| `team_group_missing` | `--team-group` is not among the groups (a case or domain near miss is hinted) |
-| `gateway_audience_missing` | `aud` names none of the `--gateway-audience` values |
-| `issuer_unchecked` | everything else passed, but `--decode-only` had no `--expect-iss` |
-| `team_group_unchecked` | everything else passed, but no `--team-group` was given |
-| `audience_unchecked` | everything else passed, but no `--gateway-audience` was given |
-| `ok` | a gateway configured with this issuer, audience and group can verify it |
-
-`ok` needs every gateway check to have run: a check without its input gives the matching
-`*_unchecked` code (exit 10), never `ok`. Time checks follow the gateways' verifier (PyJWT,
-the 30 s `leeway_s` default of `tool_auth.GatewayAuthConfig`), in the live flow and offline
-alike, with this host's clock standing in for the gateway's: a saved token that has expired
-since gives `expired`, so analyse a fresh one.
-
-`audience_unchecked` (exit 10) means the token can serve only as the subject token of a
-token exchange, for example when its `aud` is the client ID; extra audiences
-on the token need `--gateway-audience` and `ok`. It warns
-when the lifetime is under 600 s (Open WebUI refreshes 300 s before expiry) and when no
-refresh token is issued. `--team-group` also reads `ADFS_TEAM_GROUP` in this mode
-only. The ID-token role flags, `--expect-refused` and `--expect-baseline-only` are refused with
-`--access-token`; `--expect-iss` is taken with `--decode-only` only (the live flow compares the
-discovery issuer fields). Record the verdict code and counts in the site packet, never the token.
-
-Tests: `tests/test_adfs_claims_check.py` (a fake TLS AD FS, canary leak assertions).
+- `userinfo_audience`: the client asked for no other resource; no gateway takes such a token.
+- `expired`, `not_yet_valid`: judged by the bastion's clock. Take a fresh token, then compare the clocks of AD
+  FS, bastion and cluster.
+- `audience_unchecked`: give `--gateway-audience`. A token without an audience of the gateway serves only for a
+  token exchange.
 
 <a id="workspace-isolation-proof"></a>
 ## Workspace isolation proof (bastion, ADR-0009 §2)
