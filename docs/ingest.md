@@ -280,6 +280,8 @@ gives new ones to the whole document.
 
 ### Sizes
 
+How long a passage may be, and why.
+
 | Bound | Value | Why |
 |---|---|---|
 | `SECTION_MAX_CHARS` | 3,500 characters | Target of a passage. A statement or table row up to this length is never cut |
@@ -288,6 +290,8 @@ gives new ones to the whole document.
 | `EMBED_INPUT_MAX_BYTES` | 8,191 bytes of UTF-8 | Header, title, heading path and text together. No token is shorter than a byte, so any script fits a window of 8,192 tokens; the contextual prefix is not counted |
 
 ### Sections, and what is not stored
+
+Where a document is cut, and which of its text no search can find.
 
 - **The outline cuts the document:** bookmarks of a PDF, headings of a Markdown file. The text of a
   page goes once, to the deepest entry that covers it.
@@ -317,6 +321,8 @@ The log names a left-out index once per document:
 
 ### Code and tables
 
+What keeps a statement or a table row whole.
+
 - Code is cut between statements, never within one: JCL between cards and their continuations, REXX
   at a `;` or a line end outside comments and strings, console output and in-stream data between
   lines. A paragraph that reads as sentences stays prose, whatever REXX words it holds.
@@ -329,6 +335,8 @@ The log names a left-out index once per document:
 
 ### Completion codes
 
+By which codes a passage is found.
+
 - A passage stores every code it explains in `system_codes`, not only its first: `0C4` mostly stands
   behind other codes in one passage.
 - Only a section counts where a line that is just a code is followed by `Explanation`. Indexes,
@@ -340,6 +348,8 @@ The log names a left-out index once per document:
   it.
 
 ### Page numbers
+
+Which page a citation names.
 
 - `page_start` and `page_end` are pages of the PDF, from 0.
 - `page_label` is the label that the PDF gives its pages, single or as a range. It is empty when a
@@ -471,6 +481,8 @@ the content seal can be made faster.
 
 ### Collections and indexes
 
+What one generation consists of in Qdrant.
+
 - A data collection has three vectors: `dense` (cosine, on disk, HNSW `m=16` and `ef_construct=128`,
   with a [quantized copy](deploy.md#dense-quantization) in memory), `bm25` and
   [`bm25_headings`](#heading-entries) (IDF, index on disk). Its control collection
@@ -486,6 +498,8 @@ the content seal can be made faster.
   key removes no index.
 
 ### What a point stores
+
+The fields of a passage, and who reads them.
 
 | Field | What it is for |
 |---|---|
@@ -503,9 +517,10 @@ A new field belongs into `payload.point_payload`. That is a rules module, so the
 installation one new embedding of its whole corpus: put several such changes into one release.
 
 The point id is the [chunk id](#4-chunking-chunkpy). Points go out in batches of `batch_size` (128;
-16 to 256), each waited for and none retried here, since a rerun writes the same ids. Copies are cut
-by bytes: 1,000 points of 4,096 dimensions are about 52 MB of JSON, and Qdrant accepts 32 MiB. They
-stay under `ingest_copy_request_bytes` (24 MiB; 1 to 32).
+16 to 256), each waited for and none retried here, since a rerun writes the same ids. Up to
+`ingest.upsert_streams` (4) documents are written at once ([limits file](deploy.md#limits-file)).
+Copies are cut by bytes: 1,000 points of 4,096 dimensions are about 52 MB of JSON, and Qdrant
+accepts 32 MiB. They stay under `ingest_copy_request_bytes` (24 MiB; 1 to 32).
 
 <a id="dense-input-digest"></a>
 **`dense_input_sha256`** is the SHA-256 of the exact text that was sent for the dense vector:
@@ -1004,6 +1019,8 @@ run was also changing the representation, the contract stays pending and only `-
 with it.
 
 ### Workers, exit code and logs
+
+How a run uses its machine, how it ends and what it writes down.
 
 - **Workers:** `INGEST_WORKERS`, by default the usable CPUs less one (affinity and cgroup quota
   counted), at most twice the CPUs of the node. More workers than CPUs can help, because they wait

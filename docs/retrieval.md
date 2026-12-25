@@ -180,7 +180,8 @@ knows no weights.
 - **Weights.** A question with an identifier counts the word search three times (dense 1, words 3),
   because exact codes are found by their letters. Any other question counts both alike.
 - **`RRF_K` is 60.** A small value lets the first hit of one list decide alone; with 60, a passage
-  that both lists rank well wins.
+  that both lists rank well wins. On recorded questions 60 found more than 2, and other weights lost
+  exact codes or passages of long sections.
 - **The entry comes first.** A message id at the end of a chapter's range stands in the running
   title of each of its pages, so many passages hold it. Those with a line that begins with the id go
   before those that only mention it. This orders what was read; it reads no further.
