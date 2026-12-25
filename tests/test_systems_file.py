@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import yaml
-from scripts.airgap import systems_file
+from scripts.airgap import check_app_ownership, systems_file
 
 from rosetta import zos_systems
 from rosetta.coding_loop.gateway import GatewayModel
@@ -249,10 +249,11 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     found, name = _objects(values), "rag-mcp-ftp-test"
     assert set(found) - set(without) == {("PersistentVolumeClaim", name)} and {key for key in without if found[key] != without[key]} == {
         ("Deployment", name), ("NetworkPolicy", name), ("Deployment", "rag-agent")}
-    # One process has the password of the z/OS user, and it alone has the key of the programs.
+    # One process has the password of the z/OS user, and it alone has the key of the programs, not the agent's.
     for secret in ("zos-user-test", "zos-programs-key"):
         assert [key for key, one in found.items() if secret in json.dumps(one)] == [("Deployment", name)]
     pod = found["Deployment", name]
+    assert "model-keys" not in json.dumps(pod) and "model-keys" in json.dumps(found["Deployment", "rag-agent"])
     assert pod["spec"]["replicas"] == 1 and pod["spec"]["strategy"] == {"type": "Recreate"}
     assert len(pod["spec"]["template"]["spec"]["containers"]) == 1
     env, before = _env(pod), _env(without["Deployment", name])
@@ -266,6 +267,7 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     assert volumes[mounts["/etc/gateway-ca"]]["configMap"]["name"] == "gateway-ca"
     claim = found["PersistentVolumeClaim", name]
     assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep" and claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+    check_app_ownership.check(claim, claim["metadata"]["namespace"])  # else the next deploy is refused
     ways, new = without["NetworkPolicy", name]["spec"]["egress"], found["NetworkPolicy", name]["spec"]["egress"]
     assert new == [*ways, {"to": [{"ipBlock": {"cidr": "192.0.2.40/32"}}], "ports": [{"protocol": "TCP", "port": 4000}]}]
     # The model is called as the agent calls it, but for the key.
