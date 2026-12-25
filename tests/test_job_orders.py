@@ -201,11 +201,17 @@ def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(t
     assert [(one.source, one.target, one.age_s is not None) for one in held.readings] == [("zos", f"SYSA:{name}", True)]
 
 
-def test_a_job_whose_end_was_not_seen_offers_the_order_for_its_result(tools, site):  # noqa: F811
-    site.system.run = lambda *_: None
-    text, final = _shown(_post_as(tools, ["builders"], _chat_payload("disassemble M of A.LOAD on SYSA"))[0], True)
-    name = text.split()[2].removeprefix("SYSA:").rstrip(":")
+def test_a_job_offers_its_result_until_its_end_is_seen_and_never_what_it_printed(tools, site):  # noqa: F811
+    ends, ran = site.system.run, []
+    site.system.run = lambda *job: ran.append(job)
+    text, final = _shown(_post_as(tools, ["builders"], _chat_payload(f"assemble this on SYSA\n{TICKS}\n{SOURCE}{TICKS}"))[0], True)
+    (system, name, work), = ran
     assert f"no sign yet that it ended. Ask: result of {name}." in text and docs_pipe._offered(final) == [f"result of {name} on SYSA"]
+    ends(system, name, work)
+    volume, printed = system.data[f"{work}.{name}.LIST"]
+    system.data[f"{work}.{name}.LIST"] = volume, [line.replace("SAVEARX", "result of J1AA0001") for line in printed]
+    text, final = _shown(_post_as(tools, ["builders"], _chat_payload(f"result of {name} on SYSA"))[0], True)
+    assert "symbol - result of J1AA0001" in text and docs_pipe._offered(final) == []
 
 
 @pytest.mark.parametrize("sentences, orders", [
