@@ -230,13 +230,14 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, err
         return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}{why}"
     if left:
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
+    wrote = f". It wrote: {' '.join(line.strip() for line in seen.said)[:300]}" if seen.said else ""
     if errs:
         return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
-                "pass its tests, so leave the language out of `languages`")
+                f"pass its tests, so leave the language out of `languages`{wrote}")
     if seen.ran is Ran.REFUSED:
         part = "" if seen.return_code is None else "a part of "
         return f"its job {_named(run)} ended, and the system refused {part}its program: {' '.join(line.strip() for line in seen.said)}"
-    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
+    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why{wrote}"
 
 
 def _named(run: Run) -> str:

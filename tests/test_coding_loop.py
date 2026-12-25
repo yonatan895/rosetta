@@ -1349,7 +1349,7 @@ def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
 
 
 @pytest.mark.parametrize("text, starts", [
-    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
+    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("/* x */ address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
     ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = mvsvar('SYSNAME')", "IRXJCL")])
 def test_the_text_of_a_rexx_program_decides_what_starts_it(text, starts):
     rexx = language("rexx")
@@ -1369,7 +1369,7 @@ def test_what_tso_does_not_take_of_a_clist_is_told_once_with_its_statement():
     """TSO/E goes on behind most of it, and the program can end with 0. It counts the lines of the text, blank ones and comments too."""
     program = ("PROC 0", "", "/* COUNT */", "DO UNTIL &N", "  NOSUCHCM X", "  SET N = &IN + 1", "END")
     unknown = "IKJ56479I COMMAND NOSUCHCM NOT FOUND OR REXX IDENTIFIER IS MISSING+"
-    said = ["1READY", " %PROGRAM  /* */", " IKJ56526I STMT 4 - INVALID   KEYWORD - &N", unknown, f" {unknown}", " SET N = ABC + 1",
+    said = ["1READY", " %PROGRAM  /* */", " IKJ56526I STMT 4 - INVALID   KEYWORD - &N", "           ITS OWN LINE", unknown, f" {unknown}", " SET N = ABC + 1",
             " IKJ56545I THIS STATEMENT HAS AN EXPRESSION WITH A CHARACTER DATA ITEM USED NUMERICALLY", " IKJ56621I INVALID COMMAND NAME SYNTAX"]
     fine = ["IKJ58503I DATA SET 'DEMO.NONE' NOT IN CATALOG", "IT SAID IKJ56526I STMT 4 - INVALID KEYWORD - &N", "READY", "END"]
 

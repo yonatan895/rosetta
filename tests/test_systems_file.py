@@ -124,36 +124,9 @@ def test_a_programs_block_is_judged_by_the_rules_of_what_runs_them(tmp_path, old
     _refused_at(tmp_path, PROGRAMS, "programs:", old, new, at, says)
 
 
-# A language that only this site has, as a person there describes it.
-LANGUAGE = """\
-languages:
-  site4:
-    title: Site/4
-    writes_with: SHOW
-    steps: |
-      //* it reads the program, checks it and runs it
-      @GO@
-      //SYSIN    DD DISP=SHR,DSN=@WORK@.@ID@.SRC
-      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID
-    start: {pgm: SITE4}
-    refused:
-      - {in: SAID, messages: "ST4???[ES]", line: LINE @LINE@}
-    wrong:
-      - {beyond: 72, tell: what stands behind column 72 is not read.}
-    tell: |
-      @ONCE@
-      @DATA@
-      - Without TIME and DATE.
-      @SAID@
-      @TIME@
-      @PATH@
-    copies: |
-      NOTE COPY
-      COPIES
-    faulty: |
-      NOTE FAULT
-      MISTAKE
-"""
+# The language that only a site has, in the example.
+LANGUAGE = "languages:\n" + re.sub("(?m)^# ?", "", EXAMPLE.partition("\n# languages:\n")[2])
+_OWN = PROGRAMS.partition("\n# languages:\n")[0] + "\n" + LANGUAGE
 _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\n"
 
 
@@ -161,7 +134,7 @@ _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\
     ("  site4:", "  Site4:", "title", "languages.Site4 the name of a language is 1 to 16 of a-z and 0-9"),
     ("  site4:", "  jcl:", "jcl", "languages.jcl cannot be described here: programs in it need code of Rosetta's own"),
     ("title: Site", "titel: Site", "titel", "languages.site4.titel: is no field here. There are: title, writes_with, form, steps, "),
-    ("    writes_with: SHOW\n", "", "title", "languages.site4 must set writes_with"),
+    ("    writes_with: SHOW", "    #", "title", "languages.site4 must set writes_with"),
     (_GO, "", "//SYSIN", "languages.site4.steps: an EXEC statement or the line @GO@ must come first"),
     (_GO, "      //C EXEC PGM=X\n", "steps", "languages.site4.steps: the line @GO@ is missing. Before it stand the steps that make a program ready"),
     (_GO, "      //C EXEC SITEPROC\n" + _GO, "//C ", "this step calls a procedure. Write out its steps: the JESJCL of a job that calls it shows them"),
@@ -189,11 +162,11 @@ _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\
     ('"ST4???[ES]"', '"ST4???[ES"', "{in: SAID", "is no form of text: each [ needs its ], each { its }"),
     ("in: SAID", "in: LISTING", "{in: LISTING", "languages.site4.refused.1.in: must be the last part of a data set @WORK@.@ID@.NAME that the steps write"),
     ("    refused:", "    run_time: LOG\n    refused:", "run_time", "must be the last part of a data set @WORK@.@ID@.NAME that is written behind @GO@"),
-    ("    faulty: |\n      NOTE FAULT\n      MISTAKE\n", "", "title", "languages.site4 faulty and refused belong together"),
+    (LANGUAGE[LANGUAGE.index("    faulty:"):], "", "title", "languages.site4 faulty and refused belong together"),
     ("      COPIES\n", f"      COPIES{'X' * 70}\n", "COPIESX", "copies: a rule of your own in wrong refuses this line: what stands behind column 72 is not read."),
 ])
 def test_a_mistake_in_the_description_of_a_language_is_told_with_its_line_and_what_to_do(tmp_path, old, new, at, says):
-    _refused_at(tmp_path, PROGRAMS + LANGUAGE, "zosmf:", old, new, at, says)
+    _refused_at(tmp_path, _OWN, "zosmf:", old, new, at, says)
 
 
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
@@ -374,7 +347,7 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
 
 
 def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says_what_differs(tmp_path):
-    text = PROGRAMS.replace("languages: [rexx]", "languages: [clist, hlasm, rexx, site4]") + LANGUAGE + "  rexx: {title: Rexx}\n"
+    text = _OWN.replace("languages: [rexx]", "languages: [clist, hlasm, rexx, site4]") + "  rexx: {title: Rexx}\n"
     found = _objects(_values(tmp_path, text, **_GATEWAY))
     held = json.loads(_env(found["Deployment", "rag-mcp-ftp-test"])["MCP_JOBS"].replace("$$", "$"))["programs"]
     assert held["described"] == {"clist": systems_file.ours("clist"), "rexx": {**systems_file.ours("rexx"), "title": "Rexx"},

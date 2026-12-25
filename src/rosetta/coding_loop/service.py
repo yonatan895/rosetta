@@ -229,7 +229,7 @@ class Programs:
         second left, or when it could meet something of the one before."""
         until, lines, good, free = time.monotonic() + within_s, [], True, True
         with self._trying:
-            for one in self._runs.languages.values():
+            for one in sorted(self._runs.languages.values(), key=lambda one: one.name not in self._own):  # first those that wait for it
                 passed = True
                 for what, trial, ends in _tries(one):
                     told, fine = "not tried", False

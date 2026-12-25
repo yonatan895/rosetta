@@ -79,8 +79,11 @@
    program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and the texts name no language,
    so what is corrected there is right for all.
 
-   Another language is one module, its steps and one row in a table, which says from which results its end can be
-   proven. Each takes the argument of a test, or it is refused at the start.
+   A record comes from a module (HLASM and JCL need code of their own) or from a file (REXX, CLIST, COBOL; proposed 2026-12-26). A site
+   describes a language of its own, or what differs in one of ours, in its systems file, which is trusted as before. It cannot reach the proofs, the held-back test, the limits or the steps around the program. A mistake is refused with
+   its line. No program is proposed or agreed to in the site's language before its self-test has passed with exactly that description,
+   whose checksum the store keeps. No step may call a procedure, and at most seven make a program ready. Each language takes the
+   argument of a test.
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
@@ -111,7 +114,7 @@
    changed or left out something, so what ran would not be what one reads. The messages of the step that failed stand under the program's
    own lines. While the program runs, those of Language Environment go to a data set of their own, apart from what it displays. After an
    abnormal end they give the reason and the line; the code U4038 alone gives neither. The compiler's release is not asked for: only what
-   releases 4 and 6 share is used. The binder's library is a setting: the binder does not look in the link list.
+   releases 4 and 6 share is used. Its file names the binder's libraries: the binder does not look in the link list.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
    configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.

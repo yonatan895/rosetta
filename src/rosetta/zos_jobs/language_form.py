@@ -112,7 +112,7 @@ def before(held: Mapping[str, Any], kind: str) -> bool:
 def codes(held: Mapping[str, Any], program: Sequence[str]) -> list[str]:
     """The lines of a program, with blanks where a comment stands."""
     marks = [r"/\*.*?(?:\*/|$)" if mark == "/*" else ("" if column == "any" else f"(?<=^.{{{column - 1}}})") + re.escape(mark) + ".*"
-             for mark, column in held.get("comment", {}).items()]
+             for mark, column in sorted(held.get("comment", {}).items(), key=lambda one: -len(one[0]))]  # the chart gives them back in another order
     comment = re.compile("|".join(marks) or "(?!)")
     return [comment.sub(lambda found: " " * len(found[0]), line).rstrip() for line in program]
 

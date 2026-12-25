@@ -483,11 +483,12 @@ def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_in_each_l
 def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_path):  # noqa: F811
     system, _ = operator
     _, service = behind_zosmf(system, start_zosmf)
-    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"]) | {"results": "spool"})
+    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"], own=["rexx"]) | {"results": "spool"})
     client = TestClient(create_app(service.config, service.open, auth_token="t" * 32, breaker=LogonBreaker(), jobs=jobs, zosmf=service),
                         headers={"Authorization": "Bearer " + "t" * 32})
     told = client.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
-    assert told["ok"] and told["text"].endswith("\na run of a MADE program: ok, on SYSA\na run of a REXX program: ok, on SYSA"), told["text"]
+    # The one that the site describes comes first, because it is closed until then.
+    assert told["ok"] and told["text"].endswith("\na run of a REXX program: ok, on SYSA\na run of a MADE program: ok, on SYSA"), told["text"]
 
 
 @pytest.mark.parametrize("does, says, copied, seen", [
@@ -498,7 +499,7 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
         "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
-        "could pass its tests, so leave the language out of `languages`"))])
+        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH"))])
 def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
     """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
     system, clist = Mainframe(), language("clist")
@@ -516,13 +517,14 @@ SITE4 = yaml.safe_load(LANGUAGE)["languages"]["site4"]
 @pytest.mark.parametrize("chat", [{"languages": ["site4"], "described": {"site4": SITE4}, "own": ["site4"]}], indirect=True)
 def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch, tmp_path):
     form, closed = MINE.replace("rexx", "site4"), texts.NOT_TRIED.format(title="Site/4", system="SYSA")
-    for says, good in (("AN UNKNOWN WORD", False), ("ST4012E LINE 2 - WHAT IS MISTAKE?", True)):
+    for says, good, seen in (("WHAT IS THIS?", False, "so leave the language out of `languages`. It wrote: WHAT IS THIS?"),
+                             ("ST4012E LINE 2 - WHAT?", True, (
+                                 "\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
+                                 "Line 2: MISTAKE ST4012E LINE 2 - WHAT?"))):
         assert chat.says(form) == closed
         monkeypatch.setitem(PROGRAMS, "MISTAKE", lambda step, says=says: step.said(says) or 0)
         told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
-        assert told["ok"] is good
-    assert told["text"].endswith("\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
-                                                "Line 2: MISTAKE ST4012E LINE 2 - WHAT IS MISTAKE?")
+        assert told["ok"] is good and told["text"].endswith(seen)
     agree = program_orders._OFFERED.search(chat.says(form))[1]
     # With another description, in the same store, what waits for a yes waits for the self-test again.
     other = block(tmp_path, languages=["site4"], described={"site4": SITE4 | {"title": "Site/5"}}, own=["site4"])
@@ -532,7 +534,7 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
     chat.says(agree)
     done = chat.until("passes the 2 agreed tests")
     assert "Version 2 passes" in done and "\n```site4\n" in done
-    assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT IS MISTAKE?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
     # When the file no longer has it, what was written can still be read.
     del KNOWN["site4"]
     assert "\n```site4\n" in chat.says("result of my program") and texts.PROGRAM.format(n=2) in chat.says("result of my program")
