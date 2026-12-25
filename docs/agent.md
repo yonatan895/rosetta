@@ -536,7 +536,8 @@ anything else (case, heading, page), is not matched.
 
 - A line looks like a citation when it has a document id (an IBM number or the stem of a file name), a title, a heading path and
   `, p. <page>`. A mention inside a sentence is never counted.
-- A counted line stays in the shown answer, except in the model's own citation list, which is replaced as a whole.
+- A counted line stays in the shown answer. The model's own citation list is replaced as a whole; in a stream it has already gone out,
+  and the checked list follows as the last piece of text.
 - *Known limit:* the tests for "is there an answer" and "is it a decline" skip the counted lines. An answer made only of such
   lines is `generation_incomplete` although it shows text.
 
@@ -574,7 +575,8 @@ sees (`agent/excerpt_numbers.py`), the same in a stream, a buffered chat and `/v
 <a id="plain-excerpt-numbers"></a>
 *With the key off* the model is not asked for numbers and sometimes writes them anyway. A chat answer then shows `[#3]` where
 every number of the marker names a supplied excerpt. All others stay as written, also where Open WebUI makes a link of them.
-`/v1/answer` keeps the model's text. In the next prompt of the chat the numbers have the form that the model wrote.
+`/v1/answer` keeps the model's text. In the next prompt of the chat the numbers have the form that the model wrote. No list follows; the
+reader finds the number before each entry of Open WebUI's source panel.
 
 <a id="the-currency-line"></a>
 **The currency line** ([`ANSWER_CURRENCY_LINE_ENABLED`](deploy.md#currency-line), off). A chat answer gets one line for each
@@ -597,7 +599,7 @@ coding mode the key does nothing.
 
 | The message | Gets |
 |---|---|
-| asks for a new script, also one that runs or converts the code in the message | guidance, approved script, example |
+| asks for a new script, also beside code that it shall run or convert | guidance; when it is in one known language, also an approved script and an example |
 | holds code and asks for a change of it | guidance |
 | asks about a script that exists, or reports an error; also in doubt, for SPL, and for a change of code of an earlier turn | nothing |
 
@@ -612,7 +614,10 @@ coding mode the key does nothing.
   as REXX. It stays open when two are named, as in most conversions, when none is, and for a language without a folder, such as
   COBOL. Then only guidance that names no language is placed. To leave the language open a name counts in any case, in the
   plural and beside any sign (proposed).
-- *Known limit.* Names are counted, not understood: "REXX is no option. Write a script" is read as a request for REXX.
+- *Known limits.* Names are counted, not understood: "REXX is no option. Write a script" is read as a request for REXX. An example whose
+  lines the PDF reading tore apart is not taken, so there is often none for HLASM and JCL.
+- *A request with `product` or `version`* searches only documents with that label. Guidance and approved scripts have labels of their
+  own, so it gets neither.
 - *What the model is told.* Above each place stands a line that code writes, such as
   `Excerpt 1 is the site's own guidance:`, `Excerpt 2 is an approved script of the site:` or
   `Excerpt 3 is an example from a manual:`. The closing instructions say what each is for: follow the guidance for how a script
@@ -621,20 +626,20 @@ coding mode the key does nothing.
 - *An approved script is given whole or not at all*, because a model copies what it is shown. Its passages are joined, and the
   text must have the SHA-256 of the file it came from. The index loses most blank lines and blanks at line ends, so a script with
   these is not placed ([how to write one](install_and_ops.md#approved-scripts)).
-- *When one is left out* the log says `approved script not placed (<reason>); passage <id>`. The reasons are `too long` (over
+- *When one that was found is left out* the log says `approved script not placed (<reason>); passage <id>`. The reasons are `too long` (over
   12,000 characters), `it has more than 8 passages in the index`, `no room among the excerpts`, `no room in the prompt` and
   `its text in the index does not equal the file; possible causes: ...`.
-- *Search.* An identifier in such a message is a word and no filter ([retrieval](retrieval.md#script-requests)).
+- *Search.* An identifier in a request for a new script is a word and no filter ([retrieval](retrieval.md#script-requests)).
 - *Failure.* The read costs no model call and has 10 seconds (`EVIDENCE_TIMEOUT_S`). When it fails, the excerpts stay as they are
   and a warning says so. While the embedding endpoint is away no approved script is sent.
 - *Counts.* `script_guidance`, `script_shelf` and `script_example` in the final response: the excerpts of each kind in the
-  prompt.
+  prompt. On the root span, as `rag.script_…`, they count what the search placed; a higher number there means that the room was missing.
 
 <a id="script-check"></a>
 **The form check of scripts** ([`ANSWER_SCRIPT_CHECK_ENABLED`](deploy.md#script-check), off). Fixed rules
 (`agent/script_check.py`) read the JCL, REXX, HLASM and C blocks of a coding answer that ended by itself and is no decline. The
-answer then ends with the section `**Form check of the scripts**`. No script is changed, compiled or run, and no model is
-called.
+section `**Form check of the scripts**` then follows the model's text, before a chat's lists. No script is changed, compiled or
+run, and no model is called.
 
 | Language | Checked |
 |---|---|
@@ -658,25 +663,27 @@ called.
 
 This section says who owns the agent's connections, and what ends a model call that takes too long.
 
-- *Ownership.* What the agent opens at its start it closes at its stop, in reverse order, even when one close fails. No request opens
-  a pool, and nothing opens one after the stop. A request takes its clients once, at its beginning (`agent/resources.py`).
-- *Pools.* One asynchronous and one synchronous HTTP pool, one more for each reasoning model, one client for Qdrant, and one for the
-  feedback service. `HTTP_MAX_CONNECTIONS` (200) and `HTTP_MAX_KEEPALIVE_CONNECTIONS` (100) bound each HTTP pool. Waiting for a free
+- *Ownership.* What the agent opens at its start it closes at its stop, in reverse order, even when one close fails. Nothing opens
+  a pool after the stop. A request takes its clients once, at its beginning (`agent/resources.py`). Only the calls to the Splunk and
+  GitLab gateways open and close a client of their own.
+- *Pools.* One asynchronous and one synchronous HTTP pool, one more for each reasoning model, one client for Qdrant, one for the
+  feedback service and one for each z/OS connector. `HTTP_MAX_CONNECTIONS` (200) and `HTTP_MAX_KEEPALIVE_CONNECTIONS` (100) bound each of
+  them but those of the last two. Waiting for a free
   connection counts towards the time limit of the call.
 - *Threads.* Embedding, rerank and token counts are synchronous and run in threads, never on the event loop, which serves all streams.
-- *Start.* The agent does not start in hash mode without `ALLOW_HASH_MODE`, nor without the address and dimension of the embedding
-  model. It does start without a reasoning model, because search needs none; an answer is then `not_configured`.
+- *Start.* The agent does not start in hash mode without `ALLOW_HASH_MODE`, nor without the address, name, revision and dimension of the
+  embedding model. It does start without a reasoning model, because search needs none; an answer is then `not_configured`.
 
 Two settings limit a model call:
 
 - `ANSWER_TIMEOUT_S` (300) is the wait for the model. On a stream it starts again with every piece, so it ends a stalled answer, not a
-  long one. For a buffered caller it bounds the whole answer. After it: `model_timeout`.
+  long one. For a buffered caller it bounds the whole answer, unless `LLM_STREAM` is on. After it: `model_timeout`.
 - `REQUEST_DEADLINE_S` ([next section](#6a-request-admission-total-deadline-and-embed-input-bound)) bounds the whole request. It is the
   only limit on a long stream. After it: `deadline_exceeded`.
 
 After either one the connection to the model is closed, and the model is not asked again. A gateway tells the engine that the caller has
-gone only for a stream. So the agent reads every answer as a stream, also for a buffered caller; otherwise the engine would go on
-writing for nobody.
+gone only for a stream. So the agent asks for every answer as a stream first, also for a buffered caller; otherwise the engine would go
+on writing for nobody.
 
 ## 6a. Request admission, total deadline and embed-input bound
 
@@ -691,9 +698,9 @@ This section says how one agent pod limits its load (`agent/admission.py`, `app.
 | `REQUEST_DEADLINE_S` | 270 | 0: none | seconds for a whole request, waiting included |
 | `REQUEST_MAX_BODY_BYTES` | 24 MiB | 24 MiB | largest body |
 | `REQUEST_BODY_BUDGET_BYTES` | 128 MiB | 128 MiB | all bodies that are held at once |
-| `EMBED_MAX_INPUT_CHARS` | 0 | 0: none | longest text for the embedding model |
+| `EMBED_MAX_INPUT_CHARS` | not set | 0: none | longest text for the embedding model |
 
-**Places.** Every `/v1` route except `/v1/feedback` takes a place before its work and gives it back when its response has ended, a stream
+**Places.** Every `/v1` route except `/v1/feedback` takes a place before its work and gives it back when its answer is ready, a stream
 when it is closed. Further requests wait in order of arrival; one too many, or one that waited too long, gets `overloaded` and has cost
 nothing. A chat takes its place before its body is read, so a full pod answers `overloaded` even to an invalid chat.
 
@@ -702,22 +709,23 @@ nothing. A chat takes its place before its body is read, so a full pod answers `
 
 **Bodies.** A body takes its length out of the budget until its response has ended; a body without `Content-Length` takes the maximum.
 Without room it stays unread for at most `REQUEST_QUEUE_WAIT_S`, then `overloaded`. The receive buffers of open connections are not
-counted. A pod with 512 MiB of memory was killed by them under 64 uploads, so keep the limit of 2 GiB.
+counted and need memory beside it, so keep the pod's limit of 2 GiB.
 
 **Deadline.** The 270 seconds are less than the 300 of the route, so that a user sees the message of the agent and not a cut connection.
 
 - At the end the calls to Qdrant and to the model are cancelled. A call in a thread cannot be: it runs on to its own time limit, while
   the place is already free. Sending the error and cleaning up may take two seconds more.
-- *Without a deadline* a client that stops in the middle of its upload keeps its place and its bytes until it goes away. A few of them
-  can block everybody.
+- *Without a deadline* a client that stops in the middle of its upload keeps its bytes, and in a chat its place, until it goes away. A
+  few of them can block everybody.
 - *Tool research* has `TOOL_RESEARCH_DEADLINE_S` in its place, if set. It stays below 300 seconds until the
   [long answer check](deploy.md#long-answer-check) is recorded, and always below the [route timeout](deploy.md#route-timeout).
 - Only the [summary](#chat-auto-compact) of a long chat may run after the answer, with a time of its own.
 
-**Embedding input.** A text over `EMBED_MAX_INPUT_CHARS`, prefix included, is refused and never cut, in questions and at ingest.
+**Embedding input.** A text over `EMBED_MAX_INPUT_CHARS`, prefix included, is refused and never cut, in questions and at ingest. A message
+over `QUERY_MAX_CHARS` is searched by a [shorter text](#long-messages) that fits.
 
 **Metrics.** `rag.requests.total` counts `overloaded` and `deadline_exceeded`. `rag.admission.inflight` has the places in use,
-`rag.admission.wait` the time of those that waited, `rag.admission.rejected` the refusals (`queue_full`, `queue_timeout`). A refusal
+`rag.admission.wait` the time waited for the total, `rag.admission.rejected` the refusals (`queue_full`, `queue_timeout`). A refusal
 by the body budget is only in the first one, and in the log as `body_budget`.
 
 **Other values for a site:** raise the number of requests at once in steps (1, 2, 4) with mixed searches and answers. Watch the waiting
@@ -727,22 +735,24 @@ time, refusals, memory and restarts, and stay below the point where the times cl
 ## 6b. Several reasoning models
 
 One agent can serve every model of the operator's [models file](deploy.md#models-file)
-([ADR-0025](adr/0025-several-reasoning-models.md), proposed). Without a file, or with one model in it, nothing here applies. The code is
-`agent/served_models.py`.
+([ADR-0025](adr/0025-several-reasoning-models.md), proposed). Without a file every `model_id` is refused. With one model in it
+everything below holds but the choice and the health report. The code is `agent/served_models.py`.
 
 - *Choice.* `model_id` names a model by its id in the file; an [answer level](#answer-levels) can name one too. Without either the first
   model answers. An unknown id is refused with `model_not_served`; another model never answers in its place.
 - *Settings.* Each model has complete settings of its own: those of the agent, with every model key from its entry or, if the entry
   leaves it out, the default. It also has its own HTTP client, token counter and [settings digest](#settings-digest).
 - *Efforts.* `reasoning.quick`, `reasoning.standard` and `reasoning.thorough` name the effort of each depth. Left out, quick is the lowest
-  and thorough the highest of `reasoning.efforts`. Selection, planning, image reading and retries always use the lowest.
+  and thorough the highest of `reasoning.efforts`. Selection, image reading, the planning of research mode and the call after an answer [cut by
+  length](#length-recovery) use the lowest; planning with live tools uses `planning.tool_effort` (default: the lowest).
 - *Tools and modes.* `tools` and `modes` only narrow what the site has on: a turn gets what the site, the model and the
   [user's groups](#tool-groups) all allow. An empty `tools` gives none. A model without research refuses `research_mode`; one without
   `coding` answers a request for code as an ordinary question.
 - *Temperature.* That of the request comes first, then that of the model. Selection, planning and image reading keep their own.
-- *Limits.* `REQUEST_MAX_CONCURRENT` is the total of a pod, `max_concurrent` the part of one model. A request that waits for a full model
-  gives its place in the total back, so it can wait `REQUEST_QUEUE_WAIT_S` twice. With `REQUEST_QUEUE_MAX` 0 a full model refuses at
-  once. The limits for z/OS, Splunk and GitLab hold for all models together.
+- *Limits.* `REQUEST_MAX_CONCURRENT` is the total of a pod, `max_concurrent` the part of one model. Parts that add up to less
+  leave places unused; when they add up to more, the total decides. A request that waits for a full model gives its place in the total
+  back, so it can wait `REQUEST_QUEUE_WAIT_S` up to three times. With `REQUEST_QUEUE_MAX` 0 a full model refuses at once. The
+  limits for z/OS, Splunk and GitLab hold for all models together.
 - *Health.* `/healthz` shows `models`, read once a minute from the endpoint's `GET /v1/models`: `available`, `not_listed`,
   `smaller_window` (the server's window is below the configured one) or `unknown`. It is a report and refuses nothing, because a
   gateway may leave out a model that answers.
