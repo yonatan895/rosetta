@@ -4148,8 +4148,8 @@ Nothing is removed from the extension surface.
   say more of what the script does; "Write a ..." does not have to.
 - An instruction to an operator stays a question too: "Delete a job from the output queue", "I need steps to recover a catalog".
 - Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
-  "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that
-  runs every night to be moved".
+  "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with
+  "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
 - Where the first places of a request for a script are on: code of another language below the order no longer decides. "Write a REXX
   exec that submits this job", "Write this in REXX" and "our job as a REXX exec" get the places for REXX, not for JCL. "Convert this
   exec to a job" gets those for JCL, and a language that the message rules out ("not in JCL") never decides. "Write
