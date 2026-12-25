@@ -2710,12 +2710,13 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language.
+   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and a CLIST with
+   a fault, which must be seen.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `hlasm`, `cobol` and `jcl`. `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol` and `jcl`. `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |

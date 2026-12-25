@@ -37,19 +37,19 @@
     selection leaves out as slow. Local verification probes the controller's
     host-wide assignment lock and refuses a selection that needs it while a
     session holds it, and the heavy-job rule allows one session at a time.
-  - **Rebuild obligation.** At admission time the production admission
-    (`serve/colab_production.py`, `_recipes`) builds two recipe digests. The
-    document recipe takes the bytes of `ingest/run_ingest.py`,
-    `ingest/bounds.py` and `requirements.lock.txt`, plus the syntax trees of
-    selected `ingest/embed.py` functions. The query recipe takes the bytes of
-    `retrieve/query.py`, `rewrite.py`, `split.py`, `filters.py`,
-    `screen.py`, `regexes.py` and the acronym glossary, plus two query-method
-    syntax trees and five settings. Both are compared with a binding kept
-    outside git beside the retained corpus. No digest is committed, so
-    nothing in the tree can be "updated": any byte change to a byte-digested
-    source, including a comment, makes the next admission refuse the retained
-    corpus until an explicit rebuild. Ordinary ingest and retrieval fixes
-    therefore carry a rebuild note for a venue nobody measures on.
+  - **Rebuild obligation.** At admission time the production admission (`serve/colab_production.py`,
+    `_recipes`) builds two recipe digests.
+    - The document recipe takes the bytes of `ingest/run_ingest.py`, `ingest/bounds.py` and
+      `requirements.lock.txt`, plus the syntax trees of selected `ingest/embed.py` functions.
+    - The query recipe takes the bytes of `retrieve/query.py`, `rewrite.py`, `split.py`,
+      `filters.py`, `screen.py`, `regexes.py` and the acronym glossary, plus two query-method syntax
+      trees and five settings.
+
+    Both are compared with a binding kept outside git beside the retained corpus. No digest is
+    committed, so nothing in the tree can be "updated": any byte change to a byte-digested source,
+    including a comment, makes the next admission refuse the retained corpus until an explicit
+    rebuild. Ordinary ingest and retrieval fixes therefore carry a rebuild note for a venue nobody
+    measures on.
 - **Decision:** Retire the Colab G4 pipeline: the controller, the remote
   runtime, the profiles, the production admission and census, the four
   `local:colab:*` tasks, their tests and the runbook. Answer quality is
@@ -117,17 +117,15 @@ their other content.
   `ced400a7`, 234,610 points; rules `6930569f`, 235,086 points), and the
   writer snapshot of 2026-10-23 named in `benchmarks/harness-vllm.json` stay
   exactly as they are. No step of this record touches the cluster.
-- **The corpus becomes frozen.** After the removal the repository has no
-  path that rebuilds a 4096-dimension corpus off-site: the embedding model
-  does not fit the development host. The serving gate and the retrieval
-  evaluation validate a generation against the running code's extraction
-  rules version, which is `6930569f` on the tree this record was written
-  against. The next rule-module edit makes current code refuse the frozen
-  corpus. From then on a retrieval experiment on Kind runs the code at a
-  commit whose rules version matches, or replays captured pools, and a
-  question that needs the new rules is measured at the site, where a rule
-  change forces a re-embed anyway (D2). The refusal is read from the gate's
-  contract, not reproduced for this record.
+- **The corpus becomes frozen.** After the removal the repository has no path that rebuilds a
+  4096-dimension corpus off-site: the embedding model does not fit the development host.
+  - The serving gate and the retrieval evaluation validate a generation against the running code's
+    extraction rules version, which is `6930569f` on the tree this record was written against. The
+    next rule-module edit makes current code refuse the frozen corpus.
+  - From then on a retrieval experiment on Kind runs the code at a commit whose rules version
+    matches, or replays captured pools, and a question that needs the new rules is measured at the
+    site, where a rule change forces a re-embed anyway (D2). The refusal is read from the gate's
+    contract, not reproduced for this record.
 - **A copy outside the cluster is a gate for step 3** (D3). Whether the
   current `6930569f` generation exists anywhere but the Kind volume was not
   established while writing this record. Once the lane is gone, losing that

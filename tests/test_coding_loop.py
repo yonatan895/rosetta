@@ -108,7 +108,8 @@ MADE = Language(
 """, start=lambda lines: "", call=lambda start, argument: ("PROGRAM", argument), fault=lambda lines: None,
     refused=lambda left: [line for line in left.data_set("NOTES") if "ERROR" in line], how="- As a stand-in runs it.",
     wrote="It wrote to SYSPRINT", copies=("*", "COPIES"),
-    ended=lambda left, code: [f"{code} IN {left.program[1]}", *(f"{step.name}: {step.abend or step.code}" for step in left.steps)] if code != 0 else [])
+    ended=lambda left, code: [f"{code} IN {left.program[1]}", *(f"{step.name}: {step.abend or step.code}" for step in left.steps)] if code != 0 else [],
+    refused_part=lambda left: [line for line in left.data_set("SAID") if line.startswith("IKJ")])
 
 
 class JclError(Exception):
@@ -185,6 +186,15 @@ def _(step):
 @program("REFUSED")
 def _(step):
     raise AssertionError("a program that its language refuses is not started")
+
+
+@program("GOES ON")
+def _(step):
+    """The system does not take a statement, says so and goes on. Batch TSO/E shows the number of a message only where PROFILE MSGID asks for it."""
+    right(step)
+    unasked = any("PGM=IKJEFT" in line for line in step.jcl) and "//             PARM='PROFILE MSGID'" not in step.jcl
+    step.said("READY", f"{'' if unasked else 'IKJ56526I '}STMT 2 - INVALID KEYWORD - ON")
+    return 0
 
 
 def as_the_system(name, code):
@@ -355,8 +365,12 @@ class Mainframe(Zos):
             own = re.match(r"(?:PGM=PROGRAM,PARM|(\w+),RUNS)='(.*?)'", operands)  # a step of a program that is steps itself
             if own or name == "GO":
                 # The system names a step of a procedure with the step that calls it, and that one need not stand in the job's text.
-                known, tested = (f"LINK {own[1]}" if own[1] else name, own[2]) if own else (name, data[(dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1])
-                path, argument = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}", re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'|$", operands)[1]
+                library = dds.get("SYSEXEC") or dds.get("SYSPROC") or dds.get("STEPLIB")
+                assert "SYSEXEC" not in dds or "REXX" in data[library.name][1][0]  # whatever stands there is run as REXX
+                known, tested = (f"LINK {own[1]}" if own[1] else name, own[2]) if own else (name, data[library.name][1][1])
+                path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
+                typed = re.fullmatch(r"%PROGRAM (.*?) ?/\* \*/", (dds["SYSTSIN"].lines or [""])[0]) if "SYSTSIN" in dds else None  # after the PARM
+                argument = (typed or re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'|$", operands))[1]
                 step = Step(self, path, argument, data, " ".join(reversed(known.split())))
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)|$", operands)[1]))
                 code = PROGRAMS[tested](step)
@@ -1334,9 +1348,42 @@ def test_the_text_of_a_rexx_program_decides_what_starts_it(text, starts):
     assert rexx.call(rexx.start(["/* REXX */", *text.split("\n")]), "") == (starts, {"IRXJCL": "PROGRAM", "IKJEFT1B": "%PROGRAM"}[starts])
 
 
-def test_the_argument_and_how_a_program_is_started_reach_the_job(tmp_path, zos):
-    jcl = World(tmp_path / "w", zos).runs().jcl("J00A0000", "0" * 16, Trial(language("rexx"), (), "tso", argument="A b(c)"))
-    assert "//             PARM='%PROGRAM A b(c)'" in jcl and "//GO       EXEC PGM=IKJEFT1B,REGION=64M,TIME=(0,30)," in jcl
+@pytest.mark.parametrize("spoken, start, lines", [
+    ("rexx", "tso", ("//GO       EXEC PGM=IKJEFT1B,REGION=64M,TIME=(0,30),", "//             PARM='%PROGRAM A b(c)-'")),
+    # A sign at the end of a line that TSO reads would join it with the next one, but for the comment.
+    ("clist", "", ("//GO       EXEC PGM=IKJEFT01,REGION=64M,TIME=(0,30),", "//             PARM='PROFILE MSGID'", "%PROGRAM A b(c)- /* */"))])
+def test_the_argument_and_how_a_program_is_started_reach_the_job(tmp_path, zos, spoken, start, lines):
+    jcl = World(tmp_path / "w", zos).runs().jcl("J00A0000", "0" * 16, Trial(language(spoken), (), start, argument="A b(c)-"))
+    assert set(lines) <= set(jcl)
+
+
+def test_what_tso_does_not_take_of_a_clist_is_told_once_with_its_statement():
+    """TSO/E goes on behind most of it, and the program can end with 0. It counts the lines of the text, blank ones and comments too."""
+    program = ("PROC 0", "", "/* COUNT */", "DO UNTIL &N", "  NOSUCHCM X", "  SET N = &IN + 1", "END")
+    unknown = "IKJ56479I COMMAND NOSUCHCM NOT FOUND OR REXX IDENTIFIER IS MISSING+"
+    said = ["1READY", " %PROGRAM  /* */", " IKJ56526I STMT 4 - INVALID   KEYWORD - &N", unknown, f" {unknown}", " SET N = ABC + 1",
+            " IKJ56545I THIS STATEMENT HAS AN EXPRESSION WITH A CHARACTER DATA ITEM USED NUMERICALLY", " IKJ56621I INVALID COMMAND NAME SYNTAX"]
+    fine = ["IKJ58503I DATA SET 'DEMO.NONE' NOT IN CATALOG", "IT SAID IKJ56526I STMT 4 - INVALID KEYWORD - &N", "READY", "END"]
+
+    def refused_part(lines):
+        return list(language("clist").refused_part(types.SimpleNamespace(program=program, data_set=lambda kind: lines if kind == "SAID" else ())))
+
+    assert refused_part(fine) == []
+    assert refused_part([*said, *fine]) == [
+        "Line 4: DO UNTIL &N", "  IKJ56526I STMT 4 - INVALID KEYWORD - &N", unknown, "SET N = ABC + 1",
+        "  IKJ56545I THIS STATEMENT HAS AN EXPRESSION WITH A CHARACTER DATA ITEM USED NUMERICALLY", "IKJ56621I INVALID COMMAND NAME SYNTAX"]
+    # Not one of the test's argument, a list of options, an abend, one of the user, or a command's own.
+    counting = [479, 500, 549, 550, 584, 621, 623]
+    assert [number for number in (*counting, 529, 546, 551, 641, 644, 701) if refused_part([f" IKJ56{number}I X"])] == counting
+
+
+def test_a_clist_that_tso_would_read_otherwise_than_it_stands_is_refused_before_a_job():
+    fault = language("clist").fault
+    fine = ["/* COUNTS */", "PROC 0", f"WRITE {'X' * 66}      ", f"SET X = 1 /* REXX {'X' * 60} */", "PROFILE MSGID /* NOT PROFILE NOMSGID */"]
+    assert fault(fine) is fault(language("clist").copies) is None
+    told = fault(["/* rexx */", f"WRITE {'X' * 66}Y", "  prof PREFIX(DEMO) nomsgid"])
+    assert told.startswith("The program was not run. Line 1: ") and [told.count(f"Line {n}: ") for n in (1, 2, 3)] == [1, 1, 1]
+    assert all(word in told for word in ("REXX", "column 72", "NOMSGID"))
 
 
 ONE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"
@@ -1436,6 +1483,8 @@ class Stated:
         if at.changed(run, at.kinds(run), trial):
             return Evidence(Ran.CHANGED)
         code = int(job.completion) if job.completion.isdigit() else None
+        if code is not None and (said := tuple(trial.language.refused_part(left))):
+            return Evidence(Ran.REFUSED, code, said=said)
         return Evidence(Ran.ABNORMAL if code is None else Ran.ENDED, code, tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)),
                         tuple(trial.language.ended(left, code)))
 
@@ -1487,9 +1536,11 @@ def in_jcl(name):
             *([MISSING] if name == "REFUSED" else []))
 
 
-# How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
-WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "hlasm": (lambda name: ("* HLASM", name), "REFUSED"), "jcl": (in_jcl, "REFUSED"),
-           "cobol": (lambda name: ("      * COBOL", name), "REFUSED"), "made": (lambda name: ("* MADE", name), "REFUSED")}
+# How a test writes the program of a name in each language.
+WRITTEN = {"rexx": lambda name: ("/* REXX */", name), "hlasm": lambda name: ("* HLASM", name), "jcl": in_jcl, "clist": lambda name: ("PROC 0", name),
+           "cobol": lambda name: ("      * COBOL", name), "made": lambda name: ("* MADE", name)}
+# The languages in which the system does not do it: refuse a program before it runs, or a part of it and go on.
+NEVER = {"refused": ("rexx", "clist"), "refused in part": ("rexx", "hlasm", "jcl", "cobol")}
 # What a language says first of an end, by the return code: MADE of one that was not good, JCL of every one.
 SAYS = {("made", 3): "{code} IN {name}", ("made", None): "{code} IN {name}", ("jcl", 0): "Every step ended with 0.",
         ("jcl", 3): "ONLY: return code 3", ("jcl", None): "ONLY: abnormal end, code S322"}
@@ -1497,15 +1548,16 @@ PROOFS = {"data_sets": DataSetMarks, "spool": SpoolMarks, "stated": Stated, "dat
 CASES = {
     "ended": ("SUM", Ran.ENDED, 0, 1), "long output": ("FILLS", Ran.ENDED, 0, OUTPUT_LINES_KEPT), "another code": ("RC 3", Ran.ENDED, 3, 1),
     "abnormal end": ("ABEND", Ran.ABNORMAL, None, 1), "changed input": ("OVERWRITES ITS INPUT", Ran.CHANGED, None, 0),
-    "refused": (None, Ran.REFUSED, None, 0), "no end yet": ("SUM", None, None, 0), "another run": ("SUM", Ran.NOT_KNOWN, None, 0),
+    "refused": ("REFUSED", Ran.REFUSED, None, 0), "refused in part": ("GOES ON", Ran.REFUSED, 0, 0),
+    "no end yet": ("SUM", None, None, 0), "another run": ("SUM", Ran.NOT_KNOWN, None, 0),
     "another system": ("SUM", Ran.ELSEWHERE, None, 0), "a step before it broke off": ("SUM", Ran.NOT_STARTED, None, 0)}
 
 
 @pytest.mark.parametrize("spoken, route, case", [
     (spoken, route, case) for spoken, routes in (LANGUAGES | {"made": tuple(PROOFS)}).items() for route in routes for case in CASES
-    if case != "refused" or WRITTEN[spoken][1]])
+    if spoken not in NEVER.get(case, ())])
 def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_path, zos, made, start_zosmf, spoken, route, case):  # noqa: F811
-    (name, ran, code, lines), proof, (write, refused) = CASES[case], PROOFS[route], WRITTEN[spoken]
+    (name, ran, code, lines), proof = CASES[case], PROOFS[route]
     over = behind_zosmf(zos, start_zosmf)[1] if route.endswith("z/OSMF") else None
     world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets", language=spoken, zosmf=over), Stating()
     zos.lost = system.waiting = ran is None
@@ -1514,7 +1566,7 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
     zos.ends = dict.fromkeys(language(spoken).makes or ("OUT0",), "S80A") if system.breaks else {}
     jobs = stating(world, system) if proof is Stated else world.runs()
     assert type(jobs.proof) is proof
-    program, run = write(name or refused), Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+    program, run = WRITTEN[spoken](name), Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
     trial = Trial(language(spoken), program, language(spoken).start(program), SHOWN.input)
     with jobs.session(60) as at:
         at.write(run, trial)
@@ -1648,13 +1700,18 @@ def test_a_logon_that_zosmf_refuses_ends_a_task(tmp_path, zos, made, start_zosmf
 
 
 def test_the_loop_works_in_a_language_that_it_knows_from_its_record_alone(tmp_path, zos, made, world):
-    done, model = World(tmp_path / "m", zos, world.route, language="made").play("REFUSED", "RC 8", "SUM")
-    assert (done.end, done.best, done.jobs) == (End.PASSES, 3, 4) and once(zos) and set(zos.data) == {OTHERS}
+    done, model = World(tmp_path / "m", zos, world.route, language="made").play("REFUSED", "GOES ON", "RC 8", "SUM")
+    assert (done.end, done.best, done.jobs) == (End.PASSES, 4, 5) and once(zos) and set(zos.data) == {OTHERS}
     assert [version.finding for version in done.versions] == [
         "Test A: the system refused the program, so it did not run to its end.\nThe system said:\n  ERROR IN LINE 2: REFUSED",
+        "Test A: the system refused a part of the program, so the test does not pass, whatever the result.\n"
+        + "The system said:\n  IKJ56526I STMT 2 - INVALID KEYWORD - ON",
         "Test A: the return code is 8, and 0 was agreed.\nIt wrote to SYSPRINT:\n  8 IN RC 8\n"
         + ("  GO: 8\n" if world.route == "spool" else "") + "  IRX0006I Error running PROGRAM", ""]
     assert evidence(done, done.versions[0])[0].startswith("A: refused by the system (")
+    assert evidence(done, done.versions[1])[0].startswith("A: ended, a part of it refused by the system (")
+    assert told_try(done.runs[1], done.runs[1].evidence, "SYSA", ()).endswith(
+        " ended, and the system refused a part of its program: IKJ56526I STMT 2 - INVALID KEYWORD - ON")
     assert model.prompts[0].system.startswith("You write one MADE program for z/OS.") and MADE.how in model.prompts[0].system
     assert "```made\n/* REXX */\nREFUSED\n```" in model.prompts[1].user and proposal.write(done.agreement)[0] == "new made program on SYSA"
 

@@ -90,6 +90,9 @@ _C_FUNCTION_RE: Final = re.compile(
     r"(?m)^\s*(?:(?:static|extern|unsigned|signed|const|struct\s+\w+|void|int|char|long|short|double|float|size_t|FILE)[ *]+)+"
     r"\w+\s*\([^;{}]*\)\s*\{|(?m:^)\s*main\s*\([^;{}]*\)\s*\{")
 _NOT_C_RE: Final = re.compile(r"\bcout\b|\bstd::|\bclass\s+\w+\s*[:{]|::~?\w+\s*\(|\bpublic:|\bEND-EXEC\b")
+# What no exec holds: a PL/I declaration, or a PL/I procedure with options or arguments. REXX too writes `name: procedure`.
+_PLI_RE: Final = re.compile(
+    r"(?im)^[ \t]*(?:[\w@#$]+[ \t]*:[ \t]*(?:proc\b|procedure[ \t]*(?:options\b|\())|(?:dcl|declare)[ \t]+[\w@#$(])")
 # Dots for a part that the manual leaves out.
 _LEFT_OUT_RE: Final = re.compile(r"(?m)^[ \t]*(?:\.[ \t]*|:[ \t]*|\.{3}[ \t]*)$")
 
@@ -108,7 +111,8 @@ def is_whole_example(language: ScriptLanguage, text: str) -> bool:
                  or (_REXX_ARGUMENT_RE.search(text) is not None and len(_REXX_ALONE_RE.findall(text)) >= 3))
                 and re.search(r"(?i)\b(?:exit|return)\b", text) is not None
                 and len(_REXX_CLAUSE_RE.findall(text)) >= 8
-                and len(_REXX_BLOCK_RE.findall(text)) == len(re.findall(r"(?im)^\s*end\b", text)))
+                and len(_REXX_BLOCK_RE.findall(text)) == len(re.findall(r"(?im)^\s*end\b", text))
+                and _C_FUNCTION_RE.search(text) is None and _PLI_RE.search(text) is None)  # each may speak of REXX
     if language == "HLASM":
         return (len(_HLASM_LINE_RE.findall(text)) >= 8 and _HLASM_OPENS_RE.search(text) is not None
                 and _HLASM_RETURNS_RE.search(text) is not None)

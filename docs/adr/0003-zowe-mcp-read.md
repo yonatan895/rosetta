@@ -1,37 +1,30 @@
 # ADR-0003: authorized, typed, read-only operational observations
 
-- **Status:** accepted on maintainer merge (decision recorded 2026-10-03;
-  replaces the 2026-09 proposed text). Accepting the *contract* enables
-  nothing: live fetching stays off and unwired until the
-  [reactivation gate](#reactivation-gate) is met. Supersedes ADR-0001 only for
-  agent-fetched source observations; everything else in ADR-0001 stands.
-  Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) (accepted 2026-12-09): a
-  read-only z/OS pilot (`dataset_read` default; opt-in `job_status` and
-  DD-scoped `jes_spool_read`; decisions 2, 3, 6, 8, the audit-record clause,
-  the "Required of the answer-path wiring" list, the registry pin and the gate, as its table
-  lists). Amended by [ADR-0017](0017-tool-directed-research.md)
-  (accepted 2026-12-03, enables nothing): in its tool-directed research stage
-  only, the model may choose among the closed allowlist of read operations
-  (decision 1 and the rejected "LLM-chosen tool calls"); the per-request
-  total across sources is 4, with z/OS still at most 2 (decision 7).
-  ADR-0017 D2 as amended 2026-12-09 (maintainer) raises both, in that stage
-  only, to 6; the ordinary read path keeps 2.
-  **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": decision 7
-  allows six reads per request in tool-directed research only; the ordinary
-  read path keeps two.
-  **Amended 2026-12-23 (maintainer):** in that stage the maximum becomes 20 z/OS reads per request
-  ([ADR-0017](0017-tool-directed-research.md), D2 and C6); the default stays 2 and the ordinary read path keeps two.
-  Everywhere else the model still never chooses a read.
-  **Amendment (accepted 2026-12-24):** in ADR-0017's stage, behind a key that is
-  off by default, one of the z/OS calls decision 7 bounds may read up to 12 members, one at a time
-  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses), S31 to S38).
-  **Amendment (accepted 2026-12-25):**
-  [ADR-0027](0027-jobs-on-a-test-system.md) reverses "No submit, write" for a
-  job service on a route of its own, in a connector whose entry has a `jobs`
-  block; for everything else, the read tools included, the sentence stands.
-  **Proposed amendment (pending the maintainer):** "Proposed amendment: the
-  member listing as a fifth operation" at the end of this record; decisions 2
-  and 6 stand as written until he accepts it.
+- **Status:** accepted on maintainer merge (decision recorded 2026-10-03; replaces the 2026-09 proposed text). Accepting
+  the *contract* enables nothing: live fetching stays off and unwired until the [reactivation gate](#reactivation-gate)
+  is met. Supersedes ADR-0001 only for agent-fetched source observations; everything else in ADR-0001 stands.
+  - Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) (accepted 2026-12-09): a read-only z/OS pilot (`dataset_read`
+    default; opt-in `job_status` and DD-scoped `jes_spool_read`; decisions 2, 3, 6, 8, the audit-record clause, the
+    "Required of the answer-path wiring" list, the registry pin and the gate, as its table lists).
+  - Amended by [ADR-0017](0017-tool-directed-research.md) (accepted 2026-12-03, enables nothing): in its tool-directed
+    research stage only, the model may choose among the closed allowlist of read operations (decision 1 and the rejected
+    "LLM-chosen tool calls"); the per-request total across sources is 4, with z/OS still at most 2 (decision 7).
+    ADR-0017 D2 as amended 2026-12-09 (maintainer) raises both, in that stage only, to 6; the ordinary read path keeps 2.
+  - **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings,
+    and the ADR-0003 amendment for six z/OS reads in tool research?": decision 7 allows six reads per request in
+    tool-directed research only; the ordinary read path keeps two.
+  - **Amended 2026-12-23 (maintainer):** in that stage the maximum becomes 20 z/OS reads per request
+    ([ADR-0017](0017-tool-directed-research.md), D2 and C6); the default stays 2 and the ordinary read path keeps two.
+    Everywhere else the model still never chooses a read.
+  - **Amendment (accepted 2026-12-24):** in ADR-0017's stage, behind a key that is off by default, one of the z/OS calls
+    decision 7 bounds may read up to 12 members, one at a time
+    ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses), S31 to
+    S38).
+  - **Amendment (accepted 2026-12-25):** [ADR-0027](0027-jobs-on-a-test-system.md) reverses "No submit, write" for a job
+    service on a route of its own, in a connector whose entry has a `jobs` block; for everything else, the read tools
+    included, the sentence stands.
+  - **Proposed amendment (pending the maintainer):** "Proposed amendment: the member listing as a fifth operation" at
+    the end of this record; decisions 2 and 6 stand as written until he accepts it.
 - **Context:** ADR-0001 keeps Splunk as system of record (context in, not
   crawl) and `/v1/answer` accepts caller-supplied `splunk_context`. Operators
   also ask live-state questions manuals cannot answer ("why did JOB00123 fail
@@ -107,30 +100,28 @@
      disabled and makes zero source calls. An opt-in live pilot needs the
      reactivation gate. Nothing here is production-approved.
 - **Security boundary:**
-  - *Enforced today, with pinning tests:* the bridge sends only `RETR`, `LIST`,
-    `NLST`, `TYPE A` and JES query `SITE` filters
-    (`tests/test_mcp_ftp_bridge.py`); the client allowlist equals the bridge
-    registry and no tool name is a mutating verb; the agent HTTP surface has no
-    PUT/PATCH/DELETE, its POST set is exactly the query routes plus the two
-    console rating routes and the UI-agnostic rating route `/v1/feedback`
-    (accepted 2026-11-16; the same bounded rating, posted by Open WebUI's
-    repository rating Action) (amendment, ADR-0005: with answer feedback enabled,
-    the rating routes forward a bounded rating and the answer, chat and console
-    routes (never `/v1/search`) send one answer record with question and answer
-    text, both only to the feedback service, never the corpus or a source)
-    (amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
-    the console and its two rating routes are retired; when its removal ships
-    the POST set is the query routes plus `/v1/feedback`, and the pinning
-    test changes in the same step), and
-    no endpoint module
-    references `fetch_live` (`tests/test_mcp_agent.py`);
-    `job_status` is never planned without an exact job id; defaults are off
-    (`tests/test_config.py`). Audit records carry request id, route, tool
-    names, byte counts and a fixed degradation code only (ADR-0012 D3(d) adds
-    the docs Pipe's non-authorizing audit tag, sent while z/OS reads are on). The bridge's
-    `tool_error` text stays inside the agent and never reaches a client.
-    Search never calls an LLM; routing is deterministic and trap queries
-    always route `manual`.
+  - *Enforced today, with pinning tests:*
+    - the bridge sends only `RETR`, `LIST`, `NLST`, `TYPE A` and JES query `SITE` filters
+      (`tests/test_mcp_ftp_bridge.py`);
+    - the client allowlist equals the bridge registry and no tool name is a mutating verb;
+    - the agent HTTP surface has no PUT/PATCH/DELETE, its POST set is exactly the query routes plus
+      the two console rating routes and the UI-agnostic rating route `/v1/feedback` (accepted
+      2026-11-16; the same bounded rating, posted by Open WebUI's repository rating Action)
+      - (amendment, ADR-0005: with answer feedback enabled, the rating routes forward a bounded
+        rating and the answer, chat and console routes (never `/v1/search`) send one answer record
+        with question and answer text, both only to the feedback service, never the corpus or a
+        source)
+      - (amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03): the console
+        and its two rating routes are retired; when its removal ships the POST set is the query
+        routes plus `/v1/feedback`, and the pinning test changes in the same step), and
+    - no endpoint module references `fetch_live` (`tests/test_mcp_agent.py`);
+    - `job_status` is never planned without an exact job id;
+    - defaults are off (`tests/test_config.py`).
+    - Audit records carry request id, route, tool names, byte counts and a fixed degradation code
+      only (ADR-0012 D3(d) adds the docs Pipe's non-authorizing audit tag, sent while z/OS reads are
+      on).
+    - The bridge's `tool_error` text stays inside the agent and never reaches a client.
+    - Search never calls an LLM; routing is deterministic and trap queries always route `manual`.
   - *Required of the answer-path wiring (not yet built):* observation text is untrusted data,
     screened like retrieved chunks, delimited in the prompt and cited
     distinctly from manuals (it never grounds a manual citation); client

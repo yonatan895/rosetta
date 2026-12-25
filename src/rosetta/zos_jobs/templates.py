@@ -27,6 +27,7 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     # start a symbol.
     "PGM": MVS_MEMBER,
     "PARM": r"[ -%(-~]{0,100}",
+    "ARGUMENT": r"[ -%(-~]{0,40}",
     "NONCE": r"[0-9A-F]{16}",
     "SYSNAME": ZOS_SYSTEM,
 }.items()}

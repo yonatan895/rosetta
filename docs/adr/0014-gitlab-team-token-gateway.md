@@ -72,12 +72,12 @@ Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the a
 <a id="proposed-amendment-2026-12-24-the-agent-searches-and-lists-in-gitlab"></a>
 - **It searches and lists** (proposed). It also gets `search_code`, `list_repository_tree`, `list_pipelines` and
   `list_pipeline_jobs`, without `tail_bytes` and `recursive`, each only while `TOOL_RESEARCH_TOOLS` lists it
-  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-a-gitlab-code-search-and-three-lists)). A user of the
-  groups then also sees the names of branches, and of pipelines and jobs their numbers, names, states, times and commit
-  ids: a site confirms E4 with these lists before it lists the tools. Each call asks one project of the list. A file that
-  nobody noticed because its path was not known is now found; E4 never counted on that. The list of projects, issues,
-  merge requests, diffs, notes and commits stay out. A match from the middle of a private key is not recognised as one,
-  as in the Team model's search.
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-a-gitlab-code-search-and-three-lists)).
+  - A user of the groups then also sees the names of branches, and of pipelines and jobs their numbers, names, states,
+    times and commit ids: a site confirms E4 with these lists before it lists the tools.
+  - Each call asks one project of the list. A file that nobody noticed because its path was not known is now found; E4
+    never counted on that. The list of projects, issues, merge requests, diffs, notes and commits stay out. A match from
+    the middle of a private key is not recognised as one, as in the Team model's search.
 - While the agent is a caller, E4 covers every file in every branch and every job log, because GitLab can give a role
   the files without the logs.
 
