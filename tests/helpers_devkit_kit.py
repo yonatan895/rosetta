@@ -1,7 +1,9 @@
 """Shared fixtures, constants, and helpers for the dev kit test modules and contract suites."""
 
 import contextlib
+import functools
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -9,8 +11,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import traceback
+import types
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -19,6 +25,44 @@ REPO = Path(__file__).resolve().parent.parent
 
 def _git(tree: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@functools.cache
+def _compiled(path: Path) -> types.CodeType:
+    return compile(path.read_bytes(), str(path), "exec")
+
+
+def in_process(path: Path, *argv: str, env: dict[str, str], cwd: Path | None = None,
+               prepare=lambda program: None) -> subprocess.CompletedProcess[str]:
+    """A kit program as a new module of this process: its main with these arguments, this environment and
+    directory, and what it prints and returns, without the 0.1 s of a Python start or the wait for the disk.
+    `prepare` gets the module before main runs. The tests of locks, signals, kills and isolation start the
+    program itself."""
+    program = types.ModuleType(path.name.replace("-", "_"))
+    program.__file__ = str(path)
+    out, err = (io.TextIOWrapper(io.BytesIO(), "utf-8", "surrogateescape", "", write_through=True) for _ in range(2))
+    before = Path.cwd()
+    with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", [str(path), *argv]),
+          mock.patch.object(os, "fsync", lambda fd: None), contextlib.redirect_stdout(out),
+          contextlib.redirect_stderr(err)):
+        try:
+            if cwd is not None:
+                os.chdir(cwd)
+            exec(_compiled(path), program.__dict__)  # noqa: S102 - the kit's own program
+            prepare(program)
+            code = program.main(list(argv))
+        except SystemExit as stop:
+            code = stop.code
+        except Exception:  # noqa: BLE001 - as the interpreter ends a program
+            traceback.print_exc()
+            code = 1
+        finally:
+            os.chdir(before)
+    if isinstance(code, str):
+        err.write(code + "\n")
+        code = 1
+    printed = [stream.buffer.getvalue().decode("utf-8", "surrogateescape") for stream in (out, err)]
+    return subprocess.CompletedProcess([str(path), *argv], code or 0, *printed)
 
 
 def session(ctx, *, kubeconfig: bool = True) -> Path:
@@ -209,7 +253,7 @@ def workers_repo(tmp_path):
 # start refuses below a free-space floor, so the tests fix the filesystems they see: this harness runs the
 # script with os.statvfs answering TEST_DISK_GIB ("<free GiB>,<size GiB>[,<free inodes>]", default 1000 GiB
 # free of 2000 and no inode count) for every path; the script itself has no switch for it.
-DISK_HARNESS = (
+DISK_ANSWERS = (
     "import os, runpy, sys\n"
     "def answer(spec):\n"
     "    v = spec.split(',')\n"
@@ -218,15 +262,18 @@ DISK_HARNESS = (
     " 10 ** 7 if inodes else 0, inodes, inodes, 0, 255))\n"
     "main = answer(os.environ.pop('TEST_DISK_GIB', '1000,2000'))\n"
     "root = answer(os.environ.pop('TEST_DISK_ROOT_GIB')) if 'TEST_DISK_ROOT_GIB' in os.environ else main\n"
-    "os.statvfs = lambda path: root if str(path) == '/' else main\n"
-    "sys.argv = sys.argv[1:]\n"
-    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    "os.statvfs = lambda path: root if str(path) == '/' else main\n")
+DISK_HARNESS = DISK_ANSWERS + "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
 
 
 def _workers(ctx, *args):
-    return subprocess.run([sys.executable, "-c", DISK_HARNESS, str(REPO / "images/devkit/bin/mfr-agent-workers"),
-                           *args], capture_output=True, text=True, env=ctx["env"], cwd=ctx["tmp"], check=False,
-                          stdin=subprocess.DEVNULL)
+    # Signals, exec, a terminal, or a git that kills its caller: a process of its own.
+    if args[0] in ("supervise", "hc", "observe") or "KILL_PRUNE" in ctx["env"]:
+        return subprocess.run([sys.executable, "-c", DISK_HARNESS, str(WORKERS_BIN), *args], capture_output=True,
+                              text=True, env=ctx["env"], cwd=ctx["tmp"], check=False, stdin=subprocess.DEVNULL)
+    with mock.patch.object(os, "statvfs"):
+        return in_process(WORKERS_BIN, *args, env=ctx["env"], cwd=ctx["tmp"],
+                          prepare=lambda program: exec(DISK_ANSWERS, {}))  # noqa: S102 - the text above
 
 
 def _locked(path):
@@ -253,42 +300,32 @@ def _gone(pid):
 
 # --- prune -----------------------------------------------------------------------------------
 
-FAKE_GITLAB = """#!/usr/bin/env python3
-import json, os, subprocess, sys
-with open(os.environ["GL_LOG"], "a") as log:
-    log.write(" ".join(sys.argv[1:]) + "\\n")
-if sys.argv[1] == "fetch":
-    ref = sys.argv[3]
-    done = subprocess.run(["git", "--git-dir", os.environ["GL_BARE"], "rev-parse", "--verify", "--quiet",
-                           "refs/heads/" + ref], capture_output=True, text=True)
-    if done.returncode != 0:
-        print("mfr-gitlab: GL011 the GitLab request failed", file=sys.stderr)
-        sys.exit(3)
-    sha = done.stdout.strip()
-    subprocess.run(["git", "update-ref", "refs/remotes/origin/" + ref, sha])  # as the real client's fetch does
-    print(json.dumps({"ref": ref, "sha": sha}))
-elif sys.argv[1] == "mr-list":
-    path = os.environ["GL_MRS"]
-    print(open(path).read() if os.path.exists(path) else '{"merge_requests": []}')
+FAKE_GITLAB = """#!/bin/sh
+echo "$*" >> "$GL_LOG"
+case $1 in
+  fetch)
+    sha=$(git --git-dir "$GL_BARE" rev-parse --verify --quiet "refs/heads/$3") || {
+      echo "mfr-gitlab: GL011 the GitLab request failed" >&2; exit 3; }
+    git update-ref "refs/remotes/origin/$3" "$sha"  # as the real client's fetch does
+    echo "{\\"ref\\": \\"$3\\", \\"sha\\": \\"$sha\\"}";;
+  mr-list) if [ -e "$GL_MRS" ]; then cat "$GL_MRS"; else echo '{"merge_requests": []}'; fi;;
+esac
 """
 
 # The kit wrapper's name: the warm-up turn as before, and the session deletion prune asks of it.
-FAKE_MFR_OPENCODE = """#!/usr/bin/env python3
-import os, sqlite3, sys
-with open(os.environ["HC_LOG"], "a") as log:
-    log.write("mfr-opencode " + " ".join(sys.argv[1:]) + "\\n")
-db = os.path.join(os.environ["HOME"], ".local/share/opencode/opencode.db")
-if sys.argv[1:3] == ["session", "delete"]:
-    if os.environ.get("OC_FAIL"):
-        sys.exit(1)
-    conn = sqlite3.connect(db)
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("DELETE FROM session_v2 WHERE id = ?", (sys.argv[3],))
-    conn.commit()
-    conn.close()
-    sys.exit(0)
-os.makedirs(os.path.dirname(db), exist_ok=True)
-open(db, "a").close()
+FAKE_MFR_OPENCODE = f"""#!/bin/sh
+echo "mfr-opencode $*" >> "$HC_LOG"
+db=$HOME/.local/share/opencode/opencode.db
+if [ "$1 $2" = "session delete" ]; then
+  [ -z "$OC_FAIL" ] || exit 1
+  exec {sys.executable} -ISc 'import sys, _sqlite3
+conn = _sqlite3.connect(sys.argv[1], isolation_level=None)
+for sql in "PRAGMA synchronous = OFF", "PRAGMA foreign_keys = ON":
+    conn.execute(sql)
+conn.execute("DELETE FROM session_v2 WHERE id = ?", (sys.argv[2],))
+conn.close()' "$db" "$3"
+fi
+mkdir -p "$HOME/.local/share/opencode" && : >> "$db"
 """
 
 PRUNED_IDS = ("done", "ahead", "dirty", "young", "idle")
@@ -328,10 +365,11 @@ def pruning(workers_repo):
     data = Path(ctx["env"]["HOME"]) / ".local/share/opencode"
     db = data / "opencode.db"
     db.unlink()
-    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent_id TEXT)")
-        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT,"
-                     " FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE)")
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA synchronous = OFF")
+    conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent_id TEXT)")
+    conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT,"
+                 " FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE)")
     handoff = state / "handoff/w-20261124T000000Z-0123abcd"
     handoff.mkdir(parents=True)
     (handoff / "tasks.txt").write_text("".join(f"{i}\t@{i}.md\n" for i in PRUNED_IDS))
@@ -344,22 +382,23 @@ def pruning(workers_repo):
         tree = worktrees / name
         if ident != "idle":
             _commit(tree, ident)
-            _git(tree, "push", "-q", str(bare), f"agents/{name}")
         if ident != "young":
             meta = worktrees / ".briefs" / f"{name}.meta.json"
             meta.write_text(json.dumps({**json.loads(meta.read_text()), "started": old}, sort_keys=True) + "\n")
         session = f"ses_{ident}{n}"
         (state / "ledger" / f"{name}.jsonl").write_text(f'{{"k":"start","w":"{name}","s":"{session}"}}\n')
         (handoff / f"{ident}.md").write_text(f"brief {ident}\n")
-        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
-            conn.execute("INSERT INTO session_v2 VALUES (?, ?, NULL)", (session, str(tree)))
-            conn.executemany("INSERT INTO session_message VALUES (?, ?, ?)",
-                             [(f"m{n}-{i}", session, "x" * 4000) for i in range(64)])
+        conn.execute("INSERT INTO session_v2 VALUES (?, ?, NULL)", (session, str(tree)))
+        conn.executemany("INSERT INTO session_message VALUES (?, ?, ?)",
+                         [(f"m{n}-{i}", session, "x" * 4000) for i in range(64)])
         store = data / "snapshot/project" / hashlib.sha1(str(tree).encode()).hexdigest()
         store.mkdir(parents=True)
         (store / "HEAD").write_text("ref: refs/heads/main\n")
-    with contextlib.closing(sqlite3.connect(db)) as conn, conn:  # the database ties it to w-done; the ledger does not
-        conn.execute("INSERT INTO session_v2 VALUES ('ses_other', ?, NULL)", (str(worktrees / "w-done"),))
+    # The database ties it to w-done; the ledger does not.
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_other', ?, NULL)", (str(worktrees / "w-done"),))
+    conn.commit()
+    conn.close()
+    _git(ctx["repo"], "push", "-q", str(bare), *(f"agents/w-{ident}" for ident in PRUNED_IDS if ident != "idle"))
     (notes / "w-done.md").write_text("note\n")
     _commit(worktrees / "w-ahead", "more")
     (worktrees / "w-dirty" / "scratch.txt").write_text("unsaved\n")
@@ -423,6 +462,28 @@ def _load_advisor():
 adv = _load_advisor()
 
 
+@functools.cache
+def _advisor_work() -> tuple[str, dict[str, bytes]]:
+    """(base commit, files): a repository and worker w-1's worktree, made by git once per process. The two
+    files that hold the absolute path of either say `@WORK@` for /work."""
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        repo = work / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "tests").mkdir()
+        (repo / "src/a.py").write_text("def f():\n    return 1\n")
+        (repo / "tests/test_a.py").write_text("def test_one():\n    assert f() == 1\n\n\n"
+                                               "def test_two():\n    assert True\n")
+        for args in (("init", "-q", "-b", "main", "--template="), ("config", "user.email", "t@example.com"),
+                     ("config", "user.name", "T"), ("add", "-A"), ("commit", "-q", "-m", "base"),
+                     ("worktree", "add", "-q", "-b", "agents/w-1", str(work / "agent-worktrees/w-1"), "HEAD")):
+            _git(repo, *args)
+        here = os.path.realpath(folder).encode()
+        return _git(repo, "rev-parse", "HEAD"), {
+            path.relative_to(work).as_posix(): path.read_bytes().replace(here, b"@WORK@")
+            for path in work.rglob("*") if path.is_file()}
+
+
 class AdvisorWorld:
     """A /work as the workers leave it: a repository, worker w-1's worktree on agents/w-1 with its
     brief and meta record beside it, the ledger directory; the notes and state outside /work."""
@@ -431,20 +492,12 @@ class AdvisorWorld:
         self.tmp = tmp
         self.work = tmp / "work"
         self.repo = self.work / "repo"
-        self.repo.mkdir(parents=True)
-        for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.com"),
-                     ("config", "user.name", "T")):
-            _git(self.repo, *args)
-        (self.repo / "src").mkdir()
-        (self.repo / "tests").mkdir()
-        (self.repo / "src/a.py").write_text("def f():\n    return 1\n")
-        (self.repo / "tests/test_a.py").write_text("def test_one():\n    assert f() == 1\n\n\n"
-                                                    "def test_two():\n    assert True\n")
-        _git(self.repo, "add", "-A")
-        _git(self.repo, "commit", "-q", "-m", "base")
-        self.base = _git(self.repo, "rev-parse", "HEAD")
         self.wt = self.work / "agent-worktrees/w-1"
-        _git(self.repo, "worktree", "add", "-q", "-b", "agents/w-1", str(self.wt), "HEAD")
+        self.base, files = _advisor_work()
+        for name, data in files.items():
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data.replace(b"@WORK@", os.path.realpath(self.work).encode()))
         briefs = self.work / "agent-worktrees/.briefs"
         briefs.mkdir()
         (briefs / "w-1.md").write_text("TASK BRIEF\n\n" + brief)
@@ -492,8 +545,9 @@ class AdvisorWorld:
                 "MFR_HC_BIN": str(self.tmp / "no-hc"), **extra}
 
     def once(self, **extra: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-I", str(ADVISOR_BIN), "once"], env=self.env(**extra),
-                              capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=120)
+        """mfr-advisor once, which looks for the model relay's answer more often than the VM's does."""
+        return in_process(ADVISOR_BIN, "once", env=self.env(**extra),
+                          prepare=lambda program: setattr(program, "RELAY_POLL_S", 0.005))
 
     def notes_cli(self, *args: str) -> subprocess.CompletedProcess:
         """mfr-notes on this world's notes, as the controller runs it."""
@@ -529,8 +583,7 @@ def _gate(**types):
 
 
 def _notes_cli(env, *args):
-    return subprocess.run([sys.executable, "-I", str(NOTES_BIN), *args], env={**os.environ, **env},
-                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+    return in_process(NOTES_BIN, *args, env={**os.environ, **env})
 
 
 WORKERS_BIN = REPO / "images/devkit/bin/mfr-agent-workers"
