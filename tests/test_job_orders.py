@@ -218,8 +218,9 @@ def test_a_job_offers_its_result_until_its_end_is_seen_and_never_what_it_printed
     ("- result: `result of task 3f9a1c2b`\n- stop: `stop task 3f9a1c2b`\n- a reply: `answer task 3f9a1c2b`", ["result of task 3f9a1c2b", "stop task 3f9a1c2b"]),
     ("Write `agree 3f9a1c2b`, not `agree 3f9a1c2b` twice, and never `stop program on SYS@`.", ["agree 3f9a1c2b"]),
     ("Name one, for example: `agree 0123456789ab on SYS@`. Then `stop program 0123456789ab on SYS@`.", ["stop program 0123456789ab on SYS@"]),
+    ("The test is wrong: `agree 3f9a1c2b without blank lines`. Ask again: result of J1AA0001.", ["result of J1AA0001"]),  # the first says more
 ])
-def test_an_order_is_offered_once_with_its_code_and_never_as_an_example(sentences, orders):
+def test_an_order_is_offered_once_whole_with_its_code_and_never_as_an_example(sentences, orders):
     assert job_orders.offered(sentences) == orders
 
 
