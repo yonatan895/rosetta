@@ -221,7 +221,7 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "jobs, none fits": ({"job_name": "NOPE", "owner": USER}, ("No matching jobs.",)),
     "log": ({"job_id": "JOB00123", "ddname": "JESMSGLG"}, ("MSG LINE 00001", "MSG LINE 00005")),
     "log longer than the window": ({"job_id": "JOB00123", "ddname": "JESYSMSG"}, ("SYS LINE 00001", "SYS LINE 00900")),
-    "log by a number not there": ({"job_id": "JOB00123", "spool_id": "99"}, (GONE,)),
+    "log by a number not there": ({"job_id": "JOB00123", "spool_id": "99"}, ("not_found: ",)),
     "log of a job not there": ({"job_id": "JOB09999", "ddname": "JESMSGLG"}, ()),
     "log not permitted": ({"job_id": "JOB00300", "ddname": "JESMSGLG"}, (GONE,)),
 }
@@ -511,9 +511,10 @@ def test_an_answer_is_taken_only_when_it_proves_itself(wired, capsys, operation:
     ({"job_name": "PAY", "owner": USER}, "jobs", _right("jobs", [{"jobname": "OTHER", "jobid": "JOB00009", "owner": USER}])),
 ], ids=["data-set", "file-by-number", "file-by-name", "job"])
 def test_a_part_that_lacks_a_name_does_not_say_that_the_name_is_missing(wired, arguments: dict[str, Any], asked: str, answer: bytes) -> None:
-    for status, words in ((206, "upstream_error: z/OS request failed"), (200, "upstream_error" if asked == "entry" else "")):
+    whole = {"entry": "upstream_error", "files": "not_found: ", "jobs": ""}[asked]
+    for status, words in ((206, "upstream_error: z/OS request failed"), (200, whole)):
         found = _words(wired(arguments, {asked: _wire(status, _KINDS[0], answer)}))
-        assert found.startswith(words) and (status == 206 or words or GONE in found or "No matching jobs." in found)
+        assert found.startswith(words) and (words or "No matching jobs." in found)
 
 
 def test_a_data_set_that_only_begins_other_names_is_not_there(up) -> None:

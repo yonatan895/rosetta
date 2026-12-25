@@ -677,7 +677,7 @@ def test_generations_mode_never_enables_the_ingest_job(monkeypatch, mapper_env):
         "args": ["dispose", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001"]}
     for first in ("purge", "--execute"):
         r, _ = mapper_env("--generations-arg", first, "--generations-arg", "dispose")
-        assert r.returncode == 1 and "only list, dispose-snapshots or dispose" in r.stderr
+        assert r.returncode == 1 and "only list, dispose-snapshots, dispose-unpublished or dispose" in r.stderr
 
 
 def test_no_secret_material_leaks(monkeypatch, mapper_env):
@@ -4189,16 +4189,6 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
     assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
 
 
-@pytest.mark.parametrize(("reads", "tools", "noticed"), [
-    ("10", "manuals_search", True), ("10", "", True), ("10", "manuals_search,job_status", False), ("", "manuals_search", False)])
-def test_validate_says_when_no_listed_tool_can_serve_an_investigation(reads, tools, noticed):
-    """Kills: INVESTIGATION_READS set where nobody can start an investigation, with nothing said."""
-    from scripts.airgap.model_config import investigation_without_tool
-
-    said = investigation_without_tool({"INVESTIGATION_READS": reads, "TOOL_RESEARCH_TOOLS": tools})
-    assert (said is not None and "lists no z/OS, Splunk or GitLab tool" in said) is noticed
-
-
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
                  "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, job_number; "
@@ -5208,14 +5198,21 @@ def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_
     _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
 
 
-def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(monkeypatch, mapper_env):
-    """validate, the deploy mapper and the agent's own start, one rule."""
+@pytest.mark.parametrize("preset,added", [
+    ("", ""),
+    ("recommended", ". SETTINGS_PRESET=recommended sets ANSWER_NEAR_TOKENS=6000; a value that you write yourself wins"),
+    ("deep-reading", ""),  # its value is another one, so 6000 is the operator's own
+])
+def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(
+        monkeypatch, mapper_env, preset, added):
+    """validate, the deploy mapper and the agent's own start, one rule; the operator's side names a preset whose
+    value it is, because the operator never wrote that key."""
     from pydantic import ValidationError
     from scripts.airgap.config_tool import check_config
 
-    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true"}
+    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true", "SETTINGS_PRESET": preset}
     refusal = ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+               f"start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false{added}")
     assert [error for error in check_config(both)[0] if "ANSWER_NEAR" in error] == [refusal]
     with pytest.raises(ValidationError, match="cannot both be on"):
         _agent_settings(monkeypatch, both)

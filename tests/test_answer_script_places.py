@@ -145,6 +145,7 @@ async def test_a_name_in_a_request_for_a_script_filters_nothing_and_in_a_questio
     (f"What is wrong with my JCL? It ended with abend S0C4.\n{_JOB}", []),
     (f"Rewrite this JCL so that the output data set is deleted first\n{_JOB}", ["JCL rules", "General rules"]),
     ("Write a COBOL program that reads the job log of a job", ["General rules"]),
+    (f"Convert this job to REXX\n{_JOB}", ["General rules"]),
 ])
 async def test_a_question_about_a_script_changes_nothing_and_a_change_gets_the_guidance_only(tmp_path, asked, placed):
     points = [*_MANUALS, *_SITE, *_approved(tmp_path)[1]]
@@ -405,15 +406,16 @@ def test_only_a_whole_script_of_the_language_is_an_example(language, text, whole
 @pytest.mark.parametrize(("asked", "language"), [
     ("Write a REXX exec that reads the job log of a JCL job", None), ("כתוב תוכנית בREXX", "REXX"),
     ("Write a job that assembles an HLASM module", None), ("Write a function in C", "C"),
-    ("Convert this JCL to REXX", "REXX"), ("Rewrite this JCL job as a REXX exec", "REXX"),
-    ("Translate this assembler routine to C", "C"), ("Convert this REXX to COBOL", None),
+    ("Convert this JCL to REXX", None), ("Convert this REXX to COBOL", None), ("Write a job that runs this SQL query", None),
+    ("Write the assembler exit called by a C program", None), ("תכתוב לי צעדים לבדיקת הסקריפט", None),
     ("Write a PL/I program that prints the name of the job", None), ("Write a CLIST that submits a job", None),
     ("Write a REXX or JCL example that copies", None), ("Write a program that calls both REXX and JCL", None), ("Create a C++ program", None),
     ("Write a program that runs in CLASS=C", None), ("Write a program in class C", None),
     ("Write a job with one step, EXEC PGM=IEFBR14, that deletes a data set", "JCL"),
-    ("תכתוב סקריפט שמעתיק קובץ, ב-REXX", "REXX"), ("תכתוב לי סטפ שמעתיק קובץ", "JCL"), ("תכתוב REXX שעובר צעד אחר צעד על הקבצים", "REXX"),
+    ("תכתוב סקריפט שמעתיק קובץ, ב-REXX", "REXX"), ("תכתוב לי סטפ שמעתיק קובץ", "JCL"), ("תכתוב לי סטפים שמעתיקים קובץ", "JCL"),
+    ("תכתוב REXX שעובר צעד אחר צעד על הקבצים", "REXX"),
 ])
-def test_the_language_is_the_one_to_be_written(asked, language):
+def test_the_language_is_the_only_one_that_the_message_names(asked, language):
     request = script_request.script_request(asked, _HEBREW)
     assert request is not None and request.language == language
 
@@ -424,8 +426,11 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     ("Explain this REXX: it fails with IRX0040I", None),
     (f"Change this step so that it runs last\n{_JOB}", ScriptRequest("change", "JCL")),
     ("Change this step so that it runs last", None),
-    (f"Convert this JCL to REXX\n{_JOB}", ScriptRequest("new", "REXX")),
-    # Two languages, in the words or in words and code: open, whichever is ordered.
+    # Two languages, in the words or in words and code: open, whichever is ordered. A conversion is no exception.
+    (f"Convert this JCL to REXX\n{_JOB}", ScriptRequest("new", None)),
+    (f"Make this exec submit a job.\n{_PASTED_EXEC}", ScriptRequest("new", None)),
+    (f"Make this job call a REXX exec that checks the date.\n{_JOB}", ScriptRequest("new", None)),
+    (f"תשכתב את ה-JCL הזה כך שיקרא ל-REXX\n{_JOB}", ScriptRequest("new", None)),
     ("REXX and TSO are blocked in production. Please write a job that copies A to B.", ScriptRequest("new", None)),
     ("JCL for this already exists. Please write a REXX exec that submits it.", ScriptRequest("new", None)),
     ("Write a script that finds a string in JCL members. REXX please.", ScriptRequest("new", None)),
@@ -455,17 +460,18 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     (f"כתוב ג'וב שעושה את אותו הדבר\n{_PASTED_EXEC}", ScriptRequest("new", None)),
     (f"כתוב תוכנית בקובול שעושה את אותו הדבר\n{_PASTED_EXEC}", ScriptRequest("new", None)),
     (f"Create a REXX version of this JCL\n{_JOB}", ScriptRequest("new", None)),
-    # What is there, wanted in another language, is a new script in that language; in its own it is a change.
-    (f"Write this in REXX\n{_JOB}", ScriptRequest("new", "REXX")),
-    (f"Can you write our job again, as a REXX exec?\n{_JOB}", ScriptRequest("new", "REXX")),
-    (f"Make this a C program\n{_PASTED_EXEC}", ScriptRequest("new", "C")),
+    # What is there, wanted in another language, is a new script; in its own it is a change.
+    (f"Write this in REXX\n{_JOB}", ScriptRequest("new", None)),
     (f"Write this job in COBOL\n{_JOB}", ScriptRequest("new", None)),
-    ("Convert this to Java\n```cobol\nDISPLAY 'A'.\n```", ScriptRequest("new", None)),
     (f"Write this in JCL with a procedure\n{_JOB}", ScriptRequest("change", "JCL")),
     (f"Write this job in class C\n{_JOB}", ScriptRequest("change", "JCL")),
-    (f"כתוב את זה ב-REXX\n{_JOB}", ScriptRequest("new", "REXX")),
+    (f"כתוב את זה ב-REXX\n{_JOB}", ScriptRequest("new", None)),
     (f"כתוב את זה מחדש ב-REXX\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
-    # A part of the code that is there is a change of it; a part of other code is new.
+    # Code below a new script is what it works on; a version or a part of that code is a change of it, a part of other code is new.
+    (f"Write a script that runs this\n{_PASTED_EXEC}", ScriptRequest("change", None)),
+    (f"תכתוב סקריפט שמריץ את זה\n{_PASTED_EXEC}", ScriptRequest("change", None)),
+    (f"Write a version of this that prints less\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
+    ("Write a step in our job that runs this program\n```\nMOVE A TO B.\n```", ScriptRequest("new", "JCL")),
     (f"Write a proc in this REXX exec that trims the name\n{_PASTED_EXEC}", ScriptRequest("change", None)),
     ("Write a loop in this program\nCOPYIT   CSECT\n         BR    14", ScriptRequest("change", "HLASM")),
     (f"Write one more step for the exec below\n{_PASTED_EXEC}", ScriptRequest("change", None)),
@@ -479,23 +485,11 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     ("Rewrite this program so that it prints less\n```c++\nint x;\n```", ScriptRequest("change", None)),
     (f"Write this job again without the last step\n{_JOB}", ScriptRequest("change", "JCL")),
     (f"כתוב את ה-JCL הזה מחדש\n{_JOB}", ScriptRequest("change", "JCL")),
-    (f"שכתב את ה-JCL הזה ב-REXX\n{_JOB}", ScriptRequest("new", "REXX")),
     (f"שכתב את הצעד האחרון ב-JCL הזה\n{_JOB}", ScriptRequest("change", "JCL")),
     (f"כתוב תוכנית שמריצה JCL\n{_PASTED_EXEC}", ScriptRequest("change", None)),
     ("Add a step to this exec that prints the date\n/* REXX */\nsay 1", ScriptRequest("change", None)),
-    # The target is a kind of code: a job, a step and a proc are JCL, an exec is REXX.
-    (f"Turn this exec into a batch job\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
-    (f"Rewrite this as a step\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
-    (f"Rewrite this as a JCL procedure\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
-    (f"Convert the job below to an exec\n{_JOB}", ScriptRequest("new", "REXX")),
     (f"Make this job a proc\n{_JOB}", ScriptRequest("change", "JCL")),
-    (f"תהפוך את הסקריפט הזה לג'וב\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
     (f"Change this job from class A to C\n{_JOB}", ScriptRequest("change", None)),
-    (f"אני רוצה להמיר את ה-JCL הזה ל-REXX\n{_JOB}", ScriptRequest("new", "REXX")),
-    (f"Rewrite in C\n{_PASTED_EXEC}", ScriptRequest("new", "C")),
-    (f"Turn this into two jobs\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
-    (f"Change this exec to a cataloged procedure\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
-    (f"הפוך את הסקריפט הזה לשני ג'ובים\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
     # Into something whose language the words do not say: never the language of the code below.
     (f"Turn this exec into a procedure\n{_PASTED_EXEC}", ScriptRequest("new", None)),
     (f"Rewrite this job as a small tool\n{_JOB}", ScriptRequest("new", None)),
@@ -504,7 +498,7 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     (f"Change this job to call another library\n{_JOB}", ScriptRequest("change", "JCL")),
     (f"Change this exec to submit jobs\n{_PASTED_EXEC}", ScriptRequest("change", None)),
     ("אסור לנו להשתמש ב-C, כתוב באסמבלר שגרה שמחזירה את התאריך", None),
-    # So are words that rule one of the two out, and a conversion in words that are not read as one.
+    # Words that rule one of the two out, and a conversion in words that are not read as one.
     ("REXX חסום אצלנו, תכתוב ג'וב שמעתיק קובץ", ScriptRequest("new", None)),
     ("תוותר על REXX ותכתוב ג'וב שמעתיק קובץ", ScriptRequest("new", None)),
     ("די עם C, תכתוב תוכנית באסמבלר שממירה תאריך", ScriptRequest("new", None)),
@@ -519,8 +513,7 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     ("Write a REXX exec with more than 20 lines that copies a file", ScriptRequest("new", "REXX")),
     (f"Rewrite this JCL so that it copies two files\n{_JOB}", ScriptRequest("change", "JCL")),
     ("REXX טוב לנו. תכתוב REXX שמגיש ג'וב", ScriptRequest("new", None)),
-    # Beside two languages a word of contrast leaves a conversion open; one language is ruled out by such a word directly before it.
-    (f"Convert this job to REXX, without the second step\n{_JOB}", ScriptRequest("new", None)),
+    # The only language is ruled out by a word of contrast directly before it.
     ("Write a REXX exec that submits the job and does not wait", ScriptRequest("new", None)),
     (f"Change this job so that it no longer runs the exec\n{_JOB}", ScriptRequest("change", None)),
     ("Write a REXX exec that reads the job log and does not wait", ScriptRequest("new", "REXX")),
@@ -535,28 +528,37 @@ def test_a_message_asks_for_a_new_script_a_change_or_neither(asked, wanted):
     assert script_request.script_request(asked, _HEBREW) == wanted
 
 
-def test_two_languages_never_leave_the_places_of_one_whatever_stands_between_them():
-    english = {"JCL": "JCL", "a job": "JCL", "a job step": "JCL", "an in-stream procedure": "JCL", "REXX": "REXX", "an exec": "REXX",
-               "an HLASM routine": "HLASM", "a C program": "C"}
-    hebrew = {"JCL": "JCL", "ג'וב": "JCL", "REXX": "REXX", "exec": "REXX", "תוכנית C": "C", "שגרה באסמבלר": "HLASM"}
+def test_two_languages_never_give_one_whatever_the_words_say_of_them_and_beside_code():
+    code = {"JCL": _JOB, "REXX": _PASTED_EXEC, "HLASM": _ENTRY, "C": "#include <stdio.h>\nint main(void) {}"}
     words = ("no", "not", "never", "don't write", "we can't use", "without", "instead of", "rather than", "anything but", "except",
              "we have", "it runs after", "as you did for")
     hebrew_words = ("לא", "ולא", "אל תכתוב", "ואל תשתמש ב", "אין צורך ב", "בלי", "ללא", "במקום", "אלא", "חוץ מ", "שלא יהיה",
                     "יש לנו", "זה רץ אחרי", "כמו")
-    wrong, kept = [], 0
-    for things, between, write, that in ((english, words, "write", "that copies a file"), (hebrew, hebrew_words, "תכתוב", "שמעתיק קובץ")):
-        for (wanted, its), (other, ruled_out) in itertools.permutations(things.items(), 2):
-            if its == ruled_out:
-                continue
-            for word in between:
-                for asked in (f"{word} {other}, {write} {wanted} {that}", f"{write} {wanted} {that}, {word} {other}",
-                              f"{write} {wanted}, {word} {other}, {that}"):
-                    request = script_request.script_request(asked, _HEBREW)
-                    if request is not None and request.language is not None:
-                        wrong.append(asked)
-            request = script_request.script_request(f"{write} {wanted} {that}", _HEBREW)
-            kept += request == ScriptRequest("new", its)  # type: ignore[arg-type]
-    assert wrong == [] and kept == 42 + 26
+    english = (  # the names, the order for one, the shapes with two names, those with one and code in the other language
+        {"JCL": "JCL", "a job": "JCL", "a job step": "JCL", "an in-stream procedure": "JCL", "REXX": "REXX", "an exec": "REXX",
+         "an HLASM routine": "HLASM", "a C program": "C"},
+        "write {0} that copies a file",
+        [shape.replace("WORD", word) for word in words for shape in (
+            "WORD {1}. Write {0} that copies a file", "write {0} that copies a file, WORD {1}", "write {0}, WORD {1}, that copies a file")]
+        + ["Convert this {2} to {0}", "Write our {2} again as {0}", "Make this {2} {0}", "Make this {2} call {0}", "Write the {2} called by {0}"],
+        ["Write {0} that runs this", "Convert this to {0}", "Make this call {0}", "Rewrite this so that it calls {0}",
+         "Write a script that runs this. {0}, please."])
+    hebrew = (
+        {"JCL": "JCL", "ג'וב": "JCL", "REXX": "REXX", "exec": "REXX", "תוכנית C": "C", "שגרה באסמבלר": "HLASM"},
+        "תכתוב {0} שמעתיק קובץ",
+        [shape.replace("WORD", word) for word in hebrew_words for shape in (
+            "WORD {1}, תכתוב {0} שמעתיק קובץ", "תכתוב {0} שמעתיק קובץ, WORD {1}", "תכתוב {0}, WORD {1}, שמעתיק קובץ")]
+        + ["תהפוך את ה-{1} הזה ל-{0}", "תשכתב את ה-{1} הזה כך שיקרא ל-{0}", "תכתוב את ה-{1} שנקרא מ-{0}"],
+        ["תכתוב {0} שמריץ את זה", "תהפוך את זה ל-{0}", "תשכתב את זה כך שיקרא ל-{0}"])
+    for names, alone, both, beside in (english, hebrew):
+        for name, language in names.items():
+            assert script_request.script_request(alone.format(name), _HEBREW) == ScriptRequest("new", language)  # type: ignore[arg-type]
+        asked = [text for (wanted, its), (other, others) in itertools.permutations(names.items(), 2) if its != others for text in (
+            *(shape.format(wanted, other, other.split(" ", 1)[-1]) for shape in both),
+            *(f"{shape.format(wanted)}\n{code[others]}" for shape in beside))]
+        requests = [(text, request) for text in asked if (request := script_request.script_request(text, _HEBREW)) is not None]
+        assert [text for text, request in requests if request.language is not None] == []
+        assert len(requests) > 0.9 * len(asked)  # nearly all of them are read, so "none" is no way out
 
 
 def test_the_time_of_every_pattern_grows_with_the_length_of_the_message():

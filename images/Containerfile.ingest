@@ -10,16 +10,28 @@ FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85
 # Wheels: built on the connected host (sh scripts/tools/run-task.sh artifacts:wheelhouse), installed offline.
 # Named build contexts (see task artifacts:images): wheelhouse=, bm25=
 USER root
+# The packages are the first layer on the base and the locks alone decide its bytes: both app images hold the
+# same layer, and so does every release with these locks, so a registry and a node store and move it once.
+# For that the step mounts what it reads (a copied file keeps the time of its checkout) and gives all it writes
+# one fixed time (2026-12-10), the bytecode's sources first, because bytecode records the time of its source.
+# Keep the step the same in both recipes. The wheels are mounted too: no copy of them stays in the image.
+RUN --mount=type=bind,from=wheelhouse,target=/wheelhouse \
+    --mount=type=bind,source=requirements.lock.txt,target=/locks/requirements.lock.txt \
+    --mount=type=bind,source=locks/cp314-linux-x86_64.json,target=/locks/locks/cp314-linux-x86_64.json \
+    --mount=type=bind,source=scripts/dependency_lock.py,target=/locks/dependency_lock.py \
+    python3 /locks/dependency_lock.py --root /locks wheelhouse --profile runtime --directory /wheelhouse \
+    && touch /tmp/step-start \
+    && PIP_CONFIG_FILE=/dev/null python3 -m pip --isolated install --no-compile --no-index --no-cache-dir --only-binary=:all: --require-hashes --find-links /wheelhouse -r /locks/requirements.lock.txt \
+    && python3 -m pip check \
+    && mkdir /opt/rag-locks \
+    && python3 /locks/dependency_lock.py --root /locks installed --profile runtime --image --output /opt/rag-locks/installed-inventory.json \
+    && find /opt -newer /tmp/step-start -exec touch -h -d @1796860800 {} + \
+    && python3 -m compileall -q /opt/app-root/lib/python3.14/site-packages \
+    && find /opt -newer /tmp/step-start -exec touch -h -d @1796860800 {} + \
+    && rm -rf /root/.cache /tmp/step-start
 COPY requirements.lock.txt /opt/rag-locks/requirements.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/rag-locks/locks/cp314-linux-x86_64.json
 COPY scripts/dependency_lock.py /opt/rag-tools/dependency_lock.py
-# The wheelhouse is bind-mounted for this step only, so the image holds no copy of the wheels.
-RUN --mount=type=bind,from=wheelhouse,target=/wheelhouse \
-    python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks wheelhouse --profile runtime --directory /wheelhouse \
-    && PIP_CONFIG_FILE=/dev/null python3 -m pip --isolated install --no-index --no-cache-dir --only-binary=:all: --require-hashes --find-links /wheelhouse -r /opt/rag-locks/requirements.lock.txt \
-    && python3 -m pip check \
-    && python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks installed --profile runtime --image --output /opt/rag-locks/installed-inventory.json \
-    && rm -rf /root/.cache
 
 # BM25 sparse weights (FastEmbed Qdrant/bm25) — no network at run time.
 COPY --from=bm25 / /opt/bm25/

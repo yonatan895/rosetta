@@ -50,6 +50,13 @@ class JobNotListed(SourceNotFound):
     is in it. A refusal (550) is the plain ``SourceNotFound``."""
 
 
+class FileNotListed(SourceNotFound):
+    """JES listed the job and all of its files, and the one asked for is not among them. Nothing was
+    refused, so it is no refused name."""
+
+    name_refused = False
+
+
 class LogonFailed(ZosBackendError):
     """Backend authentication failed (never retried; trips the logon-failure breaker)."""
 
@@ -184,7 +191,8 @@ class JobDetail:
 
     job: JobRecord
     spool_files: tuple[SpoolFileInfo, ...]
-    # The server said that its own limit cut this listing, so files may be missing.
+    # The server said that its own limit cut this listing, or a row of it could not be read: a file
+    # that is not among `spool_files` may be there.
     server_limit: bool = False
 
 

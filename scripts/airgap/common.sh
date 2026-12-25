@@ -271,6 +271,7 @@ RRF_WEIGHT_DENSE_NL
 RRF_WEIGHT_SPARSE_IDENTIFIER
 RRF_WEIGHT_SPARSE_NL
 SERVICEMONITOR_ENABLED
+SETTINGS_PRESET
 SITE_EVAL_ARMS
 SITE_EVAL_CONCURRENCY
 SITE_EVAL_ENABLED
@@ -491,6 +492,16 @@ else
         die "models.yaml is beside the operator file but LLM_MODELS_FILE is not set, so it would not count: set LLM_MODELS_FILE=models.yaml in the operator file, or move the file away"
 fi
 unset _models
+
+# Settings preset (SETTINGS_PRESET, docs/deploy.md#settings-preset): each key of the chosen list that has no
+# value yet gets the listed one here, before anything reads it. The shell, the operator file and the models
+# file have been read, so a value from any of them wins.
+if [ -n "${SETTINGS_PRESET:-}" ]; then
+    command -v python3 >/dev/null 2>&1 || die "python3 is required for SETTINGS_PRESET"
+    _preset=$(export_operator_env; python3 -I -B scripts/airgap/presets.py) || exit 1
+    eval "$_preset"
+    unset _preset
+fi
 
 # Limits file (LIMITS_FILE, docs/deploy.md#limits-file): limits that have no operator key. limits_file.py
 # reads it as strictly; each changed limit is then exported under the name its pods read it by, and
@@ -1838,13 +1849,16 @@ describe_tool_research() {
 }
 
 # Site tunables (scripts/airgap/tunables.py): the set keys as KEY=value and the measured
-# ones away from their default, then the changed limits, each line after prefix $1. Prints nothing while none is
-# set, so an unset key changes no script output; a refused value is printed nowhere.
+# ones away from their default, then the changed limits and the settings preset, each line after prefix $1. Prints
+# nothing while none is set, so an unset key changes no script output; a refused value is printed nowhere.
 describe_tunables() {
     export_operator_env
     python3 -I scripts/airgap/tunables.py --describe "$1" || exit 1
+    # Each operator key that is set and changes nothing (docs/deploy.md#no-effect): said, never a reason to stop.
+    python3 -I scripts/airgap/operator_keys.py --no-effect "$1Notice: " || true
     [ -z "${AIRGAP_LIMITS:-}" ] || python3 -I -B scripts/airgap/limits_file.py --describe "$1" || exit 1
     [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --describe "$1" || exit 1
+    [ -z "${SETTINGS_PRESET:-}" ] || python3 -I -B scripts/airgap/presets.py --describe "$1" || exit 1
 }
 
 # The Secret of department model keys (docs/agent.md#caller-model-keys), before mutation: every

@@ -336,6 +336,22 @@ def test_dryrun_dispose_passes_execute_reference_and_operator(gen_tree):
         "--allow-below-keep", "--execute", "--recovery-ref", "CHG-1373", "--operator", "site-op"]
 
 
+NEVER = "mainframe_manuals__gen" + "0a" * 14 + "_2"
+_NEVER = ("dispose-unpublished", "--collection", NEVER)
+
+
+def test_a_build_that_was_never_published_is_removed_under_the_change_lock_and_no_reader_stops(gen_tree):
+    execute = (*_NEVER, "--execute", "--plan-digest", "ab" * 32, "--recovery-ref", "CHG-1373")
+    result = _live(gen_tree, *execute, JOB_LOG="DONE mainframe_manuals__gen0a is removed\n")
+    assert result.returncode == 0, result.stderr
+    assert "is removed" in result.stdout
+    assert rendered_container(_rendered(gen_tree), "ingest")["args"] == [
+        "dispose-unpublished", "--progress", "/work/inventory.jsonl", *execute[1:], "--operator", "site-op"]
+    ops = _operations(gen_tree)
+    assert ops.index("change lock taken") < ops.index("create -f") < ops.index("change lock given back")
+    assert "patch deployment" not in ops and "scale" not in ops
+
+
 def test_an_unusable_login_name_is_left_to_the_uid_fallback_with_a_warning(gen_tree):
     result = _run(gen_tree, "dispose-snapshots", "--build-id", BUILD, "--execute", extra=(("USER", "DOMAIN\\op"),))
     assert result.returncode == 0, result.stderr
@@ -364,6 +380,12 @@ def test_dispose_without_execute_is_the_module_dry_run(gen_tree):
     (("dispose-snapshots", "--build-id", BUILD, "--progress", "/elsewhere"), "unknown or misplaced argument"),
     (("dispose-snapshots", "--build-id", BUILD, "--recovery-ref", "bad ref;rm"), "--recovery-ref takes"),
     (("list", "--keep"), "--keep needs a value"),
+    (("dispose-unpublished",), "exactly one --collection"),
+    ((*_NEVER, "--collection", NEVER), "exactly one --collection"),
+    (("dispose-unpublished", "--collection", "mainframe_manuals"), "--collection takes"),
+    ((*_NEVER, "--execute"), "needs --plan-digest once"),
+    ((*_NEVER, "--plan-digest", "ab" * 32), "the dry run takes neither"),
+    ((*_NEVER, "--keep", "2"), "unknown or misplaced argument"),
 ])
 def test_bad_arguments_refuse_before_any_render_or_cluster_call(gen_tree, args, needle):
     result = _run(gen_tree, *args, extra=(("AIRGAP_DRYRUN", "0"),))
@@ -396,6 +418,8 @@ _DISPOSE = ("dispose-snapshots", "--build-id", BUILD)
                  id="build-id-leading-line"),
     pytest.param((*_DISPOSE, "--execute"), {"USER": "site-op\r"}, "login name", id="operator-carriage-return"),
     pytest.param(("list", "--format", "json\n--keep\n2"), {}, "--format takes", id="format-control"),
+    pytest.param(("dispose-unpublished", "--collection", NEVER + "\n--execute"), {}, "--collection takes",
+                 id="collection"),
 ])
 def test_a_value_with_a_newline_is_refused_and_never_adds_a_flag(gen_tree, dryrun, args, env, needle):
     result = _run(gen_tree, *args, extra=(("AIRGAP_DRYRUN", dryrun), *env.items()))

@@ -35,6 +35,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -56,6 +57,8 @@ MAX_DOWNLOAD_BYTES = 2 * 1024**3
 MAX_KEPT_BYTES = 1024**3
 CHUNK = 1024 * 1024
 TIMEOUT_S = 120
+# Doc sets fetched at the same time: most of the packing time is waiting for these downloads.
+SETS_AT_ONCE = 8
 REQUIRED = ("id", "component", "version", "source", "url", "sha256", "license", "license_files", "include")
 OPTIONAL = ("exclude", "include_list", "max_file_bytes", "attribution", "entry", "notes")
 
@@ -316,6 +319,15 @@ def extract_set(doc: DocSet, archive: Path, dest: Path) -> Kept:
     return kept
 
 
+def keep_set(doc: DocSet, args: argparse.Namespace, work: Path, dest: Path) -> Kept:
+    archive, temporary = obtain(doc, args.cache, work, args.offline)
+    try:
+        return extract_set(doc, archive, dest)
+    finally:
+        if temporary:
+            archive.unlink(missing_ok=True)
+
+
 # --- index, checksums and the member -------------------------------------------
 
 
@@ -419,14 +431,15 @@ def build(args: argparse.Namespace) -> int:
         if "LICENSE" not in project.files:
             raise RefDocsError("project docs: LICENSE is missing")
         kept: dict[str, Kept] = {}
-        for doc in sets:
-            archive, temporary = obtain(doc, args.cache, scratch_dir, args.offline)
-            try:
-                kept[doc.id] = extract_set(doc, archive, top / "sets" / doc.id)
-            finally:
-                if temporary:
-                    archive.unlink(missing_ok=True)
-            print(f"reference-docs: {doc.id}: {len(kept[doc.id].files)} files, {human(kept[doc.id].size)}")
+        pool = ThreadPoolExecutor(SETS_AT_ONCE)
+        try:
+            ready = [pool.submit(keep_set, doc, args, scratch_dir, top / "sets" / doc.id) for doc in sets]
+            for doc, done in zip(sets, ready, strict=True):
+                kept[doc.id] = done.result()
+                print(f"reference-docs: {doc.id}: {len(kept[doc.id].files)} files, {human(kept[doc.id].size)}")
+        finally:
+            # After a refusal the sets that wait do not start; those under way end before the scratch goes.
+            pool.shutdown(cancel_futures=True)
         (top / INDEX).write_text(render_index(sets, kept, project, args.source_sha) + "\n", encoding="utf-8")
         sums = [f"{sha256_file(top / name)}  {name}" for name in file_list(top)]
         (top / FILES).write_text("\n".join(sums) + "\n", encoding="utf-8")

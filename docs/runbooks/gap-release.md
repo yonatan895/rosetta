@@ -545,10 +545,12 @@ factory builds of one tree already differ there: the signed 1335a9f7 and
 5bdf0ece bundles, built from identical locks and Containerfiles, differ in
 2,588 of the 7,537 entries of the dependency install layer of each app
 image; with this reader all 2,588 are equal apart from those four bytes and
-none differs in anything else. Otherwise those builds differ only in
-`etc/shadow`, where the `rag` account's last-change
-field is the build day (three signed bundles built on three days differ in
-that field and nothing else of the file). The user step of both app images now
+none differs in anything else. The package step now writes fixed times, so two
+builds with the same locks hold that layer byte for byte
+([dependencies](../dependencies.md#installed-image-and-release-inventory)).
+Otherwise those builds differ only in `etc/shadow`, where the `rag` account's
+last-change field is the build day (three signed bundles built on three days
+differ in that field and nothing else of the file). The user step of both app images now
 writes a fixed day there after `useradd`, in the same `RUN`, and fails the
 build if it did not, so that layer's files no longer depend on the build date
 and two builds on different UTC days compare equal there; its entry times, and

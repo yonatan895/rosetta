@@ -1091,9 +1091,9 @@ def test_networkpolicy_schema_refuses_invalid_selection(mutate):
     pytest.param({"generations": {"args": "list"}}, "generations", id="not-a-list"),
     pytest.param({"generations": {"args": ["list"], "extra": 1}}, "generations", id="extra-key"),
     pytest.param({"generations": {"args": ["purge", "--progress", "/work/inventory.jsonl"]}},
-                 "must start with list, dispose-snapshots or dispose", id="another-word"),
+                 "must start with list, dispose-snapshots, dispose-unpublished or dispose", id="another-word"),
     pytest.param({"generations": {"args": ["--execute", "dispose"]}},
-                 "must start with list, dispose-snapshots or dispose", id="flag-first"),
+                 "must start with list, dispose-snapshots, dispose-unpublished or dispose", id="flag-first"),
 ])
 def test_generations_mode_refuses_invalid_selection(mutate, needle):
     """Job "generations" renders only alone and from checked args."""

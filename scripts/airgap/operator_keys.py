@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import textwrap
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -31,6 +33,7 @@ from typing import Any, Literal
 try:
     from scripts.airgap import limits_file as _limits_file
     from scripts.airgap import model_config as _model_config
+    from scripts.airgap import presets as _presets
     from scripts.airgap import tunables as _tunables
     from scripts.airgap.env_file import ci_only_example_keys
     from scripts.airgap.model_config import RETIRED_KEYS
@@ -39,6 +42,7 @@ except ModuleNotFoundError:
     sys.path.append(str(Path(__file__).resolve().parent))
     import limits_file as _limits_file  # type: ignore[no-redef]
     import model_config as _model_config  # type: ignore[no-redef]
+    import presets as _presets  # type: ignore[no-redef]
     import tunables as _tunables  # type: ignore[no-redef]
     from env_file import ci_only_example_keys  # type: ignore[no-redef]
     from model_config import RETIRED_KEYS  # type: ignore[no-redef]
@@ -114,6 +118,14 @@ class OperatorKey:
     lifecycle: str = ""
     exit_evidence: str = ""
     review_by: str = ""
+    # What must hold for the key to act at all, as the code that uses it decides; None: its section's
+    # (SECTION_ACTS_WITH). Terms separated by blanks are all needed; the first that fails is the reason shown, so
+    # the switch of the whole feature comes first. Of the forms in one term, joined by "|", one is enough:
+    #   KEY        on, or set
+    #   KEY=a/b    one of these words, or a list that holds one
+    #   KEY!a/b    none of these words
+    #   KEY>N      above a number, or above a sum of keys (KEY>KEY+KEY)
+    acts_with: str | None = None
 
 
 _BASE = frozenset({"shell_snapshot", "task_bridge"})
@@ -427,6 +439,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="site-fact",
     ),
     OperatorKey(
+        "SETTINGS_PRESET", _SEC_CHAT, "enum", "",
+        "One line for a list of measured search and reading settings (docs/deploy.md#settings-preset). A key that you set yourself wins; unset keeps the shipped settings.",
+        frozenset({"shell_snapshot", "example", "preflight"}), allowed_values=tuple(_presets.PRESETS),
+        lifecycle="switch",
+    ),
+    OperatorKey(
         "LIMITS_FILE", _SEC_CHAT, "str", "",
         "Name of the limits*.yaml file beside the operator file that changes limits which have no key here (docs/deploy.md#limits-file).",
         frozenset({"shell_snapshot", "example", "preflight"}),
@@ -471,14 +489,14 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Reasoning effort for simple prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortSimple",
         chart_env=("LLM_REASONING_EFFORT_SIMPLE",), allowed_values=("low", "medium", "high", "xhigh"),
-        model_field="reasoning.standard.simple", lifecycle="capacity",
+        model_field="reasoning.standard.simple", acts_with="LLM_EFFORT_TRANSPORT=top_level/chat_template", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORT_COMPLEX", _SEC_INFERENCE, "enum", "medium",
         "Reasoning effort for complex prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortComplex",
         chart_env=("LLM_REASONING_EFFORT_COMPLEX",), allowed_values=("low", "medium", "high", "xhigh"),
-        model_field="reasoning.standard.complex", lifecycle="capacity",
+        model_field="reasoning.standard.complex", acts_with="LLM_EFFORT_TRANSPORT=top_level/chat_template", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORTS", _SEC_INFERENCE, "str", "low,medium,xhigh",
@@ -532,7 +550,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Max queued answer/chat requests per agent replica (0..1000).",
         _EX_CHART, helm_path="requestQueueMax", chart_env=("REQUEST_QUEUE_MAX",),
         min_value=0, max_value=1000,
-        lifecycle="capacity",
+        acts_with="REQUEST_MAX_CONCURRENT>0|LLM_MAX_CONCURRENT", lifecycle="capacity",
     ),
     OperatorKey(
         "REQUEST_QUEUE_WAIT_S", _SEC_INFERENCE, "float", 30.0,
@@ -574,7 +592,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "RERANK_BASE_URL", _SEC_RERANK, "str", "",
         "Reranker endpoint base URL (defaults to GATEWAY_BASE_URL, then EMBED_BASE_URL fallback).",
         _EX_CHART, helm_path="models.rerank.baseUrl", chart_env=("RERANK_BASE_URL",),
-        lifecycle="site-fact",
+        acts_with="", lifecycle="site-fact",
     ),
     OperatorKey(
         "RERANK_MODEL", _SEC_RERANK, "str", "BAAI/bge-reranker-v2-m3",
@@ -617,13 +635,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "CONTEXT_LLM_BASE_URL", _SEC_CONTEXT, "str", "",
         "Base URL for contextual prefix LLM (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="ingest.contextLlmBaseUrl", chart_env=("CONTEXT_LLM_BASE_URL",),
-        lifecycle="site-fact",
+        acts_with="", lifecycle="site-fact",
     ),
     OperatorKey(
         "CONTEXT_LLM_MODEL", _SEC_CONTEXT, "str", "",
         "Model alias for contextual prefix generation (required when CONTEXTUAL_EMBED_ENABLED=true).",
         _EX_CHART, helm_path="ingest.contextLlmModel", chart_env=("CONTEXT_LLM_MODEL",),
-        lifecycle="site-fact",
+        acts_with="", lifecycle="site-fact",
     ),
 
     # --- Tracing ---
@@ -651,13 +669,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OpenTelemetry deployment.environment resource attribute on emitted spans.",
         _EX_CHART, helm_path="tracing.deploymentEnvironment",
         chart_env=("OTEL_DEPLOYMENT_ENVIRONMENT",),
-        site_sets=True, lifecycle="site-fact",
+        site_sets=True, acts_with="OTEL_EXPORTER_OTLP_ENDPOINT!off/none/false/0", lifecycle="site-fact",
     ),
     OperatorKey(
         "OTEL_SERVICE_NAME", _SEC_TRACING, "str", "",
         "Optional OpenTelemetry service.name override (empty keeps per-process defaults).",
         _EX_CHART, helm_path="tracing.serviceName", chart_env=("OTEL_SERVICE_NAME",),
-        lifecycle="site-fact",
+        acts_with="OTEL_EXPORTER_OTLP_ENDPOINT!off/none/false/0", lifecycle="site-fact",
     ),
 
     # --- Chat and retrieval behavior ---
@@ -694,7 +712,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Candidate selection: one lowest-effort reasoning call picks the packed hits from a wider retrieval.",
         _EX_CHART, helm_path="models.reasoning.answerSelectEnabled",
         chart_env=("ANSWER_SELECT_ENABLED",),
-        lifecycle="rollout",
+        acts_with="ANSWER_SELECT_CANDIDATES>ANSWER_HIT_LIMIT", lifecycle="rollout",
         exit_evidence="the site night's control arm with it off shows no gain over on",
         review_by="2027-02-01",
     ),
@@ -753,28 +771,28 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Prompt tokens reserved per pasted chat image (256..65536).",
         _EX_CHART, helm_path="models.reasoning.imageTokenReserve",
         chart_env=("LLM_IMAGE_TOKEN_RESERVE",), min_value=256, max_value=65536,
-        model_field="images.token_reserve", lifecycle="capacity",
+        model_field="images.token_reserve", acts_with="CHAT_IMAGES_ENABLED", lifecycle="capacity",
     ),
     OperatorKey(
         "CHAT_IMAGE_MAX_BYTES", _SEC_CHAT, "int", 5242880,
         "Decoded bytes per pasted image at the agent (1024..20971520; browser and Pipe caps stay 5 MiB).",
         _EX_CHART, helm_path="models.reasoning.chatImageMaxBytes",
         chart_env=("CHAT_IMAGE_MAX_BYTES",), min_value=1024, max_value=20971520,
-        lifecycle="interlock",
+        acts_with="CHAT_IMAGES_ENABLED", lifecycle="interlock",
     ),
     OperatorKey(
         "CHAT_IMAGE_MAX_COUNT", _SEC_CHAT, "int", 3,
         "Pasted images per message at the agent (1..8; browser and Pipe caps stay 3).",
         _EX_CHART, helm_path="models.reasoning.chatImageMaxCount",
         chart_env=("CHAT_IMAGE_MAX_COUNT",), min_value=1, max_value=8,
-        lifecycle="interlock",
+        acts_with="CHAT_IMAGES_ENABLED", lifecycle="interlock",
     ),
     OperatorKey(
         "CHAT_IMAGE_MAX_PIXELS", _SEC_CHAT, "int", 4194304,
         "Pixels per pasted image at the agent (4096..33554432; the browser downscales to 2048 px).",
         _EX_CHART, helm_path="models.reasoning.chatImageMaxPixels",
         chart_env=("CHAT_IMAGE_MAX_PIXELS",), min_value=4096, max_value=33554432,
-        lifecycle="interlock",
+        acts_with="CHAT_IMAGES_ENABLED", lifecycle="interlock",
     ),
 
     # --- Optional metrics ---
@@ -949,13 +967,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Comma-separated IPv4 CIDRs of the LiteLLM endpoint for Open WebUI's Team model: set, the Team model is on and "
         "Open WebUI calls the gateways itself; empty, only the agent calls them (then tool research must list a tool of each).",
         _EX_MAP, helm_path="teamTools.model.egress.cidrs",
-        lifecycle="site-fact",
+        acts_with="SPLUNK_GATEWAY_ENABLED|GITLAB_GATEWAY_ENABLED", lifecycle="site-fact",
     ),
     OperatorKey(
         "TEAM_MODEL_EGRESS_PORT", _SEC_TEAM, "int", 443,
         "TCP port of the LiteLLM endpoint for Open WebUI's team model egress (1..65535).",
         _EX_MAP, helm_path="teamTools.model.egress.port", min_value=1, max_value=65535,
-        lifecycle="site-fact",
+        acts_with="SPLUNK_GATEWAY_ENABLED|GITLAB_GATEWAY_ENABLED TEAM_MODEL_EGRESS_CIDRS", lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_ENABLED", _SEC_TEAM, "bool", False,
@@ -1003,13 +1021,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM, "str", "",
         "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
         _EX_MAP, helm_path="teamTools.splunk.idpEgress.cidrs",
-        lifecycle="site-fact",
+        acts_with="SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_AUTH_MODE=oidc", lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM, "int", 443,
         "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
         _EX_MAP, helm_path="teamTools.splunk.idpEgress.port", min_value=1, max_value=65535,
-        lifecycle="site-fact",
+        acts_with="SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_AUTH_MODE=oidc", lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_CPU_REQUEST", _SEC_TEAM, "str", "50m",
@@ -1083,13 +1101,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GITLAB_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM_GITLAB, "str", "",
         "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
         _EX_MAP, helm_path="teamTools.gitlab.idpEgress.cidrs",
-        lifecycle="site-fact",
+        acts_with="GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_AUTH_MODE=oidc", lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM_GITLAB, "int", 443,
         "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
         _EX_MAP, helm_path="teamTools.gitlab.idpEgress.port", min_value=1, max_value=65535,
-        lifecycle="site-fact",
+        acts_with="GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_AUTH_MODE=oidc", lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CPU_REQUEST", _SEC_TEAM_GITLAB, "str", "50m",
@@ -1181,7 +1199,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SITE_MAP_FILE", _SEC_ZOS, "str", "",
         "Name of the site-map*.yaml file beside the operator file: the site's systems, symbols and library kinds in search order, for the tool-research planner (docs/deploy.md#site-map). A hint where to look; it permits nothing.",
         frozenset({"shell_snapshot", "example", "preflight"}),
-        lifecycle="site-fact",
+        acts_with="", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
@@ -1191,7 +1209,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ATTRIBUTES", _SEC_ZOS, "bool", False,
-        "The bridge reads a data set's directory entry before each dataset_read, returns its record format, lengths and organisation, and refuses an undefined-format or not-on-disk data set before reading it.",
+        "The bridge reads a data set's directory entry before each dataset_read, returns its record format, lengths and organisation, and refuses an undefined-format or not-on-disk data set before reading it. An entry in a form it does not know refuses the read too.",
         _EX_MAP, helm_path="zosRead.datasetAttributes",
         lifecycle="rollout",
         exit_evidence="a site probe that records the directory-entry reply shape",
@@ -1201,13 +1219,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_READ_JES_JOBNAME_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES jobname prefixes for the opt-in JES tools, or the word security-product: no list, the site's security product alone decides.",
         _EX_MAP, helm_path="zosRead.jesJobnamePrefixes",
-        lifecycle="site-fact",
+        acts_with="ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS=job_status/jes_spool_read", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_JES_OWNER_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES owner prefixes for the opt-in JES tools.",
         _EX_MAP, helm_path="zosRead.jesOwnerPrefixes",
-        lifecycle="site-fact",
+        acts_with="ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS=job_status/jes_spool_read", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
@@ -1243,13 +1261,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_FTP_PLAIN_ACCEPTED", _SEC_ZOS, "bool", False,
         "true records the site security owner's written acceptance of plain FTP (required for plain).",
         _EX_MAP, helm_path="zosRead.ftp.plainAccepted",
-        lifecycle="interlock",
+        acts_with="ZOS_READ_ENABLED ZOS_FTP_TRANSPORT_MODE=plain", lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_FTP_CA_FILE", _SEC_ZOS, "path", "",
         "PEM file of the site CA that verifies the z/OS FTPS server (ftps mode; never committed).",
         _EX_MAP, helm_path="zosRead.ftp.caBundle",
-        lifecycle="site-fact",
+        acts_with="ZOS_READ_ENABLED ZOS_FTP_TRANSPORT_MODE=ftps", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_ENCODING", _SEC_ZOS, "str", "latin-1",
@@ -1353,7 +1371,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Operator-created Secret with data key agent-secret (the agent's own bearer to the Splunk gateway; "
         "required with splunk_search listed), read by the agent and the gateway; never SPLUNK_GATEWAY_SECRET.",
         _EX_MAP, helm_path="toolResearch.splunk.secretName",
-        lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF30", _SEC_TOOL_RESEARCH, "str", "",
@@ -1362,7 +1380,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "(the step-end subtype, 4 when left out), good_code (a good step's code as written, zeros only; "
         "faster failed-steps search) and job_number (the field that holds SMF30JNM) (unset: no SMF 30 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
-        lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF14_15", _SEC_TOOL_RESEARCH, "str", "",
@@ -1370,7 +1388,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "sourcetype, retention_days, job, dataset, record_type, and optionally system (the field that holds the system "
         "id; with it here and in the SMF 62 key, the searches over data set use are offered) (unset: no SMF 14/15 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf14_15",
-        lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF62_64", _SEC_TOOL_RESEARCH, "str", "",
@@ -1379,7 +1397,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "field that says whether the open succeeded) and opened_value (what it holds when it did, 1 when left out) "
         "(unset: no SMF 62/64 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
-        lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", lifecycle="site-fact",
     ),
     OperatorKey(
         "LONG_ANSWER_CHECK_PASSED", _SEC_TOOL_RESEARCH, "bool", False,
@@ -1388,14 +1406,14 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "takes 1 to 3599, and a tool-research turn's deadline must stay below ROUTE_TIMEOUT_S instead of below 300 s. "
         "splunk_search needs it and that deadline above 300 s (docs/deploy.md#long-answer-check).",
         _EX_MAP - {"task_bridge"}, helm_path="toolResearch.splunk.pacedCheck",
-        lifecycle="interlock",
+        acts_with="", lifecycle="interlock",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_PACED_CHECK", _SEC_TOOL_RESEARCH, "bool", False,
         "The first name of LONG_ANSWER_CHECK_PASSED; it counts while that key is unset.",
         _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
         deprecated="its name is now LONG_ANSWER_CHECK_PASSED; the value still counts while that key is unset",
-        lifecycle="compat",
+        acts_with="", lifecycle="compat",
         exit_evidence="no site's airgap.env sets it",
         review_by="2027-06-01",
     ),
@@ -1406,7 +1424,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "least 32 characters; required with read_file or read_job_log listed), read by the agent and the gateway; "
         "never GITLAB_GATEWAY_SECRET.",
         _EX_MAP, helm_path="toolResearch.gitlab.secretName",
-        lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=read_file/read_job_log", lifecycle="site-fact",
     ),
 
     # --- Scheduled site evaluation (default OFF) ---
@@ -1719,7 +1737,7 @@ OPERATOR_KEYS += tuple(
         min_value=tunable.minimum, max_value=tunable.maximum, allowed_values=tunable.choices,
         lifecycle=tunable.lifecycle, exit_evidence=tunable.exit_evidence, review_by=tunable.review_by,
         model_field=tunable.model_field,
-        model_form="list" if tunable.items else "", model_items=tunable.items,
+        model_form="list" if tunable.items else "", model_items=tunable.items, acts_with=tunable.acts_with,
     )
     for tunable in _tunables.TUNABLES
 )
@@ -1727,6 +1745,81 @@ OPERATOR_KEYS += tuple(
 OPERATOR_KEYS_BY_NAME: dict[str, OperatorKey] = {entry.name: entry for entry in OPERATOR_KEYS}
 if len(OPERATOR_KEYS_BY_NAME) != len(OPERATOR_KEYS):
     raise RuntimeError("an operator key is declared twice (operator_keys.py and tunables.py hold one list)")
+
+# The sections whose keys, their switch among them, act only with these (OperatorKey.acts_with).
+SECTION_ACTS_WITH = {
+    _SEC_RERANK: "RERANK_ENABLED", _SEC_CONTEXT: "CONTEXTUAL_EMBED_ENABLED", _SEC_FEEDBACK: "FEEDBACK_ENABLED",
+    _SEC_OWUI: "OPENWEBUI_ENABLED", _SEC_TEAM: "SPLUNK_GATEWAY_ENABLED", _SEC_TEAM_GITLAB: "GITLAB_GATEWAY_ENABLED",
+    _SEC_ZOS: "ZOS_READ_ENABLED", _SEC_TOOL_RESEARCH: "TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS",
+    _SEC_SITE_EVAL: "SITE_EVAL_ENABLED",
+}
+FORM = re.compile(r"([A-Z0-9_]+)(?:([=!])([a-z0-9_/]+)|>([A-Z0-9_+]+))?")
+
+
+def acts_with(entry: OperatorKey) -> str:
+    return SECTION_ACTS_WITH.get(entry.section, "") if entry.acts_with is None else entry.acts_with
+
+
+def _held(name: str, values: Mapping[str, str]) -> bool | int | str:
+    """The operator's value of a key, else its default; ValueError for one that its owner refuses."""
+    entry, raw = OPERATOR_KEYS_BY_NAME[name], values.get(name, "")
+    if entry.key_type == "bool":
+        return _tunables.parse_strict_bool(name, raw, bool(entry.default))
+    if entry.key_type == "int":
+        return int(raw or entry.default or 0)
+    if raw and entry.allowed_values and raw not in entry.allowed_values:
+        raise ValueError(name)
+    return raw or str(entry.default or "")
+
+
+def _fails(form: str, values: Mapping[str, str]) -> str:
+    """Why one form of an `acts_with` does not hold; empty when it does."""
+    name, sign, words, above = FORM.fullmatch(form).groups()  # type: ignore[union-attr]
+    held = _held(name, values)
+    if above:
+        parts = {part: int(part) if part.isdigit() else int(_held(part, values)) for part in above.split("+")}
+        shown = " + ".join(part if part.isdigit() else f"{part} ({size})" for part, size in parts.items())
+        return "" if int(held) > sum(parts.values()) else f"{name} ({held}) is not above {shown}"
+    found = words and not {*words.split("/")}.isdisjoint(re.split(r"[\s,]+", str(held).lower()))
+    if found == (sign == "=") if words else held:
+        return ""
+    if isinstance(held, bool):
+        return f"{name} is {'on' if held else 'off'}"
+    if not held:
+        return f"{name} is not set"
+    if found or OPERATOR_KEYS_BY_NAME[name].allowed_values:
+        return f"{name} is {held}"
+    return f"{name} does not name " + re.sub("/(?=.*/)", ", ", words).replace("/", " or ")
+
+
+def _idle(entry: OperatorKey, values: Mapping[str, str]) -> str:
+    """Why a key changes nothing as the others stand; empty when it acts."""
+    for term in acts_with(entry).split():
+        reasons = [_fails(form, values) for form in term.split("|")]
+        if all(reasons):
+            return " and ".join(reasons)
+    return ""
+
+
+def keys_without_effect(values: Mapping[str, str]) -> list[str]:
+    """One line for each key that is set and changes nothing in the service as the others stand
+    (docs/deploy.md#no-effect). A switch counts as set while it is on, by its default too: then another key
+    stopped it. Off, or 0, is no setting to speak of. A model's key is judged for each model, any other key for
+    all of them together. Nothing is said of a value that its owner refuses."""
+    models = [("", values), *((f"models.{name}: ", own) for name, own in _model_config.other_model_values(values))]
+    lines = []
+    for entry in OPERATOR_KEYS:
+        for group in [[model] for model in models] if entry.model_field else [models]:
+            where, own = group[0]
+            try:
+                held = _held(entry.name, own)
+                is_set = held is True or held and own.get(entry.name)
+                reasons = [_idle(entry, judged) for _, judged in group] if is_set else [""]
+            except ValueError:
+                continue
+            if all(reasons):
+                lines.append(f"{where}{entry.name} has no effect on the service: {reasons[0]}")
+    return lines
 
 
 def lifecycle_findings(entries: tuple[OperatorKey, ...]) -> list[str]:
@@ -2254,6 +2347,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--operator-env-keys", action="store_true", help="Print canonical common.sh OPERATOR_ENV_KEYS.")
     group.add_argument("--taskfile-bridge", action="store_true", help="Print canonical taskfiles/airgap.yml operator_env block.")
     group.add_argument("--check", action="store_true", help="Verify all surfaces match the registry.")
+    group.add_argument("--no-effect", metavar="PREFIX", help="Print, after PREFIX, each key of the environment that is "
+                                                             "set and has no effect, and why.")
     group.add_argument("--write", action="store_true",
                        help="Rewrite the regions generated from the registry and scripts/airgap/tunables.py "
                             "(not the Task bridge).")
@@ -2265,6 +2360,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.taskfile_bridge:
         print(render_taskfile_bridge())
+        return 0
+    if args.no_effect is not None:
+        for line in keys_without_effect(os.environ):
+            print(f"{args.no_effect}{line}")
         return 0
     if args.write:
         write_generated(args.root)

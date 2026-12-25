@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from qdrant_client import models
 
 from rosetta.ingest import stage_timing
+from rosetta.ingest.copy_passthrough import Unproven, kept_passthrough
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -63,6 +64,76 @@ def _point_digest(point: Any) -> bytes:
         for name, vector in vectors.items()
     }
     return hashlib.sha256(_json([point.id, point.payload, projected])).digest()
+
+
+# The server's text of one point's vectors: `,"vector":{`, then per vector a name and a dense
+# list or a sparse pair of lists.
+_VECTORS_OPEN = b',"vector":{'
+_VECTOR_TEXT = re.compile(
+    rb'"([\w-]+)":(?:\[([^]]*)\]|(\{"indices":\[[^]]*\],"values":\[[^]]*\]\}))(,?)')
+_FLOAT_TEXT = re.compile(rb"-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]+(?:e-?[0-9]{1,2})?|e-?[0-9]{1,2})")
+
+
+def _floats_as_json(text: bytes) -> bytes:
+    """The server's text of a list of floats, `0.25,-1.5`, as `_json` prints the list the client
+    reads from it. One digit, a point and up to 14 more digits, the last not a zero unless it is
+    the only one, print as they stand from 0.0001 up: no other decimal of 15 digits reads as the
+    same double. The few others are read and printed one by one; Unproven for what is no float."""
+    import numpy as np
+
+    if not text:
+        return text
+    raw = np.frombuffer(b",%b,00000" % text, np.uint8)
+    cuts = np.flatnonzero(raw == ord(","))
+    first, last = cuts[:-1] + 1, cuts[1:] - 1
+    minus = raw[first] == ord("-")
+    first += minus
+    digit = raw - ord("0") < 10  # unsigned bytes: what sorts below "0" wraps to the top
+    point = digit[first] & (raw[first + 1] == ord(".")) & digit[last]
+    size = last - first  # how many digits a number written that way has
+    small = raw[first + 2] == ord("0")
+    for place in (3, 4, 5):
+        small &= raw[first + place] == ord("0")
+    as_is = point & ~small & (size <= 15) & ((raw[last] != ord("0")) | (size == 2))
+    if raw.size - np.count_nonzero(digit) != cuts.size + minus.sum() + point.sum():
+        as_is &= np.add.reduceat(digit, cuts, dtype=np.intp)[:-1] == size
+    parts, at = [], 0
+    for i in np.flatnonzero(~as_is).tolist():
+        start, end = int(cuts[i]), int(cuts[i + 1]) - 1
+        if _FLOAT_TEXT.fullmatch(text, start, end) is None:
+            raise Unproven("vector")
+        parts += [text[at:start], repr(float(text[start:end])).encode()]
+        at = end
+    return b"".join([*parts, text[at:]])
+
+
+def _text_digest(body: bytes, start: int, end: int) -> bytes:
+    """`_point_digest` of the point at body[start:end] of a server answer, from its text: the
+    vectors' numbers are not read into objects and printed again. Raises Unproven, or the
+    ValueError of the JSON reader, for a text that is not exactly as proven."""
+    split = body.find(_VECTORS_OPEN, start, end)
+    if split < 0:
+        raise Unproven("point")
+    point = json.loads(body[start:split] + b"}")
+    vectors: dict[bytes, bytes] = {}
+    at, more = split + len(_VECTORS_OPEN), b","
+    while more:
+        vector = _VECTOR_TEXT.match(body, at, end)
+        if vector is None:
+            raise Unproven("vector")
+        name, dense, sparse, more = vector.groups()
+        if sparse is None:
+            vectors[name] = b"[%b]" % _floats_as_json(dense)
+        else:
+            pair = json.loads(sparse)
+            if set(map(type, pair["indices"])) - {int} or set(map(type, pair["values"])) - {float}:
+                raise Unproven("vector")
+            vectors[name] = _json(pair)
+        at = vector.end()
+    if body[at:end] != b"}}" or point.keys() != {"id", "payload"} or type(point["payload"]) is not dict:
+        raise Unproven("point")
+    text = b",".join(b'"%b":%b' % (name, vectors[name]) for name in sorted(vectors))
+    return hashlib.sha256(b"%b,{%b}]" % (_json([point["id"], point["payload"]])[:-1], text)).digest()
 
 
 # Schema 2 leaf: SHA-256 of
@@ -194,10 +265,8 @@ def _point_digest_bytes(point: Any) -> tuple[bytes, int]:
     return leaf.digest(), as_text
 
 
-def _leaf(point: Any, schema: int) -> tuple[bytes, int]:
-    if schema == SEAL_SCHEMA:
-        return _point_digest(point), 0
-    return _point_digest_bytes(point)
+# One page of a pass: (collection, ids, the excluded id, the schema).
+type _Page = tuple[str, list[str], str | None, int]
 
 
 def _collection_digest(
@@ -211,50 +280,101 @@ def _collection_digest(
     readers: PageWorkers | None = None,
     schema: int = SEAL_SCHEMA,
 ) -> dict:
+    """The seal of one collection. With `readers` over 1 each page's retrieve and digests are
+    done by a reader process; this process keeps the ids-only scroll and the checks across pages."""
     if schema not in SEAL_SCHEMAS:
         raise ValueError("unsupported content seal")
-    if readers is not None and readers.count > 1:
-        return _root(binding, role,
-                     _fanned_leaves(client, collection, excluded_id, page_size, readers, schema),
-                     schema)
     # Hold only ids and fixed-size hashes, never corpus text/vectors; sorted ids make
     # the root independent of page order.
     leaves: dict[str, bytes] = {}
     as_text = 0
+
+    def take(result: tuple[list[tuple[str, bytes]], int]) -> None:
+        nonlocal as_text
+        pairs, kept = result
+        as_text += kept
+        for identity, leaf in pairs:
+            if identity in leaves:
+                raise ValueError("duplicate content seal point")
+            leaves[identity] = leaf
+
+    pages = ((collection, ids, excluded_id, schema) for ids in _id_pages(client, collection, page_size))
+    if readers is not None and readers.count > 1:
+        from rosetta.ingest.page_workers import log_pass, run_pages
+
+        started = time.monotonic()
+        run_pages(readers, pages, _seal_page, take)
+        log_pass("seal_read", collection, readers, len(leaves), started)
+    else:
+        for page in pages:
+            take(_page_leaves(client, page))
+    _count_text(schema, as_text)
+    return _root(binding, role, leaves, schema)
+
+
+def _id_pages(client: QdrantReader, collection: str, page_size: int) -> Iterator[list[str]]:
     offsets: set[str] = set()
     offset = None
     while True:
         records, next_offset = client.scroll(
             collection, limit=page_size, offset=offset, with_payload=False,
         )
-        # Vectors via retrieve: never depend on scroll's default vector projection.
         ids: list[str] = []
         for record in records:
             if not isinstance(record.id, str):
                 raise TypeError("content seal requires application string point IDs")
             ids.append(record.id)
-        points = client.retrieve(collection, ids, with_payload=True, with_vectors=True) if ids else []
-        if len(set(ids)) != len(ids) or sorted(str(p.id) for p in points) != sorted(ids):
-            raise ValueError("incomplete content seal projection")
-        for point in points:
-            if not isinstance(point.id, str):
-                raise TypeError("invalid content seal point identity")
-            identity = _json(point.id).decode("utf-8")
-            if point.id == excluded_id:
-                continue
-            if identity in leaves:
-                raise ValueError("duplicate content seal point")
-            leaves[identity], kept = _leaf(point, schema)
-            as_text += kept
+        if ids:
+            yield ids
         if next_offset is None:
-            break
+            return
         token = _json(next_offset).decode("utf-8")
         if not records or token in offsets:
             raise ValueError("stalled content seal scan")
         offsets.add(token)
         offset = next_offset
-    _count_text(schema, as_text)
-    return _root(binding, role, leaves, schema)
+
+
+def _page_leaves(client: QdrantReader, page: _Page) -> tuple[list[tuple[str, bytes]], int]:
+    """One page of ids to its (identity, leaf) pairs in the page's schema and the count of
+    value lists kept as text. Vectors via retrieve: never depend on scroll's default vector
+    projection. Schema 1 leaves are made from the answer's text while it is as proven."""
+    collection, ids, excluded_id, schema = page
+    through = kept_passthrough(client, "seal_text") if schema == SEAL_SCHEMA else None
+    if (through is not None and through.reason is None
+            and (raw := through.retrieve(collection, ids)) is not None):
+        _require_projection(ids, raw.ids)
+        try:
+            return [(_json(point_id).decode("utf-8"), _text_digest(raw.body, start, end))
+                    for point_id, (start, end) in zip(raw.ids, raw.spans, strict=True)
+                    if point_id != excluded_id], 0
+        except (Unproven, ValueError) as exc:
+            through.fall_back(getattr(exc, "reason", "point"))
+    points = client.retrieve(collection, ids, with_payload=True, with_vectors=True)
+    _require_projection(ids, [str(p.id) for p in points])
+    pairs: list[tuple[str, bytes]] = []
+    as_text = 0
+    for point in points:
+        if not isinstance(point.id, str):
+            raise TypeError("invalid content seal point identity")
+        if point.id == excluded_id:
+            continue
+        leaf, kept = (_point_digest(point), 0) if schema == SEAL_SCHEMA else _point_digest_bytes(point)
+        as_text += kept
+        pairs.append((_json(point.id).decode("utf-8"), leaf))
+    return pairs, as_text
+
+
+def _require_projection(ids: list[str], found: list[str]) -> None:
+    if len(set(ids)) != len(ids) or sorted(found) != sorted(ids):
+        raise ValueError("incomplete content seal projection")
+
+
+def _seal_page(page: _Page) -> tuple[list[tuple[str, bytes]], int]:
+    """`_page_leaves` in a reader process, through its own client."""
+    from rosetta.ingest import page_workers
+
+    return _page_leaves(page_workers.worker_client(), page)
 
 
 def _count_text(schema: int, as_text: int) -> None:
@@ -270,81 +390,6 @@ def _root(binding: list[str], role: str, leaves: dict[str, bytes], schema: int) 
         # Fixed-width leaf hashes already commit to the exact typed ID.
         root.update(leaves[identity])
     return {"count": len(leaves), "sha256": root.hexdigest()}
-
-
-def _seal_page(
-    page: tuple[str, list[str], str | None, int],
-) -> tuple[list[tuple[str, bytes]], int]:
-    """Worker half of a fanned-out seal read: one page of ids to its (identity, leaf) pairs
-    in the page's schema and the count of value lists kept as text, with the serial loop's
-    per-page checks, exception types and messages."""
-    from rosetta.ingest import page_workers
-
-    collection, ids, excluded_id, schema = page
-    points = page_workers.worker_client().retrieve(
-        collection, ids, with_payload=True, with_vectors=True)
-    if len(set(ids)) != len(ids) or sorted(str(p.id) for p in points) != sorted(ids):
-        raise ValueError("incomplete content seal projection")
-    out: list[tuple[str, bytes]] = []
-    as_text = 0
-    for point in points:
-        if not isinstance(point.id, str):
-            raise TypeError("invalid content seal point identity")
-        if point.id == excluded_id:
-            continue
-        leaf, kept = _leaf(point, schema)
-        as_text += kept
-        out.append((_json(point.id).decode("utf-8"), leaf))
-    return out, as_text
-
-
-def _fanned_leaves(
-    client: QdrantReader, collection: str, excluded_id: str | None, page_size: int,
-    readers: PageWorkers, schema: int,
-) -> dict[str, bytes]:
-    """The serial scan's leaves, with each page's retrieve and digests done by a reader
-    process; the parent keeps the ids-only scroll and the id, duplicate and stall checks."""
-    from rosetta.ingest.page_workers import log_pass, run_pages
-
-    started = time.monotonic()
-    leaves: dict[str, bytes] = {}
-    as_text = 0
-
-    def pages() -> Iterator[tuple[str, list[str], str | None, int]]:
-        offsets: set[str] = set()
-        offset = None
-        while True:
-            records, next_offset = client.scroll(
-                collection, limit=page_size, offset=offset, with_payload=False,
-            )
-            ids: list[str] = []
-            for record in records:
-                if not isinstance(record.id, str):
-                    raise TypeError("content seal requires application string point IDs")
-                ids.append(record.id)
-            if ids:
-                yield collection, ids, excluded_id, schema
-            if next_offset is None:
-                return
-            token = _json(next_offset).decode("utf-8")
-            if not records or token in offsets:
-                raise ValueError("stalled content seal scan")
-            offsets.add(token)
-            offset = next_offset
-
-    def take(result: tuple[list[tuple[str, bytes]], int]) -> None:
-        nonlocal as_text
-        pairs, kept = result
-        as_text += kept
-        for identity, leaf in pairs:
-            if identity in leaves:
-                raise ValueError("duplicate content seal point")
-            leaves[identity] = leaf
-
-    run_pages(readers, pages(), _seal_page, take)
-    log_pass("seal_read", collection, readers, len(leaves), started)
-    _count_text(schema, as_text)
-    return leaves
 
 
 def data_seal(

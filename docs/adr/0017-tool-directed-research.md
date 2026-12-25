@@ -292,7 +292,7 @@
      `denied` by the bridge with no FTP command, as when the user types its name. It does
      not make an earlier read's text available (a follow-up that needs the text reads again),
      and it does not prove that a read happened: a ledger in history can be pasted (D7).
-     *Proposed amendment (2026-12-24, pending the maintainer): a listed data set counts as
+     *Amendment (accepted 2026-12-25): a listed data set counts as
      named.* Where the bridge has no list of data sets (ADR-0012), a data set the planner asks
      for must be named by what the turn holds. The list's heading tells the planner that a target
      in it counts as named, but the check did not count it, so the right read was refused. Now the
@@ -2984,7 +2984,7 @@ The contract is [not filed](../agent.md#not-filed).
 
 ## Proposed amendment (2026-12-24): the system of a z/OS read
 
-- **Status:** proposed, pending the maintainer; decided with
+- **Status:** accepted by the maintainer 2026-12-25; decided with
   [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems), which owns the connectors and the rule that the security
   product alone decides what is read. Built and off: without `ZOS_SYSTEMS_FILE` every prompt and reply is byte for byte as before.
 - **Why:** with several systems a planner would have to choose one, and a wrong choice gives a correct-looking answer about the wrong system.

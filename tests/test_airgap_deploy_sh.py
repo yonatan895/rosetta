@@ -437,14 +437,21 @@ def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()
     return done, seen
 
 
-def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_former(tree):
-    done, seen = _models_run(tree, {"max_model_len": 262144})
+@pytest.mark.parametrize(("preset", "source", "given"), [
+    ("", "", {}),
+    # The values that a preset gives the model count, and are not passed off as the file's.
+    ("recommended", ", and from preset recommended what it leaves out",
+     {"RETRIEVE_MAX_CHUNKS_PER_DOC": "10", "ANSWER_SELECT_CANDIDATES": "80", "ANSWER_NEAR_TOKENS": "6000"}),
+], ids=["no preset", "preset"])
+def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_former(tree, preset, source, given):
+    done, seen = _models_run(tree, {"max_model_len": 262144}, ("SETTINGS_PRESET", preset))
     assert done.returncode == 0, done.stderr
+    assert ("==> Preset recommended: 5 keys, none overridden\n" in done.stdout) is bool(preset)
     digest = hashlib.sha256((tree[0] / "models.yaml").read_bytes()).hexdigest()
     start = done.stdout.index("==> Model settings of this release\n")
     shown = done.stdout[start:].split("\n==> ")[0].splitlines()
     assert shown[1:] == [
-        f"From models.yaml (sha256 {digest}); a model setting not listed keeps its default",
+        f"From models.yaml (sha256 {digest}){source}; a model setting not listed keeps its default",
         "Model b: Small",
         "    LLM_MODEL_REASONING = model-b",
         "    LLM_MAX_MODEL_LEN = 262144",
@@ -452,6 +459,7 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
         "    LLM_REASONING_EFFORT_COMPLEX = medium",
         "    LLM_EXTRA_BODY = fields top_k, user",
         "    ANSWER_HIT_LIMIT = 12",
+        *(f"    {key} = {value}" for key, value in given.items()),
         "    Against the running release:",
         "    LLM_MODEL_ID: a -> b",
         "    LLM_MODEL_REASONING: model-a -> model-b",
@@ -459,6 +467,7 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
         "    LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
         "    LLM_EXTRA_BODY: (default) -> fields top_k, user",
         "    ANSWER_HIT_LIMIT: (default) -> 12",
+        *(f"    {key}: (default) -> {value}" for key, value in given.items()),
         "    Levels that name no model, which a answered, are answered by b; a request that names a is refused",
         "    Served window: verified, 262144 tokens (configured 262144)",
     ]
@@ -5329,12 +5338,13 @@ def _deployment_secret_refs(tree, name, container):
 
 def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
     """Off, the deploy renders and says what it did before the mode existed, also with the
-    entry's Secret references kept in airgap.env: no Secret of the entry is asked for a key. Only
-    the group statement's reuse check looks at the values of every Secret a key names."""
+    entry's Secret references kept in airgap.env, each named as without effect: no Secret of the entry
+    is asked for a key. Only the group statement's reuse check looks at the values of every Secret a key names."""
+    kept = {"TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+            "TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key"}
+    idle = "".join(f"==> Notice: {key} has no effect on the service: TOOL_RESEARCH_ENABLED is off\n" for key in kept)
     shown = []
-    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false"),
-              _zos_deploy(tree, TOOL_RESEARCH_PIPE_SECRET="tools-pipe", TOOL_RESEARCH_AUDIT_SECRET="tools-audit",
-                          TOOL_RESEARCH_AUDIT_SECRET_KEY="tag-key")):
+    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false"), _zos_deploy(tree, **kept)):
         assert r.returncode == 0, r.stderr
         assert "ool research" not in r.stdout + r.stderr
         rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
@@ -5343,7 +5353,8 @@ def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
         reads = re.findall(r"get secret tools-(?:pipe|audit) -o (\S+ \S+)", _helm_log(tree).replace("\n", " "))
         assert set(reads) <= {"go-template={{range .data}}{{.}}{{\"\\n\"}}{{end}}"}, reads
         shown.append((r.stdout, r.stderr, rendered, values))
-    assert shown[0] == shown[1] == shown[2]
+    assert shown[2][0].count(idle) == 1
+    assert shown[0] == shown[1] == (shown[2][0].replace(idle, ""), *shown[2][1:])
 
 
 def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tree):
@@ -5660,6 +5671,8 @@ def test_deploy_names_the_site_tunables_that_are_set_and_says_nothing_when_none_
     """One block from the registry (scripts/airgap/tunables.py), printed only after the
     mapper has accepted every value: the set keys, then the measured ones away from their
     default. A refused value stops before any change and is printed nowhere."""
+    from scripts.airgap.operator_keys import keys_without_effect
+
     chosen, block, entry = _two_site_tunables()
     bad = _run(tree, *{**chosen, entry.name: "zz-supplied-zz"}.items())
     assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr
@@ -5667,11 +5680,14 @@ def test_deploy_names_the_site_tunables_that_are_set_and_says_nothing_when_none_
     assert "upgrade" not in _helm_log(tree)
     plain = _run(tree)
     assert plain.returncode == 0, plain.stderr
-    assert "tunables" not in (plain.stdout + plain.stderr).lower()
+    assert "tunables" not in (plain.stdout + plain.stderr).lower() and " has no effect " not in plain.stdout
     assert "tunables" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
-    r = _run(tree, *chosen.items())
+    # The keys that are set and change nothing follow, as airgap:config check names them; none stops the deploy.
+    r = _run(tree, *chosen.items(), ("RERANK_MODEL", "m"))
     assert r.returncode == 0, r.stderr
-    shown = "".join(f"==> {line}\n" for line in block)
+    idle = keys_without_effect({**chosen, "RERANK_MODEL": "m"})
+    assert "RERANK_MODEL has no effect on the service: RERANK_ENABLED is off" in idle
+    shown = "".join([*(f"==> {line}\n" for line in block), *(f"==> Notice: {line}\n" for line in idle)])
     assert r.stdout.count(shown) == 1 and r.stdout.replace(shown, "") == plain.stdout
     agent = rendered_env((tree[0] / "dist" / "agent-rendered.yaml").read_text(), "agent")
     assert {name: agent[name] for name in chosen} == chosen

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -21,7 +22,7 @@ import annotated_types
 import pytest
 import yaml
 from pydantic import ValidationError
-from scripts.airgap import config_tool, operator_keys, tunables
+from scripts.airgap import config_tool, model_config, operator_keys, presets, tunables
 
 from rosetta import limits
 from rosetta.config import Settings
@@ -450,15 +451,16 @@ _MODEL = {"LLM_MODEL_REASONING": "m", "LLM_BASE_URL": "http://vllm:8000/v1"}
 
 
 @pytest.mark.parametrize(("env", "outcome"), [
-    ({"LLM_MAX_MODEL_LEN": "10880"}, "refused"),  # 2560 + 8192 + 128
-    ({"LLM_MAX_MODEL_LEN": "10881"}, "leaves 1 tokens for the question"),
+    ({"LLM_MAX_MODEL_LEN": "11279"}, "refused"),  # 2560 + 8192 + 128 + 399
+    ({"LLM_MAX_MODEL_LEN": "11280"}, "leaves 400 tokens for the question"),
     ({"LLM_MAX_MODEL_LEN": "17880"}, None),
     ({"LLM_MAX_MODEL_LEN": "16384", "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "16384"},
      "leaves no room for a complex question"),
     ({"LLM_MAX_MODEL_LEN": "4096", "LLM_MODEL_REASONING": ""}, None),  # no model: nothing to answer with
 ])
 def test_a_window_its_reserves_fill_stops_validate_the_mapper_config_check_and_the_start(env, outcome, tmp_path):
-    """One token of room is let through with a notice: a window that answers today is never refused."""
+    """From 400 tokens of room on there is a notice only: a window that answers is never refused
+    (test_served_models.py holds the 400 below the agent's shortest prompt)."""
     from scripts.airgap.config_tool import check_config
 
     from rosetta.agent.served_models import require_answer_window
@@ -470,10 +472,11 @@ def test_a_window_its_reserves_fill_stops_validate_the_mapper_config_check_and_t
     mapped = run_tool("map_values.py", "--without-ingest-job", "--out", str(out), env=env)
     errors = check_config({"OPENWEBUI_ENABLED": "false", **env})[0]
     if outcome == "refused":
-        numbers = ("LLM_MAX_MODEL_LEN is 10880, and the reserves leave no room in it for a question: "
-                   "LLM_RESERVED_OUTPUT_TOKENS 2560, LLM_THINKING_RESERVE_TOKENS_SIMPLE 8192, "
-                   "LLM_THINKING_RESERVE_TOKENS_COMPLEX 8192 and a margin of 128. Set LLM_MAX_MODEL_LEN to the "
-                   "window the model is served with, or lower the reserves")
+        numbers = ("LLM_MAX_MODEL_LEN is 11279, and the reserves leave no room in it for a question, whose "
+                   "instructions take at least 400 tokens: LLM_RESERVED_OUTPUT_TOKENS 2560, "
+                   "LLM_THINKING_RESERVE_TOKENS_SIMPLE 8192, LLM_THINKING_RESERVE_TOKENS_COMPLEX 8192 and a "
+                   "margin of 128. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower the "
+                   "reserves")
         assert checked.stderr == mapped.stderr == f"FAIL: {numbers}\n" and not out.exists()
         assert numbers in errors
         with pytest.raises(RuntimeError) as refused:
@@ -688,6 +691,76 @@ def test_effective_gives_every_tunable_setting_as_the_pods_will_hold_it():
         **{name.lower(): value for name, value in moved.items()}}
     with pytest.raises(ValueError, match="must be"):
         tunables.effective({tunables.TUNABLES[0].name: SUPPLIED})
+
+
+# What no preset holds by decision, though the rules below would let it in: a behaviour without a measured gain, a
+# value whose right size depends on the window, or a fallback that can hide a fault at a deploy.
+KEPT_OUT_OF_PRESETS = {
+    "ANSWER_DOCUMENT_FRONT_CHUNKS", "ANSWER_HIT_LIMIT", "ANSWER_NOT_FILED_ENABLED", "ANSWER_SELECT_BY_NEED_ENABLED",
+    "ANSWER_WINDOW_ENABLED", "CHAT_COMPACT_AT_TOKENS", "CHAT_FOLLOWUP_TOPIC_ENABLED",
+    "RETRIEVE_HEADING_ENTRIES_ENABLED", "WORD_SEARCH_FALLBACK_ENABLED",
+}
+
+
+def documented_preset(column: str) -> dict[str, str]:
+    """One column of the table in docs/deploy.md#settings-preset, by key; an empty cell is a key it leaves alone."""
+    section = (REPO / "docs/deploy.md").read_text(encoding="utf-8").partition('<a id="settings-preset"></a>')[2]
+    rows = [[cell.strip(" `") for cell in line.strip("|").split("|")]
+            for line in section.partition("\n<a id=")[0].splitlines() if line.startswith("|")]
+    place = rows[0].index(column)
+    return {row[0]: row[place] for row in rows[2:] if row[place]}
+
+
+@pytest.mark.parametrize("name", presets.PRESETS)
+def test_a_preset_holds_only_what_may_stand_in_one(name):
+    """An operator takes a list without weighing each key. So it holds only what the agent alone reads and one
+    line undoes, and nothing that the site alone knows or decides."""
+    from rosetta.agent.answer import build_messages
+    from rosetta.retrieve.query import SearchHit
+
+    held = presets.PRESETS[name]
+    shipped = {}
+    for key, value in held.items():
+        entry = operator_keys.OPERATOR_KEYS_BY_NAME[key]
+        # The other classes: an address, a Secret, a group, a model's name; a guard; a whole subsystem.
+        assert entry.lifecycle in ("capacity", "rollout"), key
+        assert entry.key_type in ("bool", "int", "float", "enum") and not entry.sensitive, key
+        # The agent alone: no key of the ingest changes what is stored, so going back is one deploy.
+        assert (tunables.BY_NAME[key].pods == ("agent",) if key in tunables.BY_NAME
+                else (entry.helm_path or "").startswith("models.reasoning.")), key
+        shipped[key] = tunables.shown(entry.default)  # type: ignore[arg-type]
+        assert value != shipped[key], key
+    assert not KEPT_OUT_OF_PRESETS & set(held)
+    assert not [key for key in held if key.startswith(("QUERY_HEBREW_", "RERANK_"))]
+    # Accepted alone on a window of 262144 without a word, also with each key back at its shipped value.
+    alone = {**_MODEL, "LLM_MAX_MODEL_LEN": "262144", **held}
+    for values in (alone, *({**alone, key: text} for key, text in shipped.items())):
+        assert config_tool.check_config({**BASE, **values}) == ([], [])
+    checked = run_tool("model_config.py", env=alone)
+    assert (checked.returncode, checked.stdout, checked.stderr) == (0, "", "")
+    # What the model is told stays the release's own text.
+    hit = SearchHit(chunk_id="a", score=1.0, cite="Sample, p. 1", heading="", text="IEA500I: a message.", doc_id="d",
+                    title="Sample", page_label="1", chunk_type="message", message_ids=("IEA500I",))
+    said = [build_messages("What does IEA500I mean?", [hit], settings=Settings(
+        _env_file=None, **{key.lower(): value for key, value in values.items()})).messages for values in ({}, held)]
+    assert said[0] == said[1]
+    assert documented_preset(name) == held
+    assert shipped.items() <= documented_preset("as shipped").items()
+
+
+@pytest.mark.parametrize(("env", "said"), [
+    ({"ANSWER_HIT_LIMIT": "40"}, ""),
+    ({"ANSWER_HIT_LIMIT": "40", "ANSWER_SELECT_ENABLED": "false"}, None),
+    ({"ANSWER_HIT_LIMIT": "39", tunables.MODELS_ENV: json.dumps({"keys": ["ANSWER_HIT_LIMIT"], "models": [
+        {"id": "first", "settings": {"ANSWER_HIT_LIMIT": "39"}}, {"id": "b", "settings": {"ANSWER_HIT_LIMIT": "40"}}]})},
+     "models.b: "),
+], ids=["as many as offered", "selection off", "of two models one"])
+def test_a_hit_limit_that_leaves_the_selection_call_nothing_to_choose_is_told(env, said):
+    done = run_tool("model_config.py", env={**_MODEL, **env})
+    line = ("    Notice: {}ANSWER_HIT_LIMIT (40) is not below ANSWER_SELECT_CANDIDATES (40), so the selection call never runs: "
+            "the answer takes the passages in the order of the search. Lower ANSWER_HIT_LIMIT or raise "
+            "ANSWER_SELECT_CANDIDATES; ANSWER_SELECT_ENABLED=false says that it is meant and ends this notice\n")
+    assert (done.returncode, done.stdout) == (0, "" if said is None else line.format(said))
 
 
 def _stage(tmp_path: Path, script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
@@ -905,3 +978,58 @@ def test_every_settings_field_is_an_operator_key_a_tunable_or_listed_with_a_clas
     assert not declared & set(listed), sorted(declared & set(listed))
     assert not limited & (keyed | declared | set(listed)), sorted(limited & (keyed | declared | set(listed)))
     assert fields == keyed | declared | limited | set(listed), sorted(fields - keyed - declared - limited - set(listed))
+
+
+# Keys under a switch, by their name, section or description, that no line has to name while the switch is off,
+# and why. A new key that has neither a condition for its switch (acts_with) nor a place here fails below.
+NEEDS_NO_LINE = {
+    **dict.fromkeys(("CONTEXT_LLM_BASE_URL", "RERANK_BASE_URL"),
+                    "validate and deploy fill it in from GATEWAY_BASE_URL, so the operator may not have set it"),
+    "CONTEXT_LLM_MODEL": "part of what the index is built with, on or off: a change asks for a re-embed",
+    "LONG_ANSWER_CHECK_PASSED": "lifts a refusal",
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "the same key by its first name",
+    **dict.fromkeys(("RETRIEVE_NAME_PHRASE_ENABLED", "NAME_SWEEP_ENABLED"),
+                    "need what an ingest run left in the index, which no setting shows"),
+    **dict.fromkeys(("TOOL_RESEARCH_GUIDANCE_ENABLED", "TOOL_RESEARCH_MAX_ZOS_CALLS"),
+                    "act with that other switch on or off"),
+    **dict.fromkeys(("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "ANSWER_NEAR_TOKENS", "FEEDBACK_ENABLED",
+                     "FEEDBACK_LIVE_AND_FAILED_ENABLED", "FEEDBACK_REPLAY_ENABLED", "GITLAB_GATEWAY_ENABLED", "LLM_MODES",
+                     "LLM_TOOLS", "OPENWEBUI_RATINGS_ENABLED", "SERVICEMONITOR_ENABLED", "SITE_MAP_FILE",
+                     "SPLUNK_GATEWAY_ENABLED", "TOOL_RESEARCH_PLAN_EFFORT"), "refused, not idle"),
+}
+
+
+def test_every_key_under_a_switch_has_the_condition_it_acts_with_or_a_reason_for_none():
+    keys = operator_keys.OPERATOR_KEYS_BY_NAME
+    asks = {name: {entry.needs for entry in tunables.TUNABLES if entry.name == name} - {""} for name in keys}
+    switches = {name for name, key in keys.items() if key.key_type == "bool"}
+    for name, key in keys.items():
+        for form in operator_keys.acts_with(key).replace("|", " ").split():
+            needed, _, words, above = operator_keys.FORM.fullmatch(form).groups()
+            asks[name] |= {needed, *(part for part in (above or "").split("+") if part and not part.isdigit())}
+            assert asks[name] <= {*keys}, name
+            may_be = {"true", *keys[needed].allowed_values, *re.findall(r"\w+", keys[needed].description)}
+            assert {*(words or "true").split("/")} <= may_be, f"{name}: {form}"
+            switches |= set() if above else {needed}  # a list or a word that some key waits for
+    unexplained = set()
+    for name, key in keys.items():
+        over = {switch for switch in switches if re.match(re.sub("S?(_MODE)?_ENABLED$", "", switch) + "S?_", name)}
+        over |= switches & {*re.findall(r"\w+", f"{operator_keys.SECTION_ACTS_WITH.get(key.section)} {key.description}")}
+        if over - asks[name] - {name}:
+            unexplained.add(name)
+    new = sorted(unexplained - {*NEEDS_NO_LINE})
+    assert not new, f"say in acts_with what they wait for, or in NEEDS_NO_LINE why no line has to name them: {new}"
+    assert {*NEEDS_NO_LINE} == unexplained
+
+
+def test_each_tool_makes_the_keys_of_its_source_act():
+    """Kills: a new tool of a source, and the keys of that source said to have no effect beside it."""
+    counts = {"zos": "TOOL_RESEARCH_MAX_ZOS_CALLS", "splunk": "TOOL_RESEARCH_MAX_SPLUNK_CALLS",
+              "gitlab": "TOOL_RESEARCH_MAX_GITLAB_CALLS", "manuals": "TOOL_RESEARCH_MAX_SEARCHES"}
+    for tool, source in model_config.TOOL_RESEARCH_TOOL_SOURCES.items():
+        listed = "splunk_search,splunk_explore" if tool == "splunk_explore" else tool  # refused alone
+        values = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": listed, "INVESTIGATION_READS": "5",
+                  **dict.fromkeys(counts.values(), "1")}
+        idle = {line.split()[0] for line in operator_keys.keys_without_effect(values)}
+        live = {"INVESTIGATION_READS"} if source == "manuals" else set()
+        assert idle == {*counts.values()} - {counts[source]} | live, tool
