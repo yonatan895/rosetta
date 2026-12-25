@@ -5472,244 +5472,73 @@ the generated questions. It holds `ledger.jsonl`, `nights/<job>/calls.jsonl`,
 only files with question text) and, once a rank sweep ran, `rank-sweep/<identity>.jsonl` (mode
 0600: digests, scores and ranks). No answer, excerpt or prompt text is written anywhere.
 
+<a id="default-changes-1274"></a>
+### Answer features you can switch
+
+These settings decide how an answer is prepared. Change one at a time in `airgap.env`, run `airgap:deploy` and compare
+answers, for example with [an evaluation at your site](eval.md#at-a-site). To go back, remove the line and deploy.
+Nothing stored changes.
+
+| Key | Default | What it does | What it costs, when to change it |
+|---|---|---|---|
+| `CHAT_FOLLOWUP_ANCHOR_ENABLED` | `true` | A follow-up that names nothing is searched together with the question before it | `false` when answers stick to the old subject |
+| `CHAT_FOLLOWUP_TOPIC_ENABLED` | `false` | `true`: together with the last earlier question that [names its subject](agent.md#follow-up-topic), so two short follow-ups in a row keep it | No model call; not measured |
+| <a id="default-changes-1368"></a>`ANSWER_SELECT_ENABLED` | `true` | A short model call [chooses](agent.md#candidate-selection) the best of 40 found passages, unless the question names an identifier | One more call for each such question: check the rate limit and quota of the key. `false` when it is too slow |
+| <a id="select-timeout"></a>`ANSWER_SELECT_TIMEOUT_S` | none; 1 to 299 | Ends that call after so many seconds; the answer then takes the order of the search | Set it when the call is often slow. The response then has `select_fallback: timeout` |
+| `ANSWER_EXPAND_ENABLED` | `true` | Adds up to 16 passages that stand [next to](agent.md#neighbour-expansion) the found ones | Longer prompts, no model call |
+| `ANSWER_CODING_MODE_ENABLED` | `true` | Requests for JCL, REXX, HLASM or C count as complex and get instructions of their own | `false` when plain answers serve you better |
+| `ANSWER_SPL_MODE_ENABLED` | `false` | `true`: the same for Splunk searches, before coding mode when both fit | `true` when users ask for searches |
+| `OPENWEBUI_RATINGS_ENABLED` | as `FEEDBACK_ENABLED` | Rating buttons under an answer | `false` hides them; `true` without the feedback service is refused |
+
+<a id="default-change-earlier-messages"></a>
+**Earlier messages: `CHAT_MAX_PRIOR_TURN_CHARS`** (60000, 200 to 200000). An earlier message is sent whole up to this
+length when the window has room, so the model can correct a script it wrote. Without room it is shortened, with a
+mark, but its first 4,000 characters stay. Long chats then have longer prompts and a later first word; `4000` avoids
+that.
+
+**Long chats kept whole: `CHAT_COMPACT_AT_TOKENS`** (off; 32000 to 1000000). A chat is sent whole until a prompt
+reaches this size. Then the model writes a [summary](agent.md#chat-auto-compact) of the older part after its answer;
+the newest messages stay word for word. `CHAT_MAX_TURNS` and `CHAT_MAX_PRIOR_TURN_CHARS` no longer count.
+
+- For a window of 262144 tokens with the shipped reserves use 235000; validate names the highest value that fits. With
+  a [models file](#models-file) it is `compact_at` of each model.
+- The summary takes one more model call and holds its place among the open requests for up to `REQUEST_DEADLINE_S`.
+  Raise that key only when summaries often fail.
+
+<a id="prompt-order-chat-first"></a>
+**Answers in long chats that begin sooner: `PROMPT_ORDER=chat_first`** (default `retrieval`) (proposed). The
+instructions for one kind of question (code, SPL, a live read) then stand in the last message. The beginning of the
+prompt stays the same, and the model server need not read the whole chat again ([what is sent](agent.md#chat-first)).
+
+- **It needs** `CHAT_COMPACT_AT_TOKENS`, a model server that keeps the beginnings of prompts (vLLM does), and a
+  gateway that sends all questions of a chat to the same server: ask the platform team. Without them nothing gets
+  faster. Single questions gain nothing.
+- **Compare the answers first;** we did not. A model can follow instructions in a message less strictly. Ask the same
+  questions in the same long chats with both values: are pages cited, is what they do not confirm marked `VERIFY`, is
+  the language that of the question? [`--sessions`](eval.md#answer-eval) asks prepared chats.
+- **Is it faster?** Ask one kind of question, then another, and compare `ttft_ms` of the `answer` call in the [turn
+  record](agent.md#turn-record).
+
+The third value, `stable_cache`, puts the question after the excerpts
+([order](agent.md#4-prompt-assembly-and-budgets)). Compare answers before you keep it, too.
+
 <a id="ci-policy"></a>
 ## CI and reviewer maintenance policy
 
-Keep root `.gitlab-ci.yml` and GitHub `ci.yml`; shared product hygiene/test meaning
-changes together. GitLab merge-request and protected-tag pipelines run every lane;
-branch pipelines run the lanes `scripts/review_tooling.py` selects, as a
-child pipeline. GitLab uses images from the operator-set CI_APPROVED_REGISTRY (never the
-GitLab registry), the `gate`/`wip` runner tags (CI_RUNNER_TAG overrides both)
-and no package source. No public network, GHCR or deploy/pack/image-build in
-GitLab.
-GitLab CI runs in its own CI namespace through the site's GitLab Runner Operator,
-never in the production namespace, and holds no production deploy authority or
-signing key ([ADR-0009 §2](adr/0009-gap-fork.md#2-isolation-of-development-from-the-live-release)).
-Its runner configurations are `deploy/workspace/runner-{gate,wip}.example.toml`.
-The job image is this repository's dev workspace image (ADR-0009 §8): the
-default `CI_PYTHON_IMAGE` is `$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit` by the
-digest in `scripts/tools/devkit-pin.txt`, which
-`tests/test_ci_gitlab_parity.py` keeps equal to the pin. Leave the project
-variable unset, so each branch runs on the kit for its own dev lock. Jobs use the
-image's installed environment (`prepare_python.py --kit`) and its Task and Helm
-(`scripts/devkit/link-tools.sh`, which checks each binary against its pin), and
-the Python jobs fail closed on any other image. `CI_TASK_ARCHIVE` stays: the artifact tests and
-the doctor read the Task archive, which the image does not hold. `CI_HELM_ARCHIVE`
-is retired and refused by `setup`; `PIP_FIND_LINKS` and `PIP_INDEX_URL` are no
-longer read ([release notes](release-notes.md)).
-The offline context check runs in hygiene and in a small GitHub context
-workflow; GitLab/GitHub gate parity and the lint ruleset are separate concerns.
-Coverage ratchets and a real internal-runner pipeline run are not part of it.
+For whoever changes a pipeline or a workflow.
 
-Third-party actions use full SHA pins; document runtime downloads outside that
-pin. Runtime artifacts need pinned versions and in-repo SHA256 verification;
-never unpinned curl-to-shell in secret/id-token jobs. Invoke pinned tools by
-absolute path. Policy requires every job to declare least-privilege permissions,
-bounded timeouts, concurrency with a run-ID fallback, secret/fork guards where relevant,
-and third-party sharing off. Existing enforcement gaps are not permission to
-claim compliance.
-
-Rehearsal lanes bootstrap the same downloaded bundle in fresh directories behind the
-[egress boundary](#kind-egress-boundary); never
-repack. Bracket every injected fault with healthy control/recovery. Retire the
-old mock pod and verify requested state through its Service from the gateway pod;
-readiness alone cannot prove which fault is served. Project gateway config/modules
-through one volume, without nested read-only subPath mounts. Wait for an
-authenticated certificate-verified Service read before key creation; only transient
-connection startup is retried within the setup deadline, never key/model requests.
-Streams need content, successful finish and DONE; faults/truncation fail.
-
-Connected E2E stays in `e2e.yml`, with ephemeral namespaces and always-run cleanup.
-
-
-<a id="default-changes-1274"></a>
-### Default changes: answer-quality features on
-
-The answer-quality features ship on by
-default. Each stays an operator setting, so a site that measures harm
-switches it off in `airgap.env` and redeploys; no new release is needed.
-Unset keeps the new default; the line in the last column restores the
-behaviour before this change.
-
-| Setting | Before | Now | Old behaviour |
-|---|---|---|---|
-| `CHAT_FOLLOWUP_ANCHOR_ENABLED` | false | true | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` |
-| `CHAT_MAX_PRIOR_TURN_CHARS` (60000 since the [later change](#default-change-earlier-messages)) | 1000 | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
-| `LLM_TOKEN_COUNT_SOURCE` | `tokenize` | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
-| `OPENWEBUI_RATINGS_ENABLED` (chart `openwebui.ratings.enabled`) | off (no `airgap.env` key) | follows `FEEDBACK_ENABLED` | `OPENWEBUI_RATINGS_ENABLED=false` |
-| `LLM_MAX_MODEL_LEN` (ceiling 131072 -> 262144) | 32768 | 262144 | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
-| `ANSWER_HIT_LIMIT` | 8 | 16 | `ANSWER_HIT_LIMIT=8` |
-| `RETRIEVE_MAX_CHUNKS_PER_DOC` (also `/v1/search`) | 3 | 5 | `RETRIEVE_MAX_CHUNKS_PER_DOC=3` |
-
-- **Window.** 32768 was the Colab stand-in's window. The 262144 default
-  assumes a served window of at least 256k: a
-  site whose model serves less sets `LLM_MAX_MODEL_LEN` to it. Excerpt
-  caps, reserves and the request-size guard are unchanged, so prompts do
-  not grow with the window except a long pasted message, which is kept
-  whole up to the request-size guard instead of being shortened, and
-  `max_tokens` stays the reserve cap (never window minus prompt).
-- **Condensation (retired).** `CHAT_CONDENSE_ENABLED` and chart value
-  `models.reasoning.condenseEnabled` are retired; follow-up anchoring
-  (`CHAT_FOLLOWUP_ANCHOR_ENABLED`, default on) replaced query condensation.
-- **Count calls.** Where the gateway serves `/tokenize`, `auto` counts with it
-  exactly as `tokenize` did. Where it does not, each answer's verified count
-  is one 1-token completion (about one short gateway call per answer,
-  [cost](agent.md#token-count-sources)). Confirm the reasoning key's rate
-  limit and quota first.
-- **Ratings.** Unset `OPENWEBUI_RATINGS_ENABLED` renders no chart value, and
-  the chart turns ratings on exactly when the feedback store is on.
-  `OPENWEBUI_RATINGS_ENABLED=true` without `FEEDBACK_ENABLED=true` is refused
-  (mapper and chart). Ratings have not yet run on a live Open WebUI
-  ([status](agent.md#openwebui-ratings)).
-
-<a id="default-change-earlier-messages"></a>
-### Default change: earlier chat messages up to 60,000 characters
-
-| Setting (chart `models.reasoning.*`) | Before | Now | Old behaviour |
-|---|---|---|---|
-| `CHAT_MAX_PRIOR_TURN_CHARS` (`chatMaxPriorTurnChars`; `history.turn_chars` in `models.yaml`) | 4000 | 60000 | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
-
-A script of an earlier turn reaches the next question whole when the window has room for it, so the
-model can correct the code it wrote; otherwise it is shortened, with a mark, never below the 4,000
-characters sent before. A site that sets the key keeps its value. An answer that fitted before still
-fits ([earlier messages](agent.md#earlier-messages)). What it costs: longer prompts in long chats,
-so a later first word where the model server does not reuse the chat's beginning, and on a window of
-32k or 64k some extra prompt counts.
-
-<a id="default-changes-1368"></a>
-### Default changes: candidate selection and neighbour expansion on
-
-Every new
-answer-quality feature ships on. Candidate selection and neighbour
-expansion become on by default and get an operator key each, so the
-site runs one ablation arm per feature ([eval.md](eval.md#select-arm)) and
-switches off one that hurts in `airgap.env`, with no new release. Unset keeps
-the new default; the last column restores the behaviour before this change.
-
-| Setting (chart `models.reasoning.*`) | Before | Now | Old behaviour |
-|---|---|---|---|
-| `ANSWER_SELECT_ENABLED` (`answerSelectEnabled`) | off (no key) | on | `ANSWER_SELECT_ENABLED=false` |
-| `ANSWER_EXPAND_ENABLED` (`answerExpandEnabled`) | off (no key) | on | `ANSWER_EXPAND_ENABLED=false` |
-
-- **Selection cost.** One extra lowest-effort reasoning call per answer or chat
-  turn whose question names no identifier and is not a trap, over
-  a 40-hit retrieval (`answer_select_candidates`, about 1,000 characters per
-  candidate in that prompt; the measured site tunable `ANSWER_SELECT_EXCERPT_CHARS` sets the 600
-  of them that are the candidate's own text). Confirm the reasoning key's rate limit and
-  quota first. A failed, timed-out or unusable selection packs the retrieval
-  order instead and never fails the turn by itself; the call counts against
-  the request deadline, which still ends the whole turn on a slow model
-  ([candidate selection](agent.md#candidate-selection)).
-- <a id="select-timeout"></a>**Bounding the selection call.** The operational site tunable
-  `ANSWER_SELECT_TIMEOUT_S` (whole seconds, 1 to 299; unset: no bound of its own, as
-  before) caps an ordinary turn's selection call. A call still running then is cancelled,
-  its connection to the model endpoint is closed, and the turn packs the retrieval order,
-  as a failed selection does, logging `candidate selection failed (TimeoutError); packing
-  the retrieval order`. With or without the key, the terminal response of a turn whose selection
-  fell back carries `select_fallback` (`timeout`, `model_error`, `invalid_output`, `prompt_budget` or
-  `stage_budget`), and the trace's `rag.select_reason` is `timeout` for a cut call. A
-  research turn that keeps selection uses the smaller of this key and
-  `RESEARCH_STAGE_BUDGET_S` for the call and keeps its whole stage budget. The request
-  deadline still bounds the turn; a key at or above what is left of it never fires. No
-  default is proposed: choose a value from the site's own selection-call times.
-- **Expansion cost.** No model call: one Qdrant read of the hit ids and up to
-  one scroll per distinct page among the hits, with the serving key. At most
-  16 neighbours join a turn's prompt (`answer_expand_budget`), so prompts
-  grow ([neighbour expansion](agent.md#neighbour-expansion)).
-- **Image limits.** `CHAT_IMAGE_MAX_BYTES` (5242880), `CHAT_IMAGE_MAX_COUNT`
-  (3) and `CHAT_IMAGE_MAX_PIXELS` (4194304) become operator keys
-  (`chatImageMaxBytes`, `chatImageMaxCount`, `chatImageMaxPixels`) with
-  their values unchanged. They set the agent hop only
-  ([caps chain](#owui-chat-images)).
-- **Unchanged.** `CHAT_IMAGES_ENABLED` and `FEEDBACK_ENABLED` stay off;
-  rerank stays off.
-
-### Local follow-up and tokenizer acceptance
-
-`CHAT_CONDENSE_ENABLED` and `models.reasoning.condenseEnabled` are retired
-(`RETIRED_KEYS` refuses any non-empty value; follow-up anchoring replaced query
-condensation). The chat history caps `CHAT_MAX_TURNS` and
-`CHAT_MAX_PRIOR_TURN_CHARS` map to `models.reasoning.chatMaxTurns` and
-`chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
-application defaults (10 and 60000; 4000 before the [default change](#default-change-earlier-messages)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
-`models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
-the application default, on since the [default changes](#default-changes-1274). The
-[site tunable](#site-tunables) `CHAT_FOLLOWUP_TOPIC_ENABLED` (`true`/`false`, unset: off)
-makes that anchor the latest earlier message that says what it is about, so a chat keeps its
-topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); going back:
-remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
-site night asks single questions, so no arm of it can show the key. The site tunable
-`CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off) replaces both history caps: a chat is
-kept whole until an answer's prompt, without the text of its live reads, reaches that size, then its older part becomes a summary
-the model writes ([chat auto-compact](agent.md#chat-auto-compact)). For a 262,144-token window
-and the default reserves, 235000 fits; `airgap:validate` names the highest value that does. With a
-[models file](#models-file) each model has its own value there, `compact_at`. Raise
-`REQUEST_DEADLINE_S` only if the summary often fails: it is also the summary's own time limit. A
-summary keeps its request slot for up to that long after the answer; with `REQUEST_MAX_CONCURRENT`
-set, other questions queue meanwhile and then get a 503. The
-[site tunable](#site-tunables) `PROMPT_ORDER` (`retrieval`, `stable_cache` or `chat_first`, unset:
-`retrieval`) places the question after the excerpts when set to `stable_cache`
-([prompt assembly](agent.md#4-prompt-assembly-and-budgets)); no row field of the site night
-shows it either, so compare two paired answer evaluations before keeping it. `chat_first` is for
-long chats and has [its own paragraph](#prompt-order-chat-first). Site ablation
-arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
-inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
-retrieval; `/v1/search` keeps its caller's limit) and
-`RETRIEVE_MAX_CHUNKS_PER_DOC` (chunks kept per manual, `/v1/search` included)
-map to `models.reasoning.answerHitLimit` and `retrieveMaxChunksPerDoc`; unset
-renders neither, so the pod keeps the defaults, 16 and 5 since the [default changes](#default-changes-1274) (8 and 3 before). `ANSWER_CODING_MODE_ENABLED`
-maps to `models.reasoning.codingModeEnabled` and renders only when set;
-unset keeps the pod's on default, and `ANSWER_CODING_MODE_ENABLED=false` in
-`airgap.env` is the one-line per-site revert of the coding prompts and the
-coding route to the complex path (the `coding-off` arm). It does not revert the
-coding-mode code-fence tags (`c`, `metalc`, `asm`, `hlasm`, `assembler`, `clist` kept
-as `script`), which apply to every answer. `ANSWER_SPL_MODE_ENABLED`
-maps to `models.reasoning.splModeEnabled` and renders only when set; unset
-keeps the pod's off default, and `ANSWER_SPL_MODE_ENABLED=true` in `airgap.env`
-enables SPL mode (taking precedence over coding mode when both match; the `spl`
-code-fence tag applies to every answer regardless of the setting). `ANSWER_SELECT_ENABLED` and
-`ANSWER_EXPAND_ENABLED` map to `models.reasoning.answerSelectEnabled` and
-`answerExpandEnabled` and render only when set; unset keeps the pod's on default
-([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` maps to
-`models.reasoning.chatImagesEnabled` and renders only when set; unset keeps the pod's off
-default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). When qualifying pronoun-only
-chat follow-ups, require a grounded answer with the anchoring default.
-The local gateway's authenticated `/tokenize` passthrough enforces the per-leg
-key's model allowlist. Use `probe_gateway.py --require-tokenizer --stream
---require-reasoning` and the [strict local check](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)
-for local full-stack acceptance. Platform-owned gateways may instead support
-the documented estimator fallback; that is not exact prompt-budget evidence.
-
-<a id="prompt-order-chat-first"></a>
-**Answers in long chats that begin sooner: `PROMPT_ORDER=chat_first`** (off by default, proposed
-2026-12-24). The instructions for one kind of question (code, SPL, a live read) stand at the very
-beginning of the prompt. When the next question is of another kind the beginning changes, and the
-model server reads the whole chat again before it writes the first word. With `chat_first` these
-instructions open the last message instead, and the beginning stays the same
-([what is sent](agent.md#chat-first)).
-
-- **What it needs.** A model server that keeps the beginnings of prompts and has room to keep a long
-  chat until the next question (vLLM calls it prefix caching and does it by default), and a gateway
-  that sends every question of a chat to the same replica of the model. Ask the platform team about
-  both. Without them nothing breaks and nothing gets faster.
-- **Only long chats gain.** Set `CHAT_COMPACT_AT_TOKENS` as well. Without it only the last 10
-  messages are sent, the oldest drops out with every question, and almost everything is read again
-  in any order. Single questions and `/v1/answer` gain nothing.
-- **Answers were not compared yet.** A model can keep less strictly to an instruction in a message
-  than to one in the system text. Before you keep the value, ask the same questions in the same long
-  chats with both orders and read the answers: are the manual pages cited, is what the pages do not
-  confirm marked `VERIFY`, is the answer in the language of the question? The answer evaluation's
-  [`--sessions`](eval.md#answer-eval) asks prepared chats of up to 131,072 characters each.
-- **To see whether it is faster:** in a long chat, ask one kind of question and then another, with
-  and without the value, and compare `ttft_ms` of the `answer` call in the
-  [turn record](agent.md#turn-record).
-- **To go back:** take the line out and run `airgap:deploy`. Nothing is stored in this order, so open
-  chats go on.
-
-The pipeline's final banner reports only the stages it executed. Dry runs say
-live acceptance **NOT RUN**; a skipped ingest stays **NOT RUN**. Successful
-smoke stages do not certify grounded answers, chat follow-ups or an exact
-production release. Complete the applicable live-stack acceptance separately.
+- **GitLab and GitHub check the same.** Change `.gitlab-ci.yml` and the GitHub workflows together; a test compares them.
+- **GitLab reaches nothing outside:** images come from `CI_APPROVED_REGISTRY`, packages from the job image. No job
+  deploys, packs, builds an image or holds a signing key. The runners have a namespace of their own, never the live
+  one ([ADR-0009](adr/0009-gap-fork.md)). Examples: `deploy/workspace/runner-gate.example.toml` and
+  `runner-wip.example.toml`.
+- **The job image is the dev kit** at the digest in `scripts/tools/devkit-pin.txt`; leave `CI_PYTHON_IMAGE` unset. A
+  change of the kit is merged first, with that file untouched. The image is then built on `main`, and a second pull
+  request records its key and digest there and in `.gitlab-ci.yml`.
+- **On GitHub** each job has only the rights it needs and a time limit, and names actions by full commit. Downloads
+  have a version and a SHA256 in the repository. Where a secret is present, nothing downloaded is piped into a shell.
+- **A rehearsal** uses the bundle as it is, never packed again, behind the [egress boundary](#kind-egress-boundary).
+  After each planted fault it checks that the healthy state is back.
 
 <a id="adfs-claims-check"></a>
 ## AD FS claims check (bastion, before any Open WebUI deploy)
