@@ -4191,7 +4191,7 @@ oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
 - If `rag-openwebui` still shows 0/0 after B's deploy, run the same scale command.
 
 <a id="owui-restore"></a>
-**Restore** (rollback, upgrade runbook step 4, before A's `airgap:deploy`):
+**Restore** (on the way back to A, right before A's `airgap:deploy`; the upgrade runbook says when):
 
 ```sh
 umask 077
@@ -4241,6 +4241,12 @@ done
 ```
 
 Then open a chat: each Rosetta model must answer.
+
+*At each import of a new Open WebUI* go through the list again. Sort the routes of the new release (`main.py`,
+`include_router`) into those that the server itself refuses while a feature is off and those that only the pages
+hide, and put that table into the pull request. Never admit one of the second kind for a feature that is off. Run
+`tests/test_openwebui_proxy_nginx.py` and the requests above, then click through sign-in, chat, the admin pages
+and the Pipe's installation to find a path that the pages newly need.
 
 **Admin API key (installer).** The deploy installs the docs Pipe and the shared prompts with `admin-api-key`.
 Such a key works only on `/api/v1/functions` and `/api/v1/prompts`, and users cannot create one. You may delete
