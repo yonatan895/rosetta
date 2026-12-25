@@ -169,10 +169,10 @@ def test_rexx_comment_quote_and_continuation():
         # An unterminated comment swallows to the end; nested comments don't split.
         ["X = 1;", "/* never closed\nY = 2;\nZ = 3;"],
         ["/* outer /* inner ; */ still comment ; */", "X = 1;"],
-        # A string literal cannot span lines: a quote left open (an apostrophe in a word) ends at its line end.
-        ["/* REXX */", "say 'the job ended", "x = 1", "y = x + 1"],
     ]:
         assert _split_rexx_statements("\n".join(statements)) == statements
+    # A string literal cannot span lines: a quote left open (an apostrophe in a word) ends at its line end.
+    assert _split_rexx_statements("say 'the job ended\nx = 1; y = 2") == ["say 'the job ended", "x = 1;", " y = 2"]
 
 
 def test_jcl_fixture_statements_never_split(jcl_pdf):
