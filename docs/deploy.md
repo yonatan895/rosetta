@@ -368,7 +368,7 @@ such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env`
   until you get it or set `SERVICEMONITOR_ENABLED=false`. There are none while the agent may read z/OS, Splunk or
   GitLab.
 - **Release name.** `QDRANT_RELEASE` (default `qdrant`) also names the key Secret (`<release>-apikey`) and the Qdrant
-  service. The name must contain `qdrant`, or the deploy does not find them. Do not change it in a namespace that has
+  service. The name must contain `qdrant`, or the agent does not find them. Do not change it in a namespace that has
   data.
 
 ### Secrets that a deploy expects
