@@ -25,6 +25,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
+from tests.helpers_airgap_python import python_directory
+
 REPO = Path(__file__).resolve().parent.parent
 
 STUB_TOOL = "#!/bin/sh\nexit 0\n"
@@ -37,7 +39,8 @@ def system_path(*front: str | os.PathLike[str], system_dirs: tuple[str, ...] = S
 
     common.sh needs `python3`; the dev kit image has it only in /opt/app-root/bin,
     so when the system dirs lack it, the test interpreter's dir follows them."""
-    dirs = [os.fspath(path) for path in front] + list(system_dirs)
+    served = python_directory() if system_dirs is SYSTEM_DIRS else None
+    dirs = [os.fspath(path) for path in front] + ([served] if served else []) + list(system_dirs)
     if shutil.which("python3", path=os.pathsep.join(system_dirs)) is None:
         interpreter = shutil.which("python3")
         if interpreter is not None:

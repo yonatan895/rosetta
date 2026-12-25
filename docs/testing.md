@@ -108,7 +108,9 @@ Pure builders live in `tests/fakes.py` (`make_hit`, `make_point`,
 `PromotingRerankerFake`, `settings_kw`, `iter_golden_queries`,
 `vllm_models_mock`, `embedding_mock`) and `tests/helpers_airgap.py` (`make_bin_tree`,
 `run_sh`, `sign_sums`, `skopeo_stub`, `assert_pull_secret_wired`, and `system_path`, the
-narrowed PATH that keeps the product's `python3` in the dev kit image).
+narrowed PATH that keeps the product's `python3` in the dev kit image and answers its
+repeated starts from one waiting interpreter: `tests/helpers_airgap_python.py`, off with
+`SERVED_PYTHON=0`).
 `tests/conftest.py` re-exports the retrieval doubles as
 backwards-compatible aliases — import from either, define in neither.
 
