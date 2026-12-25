@@ -37,3 +37,20 @@
 //* it, as FAILURE= of //*MAIN or else the job class says (page 670).
 //* These jobs may start again: each first deletes what an earlier run
 //* of it left.
+//*
+//* If programs that a model wrote run on this system too (programs: in
+//* the systems file), their jobs get this same statement. Then:
+//* FAILURE   the line //*MAIN FAILURE=CANCEL is required, so that JES3
+//*           starts no such job again. For JES2 it is a comment, and
+//*           the class must be one that JES2 does not start again. A
+//*           job that starts again all the same ends before the
+//*           program: a data set that it makes exists already.
+//* SYSTEM    say it here, in one of the two ways above. On a system
+//*           that is not named as "sysname" says, a job starts no
+//*           program, and its user's task ends with that.
+//* COND      must not be there: it could end a run before its result
+//*           is written down.
+//* CLASS     better one of its own with one initiator and a short
+//*           wait time, so that a program which waits is ended (S522).
+//* USER      only if the jobs run as another user than the one that
+//*           submits. No password belongs here.

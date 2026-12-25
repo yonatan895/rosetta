@@ -4509,7 +4509,7 @@ or stopped stops no other.
 | `connection`, `zosmf` | `ftp`, the default, or [`zosmf`](#zosmf) |
 | `hints` | Up to 12 names (44 characters) with what the site says of them (160 characters). The model prefers them, and everybody in the groups can read them. They refuse nothing |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
-| `jobs` | [Jobs on a test system](#zos-jobs) |
+| `jobs` | [Jobs on a test system](#zos-jobs), and with `programs` in it [programs written](#zos-programs) there |
 
 - **What is read, z/OS alone decides:** no entry has name lists, so each z/OS user needs what [`security-product`](#zos-no-lists) asks for.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
@@ -4557,6 +4557,47 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 - **A refused logon** stops jobs and reads of the entry together. In a dry run no order reaches z/OS.
 - **Log:** the agent's `"action":"job_order"` with outcome, system, id and audit tag; the connector's `zos jobs: …` with system, id, job number and state. Never source or output.
 - **To turn it off,** delete the jobs in the chat, then set `enabled: false` or remove the block, and deploy. Afterwards nobody deletes their data sets.
+
+<a id="zos-programs"></a>
+**Programs that a model writes, runs on that system and corrects** (proposed 2026-12-24, [ADR-0028](adr/0028-coding-loop.md)).
+Off without `programs` in the [`jobs` block](#zos-jobs). A user of the block's groups agrees to tests. Then a model writes a REXX program and corrects it until it passes
+them, or a limit ends the work. What users write and read is in [the agent's contract](agent.md#programs). It was tested with a stand-in, never with a real z/OS system.
+
+1. **Set up [jobs](#zos-jobs) first,** up to a self-test that passes.
+2. **Tell the z/OS team what changes.** So far the jobs' z/OS user ran two fixed jobs. Now it also runs programs that nobody has read, with every right it has.
+   Its profile is the only fence: [what to check](adr/0028-coding-loop.md#what-rests-on-the-sites-profile-alone).
+3. **Choose where their data sets go.** Without `prefix` that is the jobs' prefix and `.RUNS`, which needs no further right. A path of its own, with create, read,
+   write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
+4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
+   line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
+5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
+6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
+7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
+   it also writes to their store, asks the model for one word and runs a program that copies two lines.
+
+| Field of `programs` | Default | |
+|---|---|---|
+| `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
+| `key_secret` | none, must be set | the Secret of step 5 |
+| `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
+| `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
+| `prefix` | the jobs' prefix and `.RUNS` | the path of step 3, at most 26 characters |
+| `tasks_a_day` | 10 | for each user. One task asks the model for a program 8 times at most |
+| `keep_days` | 30 | how long a task is kept with its programs and results |
+
+- **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy) too, because OpenShift matches a rule against the Service's pods. The self-test shows a
+  blocked way as `failed: ConnectTimeout`.
+- **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
+  connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
+- **Over FTP only.** An entry with `connection: zosmf` is refused while its `programs` are enabled.
+- **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
+- **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
+  and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
+- **A new audit key** (`ZOS_READ_AUDIT_SECRET`) makes earlier programs nobody's own: their users, known by a tag made with it, then reach them by their code only.
+- **What a program leaves behind** under its own path is deleted. What cannot be deleted is named to its user and in the log; after 24 hours look at the job. What it makes elsewhere is not known here.
+- **Log lines** of the connector, `zos jobs: coding task=…` and `zos jobs: system=… programs: …`, hold ids, counts and states: no request, program, input or output.
+- **To turn it off,** set `enabled: false` and deploy. The claim `rag-mcp-ftp-NAME` stays and nothing in it is deleted while this is off: delete it by hand if it is not wanted any more.
+  Do this, or change `prefix`, only while no program is at work. Otherwise nobody deletes what its runs left on z/OS.
 
 <a id="zosmf"></a>
 ### Reading over z/OSMF instead of FTP

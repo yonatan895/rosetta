@@ -42,8 +42,16 @@ connectors:
     #   job_prefix: DEMO                # one to four characters; the rest of a job's name differs from job to job
     #   job_card: |                     # your JOB statement (src/rosetta/zos_jobs/templates/job-statement.example)
     #     //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X,
-    #     // MSGLEVEL=(1,1),TIME=(1,0)
+    #     // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST
     #   macro_libraries: [SYS1.MACLIB, SYS1.MODGEN]
     #   volume_hints: {SHR001: shared with SYSA}
-    # connection: zosmf               # reads, and jobs, over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
+    #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
+    #   #   enabled: true               # job_card then needs the line //*MAIN FAILURE=CANCEL
+    #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
+    #   #   sysname: SYST               # the system's own name, as D SYMBOLS shows it in &SYSNAME.: on another one a job starts no program
+    #   #   gateway_ip: 192.0.2.40      # the address behind the host name in LLM_BASE_URL, or a list such as [192.0.2.40, 192.0.2.41]
+    #   #   prefix: DEMO.RUNS           # of their data sets; without it, the prefix above with .RUNS
+    #   #   tasks_a_day: 10             # for each user
+    #   #   keep_days: 30
+    # connection: zosmf               # reads, and jobs without programs, over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}

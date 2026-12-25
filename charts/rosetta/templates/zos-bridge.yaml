@@ -10,6 +10,9 @@ node affinity (nothing renders while it is empty). The NetworkPolicy always
 renders with the bridge; needs an enforcing CNI. With zosRead.connectors one set
 of these objects renders for each z/OS user; the label zos-connector keeps their
 pods and policies apart, while app: rag-mcp-ftp still names all of them.
+Where a model writes programs (jobs.programs, ADR-0028) the same process works on them, because it
+alone has the user's password: a claim for its store, the model's key and a rule for the gateway's
+address come with it. A dry run has none of these, so no program goes on there.
 */ -}}
 {{- if include "rosetta.zosReadEnabled" . }}
 {{- range $z := include "rosetta.zosConnectors" . | fromJsonArray }}
@@ -20,6 +23,32 @@ pods and policies apart, while app: rag-mcp-ftp still names all of them.
 {{- $f := ternary $z.zosmf $z.ftp $zosmf }}
 {{- $tls := or $zosmf (eq ($f.transportMode | default "") "ftps") }}
 {{- $caPath := include "rosetta.zosBridgeCaPath" . }}
+{{- $programs := ternary dict (($z.jobs | default dict).programs | default dict) (.Values.zosRead.dryRun | default false) }}
+{{- $gatewayCa := and $programs .Values.gateway.caConfigMapName }}
+{{- if $programs }}
+---
+# The programs, their runs and what was agreed to. Turning them off keeps this claim until an
+# explicit oc delete pvc.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $z.name }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+  labels:
+    app: rag-mcp-ftp
+    zos-connector: {{ $z.id | quote }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ .Values.storage.className }}
+  resources:
+    requests:
+      storage: "1Gi"
+{{- end }}
 {{- if $tls }}
 ---
 apiVersion: v1
@@ -176,10 +205,28 @@ spec:
               value: {{ join "," . | replace "$" "$$" | quote }}
             {{- end }}
             {{- with $z.jobs }}
+            {{- $jobs := omit . "groups" "programs" }}
+            {{- with $programs }}
+            {{- $_ := set $jobs "programs" (dict "path" "/data/programs.sqlite3" "sysname" .sysname "prefix" .prefix "tasks_a_day" (int .tasks_a_day) "keep_days" (int .keep_days)) }}
+            {{- end }}
             # Assemble and disassemble on one test system (ADR-0027), on POST /jobs beside the reads. The
             # groups are the agent's to check.
             - name: MCP_JOBS
-              value: {{ omit . "groups" | toJson | replace "$" "$$" | quote }}
+              value: {{ $jobs | toJson | replace "$" "$$" | quote }}
+            {{- end }}
+            {{- if $programs }}
+            # The model that writes programs (ADR-0028): the agent's, called as the agent calls it, with a key
+            # of its own.
+            {{- range $entry := include "rosetta.agentEnv" . | fromYamlArray }}
+            {{- if and (or (hasPrefix "LLM_" $entry.name) (eq $entry.name "SSL_CERT_FILE")) (ne $entry.name "LLM_API_KEY") }}
+            - {{ toYaml $entry | nindent 14 | trim }}
+            {{- end }}
+            {{- end }}
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $programs.key_secret }}
+                  key: llm-api-key
             {{- end }}
             - name: MCP_ENABLED_TOOLS
               value: {{ join "," $z.enabledTools | quote }}
@@ -252,6 +299,15 @@ spec:
             # The site probe's --receipt file (ADR-0012 D8) goes here.
             - name: tmp
               mountPath: /tmp
+            {{- if $programs }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+            {{- if $gatewayCa }}
+            - name: gateway-ca
+              mountPath: /etc/gateway-ca
+              readOnly: true
+            {{- end }}
       volumes:
         {{- if $tls }}
         - name: ca
@@ -260,6 +316,19 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if $programs }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $z.name }}
+        {{- end }}
+        {{- if $gatewayCa }}
+        - name: gateway-ca
+          configMap:
+            name: {{ .Values.gateway.caConfigMapName }}
+            items:
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -340,6 +409,17 @@ spec:
           port: {{ $f.passivePorts.first | int }}
           endPort: {{ $f.passivePorts.last | int }}
         {{- end }}
+    {{- with $programs }}
+    # The model's gateway, for the worker that writes programs.
+    - to:
+        {{- range .gateway_ip }}
+        - ipBlock:
+            cidr: {{ printf "%s/32" . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .gateway_port | int }}
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextlib
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
@@ -97,6 +97,8 @@ class SpoolJob:
     completion: str | None
     files: Mapping[str, int]
     told: JobLog | None = None
+    # The same files by the step that wrote them and the DD name: a program cannot write a file of another step.
+    by_step: Mapping[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def ended(self) -> bool:
@@ -118,6 +120,9 @@ class JobConnection(Protocol):
 
     def kept(self) -> Sequence[DatasetRow]:
         """Every data set under the prefix, or an error: never a part of them."""
+
+    def under(self, path: str) -> tuple[Sequence[str], bool]:
+        """The data sets under a path, and whether these are all. After a part of them the session is over."""
 
     def delete(self, name: str) -> bool: ...
 
