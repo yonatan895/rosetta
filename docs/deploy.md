@@ -2427,29 +2427,22 @@ the rollback.
 <a id="site-qualification"></a>
 #### Site qualification procedure (external, not run by CI)
 
-Run by the authorized site operator against the exact bundle/configuration
-that will serve users. Evidence goes to the approved venue (never git:
-credentials, hostnames, private corpus content stay out of the repository);
-record the exact image digests, chart values, `QDRANT_*`/`QDRANT_PEER_URLS`
-values, and the commit SHA of this repository. Any FAIL blocks a production-HA
-claim; do not lower RF/W, colocate peers, or relabel a one-node setup to pass.
+Before the site calls three Qdrant peers highly available, the operator runs these steps on the very bundle and settings that will serve users. Keep the evidence outside git, with the image digests, the chart values, the `QDRANT_*` values and the commit. One FAIL and the claim is not made: do not lower the copies or the
+acknowledgements, or put peers on one worker, to pass. Steps 6 to 9 need the site's approval, because they take peers away from a running service.
 
-| Step | Action | Evidence to capture | Pass / fail |
-|---|---|---|---|
-| 1 Placement map | `kubectl get pods -o wide -l app.kubernetes.io/name=qdrant` and `kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname`; map peer id (from `/cluster`) -> pod -> worker -> storage volume/backing device | Table peer/pod/worker/zone/PV/storage class | PASS: 3 distinct workers; the site names the independent failure domain (hypervisor/rack/storage array) each worker sits in. FAIL: any two peers share a worker or an undeclared domain; hostname separation alone is recorded as "distinct hosts, domain unproven" |
-| 2 Storage | `df`/PVC capacity and used per peer for data and snapshots; storage class access mode and semantics (RWO block, not shared NFS) | Capacity/used/headroom per peer; storage class YAML | PASS: RWO block on each peer, headroom >= sizing below with margin for staging plus retained generation. FAIL: shared storage between peers, or headroom below one extra generation |
-| 3 Policy and placement | `scripts/verify_placement.py --production` with `QDRANT_URL` the Service and three direct `--peer-url`s, for the live alias and for each staging pair before cutover | Full verifier output including the `VERDICT:` line and exit code | PASS: exit 0, VERDICT healthy, 6/3/2 on corpus and control. FAIL: any other verdict (degraded/recovering/unverifiable/unservable) |
-| 4 Fresh and update generations | Canonical Task/launcher ingest from the protected originals into an empty alias; re-run it unchanged (steady-state re-verify) and restart the ingest Job; then change one source document and run it again (update publication) | Job logs (`action: publish`, `staging_mode`), points count, second-run no-op log, update-run alias target | PASS: first publication succeeds, repeat re-verifies read-only, restart is a no-op, the update publishes a new 6/3/2 generation (`staging_mode: cloned`) while the superseded one is retained, counts equal across all three peers. FAIL: any snapshot/recover path reached (other than the per-shard recover calls of the [server-side copy](#server-side-copy) key, when the site set it), the update refuses, or counts differ |
-| 5 Exact data | Per peer (direct URL) scroll the corpus and control collections and compare point ids, payload hashes and vector checksums against the first peer; run the golden/real-corpus retrieval check through the alias | Per-peer id/payload/vector digests, retrieval report | PASS: digests identical on all peers, retrieval within the accepted baseline. FAIL: any divergence |
-| 6 Write acknowledgement | Through the entry Service, upsert a marker batch with `wait=true` (W=2), record the acknowledgement; repeat while exactly one peer is stopped by the site | Ack responses, marker ids, read-back from every peer after rejoin | PASS: acknowledged writes succeed with one peer down and every acknowledged id is present exactly on all three peers after rejoin (RPO 0 target). Unacknowledged/ambiguous writes are retried with identical ids and converge without duplicates. FAIL: any acknowledged write missing |
-| 7 Peer loss | One authorized peer loss at a time (pod delete or node cordon+drain; never storage destruction): measure time to first successful search through the entry Service, then verifier with `--allow-degraded` | Timestamps, search results, degraded verdict output | PASS (targets, not SLAs until measured here): reads recover within the recorded bound (target 60 s); verdict `degraded` not `unverifiable`. FAIL: reads unavailable beyond the bound, or any verdict besides degraded |
-| 8 Rejoin | Restore the peer; poll the verifier (strict) until healthy, then repeat step 5 exact-data comparison and one ordinary read plus one ordinary publication re-run | Time to healthy (target 180 s on the small fixture; record the site-sized value), step 5 digests | PASS: healthy and digests identical. ACTIVE alone is not convergence (step 5 is required). FAIL: not healthy within the agreed window, or digests differ |
-| 9 Sequential maintenance | Evict peers one by one, waiting for step 8 before the next | Per-eviction verifier output | PASS: no shard ever has fewer than 2 ACTIVE copies; never two peers down. FAIL: PDB-only reliance without recovery wait |
-| 10 Replacement and restore | Only if the site wants to qualify it: replacement of a peer with empty storage through the supported remove-shards/join procedure, and node-addressed restore, each with step 5 digests plus control/alias/inventory reconciliation | Procedure transcript, digests | Not required for the frozen-generation POC. Until recorded PASS, the supported recovery is a fresh rebuild with accepted downtime |
-| 11 Report | Fill the venue record: topology, storage/headroom, read/write behavior, measured recovery times, objectives accepted or waived | Signed site record | A missing step is recorded as not run, never as pass |
-
-Steps 6-9 are destructive-adjacent and need explicit site authorization; this
-repository performs none of them.
+| Step | Do | It passes when |
+|---|---|---|
+| 1 Placement | `kubectl get pods -o wide -l app.kubernetes.io/name=qdrant` and `kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname`; write down peer, pod, worker and storage | Three workers, each in its own named failure domain (hypervisor, rack, storage array); different host names alone do not show that |
+| 2 Storage | Capacity and use of data and snapshots for each peer | Its own RWO block storage, not NFS, with room for one more generation |
+| 3 Copies | `scripts/verify_placement.py --production` with `QDRANT_URL` and the three `--peer-url`, for the live alias and for each pair before it goes live | Exit code 0 and a healthy verdict: 6 shards, 3 copies, 2 acknowledgements |
+| 4 Generations | Ingest into an empty alias, repeat it, restart its Job; then change one document and ingest again | The repeat and the restart change nothing; the update publishes a new generation and keeps the old; all peers have the same counts |
+| 5 Exact data | Compare ids, payloads and vectors of all peers; run the retrieval check through the alias | No difference, and retrieval within the accepted baseline |
+| 6 Writes | Write marked points with `wait=true`, also while one peer is stopped | Every acknowledged point is on all three peers later |
+| 7 Loss | Delete one pod or drain its worker, never its storage; measure when search works again | Within the agreed time (aim: 60 seconds), and `--allow-degraded` says `degraded` |
+| 8 Return | Bring it back, then repeat step 5, one search and one ingest | Healthy in the agreed time (aim: 180 seconds for a small corpus), and no difference |
+| 9 Maintenance | Move the peers one by one, with step 8 after each | No shard ever has fewer than two active copies |
+| 10 Replacement | Optional: a peer with empty storage, and a restore, each with step 5 | Until it passes, the way back is a new ingest, without service meanwhile |
+| 11 Report | Topology, storage, times, and what was accepted or waived | A step that was not run is written down as not run |
 
 <a id="sizing-note"></a>
 #### Sizing note and HA-scope decision
