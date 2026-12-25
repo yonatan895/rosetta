@@ -1047,6 +1047,8 @@ SB37 -> B37, X'0C4' -> 0C4), the question frame gets one extra line after the
 `Resolved system code: SAFB = AFB` (several pairs join with `; `). It carries
 only the query's own token and the normalized code, never chunk text, and is
 absent when every code is written as looked up. Decline wording is unchanged.
+A [step's name](retrieval.md#step-names) is no code and gets no pair (proposed 2026-12-24): `S010 = 010` told the model that a pasted
+job's step was an abend.
 The line still reads a reason code written `X'008'` as a completion code, which
 retrieval no longer filters on ([retrieval](retrieval.md#identifier-patterns));
 changing it changes prompt bytes and awaits the maintainer's decision.

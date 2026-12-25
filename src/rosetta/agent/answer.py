@@ -79,7 +79,7 @@ from rosetta.ports import (
     TokenUsage,
 )
 from rosetta.regexes import find_message_ids, find_system_codes
-from rosetta.retrieve.filters import parse_query
+from rosetta.retrieve.filters import parse_query, without_step_names
 from rosetta.retrieve.hebrew import (
     COMPARE_WORDS,
     DIFFERENCE_WORDS,
@@ -1998,6 +1998,7 @@ def _split_history_turns(history: list[ChatMessage]) -> list[list[ChatMessage]]:
 def resolved_code_note(query: str) -> str:
     """Question-frame line naming each system code whose retrieval form differs from the query
     token (`SAFB` as `AFB`); empty when none. Never contains chunk text."""
+    query = without_step_names(query)
     pairs: list[str] = []
     seen: set[str] = set()
     for code in find_system_codes(query):
