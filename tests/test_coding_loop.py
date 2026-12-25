@@ -117,10 +117,10 @@ class JclError(Exception):
 
 class Step:
     """What a program under test can reach: its DDs, and with the user's rights everything under the prefix. `dump` is what the system writes
-    to a dump data set of the step if the program ends abnormally."""
+    to a dump data set of the step if the program ends abnormally, and `messages` what Language Environment says in a step that has one for that."""
 
     def __init__(self, zos, path, argument, data, name="GO"):
-        self.zos, self.path, self.argument, self.data, self.name, self.dump = zos, path, argument, data, name, []
+        self.zos, self.path, self.argument, self.data, self.name, self.dump, self.messages = zos, path, argument, data, name, [], []
         self.numbers = [int(line) for line in data[f"{path}.IN"][1] if line]
         self.jcl = zos.jobs[-1]
 
@@ -263,8 +263,15 @@ def assembled(source, name):
     return [f"** ASMA057E Undefined operation code - {source[1]}", f"** ASMA435I Record 2 in {name} on volume: WORK01"] if bad else [], 8 if bad else 4
 
 
+def compiled(source, name):
+    """The same of the COBOL compiler."""
+    bad = source[1].startswith("REFUSED")
+    return ["0LineID  Message code  Message text", "      2  IGYPS0017-E   \"REFUSED\" begins in the wrong area."] if bad else [], 8 if bad else 4
+
+
 # By its program, what a step reads that makes a program ready, what it makes, and what it says.
-MAKERS = {"ASMA90": ("SYSIN", "SYSLIN", assembled), "IEWBLINK": ("SYSLIN", "SYSLMOD", lambda source, name: ([], 4))}
+MAKERS = {"ASMA90": ("SYSIN", "SYSLIN", assembled), "IGYCRCTL": ("SYSIN", "SYSLIN", compiled),
+          "IEWBLINK": ("SYSLIN", "SYSLMOD", lambda source, name: ([], 4))}
 
 
 class Mainframe(Zos):
@@ -341,7 +348,7 @@ class Mainframe(Zos):
                 job.over("IEF272I", name, "STEP WAS NOT EXECUTED.")
                 continue
             for ddname, dd in dds.items():
-                if dd.name and (dd.name in data or dd.name.startswith("SYS1.")) == dd.new:
+                if dd.name and (dd.name in data or dd.name.startswith(("SYS1.", "CEE."))) == dd.new:
                     job.log.append(f"IEF253I {job.name} {name} {ddname} - DUPLICATE NAME" if dd.new else f"IEF212I {job.name} {name} {ddname} - DATA SET NOT FOUND")
                     job.over("IEF272I", name, "STEP WAS NOT EXECUTED.")
                     raise JclError
@@ -353,6 +360,8 @@ class Mainframe(Zos):
                 step = Step(self, path, argument, data, " ".join(reversed(known.split())))
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)|$", operands)[1]))
                 code = PROGRAMS[tested](step)
+                if "CEEOPTS" in dds:
+                    data[dds["SYSOUT"].name] = ("WORK01", step.messages)
                 if isinstance(code, int):
                     codes[name] = code
                     job.tell(known, code)
@@ -1480,7 +1489,7 @@ def in_jcl(name):
 
 # How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
 WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "hlasm": (lambda name: ("* HLASM", name), "REFUSED"), "jcl": (in_jcl, "REFUSED"),
-           "made": (lambda name: ("* MADE", name), "REFUSED")}
+           "cobol": (lambda name: ("      * COBOL", name), "REFUSED"), "made": (lambda name: ("* MADE", name), "REFUSED")}
 # What a language says first of an end, by the return code: MADE of one that was not good, JCL of every one.
 SAYS = {("made", 3): "{code} IN {name}", ("made", None): "{code} IN {name}", ("jcl", 0): "Every step ended with 0.",
         ("jcl", 3): "ONLY: return code 3", ("jcl", None): "ONLY: abnormal end, code S322"}
@@ -1515,8 +1524,10 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
             run = replace(run, **another[proof])
         found = at.look(run, trial) or Evidence(None)
     assert (found.ran, found.return_code, len(found.output)) == (ran, ANOTHER_CODE if code == 3 and proof is DataSetMarks else code, lines)
+    made_there = [step for job in zos.spool.values() for step in language(spoken).makes if any(f" {step} - STEP WAS EXECUTED" in line for line in job.log)]
+    assert ran is not Ran.ELSEWHERE or not made_there
     says = SAYS.get((spoken, code)) if ran in (Ran.ENDED, Ran.ABNORMAL) else None
-    told = ran is Ran.REFUSED or spoken == "hlasm" and ran is Ran.ABNORMAL  # why it has no dump
+    told = ran is Ran.REFUSED or spoken in ("hlasm", "cobol") and ran is Ran.ABNORMAL  # why it has no dump, or no message
     assert found.said[:1] == (says.format(code=found.return_code, name=name),) if says else bool(found.said) is told
 
 

@@ -61,6 +61,7 @@ def job_system(text: str, config: FTPConfig, breaker: LogonBreaker, sessions: Se
             prefix=held["prefix"], volume=held["volume"], job_prefix=held["job_prefix"],
             job_statement=JobStatement.parse(held["job_card"]), results=held["results"], code_page=held["code_page"],
             macro_libraries=tuple(held["macro_libraries"]), step_libraries=tuple(held["step_libraries"]),
+            call_libraries=tuple(held["call_libraries"]),
             volume_hints=held["volume_hints"], max_kept=held["max_kept"])
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("MCP_JOBS is not the jobs block that the deployment renders") from exc

@@ -4503,3 +4503,10 @@ Nothing is removed from the extension surface.
 - It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write COBOL programs too, off by default (proposed 2026-12-25)
+
+- With `cobol` in `languages` a user writes "new cobol program on SYST". Each version is compiled, bound and run, and corrected by the messages of the compiler or of Language Environment.
+- New in `jobs`: `call_libraries`, where the binder finds what such a program calls. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
