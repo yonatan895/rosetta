@@ -2285,9 +2285,9 @@ class PassageModel:
 
 def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_path: Path) -> None:
     """Generated corpora (64 passages, 32 texts), one usable question in ten, the real
-    sampler, prompts and filters, a model whose verdict is fixed per passage. Under the rule this
-    replaces (the same 20 passages every night) a corpus whose first 20 hold none would never
-    open its first comparison: each of these does, as soon as a night's 20 hold a usable one."""
+    sampler, prompts and filters, a model whose verdict is fixed per passage. The first night's 20
+    passages hold nothing usable here, so with the same 20 every night none of these would ever
+    open its first comparison: each does, as soon as a night's 20 hold a usable one."""
     from rosetta.eval import gold_candidates as gc
     from tests.test_gold_candidates import ReaderDouble, _grid
 
@@ -2297,7 +2297,8 @@ def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_pat
         model, text = PassageModel(f"0.1-{corpus}", 0.1), {p.id: p.payload["text"] for p in client.points}
         ids = gc.scan_identities(client, "c")  # type: ignore[arg-type]
         classes = [c for c in gc.TARGET_CLASSES if any(gc.eligible_classes(p, [c]) for p in ids)]
-        first = gc.stratified_sample(ids, count=sn.REHEARSAL_PASSAGES, classes=classes, seed=0)
+        first = gc.stratified_sample(ids, count=sn.REHEARSAL_PASSAGES, classes=classes,
+                                     seed=sn.rehearsal_seed(job(0)))
         if any(model.usable(text[s.point.chunk_id]) for s in first) or not any(map(model.usable, text.values())):
             continue
         root, world = tmp_path / f"c{corpus}", World()
@@ -2311,8 +2312,8 @@ def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_pat
         else:
             raise AssertionError(f"corpus {corpus} opened no comparison")
         if len(opened) == 4:
-            return
-    raise AssertionError(f"only {len(opened)} corpora whose first 20 passages hold nothing usable")
+            break
+    assert len(opened) == 4 and all(opened), opened       # never on the first night
 
 
 # ---- the real seams' own code, with doubles behind them ---------------------------------------
