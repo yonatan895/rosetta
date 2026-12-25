@@ -1278,7 +1278,7 @@ that is still without its entry. The stored bytes and the rules version have no 
 <a id="script-requests"></a>
 ## 7i. A request for a script (default off)
 
-(proposed 2026-12-24) With `ANSWER_SCRIPT_PLACES_ENABLED` the [answer path](agent.md#script-places) passes `names_in_text` to `async_search`
+(accepted 2026-12-25) With `ANSWER_SCRIPT_PLACES_ENABLED` the [answer path](agent.md#script-places) passes `names_in_text` to `async_search`
 for a request to write a new script. "Copy it as in STEP01, the last run ended with S0C4" names what the script works with, not a page
 to look up. So the identifiers set no filter, the weights are those of a sentence (§4), no chunk is preferred because it carries one, and
 `query_kind` is `nl`. The words stay in both legs, a caller's product and version still filter, and a message number's own

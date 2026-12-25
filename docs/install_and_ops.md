@@ -1224,7 +1224,7 @@ Rules for the three converted sources:
   depth they are read from the text and can change with it. Keep the vendor
   markers `ibm`, `bmc`, `ca-`, `broadcom`, `precisely` and `red-hat` out of
   folder and file names below the root: they set the vendor label.
-- <a id="approved-scripts"></a>**Approved scripts** (proposed 2026-12-24): one Markdown document for each script, in
+- <a id="approved-scripts"></a>**Approved scripts** (accepted 2026-12-25): one Markdown document for each script, in
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` or `site/scripts-c/<date>/`. The title says
   what the script does, in the words that a request would use; one `##` heading in other words and the script in a fenced block follow. Keep the
   document within 12,000 characters (145 lines of 80 columns): a longer one is found by a question but never placed first. Use

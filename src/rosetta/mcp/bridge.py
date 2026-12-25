@@ -160,7 +160,7 @@ NOT_IN_CODE_PAGE_MESSAGE = (
     "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
-JOB_FILTERS_MESSAGE = (  # with `jes_unavailable` (proposed 2026-12-24)
+JOB_FILTERS_MESSAGE = (  # with `jes_unavailable` (accepted 2026-12-25)
     "the z/OS server did not confirm the job filters (owner, name, status) of this request, "
     "so it is not known whether the job exists")
 
@@ -184,7 +184,7 @@ LISTING_NO_DATES_LINE = (
     "Members are listed by name."
 )
 LISTING_EMPTY_LINE = "No member matches."
-# Instead of it when lines could not be read or the reading stopped (proposed 2026-12-24).
+# Instead of it when lines could not be read or the reading stopped (accepted 2026-12-25).
 LISTING_NONE_SHOWN_LINE = "No matching member is shown."
 LISTING_LEFT_OUT_LINE = "Directory lines left out because they could not be read as members: {n}."
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
@@ -218,7 +218,7 @@ JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}
 JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
 )
-# (proposed 2026-12-24)
+# (accepted 2026-12-25)
 JOBS_FILTERS_LINE = "This list may be incomplete, because z/OS did not confirm the filter: {names}."
 COMPLETION_AS_LISTED = "completion as listed: "
 CLASS_OR_COMPLETION_AS_LISTED = "class or completion as listed: "

@@ -115,7 +115,7 @@ _BESIDE: Final = (  # a word between the thing and the language: none that opens
 _IS_KIND: Final = (  # as a target: JCL, and REXX
     r"(?:(?P<JOB>(?i:(?:job ?)?steps?|jobs?|job ?streams?|procs?|(?:catalogu?ed|in-?stream) procedures?))|(?P<EXEC>(?i:execs?)))\b")
 _TURN: Final = _LEAD + r"(?:" + _YOU + r")?(?i:please )?"
-_SOURCE: Final = r"(?:(?P<source>[^\s,:]+" + _BESIDE + r"{0,8}?)[ ,]+|(?=(?i:in|as|to|into) ))"
+_SOURCE: Final = r"(?:[^\s,:]+" + _BESIDE + r"{0,8}?[ ,]+|(?=(?i:in|as|to|into) ))"
 # "To" before a bare word can be a verb ("to call C"), so a name behind it stands alone or after an article.
 _REMADE_RE: Final = re.compile(
     r"(?:" + _TURN + _AGAIN + r" |" + _WRITE + r"(?=(?i:this|that|these|it|the same|my|our|the)\b))" + _SOURCE
@@ -223,9 +223,9 @@ _HE_TARGET: Final = (
     + r"|[כל][-־ ]?(?:(?:שני|שלושה|כמה) )?(?:(?P<JOB>ג['׳]?וב(?:ים)?(?!\w)|(?i:jobs?|procs?)\b)|(?P<EXEC>(?i:execs?)\b)))"
     r"(?!" + _HE_OURS + r")")
 _HE_AGAIN: Final = (
-    _HE_LEAD + r"(?:[^\s,:]+ ){0,3}?(?:(?:ל|ת)?(?:המיר|תרגם|שכתב|הפוך)|המר|תמירי?|תתרגמי|תשכתבי|תהפכי|הפכי) (?P<source>[^\s,:]+(?: [^\s,:]+){0,6}?)[ ,]+")
+    _HE_LEAD + r"(?:[^\s,:]+ ){0,3}?(?:(?:ל|ת)?(?:המיר|תרגם|שכתב|הפוך)|המר|תמירי?|תתרגמי|תשכתבי|תהפכי|הפכי) [^\s,:]+(?: [^\s,:]+){0,6}?[ ,]+")
 _HE_REMADE_RE: Final = re.compile(
-    r"(?:" + _HE_AGAIN + r"|" + _HE_WRITE + r"(?P<written>את(?: [^\s,:]+){1,6}?)[ ,]+)" + _HE_TARGET)
+    r"(?:" + _HE_AGAIN + r"|" + _HE_WRITE + r"את(?: [^\s,:]+){1,6}?[ ,]+)" + _HE_TARGET)
 _HE_INTO_RE: Final = re.compile(_HE_AGAIN + r"[לכ][-־ ]?[א-ת]{2,}(?P<THING>)")
 _HE_HEADED_RE: Final = re.compile(_HE_LEAD + _HE_THING + r"(?= ?[:,]| בבקשה| ש[א-ת]{2,}| ל[א-ת]{3,})")
 _POLITE_RE: Final = re.compile(_LEAD + r"(?:" + _YOU + r"|(?i:would you mind) )")
@@ -233,7 +233,7 @@ _GREETS_RE: Final = re.compile(r"(?i)(?:hi|hello|hey|good (?:morning|evening)|de
 _HE_POLITE_RE: Final = re.compile(_HE_LEAD + r"(?:אפשר|תוכלי?|אתה יכול|את יכולה)(?!\w)")
 
 
-_KIND_LANGUAGES: Final = {"JOB": "JCL", "EXEC": "REXX", "THING": ""}
+_KIND_LANGUAGES: Final = {"JOB": "JCL", "EXEC": "REXX"}
 
 
 class Ordered(NamedTuple):
@@ -246,8 +246,7 @@ class Ordered(NamedTuple):
 
 
 class Existing(NamedTuple):
-    """Code that is there: the words that name it, and the language it is to be written in or, for a part of it,
-    the words of that part."""
+    """Code that is to get a new part: the words that name it, and those of the part."""
 
     words: str
     other: str
@@ -290,7 +289,7 @@ def ordered_thing(message: str, hebrew: bool = False) -> Ordered | None:
                  if (order := _ordered(sentence, number == 0, hebrew)) is not None), None)
 
 
-def _remade(sentence: str, hebrew: bool) -> Existing | None:
+def _remade(sentence: str, hebrew: bool) -> str | None:
     sentence = sentence.rstrip(".!?; ")
     match = _REMADE_RE.match(sentence) or (_HE_REMADE_RE.match(sentence) if hebrew else None)
     if match is not None and match.lastgroup == "C" and _LETTER_AFTER_RE.search(
@@ -300,13 +299,13 @@ def _remade(sentence: str, hebrew: bool) -> Existing | None:
         match = _INTO_RE.match(sentence) or (_HE_INTO_RE.match(sentence) if hebrew else None)
     if match is None:
         return None
-    of, words = match.lastgroup or "", match.groupdict()
-    return Existing(words.get("source") or words.get("written") or "", _KIND_LANGUAGES.get(of, of))
+    of = match.lastgroup or ""
+    return _KIND_LANGUAGES.get(of, of)
 
 
-def remade(message: str, hebrew: bool = False) -> Existing | None:
-    """The code that is to be written again and the language for it: "write this in REXX", "our exec as a C program".
-    The language is "" where the words do not say it: "into a program"."""
+def remade(message: str, hebrew: bool = False) -> str | None:
+    """The language that code which is there is to be written again in: "write this in REXX", "our exec as a C program".
+    THING where the words do not say it: "into a program"."""
     hebrew = hebrew and has_hebrew(message)
     return next((found for sentence in _sentences(message, hebrew) if (found := _remade(sentence, hebrew)) is not None), None)
 
@@ -356,7 +355,7 @@ def orders_a_script(message: str, hebrew: bool = False) -> bool:
     """Whether the message orders a script; False in doubt. 'hebrew': Hebrew words are read too."""
     hebrew = hebrew and has_hebrew(message)
     order: Ordered | None = None
-    again: Existing | None = None
+    again: str | None = None
     commanded = changes = False
     sentences = _sentences(message, hebrew)
     for number, sentence in enumerate(sentences):
@@ -364,7 +363,7 @@ def orders_a_script(message: str, hebrew: bool = False) -> bool:
         written = _remade(sentence, hebrew)
         if _asks(sentence, here is not None or written is not None, hebrew):
             return False
-        order, again = order or here, again or written or _part(sentence)
+        order, again = order or here, again or written or (_part(sentence) and "THING")
         # Never the order's own verb.
         commanded = commanded or _COMMAND_RE.search(here.rest if here else sentence) is not None
         changes = changes or _CHANGE_RE.match(sentence) is not None
@@ -375,7 +374,7 @@ def orders_a_script(message: str, hebrew: bool = False) -> bool:
     if order is not None and not _is_ours(order.thing, text):
         order = None
     if holds_code(message) and not reports and (
-            changes or (again is not None and again.other != "OTHER") or (order is not None and order.how == "asked")):
+            changes or again not in (None, "OTHER") or (order is not None and order.how == "asked")):
         return True  # the code below says what it must do
     if order is None:
         return False

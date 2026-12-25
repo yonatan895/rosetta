@@ -113,7 +113,7 @@
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
   - **Data set names by a pattern (accepted 2026-12-24, built):** `dataset_list`, sixth operation, off unless named in `ZOS_READ_ENABLED_TOOLS`; the first qualifier is written out ([amendment](#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)).
   - **Lines of a long data set (accepted 2026-12-24, built):** `dataset_lines`, off unless named in `ZOS_READ_ENABLED_TOOLS` ([amendment](#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
-  - **Several z/OS systems (proposed 2026-12-24, built, off by default):** one connector for each z/OS service user, from `ZOS_SYSTEMS_FILE` ([amendment](#amendment-proposed-2026-12-24-several-zos-systems)).
+  - **Several z/OS systems (accepted 2026-12-25, built, off by default):** one connector for each z/OS service user, from `ZOS_SYSTEMS_FILE` ([amendment](#amendment-proposed-2026-12-24-several-zos-systems)).
 
 ## Decision
 
@@ -193,7 +193,7 @@
      blank, so a word is the class only in the class column and when the rest of
      the row is understood with it; a word that the row does not settle is shown
      as class or completion.
-     *Proposed 2026-12-24, pending the maintainer:* z/OS refuses a job filter with
+     *Accepted 2026-12-25:* z/OS refuses a job filter with
      code 200 and keeps the old one. A filter is confirmed by the plain acceptance
      of its `SITE` or by the reply to `LIST`, which names the filters in force and
      decides when the two differ. Without all filters confirmed a job that was
@@ -541,7 +541,7 @@
      - `zos.dataset_read_ascii`: the read's bytes are translated text (no
        U+FFFD under `MCP_FTP_ENCODING`, no control bytes, at least 90%
        printable ASCII);
-     - `zos.jes_filters` (proposed 2026-12-24): whether the job filters were
+     - `zos.jes_filters` (accepted 2026-12-25): whether the job filters were
        confirmed; `settings` names the ones that were not;
      - `zos.jes_interface_level2`: the `LIST` header; `zos.jes_spool_mapping`:
        the listed `JESMSGLG` id returns a job log banner, not another DD's
@@ -904,7 +904,7 @@ above with no open point remaining. The maintainer accepted this record on
 
   | Risk | Bound |
   |---|---|
-  | A model, or text in a manual, proposes a name | a data set or library that the planner names must stand in the question or in text already read in the turn (`answer_tools.dataset_named`); proposed 2026-12-24, pending the maintainer: or in the list of earlier reads that the planner was shown, on the same system ([ADR-0017](0017-tool-directed-research.md) D1) |
+  | A model, or text in a manual, proposes a name | a data set or library that the planner names must stand in the question or in text already read in the turn (`answer_tools.dataset_named`); accepted 2026-12-25: or in the list of earlier reads that the planner was shown, on the same system ([ADR-0017](0017-tool-directed-research.md) D1) |
   | Repeated refusals suspend the shared user | `mcp/refused_names.py`: a refused name is not sent again for 10 minutes; after 4 refused names of one person or 12 of all in 15 minutes no new name is sent. Names read lately keep working |
   | The reply tells whether a data set exists | the server's one reply for "absent" and "not permitted" becomes one code, `not_readable`, with one text |
   | A read of a load library or an archived data set | the bridge reads the directory entry first in this mode, whatever `MCP_DATASET_ATTRIBUTES` says |
@@ -1072,7 +1072,7 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Amendment (proposed 2026-12-24): several z/OS systems
 
-- **Status:** proposed, pending the maintainer. It amends D3, D4, D9 and E3. What is built is off: without `ZOS_SYSTEMS_FILE` the render, every
+- **Status:** accepted by the maintainer 2026-12-25. It amends D3, D4, D9 and E3. What is built is off: without `ZOS_SYSTEMS_FILE` the render, every
   FTP command and every prompt are byte for byte as before.
 - **Context.** This record has one z/OS ID, one bridge and one address. A site with several systems has a user for each, and a name such as
   `SYS1.PARMLIB` is another data set on each. An answer that does not say where it read is then wrong without looking so.

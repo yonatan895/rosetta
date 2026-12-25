@@ -816,8 +816,13 @@ to merge.
 ### Required unit collection and shard union
 
 Native unit receipts use `ci_evidence.py` with the `unit` job's shard flags, not an arbitrary
-pytest command. `unit_evidence.run_shard` starts an independent collect-only
-pytest process over `tests`, then a fresh execution process. Both explicitly
+pytest command. `unit_evidence.run_shard` starts, side by side, an independent
+collect-only pytest process over `tests` and the fresh execution processes that
+share the shard (`--unit-processes`, one for each core of the runner) by the shard
+rule. Their records must show one tree and no test twice; they become one record
+and one JUnit file, so the consumer checks the same proof as for one process.
+A test that runs for four minutes ends its process, and the log names it and
+shows every stack. All processes explicitly
 load pinned pytest/AnyIO plus `tests.ci_shard`; ambient `PYTEST_ADDOPTS` and
 `PYTEST_PLUGINS` are refused and plugin auto-loading is disabled. Other plugin
 registrations are rejected. Local opt-in sharding without evidence keeps its

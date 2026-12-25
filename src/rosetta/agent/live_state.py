@@ -137,13 +137,13 @@ SYSTEM_PROMPT_ZOS_EXTENSION = (
     "something does not exist, that a list is complete, or how many there are; say that only a "
     "part was read.\n"
 )
-# After it where the site has several z/OS systems (proposed 2026-12-24).
+# After it where the site has several z/OS systems (accepted 2026-12-25).
 SYSTEM_PROMPT_SYSTEMS_EXTENSION = (
     "5. The word before the colon of a z/OS name is its system, as in SYSTEM:NAME. Say which system a "
     "statement is about. What was not found or not read on one system says nothing of another: say on "
     "which system it was not found, never that it does not exist.\n"
 )
-# Ends the line of a call that found nothing on a named system (proposed 2026-12-24).
+# Ends the line of a call that found nothing on a named system (accepted 2026-12-25).
 THERE_ONLY = " This holds for system {system} only."
 
 # fetch_live code -> (ADR-0003 outcome, fixed client text); unlisted codes read
