@@ -124,7 +124,7 @@ class Programs:
 
     def _closed(self, store: TaskStore, name: str) -> Answer | None:
         spoken = language(name)
-        return None if spoken.own in ("", store.proven(name)) else _say(texts.NOT_TRIED.format(title=spoken.title, system=self.system))
+        return None if store.proven(name, spoken.own) else _say(texts.NOT_TRIED.format(title=spoken.title, system=self.system))
 
     def _propose(self, store: TaskStore, owner: str, name: str, text: str) -> Answer:
         if closed := self._closed(store, name):
@@ -227,7 +227,7 @@ class Programs:
         second left, or when it could meet something of the one before."""
         until, lines, good, free = time.monotonic() + within_s, [], True, True
         with self._trying:
-            for one in sorted(self._runs.languages.values(), key=lambda one: not one.own):  # first those that wait for it
+            for one in sorted(self._runs.languages.values(), key=self._open):  # first those that wait for it
                 passed = True
                 for what, trial, ends in _tries(one):
                     told, fine = "not tried", False
@@ -243,6 +243,13 @@ class Programs:
                         passed = False
                 good = good and passed
         return lines, good
+
+    def _open(self, one: Language) -> bool:
+        """Whether programs are written in it. A store that fails keeps no language from its self-test, and `check` tells of it."""
+        try:
+            return self._opened().proven(one.name, one.own)
+        except Exception:  # noqa: BLE001 - as in `check`
+            return False
 
     def _tried(self, trial: Trial, ends: Ran, until: float) -> tuple[str, bool, bool]:
         """What to tell of the run, whether it was good, and whether another one with its id can follow and may end otherwise."""

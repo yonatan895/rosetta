@@ -17,6 +17,7 @@ import time
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -28,6 +29,7 @@ from rosetta.agent import job_orders, program_orders
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
 from rosetta.coding_loop.languages import KNOWN, language
+from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.prompt import for_tests
 from rosetta.config import new_http_client
 from rosetta.mcp.bridge import LogonBreaker
@@ -518,7 +520,7 @@ SITE4 = yaml.safe_load(LANGUAGE)["languages"]["site4"]
 
 
 @pytest.mark.parametrize("chat", [{"languages": ["site4"], "described": {"site4": SITE4}, "own": ["site4"]}], indirect=True)
-def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch):
+def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch, tmp_path):
     form, closed = MINE.replace("rexx", "site4"), texts.NOT_TRIED.format(title="Site/4", system="SYSA")
     for says, good, seen in (("WHAT IS THIS?", False, "so leave the language out of `languages`. It wrote: WHAT IS THIS?"),
                              ("ST4012E LINE 2 - WHAT?", True, (
@@ -532,6 +534,11 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
     with monkeypatch.context() as anew:  # described in other words, so what waits for a yes waits for the self-test again
         anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
         assert chat.says(agree) == closed
+    # When there is no time for all, one that waits for it does not come behind one that is open.
+    runs = SimpleNamespace(system=SimpleNamespace(name="SYSA"), languages={
+        "site4": KNOWN["site4"], "site5": replace(KNOWN["site4"], name="site5", title="Site/5")})
+    lines, _ = service.Programs(runs, None, tmp_path / "programs.sqlite3", Limits()).try_runs(0)
+    assert [line.partition(":")[0] for line in lines[::2]] == ["a run of a Site/5 program", "a run of a Site/4 program"]
     gateway.programs = ["for the self-tests"] * 2 + ["MISTAKE", "SUM"]
     chat.says(agree)
     done = chat.until("passes the 2 agreed tests")

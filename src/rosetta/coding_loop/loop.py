@@ -129,7 +129,7 @@ class Loop:
     def _speaks(self, task: Task) -> bool:
         """Whether this system has the language of the task, and one of the site's own as its self-test has passed with it."""
         spoken = self._runs.languages.get(task.agreement.language)
-        return spoken is not None and spoken.own in ("", self._work.proven(spoken.name))
+        return spoken is not None and self._work.proven(spoken.name, spoken.own)
 
     def _step(self, task: Task) -> None:
         if (run := task.open_run) is not None:

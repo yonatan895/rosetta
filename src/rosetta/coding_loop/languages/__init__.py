@@ -1,6 +1,6 @@
 """The languages in which programs can be written (ADR-0028). HLASM, JCL and Java need code of their own: each is a module here with a
-`LANGUAGE` and a file of steps. The others are files that only describe a language (`*.yaml` here), as a site can describe one of its own. The deploy reads them,
-and they come with the configuration of a system: `service.programs_of` puts them into `KNOWN`."""
+`LANGUAGE` and a file of steps. The others are files that only describe a language (`*.yaml` here), as a site can describe one of its own. The
+deploy reads them, and they come with the configuration of a system: `service.programs_of` puts them into `KNOWN`."""
 
 from __future__ import annotations
 

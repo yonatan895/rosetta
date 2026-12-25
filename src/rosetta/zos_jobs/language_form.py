@@ -42,8 +42,8 @@ _SHORT_RE = re.compile(r"[A-Z#$][A-Z0-9#$]{0,6}")
 _STATEMENT_RE = re.compile(r"//(\S*) +(EXEC|DD) +(\S.*)")
 _GOES_ON_RE = re.compile(r"// {1,13}(\S.*)")
 _OPERANDS_RE = re.compile(r"(?:[^\s']|'[^']*')*")
-_OF_THE_RUN_RE = re.compile(r"\bDSN=@WORK@\.@ID@\.([^,\s()]*)")
-_TEMPORARY_RE = re.compile(r"\bDSN=&&([^,\s()]*)")
+_OF_THE_RUN_RE = re.compile(r"\bDSN(?:AME)?=@WORK@\.@ID@\.([^,\s()]*)")
+_TEMPORARY_RE = re.compile(r"\bDSN(?:AME)?=&&([^,\s()]*)")
 _PART_RE = re.compile(rf"\[[^\]]+\]|{LINE}|.")
 _WHOLE_RE = re.compile(r"(?:[^\[\]{}]|\[[^\[\]{}]+\]|\{(?:[^\[\]{}]|\[[^\[\]{}]+\])+\})+")
 _MEANS = {"?": ".", "*": ".*?", " ": " +", "{": "(?:", "}": ")", LINE: "([0-9]+)"}
@@ -285,8 +285,10 @@ def _check_steps(held: Mapping[str, Any]) -> None:
             raise Mistake(place, "a tab or a character outside ASCII stands here", number)
         if not LONGEST.keys() >= set(_PLACE_RE.findall(line)) or "@" in _PLACE_RE.sub("", line):
             raise Mistake(place, f"an @ stands only around these names: {', '.join(LONGEST)}. {GO} has a line of its own", number)
-        if (long := len(_PLACE_RE.sub(lambda found: "X" * LONGEST[found[1]], line))) > LAST_COLUMN:
-            raise Mistake(place, f"with the longest names this line has {long} columns, and {LAST_COLUMN} are the most", number)
+        comma = re.fullmatch(r"//\S* +EXEC .*[^,]", line) is not None
+        if (long := comma + len(_PLACE_RE.sub(lambda found: "X" * LONGEST[found[1]], line))) > LAST_COLUMN:
+            raise Mistake(place, f"with the longest names{' and the comma before its COND' if comma else ''} this line has {long} columns, and "
+                                 f"{LAST_COLUMN} are the most", number)
         if re.search(r"\bSYSOUT=(?!\*)", line):
             raise Mistake(place, "SYSOUT must be *, so that MSGCLASS of the JOB statement is the only output class", number)
     names: list[str] = []
