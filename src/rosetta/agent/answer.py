@@ -167,7 +167,6 @@ class TruncatedStreamError(RuntimeError):
     def __init__(self, content_chunks: int = 0, reason: str = REASON_MISSING_DONE) -> None:
         detail = f" after {content_chunks} content chunks" if content_chunks else ""
         super().__init__(f"upstream completion incomplete ({reason}){detail}")
-        self.content_chunks = content_chunks
         self.reason = reason
 
 

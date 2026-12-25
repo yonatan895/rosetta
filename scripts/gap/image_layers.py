@@ -104,7 +104,6 @@ class ImagePlan:
 
     base_archive: Path
     base_manifest_digest: str
-    base_config_digest: str
     manifest_raw: bytes
     config_raw: bytes
     index_raw: bytes
@@ -613,7 +612,6 @@ def _assemble(base_archive: Path, base: _BaseImage, replaced: tuple[ReplacedLaye
     return ImagePlan(
         base_archive=base_archive,
         base_manifest_digest=_sha256(base.manifest_raw),
-        base_config_digest=_sha256(base.config_raw),
         manifest_raw=manifest_raw,
         config_raw=config_raw,
         index_raw=index_raw,
