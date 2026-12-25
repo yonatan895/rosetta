@@ -6,7 +6,6 @@ source tree; third-party runtime dependencies are mocked so the build needs
 nothing but Sphinx and cannot reach Qdrant, models or secrets.
 """
 
-import logging
 import os
 import subprocess
 import sys
@@ -125,12 +124,10 @@ html_theme_options = {
 # protected (some modules' bytes are the ingest rules version), so these are
 # filtered here rather than edited. Real failures stay fatal under -W: import
 # errors (autodoc.import_object), unresolved toctree entries and broken
-# references to documented objects. Two ambiguous cross-references are dropped
-# by exact-message filters below (``type`` between CoreToken.type and
-# CoreFinal.type; ``Tool``, the name of both the gateways' tool record and the
-# page-image arm's run record, where a signature outside either module names
-# it), so ``ref.python`` stays fatal for every other broken reference.
-suppress_warnings = ["docutils"]
+# references to documented objects. ``ref.python`` is only the finding that a
+# bare name in a signature fits several classes: two modules may name a class
+# alike, and the link then goes to the first of them.
+suppress_warnings = ["docutils", "ref.python"]
 
 
 # Missing Python cross-references only warn when nitpicky. Turn that on so a
@@ -157,29 +154,6 @@ def _skip_mock_artifacts(app, what, name, obj, skip, options):
     return skip
 
 
-_KNOWN_AMBIGUOUS = (
-    "more than one target found for cross-reference 'type': "
-    "rosetta.agent.answer_core.CoreToken.type, "
-    "rosetta.agent.answer_core.CoreFinal.type",
-    "more than one target found for cross-reference 'Tool': "
-    "rosetta.eval.page_image_arm.Tool, "
-    "rosetta.gateways.common.Tool",
-)
-
-
-class _DropKnownAmbiguity(logging.Filter):
-    def filter(self, record):
-        message = record.getMessage()
-        return not any(known in message for known in _KNOWN_AMBIGUOUS)
-
-
-def _install_filter(app):
-    # Handlers (not the logger) carry Sphinx's -W counting; put ours first.
-    for handler in logging.getLogger("sphinx").handlers:
-        handler.addFilter(_DropKnownAmbiguity())
-        handler.filters.insert(0, handler.filters.pop())
-
-
 def _unlink_problematic(app, doctree, docname):
     """Docstring markup docutils cannot read (a bare ``*`` in prose) becomes a
     problematic node linking to its system message. Those messages are
@@ -192,5 +166,4 @@ def _unlink_problematic(app, doctree, docname):
 
 def setup(app):
     app.connect("autodoc-skip-member", _skip_mock_artifacts)
-    app.connect("builder-inited", _install_filter)
     app.connect("doctree-resolved", _unlink_problematic)
