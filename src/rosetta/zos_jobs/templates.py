@@ -18,7 +18,7 @@ TEMPLATE_DIR = Path(__file__).with_name("templates")
 
 _DSN = rf"(?=.{{1,44}}\Z){MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+"
 _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
-    "ID": r"J[0-9A-Z]{7}",
+    "ID": r"J[0-9][0-9A-Z][A-Z][0-9A-Z]{4}",
     "WORK": _DSN,
     "VOL": r"[A-Z0-9#$@]{1,6}",
     "LIBRARY": _DSN,

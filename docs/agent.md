@@ -4614,7 +4614,7 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 | `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job. The code block is needed: source pasted without one is refused |
 | `assemble that on SYST`, `assemble block 2 on SYST` | the code block of the last answer, byte for byte; with several the user is asked which |
 | `disassemble member X of library Y.Z on SYST`, also `section S` | one job |
-| `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, with `page 2` | reads what the job left. `that job` instead of the id is the last one of this chat |
+| `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, with `page 2` | reads what the job left. `that job` instead of the id is the last one of this chat. An id has a digit in second place (`J3SAK7Q2`); `JOBTEST1` is a job's name |
 | `jobs on SYST` | the jobs that this service keeps there: id, kind, time, state and, with results on the spool, job number |
 | `delete ID` | deletes what the job left; the id must be written out |
 
@@ -4626,7 +4626,7 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 - **No default system.** An order without a system is answered with the question which one, also when only one is permitted. For an id it is the system that this chat named with it,
   else the only permitted one.
 - **Who.** The signed [group statement](#tool-groups) is checked at every order and every reading against the groups of the block. Everybody it permits sees every job there. Others read that jobs are not open to
-  them. Only a streaming question from the docs Pipe, without images, can be an order.
+  them when they order an assembly or a disassembly; what else they write, also with an id, is a question like any other. Only a streaming question from the docs Pipe, without images, can be an order.
 - **The answer** opens with the mark of a z/OS reading (`SYST:ID`), then the fixed sentence of the service, then listing or messages as data. No model writes any of it. A later
   question may have the model explain the messages. The rules for live readings hold: it is not in the feedback store, gets no [state of play](#state-of-play), and has an [age](#reading-age).
 - **All sessions in use.** Where the site limits the connector's [sessions](deploy.md#zos-jobs), an order or a reading that gets none in time sends nothing and says that all are in use.
