@@ -57,9 +57,8 @@ MODEL_KINDS: Final = frozenset({
 # The tool and retrieval calls: the first retrieval, a model-written or research search of the
 # manuals, the source tools of ADR-0017's table, and the optional retrieval stages.
 TOOL_NAMES: Final = frozenset({
-    "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
-    "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
-    "near_passages", "document_front", "read_whole", "splunk_explore", "dataset_list", "dataset_lines", "not_filed",
+    *TOOL_RESEARCH_TOOL_SOURCES, "retrieval", "identifier_lookups", "neighbour_expansion",
+    "near_passages", "document_front", "read_whole", "not_filed",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",
