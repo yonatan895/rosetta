@@ -4051,18 +4051,18 @@ variable: manifests, release values, the output of validate and deploy, and ever
   the model unchanged.
 - **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
-  scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
+  scripts, one script a document ([how to make them](install_and_ops.md#approved-scripts)). Without these folders only the manual
   example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
 - **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
   script may follow. Put only scripts on the shelf that a
   reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
-  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
-  comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
-  keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
+  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Make
+  the documents with the [tool](install_and_ops.md#approved-scripts) (proposed 2026-12-25): a script is sent only when its text is shown to
+  be that of the file you added. When a script
   that was found is not sent, the agent's log has one line,
   `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
-  for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
-  with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
+  for example. The check cannot say which of these it is, and it may be another. Make the document again with the tool, then
+  run an ordinary ingest. Scripts added before this release
   are checked in the same way.
 - **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
 - **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that

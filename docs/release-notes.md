@@ -4328,3 +4328,11 @@ Nothing is removed from the extension surface.
 - To go back, remove the key and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A tool makes the documents of approved scripts (proposed 2026-12-25)
+
+`python3 -m rosetta.tools.approved_scripts` makes the documents for the `scripts-` folders from your members; you write a title and a purpose
+for each ([steps](install_and_ops.md#approved-scripts)). It says `ready` or what to do, and points at lines that may show a user id or a
+password. It does not find every one: read each member first.
+
+Nothing is removed from the extension surface.
