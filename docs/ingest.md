@@ -748,408 +748,123 @@ Contract tests: `tests/test_classify_messages.py`, `tests/test_code_entries.py`;
 
 ## 4. Chunking (`chunk.py`)
 
-Section-outline chunking with per-statement code protection. Point id =
-`UUID5(NAMESPACE_URL, "source_rev|heading_path|page_start|ordinal")`
-where `source_rev` is `esc(normalize(vendor))|esc(normalize(product))|esc(normalize(version))|sha256`
-(`esc`: `\` → `\\`, then `|` → `\|`):
-same-form-number revisions mint disjoint point ids, so
-different revisions do not collide; same-revision writers still need coordination. The UUID5-of-key
-scheme never changes; the payload `doc_id` stays the printed family key
-for citations and filters.
+How a document becomes passages (chunks), which of its text is not stored, and what a passage says
+about itself. Every rule here decides stored text, so any change costs [a new embedding of the
+corpus](#rules-version). None is a setting.
 
-- Budgets: `SECTION_MAX_CHARS = 3500` with a 400-char overlap. No chunk
-  body passes `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` (3,902 chars:
-  an overlap seed, its separator and an item at the cap) on any input; the
-  property test in `tests/test_chunk_ibm_shape.py` holds every emission
-  path to it, and `tests/test_embed_budget.py` bounds the embedded string
-  from it (§2).
-- **Id-stability warning:** the ordinal resets per section and `page_start`
-  is a 0-based index, not the printed label. Renaming a heading, reordering
-  the TOC, or inserting a section re-IDs every later chunk in that section
-  (full re-embed; stale points are removed only via the revision delete in
-  §9). Relabeling a file (vendor/product/version) or changing its bytes
-  likewise re-IDs the whole document — that is the 361B migration churn,
-  a one-time event, not ongoing instability.
-- No TOC → windowed fallback sections (`fallback_sections`),
-  not one whole-document blob: a new section opens at a heading-like page
-  lead (numbered headings, Chapter/Appendix/Section leads) or every
-  `FALLBACK_MAX_PAGES = 10` pages, whichever comes first. Deterministic in
-  the input (same pages → same sections and ordinals).
-- Front matter: the limit is `max(2, int(0.15 * page_count))`. Always-skipped
-  sections (notices, trademarks, reader comments, bibliography, copyright,
-  index: the whole title, alone or after an appendix or chapter number) skip at any position; contents/figures/tables/summary-of-changes
-  skip only at or before the limit — a mid-book same-named section is kept
-  by design. A skipped heading drops pages only before the first kept
-  entry, where no kept section can absorb them, and only inside the limit;
-  after it the section before absorbs them.
-- Not stored of a PDF's text: running heads, feet and page numbers (section 3),
-  the skipped front-matter pages above, and a book's printed index. For the
-  index every condition must hold, and in doubt the text is stored:
-  - the outline has a heading `Index` (or one that rule skips and that ends in
-    `index`) with at least three letter headings (one letter, `Numerics`,
-    `Numbers`, `Symbols`, `Special characters`) right below it;
-  - the page prints the title directly above the first letter heading, once. A
-    column head `Index` in a table is not that line. When no such line is found,
-    that page stays whole with the section before it and the index starts on the
-    next page;
-  - at least a fifth of a page's lines name pages (`7`, `9, 12`, `xi`, `3-14`,
-    `alloc, 7`) or point to another entry (`See ...`). A page after the one of
-    the last letter heading must also begin with that letter and follow a page
-    of the index.
+### Chunk key
 
-  What is left out runs from the title line to the end of the last line that
-  names pages. All other text up to the next kept heading is stored under the
-  index's own heading path: notices, comment forms, an appendix without a
-  bookmark, on the index's last page (from the first sentence, or after more
-  than ten lines without a page) as well as on the pages after it. When a later
-  heading's title is printed above the index's, the page stays whole under that
-  heading. A document without an outline, an outline without the letter headings
-  and every text document keep their index text. Still lost is short text that
-  reads as index lines itself: a list of numbers without a sentence on the
-  index's last page, or a page of them that begins with the last letter.
-  Ingest logs one line per document with such pages,
-  `{"doc_id", "action": "index_pages_left_out", "pages", "first_page", "last_page"}`:
-  the number of PDF pages with text left out, all or part of it, and the first
-  and last of them, never the text. The run's `done` line has the total over
-  the documents it parsed, `index_pages_left_out`; carried and skipped documents
-  are not parsed and not counted.
-- Pages before the first kept entry: every page there that is
-  not under a named skip heading inside the front-matter limit is chunked
-  under the document title. That covers un-bookmarked covers, a partial or
-  late outline (one `Appendix A -> 5` bookmark used to store page 5 only),
-  pages under an empty-titled bookmark, and an outline whose entries are
-  all skipped (the document used to store nothing). Pages past the limit
-  are body even under a leading `Contents` or `Notices` bookmark.
-- Outline build: entries stable-sorted by page only (bookmarks sharing a page keep outline
-  order), a stack popping
-  deeper-or-equal levels, `heading_path` joined with `" > "`, each kept section
-  running to the next kept entry of any level (else end of doc); empty ranges
-  dropped. Skipped headings (empty, always-skipped, front-matter) produce no
-  section and never bound a kept section, so a skipped child cannot cut its
-  parent. Each page's text is therefore chunked once under the deepest
-  covering entry; ancestor text before the first child stays under the
-  ancestor, while a same-page parent's intro moves into the child's section.
-  Measured: deep-TOC manuals previously stored 31–64% byte-identical
-  duplicate chunks; the covered-page union is unchanged.
-- Same-page bookmarks (message manuals bookmark every message, several per
-  page): a page shared by kept entries is cut at each later entry's own
-  title line — the first line, after the previous cut, that equals the
-  bookmark title or starts with it followed by a space (whitespace-collapsed,
-  case-insensitive) — so each entry gets its own sub-page section, heading
-  path and citation. On a page without such a line, the place where
-  consecutive whole lines are together exactly the title counts (a long title
-  wraps), when it is the only such place and its first line has 20 characters
-  or more: the cells of a table heading are shorter. Only a bookmark whose title occurs once in the outline
-  cuts: message, command and macro names are entries, while recurring
-  subsection titles ("Restrictions", "Syntax", "Examples") stay with the
-  entry before them (cutting on them made tiny, byte-identical chunks). A piece folds
-  into the next entry when that entry is deeper (the parent-intro
-  rule above), when it holds only its own title line, or never splits at
-  all when any later title line is missing or out of order, or when two
-  pieces would share a heading path (one chunk key). Without page text
-  (`outline_sections(parsed)`), sections stay page-granular. Every byte of
-  the shared page lands in exactly one piece. The text above the first title
-  is the end of the section before it and stays in that section, which then
-  ends on this page, so a message's last lines are not stored and cited
-  under the next message. When a title skipped by name is printed above that
-  first title, the section before ends at the skipped one, and the text under
-  it stays with this page's first piece, unless that is a book's index. The
-  title must stand alone on its line or lines (an identifier's line may go on
-  after it). The page keeps its text whole from the top when the title is not
-  found, when the title is only the page's last line (the running foot repeats
-  it), when lines above it read as the title too, when the pages before it are
-  skipped, or when the section before it has the heading path of a piece of
-  this page (one chunk key). The cut between entries, measured on all 452 corpus
-  PDFs when it was introduced: message chunks titled by the single message they define
-  10/976 → 3,919/5,027, duplicate-text excess 276 → 274, chunks +19%, no
-  content lines lost, no chunk-key collisions.
-- Code regions (`detect_code_region`): JCL-dominant at 0.6 on left-stripped
-  lines (PDFs left-pad code), a `DD DATA/*` single-card override, REXX via a
-  `/* rexx` header, unbalanced `/*` vs `*/`, or a keyword
-  fallback — ≥2 line-initial REXX keywords plus an assignment or `;`, so
-  balanced samples without headers still detect while "Do not"/"If" prose
-  without code signals stays prose. The two headerless triggers (an
-  unbalanced `/*`, the keyword fallback) are vetoed for a paragraph that
-  reads as prose (`_reads_as_prose`): with closed comments, a comment
-  opened at a line start, any other `/*` and same-line literals removed, it
-  has a sentence break, at least 85% letters and blanks, no assignment line
-  and no mid-line statement `;`. The veto is off when two or more lines read
-  as code in any language (braces, a comment delimiter at a line edge, a
-  CLIST `&VAR`, a `//` card, `||`, `==`, `¬=`, or a line of six words or
-  fewer ending in `;`), so code inside prose stays line-atomic; a `/* REXX`
-  header is never vetoed. A vetoed paragraph moves whole, or is cut at line
-  ends when oversize, and takes a word-start overlap. Console via indent;
-  precedence JCL > REXX > console; empty input yields no region.
-- JCL splitting: `//`-cards open a statement, deeply-indented `//` lines
-  continue it; a bare `//` rejoins the next line when that line contains `=`
-  and no `/`. Non-card lines stay single-line units (a 20k-line SYSIN block
-  is never glued).
-- REXX splitting: `;` and line splits that skip nested `/* */` (TSO/E-safe),
-  honor quoted strings with `''` escapes, and follow `,` continuations;
-  an unterminated comment swallows to the end (fail-safe toward larger,
-  never split). A string literal ends at its line end, as REXX literals
-  cannot span lines, so a quote left open (an apostrophe in a word, common
-  in prose a keyword rule reads as REXX) splits at the line end instead of
-  swallowing the rest of the region.
-- Table regions (`detect_table_region`): column blocks per the
-  shared `classify.is_table_block` rule (one rule, one helper) that are NOT
-  code (JCL continuations carry wide indents that read as columns, so code
-  wins), and paragraphs of two or more bar rows (`classify.is_bar_block`),
-  which win over code (a cell may hold `/*` or `;`). A bar row alone in its
-  paragraph takes the column rule only and is otherwise chunked as any
-  paragraph, except that a code rule never cuts it. Rows are atomic like
-  code statements: overflow splits at row boundaries (one line is one row)
-  and the overlap backs off to whole rows. A row within `SECTION_MAX_CHARS`
-  is never split; a longer one is cut in order as a long line is (see
-  oversize statements below), since a whole row over the answer packing cap
-  could never be packed. Known limit: the bar-row rule also
-  takes bar text that is not a table (long ASCII boxes, in-stream records
-  delimited by bars, shell pipelines with a bar at a line's start and
-  end), typing it `table` and, for a run of two or more such lines,
-  carrying its first line as a header; no text is lost.
-- Table headers (`_table_headers`): a blank line ends a table; nothing
-  joins across paragraphs. Consecutive bar rows are one table whose header
-  is its first row; a row alone in its paragraph (the Word tool writes a
-  step table one row per paragraph) carries none. A column table's header
-  is its paragraph's first row when that row names two or more
-  `classify.TABLE_HEADINGS` cells (the row the PDF extractor admits a
-  table under). Any other table has none, and none is invented. A chunk
-  that opens inside a table with a header opens with that row, unless one
-  of its lines already is it; the overlap never opens a chunk with rows of
-  a table with a header that the chunk's own first item is not part of. The carried row takes the
-  next row's page, so pages and the chunk key stay the rows' own. When the
-  header and the overlap seed would pass
-  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS`, the seed goes. Each piece of
-  an oversize data row opens with its table's header when the two fit that
-  bound; otherwise the piece stands alone.
-- These are ingest rules, not site settings: they decide stored chunks, so a
-  change moves the rules version and every corpus re-embeds.
-- Mixed prose+JCL paragraphs (`_mixed_jcl_items`): runs of `//`
-  cards expand to atomic statements while prose runs stay blobs — but only
-  with ≥2 statement-starts, so one `//see`-style mention passes through
-  byte-identical.
-- Code-entry detection: a line that is exactly a completion code
-  (`0C4`, or `U4038` with its U prefix), followed within two lines by
-  description text rather than another bare code, opens a new atomic block.
-  This excludes index runs (consecutive bare codes). A block usually holds
-  several entries, so the payload records **every** entry the block carries,
-  not just the one it opens with — reading only the first line captured 16% of
-  the codes in a real system-codes manual and missed `0C4` entirely. A bare 3-hex
-  entry is a completion code, except in a section whose heading names wait
-  states, where it takes the `W`-prefix the query parser emits for it. The
-  operator spelling (`S0C4`) is deliberately **not** added to `text`: it would
-  shift every unit span and put a line in the cited text that the
-  manual does not contain. `system_codes` plus the prefilter carry the lookup.
-  Only a **code section** records codes: an outline section in
-  which some code line is directly followed by its `Explanation` label (read
-  across paragraph and page breaks). Within it every entry start counts,
-  including unlabelled sub-entries such as `0C4` inside the `0Cx` entry.
-  Index pages, code-to-module tables, return-code tables and other manuals'
-  numeric cells store `[]`. The same gate decides entry splitting: outside a
-  code section, code-shaped lines (a dump listing's `255`, a table value) do
-  not open atomic entries, so they chunk as ordinary prose or table rows. A
-  code entry longer than `SECTION_MAX_CHARS` is cut at line boundaries, with
-  the code line kept in the first piece: an entry is an explanation, not a
-  statement, and emitted whole a dump-listing "entry" overflowed the
-  4096-token embed window. A single line over the cap is cut as any long
-  line is (oversize statements below). A manual without the label stores no codes, and
-  those lookups take the NL path. The value is written to
-  the point payload on every upsert — indexing the field without writing it
-  leaves the index empty and every code query silently falling back.
-- SYSIN adjacency: data paragraphs following a `DD *`/`DD DATA`
-  card keep splitting between records across page/paragraph boundaries
-  (line-atomic units). The chain ends at sentence punctuation (data records
-  do not end lines with `.`/`?`/`!`/`:`; prose explanations do) or at a
-  code/table paragraph — a missed break only makes prose line-atomic (text
-  preserved), a   false break restores the status-quo slice.
-- Console blocks stay per-line atomic.
-- Joining: adjacent atomic items share one newline, else two, and the
-  first row of a bar-table paragraph keeps two, so two bar tables stay
-  parted; offsets tracked; prose-only joins stay byte-identical to the
-  legacy path.
-- Overlap: the next chunk restarts from the block's last 400 chars, taken
-  from the first word start at or after that tail's start (at most one
-  partial word, and the blanks after it, leave the overlap; a tail holding
-  no word start stays as it is), **unless** the tail's start lands inside an
-  atomic (code/table) item — then it backs off to whole trailing items,
-  possibly empty. A prose paragraph longer than
-  `SECTION_MAX_CHARS` (a page that extracts without blank lines, a member
-  read as prose) is cut after its last line end in the second half of each
-  window, else as a long line is (oversize statements, below), so no line is
-  cut in two where one ends there; its pieces store no unit spans. A last
-  piece shorter than the overlap (400) joins the piece before it (at most
-  3,899 chars) rather than standing alone as a fragment.
-- A block no longer than the overlap (400) before an item that does not fit
-  beside it is not stored alone and then again, whole, as the next block's
-  overlap: it takes the item instead (at most 400 + 2 + 3,500 = 3,902
-  chars), so its text is stored once. The rule applies only when the
-  overlap would in fact repeat the whole block: a small table before prose
-  is not carried into it (the overlap drops other tables' rows), so it keeps
-  its own chunk and type.
-- Oversize statements (`_cut_atomic`): a code statement longer than
-  `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
-  statement at card ends, a REXX statement at line ends), into pieces of at
-  most `SECTION_MAX_CHARS`; the overlap restarts after the last piece. Each
-  piece of a JCL statement after the first opens with a copy of the
-  statement's first card (`//STEPLIB DD`, `//STEP01 EXEC`), which names
-  what the cards continue, when that card is at most a quarter of the cap and
-  fits beside the piece's first line; that copy is the only repeated text.
-  Each piece stores one atomic unit span per line over its stripped text, the
-  carried card first, so packing keeps whole cards (past
-  `_MAX_STORED_SPANS` it redetects). A line longer than the cap (`_cut_line`:
-  a JCL card, a REXX literal, a console line, a SYSIN record, a code entry's
-  line, alone or inside a statement, and a table row) is cut in the second
-  half of each window, after its last run of blanks there, else after the
-  last of `, ; ) ( = |` there, else at the cap; its pieces are the line in
-  order and store no unit spans (a piece of a line is no whole unit).
-- Byte cap (`_cap_input_bytes`): after the blocks of a section are built,
-  a block whose dense embed input (header, title, heading path and body,
-  without the contextual prefix) would pass `EMBED_INPUT_MAX_BYTES` = 8,191
-  UTF-8 bytes once NFC normalized is cut into pieces that fit: in the second
-  half of the longest prefix that fits, after its last line end, else as a
-  long line is, never between a letter and its marks unless a run of marks
-  without a letter fills that half. Pieces keep the
-  block's pages and the parts of its unit spans they hold, and take the
-  next ordinals. It bites only on text of more than one byte a character
-  under long titles and headings (pointed Hebrew, presentation forms); no
-  chunk of the local manuals changes. Labels too long for any body (only
-  command-line labels are unbounded) leave the body whole: the dense input
-  goes to the embedding endpoint whole, as before this rule. The input bound
-  (`EMBED_MAX_INPUT_CHARS`, `embed_max_input_chars`, off by default)
-  refuses such a document before any embed call when it is set below the
-  input's length.
-- Paragraphs split on blank lines; empties dropped with page tracking. Each
-  block tracks its page span (min/max over composing items) and stores it as
-  physical PDF pages `page_start`/`page_end` (0-based, inclusive),
-  while the UUID pins the span start — the `doc|heading|page|ordinal` key
-  contract is unchanged. `page_label` is the printed-label range over every
-  touched page (`_page_label_range`): single, or `first–last` with an
-  en-dash, and **empty** whenever the printed labels cannot locate the whole
-  span — any page in the span unlabeled, or any page whose label does not
-  advance on the page before it. Advancing means the same
-  shape of digit, letter and separator runs, with the first differing run a
-  larger decimal number, one-case roman numeral or single letter (`1-12` →
-  `2-1`, `ix` → `x`, `A-9` → `B-1`). A repeated folio (`A-`, `A-`), a
-  restarted `/PageLabels` rule (`1,2,3,1,2,3` stored `2–1`, or `1–2` for
-  five pages) and a style change (`xii` → `1-1`) all store empty. A printed
-  label is never invented. Citations then fall back to the physical span (`p. PDF n` /
-  `p. PDF n–m`, see [retrieval §1](retrieval.md)). A `/PageLabels` tree whose
-  first rule starts after page 0 makes PyMuPDF's `get_label()` raise
-  `IndexError` on the earlier pages; extraction treats those labels as absent
-  (`ibm_pdf._page_label`) instead of failing the document; labels are one
-  bounded, sanitized line (§2). <a id="printed-page"></a>`printed_page` is the number
-  the pages themselves print, in the same single or range form, stored beside the label
-  and the PDF pages and never in their place: many PDFs label every page with its PDF number.
-  `chrome.printed_page_numbers` reads it before chrome stripping: a number of up to 4 digits
-  that starts or ends an edge line and lies as far from the page's place in the file as on at
-  least half of the document's pages (and at least 5). A page that does not show its own
-  number has none, a chunk has one only when all its pages do, and a document with two such
-  countings, roman folios or folios like `2-14` has none. A citation names it beside the PDF page
-  where the two differ ([both pages](retrieval.md#both-pages)). A rule prefix
-  written as a PDF hex string comes back verbatim (`<FEFF0033002D>1`) and is
-  decoded to the printed label (`3-1`): UTF-16BE after the `FEFF`
-  byte-order mark, or an even-length string that decodes to printable ASCII.
-  Any other `<…>` prefix is kept as printed, and undecodable UTF-16 is absent.
-- Per chunk, `classify` (§5) plus message/member extraction run and land in
-  the payload (§8). `message_ids` and `members` are read from the chunk's text
-  and, when the section is headed by an outline leaf (a PDF bookmark or a
-  Markdown heading of level 1 to 3, the deepest entry over the section) that
-  names exactly one identifier, from that leaf as well. So a converted member
-  library's chunk carries its member's name, and a message entry's later
-  chunks, which do not repeat the id, carry the entry's id. A leaf naming two
-  or more identifiers (a range such as `IEE messages (IEE400I - IEE699I)`, a
-  pair, a cross-reference) heads many entries and adds none. A chunk with no
-  outline leaf of its own in a text document (a plain-text file, or a Markdown
-  file's text before its first heading or without headings) takes the title
-  instead when the title is the file name (`ParsedDoc.title_from_name`, set
-  by `text_doc.py`: no leading level-1 heading) and names exactly one
-  identifier, so a member stored as its own text file
-  (`SITE-PARMLIB-IEASYS03.txt`) carries its name. As built, a name gives its
-  identifier when it holds exactly one, set off by non-word characters:
-  `SITE-PARMLIB-IEASYS03`, `SYS1.PARMLIB.IEASYS03` and `PROD.JCLLIB.IEASYS03` give
-  `IEASYS03` and `SITE-IEF450I` gives `IEF450I`. These give none: an
-  underscore-joined name (`SITE_PARMLIB_IEASYS03`: the underscore is a word
-  character, so no boundary sets the identifier off) and a name with a second
-  identifier-shaped part (`SITE-PARMLIB-IEASYS03.COMMND00`,
-  `SITE-IEASYS03-COMMND00`). A bare eight-character name (`IEASYS03.txt`) is
-  not ingested at all: ingest's file-name rule refuses a one-part name, which
-  cannot be a document id. When both exist, the chunk's
-  own outline leaf applies, else the file-name title. A file name is never cut
-  (a longer one is refused). No other name counts, as its owner stored it: a
-  parent heading, a PDF's title, a Markdown title taken from its first
-  heading, and a page's lead line that stands in for a heading in a PDF
-  without an outline add nothing, and neither does a title cut at the
-  200-character title bound (`ParsedDoc.toc_cut`, set where the title is
-  bounded), so a cut never stores half a range or a truncated identifier. A
-  chunk whose text continues an entry also carries that entry's identifier
-  (next bullet). Every identifier a chunk stores is therefore in its text, or
-  is the one identifier its own outline leaf, or else its text document's file
-  name, names, or is that of the entry its text continues. The patterns are the shared ones
-  ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)), with
-  a Hebrew letter also ending a word, so an identifier written straight after a Hebrew
-  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals, embedding inputs
-  and `chunk_type` do not depend on the lists.
-- Running entries (`entries.py`): a manual prints an entry's identifier once,
-  on its first line, and the parts that say what to do may start in a later
-  chunk, on another page or under the next page's heading. Such a chunk stores
-  the message id (`message_ids`) or completion code (`system_codes`) of the
-  entry running where its own new text starts; an overlap with the chunk before
-  continues nothing. A message entry starts at a line that begins with a message
-  id and is followed within 20 lines by the entry's opening label (`Explanation:`,
-  or `Reason:` in a document that uses that one more), in a section that lists at least
-  two of them and says what to do for one (a command's examples do not), or at
-  an outline title that names exactly one message id. A
-  completion-code entry starts at a code line directly followed by
-  `Explanation:` in a code section whose heading names abends, wait states or
-  completion, system or user codes; the members of a family (`0C4` in `0Cx`)
-  start at their own line and end at the family's next label. A reason code with an
-  explanation of its own (two or eight digits, or in a table headed `Code` and
-  `Explanation:`) stays part of the entry. An entry runs only in a PDF with an outline;
-  in a text document or without an outline nothing says where a list of entries ends.
-  An entry ends where the next begins, at any outline title, and wherever the
-  text may no longer be its own: a second opening label under a first line the
-  patterns do not read, a label that opens entries in other books (`Meaning:`, `Cause:`) or any
-  Hebrew label, the same advice label a second time, a line shaped like an identifier of any
-  family that no wording shows to be a cross-reference, any code line in a section of
-  completion codes, a line standing alone that reads as a heading, a page whose outline title is not
-  found on it, and a skipped page. Where the next entry's own first line or title does not close it, it
-  counts only up to its last label; where one does, only up to a line after that label that may be a heading
-  or another entry's first line. Beyond, no identifier is stored: a missing one costs a filter match, a wrong
-  one answers about another message. Entries whose labels carry no colon run
-  only under an outline title that names them, and of two identifiers that head
-  one entry on separate lines the last one runs.
+The point id is `UUID5(NAMESPACE_URL, "source_rev|heading_path|page_start|ordinal")`. `page_start`
+counts from 0, `ordinal` counts the passages of one section. This form never changes: it is why a
+rerun overwrites its points instead of adding new ones. A renamed heading, a moved bookmark or an
+inserted section gives new ids to the passages behind it in that section; a changed file or label
+gives new ones to the whole document.
 
-Contract tests: `tests/test_chunk_ibm_shape.py` (outline, detectors,
-splitters, section max), `tests/test_embed_budget.py`.
+### Sizes
+
+| Bound | Value | Why |
+|---|---|---|
+| `SECTION_MAX_CHARS` | 3,500 characters | Target of a passage. A statement or table row up to this length is never cut |
+| `SPLIT_OVERLAP_CHARS` | 400 characters | Repeated at the start of the next passage, from a word start, or as whole rows and statements |
+| Longest passage | 3,902 characters | Overlap, separator and one item at the target; the packing of prompts and the embedding request rely on it |
+| `EMBED_INPUT_MAX_BYTES` | 8,191 bytes of UTF-8 | Header, title, heading path and text together. Bites only in scripts with several bytes a character |
+
+### Sections, and what is not stored
+
+- **The outline cuts the document:** bookmarks of a PDF, headings of a Markdown file. The text of a
+  page goes once, to the deepest entry that covers it.
+- **Several bookmarks on one page** cut it at their printed title lines, so that each message or
+  command gets its own passage and citation. Titles that occur more than once, such as `Syntax` or
+  `Examples`, do not cut, because they would make many small equal passages. When a title is not
+  found on the page, the page stays whole.
+- **Without an outline** a section begins at a page that starts with a heading, and after 10 pages
+  at the latest.
+
+Not stored of a PDF:
+
+- running heads, feet and page numbers ([section 3](#3-chrome-stripping-chromepy));
+- sections titled Notices, Trademarks, Copyright, Bibliography, Index or Reader's comments, wherever
+  they stand;
+- Contents, Figures, Tables and Summary of changes within the first 15 % of the pages (at least 2);
+- a printed index, when the outline has an `Index` with at least three letter headings and its pages
+  read as index lines. In doubt the text is stored. Known loss: a short list on the last index page
+  that itself reads as index lines.
+
+Any other page before the first bookmark is stored under the title of the document.
+
+The log names a left-out index once per document:
+`{"doc_id","action":"index_pages_left_out","pages","first_page","last_page"}`. The `done` line sums
+`index_pages_left_out` over the documents parsed in this run.
+
+### Code and tables
+
+- Code is cut between statements, never within one: JCL between cards and their continuations, REXX
+  at a `;` or a line end outside comments and strings, console output and in-stream data between
+  lines. A paragraph that reads as sentences stays prose, whatever REXX words it holds.
+- A table is cut between rows, and a passage that begins inside one repeats its header row.
+- A statement or row over the target is cut at line ends, else at blanks. Every further piece of a
+  JCL statement repeats its first card, which says what the cards belong to.
+- The rule for a table is shared with [section 5](#5-classification-classifypy)
+  (`classify.is_table_block`, `is_bar_block`), so what is cut as a table is also typed as one. Known
+  limit: other text drawn with bars, such as a box, is typed `table` too; none of it is lost.
+
+### Completion codes
+
+- A passage stores every code it explains in `system_codes`, not only its first: `0C4` mostly stands
+  behind other codes in one passage.
+- Only a section counts where a line that is just a code is followed by `Explanation`. Indexes,
+  return codes and value tables store none. A manual without that label stores no codes, and a
+  question about one is then an ordinary search.
+- Three hex digits are a completion code, or a wait code with `W` under a heading on wait states.
+  The spelling that operators type (`S0C4`) never goes into `text`, because a citation shows what
+  the manual prints; the [question side](retrieval.md#appendix-a--identifier-patterns) translates
+  it.
+
+### Page numbers
+
+- `page_start` and `page_end` are pages of the PDF, from 0.
+- `page_label` is the label that the PDF gives its pages, single or as a range. It is empty when a
+  page has none or when the labels do not go up (`A-`, `A-`, or a count that begins again). A label
+  is never invented: the citation then names the PDF pages.
+- <a id="printed-page"></a>`printed_page` is the number that the pages themselves print. It stands
+  beside the label, because many PDFs label every page with its PDF number. It is stored only when a
+  number at the edge of the page keeps the same distance from the PDF page on at least half of the
+  pages, and at least 5. [Both pages](retrieval.md#both-pages) says how a citation shows it.
+
+### Identifiers of a passage
+
+`message_ids` and `members` come from the text, by the [patterns that the question side uses
+too](retrieval.md#appendix-a--identifier-patterns). Three more sources add what the text of a later
+passage does not repeat:
+
+- **The heading,** when it names exactly one identifier. So each passage of a converted library
+  member carries the member's name. A heading with a range or two ids adds none.
+- **The file name** of a text document without headings, when it names exactly one:
+  `SITE-PARMLIB-IEASYS03.txt` gives `IEASYS03`. An underscore does not separate, so
+  `SITE_PARMLIB_IEASYS03` gives none.
+- **The running entry** (`entries.py`), only in a PDF with an outline. A manual prints the id on the
+  first line of its entry; a passage that continues the entry stores the id or code too. Where the
+  end of an entry is in doubt nothing is stored: a missing id costs a filter match, a wrong one
+  answers about another message.
+
+These lists never change the text, an id, the embedded text or the `chunk_type`.
 
 ## 5. Classification (`classify.py`)
 
-Fixed vocabulary — `message` / `syntax` / `table` / `narrative`. Adding a
-value breaks the payload contract and the retrieval filters, so it is
-forbidden. Precedence is message > syntax > table > narrative.
+Which of four types a passage gets. `chunk_type` is `message`, `syntax`, `table` or `narrative`;
+search ranks and filters by it, and the four values are fixed
+([AGENTS.md](../AGENTS.md#hard-boundaries)). The first rule that fits decides:
 
-- `message`: a line-anchored id pattern matched against the first
-  `MESSAGE_SCAN_LINES = 6` non-blank lines (1-2 explanation
-  lines may sit above the id card). The pattern covers the `MSG_RE`
-  families — classic `XXXnnnY`, CICS `DFH` cards, IMS `DFS` codes with
-  optional severity, 4-letter prefixes; not the `IAT`, `CCN` and `HASP` ids
-  without one — but stays line-anchored, so a bare
-  mid-line mention never flips a chunk. Widening it further changes
-  `chunk_type` distribution — needs an eval, not a cleanup.
-- `syntax`: `"::="` anywhere, or ≥2 box-drawing lines, or ≥2 syntax-marker
-  lines, or a `<parm>` token anywhere.
-- `table`: fraction of columnish lines (2+-space-separated columns, or bar
-  rows `| a | b |`) ≥ 0.6 via `is_table_block` — the same helper `chunk.detect_table_region` uses
-  for atomic row splitting (one rule per concept). A JCL or REXX listing
-  (`chunk.detect_code_region` on the chunk's text, which `make_chunks` passes
-  in as `code`) is never typed `table` by the column rule: its column gaps
-  are continuation indents and aligned operands, and splitting already rules
-  that code wins over columns. A block of bar rows is still a table before
-  any code rule, and console-indented text keeps the column rule (an indented
-  table reads as console for splitting, and is a table).
-- Empty text → `narrative`.
+1. `message`: one of the first six lines with text begins with a message id. The pattern is narrower
+   than the one that finds ids anywhere, so that a mention in a sentence does not count; an id
+   without a severity letter, as in `IAT`, `HASP` and `CCN` messages, does not count either.
+2. `syntax`: `::=`, a `<parameter>`, or two lines of a box or railroad diagram.
+3. `table`: at least 60 % of the lines have columns (gaps of two or more blanks) or are bar rows. A
+   listing in JCL or REXX is none, since its gaps are indentation.
+4. `narrative`: everything else.
 
-Contract tests: `tests/test_classify_messages.py`.
+A wider rule moves passages between types, so measure search before and after
+([evaluation](eval.md)).
 
 ## 6. Contextual prefixes (`context.py`)
 
