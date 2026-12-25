@@ -949,9 +949,15 @@ def resolve_workers(requested: int | None, settings: Settings) -> int:
     return max(1, min(int(base), cap))
 
 
-# One INFO line per HTTP request: contextual ingest sends a request per chunk, so these stay
-# out of the worker's output; the embed diagnostics report requests by count and failure.
-_WORKER_QUIET_LOGGERS = ("httpx2",)
+# One INFO line per HTTP request: contextual ingest sends one per chunk, and the store's client
+# (httpx) several per document, so these stay out of the output of an ingest; the embed
+# diagnostics report requests by count and failure.
+_CLIENT_LOGGERS = ("httpx", "httpx2")
+
+
+def _quiet_request_lines(level: int) -> None:
+    for name in _CLIENT_LOGGERS:
+        logging.getLogger(name).setLevel(max(level, logging.WARNING))
 
 
 def _init_worker_logging(level: int) -> None:
@@ -961,8 +967,7 @@ def _init_worker_logging(level: int) -> None:
     (docs/ingest.md section 9, logs)."""
     configure_logging()
     logging.getLogger().setLevel(level)
-    for name in _WORKER_QUIET_LOGGERS:
-        logging.getLogger(name).setLevel(max(level, logging.WARNING))
+    _quiet_request_lines(level)
 
 
 def _load_worker_settings() -> Settings:
@@ -4067,6 +4072,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     configure_logging(args.log_level)
+    _quiet_request_lines(logging.getLogger().level)
     if changed := limits.startup_line("ingest", os.environ):
         log.info(changed)
     return run(

@@ -3251,7 +3251,7 @@ thread pool.
   diagnostics of section 7, therefore reaches the ingest output once, with the
   parent's envelope (`ts`, `level`, `logger`) and without the parent's
   trace ids (spans are parent-only). The HTTP client's one INFO line per
-  request (logger `httpx2`) is held at WARNING in workers: contextual ingest
+  request (loggers `httpx2` and, for the store, `httpx`) is held at WARNING in parent and workers: contextual ingest
   sends a request per chunk, and the `embed` lines already count requests and
   report failures. Worker volume therefore grows with embedding calls, not
   with chunks. Each record is one write of one line; a pipe keeps a write of
