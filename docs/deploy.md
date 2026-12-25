@@ -6027,487 +6027,253 @@ user, so two guards decide who reaches the team token; validate, deploy and rend
     the E4 premise record (step 1); the Team models' grants (step 9); and the Splunk procedure's
     TD8 acceptance and go-live item 6, which apply to each Team model.
 
-<a id="configuration-contract"></a>
 <a id="zos-read-deploy"></a>
 ## Read-only z/OS dataset reads: the FTP bridge (ADR-0012)
 
-The read-only FTP bridge serves the Docs-path z/OS reads that
-[ADR-0012](adr/0012-zos-dataset-read-pilot.md) approves for the pilot. The
-agent plans those reads and the Docs models stay tool-free
-([agent: source observations](agent.md#source-observations)). It is **off by
-default**: `ZOS_READ_ENABLED` in `airgap.env` (strict boolean,
-`zosRead.enabled`). With it off, none of the objects or settings below
-render, and every other object is byte-identical to a render without them.
-One owner validates the keys and refusals for `validate.sh`, `airgap:config
-check` and `map_values.py`: `model_config.zos_read_config`. The chart
-repeats the refusals for a direct `helm` render in
-`rosetta.zosReadEnabled` (`_helpers.tpl`).
+The bridge lets the Docs chat read named z/OS data sets, library members and job output, read-only
+([how an answer uses them](agent.md#source-observations)). It is off by default. The decision and its
+reasons are in [ADR-0012](adr/0012-zos-dataset-read-pilot.md).
 
-**What `ZOS_READ_ENABLED=true` renders** (`templates/zos-bridge.yaml`).
-- `Deployment/rag-mcp-ftp` (label `app: rag-mcp-ftp`, container `bridge`). It runs
-  `python3 -m rosetta.mcp --transport http --host 0.0.0.0 --port 8081`
-  on the **agent image**, so it adds no image and no pin, and `deploy.sh` checks
-  that its pod runs the verified agent digest (role `zos_bridge`). It has
-  `/healthz` probes and is hardened like the agent (`restricted-v2`, read-only
-  root, no service-account token, `/tmp` emptyDir). Replicas are fixed at 1
-  with `Recreate`, because the logon-failure breaker (D9) is per pod and
-  the site's security product permits the ID from the bridge's source address
-  ([below](#zos-source-address)). Environment: `MCP_FTP_HOST`,
-  `MCP_FTP_PORT`, `MCP_FTP_TRANSPORT_MODE`, `MCP_FTP_PLAIN_ACCEPTED` (plain
-  only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
-  `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
-  `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
-  lists, `MCP_DATASET_ATTRIBUTES` (only when `ZOS_READ_DATASET_ATTRIBUTES=true`),
-  `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM` (each only when its
-  `ZOS_FTP_*_FORM` key is set; see [name forms](#zos-name-forms)),
-  `MCP_FTP_MAX_SESSIONS` (only when `ZOS_FTP_MAX_SESSIONS` is above 0; see
-  [session cap](#zos-session-cap))
-  and `MCP_NODE_IP` (the node's address, from the downward API's
-  `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
-  (`zosRead.nodeNames`) the pod also gets a required node affinity on
-  `kubernetes.io/hostname` for exactly those names; empty (the default), no
-  affinity renders and the scheduler places the pod as before. The credentials are Secret references only: `MCP_FTP_USER` and
-  `MCP_FTP_PASSWORD` (keys `ftp-user` and `ftp-password`, the dedicated
-  READ-only ID, Secret `ZOS_READ_SECRET`) and `MCP_BRIDGE_AUTH_TOKEN` (key
-  `bridge-token` of its own Secret, `ZOS_BRIDGE_TOKEN_SECRET`). The chart
-  never renders `--mock` or `MCP_MOCK_DIR`.
-- `ConfigMap/rag-mcp-ftp` (ftps only): the site CA (`ZOS_FTP_CA_FILE`'s
-  content), mounted read-only at `/etc/rosetta/mcp-ftp`. A change rolls the pod.
-- `Service/rag-mcp-ftp`: ClusterIP on 8081. There is no Route.
-- `NetworkPolicy/rag-mcp-ftp`, rendered whenever the bridge is. Ingress comes
-  only from agent pods (`app: rag-agent`) on 8081, and callers also present the
-  bearer (D4). Egress goes only to cluster DNS and `ZOS_FTP_HOST_IP`/32 on
-  `ZOS_FTP_PORT` (default 21) and `ZOS_FTP_PASSIVE_PORTS`. It needs an
-  enforcing CNI.
-- Open WebUI (when on) gets `RAG_ZOS_AUDIT_TAG=true` and `RAG_ZOS_AUDIT_KEY`
-  from `ZOS_READ_AUDIT_SECRET` / `ZOS_READ_AUDIT_SECRET_KEY` (default `audit-key`)
-  by Secret reference. This holds exactly when the agent's reads are on, dry
-  run included. The docs Pipe then adds a keyed, non-authorizing audit tag of
-  the Open WebUI user id to every agent call (ADR-0012 D3(d); the Pipe side is
-  `files/openwebui/docs_pipe.py`). The key is
-  printable ASCII only, hex or base64 of at least 32 random bytes (site
-  procedure, step 2). The Pipe refuses a shorter key and then answers nothing;
-  so do raw binary bytes. `RAG_ZOS_AUDIT_TAG` is always the exact string `true`;
-  no value or setting renders it otherwise.
-  **Reads need a release whose docs Pipe carries the audit tag.** With
-  Open WebUI on, the chart refuses reads unless the Pipe it ships
-  (`files/openwebui/docs_pipe.py`) contains the string literal
-  `"RAG_ZOS_AUDIT_TAG"` that the audit tag code defines; without that code the Pipe would
-  ignore both variables and the reads would be unattributed.
-- The Pipe secret, in a Secret of its own (`ZOS_READ_PIPE_SECRET`,
-  `zosRead.pipeSecret.secretName`, data key `pipe-secret`): Open WebUI (when
-  on) gets it as `RAG_ZOS_PIPE_SECRET` and the agent as
-  `ZOWE_MCP_PIPE_SECRET`, both by Secret reference to the same key. The Pipe
-  sends it on each agent call; the agent plans a read (live or dry run) only
-  for a request that carries it, and any other request is answered exactly
-  as with reads off. The value is at least 32 characters, each
-  `A-Z a-z 0-9 _ -`, like the bridge bearer. Its readers are the two pods, the
-  readers of the Secret and Open WebUI admins (Functions run code).
-- The agent gets `ZOWE_MCP_ENABLED=true`,
-  `ZOWE_MCP_BASE_URL=http://rag-mcp-ftp:8081`, `ZOWE_MCP_AUTH_TOKEN` (the same
-  `bridge-token` reference, from `ZOS_BRIDGE_TOKEN_SECRET`), `ZOWE_MCP_PIPE_SECRET`
-  (above) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
-  never references the Secret that holds the z/OS ID.
-- The chart does **not** render the `EgressIP` (`k8s.ovn.org/v1`, cluster
-  scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
-  `app: rag-mcp-ftp`, and the site binds the ID to that address in its
-  security product (D4, D8(b); RACF example: a terminal alias). The label is
-  part of that site contract.
+`ZOS_READ_ENABLED=true` deploys one pod, `rag-mcp-ftp`, on the agent image, so it needs no further image. Only agent
+pods reach it (Service `rag-mcp-ftp`, port 8081, no Route); it reaches only DNS and `ZOS_FTP_HOST_IP`. It contacts
+z/OS only when a question needs a read, never at start. Who may read is [`ZOS_TOOL_GROUPS`](#tool-groups). For
+several z/OS systems, use the [systems file](#systems-file).
 
-<a id="zos-session-cap"></a>
-**Session cap (`ZOS_FTP_MAX_SESSIONS`, off by default).** The bridge logs on
-as one ID for every chat user and opens one FTP session for each call it runs,
-as many at once as it has worker threads. For a site whose FTP server limits
-the sessions of one user, `ZOS_FTP_MAX_SESSIONS=N` (`zosRead.ftp.maxSessions`,
-1 to 32; the pod gets `MCP_FTP_MAX_SESSIONS`) makes the serving bridge process
-hold at most N FTP sessions open at any instant. Unset or 0, nothing renders,
-the bridge keeps no limit and no request, answer or log line changes.
+| Key in `airgap.env` | Default | What it does |
+|---|---|---|
+| `ZOS_READ_ENABLED` | `false` | `true` deploys the bridge; [switching it off](#zos-read-off) |
+| `ZOS_READ_DRY_RUN` | `false` | `true`: the agent plans and logs each read and never calls the bridge; the probes still work. For the first set-up |
+| `ZOS_READ_SECRET` | required | Secret with `ftp-user` and `ftp-password` of a z/OS user that can only read |
+| `ZOS_BRIDGE_TOKEN_SECRET` | required | Secret with `bridge-token`, which agent pods show the bridge: at least 32 of A-Z a-z 0-9 `_` `-` |
+| `ZOS_READ_PIPE_SECRET` | required | Secret with `pipe-secret`, same form, no newline. The docs Pipe sends it; a question without it reads nothing |
+| `ZOS_READ_AUDIT_SECRET`, `ZOS_READ_AUDIT_SECRET_KEY` | required with Open WebUI; `audit-key` | Secret that marks each question in the agent's log with a tag of the person who asked: printable text of at least 32 characters, such as hex. With a shorter or binary value the docs Pipe answers nothing |
+| `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP`, `ZOS_FTP_PORT` | host required; port 21 | The server and the one IPv4 address that the network rule admits; the address may be left out when the host is one |
+| `ZOS_FTP_PASSIVE_PORTS` | required | FIRST-LAST, the `PASSIVEDATAPORTS` of the server's FTP.DATA |
+| `ZOS_FTP_TRANSPORT_MODE` | required | `ftps` (certificate checked, all encrypted) or `plain`, which sends password and text in the clear and needs `ZOS_FTP_PLAIN_ACCEPTED=true`, the security owner's written acceptance. No fallback between them |
+| `ZOS_FTP_CA_FILE` | with `ftps` | PEM file of the authority that signed the server's certificate |
+| `ZOS_FTP_ENCODING` | `latin-1` | The code page in which the server sends text; take it from the site probe |
+| `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), and `job_status`, `jes_spool_read` once the site has recorded the guards for job output that ADR-0012 D4 asks for |
+| `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` | empty: nothing | [Which names may be read](#zos-no-lists) |
+| `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets that are not on disk. Try one read after the deploy: an entry in a form the bridge does not know refuses the read too |
+| `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
+| `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
+| `ZOS_FTP_MAX_SESSIONS` | 0: no limit | [Sessions at once](#zos-session-cap) |
+| `ZOS_BRIDGE_CPU_REQUEST`, `_MEMORY_REQUEST`, `_CPU_LIMIT`, `_MEMORY_LIMIT` | 50m, 128Mi, 500m, 512Mi | Resources of the pod |
 
-- **A session** is one control connection with the data connection of its
-  current transfer. A call takes a slot after the policy check and before its
-  connection is opened, and gives it back once `QUIT` was tried and the
-  socket is closed: after a read, a refused logon, a failed transfer, and a
-  `QUIT` that got no answer alike. Every tool call is counted, the spool
-  stream and the extra commands of a name form `auto` included (they run on
-  the call's own session).
-- **The wait.** A call that finds no slot waits in the bridge, in the order
-  calls reach the cap, until `MCP_FTP_TIMEOUT_S` (15 s, or a longer `ZOWE_MCP_TIMEOUT_S`) after its request
-  arrived. Time queued for a worker thread counts, and the wait for the logon
-  slot (D9) takes what is left of the same deadline, so a call opens its
-  connection within one FTP timeout of arriving or not at all. A call out of
-  time opens nothing and is answered `timeout`, the code of a slow FTP step.
-  Unless the FTP timeout is set by hand, both equal `ZOWE_MCP_TIMEOUT_S`, so
-  the agent's own client mostly gives up at the same instant, before it
-  reads that answer, and records `timeout` too: whichever ends first, the turn
-  states that the z/OS bridge timed out. So does a call the bridge's
-  [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
-  `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
-  step (connect, each reply, each data read) waits up to the FTP
-  timeout, and the whole call ends at its call deadline; `QUIT`, and the `ABOR` of a read
-  stopped at a cap, have 1 s in all each (`ftp_backend.QUIT_WAIT_S`), and the spool stream has
-  shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
-  `MCP_FTP_SPOOL_STREAM_MAX_BYTES`). A server that stops answering in a
-  transfer keeps a slot for up to one FTP timeout and a second after its last byte (the
-  data wait, then the `QUIT` wait) or until the call deadline, whichever
-  comes first; one that keeps sending a byte now and then keeps it until the
-  call deadline (in its logon's `PASS` reply, until one FTP timeout after the
-  deadline), no longer. N such sessions make every other call answer
-  `timeout` until they end: with a cap, a stalled server costs waiting calls
-  instead of sessions.
-- **A caller that left.** The agent gives up at its own timeout
-  (`ZOWE_MCP_TIMEOUT_S`, 15 s) and closes its request. Under the cap the
-  bridge sees that: a waiting call whose caller is gone is woken, leaves the
-  line and opens no session, and the check is repeated right before the
-  connection is opened. A call already in its session finishes it, by its
-  call deadline at the latest.
-- **Threads.** A waiting call holds one of the bridge's worker threads (32 at
-  most, fewer where the process sees fewer than 28 CPUs). When all are held,
-  further calls queue for a thread under the same deadline. `/healthz` uses no
-  worker thread and answers as before; a call's `mcp tools/call` line is
-  written when it gets its thread, before it waits for a slot.
-- **What it bounds.** The cap bounds the connections the BRIDGE holds open (for
-  at most each call's deadline; a call cut while the reply to its logon's `PASS`
-  is awaited holds its session and its slot up to one FTP timeout longer, the
-  one cost of counting a refused logon that arrives late), not
-  what a stalled FTP server still counts as logged on after the bridge closed
-  its side. A healthy server may also count a closed session for a moment
-  after the bridge opened the next one. The bound is per bridge process. The
-  chart runs one (`replicas: 1`, `Recreate`, one process), and a rollout
-  ends the old pod before it starts the new one; a pod that was deleted,
-  evicted or cut off with its node may still be ending while its replacement
-  starts. `--site-probe` and `--probe` are processes of their own, one
-  connection each, outside the count; so is anything else that logs on with
-  the same ID.
-- **Sizing.** Take the server's limit of sessions for one user, subtract one
-  for a probe run and whatever else uses the ID, and set N at or below the
-  rest. Leave more room where the server is slow to end sessions that were
-  closed on it: until it ends them it counts them on top of the N the bridge
-  opened since. Too little room does not make a call wait: the server refuses
-  the next logon, and when it answers that with anything but `421` the bridge
-  [stops all logons](#zos-logon-stop) until an operator acts. Against the agent: each agent replica has at most
-  `TOOL_RESEARCH_ZOS_IN_FLIGHT` further reads and one first read for each
-  request in flight (`REQUEST_MAX_CONCURRENT`), so with N at or above that
-  sum over the agent replicas no read waits for a slot while the server
-  answers; below it, the reads above N wait and, past the FTP timeout, come
-  back unavailable (the wait, above).
-- **In the log** (stderr, counts only): `mcp bridge: ftp session wait limit=N
-  open=N waiting=K` when a call starts to wait, `mcp bridge: ftp session wait
-  timed out limit=N open=N waiting=K` when one runs out of time, and `mcp
-  bridge: ftp session not opened, caller left limit=N open=N waiting=K`. The
-  bridge has no metrics endpoint; these lines are the record.
+The four Secrets must be four different ones. How much one read, list or job log may return is set by the `zos.*` rows of the
+[limits file](#limits-file). Reads need Open WebUI, except in a dry run, and are refused while other namespaces may
+reach the agent (`AGENT_NETWORK_POLICY=false` or `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`), because only the docs Pipe says who asks.
+While reads are on, the platform's metrics scrape of the agent is off; the bundled collector still reads its metrics.
 
-<a id="zos-call-deadline"></a>
-**Call deadline (no key of its own).** Each tool call that passes the bridge's
-policy check runs under one total deadline: the agent's z/OS read timeout
-`ZOWE_MCP_TIMEOUT_S` (15 to 120 s, default 15), counted from the moment the call
-reaches the bridge, before it queues for a worker thread or a session slot. The
-chart renders that tunable into the bridge as `MCP_FTP_CALL_TIMEOUT_S` (always,
-with reads on: the agent's default 15 s when the tunable is unset), so the agent's
-wait and the bridge's deadline cannot differ. A bridge started without the value
-(by hand, the probes) applies no total deadline: it cannot know how long its
-caller waits, and a deadline shorter than that wait would cut calls the caller
-still waits for. The waits inside a call follow the value (`bridge.ftp_waits`): one FTP step
-may take all of it, and the reading of one job log 8/15 of it, so 15 s and 8 s at the default and
-60 s and 32 s at 60; `MCP_FTP_TIMEOUT_S` and `MCP_FTP_SPOOL_STREAM_MAX_S` in the bridge's environment
-go first. Raise the key when long job logs come back without their end. A
-server that keeps sending a byte now and then restarts those waits, never the
-deadline. When it passes, the bridge shuts down the call's control connection and
-the data connection of its transfer (a read blocked on either ends at once),
-closes the session, gives its slot back under the cap and answers `timeout`
-("FTP operation timed out"), whatever the cut reads returned. A result that was complete
-before it is kept: the close that follows can neither replace it nor hold it back for more than a second. The agent has
-stopped waiting by then (its wait started before the request reached the
-bridge), so it misses no answer it could still have read; either way it records
-`timeout`, as above. The cut does
-end work whose result only the bridge keeps, and two such results are kept. A
-read's [name form](#zos-name-forms) under `auto` is learned when the server
-accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
-read past the deadline, up to the deadline plus one `MCP_FTP_TIMEOUT_S` in all,
-so a refused logon is counted by the logon breaker (D9) and later calls send no
-credentials; the cut is obeyed at the next command or at that bound, and of cut
-logons that got no reply the second in a row [stops further ones](#zos-logon-stop). A listing under `auto` still
-learns only from a listing it read (see name forms). A connection attempt under way at the deadline is
-not cut: it ends within its own wait and logs on to nothing. A stdio bridge
-started with the value runs each call under it from when it reads the call;
-`--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
-the FTP control connection itself once `QUIT` was tried, answered or not (the log then says `mcp bridge: FTP
-session closed without an answer to QUIT`). A read stopped at a cap sends `ABOR` first; when that gets no answer
-the connection is closed without a `QUIT` (the line then ends in `ABOR`) and the cut result is still returned. A bridge
-given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
-at least 8 s unless set) refuses to start with `call_timeout_s must be above spool_stream_max_s`
-(only a value set by hand can be that low: the chart renders 15 s or more).
+### Set z/OS reads up
+
+1. *Approvals.* Everybody in `ZOS_TOOL_GROUPS` reads with this one z/OS user. So the source owner and the security owner
+   approve in writing the transport, and that everybody in these groups may read all that the user can read. Review
+   it again when the groups, the name lists or the user's permissions change.
+2. *Address.* Choose how z/OS recognizes the bridge ([source address](#zos-source-address)) and have the firewall admit it
+   to the z/OS system on port 21 and the passive ports.
+3. *Secrets*, never written into `airgap.env` or git:
+
+   ```sh
+   read -rs PW; printf %s "$PW" | oc -n "$NAMESPACE" create secret generic zos-read --from-literal=ftp-user=... --from-file=ftp-password=/dev/stdin; unset PW
+   openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic zos-bridge --from-file=bridge-token=/dev/stdin
+   openssl rand -hex 32 | oc -n "$NAMESPACE" create secret generic zos-audit --from-file=audit-key=/dev/stdin
+   openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin
+   ```
+4. *Deploy with a dry run.* Set the keys with `ZOS_READ_DRY_RUN=true`, then run `airgap:validate` and `airgap:deploy`.
+5. *Probe from the pod*, first without a logon, then with one:
+
+   ```sh
+   oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp -- python3 -m rosetta.mcp --probe
+   oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp -- python3 -m rosetta.mcp --site-probe --dataset 'LIBRARY(MEMBER)' --receipt /tmp/receipt.jsonl
+   ```
+
+   Add `--library LIBRARY` when `member_list` is on, and `--job-id JOBnnnnn` with a job tool. `--probe` exits 0 when ftps or plain FTP
+   works. The site probe marks each check `pass`, `fail` or `inconclusive` and exits 0 when none failed, 1 when one did, 2 on a configuration
+   error, 3 on an unexpected one. Keep its receipt: it holds codes and counts, no names.
+
+   Set `ZOS_FTP_ENCODING` from the check `zos.stat_sbdataconn`. When only another [name form](#zos-name-forms) reads, the probe prints the
+   line for `airgap.env`. Both probes print the address of the node, which z/OS normally sees.
+6. *Ask in the chat* about the member, as a member of a permitted group. The agent's log has a `live_fetch` line with
+   `degraded: dry_run` and an `audit_tag`. The same question sent straight to the agent, without the Pipe secret, plans no read: that shows that the
+   gate holds.
+7. Set `ZOS_READ_DRY_RUN=false`, deploy, and make the first live read of one member on a test system.
 
 <a id="zos-source-address"></a>
-**The source address the z/OS side sees: two topologies.** The site's security
-product (RACF, ACF2 or Top Secret) permits the read-only ID's logon from the
-bridge's source address, and the site firewall admits that address to the LPAR.
-Topology A is ADR-0012 D4 as accepted. Topology B is
-[ADR-0012's amendment (proposed 2026-12-11)](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-11-worker-node-addresses-as-a-second-source-address-topology):
-it is not in effect until the maintainer accepts it.
+### The address z/OS sees
 
-| | A: dedicated egress address (recommended) | B: worker-node addresses |
-|---|---|---|
-| Source address | The one `EgressIP` scoped to `app: rag-mcp-ftp` | Normally the address of the node the pod runs on (OVN-Kubernetes translates pod traffic to it); on a node with several interfaces it may differ from `status.hostIP`, so the site confirms it at the first logon |
-| Platform prerequisite | Cluster-admin creates the `EgressIP` | None |
-| What the site permits | That one address | The address of every worker the bridge may run on: every schedulable worker, or only the nodes in `ZOS_BRIDGE_NODES` |
-| Where a captured password can be used from | Only the bridge's one address | Any workload, in any namespace, on a permitted worker node |
-| What reaches the z/OS FTP ports (TCP 21, `PASSIVEDATAPORTS`) | Only the bridge | Every workload on a permitted node, for a logon with any user ID; the chart's NetworkPolicy limits only this release's pods |
-| A node added later | Not admitted: it has another address | Admitted without any record in this repository when its address falls in a permitted range; the acceptance names the range and who reviews additions |
-| Transport | Plain FTP sends the password and the read text in clear text in both topologies. Plain transport is its own recorded acceptance (`ZOS_FTP_PLAIN_ACCEPTED`, D5), independent of the topology; verified FTPS (`ZOS_FTP_TRANSPORT_MODE=ftps`, pinned, no fallback) protects both in transit | Same as A |
-| Who accepts it | The security owner (D4, D5) | The security owner, in writing, with the permitted addresses, range or pinned nodes, recorded at the site before the first live read; the platform owner re-records them when a node is added, replaced or re-addressed |
-| Cost | A cluster-scoped object from the platform team | With `ZOS_BRIDGE_NODES` set and every named node drained, tainted or removed, the pod stays Pending and reads are unavailable until a named node returns or the key changes |
+The security product (RACF, ACF2 or Top Secret) should let the z/OS user log on from the bridge's address only.
 
-Without `ZOS_BRIDGE_NODES` a permitted set narrower than every schedulable
-worker fails the first time the pod lands elsewhere. **Symptom of a node missing
-from the permitted set:** the z/OS side refuses the logon (FTP 530), and the bridge
-[stops all logons](#zos-logon-stop). Compare the node address the probes print (step 4)
-with the permitted set, fix the set or the pin, and only then let logons start again.
+- **One address of its own (recommended).** A cluster administrator creates one `EgressIP` that selects pods with the label
+  `app: rag-mcp-ftp`; no script here creates it. A stolen password is then useless from any other address.
+- **Addresses of worker nodes (proposed),** where no `EgressIP` can be had. The site permits every node the bridge may run on: all
+  workers, or those in `ZOS_BRIDGE_NODES` (comma-separated `kubernetes.io/hostname` values). Every workload on such a node can
+  then reach the z/OS FTP ports from a permitted address, so the security owner accepts it in writing. Before the first logon check
+  that the address `--probe` prints is permitted; a node with several interfaces may show z/OS another. While all nodes in
+  `ZOS_BRIDGE_NODES` are drained, the bridge stays Pending.
+
+A logon from an address that z/OS does not permit is a refused logon, which [stops all logons](#zos-logon-stop).
 
 <a id="zos-logon-stop"></a>
-**A refused logon stops all logons (D9).** Security products suspend a user after a few refused passwords in a
-row, and everybody reads with this one user. So the bridge sends no logon after a refused one, however long it
-waits, until an operator acts. Every reply to the user name or password other than success counts as a refusal,
-an address that is not permitted included; only `421` (service not available) does not. The security product may
-also have counted a logon whose answer the bridge did not record: the server did not reply, or the container or the site
-probe was stopped during it. So the bridge counts each logon before it sends it, and the second in a row without
-an answer stops the logons too. Only a good logon or an operator clears the count.
+### A refused logon stops all logons
 
-*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), and `GET /healthz` answers
-`"logon_breaker_open": true`. Users read "the z/OS logon is blocked" and get the documentation answer.
-`airgap:deploy` reports the bridge as not Ready if it did not replace the pod. At the latest at the next
-read, the pod's log says which of three it is:
+Security products suspend a user after a few refused passwords in a row, and everybody reads with this one user. So
+after one refused logon, or two in a row that ended without an answer, the bridge sends no logon until an operator acts. Every answer to the user name
+or password other than success is a refusal; only `421` (service not available) is not.
 
-| The line starts | Check |
+*What you see.* The pod `rag-mcp-ftp` runs and is not Ready. Users read "the z/OS logon is blocked" and get the
+documentation answer. The pod's log has one of these lines:
+
+| The line starts | What to check |
 |---|---|
-| `mcp bridge: the z/OS FTP logon was refused` | The password and the user, as below |
-| `mcp bridge: two z/OS FTP logons in a row ended without a recorded answer` | Why the container restarted (`oc describe pod`), whether a site probe was cut off, whether the FTP server answers; then as below, since either logon may have been refused |
-| `mcp bridge: the count of z/OS FTP logons cannot be read or written` | The pod's `/tmp` volume: full or read-only. Nothing was refused; once it can be written, the next read logs on again |
+| `mcp bridge: the z/OS FTP logon was refused` | The user, the password and the address |
+| `mcp bridge: two z/OS FTP logons in a row ended without a recorded answer` | Why the container restarted (`oc describe pod`), whether a site probe was stopped, whether the server answers |
+| `mcp bridge: the count of z/OS FTP logons cannot be read or written` | The pod's `/tmp` volume is full or read-only. Nothing was refused; once it can be written, the next read logs on |
 
-*What to do.* Do not restart the pod to try again: each new pod sends the password once more. Ask the
-security team whether a logon was refused, why, and whether the user is suspended. Then:
-1. correct the Secret in `ZOS_READ_SECRET` if the password was wrong or had expired;
-2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which also reads the new Secret;
-3. run the site probe once, at once (step 4 below). Its one logon is the test of the password. The probe and the bridge in
-   that pod keep one count and log on one at a time: a refusal stops both.
+*What to do.* Do not restart the pod to try again: every new pod sends the password once more. Ask the security team whether a
+logon was refused, why, and whether the user is suspended. Then:
+1. correct the Secret if the password was wrong or expired;
+2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which reads the Secret again;
+3. run the site probe once: its one logon tests the password.
 
-Do the same after every password change, and before you turn `ZOS_READ_DRY_RUN` off for the first time.
-Change the password in the Secret at the same time as on z/OS, and before it expires.
+Do the same after every password change. Change the password in the Secret and on z/OS at the same time, before it expires.
 
-*How many refused passwords there can be.* Ask the security team for the limit of this user and what resets its count.
-What this release sends without a good logon in between must stay fewer than that limit. One pod sends two at most:
+*How many refused passwords one mistake can send.* Ask the security team how many refused passwords suspend this user, and stay below. Each bridge
+pod sends at most one, or two when a logon ended without an answer. Every restart, every deploy that changes the pod and every move to
+another node makes a new pod. Validate, `--probe` and start-up send none. `POST /admin/reset-logon-breaker` on the bridge, with
+its token, counts as a new pod; 503 `not_reset` means that nothing changed, for example while a logon is under way.
 
-| Event | Passwords sent |
-|---|---|
-| Bridge pod with a refused password, whatever users ask, however often the container restarts, a site probe in the same moment included | 1 |
-| The same after one logon without a recorded answer: no reply, or the container or the probe was stopped during it | 2 |
-| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node, at worst a node that lost power | Starts at zero: 1 more at the first read, 2 at most |
-| `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
-| `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
-
-With a [systems file](#systems-file) each connector has its own user, count and stop (`rag-mcp-ftp-NAME`), and one stopped connector stops no other. A pod
-is replaced, never run beside its successor (`Recreate`, 1 replica). Only while an entry gets another name, or a site moves between the
-single keys and the file, do an old and a new pod hold one password for a moment.
-
-*The check before a deploy* (accepted 2026-12-25). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
-whatever settings made it: from file to file, from the file to the single keys and back, with an older operator file or release that has this check. They refuse (`E_ZOS_LOGON_STOPPED`) when
-one has stopped its logons, its Secret was not written since that pod started, and a new pod would hold that password, also under another Secret's name.
-- *A pod that goes away* (reads off, `enabled: false`, an entry taken out): the deploy keeps the Secret's name and the time in the ConfigMap `rag-zos-logon-stops`,
-  so the refusal still comes when the entry or the reads come back. Writing the Secret clears it. If the password was right and the security team resumed
-  the user, delete that ConfigMap.
-- *What refuses nothing:* a connector that does not answer, or a list or Secret that cannot be read. Each is named. A site that only uses the single keys gets a notice and
-  the deploy goes on as before.
-- *What the check does not see:* a pod that the cluster moves or that you restart by hand (a moved pod may try a refused password once more), and the
-  scripts of a release from before the check. Before you go back to one, correct the password first.
-
-A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
-while the limit is that low, set `ZOS_READ_ENABLED=false` until the password is corrected.
-
-**What the bridge may read (D2, as amended 2026-12-09).** Two lists, both empty
-by default; reads on need at least one, or the word that [leaves it to the security product](#zos-no-lists).
-- `ZOS_READ_DATASET_ALLOWLIST` (`zosRead.datasetAllowlist`): exact
-  sequential dataset or `DSN(MEMBER)` names. A request is read only when its
-  name equals an entry.
-- `ZOS_READ_LIBRARY_ALLOWLIST` (`zosRead.libraryAllowlist`): exact library
-  (partitioned dataset) names, such as a PROCLIB or a PARMLIB, with no member.
-  A request for `LIB(MEMBER)` is read when `LIB` equals an entry, for any
-  member name that passes the bridge's name rule. The entry is a whole name,
-  never a prefix: `SYS1.PROC` does not admit `SYS1.PROCLIB(X)`, and a name
-  one qualifier longer or shorter is a different dataset. A request for the
-  bare library is refused (no `NLST` listing), and an entry with a member,
-  wildcard, quote or relative generation is refused at validate and render.
-
-In `airgap.env`, write each of the two lists and the two JES prefix lists
-once, on one line (optionally `export` and leading blanks), as one literal:
-unquoted text without blanks or parentheses, one single-quoted string or one double-quoted
-string, followed by the line end or by blanks and an optional `#` comment
-(a `#` right after a closing quote is not a comment, so that line is refused).
-Single-quote a value that holds `$` or parentheses, for example
-`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'` or
-`ZOS_READ_DATASET_ALLOWLIST='SYS1.PARMLIB(IEASYS00)'`: unquoted, both stop every
-task, like any line that is [no plain setting](#settings-file). For these four
-keys a second line for the same key and a value spread over lines are refused too,
-so the bridge gets the names that the file shows. A value that comes only from the
-process environment is not checked for its form.
-
-Either way each read is one `RETR` of one named member or dataset, with the
-same size, decoding, screening, breaker and audit rules, and the same fixed
-messages and codes. Names are upper-cased, so case is not a different dataset.
-Every member of a listed library, including one added later, is readable by
-every member of the groups in `ZOS_TOOL_GROUPS`: list a library only when each of
-them may read all of it with their own ID (the D3(a) premise review covers both lists).
+*Before a deploy,* `airgap:validate` and `airgap:deploy` ask the running bridge pods, and refuse (`E_ZOS_LOGON_STOPPED`) while one has stopped, its Secret was
+not changed since, and a new pod would send that password again. If the password was right and the security team has let the user on again, delete the
+ConfigMap `rag-zos-logon-stops`, which remembers this also for a connector that is gone. Without a [systems file](#systems-file) you get a notice only, and the deploy goes on.
+A pod that the cluster moves is not checked.
 
 <a id="zos-no-lists"></a>
-**No lists: the security product alone decides** (accepted 2026-12-23,
-[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
-Write the one word `security-product` as the value, and what the z/OS user may read is what z/OS lets that user
-read:
-- `ZOS_READ_DATASET_ALLOWLIST=security-product` for data sets, libraries and member listings;
-  `ZOS_READ_LIBRARY_ALLOWLIST` must then be empty;
-- `ZOS_READ_JES_JOBNAME_PREFIXES=security-product` for the job tools; `ZOS_READ_JES_OWNER_PREFIXES` must then be empty.
+### Which names may be read
 
-An empty or missing list never means this: validate, deploy, the chart and the bridge refuse it, so losing
-a line in `airgap.env` widens nothing. Validate and deploy print which case is in force for each kind.
-Every other bound stays: read verbs only, no job submission, no wildcard in a read, one exact validated name for each
-read, the size, rate, session and logon limits, and the pinned egress.
+For data sets and for jobs, choose one of two ways. Without either, nothing is read.
 
-*What the z/OS user needs, and must not have.* Everybody in `ZOS_TOOL_GROUPS` reads with this one user, so ask the
-security team for:
-- READ on the data sets the group may read, and nothing with UPDATE, CONTROL or ALTER;
-- no access to a library or data set that holds passwords, keys or personal data, the security
-  product's own data sets, and copies or dumps of any of these;
-- no job submission, no operator command, no TSO or other logon than FTP from the
-  [bridge's source address](#zos-source-address);
-- for the job tools, only the output this group may read. Job output often holds parameters and data.
+- **Lists of exact names.** `ZOS_READ_DATASET_ALLOWLIST` holds data sets and members, such as `SYS1.PARMLIB(IEASYS00)`.
+  `ZOS_READ_LIBRARY_ALLOWLIST` holds libraries; each admits every member, also one added later. There are no wildcards and no
+  prefixes. Jobs need `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES`. Write each key once, on one line, in single
+  quotes when a value holds `$` or parentheses: `ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`.
+- **The word `security-product`:** the z/OS user's own permissions decide. `ZOS_READ_DATASET_ALLOWLIST=security-product` covers data sets, libraries and
+  member lists, and the library list stays empty; `ZOS_READ_JES_JOBNAME_PREFIXES=security-product` covers jobs, and the owner list stays
+  empty. An empty list never means this, so a lost line widens nothing. Validate and deploy print which way holds.
 
-Ask them also after how many violations the product suspends this user, over what time, and what
-it counts: a logon, a refused data set, or each attempt.
+*What the user needs with `security-product`,* since everybody in the groups reads with it. Ask the security team for:
+- read access to what the group may read, and no update, control or alter access anywhere;
+- no access to data sets or libraries that hold passwords, keys or personal data, to the security product's own data sets, or to copies and
+  dumps of them;
+- no job submission, no operator commands, no TSO, and FTP only from the [bridge's address](#zos-source-address);
+- for the job tools, only output the group may read: it often holds parameters and data.
 
-*Refused names.* Most FTP servers answer the same for a data set that does not exist and one the user may not read, and the
-user sees one line for both: "was not found, or the z/OS user may not read it". Because every such attempt may
-count against the shared user, the bridge limits names, not only calls, for each kind that has no list:
-- a refused data set or member is not sent again for 10 minutes;
-- after 4 refused names from one person, or 12 from everybody, within 15 minutes, a *new* name
-  is not sent until the window has passed. A name that was read successfully lately keeps working, for the same person and
-  for others. The user reads that no new name is sent for up to 15 minutes.
-- A data set or library name that the model proposes must stand in the question or in text already read in
-  the turn, so the model cannot try names of its own.
+Ask also how many refused accesses suspend the user, within what time, and what counts as one.
 
-The numbers are fixed. If the product's threshold is lower, or it counts per attempt and
-the [name forms](#zos-name-forms) are `auto` (which may send up to four commands for one refused name before it has learned the
-form), set the lists, or set both name forms, before you use this mode.
-After the security team corrects a permission, clear the 10-minute memory with
-`oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`.
+*Refused names.* z/OS usually answers the same for a name that does not exist and one the user may not read, and each attempt can count against
+the user. So a refused name is not sent again for 10 minutes, and after 4 refused names from one person, or 12 from everybody, within 15 minutes
+no new name is sent until the 15 minutes are over. Names read since the bridge started keep working. The user reads which of the two happened.
+
+If the product suspends after fewer attempts, lower `zos.max_refused_names_per_person` and `zos.max_refused_names` in the
+[limits file](#limits-file) or use lists, and set the [name forms](#zos-name-forms): `auto` can send one refused name four times. When the security
+team corrects a permission, `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp` makes the bridge forget the refused names.
+
+<a id="zos-session-cap"></a>
+### Sessions, time and name forms
+
+**Sessions.** Each read opens one FTP session of the one z/OS user. `ZOS_FTP_MAX_SESSIONS` (1 to 32; 0: no limit) keeps at most that many
+open. Set it where the server limits the sessions of one user, at that limit less one for a probe and less every other use of the user: if it
+is too high, the server refuses a logon and [all logons stop](#zos-logon-stop). A read without a free session waits up to the time
+below; then the user reads that the bridge timed out.
+
+<a id="zos-call-deadline"></a>
+**Time.** `ZOWE_MCP_TIMEOUT_S` (15 to 120 seconds, default 15) is the total time of one read, waiting for a session included. Reading one job log may take 8/15 of it, 8
+seconds at the default. Raise it when job logs come back without their end, or reads time out while the server answers.
+
+<a id="zos-name-forms"></a>
+**Name forms** say how a name is written on the FTP line; the default is `'{dsn}'` and `'{dsn}({member})'`. When the server refuses a name that
+exists, run the site probe: if another form reads, it prints the line for `airgap.env`, such as `ZOS_FTP_MEMBER_FORM="'{dsn}'({member})"`. The other forms
+put `//` first or the member after the closing quote. With `auto` the bridge tries the forms until one reads and keeps it until it restarts; until then a
+refused data set costs two attempts, a refused member four.
+
+*In the log:* `mcp bridge: ftp session wait limit=N open=N waiting=K` when a read waits for a session, and with `auto` `mcp bridge: name forms … commands=N` for each read.
 
 <a id="systems-file"></a>
-**Several z/OS systems: one connector for each z/OS user** (accepted 2026-12-25,
-[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems)).
-Off without the file; a site that sets only the `ZOS_*` keys above renders and answers as before.
+### Several z/OS systems
 
-1. Copy `docs/systems.example.yaml` to `systems.yaml` beside `airgap.env` and write one entry for each z/OS service user.
-   Systems that share their catalog and their security database can stand in one entry; each system stands in one entry only.
-2. Create two Secrets for each entry, as in [the bridge's list](#zos-read-deploy): the z/OS user (`ftp-user`, `ftp-password`) and
-   the connector's own token (`bridge-token`). The file holds their names, never a value. The docs Pipe's secret and audit
-   key stay one for the deployment.
-3. In `airgap.env` set `ZOS_SYSTEMS_FILE=systems.yaml` and remove the keys that the file replaces: `ZOS_READ_SECRET`,
-   `ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_TOOL_GROUPS`, the four name lists and the `ZOS_FTP_*` keys of the table. Both together are refused.
-4. Run `airgap:validate`, then `airgap:deploy`. Both print the file's name, its SHA-256 and one line for each connector.
-5. Run the [site probe](#zos-read-deploy) once in each connector's pod (`deploy/rag-mcp-ftp-prod` and so on).
+The systems file gives each z/OS user a bridge of its own, called a connector, with its own address, Secrets, groups and logon count. One that is down
+or stopped stops no other.
 
-| Field of an entry | Rule of | |
-|---|---|---|
-| `systems` | | 1 to 16 names of 1 to 8 characters, as users write them |
-| `groups` | `ZOS_TOOL_GROUPS` | 1 to 8 Open WebUI groups that may use this connector; every admin role must be in every entry. All entries together name at most 8 different groups |
-| `user_secret`, `token_secret` | `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET` | a Secret of its own each; one that stands twice, or two that hold one password or one token, are refused |
-| `ftp.host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form`, `max_sessions` | the `ZOS_FTP_*` key of that name | as for a site with one system |
-| `connection` | | `ftp` (when left out) or `zosmf`: [over z/OSMF](#zosmf). The other connection's block may stay in the file and renders nothing |
-| `zosmf.host`, `host_ip`, `port`, `ca_file`, `code_page` | | for `connection: zosmf` |
-| `hints` | | up to 12, each a `name` (44 characters) and what the site `says` of it (160) |
-| `enabled` | | `false` leaves the connector out of the next deploy and touches no other |
+1. Copy `docs/systems.example.yaml` to `systems.yaml` beside `airgap.env` and write one entry for each z/OS user. Systems that share their catalog and their security
+   database may share an entry; no system stands in two entries.
+2. Create the two Secrets of each entry, for its z/OS user and for its token, as in step 3 above. No two connectors may hold the same password or token.
+   The docs Pipe's Secret and the audit key stay one for all.
+3. In `airgap.env` set `ZOS_SYSTEMS_FILE=systems.yaml` and remove the keys it replaces: `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_TOOL_GROUPS`, the four name lists
+   and the `ZOS_FTP_*` keys.
+4. Run `airgap:validate` and `airgap:deploy`, then the site probe once in each connector: `deploy/rag-mcp-ftp-NAME`.
 
-- **What is read is decided on z/OS alone.** No entry takes a list of names, libraries or jobs: each connector works as with
-  [`security-product`](#zos-no-lists), so read there first what each z/OS user needs and must not have. A hint tells the model what
-  to prefer and may be repeated in the answer. It refuses nothing, and **everybody in the entry's groups can see it**.
-- **One list of systems.** With a [site map](#site-map) the names here must be names of the map, and the map states the
-  default system; other names, symbols and libraries stay there. Without a map `default_system` may stand here.
-- **What users see.** A user is offered only the systems of connectors that permit one of the user's groups. Every name in an answer carries its
-  system (`SYSA:OPS.PROCLIB(PAY)`), and a name that was not found was not found on that system. Without a system in the question the
-  [agent decides or asks](agent.md#several-zos-systems).
-- **What each entry renders:** `Deployment`, `Service` and `NetworkPolicy` `rag-mcp-ftp-NAME` (and the CA's `ConfigMap`). The rule admits
-  that connector to DNS and its own `host_ip` only. All pods keep the label `app: rag-mcp-ftp`, so one `EgressIP` on it gives them all one source address;
-  for an address of its own use the label `zos-connector: NAME` as well.
-- **One that is down stops no other.** The agent starts without it, and deploy, which waits for each, names those that are not Ready and leaves the rest running.
-- **Moving between the single keys and the file,** in either direction, starts new pods. The [check](#zos-logon-stop) refuses it while a logon is stopped.
-- **Long chats.** The summary of a long chat, and the docs Pipe when it leaves old messages out (`RAG_ZOS_SYSTEMS=true` on the Open WebUI pod, set by the chart), carry the system that the user named last.
-  A summary from before this release, or from before the file, does not: the next question that names no system is asked back once.
-- **While a deploy runs** (accepted 2026-12-25) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
-  Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
-  pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
-- **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
+| Field of an entry | What it is |
+|---|---|
+| `systems` | 1 to 16 names of 1 to 8 capitals, digits, `#`, `$` or `@`, as users write them |
+| `groups` | 1 to 8 Open WebUI groups that may use the connector, every admin role among them; at most 8 different groups in the file |
+| `user_secret`, `token_secret` | The names of its two Secrets |
+| `ftp` | `host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form` and `max_sessions`, as the `ZOS_FTP_*` keys |
+| `connection`, `zosmf` | `ftp`, the default, or [`zosmf`](#zosmf) |
+| `hints` | Up to 12 names (44 characters) with what the site says of them (160 characters). The model prefers them, and everybody in the groups can read them. They refuse nothing |
+| `enabled` | `false` leaves the connector out of the next deploy and touches no other |
+| `jobs` | [Jobs on a test system](#zos-jobs) |
+
+- **What is read, z/OS alone decides:** no entry has name lists, so each z/OS user needs what [`security-product`](#zos-no-lists) asks for.
+- **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
+  that one of their groups may use, and each name in an answer carries its system. A question that names no system is [decided or asked](agent.md#several-zos-systems).
+- **One address for all connectors** uses the label `app: rag-mcp-ftp`; for an address of its own, use the label `zos-connector: NAME` as well.
 
 <a id="zos-jobs"></a>
-**Assemble and disassemble on a z/OS test system, on a user's order** (proposed 2026-12-24,
-[ADR-0027](adr/0027-jobs-on-a-test-system.md)). Off without a `jobs` block in the [systems file](#systems-file); an entry without it runs no job.
-A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the report.
-What users can write and what they read is in [the agent's contract](agent.md#zos-jobs).
+### Assemble and disassemble on a z/OS test system (proposed)
 
-*First set-up, in this order.* Steps 1 to 3 need the z/OS team; nothing is sent to z/OS before step 6.
+A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the result
+([what users write and read](agent.md#zos-jobs)). It is off unless an entry of the [systems file](#systems-file) has a `jobs` block. The decision is
+[ADR-0027](adr/0027-jobs-on-a-test-system.md). Nothing is sent to z/OS before step 6.
 
-1. **Choose one path for the service to write under,** such as `DEMO.WORK`. Every source, result and finished record is a data set below it, deleted after a day. If its first
-   part is a name of its own (no user ID), it needs a catalog of its own (an alias in the master catalog), or z/OS refuses the first data set.
-   Nothing below the path may ever be in a link list, an APF list or a procedure library.
-2. **Have the security team extend the profile of the entry's z/OS user,** or make a user and an entry only for jobs. It needs: create, read, write and delete under
-   the path; read for the macro libraries and for the load libraries that people will disassemble; submit on the test system only, as itself,
-   for the job names chosen in step 3; with `results: spool` also list, read and delete the output of its own jobs. The whole list, with what
-   to refuse, is in [the ADR](adr/0027-jobs-on-a-test-system.md#what-rests-on-the-sites-profile-alone). **This profile alone decides what a job may touch;** nothing here repeats it.
-3. **Write the JOB statement** with the people who run the test system. Start from `src/rosetta/zos_jobs/templates/job-statement.example`, whose comments say what
-   each value costs or gains. `@JOB@` stands where the job's name goes and `@ID@` where the id goes. Name the test system there if other systems could run the job.
-4. **Create the group of users** at the identity provider, and [bring it to Open WebUI](#user-group-names) as for the other tools. Permission to read data sets does not count here.
-5. **Add the block** to the entry, as `docs/systems.example.yaml` shows, then run `airgap:validate`. An error names the line of the file, also inside the JOB statement. Then `airgap:deploy`.
-6. **Look at the finished job; nothing is sent:**
-   `CONNECTOR=test CHECK=jcl sh scripts/airgap/zos_jobs.sh` (and with `KIND=disassemble`). `CONNECTOR` is the entry's name in the file. Show it to the z/OS team.
-7. **Run the self-test:** `CONNECTOR=test CHECK=self-test sh scripts/airgap/zos_jobs.sh`. It creates, reads and deletes one data set, sends one job that copies a
-   line, reads its output and deletes it. Each stage is one line, and the first that failed says what to look at. Exit code 0 means that all passed. It takes up to 2 minutes.
-8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id, and as somebody outside the group, who must be told that jobs are not open.
+1. *One path for all data sets of the service,* such as `DEMO.WORK`; each is deleted after a day. A first part that is no user ID needs a catalog of its own, or z/OS
+   refuses the first data set. Nothing below the path may ever be in a link list, an APF list or a procedure library.
+2. *Permissions of the entry's z/OS user,* or of one made only for jobs: create, read, write and delete under the path; read the macro libraries and the load libraries to disassemble;
+   submit on the test system only, as itself, for the job names of step 3; with `results: spool` also list, read and delete the output of its own jobs. The ADR lists
+   [what to refuse](adr/0027-jobs-on-a-test-system.md#what-rests-on-the-sites-profile-alone). **This profile alone decides what a job may touch.**
+3. *The JOB statement,* with the people who run the test system, from `src/rosetta/zos_jobs/templates/job-statement.example`, whose comments explain each value. `@JOB@` and `@ID@` stand where the job's
+   name and id go. It holds no password: everybody who may read the connector's Deployment can read it.
+4. *The group* of people who may order jobs, [brought to Open WebUI](#user-group-names). Everybody in it sees, reads and deletes everybody's jobs.
+5. *The block* in the entry, as `docs/systems.example.yaml` shows. `airgap:validate` names the line of an error, also inside the JOB statement. Then deploy.
+6. *Look at the job; nothing is sent:* `CONNECTOR=test CHECK=jcl sh scripts/airgap/zos_jobs.sh`, and the same with `KIND=disassemble`. `CONNECTOR` is the name of the entry. Show it to the z/OS team.
+7. *Self-test,* up to 2 minutes: `CONNECTOR=test CHECK=self-test sh scripts/airgap/zos_jobs.sh` writes, reads and deletes one data set and runs one job that copies a line. Exit code 0: all
+   passed; else the first failed stage says what to look at.
+8. *In the chat,* order one assembly as a member of the group, ask "result of" its id as a colleague, and ask as somebody outside the group, who must read that jobs are not open.
 
-| Field of `jobs` | Default | |
+| Field of `jobs` | Default | What it is |
 |---|---|---|
-| `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `groups` | none, must be set | who may order jobs **and read and delete everybody's** |
-| `prefix` | none | the path of step 1 |
-| `volume` | none | where the source is expected; another volume is reported and stops nothing |
-| `job_prefix` | none | one to four characters; the rest of a job's name comes from its id |
-| `job_card` | none | the JOB statement of step 3, as a block text (`|`) |
-| `system` | the entry's only system | needed when the entry names several: the one that `ftp.host` reaches |
-| `results` | `data_sets` | or `spool`: outputs stay in the job's output class, which FTP must be able to read |
-| `max_kept` | 20, or 60 with `spool` | jobs kept at once, at most 200. In data sets one job holds up to 56 tracks of the work volume for a day |
-| `macro_libraries` | `SYS1.MACLIB`, `SYS1.MODGEN` | what an assembly gets when the order names none |
-| `step_libraries` | none | where the assembler and disassembler are, if not in the link list |
-| `code_page` | `IBM-1047` | of source and results |
-| `volume_hints` | none | what the report says when a source lands on that volume, for example that another system shares it |
+| `enabled` | must be set | `false` keeps the block and runs nothing |
+| `groups`, `prefix`, `job_card` | must be set | Steps 4, 1 and 3 |
+| `volume` | must be set | Where sources are expected; another volume is reported and stops nothing |
+| `job_prefix` | must be set | 1 to 4 characters; the rest of a job's name comes from its id |
+| `system` | the entry's only system | With several systems, the one that `ftp.host` reaches |
+| `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which FTP must be able to read |
+| `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets each takes up to 56 tracks of the work volume for a day |
+| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where the assembler and disassembler are, if not in the link list |
+| `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
-- **Everybody in the block's groups sees every job** that this service sent there: result, listing, log and source, and may delete it. If two groups stand in one block, they see each other's.
-  The list "jobs on SYST" does not say who sent a job.
-- **Readers can see them too, with results in data sets.** The read tools of the same entry can read what lies under the path, for the entry's reading groups. If that is
-  not wanted, give jobs an entry with a z/OS user of its own. In the same way the reading groups can read whatever is permitted to the user for the sake of jobs.
-- **When no more jobs are taken** because as many are kept as may be: somebody deletes one in the chat ("jobs on SYST", then "delete" and its id), or the oldest go after a day.
-- **Sessions.** An order keeps one FTP session of the connector until its job ends, for up to 45 seconds; it does not log on again for each look, because every logon sends the
-  password. By default there is no limit. If you set `ftp.max_sessions`, take what reads alone need (2, or more with [reads at the same time](#reads-per-step)) and add one for each order that may wait at the
-  same time: 5 for three people. With too few, a call waits up to the FTP timeout; an order then answers that all sessions are in use and nothing was sent, and a read that it timed out.
-- **One prefix for each system** if systems share disks or a catalog: with the same one, each lists, counts and deletes the jobs of the other. The file cannot show that, so `airgap:validate` prints a NOTE for
-  every prefix that two blocks have.
-- **No password in `job_card`.** The JOB statement stands in the connector's `Deployment`, for everybody who may read that.
-- **With `ZOS_READ_DRY_RUN=true`** no order reaches z/OS, and the user reads that.
-- **After a refused logon** jobs and reads of this entry stop together, because they share the user: [logon stop](#zos-logon-stop).
-- **Two people, one job.** While somebody reads a result, a delete of it is refused with the request to try again.
-- **An order is never sent twice by the service.** If a connection breaks after the submit, the answer says that it is not known whether the job ran, and how to look.
-- **Log lines.** The agent writes `"action":"job_order"` with outcome, system, id and audit tag; the connector writes `zos jobs: …` with system, id, job number and state. No source and no listing is logged.
-- **To turn it off,** set `enabled: false` or remove the block, and deploy. Data sets that are left are then deleted by nobody: delete the jobs in the chat first, or have them deleted under the path.
+- **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
+- **Sessions.** An order holds one session of the connector for up to 45 seconds. Where `ftp.max_sessions` is set, add one for each order that may wait at the same time.
+- **Readers too.** With results in data sets, the reading groups of the entry can read what lies under the path; if they must not, give jobs an entry with a z/OS user of its own.
+- **One path for each system** where systems share disks or a catalog: else each sees and deletes the jobs of the other, and `airgap:validate` prints a NOTE.
+- **A refused logon** stops jobs and reads of the entry together. In a dry run no order reaches z/OS.
+- **Log:** the agent's `"action":"job_order"` with outcome, system, id and audit tag; the connector's `zos jobs: …` with system, id, job number and state. Never source or output.
+- **To turn it off,** delete the jobs in the chat, then set `enabled: false` or remove the block, and deploy. Afterwards nobody deletes their data sets.
 
 <a id="zosmf"></a>
-**Reading a system over z/OSMF instead of FTP** (proposed 2026-12-24,
-[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf)).
-z/OSMF is z/OS's own HTTPS service. Each entry of the [systems file](#systems-file) chooses its connection; left out it is `ftp`, and nothing changes.
-**It was built from IBM's books and tested only with a stand-in, never with a real z/OSMF.** So start with a test system and with the site check below.
+### Reading over z/OSMF instead of FTP (proposed)
+
+z/OSMF is z/OS's own HTTPS service for data sets and jobs. An entry of the [systems file](#systems-file) reads over it with `connection: zosmf`. It was built from IBM's
+documents and tested only with a stand-in, never with a real z/OSMF, so start with a test system.
 
 ```yaml
   test:
@@ -6519,306 +6285,53 @@ z/OSMF is z/OS's own HTTPS service. Each entry of the [systems file](#systems-fi
     ftp: {...}                 # may stay for the way back; it renders nothing
 ```
 
-| Field of `zosmf` | |
-|---|---|
-| `host` | the name in the server's certificate |
-| `host_ip` | the one IPv4 address that the network rule admits; may be left out when `host` is that address |
-| `port` | 443 when left out; the rule admits this port only, and no passive ports |
-| `ca_file` | the certificate authority as PEM. Required: the certificate and its name are always checked, and nothing turns that off |
-| `code_page` | the EBCDIC code page of texts, such as `IBM-1047`; left out, z/OSMF's own default |
+`host` is the name in the server's certificate; `host_ip` the one address that the network rule admits, left out when `host` is that address; `port` is 443 unless set; `ca_file` is
+required, because the certificate and its name are always checked; `code_page` is the EBCDIC code page of texts, such as `IBM-1047`, else z/OSMF's own.
 
-*Before you change the word.*
-1. The platform team starts z/OSMF with its REST services for data sets and files and for jobs, and gives name, address, port and authority.
-2. The security team permits the service user what IBM's z/OSMF configuration guide lists for these two services; for data sets that includes a TSO segment, because z/OSMF
-   reads them in a TSO address space of that user. Ask whether the user can then also log on at a terminal, and close that if so. Which data sets and jobs may be read stays decided by the
-   security product alone.
-3. The firewall admits the bridge to the new port. Leave the FTP rule until you no longer need the way back.
-4. Change the word, run `airgap:validate` and `airgap:deploy`. The names `rag-mcp-ftp-NAME`, the label and the Secret with its keys `ftp-user` and `ftp-password` stay.
-5. Run the site check once. It only reads, logs on once at most, and not at all while logons are stopped:
+1. The platform team starts z/OSMF with its REST services for data sets, files and jobs, and gives name, address, port and authority.
+2. The security team gives the user what IBM's z/OSMF configuration guide lists for these services, a TSO segment included. Ask whether the user can then also log on at a terminal, and close that.
+3. The firewall admits the bridge to the new port; keep the FTP rule as long as you may go back.
+4. Change the word, run `airgap:validate` and `airgap:deploy`, then the site check once. It logs on once at most and changes nothing:
+
+   ```sh
+   oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp-NAME -- python3 -m rosetta.mcp --site-probe \
+     --dataset 'LIBRARY(MEMBER)' --library LIBRARY --job-id JOBnnnnn --migrated A.MIGRATED.DATASET --receipt /tmp/receipt.jsonl
+   ```
+
+   `zosmf.tls` checks the certificate before any password is sent; `tls_error` there means that `ca_file` did not sign it or that its name is not `host`. `zosmf.recall_refused` shows
+   that a migrated data set stays migrated; ask the storage team to confirm it.
+
+*Different from FTP.* One logon serves all reads until z/OSMF ends its token, and refused logons stop all logons as over FTP. At most 4 reads run at once and the others wait as under [sessions](#zos-session-cap); the
+first read after a pause can be slow. Messages and log lines say "z/OS" instead of "FTP". Nothing is recalled from migration. An entry with both `connection: zosmf` and enabled
+[jobs](#zos-jobs) is refused, because jobs run over FTP only.
+
+*Log lines,* numbers only:
+- `mcp bridge: the z/OSMF logon got no token: status=401 returnCode=8 reasonCode=28`: the password was refused (reason 12: it expired, 28: the user is revoked). Go on as under the [logon stop](#zos-logon-stop).
+- `mcp bridge: no usable answer from z/OSMF: …` or `mcp bridge: z/OSMF answer not understood: …`: send the line to the maintainer; it holds no names.
+
+To go back, write `connection: ftp` or take the line out, and deploy.
+
+### Rotate the Pipe secret
+
+Both pods read it only when they start, so replace the value and restart both:
 
 ```sh
-oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp-NAME -- python3 -m rosetta.mcp --site-probe \
-  --dataset 'LIBRARY(MEMBER)' --library LIBRARY --job-id JOBnnnnn --migrated A.MIGRATED.DATASET --receipt /tmp/receipt.jsonl
+openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n "$NAMESPACE" apply -f -
+oc -n "$NAMESPACE" rollout restart deploy/rag-agent deploy/rag-openwebui
+oc -n "$NAMESPACE" rollout status deploy/rag-agent
+oc -n "$NAMESPACE" rollout status deploy/rag-openwebui
 ```
 
-The receipt holds counts, closed words and the numbers of refused answers, never a name, a text or a password. `inconclusive` means: not named, or answered in a way the bridge does not know.
+Until both have restarted, ordinary Docs answers read nothing from z/OS and nothing says so; with [tool research](#owui-tool-research) on, reads go on with its own secret. Then run
+`airgap:validate`: it refuses a Pipe secret that is also the tool-research one.
 
-| Check | What it proves |
-|---|---|
-| `zosmf.tls` | the certificate, before any password is sent |
-| `zosmf.token` | the one logon |
-| `zosmf.info` | that the token is taken, and which release answers |
-| `zosmf.entry`, `zosmf.read` | the data set is listed as on disk; its text can be read |
-| `zosmf.members` | the member list of the library |
-| `zosmf.recall_refused` | a migrated data set stays migrated when it is asked for. Ask the storage team to confirm it |
-| `zosmf.jobs`, `zosmf.spool` | the job, its files and its `JESMSGLG` |
+<a id="zos-read-off"></a>
+### Switch z/OS reads off
 
-*What is the same.* Tools, limits, screening, frames, the audit tag and what users read. **One refused logon [stops all logons](#zos-logon-stop)** of the user: the bridge, the site check and both
-connections keep one count in the pod, and the check before a deploy also refuses a change of the connection while a refused password is unchanged. Nothing is recalled from migration or mounted from tape.
+Take `dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status` and `jes_spool_read` out of `TOOL_RESEARCH_TOOLS` first, or validate refuses. Then set `ZOS_READ_ENABLED=false` and
+run `airgap:deploy`, which removes the bridge; it holds no data. To stop reads and keep the bridge for the probes, set `ZOS_READ_DRY_RUN=true` instead.
 
-*What differs.*
-- One logon serves all calls until z/OSMF ends its token; then the bridge logs on once more. FTP logs on for each call.
-- At most 4 calls are served at once by each connector, because z/OSMF reads data sets in TSO address spaces, of which z/OS admits few. Further calls wait as under [the session limit](#zos-session-cap).
-  The first read after a pause may be slow: the address space starts.
-- Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
-- A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
-- Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
-- [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
-  runs jobs stays on FTP for its reads too.
-
-*When it does not work.* The log names an answer by numbers only:
-- `mcp bridge: the z/OSMF logon got no token: status=401 returnCode=8 reasonCode=28`: the password was refused. Reason 12: it has expired; 28: the user is revoked; others: password or permission. Go on as
-  under [the stop](#zos-logon-stop); do not try again first.
-- `mcp bridge: no usable answer from z/OSMF: ...`: an answer did not prove itself, so the request failed; nothing of it was shown, and "not found" was not said. It had another status, `field=Content-Type` (not text or JSON as asked,
-  such as a logon page of a proxy), another shape (`field=body`), or it was a part, or had rows that cannot be read, from which nothing can be concluded (`field=rows`, `moreRows` or the field of a row). Send the line to the maintainer: it holds no name.
-- `mcp bridge: z/OSMF answer not understood: ...`: a part of an answer was not understood, or a text came without a proven end; what was left out is said in the result. Send this line too.
-- `tls_error` in the site check: the authority in `ca_file` did not sign the certificate, or the name in it is not `host`. No password was sent.
-
-*The way back.* Write `connection: ftp`, or take the line out, and deploy.
-
-**Refused combinations.** Both layers refuse before any cluster change, with a
-fixed message that names keys and never values (roles, dataset names,
-addresses and paths are never shown):
-- D3 guard (b): with Open WebUI on, no `ZOS_TOOL_GROUPS`, or a value of
-  `OPENWEBUI_OIDC_ADMIN_ROLES` that is missing from it ([who may use a live tool](#tool-groups)).
-  Matching is exact and case-sensitive.
-- The word `security-product` beside a list of the same kind, or inside a list.
-- Open WebUI off: `OPENWEBUI_ENABLED=false` with reads on is accepted only
-  with `ZOS_READ_DRY_RUN=true`. Without the Pipe there is no sign-in role list
-  and no audit tag, so live reads would have neither.
-- D3 guard (c): `AGENT_NETWORK_POLICY=false` or any
-  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. No Route reaches the agent
-  (ADR-0018): the retired-key refusal of `AGENT_ROUTE`, on or off, replaces
-  the former Route condition.
-- D3(c) amendment (ADR-0012), not a refusal:
-  with `METRICS_ENABLED=true` and reads on, `rag-agent-ingress` admits no
-  monitoring namespace to the agent port and the agent `ServiceMonitor` is not
-  rendered (a leftover one is cleaned up like any disabled monitor), so no
-  object points at a port it cannot reach. validate and deploy print the
-  notice "the platform (UWM) scrape of the agent is disabled while z/OS reads
-  are on". `/metrics` stays on for in-namespace scrapes: the bundled
-  collector keeps working. With reads off, both renders are unchanged.
-- D3(d): no `ZOS_READ_AUDIT_SECRET` while Open WebUI is on, because the Pipe
-  would fail closed for every Docs answer. The chart (so `airgap:deploy` too)
-  also refuses while its shipped Pipe lacks the audit-tag code (above). `ZOS_READ_AUDIT_SECRET` equal to
-  `ZOS_READ_SECRET` is also refused: the Open WebUI pod never references the
-  Secret that holds the z/OS ID. validate and deploy check that the key is
-  present; the Pipe checks its length.
-- D4: no `ZOS_READ_SECRET` or no `ZOS_BRIDGE_TOKEN_SECRET`, or a bearer
-  Secret equal to `ZOS_READ_SECRET` or `ZOS_READ_AUDIT_SECRET` (the bearer
-  has its own Secret, rotation and readers). The bridge's NetworkPolicy has no
-  off switch. `validate.sh` and `deploy.sh` also check that
-  `ZOS_READ_SECRET` has `ftp-user` and `ftp-password`, that
-  `ZOS_BRIDGE_TOKEN_SECRET` has `bridge-token`, and that `bridge-token` is
-  at least 32 characters of `A-Z a-z 0-9 _ -` (`E_ZOS_BRIDGE_TOKEN`).
-- Pipe secret: no `ZOS_READ_PIPE_SECRET` whenever reads are on (Open WebUI off and
-  dry runs included: a dry run without Open WebUI then needs a direct caller
-  that holds the secret), or one equal to `ZOS_READ_SECRET`,
-  `ZOS_BRIDGE_TOKEN_SECRET` or `ZOS_READ_AUDIT_SECRET` (each pod references
-  only what it needs, and the secret has its own rotation and readers).
-  `validate.sh` and `deploy.sh` check that it has `pipe-secret` and that
-  the value is at least 32 characters of `A-Z a-z 0-9 _ -` with no newline
-  (`E_ZOS_PIPE_SECRET`); the value is never shown.
-- `ZOS_BRIDGE_NODES`: a name that is not a `kubernetes.io/hostname` label
-  value (1 to 63 letters, digits, `-`, `_` or `.`, beginning and ending with
-  a letter or digit); checked reads on or off, and the message never shows the
-  name.
-- A `ZOS_*` name in `airgap.env` or the environment that is not one of the
-  keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy; in the file a close name is refused as
-  [any misspelt key](#unknown-keys) first):
-  a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
-- D5: `ZOS_FTP_TRANSPORT_MODE` unset or other than `ftps`/`plain`, so there is
-  no default and no fallback. `plain` without `ZOS_FTP_PLAIN_ACCEPTED=true`
-  (the site security owner's written acceptance) is refused, and so is `ftps`
-  without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
-- D2 and D7: a dataset name that is not exact (wildcard, quote, relative
-  generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
-  outside `dataset_read`, `job_status`, `jes_spool_read`, `member_list`, `dataset_list` and `dataset_lines`
-  (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
-  and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The word [`security-product`](#zos-no-lists)
-  satisfies the last two as well: in `ZOS_READ_JES_JOBNAME_PREFIXES` for the JES tools, in
-  `ZOS_READ_DATASET_ALLOWLIST` for `member_list`. The name, prefix and tool rules are the bridge's
-  own, pinned against `rosetta.mcp.bridge` in `tests/test_map_values.py`. With tool research
-  on, `TOOL_RESEARCH_TOOLS` may name only z/OS tools this list holds (its default set when unset);
-  any other is refused ([tool-directed research](#owui-tool-research)).
-- Missing both `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_LIBRARY_ALLOWLIST`
-  (the message names `ZOS_READ_DATASET_ALLOWLIST`, as it did before the library
-  list), or missing `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it defaults to an
-  IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
-  that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
-- A `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
-  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value that the
-  env file sets twice or spreads over lines, reads on or off. The message names the
-  key, the line and the file, and never shows the value.
-- `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
-  suppresses the answer record on observation-bearing turns instead, unless
-  [live turns are kept](#feedback-live-and-failed).
-
-Shapes are checked even while the switch is off, so a typo does not wait for
-the day reads are enabled. The ingest and generations renders force
-`ZOS_READ_ENABLED=false`, as they do for Open WebUI and the Splunk gateway,
-and turn tool research off with its tool list cleared.
-
-**Site procedure** (ADR-0012 D8). Steps 1 to 3 do not contact z/OS. Step 4's
-probes do: `--probe` connects without a logon, `--site-probe` logs on once.
-1. Get the written approvals from the source owner and the security owner,
-   and record which transport is accepted. Record the premise review (D3(a)):
-   every member of the groups in `ZOS_TOOL_GROUPS` may read, with their own ID, all that
-   the z/OS user can through the bridge. Repeat it whenever the
-   groups, the allowlists or the z/OS user's permissions change. JES tools stay out of
-   `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails.
-   Record the [source-address topology](#zos-source-address). A: cluster-admin
-   creates the `EgressIP` scoped to `app: rag-mcp-ftp`, and the site binds
-   the READ-only ID to that address in its security product (RACF example:
-   registering a terminal alias and binding the ID to it). B (proposed, needs
-   the maintainer's acceptance of the amendment first): the security owner's
-   written acceptance names the permitted node addresses; set
-   `ZOS_BRIDGE_NODES` to pin the bridge to those nodes, or permit every
-   schedulable worker. Either way the site opens the firewall from the
-   permitted addresses to the LPAR on TCP 21 and `PASSIVEDATAPORTS`.
-2. Create the Secrets (never in `airgap.env` or git). The password is typed after `read`, so it is in no shell history:
-   `read -rs PW; printf %s "$PW" | oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-file=ftp-password=/dev/stdin; unset PW`;
-   the bridge bearer in its own Secret:
-   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-bridge --from-file=bridge-token=/dev/stdin`;
-   and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
-   32 random bytes; raw random bytes make the Pipe fail closed for every Docs answer), created so
-   the value never appears in git, argv or shell history:
-   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-audit --from-file=audit-key=/dev/stdin`;
-   and the Pipe secret in a third Secret, without the trailing newline that the
-   preflight refuses:
-   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`.
-3. Set the `ZOS_*` keys (see `airgap.env.example`), with
-   `ZOS_READ_DRY_RUN=true` first. Then run `airgap:validate` and `airgap:deploy`.
-   `deploy.sh` waits up to 180 s for `deploy/rag-mcp-ftp`. The bridge connects
-   to z/OS per call, never at start, so a bridge that is not Ready is a pod or
-   setting fault, or its [logons are stopped](#zos-logon-stop); its `mcp bridge:` log line says which.
-4. In the bridge pod, run the logon-free transport probe
-   (`python -m rosetta.mcp --probe`), then the read-only site probe
-   (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`; with `member_list` in `ZOS_READ_ENABLED_TOOLS` add `--library <allowlisted library>`, with a JES tool `--job-id <JOBnnnnn>` of a job the JES prefix allowlists admit).
-   The site probe makes one logon per run. Record the receipt (ids, codes and
-   counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
-   When the data set check is refused (a 5xx reply) in the configured name form,
-   the probe tries the other known forms once each on the same target (up to
-   four `RETR`s for a member, two for a data set, the configured one included).
-   This holds with the keys unset too: a member the server refuses in every form
-   now costs the probe four `RETR`s where earlier releases sent three, since the
-   known member forms gained `//'{dsn}'({member})`. When one form reads, the probe
-   records `zos.dataset_name_form` and prints that form's
-   `airgap.env` line to stderr ([name forms](#zos-name-forms)). The check's own
-   verdict stays the configured form's. With the key set to `auto`, the check
-   reads as the bridge would, each known form in order until one reads; its
-   verdict is that read's, and `zos.dataset_name_form` (with `configured=auto`)
-   names the form that read, whose `airgap.env` line is printed so the form can
-   be pinned. The probe never prints the word `auto` as a name.
-   Before it connects, each probe prints the pod's node address to stderr, for
-   example `mcp bridge probe: node address 192.0.2.17: the source address the
-   z/OS side normally sees when the bridge has no dedicated egress address`
-   (nothing when `MCP_NODE_IP` is unset). Under topology B check it against
-   the permitted set before the site probe's one logon; under A the z/OS side
-   sees the `EgressIP` instead. Neither the `--probe` JSON line nor the
-   receipt carries it.
-   <a id="zos-name-forms"></a>**Name forms.** `ZOS_FTP_DATASET_FORM` and
-   `ZOS_FTP_MEMBER_FORM` (`zosRead.ftp.datasetForm`, `zosRead.ftp.memberForm`)
-   say how the bridge writes a name on the FTP wire, for every read and listing;
-   the verbs stay in code. Unset, the forms are `'{dsn}'` and `'{dsn}({member})'`
-   (the whole name in one pair of quotes), and every command is unchanged. A data
-   set form is `'{dsn}'`, optionally after `//`; a member form puts `({member})`
-   right after `{dsn}` inside the quotes or right after the closing quote,
-   optionally after `//`; at most 32 characters. Any other form, `{dsn}` unquoted
-   or after `/` included, is refused at validate and render and by the bridge at
-   start-up, naming the key. The placeholders take only names the allowlists
-   admit, so a form never reaches another data set. Write a value double-quoted,
-   as the probe prints it, for example `ZOS_FTP_MEMBER_FORM="'{dsn}'({member})"`.
-   Either key may instead be `auto`: the bridge then finds the form itself. For
-   each kind on its own (data set, member), until a form has succeeded, a read,
-   an entry `LIST` or a member `LIST` sends its name in each known form in a
-   fixed order (the default first), once each, on the same session. It moves on
-   only when the server permanently refused the `RETR` or `LIST` that carries
-   the name, before any data of that transfer arrived, with a reply outside the
-   53x family (logon, account and security states). Anything else ends the call
-   as with a fixed form and today's answer: a refused `TYPE`, `PASV`, `EPSV`
-   or `SITE`, a final reply after the data, a 53x reply, a timeout, a transient
-   reply, a socket or TLS failure. The first success that names the target fixes the form, and
-   from then on every command is one command and a refusal is final. For a read
-   that success is the server's accept of its `RETR` (the transfer opened): the
-   form is fixed then, whatever the transfer does next (cut by the
-   [call deadline](#zos-call-deadline), failed, or stopped at the byte ceiling, as
-   a read stopped at its ceiling always learned without the server's final
-   reply). An entry or member `LIST` fixes it only from a listing it has read
-   that names the target, so a listing slower than the agent's wait ends in
-   `timeout` under either form and, under `auto`, sends its name in each known
-   form on every try until one listing has been read; pinning the form removes
-   that. When every
-   known form is refused, the answer is `not_found` if any form was refused as
-   not found (550), else the default form's answer, and nothing is learned. What it
-   costs: until a form has succeeded, each read of a missing or refused name
-   sends one command per known form (two for a data set, four for a member), and
-   z/OS may log each refused request for the service user. Per operation, at
-   most (named `RETR` and `LIST` commands, counted from transcripts, before a
-   form is learned / after): a data set read 2 / 1, or 3 / 2 with
-   `ZOS_READ_DATASET_ATTRIBUTES` on; a member read 4 / 1, or 6 / 2 with it on;
-   `member_list` 6 / 2; `dataset_list` 2 / 1; `dataset_lines` as a read; one site probe run under `auto` (entry, read and
-   member-list checks) 11. The learned form is
-   held by the bridge process and is learned again after a restart. Under
-   `auto` the bridge log adds one line per call, `mcp bridge: name forms
-   member=<form name> commands=<n>`, with the closed name of the form each kind
-   last sent (the one used when the command succeeded; the last refused when all
-   were refused) and the number of name-bearing commands, never a data set name. The site probe stays the way to see which
-   form the server takes; pin that form to return to one command per read.
-5. With the dry run still on, ask one Docs question that names the member in
-   Open WebUI (through the docs Pipe), and check that the agent logs a planned
-   read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A
-   question sent to the agent directly, without the Pipe secret and an audit
-   tag, plans nothing and logs no `live_fetch` line: use that as the
-   check that the gate is on. Without Open WebUI (a dry run only), the caller
-   sends both `X-Zos-Pipe-Secret` (read from the Secret inside the
-   namespace, never typed or put in argv) and a 64-hex `X-Zos-Audit-Tag`. Then set `ZOS_READ_DRY_RUN=false`,
-   redeploy, and make the first live read of an allowlisted member **on a test
-   LPAR** (D8(c)). Record ids, the outcome and bytes only.
-6. Runbook rule (D3(c)): Open WebUI admins do not share chats that carry z/OS
-   observations. Reads stay with signed-in team members.
-
-**Rotating the Pipe secret**. Both pods read it from their
-environment at start, so a new value takes effect only after a restart:
-1. Replace the value (same shape, no newline), for example
-   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`.
-2. `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui`, then wait
-   for both (`oc -n <ns> rollout status deploy/rag-agent` and
-   `oc -n <ns> rollout status deploy/rag-openwebui`).
-
-Run `airgap:validate` after replacing the value: with tool research on it refuses
-the [tool-research secret](#owui-tool-research)'s value here
-(`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`); the pods themselves start with one value
-in both.
-
-Between the two restarts the values differ, so no ordinary read is planned: Docs
-answers continue as with reads off, and nothing is refused or logged. With [tool research](#owui-tool-research) on
-the docs Pipe does not use this secret, and users read through the window. In that
-window a follow-up in a chat that already carries a z/OS observation also
-gets the reads-off answer, without the observation marker line; such a turn
-is still kept out of the feedback store while its history holds the marker,
-but if later trimming drops the marked turns, a following turn can be
-recorded, as with reads off. The order does not matter; keep the gap short.
-
-**Upgrade.** With reads on, the bridge pod rolls once on the upgrade that
-adds its `MCP_NODE_IP` variable (the node address the probes print), whether
-`ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
-
-**Rollback.** With tool research on, first remove the z/OS tools (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`) from
-`TOOL_RESEARCH_TOOLS`, or validate refuses; a tool left on the list then needs
-`TOOL_RESEARCH_AUDIT_SECRET` while Open WebUI is on ([tool-directed research](#owui-tool-research)). Then
-`ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
-prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
-settings and Open WebUI's `RAG_ZOS_AUDIT_*` and `RAG_ZOS_PIPE_SECRET` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
-for the probes.
-
-**Evidence.** Render and refusal tests are in
-`tests/test_helm_chart_contracts.py` (`test_zos_*`) and
-`tests/test_map_values.py` (`test_zos_*`, including the mapper-to-helm-to-bridge
-round trip). Stage-script tests are in `tests/test_airgap_deploy_sh.py` and
-`tests/test_airgap_validate_sh.py`. The Kind lane runs the bridge in `--mock`
-mode, injected lane-side and never by the chart.
-
+<a id="configuration-contract"></a>
 ## Operator configuration propagation contract
 
 **Status:** implemented paths with shell/runtime test evidence; live deployment
