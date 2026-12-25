@@ -4318,7 +4318,8 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read`, `splunk_explore`, `dataset_list` and `dataset_lines` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read`, `splunk_explore`, `dataset_list`, `dataset_lines`,
+`search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -4426,17 +4427,17 @@ release value or script output changes, whatever the keys below hold.
   the Secret, then restart the agent and the gateway.
 - **The GitLab reads (`read_file`, `read_job_log`, ADR-0017 D4; ADR-0014 D4 as amended).** The
   agent becomes the GitLab gateway's second caller, `service:rag-agent`, served only these two
-  tools: one text file of a project by its exact path, or the end of one CI job's log. Keys:
+  tools and the [search and lists](#gitlab-search): one text file of a project by its exact path, or the end of one CI job's log. Keys:
   `TOOL_RESEARCH_GITLAB_SECRET` (chart `toolResearch.gitlab.secretName`) names an
   operator-created Secret with data key `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the
   agent's own bearer at the gateway, read by the agent and the gateway pods; it is never
   `GITLAB_GATEWAY_SECRET`, `TOOL_RESEARCH_SPLUNK_SECRET`, the mode's or a z/OS read's Secret.
-  While `read_file` or `read_job_log` is listed (and only then) the chart renders the agent's
+  While a GitLab tool is listed (and only then) the chart renders the agent's
   `TOOL_RESEARCH_GITLAB_URL` and secret, the gateway's `GITLAB_GATEWAY_AGENT_SECRET`, and an
   ingress rule for agent pods on the gateway's NetworkPolicy. Validate, deploy and the chart
-  refuse either tool without the GitLab gateway (`GITLAB_GATEWAY_ENABLED=true`), with
+  refuse a GitLab tool without the GitLab gateway (`GITLAB_GATEWAY_ENABLED=true`), with
   `AGENT_NETWORK_POLICY=false` or `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set (the caller
-  paths of ADR-0012 D3 guard (c) are closed as for z/OS reads, so with a GitLab read listed no
+  paths of ADR-0012 D3 guard (c) are closed as for z/OS reads, so with a GitLab tool listed no
   agent ServiceMonitor is deployed and no monitoring namespace reaches the agent port), without
   the Secret, with the Secret named as another of those Secrets,
   or without `OPENWEBUI_OIDC_ALLOWED_ROLES`. No name or value is shown. The call ceiling and timeout are site tunables
@@ -4583,6 +4584,36 @@ release value or script output changes, whatever the keys below hold.
   - *First test:* take a listing of which you know a line far down, ask for a word of that line, and compare the number and the text with
     ISPF. Then ask for a word that is not there: the answer must name the last line of the data set as looked through.
   - *To turn it off:* remove the name from both keys and re-run `airgap:deploy`.
+- <a id="gitlab-search"></a>**Searching GitLab and listing what it holds** (`search_code`, `list_repository_tree`, `list_pipelines`,
+  `list_pipeline_jobs`; ADR-0014 and ADR-0017 amendments proposed 2026-12-24, pending the maintainer). Off unless listed; no key of
+  their own. The planner may then look for a text in the files of one project, list one directory, the pipelines of a project or the
+  jobs of a pipeline, and read a file or a job log that it found that way.
+  - *To turn it on:* add the four names to `TOOL_RESEARCH_TOOLS` beside `read_file` and `read_job_log`; the Secret, the network
+    rule and the refusals are those of the GitLab reads (above). The shortest way from a job name to its log is five GitLab calls: a search,
+    the file, the pipelines, the jobs of one, the log. The default of 2 ends after the file, so set `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5 or
+    more, for example 8, with `TOOL_RESEARCH_MAX_STEPS` 10 and a `TOOL_RESEARCH_STAGE_BUDGET_S` that holds these steps
+    ([rounds that fit](agent.md#rounds-that-fit)). Run `sh scripts/airgap/qualify_tools.sh --tools
+    read_file,read_job_log,search_code,list_repository_tree,list_pipelines,list_pipeline_jobs`, then `airgap:deploy`.
+  - *Token rights:* no more than today. The gateway asks with the team token it has: a group access token with the role Reporter and the
+    scope `read_api` ([step 1](#gitlab-gateway-deploy)). It sends GET requests only.
+  - *What a user can ask:* anything that names the project once by its full path, such as "Why did PAYROLL1 of group/project fail?". The
+    planner is told no list of projects. A site document in the manuals that says which project holds what works as well: the
+    planner may take the project from an excerpt.
+  - *What a user sees:* the groups in `GITLAB_TOOL_GROUPS` see names and lines of the files in the projects that the gateway allows, which a file
+    read and a job log can show today, and in addition the names of branches and jobs and the number, state, time and commit id of a
+    pipeline. Nobody sees an issue, a merge request, a diff, a comment or a commit message. A file in a list is not always one that can
+    be read: a binary or too large one is refused as before.
+  - *What GitLab looks for:* the text as its own project search takes it, in the names and the contents of the files of one branch (the default
+    branch when none is named). No result means that this project and branch gave none, and the answer is told not to conclude more.
+  - *Bounds:* each search or list is one call of `TOOL_RESEARCH_MAX_GITLAB_CALLS`. It brings at most 20 rows (`per_page` of the gateway), and
+    only as many as fit `reads.planner_chars` of [limits.yaml](#limits-file); the planner is told where the next ones start and can go on
+    to row 200 (`max_page` times `per_page`).
+  - *After the first deploy with these names:* the gateway and the agent must be of the same release. If the agent started
+    before the new gateway was Ready, its line `tool_research_catalogue` has `tools` 0 and `reason` `gitlab_tool_not_listed`, and no
+    live tool is offered: restart the agent.
+  - *First test:* ask "Which file of <group/project> holds <a job name of yours>?" and compare with the search box of that project in
+    GitLab. Then ask why its last failed pipeline failed, and compare the job and the message with GitLab's own page.
+  - *To turn it off:* remove the four names and re-run `airgap:deploy`.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
   ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
@@ -4718,7 +4749,8 @@ mapper and the agent's start-up refuse it true without that key
 (`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`),
 since only that key's wording lets an answer rest on what was read alone. Unset renders no
 variable, and every turn, prompt, call and client text is unchanged. With it on and a source
-tool (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
+tool (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`,
+`search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs`) in
 `TOOL_RESEARCH_TOOLS`, a tool-research turn whose first retrieval finds no usable excerpt still
 makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
 loop while a source can still be called (the search is then not offered again in that turn),
@@ -7148,7 +7180,7 @@ the example, `scripts/airgap/limits.schema.json` for an editor, the chart's sche
 | `openobserve.storage_size` | 10Gi | 5Gi to 10Ti | Size of the volume for logs, metrics and traces. It can only grow. | OpenObserve drops new records without a message, and the dashboard stops at that time. | It counts against the storage quota. An existing volume grows only if its storage class allows it. It never shrinks: once the volume has grown, a smaller size, or taking this line out, makes the deploy fail. The highest value is not measured. | OPENOBSERVE_RETENTION_DAYS and tracing.sample_ratio. | nothing: the volume grows |
 | `plan.excerpt_chars` | 1000 | 300 to 8000 | Characters of each manual excerpt that the model sees while it chooses the next read. | Nothing is shown. The model sees only a part of a longer excerpt, so it can miss a name in the rest. | An excerpt is seldom longer than 8000 characters. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | plan.excerpts multiplies it; LLM_MAX_MODEL_LEN. | rag-agent |
 | `plan.excerpts` | 8 | 8 to 64 | Manual excerpts that the model sees while it chooses the next read. | Nothing is shown. The model chooses without the further excerpts; the answer can still use them. | 64 excerpts of 1000 characters are about 18000 tokens, and every planning call reads all of them again, so each step becomes slower. The highest value is not measured. | ANSWER_HIT_LIMIT: there are no more excerpts than it gives. plan.excerpt_chars multiplies it. | rag-agent |
-| `reads.planner_chars` | 4000 | 2000 to 60000 | Characters of each live read that the model sees while it chooses the next read. | Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. How much of the result the answer uses is a limit of its own, reads.window_share. | With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | TOOL_RESEARCH_LISTING_ROWS: a member list is cut to the smaller of the two, at about 60 characters a row. | rag-agent |
+| `reads.planner_chars` | 4000 | 2000 to 60000 | Characters of each live read that the model sees while it chooses the next read. | Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. Of a GitLab search or list only the rows that fit are taken, and the model can ask for the next ones. How much of the result the answer uses is a limit of its own, reads.window_share. | With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | TOOL_RESEARCH_LISTING_ROWS: a member list is cut to the smaller of the two, at about 60 characters a row. | rag-agent |
 | `reads.window_share` | 0.25 | 0.1 to 0.6 | Part of the model's free window that all live reads of one answer share. | The answer says of a read that only part of it was used, or that it was left out for space. | A long question may take half of the window, so above 0.6 nothing is left for the manuals. Raise it for deep reads of members, not for ordinary questions. The highest value is not measured. | LLM_MAX_MODEL_LEN. It bounds zos.max_read_bytes, gitlab.max_read_bytes and splunk.max_result_bytes. | rag-agent |
 | `rerank.passage_chars` | 3000 | 1000 to 10000 | Characters of each passage that the reranker is given; a passage it refuses is sent once more at two thirds. | Nothing is shown. A fact later in a passage does not count for the order of the results. | A stored passage has at most 8191 bytes, so 10000 characters hold any of them whole. A Hebrew or a listing token is about 1.2 characters: 3000 characters need a reranker window of 2500 tokens. A passage beyond the window is refused or cut there. The highest value is not measured. | The window of the served reranker, RERANK_BATCH_SIZE and RERANK_TIMEOUT_S. | rag-agent |
 | `search.embed_wait_s` | 10 | 1 to 60 | Seconds after which an embedding endpoint that has not answered counts as away. With WORD_SEARCH_FALLBACK_ENABLED on it is the wait of each question and of the readiness check; with it off, of the readiness check alone. | With the fallback on: "At least one search for this answer could use only the words of the question", and the pod stays ready. With it off: three readiness checks in a row that fail take the pod out of service. | After a minute the user has gone. The readiness check ends after 11 seconds in all, so with the fallback off a value above 10 changes nothing. The highest value is not measured. | WORD_SEARCH_FALLBACK_ENABLED. | rag-agent |

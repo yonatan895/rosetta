@@ -740,7 +740,7 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=5, maximum=120,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_GITLAB_CALLS", "int", 2, _AGENT, "measured",
-            "GitLab reads of a tool-research turn; the key can only lower the ceiling.",
+            "GitLab calls of a tool-research turn (reads, code searches and lists); the key can only lower the ceiling.",
             minimum=1, maximum=12,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_TIMEOUT_S", "float", 30.0, _AGENT, "operational",

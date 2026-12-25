@@ -4289,3 +4289,20 @@ For sites with tool research or investigations on. No key is added.
 - You do nothing. The bridge and the agent come from the same release.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Searching GitLab from a question, off by default (proposed 2026-12-24)
+
+- **New, for a site that lists them: four GitLab tools for the planner.** `search_code` finds the file that holds a name,
+  `list_repository_tree` lists a directory, `list_pipelines` and `list_pipeline_jobs` find the pipeline and the job whose log matters. Until now a file or a
+  job log was read only when its exact path or number was known.
+- **You do nothing if you do not want it.** Not listed, rendered objects, prompts and answers are the same. One log line differs where
+  the GitLab reads are on already: the gateway's start-up line counts six tools for the agent (`agent_tools`), not two.
+- **To try it:** follow [the guide](deploy.md#gitlab-search). Add the names to `TOOL_RESEARCH_TOOLS`, set `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5 or more (the
+  default of 2 ends too early), and run the qualification command. The team token needs no further rights.
+- **What users can do then:** ask with a project and a name, such as "Why did PAYROLL1 of group/project fail?". The list of reads above the answer shows each
+  search and list with its project, never the text that was looked for.
+- **What stays closed:** issues, merge requests, diffs, comments and commit messages, and every project outside the gateway's list.
+- **A changed message:** a refusal about the settings of the GitLab tools now names all six.
+- To turn it off: remove the names, and deploy.
+
+Nothing is removed from the extension surface.

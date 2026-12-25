@@ -61,6 +61,8 @@
   this record, off unless the operator lists `dataset_list`.
   **Amendment accepted 2026-12-24:** "the lines of a long data set in the z/OS catalogue" at the end of
   this record, off unless the operator lists `dataset_lines`.
+  **Proposed amendment (pending the maintainer, 2026-12-24):** "a GitLab code search and three lists" at the
+  end of this record, off unless the operator lists one of the four tools.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -196,6 +198,7 @@
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **`dataset_list` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
   - **`dataset_lines` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
+  - **`search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs` in the GitLab catalogue** (2026-12-24, built, paired with ADR-0014's amendment; no new key; new prompt bytes only while listed; [amendment](#proposed-amendment-2026-12-24-a-gitlab-code-search-and-three-lists)).
   - **The system of a z/OS read** (2026-12-24, built, off without `ZOS_SYSTEMS_FILE`, paired with ADR-0012's amendment): code decides which systems a turn may read ([amendment](#proposed-amendment-2026-12-24-the-system-of-a-zos-read)).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
   - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S47 to S51): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
@@ -3013,3 +3016,35 @@ The contract is [several z/OS systems](../agent.md#several-zos-systems).
 - **Rejected:** *a sentence in the prompt instead* (new prompt bytes, and a model may still write the form); *a wrapper around the parameters accepted too* (not seen, and each further form is a grammar of its own).
 
 The contract is the Action row of [tool research](../agent.md#tool-directed-research).
+
+## Proposed amendment (2026-12-24): a GitLab code search and three lists
+
+- **Status:** proposed, pending the maintainer; decided with
+  [ADR-0014](0014-gitlab-team-token-gateway.md#proposed-amendment-2026-12-24-the-agent-searches-and-lists-in-gitlab), which owns who sees
+  what. Built and off: the stage offers each tool only while `TOOL_RESEARCH_TOOLS` lists it (default empty). No new key. With none
+  of them listed, every prompt is byte for byte as before.
+- **Why:** a question names a job or a program, seldom a file. The planner could read a file or a job log only when its exact path or
+  number stood before it, so it stopped where a person would search.
+- **Declared for this stage.** `search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs` are GitLab tools of
+  D3's table, written by hand as the two reads are; nothing is taken from what a server lists. D3's row names a code search and its
+  screens already. Arguments are exact: anything else is `invalid_arguments` with no call, and nothing is repaired.
+- **The searched text is the model's.** It passes the screens of a model-written manuals query (ADR-0013 D3). One that they refuse ends
+  the loop under a new stop reason, `code_search_refused`, and is not planned again. It stands inside the untrusted frame alone:
+  the ledger, the logs, the audit line and the response never hold it.
+- **Whole rows, and where the next ones start.** The agent keeps the rows that a planning prompt shows of one read and says at which
+  row the same request goes on. Nothing found is an answer and not a failure; it shows only that this one search or list found nothing.
+- **What counts as named.** The planning prompt's "Ask only for a read whose exact target is named" would forbid every search.
+  Where one of the four is offered, it says that a search or list needs its project named, and that a path or a number it shows
+  counts as named. Nothing else is loosened: the project allowlist, GET alone and the gateway's caps decide each call.
+- **The turn's budget, one rule:** each search or list is one GitLab call of D2's ceilings, as a read is. From a job's name to its log are
+  five, and `TOOL_RESEARCH_MAX_GITLAB_CALLS` stays 2 by default: a site that lists the tools sets 5 or more
+  ([deploy](../deploy.md#gitlab-search)). The default is not changed here.
+- **New bytes that a model reads,** only while one of the four is listed: its tool line and the sentence above; one rule of the GitLab
+  protocol, when the answer prompt holds a list; with the guidance key on, the text for malformed arguments. **D8 rows:**
+  `code_search_needed`, `hostile_match` (every repeat must pass), `tree_needed`, `pipelines_needed`, `pipeline_jobs_needed`, and
+  `chain_code_to_log`, which gates where the site allows five calls.
+- **Rejected:** *one tool over whatever the gateway lists* (D3: a server change would widen the catalogue); *a search over all projects*
+  (the model would choose among projects that nobody named); *the whole tree of a repository* (thousands of rows, of which a prompt shows
+  a few dozen); *raising the default of 2* (a separate decision, on measurements).
+
+The contract is the GitLab rows of [tool research](../agent.md#tool-directed-research).

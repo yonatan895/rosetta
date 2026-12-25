@@ -371,6 +371,16 @@ sign-in or a team-only model grant) are ADR-0014 D4 as the deployment enforces
 it: it refuses bearer mode without them
 ([caller mode](deploy.md#gitlab-gateway-deploy)).
 
+**The agent's caller (ADR-0017 D4; ADR-0014 D4 as amended).** With `GITLAB_GATEWAY_AGENT_SECRET`
+set, a request whose `Authorization: Bearer` equals it is the caller `service:rag-agent`, in either
+caller mode and beside it. It is served six of the tools below (`AGENT_TOOLS`) and nothing else:
+`read_file` and `read_job_log`, and, proposed 2026-12-24 and pending the maintainer, `search_code`,
+`list_repository_tree`, `list_pipelines` and `list_pipeline_jobs`. So it gets no list of projects and no
+issue, merge request, diff, note or commit. Two arguments are not listed to it, and the gateway's default
+applies: `tail_bytes` of a job log, and `recursive` (one directory, never a whole tree). Its limits are its
+own, 4 calls in flight and 120 a minute; the gateway-wide caps count both callers. Its planner is offered a
+tool only when the operator names it too ([deploy](deploy.md#gitlab-search)).
+
 **Team token (ADR-0014 E4).** `GITLAB_TOKEN` holds a group access token. The
 tools get it through `GitLabTokenProvider.token_for(principal)`;
 `StaticGroupTokenProvider` returns the same token for every caller. It is sent

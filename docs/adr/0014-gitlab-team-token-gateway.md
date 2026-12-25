@@ -267,3 +267,22 @@ fails).
   required in either caller mode and holds every Open WebUI admin role. Sign-in may be wider.
 - E4 is confirmed for every member of these groups before a site lists them.
 - D5: Open WebUI pods are admitted only while a Team model is on.
+
+## Proposed amendment (2026-12-24): the agent searches and lists in GitLab
+
+- **Status:** proposed 2026-12-24, pending the maintainer; decided with
+  [ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-a-gitlab-code-search-and-three-lists). Built and off: a user is
+  offered one of these tools only while `TOOL_RESEARCH_TOOLS` lists it.
+- **Changes the amendment of 2026-12-10.** "It is served `read_file` and `read_job_log` and nothing else" becomes: `read_file`,
+  `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs`, and nothing else, without
+  `tail_bytes` and without `recursive`. The same six stand in B2's row and in the row of ADR-0011's matrix. The secret, the audit
+  tag, the limits and the network rule stay as they are, and so does the token: Reporter with `read_api`.
+- **Who sees what.** The members of `GITLAB_TOOL_GROUPS`, and nobody else, in their own answers. *Covered by E4 already:* the names
+  and lines of files, and job logs. *New beside it:* the names of branches; a pipeline's number, status, source, time and commit
+  id; a job's number, name, stage, status, reason of failure and times. E4's premise for these groups gains these lists, and a site
+  confirms them with it before it lists the tools.
+- **Not served to the agent, as before:** the list of projects, issues, merge requests, diffs, notes and commits.
+- **No wider reach, but easier to find.** Each call asks one project of the allowlist, by GET, as a read does. A file that nobody
+  noticed because its path was not known is now found; E4 never counted on that.
+- **Stays as it is:** redaction works on the lines of a match. A match from the middle of a private key, without its first line, is not
+  recognised as one, as in the Team model's search today.

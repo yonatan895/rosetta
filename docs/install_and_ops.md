@@ -1037,7 +1037,8 @@ tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
 comma-separated; the catalogue is `dataset_read`, `member_list`, `dataset_list` and `dataset_lines`, which need
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherit its approvals and refusals,
-`splunk_search`, `read_file` and `read_job_log`, which need their gateway
+`splunk_search`, `read_file`, `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines` and
+`list_pipeline_jobs`, which need their gateway
 ([deploy: tool-directed research](deploy.md#owui-tool-research)), and
 `manuals_search`, which needs nothing of the z/OS read: a site can offer it
 with z/OS reads off, no bridge and no z/OS service user. The mode has a secret
