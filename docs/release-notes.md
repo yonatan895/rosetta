@@ -4463,7 +4463,12 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-25 Pasted JCL and dumps are read right; a password in a model address is refused (proposed 2026-12-24)
 
-- **Chat.** A step named `S010` in pasted JCL is no completion code; the codes of a pasted dump are read.
+- **Chat.** A step named `S010`, in pasted JCL or in a question, is no completion code; the codes of a pasted dump are read. A line of
+  a long paste that opens with a message number and asks something is searched. The reply to a message that only looks like a job
+  order also comes behind a greeting.
+- **Live reads.** A gateway that has no free place now says "other tool calls are still running; try again shortly", and the note beside
+  a Splunk search for the use of data sets names what SMF 14 and 15 records hold.
+- The rank sweep prints no settings when no combination was shown to be better.
 - **Check first:** a model address in `airgap.env` that holds a user name or password is refused.
 - An ingest no longer logs each request to the store.
 

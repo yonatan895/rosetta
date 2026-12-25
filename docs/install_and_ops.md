@@ -841,7 +841,8 @@ blanks at line ends and sequence numbers, and writes a comment line where the in
 
 3. Give each script a title (the words of a request for it) and a purpose (the same in other words) in `approved-scripts.txt`
    in the folder.
-4. Run the tool again and do what its lines say, until every member is `ready`.
+4. Run the tool again and do what its lines say, until every member is `ready`. It does not notice every password: read each
+   member before you ingest it.
 5. Copy `ready/site` into the corpus root and run an ordinary [ingest](#place-ingest-and-verify). Keep the folder for later
    changes.
 
