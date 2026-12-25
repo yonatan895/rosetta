@@ -6525,6 +6525,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 - **What a program leaves behind** under its own path is deleted. What cannot be deleted is named to its user and in the log; after 24 hours look at the job. What it makes elsewhere is not known here.
 - **Log lines** of the connector, `zos jobs: coding task=…` and `zos jobs: system=… programs: …`, hold ids, counts and states: no request, program, input or output.
 - **To turn it off,** set `enabled: false` and deploy. The claim `rag-mcp-ftp-NAME` stays and nothing in it is deleted while this is off: delete it by hand if it is not wanted any more.
+  Do this, or change `prefix`, only while no program is at work. Otherwise nobody deletes what its runs left on z/OS.
 
 <a id="zosmf"></a>
 **Reading a system over z/OSMF instead of FTP** (accepted 2026-12-25,

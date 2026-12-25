@@ -15,7 +15,7 @@
 |---|---|
 | ADR-0027: "Console, TSO, job control and an arbitrary command stay out" | Reversed for this loop: a program that the model wrote runs in a batch job, also in batch TSO/E, with every right of the job's user. Still no console, no TSO session, and no tool with which the model reaches any of it |
 | ADR-0027, decision 2: "source text and module names stay in a data set" | Followed. The JCL also gets the agreed argument, whose form is checked |
-| [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems), D4: "each rule admits its own host only" | A connector with programs also reaches the model gateway's one address, and has a claim for their store |
+| [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems), D4: "each rule admits its own host only" | A connector with programs also reaches the model gateway, by one address or a list of at most four, and has a claim for their store |
 
 ## Decisions
 
@@ -23,11 +23,15 @@
    first 12 digits of its checksum, which stand under the text; another word is no yes. Triggers of the database refuse any later change of that text, of the owner, of a program, of what a run left and of the fact
    that it was sent; the worker compares the checksum again at each step. Other tests are another task.
    Tests that cannot tell a right program from one that does nothing or always writes the same are refused, by their content and before
-   the model is asked: a shown test must expect an output; the tests must not all expect one result; the input of a held-back test must
-   differ from that of every shown one, and at least one held-back result too. Then the comparison itself is put to a program that writes
-   nothing and to those that always write what one shown test expects. If one of them would pass, there is no agreement.
-2. **At least one test is held back.** The prompt says how many there are. Of a failed one it says only that it failed: no name,
-   input, output, return code or message. The agreed output of every test stays in this store and never stands on z/OS.
+   the model is asked: a shown test must expect an output; the tests must not all expect one result; a held-back test must not have
+   the input and the argument of a shown one, and at least one held-back result must differ from every shown one. Then the comparison
+   itself is put to a program that writes nothing and to those that always write what one shown test expects. If one of them would pass,
+   there is no agreement.
+2. **At least one test is held back.** The prompt says how many there are. Of a failed one it says that it failed and whether the program
+   ended abnormally: no name, input, output, return code or message. The agreed output of every test stays in this store and never stands on z/OS.
+   The model reads the whole request, so no test may stand in it. In doubt code refuses: a request with a line that looks like one of a
+   test, or that says "held back"; tests with a line that it cannot read; and a held-back test whose input and result the request gives.
+   The answer says which line or test to change, and nothing is passed on.
 3. **One prompt a round, no conversation:** the request, the shown tests, the last program, the last finding.
 4. **Code ends the loop.** 6 versions, 40 jobs, 8 model calls, 30 minutes; the same finding twice, the same program again, or two
    versions no better than the best before; two answers in a row without a usable program. What the model says of its
@@ -36,8 +40,8 @@
    the end. Evidence that is there is judged before a stop or a limit ends the task, so a program that passed is told as one.
 5. **An act is a row before it is done.** A model call counts before it is made. A run is marked as sent before the submit and is never
    sent again. A run without evidence is always looked for first, also when the worker comes back after the task's
-   time or the user said stop. Only a look after that time that finds no end, or three failed attempts to look, make the task "not
-   known", with the id and the job number to look for.
+   time or the user said stop. Only a look after that time that finds no end, three failed attempts to look, or a refused logon make the task
+   "not known", with the id and the job number to look for.
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
    steps make a data set that must be new, so a job that the system starts again ends before the program. The program's return code comes from which
    of the later steps ran. A record that is missing beside others, doubled or different makes the run "not known", never a pass.
@@ -55,15 +59,18 @@
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, or the configuration is refused. JES3 obeys that
    line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
    A statement that names no system is not refused, but the deployment says so, and the job finds out for itself where it is: before
-   anything else a small exec of ours compares the system's own name with the configured one. On another system the program is not
-   started, the job makes nothing there but the line that names the system, and the task ends with both names. A comparison after the run would come too late.
+   anything else a small exec of ours compares the system's own name with `sysname`. That setting is required, because the name of an entry in
+   the systems file is the site's word and need not be the system's own. On another system the program is not started. The job writes two
+   records there and no more: the line that names the system, and the one that marks the job's end. The task then ends with both names. If
+   the records cannot be read from the agreed system, the run is "not known" (decision 5). A comparison after the run would come too late.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.
 11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Once the run's evidence is stored they
     are deleted: the program and the input first, so that a job that still waits or is started again finds nothing to run, and the rest
     when neither is left or the job is known to have ended. Only paths of ids in the store are deleted. A task at work touches only what
     its own runs left. What ended tasks left is looked after between tasks, each minute while a job may still go on, and by the daily
-    cleaning.
+    cleaning. On the spool the job's output is deleted too, but not that of a run that is "not known" or whose program was not started:
+    its log can say why.
 12. **Nothing that one task leaves or does changes another one:** not what is told of it, not how it goes on, not whether it may start.
     There are two exceptions and one wait.
     - The first exception: data sets whose deletion was tried after their run had ended, and failed. When 5 tasks have left such, no new one
@@ -100,13 +107,15 @@
     - The store is one file on a claim of that pod. There is one replica, replaced and never doubled, and the lock of decision 15 as well.
       A pod that is killed at any step goes on from the store.
     - The model is the one that answers in the chat, called by the same settings through the same gateway, with a key of this work's own.
-      The connector may reach that one address more. What is sent there is the prompt of decision 3.
+      The connector may reach the gateway's address too, on the gateway's port. Where its URL has a host name the operator sets the address,
+      or a list of at most four, because a network rule takes no names. What is sent there is the prompt of decision 3.
     - A fault of the store, the model or the loop ends no read and no job. It is logged by its kind and place, and the work is tried again.
     - Two costs stay. A run that is waited for keeps one session, so a system with one session cannot have this. A pod whose claim is not
       there does not start, reads included.
 17. **The chat orders, and holds nothing.** Code reads fixed orders from the user's newest message, as in ADR-0027: propose, agree,
-    status, result, stop, delete. The connector answers each from its store at once, so each can be sent twice and does nothing twice. If a proposal
-    has no tests, the agent asks the chat's model for some, twice at most, and puts them to the same checks as a person's. The answer says
+    status, result, stop, delete. From the yes on a program is everybody's (decision 15), so the status is that of the user's own
+    programs or of all, and result, stop and delete take the code of any; without a code they mean the user's own. The connector answers each
+    from its store at once, so each can be sent twice and does nothing twice. If a proposal has no tests, the agent asks the chat's model for some, twice at most, and puts them to the same checks as a person's. The answer says
     who wrote them. The user agrees to them as to their own.
 
 ## What is promised, and what is not
@@ -146,7 +155,7 @@ the prefix, and what further jobs use, by the site.
 
 The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
-file of a data set that no step wrote; and the points that ADR-0027 names.
+file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; and the points that ADR-0027 names.
 
 ## Rejected
 
