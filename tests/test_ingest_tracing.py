@@ -10,6 +10,9 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from rosetta.ingest import run_ingest as ri
+from tests.helpers_builder import inline_parse  # noqa: F401 — fixture
+
+pytestmark = pytest.mark.usefixtures("inline_parse")
 
 
 @pytest.fixture
