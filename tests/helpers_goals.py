@@ -23,6 +23,7 @@ from rosetta.goals.page import state_of
 from rosetta.goals.place import Place
 from rosetta.goals.reads import Sources
 from rosetta.goals.worker import Order, Worker
+from rosetta.regexes import MSG_RE
 from tests.fake_runs import Stand
 
 OWNER, OTHER = "a" * 64, "b" * 64
@@ -120,6 +121,8 @@ class Zowe:
 async def search(query: str) -> Sequence[Mapping[str, Any]]:
     if query == "nothing":
         raise Refused(texts.NO_MANUALS)
+    if MSG_RE.fullmatch(query):
+        return [{"cite": "MSGS, p. 1", "title": "Messages", "heading": query, "text": f"{query} means that a record is missing."}]
     return [{"cite": f"BOOK{n}, p. {n}", "title": f"Book {n}", "version": "1", "heading": f"Heading {n}", "text": f"Passage {n} on reports."}
             for n in range(1, 12)]
 
@@ -143,6 +146,7 @@ class Rig:
 
     @asynccontextmanager
     async def working(self) -> AsyncIterator[None]:
+        self.worker._changed, self.worker._left = asyncio.Event(), asyncio.Event()  # of this loop: each play has its own
         running = asyncio.create_task(self.worker.run())
         try:
             yield

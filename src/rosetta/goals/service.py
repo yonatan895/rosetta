@@ -96,11 +96,8 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
 
 
 @asynccontextmanager
-async def working(settings: Settings) -> AsyncIterator[Worker]:
-    """The worker of this deployment: the clients of the live sources as the agent has them, the agent's own search, and the connectors."""
-    config = settings.several_systems()
-    if config is None or not config.programs:
-        raise RuntimeError("ZOS_SYSTEMS names no system on which programs are written, so there is nothing for the goals")
+async def reading(settings: Settings, client: httpx2.AsyncClient) -> AsyncIterator[Sources]:
+    """What can be read here: the live sources as the agent has them, and the agent's own search."""
     wanted = {SOURCE_TOOLS.get(name) for name in settings.tool_research_tool_names()} if settings.tool_research_enabled else set()
     zowe = build_zowe_mcp(settings)
     splunk = SplunkGateway(settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or "") if "splunk" in wanted else None
@@ -108,24 +105,35 @@ async def working(settings: Settings) -> AsyncIterator[Worker]:
     offers = await live_reads.start_splunk_offers(settings, splunk) if splunk else None
     schemas = await live_reads.start_gitlab_schemas(gitlab) if gitlab else None
     catalogue = await asyncio.to_thread(live_reads.start_tool_catalogue, settings, zowe, offers, schemas)
+    try:
+        yield Sources(settings, live_reads.LiveClients(zowe, splunk, offers or (), gitlab, schemas), catalogue,
+                      manuals(client, settings.goals_search_url) if settings.goals_search_url else None)
+    finally:
+        if zowe is not None:
+            zowe.close()
+
+
+@asynccontextmanager
+async def working(settings: Settings) -> AsyncIterator[Worker]:
+    """The worker of this deployment, on the connectors of the systems where programs are written."""
+    config = settings.several_systems()
+    if config is None or not config.programs:
+        raise RuntimeError("ZOS_SYSTEMS names no system on which programs are written, so there is nothing for the goals")
     tokens = {one.id: os.environ.get(one.token_variable, "").strip() for one in config.connectors}
-    rows = Log(settings.goals_store)
+    limits = Limits()
+    limits = replace(limits, window=min(limits.window, settings.llm_max_model_len))
     async with httpx2.AsyncClient(transport=httpx2.AsyncHTTPTransport(retries=settings.http_connect_retries)) as client:
         def place(system: str) -> Place:
             connector = config.connector_of(system)
             assert connector is not None  # of the programs' systems, each of which has one
             return Place(client, connector.url, tokens[connector.id], system)
 
-        sources = Sources(settings, live_reads.LiveClients(zowe, splunk, offers or (), gitlab, schemas), catalogue,
-                          manuals(client, settings.goals_search_url) if settings.goals_search_url else None)
-        try:
-            limits = Limits()
-            limits = replace(limits, window=min(limits.window, settings.llm_max_model_len))
-            yield Worker(rows, sources, limits, GoalModel(settings, client), place)
-        finally:
-            rows.close()
-            if zowe is not None:
-                zowe.close()
+        async with reading(settings, client) as sources:
+            rows = Log(settings.goals_store)
+            try:
+                yield Worker(rows, sources, limits, GoalModel(settings, client), place)
+            finally:
+                rows.close()
 
 
 def app_from_env() -> FastAPI:

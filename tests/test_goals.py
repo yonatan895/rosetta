@@ -23,6 +23,7 @@ from rosetta.goals.log import Log, Row, of
 from rosetta.goals.loop import Reply, Stop
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import state_of
+from rosetta.goals.reads import first_look
 from tests.helpers_goals import (
     GOAL,
     OTHER,
@@ -275,6 +276,12 @@ def test_a_task_waits_when_its_user_stayed_away_or_lost_the_right_to_order(tmp_p
     hours[0] = 25.0
     assert rig.play(lambda rig: None) == ["paused"] and "more than 24 hours old" in said(rig.order("result")) and not rig.stand.started()
     assert rig.play(answer("go on")) == ["passed"]
+    rig = Rig(tmp_path / "groups", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    rig.play(new)
+    agree(rig)
+    rig.order("result", groups=("others",))
+    assert rig.play(lambda rig: None) == ["paused"] and "may no longer have programs written for SYSA" in rig.rows()[-1].body["text"]
+    assert not rig.stand.started()
 
 
 def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
@@ -305,6 +312,8 @@ def test_the_same_goal_again_is_the_same_task_and_open_ones_are_counted(tmp_path
     assert "2 tasks of yours have not ended" in said(rig.order("new", text="A third.", system="SYSA"))
     assert "You may give goals for: SYSA" in said(rig.order("new", text=GOAL, system="SYSB"))
     assert [one["about"] for one in rig.order("mine")["tasks"]] == ["Another.", GOAL[:57].rstrip() + "..."]
+    rig.model.silent_since = 60.0
+    assert "gives no answer since 1970-01-01 00:01 UTC" in said(rig.order("result", first))
 
 
 def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_path: Path) -> None:
@@ -330,6 +339,50 @@ def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> N
     assert wrong.startswith("The arguments were not one JSON object") and 'no tool "submit"' in unknown and "nothing is proposed yet" in no_file
     assert [text in rig.model.sent[-1] for text in (texts.CUT, texts.EMPTY)] == [True, True]
     assert rig.order("result")["task"]["question"] == "Which?"
+
+
+def test_done_without_a_file_is_not_done(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(text="Done.")))
+    assert rig.play(new, agree) == ["proposes", "not_finished"] and not rig.stand.started()
+    assert [body["content"] for body in of(rig.rows(), "message") if body["role"] == "user"] == [
+        texts.NOT_FINISHED.format(fault="COUNT, RUN are not written yet")] * (Limits().hand_ins - 1)
+
+
+def test_a_question_to_the_user_holds_no_other_task_up(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(call("ask_user", {"question": "Which?"})), line(text="I wait.")))
+    assert rig.play(new) == ["asks"]
+    asks = rig.task
+    rig.worker.model = Script(*WAY)
+    assert rig.play(lambda rig: rig.order("new", text=f"{GOAL} Now.", system="SYSA"), agree) == ["proposes", "passed"]
+    assert rig.task != asks and state_of(rig.log.rows(asks)) == "asks"
+
+
+def test_the_first_look_brings_the_names_and_the_passages_that_fit_the_goal(tmp_path: Path) -> None:
+    goal = "List the procedures of the proclib."
+    site = {"systems": {"SYSA": {}}, "roles": {"proclib": {"purpose": "procedures", "libraries": ["SITE.PROCLIB"]}}}
+    rig = Rig(tmp_path, Script(line(text="No.")), **zos(lambda: ""), tool_research_site_map=json.dumps(site))
+    rig.play(lambda rig: rig.order("new", text=goal, system="SYSA"))
+    first = json.loads(rig.model.sent[0])[1]["content"]
+    assert first.startswith(f"The user's goal for SYSA:\n{goal}") and "SITE.PROCLIB" in first and "Passage 1 on reports." in first
+    assert [body["what"] for body in of(rig.rows(), "read")] == [goal]
+    assert asyncio.run(first_look(rig.sources, (), goal)) == ("", ""), "a user without a group reads nothing"
+
+
+def test_a_failed_run_brings_once_what_the_manuals_say_of_its_message(tmp_path: Path) -> None:
+    fails, runs = call("write_file", {"name": "RUN", "text": "echo IEC141I 013-18 >&2\nexit 12\n"}), call("run_test", {"test": "all together"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, fails), line(runs, runs), line(RUN), line(text="Done.")))
+    assert rig.play(new, agree) == ["proposes", "passed"]
+    assert ["IEC141I means that a record is missing." in text for text in tool_texts(rig)[-3:]] == [True, False, False]
+
+
+def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_one(tmp_path: Path) -> None:
+    rig = Rig(tmp_path / "none", Script(*PROPOSES, second=[f"I cannot write {SECRET}."]))
+    assert rig.play(new) == ["not_finished"] and tool_texts(rig)[1] == texts.NO_SECOND.format(start="RUN")
+    own = f"{GOAL}\n```\ntests:\ntest mine, held back\ninput:\n|{SECRET} 1\noutput:\n|REPORT KEYS\n|{SECRET} 1\n```"
+    rig = Rig(tmp_path / "own", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    assert rig.play(lambda rig: rig.order("new", text=own, system="SYSA"), agree) == ["proposes", "passed"]
+    assert rig.model.heard == [] and SECRET not in "".join(rig.model.sent) and "The user also holds one test back" in rig.model.sent[0]
+    assert "so no test may stand in it" in said(rig.order("new", text=own.replace("tests:\n", ""), system="SYSA")) and rig.task == ""
 
 
 # The model server

@@ -215,8 +215,8 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
         message = {"role": "assistant", **reply.message}
         if why:
             message.pop("tool_calls", None)
-        if reply.cut and message.get("tool_calls"):
-            del message["tool_calls"]
+        if reply.cut and not why:
+            message.pop("tool_calls", None)
             message["content"] = message.get("content") or "(cut)"
             log.add(task, reply.used, ("message", message), ("message", {"role": "user", "content": texts.CUT}))
             continue

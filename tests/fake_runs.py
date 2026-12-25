@@ -28,9 +28,10 @@ echo $? > code.part; mv code.part code"""
 
 class Stand:
     def __init__(self, folder: Path) -> None:
-        self.folder, self.console = folder / "runs", folder / "console"
+        self.folder, self.console, self.gone = folder / "runs", folder / "console", folder / "deleted"
         self.folder.mkdir(parents=True, exist_ok=True)
         self.console.touch()
+        self.gone.touch()
         self.refuse: dict[str, Any] | None = None  # what every call answers instead
         self.refused = 0
         self.lose = 0  # of how many more runs no end is found
@@ -57,6 +58,8 @@ class Stand:
         if isinstance(found, JSONResponse):
             return found
         home, run = found
+        if run["id"] in self.gone.read_text().split():  # a request that comes late starts nothing
+            return JSONResponse({"code": "deleted", "message": "deleted"}, status_code=409)
         for file in run["files"]:
             if file["language"] not in ("awk", "sh"):
                 return JSONResponse({"code": "cannot_run", "file": file["name"], "message": f"{file['name']} was not run."}, status_code=400)
@@ -105,6 +108,8 @@ class Stand:
         if self.refuse:
             return JSONResponse(self.refuse, status_code=503)
         self.asked.append(("/runs/{run}", run))
+        with self.gone.open("a") as gone:
+            gone.write(f"{run}\n")
         home = self.folder / run
         if (home / "begun").exists() and not (home / "code").exists():
             return {"gone": False, "left": [run]}

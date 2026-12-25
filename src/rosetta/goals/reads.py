@@ -33,7 +33,7 @@ from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.agreement import Proposal, test_of
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, newest, of
+from rosetta.goals.log import Log, Row, of
 from rosetta.goals.loop import Refused, Stop, Tool
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import SOURCES as SOURCE_TOOLS
@@ -88,6 +88,11 @@ class Sources:
             live = [one for one in live if one != "zos"] + [f"zos {system}" for system in config.permitted(groups)]
         return frozenset(["manuals", *live])
 
+    def offered(self, groups: Collection[str]) -> list[str]:
+        """The tools that a user in these groups may use now; none for a user without a group."""
+        may = {one.partition(" ")[0] for one in self.permitted(groups)} if groups else set()
+        return ["manuals_search"] * bool(may and self.search) + [name for name in self.catalogue if SOURCE_TOOLS[name] in may - {"manuals"}]
+
     def systems(self, groups: Collection[str]) -> TurnSystems | None:
         """The systems that the model may name in a z/OS read, None where there is only one."""
         config = self.settings.several_systems()
@@ -100,41 +105,64 @@ class Sources:
         return line.removeprefix(f"- {tool}: ")
 
 
+async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, str]:
+    """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them. The
+    second text names the books that this is from."""
+    tools, passages, books = sources.offered(groups), "", ""
+    if not tools:
+        return "", ""
+    guide = Guidance(sources.settings, tools, (goal,), turn=sources.systems(groups))
+    if "manuals_search" in tools:
+        with contextlib.suppress(Refused):
+            passages, books = await searched(sources, goal[:FIRST_QUERY_CHARS])
+    return "\n\n".join(filter(None, [guide.map_section(()), guide.names_section(()), passages])), books
+
+
+async def searched(sources: Sources, query: str) -> tuple[str, str]:
+    """The best passages of the manuals for a query and the headings of others, for the model; and the books of the passages."""
+    if sources.search is None or screen_followup_query(query, set(), sources.settings) is not None:
+        raise Refused(texts.NOT_SEARCHED)
+    async with sources.place("manuals"):
+        hits = await sources.search(query)
+    if not hits:
+        raise Refused(texts.NOTHING_FOUND)
+    shown, more = hits[:PASSAGES], hits[PASSAGES:]
+    headings: dict[str, list[str]] = {}
+    for hit in more:
+        headings.setdefault(_book(hit), []).append(str(hit["heading"]))
+    others = "\n".join(f"- {book}: {'; '.join(dict.fromkeys(names))}" for book, names in headings.items())
+    text = "\n\n".join(map(_passage, shown)) + (f"\n\n{texts.ALSO_FOUND.format(n=len(more))}\n{others}" if more else "")
+    return f"{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}", ", ".join(dict.fromkeys(map(_book, shown)))
+
+
 class Reads:
     """The reads of one task."""
 
     def __init__(self, sources: Sources, log: Log, task: str, system: str, limits: Limits) -> None:
         self.sources, self.log, self.task, self.system, self.limits = sources, log, task, system, limits
 
-    def _groups(self, rows: Sequence[Row]) -> Collection[str]:
-        return frozenset((newest(rows, "order") or {"groups": ()})["groups"])
+    def _groups(self) -> Collection[str]:
+        """The user's, as they were proven at the last order."""
+        return frozenset(self.log.rows(self.task, "order")[-1].body["groups"])
 
     def tools(self) -> dict[str, Tool]:
-        """The tools that the user's groups permit now; none for a user without a group."""
-        groups = self._groups(self.log.rows(self.task))
-        may = {one.partition(" ")[0] for one in self.sources.permitted(groups)} if groups else set()
-        found = [Tool("manuals_search", texts.MANUALS, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
-                      self._search, source="manuals")] if self.sources.search and groups else []
-        found += [Tool(name, self.sources.about(name), _ANY, partial(self._read, name), source=SOURCE_TOOLS[name])
-                  for name in self.sources.catalogue if SOURCE_TOOLS[name] in may - {"manuals"}]
+        found = [Tool(name, texts.MANUALS, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}, self._search,
+                      source="manuals") if name == "manuals_search"
+                 else Tool(name, self.sources.about(name), _ANY, partial(self._read, name), source=SOURCE_TOOLS[name])
+                 for name in self.sources.offered(self._groups())]
         return {tool.name: tool for tool in found}
 
     def about(self) -> str:
         """The step of the work that these tools are for, "" when there are none."""
-        tools = self.tools()
-        turn = self.sources.systems(self._groups(self.log.rows(self.task)))
+        tools, turn = self.tools(), self.sources.systems(self._groups())
         zos = any(tool.source == "zos" for tool in tools.values())
         return " ".join(filter(None, [texts.LOOK_FIRST if tools else "", turn.section() if turn and zos else ""]))
 
     async def first_look(self, goal: str) -> str:
-        """What code puts in front of the first turn: the site's names that fit the words of the goal, and what the manuals hold for them."""
-        tools = self.tools()
-        guide = Guidance(self.sources.settings, list(tools), (goal,), turn=self.sources.systems(self._groups(self.log.rows(self.task))))
-        found = [guide.map_section(()), guide.names_section(())] if tools else []
-        if "manuals_search" in tools:
-            with contextlib.suppress(Refused):
-                found.append(await self._search({"query": goal[:FIRST_QUERY_CHARS]}, "c0"))
-        return "\n\n".join(filter(None, found))
+        text, books = await first_look(self.sources, self._groups(), goal)
+        if books:
+            self._found(goal[:FIRST_QUERY_CHARS], books)
+        return text
 
     async def explained(self, said: Sequence[str], code: str) -> str:
         """What the manuals say of the first message of a failed run, or of its abend code, that was not looked up for this task before."""
@@ -147,42 +175,29 @@ class Reads:
                 hits = await self.sources.search(word)
                 hit = next((hit for hit in hits if word.rpartition(" ")[2] in f"{hit['heading']} {hit['text']}"), None)
                 if hit is not None:
-                    self._down("manuals_search", "manuals", word, _book(hit), None)
+                    self._found(word, _book(hit))
                     return f"{texts.EXPLAINED.format(what=word)}\n{_framed(_passage(hit))}"
         return ""
 
     def _down(self, tool: str, source: str, what: str, how: str, at: str | None) -> None:
         self.log.add(self.task, ("read", {"tool": tool, "source": source, "what": what, "how": how, "at": at or utc_now()}))
 
+    def _found(self, query: str, books: str, call: str = "c0") -> None:
+        """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself)."""
+        audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]), degraded=None)
+        self._down("manuals_search", "manuals", query, books, None)
+
     async def _search(self, args: dict[str, Any], call: str) -> str:
-        query, search = args.get("query"), self.sources.search
-        if search is None or not isinstance(query, str) or not query.strip() or len(args) != 1:
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip() or len(args) != 1:
             raise Refused(TOOLS["manuals_search"].usage)
-        if screen_followup_query(query, set(), self.sources.settings) is not None:
-            raise Refused(texts.NOT_SEARCHED)
-        degraded: str | None = "upstream_error"
-        try:
-            async with self.sources.place("manuals"):
-                hits = await search(query)
-            degraded = None
-        finally:
-            audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]), degraded=degraded)
-        if not hits:
-            raise Refused(texts.NOTHING_FOUND)
-        shown, more = hits[:PASSAGES], hits[PASSAGES:]
-        self._down("manuals_search", "manuals", query, ", ".join(dict.fromkeys(map(_book, shown))), None)
-        headings: dict[str, list[str]] = {}
-        for hit in more:
-            headings.setdefault(_book(hit), []).append(str(hit["heading"]))
-        passages = "\n\n".join(map(_passage, shown))
-        others = "\n".join(f"- {book}: {'; '.join(dict.fromkeys(names))}" for book, names in headings.items())
-        text = passages + (f"\n\n{texts.ALSO_FOUND.format(n=len(more))}\n{others}" if more else "")
-        return f"{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}"
+        text, books = await searched(self.sources, query)
+        self._found(query, books, call)
+        return text
 
     async def _read(self, name: str, args: dict[str, Any], call: str) -> str:
         sources, source, where, system = self.sources, SOURCE_TOOLS[name], SOURCE_TOOLS[name], ""
-        rows = self.log.rows(self.task)
-        groups = self._groups(rows)
+        rows, groups = self.log.rows(self.task), self._groups()
         if source == "zos" and (turn := sources.systems(groups)) is not None:
             there = turn.take(args) or turn.take({**args, ARGUMENT: self.system})
             if there is None:

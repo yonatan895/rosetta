@@ -36,7 +36,7 @@ class NotReady(Exception):
 
 
 class OtherRun(Exception):
-    """This id is on z/OS with another run."""
+    """This id is on z/OS with another run, or was deleted."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +72,7 @@ class Place:
         code = said.get("code") if isinstance(said, dict) else None
         if code == "cannot_run":
             raise CannotRun(str(said.get("file") or ""), words)
-        if code == "other_run":
+        if code in ("other_run", "deleted"):
             raise OtherRun(words)
         if reply.status_code in (401, 403) or code == "wrong_system":
             raise NotReady("the connector does not take runs from this worker for this system", final=True)
