@@ -24,6 +24,7 @@ from typing import Final, NamedTuple, Self
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import SourceResult
 from rosetta.agent.user_message import conservative_tokens
+from rosetta.zos_names import names_apart
 
 LINES_LINE: Final = "[lines in all: {total}, not shown: {left}]"
 LINES_PARTLY_LINE: Final = "[lines in all: {total}, not shown: {left}, shown in part: {partly}]"
@@ -104,7 +105,7 @@ def looked_for(
         key: _ELSEWHERE if any(ch.isdigit() for ch in key) else _WORD for key in elsewhere}
     for texts, name in ((notes, _NAMED), (arguments, _NAMED), (question, _ASKED)):
         for text in texts:
-            for token in _tokens(text):
+            for token in _tokens(names_apart(text)):
                 worth[token.key] = max(worth.get(token.key, 0.0), name if token.name else _WORD)
     return worth
 

@@ -5075,7 +5075,8 @@ trap queries stay on the manuals path.
     argument, the citation line, `zos_observation.target` and the audit line
     carry that exact string. A token that carries such a name but is not one
     (a relative GDG or wildcard form, `%`, an over-long member or qualifier,
-    a stray quote or bracket, a JCL symbol, any non-ASCII character) makes no call: the
+    a stray quote or bracket, a JCL symbol, any non-ASCII character but [Hebrew
+    written onto it](retrieval.md#names-in-hebrew)) makes no call: the
     turn reads `denied` (`invalid_request`) and the stem is never read. So does a name
     with its relative generation written apart (`NAME (-1)`, `NAME (0)`), shown as
     `NAME(-1)`; a generation told in words ("the previous generation of NAME") is not

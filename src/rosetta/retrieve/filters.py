@@ -24,6 +24,7 @@ from rosetta.regexes import (
     find_message_ids,
     find_system_codes,
 )
+from rosetta.zos_names import names_apart
 
 # Query-side member pattern (issue #133): case-insensitive twin of the
 # shared MEMBER_RE, defined HERE — not in regexes.py — so ingest
@@ -232,9 +233,10 @@ def parse_query(query: str) -> QueryIdentifiers:
     # Members fold to payload-canonical case via find_members_folded
     # (issue #133): the corpus scan proved payloads hold a single case
     # form, so both the exact and the folded form are emitted.
-    upper = query.upper()
+    # Hebrew written onto a book number is no part of it. The other patterns know that themselves.
+    upper, apart = query.upper(), names_apart(query)
     return QueryIdentifiers(
-        doc_ids=sorted(_find_doc_filter_ids(query) | _find_doc_filter_ids(upper)),
+        doc_ids=sorted(_find_doc_filter_ids(apart) | _find_doc_filter_ids(apart.upper())),
         message_ids=sorted(set(find_message_ids(query)) | set(find_message_ids(upper))),
         members=find_members_folded(member_text(query)),
         system_codes=find_query_system_codes(query),

@@ -114,6 +114,7 @@
   - **Data set names by a pattern (accepted 2026-12-24, built):** `dataset_list`, sixth operation, off unless named in `ZOS_READ_ENABLED_TOOLS`; the first qualifier is written out ([amendment](#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)).
   - **Lines of a long data set (accepted 2026-12-24, built):** `dataset_lines`, off unless named in `ZOS_READ_ENABLED_TOOLS` ([amendment](#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
   - **Several z/OS systems (accepted 2026-12-25, built, off by default):** one connector for each z/OS service user, from `ZOS_SYSTEMS_FILE` ([amendment](#amendment-proposed-2026-12-24-several-zos-systems)).
+  - **Hebrew written onto a name (proposed 2026-12-25, built):** no part of the name ([amendment](#amendment-proposed-2026-12-25-hebrew-written-onto-a-name)).
 
 ## Decision
 
@@ -1179,3 +1180,14 @@ above with no open point remaining. The maintainer accepted this record on
   |---|---|---|
   | Amendment of 2026-12-22, the reply tells whether a data set exists | the one reply for "absent" and "not permitted" becomes one code, `not_readable` | the same for data sets and for a 550; a job that JES's own list does not hold is `not_on_spool` |
   | ADR-0003 decision 6 | "`no_target` (no exact target extracted, no call made)" | "`no_target` (no exact target: none extracted and no call made, or a library named without a member and nothing opened)" |
+
+## Amendment (proposed 2026-12-25): Hebrew written onto a name
+
+- **Status:** proposed, pending the maintainer. Built; no key.
+- **Decision.** Hebrew that begins or ends a word is no part of the name beside it, touching it or with a hyphen or a maqaf between
+  (`ב-PROD.X.JCL(ABC)`). This holds for the first read, and for the check that a name the model asks for stands in the question or in a
+  text already read.
+- **What stays.** The name must stand there whole. Hebrew inside a name, or behind a path, a value's sign or a system's colon, is not cut:
+  that word is refused. Nothing else is trimmed, and a job order stays one fixed line.
+- **Rejected:** dropping every character that is no name character: it would read a name out of a word that means another.
+- **Owner:** `zos_names.py` ([the rule](../retrieval.md#names-in-hebrew)).
