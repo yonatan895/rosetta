@@ -898,7 +898,8 @@ once in full, so the time grows with the index.
 <a id="sizing-note"></a>
 ### Capacity arithmetic
 
-Use this to see whether the index fits its volumes. Their sizes are [settings](#site-sizing-keys).
+Use this to see whether the index fits its volumes ([sizes](#site-sizing-keys)). [Measured figures and an open
+decision](records/2026-10-03-qdrant-capacity-note.md).
 
 - **Every Qdrant pod holds the whole index,** so the volume of one pod is the limit, not the sum of the three. Let `S`
   be the size of one index generation on a pod.
@@ -908,7 +909,7 @@ Use this to see whether the index fits its volumes. Their sizes are [settings](#
 - **Snapshot volume (500Gi).** Every ingest that switches leaves a snapshot of the old index, about `S`:
   `retained * S` must fit the 500Gi claim, with `retained` the number you keep. A copy elsewhere frees nothing.
   [`generations.sh list`](#generations-job) shows each with its size.
-- **In all,** the shipped volumes take 3120Gi, without the corpus and the optional parts.
+- **In all,** the shipped volumes take 3120Gi, without the corpus and optional parts.
 - **To grow a volume,** its StorageClass needs `allowVolumeExpansion: true`
   ([steps](install_and_ops.md#upgrade-and-recovery-runbook)).
 

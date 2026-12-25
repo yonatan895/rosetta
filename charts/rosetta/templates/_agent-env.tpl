@@ -280,7 +280,7 @@
 - name: SSL_CERT_FILE
   value: /etc/gateway-ca/ca-bundle.crt
 {{- end }}
-# glibc allocator tuning (docs/deploy.md): measured peak memory -25%
+# glibc allocator tuning: measured peak memory -25%
 # and idle back near startup after image-chat bursts.
 - name: MALLOC_ARENA_MAX
   value: "2"
