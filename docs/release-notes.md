@@ -4156,7 +4156,8 @@ Nothing is removed from the extension surface.
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
 - Where the first places of a request for a script are on: a request that names two languages, in its words or by the code in it, gets no
   approved script, no example and no guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec", and also
-  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX. Name only the language you want.
+  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). Name only the
+  language you want.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
@@ -4315,8 +4316,8 @@ Nothing is removed from the extension surface.
   you turn the key on.
 - Known limits: a request that names two languages, or one beside code in another, gets no approved script, no example and no guidance for
   a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert this job to
-  REXX". A job or a step counts as JCL and an exec as REXX. A language that is ruled out and is the only one named ("REXX is no option.
-  Write a script") can still be taken for the one you want. Name only the language you want.
+  REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). A language that is ruled out and is the
+  only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only the language you want.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
