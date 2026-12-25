@@ -3077,96 +3077,36 @@ release's two layers byte for byte
 <a id="trace-backend"></a>
 ## Trace and metrics backend: OpenObserve (ADR-0006)
 
-OpenObserve OSS is the only bundled backend; Jaeger is gone from the chart (an approved
-default change). With `tracing.enabled=true` and an empty `tracing.endpoint` the chart
-renders a single-node Deployment (local mode, replicas 1, `Recreate`, RWO PVC
-`openobserve-data`, `openobserve.storage.size` default 10Gi, kept on uninstall), a ClusterIP
-Service on 5080 (no Route or Ingress) and an egress-deny NetworkPolicy. The pod is restricted-v2
-(non-root, no fixed IDs, drop ALL, seccomp RuntimeDefault, read-only root) and sets
-`ZO_TELEMETRY=false`, `ZO_MODEL_PRICING_ENABLED=false`, `ZO_MMDB_DISABLE_DOWNLOAD=true`.
-Egress is denied (DNS included) by the policy as well as by those settings; the policy needs an
-enforcing CNI. The console is reached by port-forward only.
+OpenObserve keeps the traces of the agent and the ingest and the metrics of the agent, in the pod `openobserve` with the volume `openobserve-data`. It is on by default and holds no question or answer text. Its console is reached by `oc port-forward` only; each deploy loads the
+[dashboard "Model performance"](observability.md#model-performance-dashboard) into it.
 
-Settings (tracing off needs none of them):
+**The Secret `openobserve-credentials`** must exist before the deploy. `<b64>` is `<email>:<password>` in base64:
+- `root-user-email`;
+- `root-user-password`: 8 to 128 characters, with a lower-case letter, an upper-case letter, a digit and a special character;
+- `otlp-headers`: `Authorization=Basic <b64>`, with which the agent and the ingest send traces;
+- `metrics-auth`: `Basic <b64>`, with which the collector sends metrics.
 
-- `images.openobserve` (`v1.2.0`) and `images.otelcol` (`0.160.0`): repository plus tag, like the
-  other images; the digest pin lives in `images.txt` and is enforced at pack/load.
-- `openobserve.runAsId` (operator key `OPENOBSERVE_RUN_AS_ID`, default unset): on plain Kubernetes such as the Kind lanes the image runs as root, so set one non-root id used as runAsUser/runAsGroup/fsGroup; leave unset on OpenShift, where restricted-v2 assigns the identity.
-- `openobserve.retentionDays` (operator key `OPENOBSERVE_RETENTION_DAYS`, 3 to 3650, default 14): days traces and
-  metrics are kept; older days are deleted for good ([retention](observability.md#openobserve-retention)). Set in the
-  operator file or the environment; the task command line refuses it.
-- `openobserve.credentialsSecretName` (default `openobserve-credentials`; an emptied name fails the
-  render): the Secret must exist at deploy time (`deploy.sh` checks it) with keys
-  `root-user-email`, `root-user-password`, `otlp-headers` (`Authorization=Basic <b64>`, read by the
-  agent and ingest Job as `OTEL_EXPORTER_OTLP_HEADERS`) and `metrics-auth` (`Basic <b64>`, read by
-  the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve refuses to start with a weak root password (measured on v1.1.2 and v1.2.0): `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
+| Key | What it does |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Unset: this OpenObserve. An `http(s)` address: traces go to that OTLP receiver, without OpenObserve or collector. `off`: none of them |
+| `OPENOBSERVE_RETENTION_DAYS` | [Days that data is kept](observability.md#openobserve-retention), 3 to 3650, by default 14; older data is deleted for good |
+| `openobserve.memory_limit`, `openobserve.storage_size` | In the [limits file](#limits-file), 2Gi and 10Gi. The volume can only grow |
+| `OPENOBSERVE_RUN_AS_ID` | Only on plain Kubernetes, where the image would run as root: one id for user and group |
 
-After the rollout the deploy loads the dashboard "Model performance"; a failure there is one warning, never a
-failed deploy ([dashboard](observability.md#model-performance-dashboard)).
+**Metrics.** With `METRICS_ENABLED=true` the pod `otelcol` reads the metrics of every agent pod every 15 seconds, and those of the [feedback service](#feedback-service) every 60. Each series names its pod in `service_instance_id`; sum over it after `rate()`: `sum by (outcome) (rate(rag_requests_total[5m]))`. While a pod
+finishes its last answers the collector logs `Failed to scrape Prometheus endpoint` for it, which is expected. `401 Unauthorized` for the feedback service means a wrong `service-token` in `FEEDBACK_SECRET`.
 
-`tracing.endpoint` set is the generic OTLP/HTTP escape hatch: the agent exports there, and no
-OpenObserve or collector renders. Export stays fail-open.
-
-**Metrics collector.** With `metrics.enabled=true` (and the bundled OpenObserve) the chart adds a
-stateless `otelcol-contrib` Deployment (no PVC, nothing listens, same hardening). It scrapes
-`/metrics` on port 8080 of every agent pod every 15s and forwards over OTLP/HTTP to
-`http://openobserve:5080/api/default` with `Authorization` from `metrics-auth`.
-It finds the pods with a name lookup every 15 s: the headless `Service/rag-agent-pods` answers with the
-address of each one, so the collector needs no right on the Kubernetes API.
-- **The feedback service** ([when it is on](#feedback-service)) is read too, every 60 s, for its purge counts (`service_instance_id="rag-feedback:8080"`). The
-  collector's pod mounts key `service-token` of `FEEDBACK_SECRET` as a file and reads it at every scrape; the ConfigMap
-  names only the path. A wrong token shows as `401 Unauthorized` in the collector's log.
-- **One instance per pod.** Every series carries `service_instance_id="<pod address>:8080"`. Sum over it
-  after `rate()`, never before: `sum by (outcome) (rate(rag_requests_total[5m]))`. Series stored by a release
-  that scraped through `Service/rag-agent` carry `rag-agent:8080` and mix the pods; do not compare across that upgrade.
-- **Rollout, another replica count.** A new pod is there within a minute, and one that is gone ends within about 30 s. A
-  pod that finishes its last answers accepts no scrape, so its last counts are missing and the
-  collector logs `Failed to scrape Prometheus endpoint` for it until it is gone. That is expected.
-- **A pod that is not ready is scraped too** (`publishNotReadyAddresses`): while Qdrant is away no pod is
-  ready, and that is when the failures count.
-- Only the collector uses this Service. Callers use `rag-agent`, and a Route to either is
-  refused before a deploy.
-- The collector pod carries a checksum of its configuration, so a deploy that changes it replaces the pod.
-
-`NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080, the feedback service 8080 when it is on, and cluster DNS
-(`openshift-dns`, `kube-system`), never the internet. `metrics.collector.enabled=false` skips it
-(platform forwarding); `true` without metrics and the bundled backend fails the render.
-
-**Disk-full headroom and the required site alert (S7).** A full `openobserve-data` volume makes
-OpenObserve acknowledge writes (HTTP 200) while silently dropping records (400 acknowledged, 159
-stored on v1.1.2). The product has no in-app signal for it: `zo_node_disk_usage` measures the
-node root filesystem, not the data volume, and `ZO_DISK_CIRCUIT_BREAKER_ENABLED` refused nothing in
-the v1.1.2 test (ADR-0006). Two controls are therefore required, and the chart ships no
-PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 replaces).
-- **Headroom.** The retention budget is about 90 bytes per span: 14 days at the ADR-0002 bound is
-  about 0.6 GB (6% of the 10Gi default; 30% with a 5x margin for less repetitive real spans).
-  Keep `openobserve.storage.size` so the budget stays at or below 30% of the volume; re-measure on
-  the site and grow the PVC before the budget passes that.
-  Metrics come on top: for three agent pods of about 1,250 series each, 14 days took 0.2 GB with nearly idle counters and
-  0.8 GB with every series changing at every scrape (2 to 8% of 10Gi; computed from two hours of synthetic
-  scrapes on v1.2.0, 0.6 and 2.6 bytes per value). One pod took 0.04 and 0.2 GB. It grows with the number
-  of pods; the new instance names after a rollout took no extra space.
-- **Alert (site-owned).** Alert on the platform's kubelet volume metrics for PVC `openobserve-data`:
-  `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes` above 0.70 (the margin
-  between the 30% budget and a full volume), routed to the site's on-call destination. This is a
-  required item on the site-check list below the ADR-0006 open checks.
+**A full volume** makes OpenObserve drop new records without a word, so the site must set an alert: `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes` above 0.70 for the PVC `openobserve-data`. Keep 14 days below 30 % of the volume: about 90 bytes for each span, and up to 0.8 GB of metrics for three
+agent pods.
 
 <a id="openobserve-going-back"></a>
-**Going back from v1.2.0.** The first start of v1.2.0 upgrades `openobserve-data` for good, and v1.1.2 then exits at every
-start on it. The release before would deploy the agent and then fail at the wait for `deploy/openobserve`, before Open WebUI
-and the image check. Before you deploy that release, stop OpenObserve and give it a volume it can read:
-- **Without the history** (traces and metrics only; nothing else is on this volume): `oc scale deploy/openobserve
-  --replicas=0`, wait until its pod is gone, `oc delete pvc openobserve-data`, then `airgap:deploy` from the earlier
-  release, which creates an empty volume.
-- **With the history up to the upgrade:** possible only from a [copy](#openobserve-copy) (or a snapshot) of `openobserve-data`
-  taken before the upgrade with OpenObserve scaled to 0. Put it back with the restore block there, then deploy.
+**Going back from v1.2.0** to a release with v1.1.2. v1.2.0 changed the volume so that v1.1.2 does not start on it, and that release's deploy would then stop after the agent, before Open WebUI. Before it, give OpenObserve a volume that v1.1.2 can read:
+- *Without the traces and metrics of before:* `oc scale deploy/openobserve --replicas=0`, wait until its pod is gone, `oc delete pvc openobserve-data`, then `airgap:deploy` from the earlier release, which creates an empty volume.
+- *With them:* restore a [copy](#openobserve-copy) from before the upgrade, then deploy.
 
 <a id="openobserve-copy"></a>
-**Copy the volume before the upgrade** (optional; only to keep traces and metrics for a way back). Run it on the bastion in the
-running release's workspace, right before the new release's `airgap:deploy`. The pod uses the agent image, which has Python but no
-`tar`. While OpenObserve is down the agent answers as usual, and the traces and metrics of that time are lost.
-**There is a copy only if the last line is `COPY OK`.** Any failed step, and a copy that is empty, cut short or different from
-the volume, ends with `STOP`, and no `openobserve-data.tar` is written.
+**Copy the volume before the upgrade to v1.2.0,** only to keep this way back. Run it on the bastion in the running release's workspace, right before the new `airgap:deploy`. OpenObserve is down meanwhile: the agent answers, but traces and metrics of that time are lost. The copy is as large as the used part of
+the volume. **There is one only if the last line is `COPY OK`.**
 
 ```sh
 ( set -eu; umask 077
@@ -3255,14 +3195,10 @@ mv openobserve-data.part openobserve-data.tar
 echo "COPY OK: $(tail -n 1 openobserve-data.list), $(wc -c < openobserve-data.tar) bytes in openobserve-data.tar" )
 ```
 
-- **After `STOP`:** `oc -n "$NAMESPACE" delete pod openobserve-copy --ignore-not-found`, then either run the block again or start
-  OpenObserve with `oc -n "$NAMESPACE" scale deploy/openobserve --replicas=1`. After `COPY OK` the new release's deploy starts it; if it
-  stays at 0/0, run the same scale command.
-- The file is as large as the used part of the volume (check the bastion's disk first). It also holds OpenObserve's own accounts: keep
-  it and `openobserve-data.list` at mode 0600, and delete them when no way back is planned.
+After `STOP`: `oc -n "$NAMESPACE" delete pod openobserve-copy --ignore-not-found`, and run the block again or start OpenObserve with `oc -n "$NAMESPACE" scale deploy/openobserve --replicas=1`. The new deploy starts it as well. The copy holds OpenObserve's accounts: delete it and `openobserve-data.list` when no way
+back is planned.
 
-**Restore**, in the same folder, before the earlier release's `airgap:deploy`. It checks the copy before it empties the volume, and the
-volume afterwards. Deploy only after `RESTORE OK`; after `STOP`, delete the pod as above and repeat the block:
+**Restore,** in the same folder, before the earlier release's `airgap:deploy`. Deploy only after `RESTORE OK`; after `STOP` delete the pod as above and repeat *(both blocks tried in containers, not in a cluster)*:
 
 ```sh
 ( set -eu; umask 077
@@ -3281,24 +3217,10 @@ echo "RESTORE OK: $(tail -n 1 openobserve-data.check)" )
 ```
 
 <a id="openobserve-does-not-start"></a>
-**When v1.2.0 does not start during the upgrade.** The deploy stops after 120 s with `rollout of deploy/openobserve did not succeed` and
-prints the pods, the warnings and the last log lines. The release is applied by then and the agent is ready and answers; only traces
-and metrics are lost while OpenObserve is down. The steps after that wait did not run (the other rollout waits, the running-image check,
-the clean-up, the dashboard, the Open WebUI function and prompts), so **the deploy must be run again** once this is settled:
-1. Look at the state: `oc -n "$NAMESPACE" get pods -l app=openobserve` and `oc -n "$NAMESPACE" describe pod -l app=openobserve`. If the
-   pod has become ready in the meantime, run `airgap:deploy` again and you are done.
-2. Correct what the log or the events name, then run `airgap:deploy` again: a full volume, a refused root password, an image that cannot
-   be pulled, no pod at all with `exceeded quota` in `oc -n "$NAMESPACE" get events` (the namespace needs 2Gi of `limits.memory` for
-   this pod), or `OOMKilled` (report that one with the log: the memory limit is not an operator key).
-3. If it still does not start, choose one:
-   - **Give up the history:** scale to 0, wait until the pod is gone, `oc -n "$NAMESPACE" delete pvc openobserve-data`, and run
-     `airgap:deploy` again. It creates an empty volume.
-   - **Finish the release without tracing:** set `OTEL_EXPORTER_OTLP_ENDPOINT=off` in `airgap.env` and run `airgap:deploy` again. This removes
-     OpenObserve and its collector and keeps the claim, so you can remove the line later.
-   - **Go back to the earlier release:** as above. The volume may already be upgraded, so restore the copy or start empty.
-
-Both blocks ran as written in containers, with a stand-in for `oc`: v1.1.2 started on an empty volume and on the restored copy, and
-failed, empty and cut-short reads ended with `STOP`. The cluster steps are not rehearsed.
+**When v1.2.0 does not start during the upgrade,** the deploy stops with `rollout of deploy/openobserve did not succeed`. The agent is deployed and answers, but Open WebUI, the dashboard and later checks were not reached, so the deploy has to run again:
+1. `oc -n "$NAMESPACE" get pods -l app=openobserve` and `oc -n "$NAMESPACE" describe pod -l app=openobserve`. When the pod has become ready meanwhile, run `airgap:deploy` again.
+2. Correct what the events or the log name: a full volume, a password that is refused, an image that cannot be pulled, `exceeded quota` in `oc -n "$NAMESPACE" get events`, or `OOMKilled` (raise `openobserve.memory_limit`). Deploy again.
+3. If it still does not start: give up its history (scale to 0, delete the claim as above, deploy again); or finish without it by `OTEL_EXPORTER_OTLP_ENDPOINT=off`, which keeps the volume, and take the line out later; or go back to the earlier release as above.
 
 <a id="docs-front-end"></a>
 ## Docs front end: Open WebUI (ADR-0007)
