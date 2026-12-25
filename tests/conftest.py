@@ -56,11 +56,11 @@ _know_each_settings_field_once()
 
 def _read_the_cpu_quota_once() -> None:
     """Every Settings asks the kernel's files for the CPU quota again. This process has one."""
-    import functools
-
     from rosetta import config
 
-    config._cgroup_cpu_quota = functools.cache(config._cgroup_cpu_quota)
+    real, kernel = config._cgroup_cpu_quota, (config._CGROUP_ROOT, config._PROC_CGROUP)
+    quota = real(*kernel)
+    config._cgroup_cpu_quota = lambda *files: quota if files == kernel else real(*files)
 
 
 _read_the_cpu_quota_once()
