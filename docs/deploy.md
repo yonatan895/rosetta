@@ -3740,8 +3740,8 @@ defect. Completion codes seldom get a line.
 **Near passages.** `ANSWER_NEAR_TOKENS` (0 to 32000, default 0, off). Passages at most 8 places from a hit that
 are close to the question join the prompt, up to this many tokens ([contract](agent.md#near-passages)). Try 6000
 with questions whose answer goes on past the passage found. It needs the [reading
-position](ingest.md#reading-position) and excludes the reading window. `near_added` in the response counts them;
-`rag.near_reason` in the trace says why it is 0. To compare:
+position](ingest.md#reading-position) and excludes the reading window. It costs a few small Qdrant requests.
+`near_added` in the response counts them; `rag.near_reason` in the trace says why it is 0. To compare:
 `SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:6000,ANSWER_HIT_LIMIT:32,ANSWER_WINDOW_ENABLED:true` ([site
 evaluation](#scheduled-site-evaluation)).
 
@@ -3756,7 +3756,7 @@ until then the key changes nothing.
 |---|---|---|
 | `ANSWER_WINDOW_PER_SIDE` | 1 to 32 (8) | Chunks before and after each hit |
 | `ANSWER_WINDOW_BUDGET` | 0 to 1024 (256) | Chunks that one answer adds in all |
-| `ANSWER_WINDOW_HITS` | 1 to 100 (8) | How many of the best hits get a window |
+| `ANSWER_WINDOW_HITS` | 1 to 100 (8) | How many of the best hits get a window; each costs up to two Qdrant requests |
 
 ### Live tools
 
