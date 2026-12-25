@@ -78,9 +78,6 @@ DATASET_LIST_SITES: tuple[str, ...] = ("NOAUTORECALL", "NOAUTOMOUNT", "DATASETMO
 # Bytes a list may hold for each line it may have: a row is about 100 characters.
 LIST_LINE_BYTES = 256
 
-# Session setup stages in order (`tls` and `protected` in ftps mode only).
-SESSION_STAGES: tuple[str, ...] = ("connected", "tls", "logon", "protected", "passive")
-
 _RECV_CHUNK = 8192
 # How long the end of a session waits for the reply to QUIT, and a read cut at a cap for the reply to
 # ABOR, however long the FTP waits are. Neither reply says anything the call uses and a server answers
