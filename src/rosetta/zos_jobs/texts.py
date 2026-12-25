@@ -30,6 +30,7 @@ _REFUSED: dict[Reason, str] = {
                       "was not sent.",
     Reason.BAD_NAME: "One of the names is not a valid z/OS name, so nothing was sent.",
     Reason.BUSY: "Another job is being sent to {system}. Try again in a moment.",
+    Reason.NO_SESSION: "All sessions that this service may have with {system} are in use, so nothing was sent. Try again in a moment.",
     Reason.TOO_MANY_KEPT: "{system} already keeps as many jobs as it may, and each goes after a day. Nothing was sent. To free a place, ask: "
                           "jobs on {system}, then: delete, with the id of one that nobody needs.",
     Reason.UNKNOWN_ID: "Nothing is kept on {system} under this id. What a job left goes after a day, or when somebody deletes it.",
@@ -40,7 +41,7 @@ _REFUSED: dict[Reason, str] = {
     Reason.TLS: "The secure connection to {system} failed. This request sent no job.",
     Reason.NO_TIME: "The time of this request was over before {system} had answered everything. This request sent no job.",
     Reason.NO_ANSWER: "There was no working connection to {system}. This request sent no job.",
-    Reason.FTP_FAILED: "The FTP server of {system} did not do a step that is needed. This request sent no job.",
+    Reason.FTP_FAILED: "{system} did not do a step that is needed. This request sent no job.",
     Reason.NO_SPACE: "There is no space in the work area of {system}. This request sent no job.",
     Reason.WRITE_FAILED: "{system} did not store the source. This request sent no job.",
     Reason.READ_BACK_DIFFERS: "The source arrived changed on {system}, first in line {line}. This request sent no job.",
@@ -80,7 +81,7 @@ def _outcome(report: JobReport) -> str:
         case State.WRITTEN if report.reason is Reason.SUBMIT_REFUSED:
             return "{system} did not take the job. The source was stored, and nothing ran."
         case State.WRITTEN if report.reason is Reason.FTP_FAILED:
-            return "The FTP server of {system} did not confirm that it takes jobs. The source was stored, and nothing ran."
+            return "{system} did not confirm that it takes jobs. The source was stored, and nothing ran."
         case State.WRITTEN if report.reason is Reason.NO_TIME:
             return "The time of this request was over before the job was sent. The source was stored, and nothing ran."
         case State.WRITTEN:
@@ -271,7 +272,8 @@ _FAILED: dict[Reason, str] = {
     Reason.TLS: "the secure connection failed",
     Reason.NO_ANSWER: "the connection failed or ended",
     Reason.NO_TIME: "the time of the test was over",
-    Reason.FTP_FAILED: "the FTP server did not do a step that is needed",
+    Reason.FTP_FAILED: "the server did not do a step that is needed",
+    Reason.NO_SESSION: "all sessions that this service may have are in use; try again in a moment",
     Reason.SUBMIT_REFUSED: "the server refused the job",
     Reason.REPLY_LOST: "no confirmation came; the job may run",
     Reason.NOT_CONFIRMED: "the answer was no confirmation; the job may run",

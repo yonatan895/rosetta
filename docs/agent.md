@@ -4498,7 +4498,7 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 
 | A user writes (in any case, with "please" or not) | What happens |
 |---|---|
-| `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job. Source pasted without a code block is taken when its lines are indented as assembler is |
+| `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job. The code block is needed: source pasted without one is refused |
 | `assemble that on SYST`, `assemble block 2 on SYST` | the code block of the last answer, byte for byte; with several the user is asked which |
 | `disassemble member X of library Y.Z on SYST`, also `section S` | one job |
 | `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, with `page 2` | reads what the job left. `that job` instead of the id is the last one of this chat |
@@ -4506,13 +4506,17 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 | `delete ID` | deletes what the job left; the id must be written out |
 
 - **Only the newest message, and only when it is the order alone** beside a code block. It is read by code before search and planning. No model is offered a job, so a planner, an
-  investigation, a replay or a text that was read cannot start one. What is almost an order is answered with how to write one, and nothing is sent.
+  investigation, a replay or a text that was read cannot start one. What is almost an order is answered with how to write one, and nothing is sent: also an order
+  with a greeting beside it.
+- **Code blocks** are taken byte for byte, also in a list item, with tildes, or with a longer fence around a shorter one. Where it is not certain which lines begin and end the blocks (a last
+  line missing, a block in a quote, a fence in the middle of a line), nothing is sent and the answer says so.
 - **No default system.** An order without a system is answered with the question which one, also when only one is permitted. For an id it is the system that this chat named with it,
   else the only permitted one.
 - **Who.** The signed [group statement](#tool-groups) is checked at every order and every reading against the groups of the block. Everybody it permits sees every job there. Others read that jobs are not open to
   them. Only a streaming question from the docs Pipe, without images, can be an order.
 - **The answer** opens with the mark of a z/OS reading (`SYST:ID`), then the fixed sentence of the service, then listing or messages as data. No model writes any of it. A later
   question may have the model explain the messages. The rules for live readings hold: it is not in the feedback store, gets no [state of play](#state-of-play), and has an [age](#reading-age).
+- **All sessions in use.** Where the site limits the connector's [sessions](deploy.md#zos-jobs), an order or a reading that gets none in time sends nothing and says that all are in use.
 - **Sent once.** The step `job` is reported before the connector is called, and neither the agent nor the Pipe repeats it. When the outcome is not known the answer says so and names the way to look.
   "Regenerate", or two models side by side, are two orders. At a site with jobs a question that contains a word like "assemble" is not asked again after a lost connection either.
 - **Time.** An order waits up to 45 s for the job, less when the turn has less. After that it gives the id to ask with.

@@ -45,6 +45,8 @@
    - A sentence a person reads states what was seen, and a cause only where it was seen too.
    - The session reads and stores data sets only while the server has confirmed `FILETYPE=SEQ`: in `FILETYPE=JES` a
      read of a data set can submit it. There it sends the one submit, and otherwise only the number of a job of its own.
+   - A job that is waited for keeps its session. To give it back between looks would send the password again for each look, and a refusal
+     in a bad moment stops the whole user. Where a site limits the sessions, a call that finds none free sends nothing and says so.
    - One process holds one user. A refused logon, or two in a row without an answer, stops every logon of that user, on
      every system, until an operator acts.
    - Sizes, times and counts: 3400 lines, one job at a time being sent to a system (sent jobs run beside one another), a day of keeping,
@@ -57,7 +59,8 @@
    named as the macro's.
 5. **Several systems: one block for each connector,** for one system of it. An entry without the block runs no job. There is no default system
    for jobs, also where only one is permitted: an order without a system is answered with a question that names the permitted ones. A
-   job on the wrong system would be a real job there.
+   job on the wrong system would be a real job there. Two blocks with one prefix are named at validation: on systems that share disks each would list and delete the
+   other's jobs, and the file cannot show whether they do.
 6. **The JOB statement is the site's own text,** one for each block, with a place for the job's name (`@JOB@`) and one for the id
    (`@ID@`). Behind it may stand the JES3 statements that say something of the job as a whole: `MAIN`, `FORMAT`, `NET`, `NETACCT`
    and `OPERATOR`. Checked is only the form: one JOB statement, both places once and in it, a `MSGCLASS`, which no JES3 statement
@@ -97,9 +100,10 @@
     no secret and gives nobody a right. One way round it stays: source and results in data sets lie under the prefix, where the read tools of the same connector
     can read them for a user who may only read there. No list of ours closes that; a site that minds gives jobs an entry with a z/OS user of its own. The list of jobs shows id, kind, time and state, not who sent them. To show that, the Pipe would have to
     send a name and the service to store it on z/OS, which is a decision on personal data of its own.
-12. **Only the user's newest message orders a job,** and only when it is the order and nothing else beside a code block. Code reads it, by a fixed grammar, and no
-    model does. So no planner, investigation, replay, data set, manual, answer or earlier message can start one. "Assemble that"
-    takes the one code block of the last answer byte for byte; with several the user is asked. "That job" is the last id of this chat, never the
+12. **Only the user's newest message orders a job,** and only when it is the order and nothing else beside a code block: a greeting beside it is refused too, and
+    a source without a code block is none. Code reads it, by a fixed grammar, and no model does. So no planner, investigation, replay, data set, manual, answer or earlier message can start one. "Assemble that"
+    takes the one code block of the last answer byte for byte; with several the user is asked. Where one line of backticks or tildes is not for certain the first or
+    last line of a complete block, nothing is sent: paired wrongly once, the text between two blocks would be the source. "That job" is the last id of this chat, never the
     newest job of the system, and a delete needs the id written out. No second yes is asked: the answer says what was sent, where and as which id.
 13. **An order is sent once.** Each place that could repeat it does not:
 

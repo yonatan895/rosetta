@@ -47,6 +47,10 @@ class NotSent(Exception):
         self.reply = reply
 
 
+class NoSession(Exception):
+    """This service has as many sessions open as it may, and none was given back in time. Nothing was tried."""
+
+
 class NoCatalog(NotSent):
     """The server's refusal of a new data set speaks of a catalog. No manual at hand prints such a reply."""
 
@@ -94,7 +98,7 @@ class SpoolJob:
 
 
 class JobConnection(Protocol):
-    """One session of the jobs' user. Besides what a method states, each may end in one of `LINK_ERRORS`."""
+    """One session of the jobs' user; to open one may end in `NoSession` or a refused logon. Besides what a method states, each may end in one of `LINK_ERRORS`."""
 
     def write(self, name: str, lines: list[str]) -> None:
         """Store a new data set. `NotSent`, `NoCatalog`, `NoSpace` or `NotStored` when it is not there."""

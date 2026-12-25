@@ -9,6 +9,7 @@ rest of the chat only says what "that" means: the code block of the last answer,
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
@@ -49,9 +50,9 @@ _ORDERS: Final = tuple((action, re.compile(form)) for action, forms in _FORMS.it
 _BEFORE: Final = re.compile(r"(?:PLEASE,? |(?:CAN|COULD) YOU (?:PLEASE )?|SHOW (?:ME )?|GIVE ME |GET (?:ME )?|THE )*")
 _AFTER: Final = re.compile(r"(?:,? PLEASE)?[ .!?]*\Z")
 _NEARLY: Final = re.compile(r"(?:RE-?)?(?:DIS)?ASSEMBLE\b")
-_FENCE: Final = re.compile(r"( *)(`{3,}|~{3,})([^`]*)")
-# A source has its operations behind a blank or a label; text that a person writes does not start its lines with blanks.
-_OPERATION: Final = re.compile(r"[ \t]+\S")
+# What stands before a fence on its line: blanks, and the marks of the list items that hold it.
+_ITEM: Final = re.compile(r" *(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})*")
+_RUN: Final = re.compile(r"`{3,}|~{3,}")
 _JOB_ANSWER: Final = re.compile(rf"{re.escape(ZOS_OBSERVATION_MARKER)} (?P<system>{ZOS_SYSTEM}):(?P<what>{ID}|jobs): ")
 
 # proposed 2026-12-24, as every text below
@@ -83,7 +84,10 @@ SEVERAL: Final = (
     "{where} holds {count} code blocks, so nothing was sent. Say which one: assemble block 1 on {system}, or block 2, counted from the top."
 )
 NO_BLOCK: Final = "{where} holds {count} code block(s) and no block {block}, so nothing was sent."
-CUT_CODE: Final = "A code block in {where} has no last line of three backticks, so it may not be whole. Nothing was sent."
+UNSURE_CODE: Final = (
+    "It is not certain where the code blocks in {where} begin and end, so nothing was sent. Each needs a line of three backticks before it "
+    "and one after it, with nothing else on the last one."
+)
 ANSWER, MESSAGE = "the last answer", "your message"
 
 
@@ -91,9 +95,7 @@ ANSWER, MESSAGE = "the last answer", "your message"
 class Order:
     action: Action
     named: Mapping[str, str] = field(default_factory=dict)
-    # The blocks of the message, or the lines around the order where it has none.
-    blocks: tuple[str, ...] = ()
-    cut: bool = False
+    blocks: tuple[str, ...] = ()  # of the message
 
     @property
     def system(self) -> str:
@@ -117,50 +119,74 @@ def _read_line(line: str) -> tuple[Action, dict[str, str]] | None:
     text = _AFTER.sub("", text[lead.end():] if lead else text)
     for action, form in _ORDERS:
         if found := form.fullmatch(text):
-            return action, {name.removesuffix("_after"): value for name, value in found.groupdict().items() if value}
+            named = [(name.removesuffix("_after"), value) for name, value in found.groupdict().items() if value]
+            # A system or a section that is named twice is not guessed.
+            return (action, dict(named)) if len(dict(named)) == len(named) else None
     return None
 
 
-def _blocks(text: str) -> tuple[list[str], list[str], bool]:
-    """The code blocks of a text, byte for byte, its other lines, and whether its last block has no end."""
+def _blocks(text: str) -> tuple[list[str], list[str]] | None:
+    """The code blocks of a text, byte for byte, and its other lines. None where a run of backticks or tildes is not for certain
+    the first or last line of a complete block: read wrongly once, the text between two blocks would pass for one. What a
+    fence line is says the answers' own reader; that one may take a doubtful line either way, this one may not."""
     blocks: list[str] = []
     outside: list[str] = []
-    fence, indent, inside = "", 0, list[str]()
+    inside: list[str] = []
+    opened, base = "", 0
+    columns, before = {0}, ""  # where the text of the list items that are open begins, and the line before
     for line in text.replace("\r\n", "\n").split("\n"):
-        mark = _FENCE.fullmatch(line)
-        if not fence and mark:
-            fence, indent, inside = mark[2], len(mark[1]), []
-        elif fence and mark and mark[2].startswith(fence) and not mark[3].strip():
-            blocks.append("\n".join(inside))
-            fence = ""
-        elif fence:
-            # What a chat shows: a block that stands inside a list loses the list's blanks.
-            inside.append(line[min(indent, len(line) - len(line.lstrip(" "))):])
+        run, blanks = _RUN.search(line), len(line) - len(line.lstrip(" "))
+        if opened:
+            if run and run[0].startswith(opened):
+                if line.strip(" ") != run[0] or blanks != base:
+                    return None
+                blocks.append("\n".join(inside))
+                opened, before = "", ""
+            elif line.strip() and blanks < base:
+                return None  # a list item ends here, and the block in it
+            else:
+                inside.append(line[base:])
+            continue
+        item = _ITEM.match(line)
+        assert item is not None
+        mark = item[0].strip()
+        # Straight under a paragraph only a bullet or the number 1 begins a list.
+        listed = bool(mark) and (not before.strip() or mark.startswith(("-", "*", "+", "1.", "1)")))
+        if line.strip():
+            columns = {column for column in columns if column <= blanks}
+        if run:
+            fence = state_of_play._fence(line[item.end():])
+            if (fence is None or run.start() != item.end() or fence[0] in fence[2]
+                    or (mark and not listed)
+                    or (not mark and not any(blanks - column <= 3 for column in columns))):
+                return None
+            opened, base, inside = run[0], item.end(), []
         else:
             outside.append(line)
-    return blocks, outside, bool(fence)
+        if listed:
+            columns.add(item.end())
+        before = line
+    return None if opened else (blocks, outside)
 
 
 def read(message: str, systems: Collection[str]) -> Order | str | None:
     """The order of the newest message; how to write one where it almost is one; None for every other message."""
-    blocks, outside, cut = _blocks(message)
-    said = [line for line in outside if line.strip()]
+    # Marks of the writing direction are not seen, and no part of an order.
+    found = _blocks(message)
+    blocks, outside = found or ([], message.split("\n"))
+    said = [plain for line in outside if (plain := "".join(char for char in line if unicodedata.category(char) != "Cf")).strip()]
     if not said:
         return None
     first, last = _read_line(said[0]), _read_line(said[-1])
-    if len(said) == 1 and first:
-        return Order(*first, tuple(blocks), cut)
-    if len(said) > 1 and not blocks and not cut and bool(first) != bool(last):
-        # A source pasted without a code block, before or after the order.
-        action, named = first or last or ("jobs", {})
-        lines = outside[outside.index(said[0]) + 1:] if first else outside[:len(outside) - 1 - outside[::-1].index(said[-1])]
-        if action == "assemble" and any(_OPERATION.match(line) for line in lines):
-            return Order(action, named, ("\n".join(lines).strip("\n"),))
+    if found and len(said) == 1 and first:
+        return Order(*first, tuple(blocks))
     named_here = [name for name in systems if any(re.search(rf"\bON {re.escape(name)}(?![\w#$@])", line.upper()) for line in said)]
-    orders = any(found and found[0] in ("assemble", "disassemble") for found in (first, last))
+    orders = any(one and (one[0] in ("assemble", "disassemble") or "id" in one[1]) for one in (first, last))
     lead = _BEFORE.match(said[0].upper())
     nearly = _NEARLY.match(said[0].upper(), lead.end() if lead else 0) and named_here
-    return NOT_AN_ORDER.format(system=next(iter(named_here or systems), "SYST")) if orders or nearly else None
+    if not (orders or nearly):
+        return None
+    return NOT_AN_ORDER.format(system=next(iter(named_here or systems), "SYST")) if found else UNSURE_CODE.format(where=MESSAGE)
 
 
 def last_job(answers: Sequence[str]) -> tuple[str, str] | None:
@@ -173,15 +199,15 @@ def last_job(answers: Sequence[str]) -> tuple[str, str] | None:
 
 def _source(order: Order, answers: Sequence[str]) -> tuple[str, str] | str:
     """The source to assemble and where it stands, or why there is none."""
-    blocks, where, cut = list(order.blocks), MESSAGE, order.cut
-    if not blocks and not cut:
+    blocks, where = list(order.blocks), MESSAGE
+    if not blocks:
         if not answers:
             return NO_CODE
         if _JOB_ANSWER.match(answers[-1]):
             return READ_CODE
-        (blocks, _, cut), where = _blocks(answers[-1]), ANSWER
-    if cut:
-        return CUT_CODE.format(where=where)
+        if (found := _blocks(answers[-1])) is None:
+            return UNSURE_CODE.format(where=ANSWER)
+        blocks, where = found[0], ANSWER
     if not blocks:
         return NO_CODE
     block = int(order.named.get("block", 0))

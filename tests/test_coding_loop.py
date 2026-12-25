@@ -27,7 +27,7 @@ from rosetta.coding_loop.texts import told_end, told_left_over
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import LogonBreaker
 from rosetta.zos_jobs.connection import End as Read
-from rosetta.zos_jobs.connection import NotOurs, SpoolJob
+from rosetta.zos_jobs.connection import NoSession, NotOurs, SpoolJob
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
@@ -924,15 +924,21 @@ class Stated:
         pass
 
 
-def stating(world, system):
-    return RunJobs(world.runs().system, lambda _: system, "JES3", Stated())
+def stating(world, system, connect=None):
+    return RunJobs(world.runs().system, connect or (lambda _: system), "JES3", Stated())
 
 
 def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):
-    world, system = World(tmp_path / "w", zos), Stating()
+    world, system, opened = World(tmp_path / "w", zos), Stating(), []
+
+    def connect(_):
+        opened.append(1)
+        if len(opened) == 1:
+            raise NoSession  # it is tried again
+        return system
     task_id, model = world.task(), Scripted("RC 3", "SUM-1", "SUM")
     with world.store.work() as work:
-        assert Loop(work, stating(world, system), model, sleep=world.clock.sleep).work_once()
+        assert Loop(work, stating(world, system, connect), model, sleep=world.clock.sleep).work_once()
     done = world.store.task("ana", task_id)
     assert (done.end, done.best, len(system.jobs), system.data, zos.commands) == (End.PASSES, 3, 4, {}, [])
     assert not any("ROSETTA" in line for job in system.jobs for line in job)

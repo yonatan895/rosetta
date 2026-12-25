@@ -183,6 +183,11 @@ def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_
     assert json.dumps({"name": "RAG_ZOS_JOBS", "value": "true"}) in webui and "RAG_ZOS_JOBS" not in json.dumps(without["Deployment", "rag-openwebui"])
     shown = "\n".join(systems_file.describe(_selected(tmp_path, jobs)))
     assert "    jobs on SYST: ON for groups zos-test-jobs, who see each other's jobs; written under DEMO.$WORK, job names DEMO*" in shown
+    two = _selected(tmp_path, jobs)
+    held = json.loads(two[systems_file.RESOLVED_ENV])
+    held["connectors"][0]["jobs"] = held["connectors"][1]["jobs"] | {"system": "SYSA"}
+    noted = systems_file.describe(two | {systems_file.RESOLVED_ENV: json.dumps(held)})[-1]
+    assert noted.startswith("  NOTE: jobs of SYSA, SYST are all written under DEMO.$WORK. If two of these") and "NOTE" not in shown
     assert "jobs on SYSA" not in shown and "jobs on" not in "\n".join(systems_file.describe(_selected(tmp_path)))
     values["zosRead"]["connectors"][1]["jobs"]["system"] = "SYSA"
     done = _helm_render(values)

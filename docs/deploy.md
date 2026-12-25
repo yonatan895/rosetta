@@ -6422,7 +6422,12 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 - **Readers can see them too, with results in data sets.** The read tools of the same entry can read what lies under the path, for the entry's reading groups. If that is
   not wanted, give jobs an entry with a z/OS user of its own. In the same way the reading groups can read whatever is permitted to the user for the sake of jobs.
 - **When no more jobs are taken** because as many are kept as may be: somebody deletes one in the chat ("jobs on SYST", then "delete" and its id), or the oldest go after a day.
-- **Sessions.** An order uses one FTP session of the connector for up to 45 seconds. If you set `ftp.max_sessions`, leave room for reads.
+- **Sessions.** An order keeps one FTP session of the connector until its job ends, for up to 45 seconds; it does not log on again for each look, because every logon sends the
+  password. By default there is no limit. If you set `ftp.max_sessions`, take what reads alone need (2, or more with [reads at the same time](#reads-per-step)) and add one for each order that may wait at the
+  same time: 5 for three people. With too few, a call waits up to the FTP timeout; an order then answers that all sessions are in use and nothing was sent, and a read that it timed out.
+- **One prefix for each system** if systems share disks or a catalog: with the same one, each lists, counts and deletes the jobs of the other. The file cannot show that, so `airgap:validate` prints a NOTE for
+  every prefix that two blocks have.
+- **No password in `job_card`.** The JOB statement stands in the connector's `Deployment`, for everybody who may read that.
 - **With `ZOS_READ_DRY_RUN=true`** no order reaches z/OS, and the user reads that.
 - **After a refused logon** jobs and reads of this entry stop together, because they share the user: [logon stop](#zos-logon-stop).
 - **Two people, one job.** While somebody reads a result, a delete of it is refused with the request to try again.

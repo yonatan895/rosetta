@@ -135,7 +135,7 @@ REPEATABLE_STEPS = frozenset({"search", "planning", "read", "answering", "compac
 # an order than the agent does, and must: the worst is a question that its reader sends again.
 ZOS_JOBS_ENV = "RAG_ZOS_JOBS"
 JOB_STEP = "job"
-_JOB_LIKE = re.compile(r"assembl|\bjobs? on\b|\b(?:of|for|delete|remove)\s+(?:(?:the|that|this)\s+)?(?:last\s+|same\s+)?(?:it\b|job\b|\W?J[0-9A-Z]{7}\b)", re.IGNORECASE)
+_JOB_LIKE = re.compile(r"assembl|\bjobs? on\b|\b(?:of|for|delete|remove)\s+(?:(?:the|that|this)\s+)?(?:last\s+|same\s+)?(?:it\b|job\b|\W{0,3}J[0-9A-Z]{7}\b)", re.IGNORECASE)
 # proposed 2026-12-24
 JOB_LOST = ("The connection was lost while an order for a job on z/OS was being handled. It is not known whether a job was sent, and "
             "nothing was sent again. Before you order it once more, look: write \"jobs on\" and the name of the system.")

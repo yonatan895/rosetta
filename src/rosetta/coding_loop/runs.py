@@ -29,6 +29,7 @@ from rosetta.zos_jobs.connection import (
     RECORD_CHARS,
     End,
     JobConnection,
+    NoSession,
     NoSpace,
     NotOurs,
     NotSent,
@@ -106,6 +107,8 @@ class RunSession:
                 self._open = self._jobs.connect(self._system)
             except (LogonFailed, _LogonBreakerOpen) as exc:
                 raise NotReady(Why.LOGON, final=True) from exc
+            except NoSession as exc:  # like a system that is not reached: it is tried again
+                raise UpstreamError("no session of the jobs' user was free") from exc
         return self._open
 
     def _path(self, run_id: str) -> str:

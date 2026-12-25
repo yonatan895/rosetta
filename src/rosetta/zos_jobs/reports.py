@@ -32,6 +32,7 @@ class Reason(StrEnum):
     BAD_NAME = "bad_name"
     BUSY = "busy"
     TOO_MANY_KEPT = "too_many_kept"
+    NO_SESSION = "no_session"  # all sessions that this service may have are in use
     UNKNOWN_ID = "unknown_id"
     LOGON_REFUSED = "logon_refused"
     LOGON_STOPPED = "logon_stopped"  # no logon was sent; the bridge's breaker logs which of its reasons it was
