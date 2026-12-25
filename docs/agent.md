@@ -1241,165 +1241,110 @@ sections, chat history and a document-read tool are later slices.
 <a id="word-search-only"></a>
 ## Word search only
 
-Off by default (`WORD_SEARCH_FALLBACK_ENABLED`). While the embedding endpoint is unavailable, the search runs on the
-words alone ([when, how long, and what it can miss](retrieval.md#word-search-fallback)). A limited search proves no
-absence, so every response says what it was:
+While the embedding endpoint is away and `WORD_SEARCH_FALLBACK_ENABLED` (default `false`) is on, searches use only the
+[words of the question](retrieval.md#word-search-fallback). Such a search can miss passages, so nothing may be called absent, and every
+response says so:
 
-- **Field:** `word_search_only: true` on `/v1/search`, `/v1/answer`, both chat routes and every `final` frame. It is
-  absent otherwise.
-- **Line:** the agent, not the model, opens the answer with "At least one search for this answer could use only
-  the words of the question, so relevant passages may be missing." It stands after a live-read notice or ledger, which readers of earlier turns look
-  for first, and before the line on identifier lookups. It is said once for a turn, in the same words when one or all of its searches were
-  limited. `client_history` drops it from assistant messages, so no prompt carries it into a later answer. The model is not told.
-- **No hits:** instead of "No supporting manual excerpts were found for this question." or "No manual excerpts carry …"
-  the line is followed by "No manual excerpts were found for this question this time. The manuals may still cover it: ask
-  again in a few minutes, or use words the manuals use, such as an English term, a message ID or a command name.",
-  or by "No manual excerpts that carry … were found this time. The manuals may still cover it: ask again in a few minutes."
-- **Records:** the RED outcome is `word_search_only` in place of `ok` ([metrics](metric-contract.md)); the
-  search and answer log lines, the feedback record's telemetry, the span attribute `rag.word_search_only` and
-  the turn record's `retrieval` call carry the field, and the feedback report counts such answers per configuration when there
-  are any. The agent logs `action: word_search_only` with the error type for
-  each search it limits. A turn that fails later keeps its failure's outcome.
-- **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
+- *Field:* `word_search_only: true`, else absent.
+- *Line:* the agent opens the answer with "At least one search for this answer could use only the words of the question, so relevant
+  passages may be missing." The model is not told, and the line is taken out of earlier answers of a chat.
+- *Nothing found:* "No manual excerpts were found for this question this time. The manuals may still cover it: ask again in a few
+  minutes, or use words the manuals use, such as an English term, a message ID or a command name." For a question with identifiers: "No
+  manual excerpts that carry <identifiers> were found this time. The manuals may still cover it: ask again in a few minutes."
+- *Records:* `word_search_only` is the outcome in the [metrics](metric-contract.md) in place of `ok`, and a field of the log line, the
+  feedback record and the [turn record](#turn-record). The log has one line `word_search_only` with the class of the error for each such
+  search. The evaluation counts such an answer as an error and does not judge it.
 
 <a id="rerank-failed"></a>
 ## Rerank failed
 
-With `RERANK_ENABLED=true`, a search whose reranker fails or is late is answered from its fused order
-([what counts as a failure](retrieval.md#rerank-failure)). That is close to the order with the reranker off, not exactly it: the
-pool was read at the reranker's depth, `RERANK_CANDIDATES`, so some of the hits can differ. The answer rests on the
-same manuals and claims nothing less, so it has no line for the reader; the operator sees it:
+With `RERANK_ENABLED` a search whose reranker [fails or is late](retrieval.md#rerank-failure) keeps the order it had before. The answer
+rests on the same manuals, so the user is told nothing. The operator sees it:
 
-- **Field:** `rerank_failed: true` on `/v1/search`, `/v1/answer`, both chat routes and every `final` frame, when it holds for
-  any search of the turn. It is absent otherwise.
-- **Records:** the RED outcome is `rerank_failed` in place of `ok` ([metrics](metric-contract.md)), or `word_search_only` when
-  that holds too; the search and answer log lines, the feedback record's telemetry, the span attribute `rag.rerank_failed` and
-  the turn record's `retrieval` call carry the field. `rerank_ms` is then the time lost. The feedback report counts such
-  answers per configuration when there are any, and not as reranked.
-- **Log:** the agent logs `action: rerank_failed` with the error type and the milliseconds for each search:
-  `TimeoutError` is the limit of the whole search, `ReadTimeout` one request, `HTTPStatusError` a refusal, `RuntimeError` scores
-  that could not be used, `RerankBusy` a search that was not scored because requests of a failed one were
-  still running ([requests in flight](retrieval.md#rerank-in-flight)).
-- **Readiness:** `/healthz` shows `rerank: false` and the pod stays ready. `airgap:smoke` and `check_live.py` do not accept a deployment so.
-- **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
+- *Field:* `rerank_failed: true` in the response, else absent.
+- *Records:* the outcome `rerank_failed` in the [metrics](metric-contract.md) in place of `ok` (`word_search_only`, if both are true), and a
+  field of the log line, the feedback record and the turn record. `rerank_ms` is then the time that was lost. The evaluation counts the
+  answer as an error.
+- *Log:* one line `rerank_failed` for each search, with the time and the class: `TimeoutError` the limit of the whole search,
+  `ReadTimeout` that of one request, `HTTPStatusError` a refusal, `RuntimeError` unusable scores, `RerankBusy` not asked, because
+  requests of a failed search were [still running](retrieval.md#rerank-in-flight).
+- *Health:* `/healthz` has `rerank: false` and the pod stays ready. `airgap:smoke` and `check_live.py` do not pass.
 
 <a id="not-filed"></a>
 ## Not filed
 
-**Status: implemented, default off** (`answer_not_filed_enabled`; operator key `ANSWER_NOT_FILED_ENABLED`, a
-[site tunable](deploy.md#not-filed)); the texts are accepted 2026-12-24. **Decision owners:**
-`retrieve/filed.py` (is it in the index: [the proof](retrieval.md#is-it-filed)), `agent/not_filed.py` (which words are
-identifiers, the texts) and `answer_core` (what the prompt then holds).
+With [`ANSWER_NOT_FILED_ENABLED`](deploy.md#not-filed) (off) the agent says when a message, completion code or document number of the
+question stands nowhere in the indexed manuals. Without it the search goes on without the identifier, and the model explains it from
+passages about something else. The [proof](retrieval.md#is-it-filed) is in `retrieve/filed.py`, the texts are in `agent/not_filed.py`.
 
-When no chunk carries an identifier the question names, the search repeats without it (§2 of [retrieval](retrieval.md)) and the
-model reads passages about other things. With the key on, `/v1/answer` and `/v1/chat*` (never `/v1/search` or MCP
-search) look up each message id, completion code and document number of the question in the whole index. For
-those proved absent:
+For an identifier that is proved absent:
 
-- **The model** reads a refusal before anything else of the turn: they are not in the indexed manuals. It may repeat what the
-  question, a pasted text, a forwarded record or a live read of the turn states about them, named as coming from there; it must
-  not say more of what they mean, from memory, from the prefix or from an excerpt about another identifier (`not_filed.REFUSAL`).
-- **The reader** gets one line before the answer, written by code: `Not in the indexed manuals: IEF999X.` (at most 8, then
-  `, +N more`). It stands after a live-read notice or ledger. `client_history` drops it from assistant messages.
-- **The excerpts** give way to the titles of the 5 nearest pages only when the whole question is about absent
-  identifiers: every one it names is absent, and what is left are words that ask ("what does message … mean"). Only then is
-  the model asked to decline. The words that may be left are a short closed list (`not_filed._ASKS`, `_PLAIN`, `_LABELS`): any other
-  word, a number included, may state something about the identifier, and the excerpts stay. So they do beside a live read, a
-  forwarded record or an image.
+- *The reader* gets a line before the answer: `Not in the indexed manuals: IEF999X.` It names at most 8, then `, +N more`.
+- *The model* is told first of all that it is not in the manuals. It may repeat what the question or a live reading says about it, and must
+  say no more about its meaning, neither from memory nor from a similar identifier.
+- *The excerpts stay,* unless the question asks only for absent identifiers ("what does message IEF999X mean"). Then the model sees no
+  more than the titles of the 5 nearest pages and is asked to decline. One other word in the question, a live reading or an image keeps
+  the excerpts.
 
-Nothing is said of an identifier that is filed in any spelling, that a printed range holds, that a form such as `IEA49xx` may stand for, whose lookup failed, was cut at its limit or passed 2 s, or
-that may be something else: a job, volume or member name, part of a data set name or path, `KEY=value`, a hex dump
-line, a return or reason code. An unmarked word ("IEF999X" without "message") counts only when the index holds three other
-messages of its prefix, so an application's own messages are not claimed absent.
+**Nothing is said** when the identifier is filed in any spelling, when a printed range or a form such as `IEA49xx` may stand for it, when
+the lookup failed or took over 2 seconds, or when the word may be something else: a name of a job, volume, member or data set,
+`KEY=value`, a hex dump, a return code. A bare word counts as a message only when the index has three others with its prefix, so an
+application's own messages are not called absent.
 
-| Turn | What happens |
-|---|---|
-| Question that also names a filed identifier, or asks something else | refusal and line for the absent one; the excerpts stay |
-| Follow-up | the identifiers of the message and of the earlier message it is anchored to; the excerpts stay |
-| Pasted log | the first 24 identifiers are looked up; the line names 8; the excerpts stay. A line that is mostly hex is skipped |
-| Hebrew question | the same rule: Hebrew words for message, code, manual and the asking words are known |
-| Live read or tool research | the read's text and the excerpts stay; the line follows the ledger |
-| Image | only the typed text is looked up, since the reading of an image may be wrong; the excerpts stay |
-| No hits at all | the line, then the fixed no-hits text; no model call, as before |
-| Lookup failed or late | nothing is said; `not_filed_failed` is 1; the turn goes on |
+**Special cases.** Of a pasted log the first 24 identifiers are looked up. A follow-up is read with the message it refers to. Hebrew works
+the same. Of an image only the typed text counts, because the reading may be wrong. When nothing was found at all, the line and the fixed
+text are the answer, without the model.
 
-**What it cannot see.** An identifier that the index mentions but does not explain counts as filed, and so does a number that
-stands alone in a passage which names the prefix. A completion code is almost never claimed absent, because broad libraries
-print forms and ranges of them. The ranges it can miss are in [the proof](retrieval.md#is-it-filed).
+**Known limits.** An identifier that a manual only mentions counts as filed. A completion code is hardly ever called absent, because books
+print whole ranges.
 
-**Access.** The lookup reads the whole index and the line speaks of all of it. A later filter by who may read a document must
-cover this lookup too: titles, and "filed" itself, would otherwise tell a reader about pages they may not see.
+**Rule for access rights.** The lookup reads the whole index. A later rule about who may read a document must cover it too, else "filed"
+and the titles would tell of pages that the reader may not see.
 
-**Evaluation.** Decline tests read an answer without this line (`not_filed.below_line`).
-
-**Counts.** `not_filed_checked` (identifiers looked up), `not_filed` (proved absent), `not_filed_alone` (1 when titles
-replaced the excerpts of a question without a live read) and `not_filed_failed` are in the terminal response, the
-answer log line, the feedback record and, as `rag.not_filed*`, on the root span, only on a turn that looked something
-up. The feedback report gives the share of such answers with an absent identifier (`not_filed`) and with a failed lookup
-(`not_filed_lookup_failed`). Identifiers stay out of logs and spans.
-
-Off: no lookup, and requests, prompts, responses and logs are those of a release without the key.
-**Evidence:** `tests/test_answer_not_filed.py`, `tests/test_eval_answers.py`.
+**To see it work:** `not_filed_checked`, `not_filed`, `not_filed_alone` (titles in place of excerpts) and `not_filed_failed` are in the
+response, the log line and the feedback record, never the identifiers.
 
 <a id="research-mode"></a>
 <a id="answer-levels"></a>
 ## Answer levels: low, medium, high
 
-**Status: implemented; names, descriptions and defaults accepted 2026-12-24** ([ADR-0017](adr/0017-tool-directed-research.md)
-D10 and [ADR-0013](adr/0013-research-mode.md) D5, amendments of 2026-12-24). **Decision owners:**
-[`levels.py`](../src/rosetta/levels.py) (what a level is, and the rule of the `levels` block, which validate, deploy and
-the agent's start-up all run), `app.level_tools` (live tools) and
-[`agent/live_question.py`](../src/rosetta/agent/live_question.py) (whether a question is worth a planning call).
-**Evidence:** [levels](../tests/test_answer_levels.py), [chat API](../tests/test_chat_api.py) and
-[Pipe](../tests/test_openwebui_docs_pipe.py) tests.
-
-The docs Pipe lists three entries and sends one field, `level` (`/v1/chat` and `/v1/chat/completions` only). The
-deployment decides the rest, so `level` together with `reasoning_depth`, `reasoning_effort`, `model_id`, `research_mode`
-or `tool_research` is a 422. A caller of the API may still send those fields without a level; nothing changed for them.
+This section says what the three entries in the model list of Open WebUI do. The Pipe sends one field, `level`; the agent decides the rest
+([`levels.py`](../src/rosetta/levels.py)). A program can send `level` too, or the single fields without it, but not both.
 
 | | `low` | `medium` | `high` |
 |---|---|---|---|
 | Model | the first of the [models file](deploy.md#models-file) | the same | the same |
-| Effort (a `reasoning_depth` word) | quick | standard | thorough |
-| Planning calls of one question, at most | 2 | `TOOL_RESEARCH_MAX_STEPS` | `TOOL_RESEARCH_MAX_STEPS` |
-| Live sources | those the user's groups permit | the same | the same |
-| [Research mode](#research-mode-adr-0013), when the site has it on | no | no | yes, in a turn without the tool stage |
-| [An investigation](#investigation), when the site has it on | no | no | yes, by a message that starts with the word |
+| Effort (as `reasoning_depth`) | quick | standard | thorough |
+| Planning calls for live sources, at most | 2 | `TOOL_RESEARCH_MAX_STEPS` | `TOOL_RESEARCH_MAX_STEPS` |
+| [Research mode](#research-mode-adr-0013), if the site has it on | no | no | yes, when no live source is used |
+| [An investigation](#investigation), if the site has it on | no | no | yes |
 
-The optional `levels` block of the models file ([deploy](deploy.md#answer-levels)) sets `model`, `effort` and `plan_steps`
-of a level; what it leaves out keeps the default. `plan_steps` never raises the site's own limit, and the limits on reads
-per question are the same at every level. A block that the deployment would not have rendered stops the start.
+- The site can change model, effort and planning calls of a level with the `levels` block of the models file
+  ([deploy](deploy.md#answer-levels)). It can only lower the number of planning calls, not raise it over the site's limit. An invalid
+  block stops the start.
+- *Without a level* the first model answers with the effort for the question's [complexity](#query-complexity), and research runs only when
+  the request asks for it.
 
-**Live tools need no entry.** While tool research is on, a turn at a level may use them when all of this holds, and is an
-ordinary turn otherwise, without a refusal and without a word about it in the answer:
+**Live sources** need no switch in the chat. With tool research on, the agent may read them when all of this is true, and answers from the
+manuals otherwise, without a word about it:
 
-1. The request carries the mode's secret and one well-formed audit tag, and it streams. No or a wrong secret: no live source.
-2. The caller's [signed groups](#user-groups) permit at least one live source that the model may use ([which](#tool-groups)).
-   A source they do not permit is not in the planning prompt, and is asked again before each call. No or an invalid
-   statement permits nothing. `manuals_search` alone does not start the stage: there is nothing live to read.
-3. The question may need one. Its words decide, with no model call:
+1. The request comes from the Pipe (secret and audit tag) and is a stream.
+2. The [groups of the user](#tool-groups) allow at least one live source.
+3. The words of the question suggest one (`agent/live_question.py`):
 
 | The question | `low` | `medium`, `high` |
 |---|---|---|
-| names a job, a data set, a system or a source, or a time ("now", "yesterday", "our") | plans | plans |
-| asks what documentation says: a message number, "what is a", "how do I", syntax, a manual | does not plan | does not plan |
-| neither | plans only in a chat that already read a live source | plans |
+| names a job, data set, system or source, or a time ("now", "yesterday", "our") | reads | reads |
+| asks what the manuals say: a message number, "what is a", "how do I", syntax | does not | does not |
+| neither | only in a chat that already has a live reading | reads |
 
-A data set that the question names is read as in an ordinary turn, before any planning: also when `dataset_read` is not
-listed, and whatever the planner does. The planner is not given the same member a second time.
+"Reads" means that the model is asked which source to read; it may choose none. The words decide about time, never about permission: a user
+who gets an answer from the manuals can name the job, the system or the time and ask again. A data set that is named in the question is
+read in any case, as in an ordinary turn.
 
-For a user outside a source's groups the log has one `tool_permission` line for each source that the question would have been
-offered, with codes only; a question that would not have planned has none.
-
-The words steer time, never permission. A wrong one costs one planning call, or gives an answer from the manuals; the user
-then names the job, the system or the time. In the first row the tool stage takes the place of
-[candidate selection](#candidate-selection), so with selection on it adds no call before the first word; in the last row both run, and a question at `medium` or
-`high` waits for one more call than before.
-
-**What was read decides what a turn is.** A turn at a level that read nothing live is an ordinary turn: no ledger and no
-`tool_research` summary in the answer, the ordinary deadline and summary time, kept in the [feedback store](#answer-feedback)
-and ratable. The excerpts that its manuals searches found stay in the prompt. A turn that read is what a tool-research turn
-is. The final log line of a turn carries `answer_level`.
+**What was read decides what the turn is.** Without a live reading it is an ordinary answer: no list of reads, the ordinary deadline,
+[recorded](#answer-feedback) and ratable. With one, the rules of [tool research](#tool-directed-research) hold. The log line has
+`answer_level`, and a line `tool_permission` for a source that the user's groups did not allow.
 
 ## Research mode (ADR-0013)
 
