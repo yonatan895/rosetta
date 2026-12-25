@@ -2818,10 +2818,10 @@ For people who change a Kind lane: each lane runs the operator's steps, from the
 
 **A new step behind the rules** uses the gated `shell:`, or stands in `tests/test_egress_gate.py` as a step after a failure. A step that needs something public fails the lane, because the site could not run it either: put what it needs into the bundle or the stand-ins, and never loosen the rules.
 
-**Only the models are not real.** `mock_vllm.py` answers with fixed vectors and invented citations, so the lanes show that the parts work together and not that answers are good. Both models are called through the real gateway. The lane `shared-gateway` sets only `GATEWAY_BASE_URL` and
+**The models are not real.** `mock_vllm.py` answers with fixed vectors and invented citations, so the lanes show that the parts work together and not that answers are good. Both models are called through the real gateway. The Open WebUI lanes also use stand-ins for the route, the identity provider, Splunk and z/OS. The lane `shared-gateway` sets only `GATEWAY_BASE_URL` and
 `GATEWAY_API_KEY_SECRET_KEY`; the others name each model's address and key. `scripts/ci/check_gateway_rendering.py` compares addresses, model names and Secret references with the settings in the rendered objects.
 
-The gateway in the lanes refuses a model's answer that has no end; the platform's gateway must do the same. The lane `kind-lifecycle-chart` deploys a release, repeats it, deploys the next, then a broken one, goes back and deploys once more. Two releases with signatures of their own, and the import of a hotfix, are tried only at a
+The gateway in the lanes refuses a model's answer that has no end; the platform's gateway must do the same. The lane `kind-lifecycle-chart` deploys a release, repeats it, deploys the next, then a broken one, goes back and deploys once more. The lane `gap-rehearsal` packs and signs a second release, deploys it, goes back and deploys it again. The import of a hotfix is tried only at a
 site.
 
 ### Image identity across archive and registry formats
@@ -5216,7 +5216,7 @@ Splunk and which can only read. `SPLUNK_GATEWAY_ENABLED` is off by default.
 
 **How the gateway knows its caller** (`SPLUNK_GATEWAY_AUTH_MODE`):
 - `oidc`, the default: each user's own token. The identity provider (IdP) must make tokens for this gateway alone. The gateway trusts only the image's own certificate store for the IdP, so an IdP whose certificate comes from an enterprise CA does not work yet.
-- `bearer`: one secret for all users of the Team model, which needs nothing from the IdP. The gateway's limits then hold for all together, its log does not name the user, and the grant in Open WebUI is the only check of a user.
+- `bearer`: one secret for all users of the Team model, which needs nothing from the IdP. The gateway's limits then hold for all together, only the chats kept in Open WebUI show who asked, and the grant in Open WebUI is the only check of a user.
 
 The gateway accepts connections from the agent and, with a Team model, from Open WebUI, and connects only to DNS, `SPLUNK_EGRESS_CIDRS` and, in `oidc` mode, the IdP. `airgap:validate` and `airgap:deploy` check keys, files and Secrets before any change.
 
@@ -5229,14 +5229,14 @@ The gateway accepts connections from the agent and, with a Team model, from Open
 2. **CA bundle.** The PEM certificates of the CA that issued the management port's certificate, as a file named by `SPLUNK_GATEWAY_CA_FILE`.
 3. **Egress.** `SPLUNK_EGRESS_CIDRS` and `SPLUNK_EGRESS_PORT` (8089) for the management port; in `oidc` mode `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` and `SPLUNK_GATEWAY_IDP_EGRESS_PORT` (443); for a Team model `TEAM_MODEL_EGRESS_CIDRS` and `TEAM_MODEL_EGRESS_PORT` (443) for LiteLLM.
    When a target is a Service in the cluster, give the addresses and the port of its pods, not of the Service.
-4. **Secrets.** The Secret named by `SPLUNK_GATEWAY_SECRET` with `splunk-mcp-token` and, in `bearer` mode, `bearer-secret` (the command is in `airgap.env.example`); in `oidc` mode `token-exchange-client-secret` when the file has a `token_exchange` section that needs one. For a Team model, the platform's LiteLLM key for Open WebUI as
+4. **Secrets.** The Secret named by `SPLUNK_GATEWAY_SECRET` with `splunk-mcp-token` and, in `bearer` mode, `bearer-secret` (the command is in `airgap.env.example`); in `oidc` mode `token-exchange-client-secret` when the file has a `token_exchange` section; without it the gateway does not start, and validate does not notice. For a Team model, the platform's LiteLLM key for Open WebUI as
    `openwebui-llm-api-key` in the Secret named by `GATEWAY_API_KEY_SECRET`; the shared key is never used for it. After a change of the token restart `deploy/rag-splunk-gateway`; after one of `bearer-secret` also `deploy/rag-openwebui`.
 5. **Gateway configuration.** Start from [the example](../deploy/gateways/splunk-gateway.example.json), keep the file at the site and name it in `SPLUNK_GATEWAY_CONFIG_FILE` ([all keys](team-tools.md#splunk-gateway)):
    - `auth`: only in `oidc` mode. Its `allowed_groups` must all be in `SPLUNK_TOOL_GROUPS`.
    - `limits`: in `bearer` mode leave out `rate_per_minute` and `max_concurrent_per_user`, which then hold for all users together.
    - `backend`: `base_url`; `ca_file` exactly `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`; `allowed_indexes`; the [templates](team-tools.md#splunk-templates) and the macros that they call. The site probe (step 8) says whether another key needs a change.
 6. **Groups.** Set `SPLUNK_TOOL_GROUPS` and create the Secret `rag-group-statement`: steps 1 to 4 of [who may use a live tool](#tool-groups).
-7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE`, then run `sh scripts/tools/run-task.sh airgap:validate` and `sh scripts/tools/run-task.sh airgap:deploy`. A gateway that is not ready after 330 seconds fails the deploy at its end; everything else is
+7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE`, then run `sh scripts/tools/run-task.sh airgap:validate` and `sh scripts/tools/run-task.sh airgap:deploy`. A gateway that is not ready after 330 seconds (or `deploy.rollout_wait_s` in the [limits file](#limits-file), when longer) fails the deploy at its end; everything else is
    then deployed, and a later deploy completes it. A pod that restarts writes its reason in one line of `oc logs deploy/rag-splunk-gateway`, `{"action":"splunk_gateway_start","decision":...}` ([what to do](team-tools.md#splunk-gateway)).
 8. **Site probe.** In the running pod:
 
@@ -5263,7 +5263,7 @@ The gateway accepts connections from the agent and, with a Team model, from Open
 9. **Team model (admin UI),** only with `TEAM_MODEL_EGRESS_CIDRS`. In Admin > Settings > Models an admin edits the connection model `team.<LLM_MODEL_REASONING>` itself; with the GitLab gateway on as well it is `team-splunk.<LLM_MODEL_REASONING>` ([both gateways](#team-models-both-gateways)):
    - a name, for example "Team – Splunk", and a description;
    - tools: Splunk (`server:mcp:splunk`) and no other tool server;
-   - Advanced Params, Function Calling: Native;
+   - Advanced Params, Function Calling: Native. A member can change it for one chat, where each message then costs one more call of the model;
    - Features: Builtin Tools off;
    - access: the groups in `SPLUNK_TOOL_GROUPS`, never everyone.
 
@@ -5276,7 +5276,7 @@ The gateway accepts connections from the agent and, with a Team model, from Open
    - the member sees the Team model, whose `info.meta.toolIds` is `["server:mcp:splunk"]`, and the tool `server:mcp:splunk`; a question to it in a new chat makes a tool call with rows (if not, tick the tool in the chat's tool menu);
    - the other account sees neither, and no Docs model has `toolIds`.
 
-   As an admin, look in `/api/models` that the Team model has `info.meta.capabilities.builtin_tools` `false`. Another result means a wrong grant or group name. A change of the connection or the tool server in the admin UI lasts only until the pod restarts.
+   Another result means a wrong grant or group name. As an admin, look in `/api/models` that the Team model has `info.meta.capabilities.builtin_tools` `false`. A member can also tick the tool in a chat with a Docs model; nobody has tried what that chat then does, so try it before members do. A change of the connection or the tool server in the admin UI lasts only until the pod restarts.
 10. **Go back.** `SPLUNK_GATEWAY_ENABLED=false` and `airgap:deploy`: the gateway goes, and Open WebUI loses its model connection and tool. The Team model stays in the database but cannot answer; an admin may delete it. The documents are unaffected. With the GitLab gateway still on, the
     model's id [changes](#team-models-both-gateways).
 11. **Before members use it:** the probe passes and its receipt is kept; the confirmations and the quota of step 1 are on record; `https://<OPENWEBUI_HOST>/api/v1/tasks/config` answers 403; and the data owner agrees that Splunk answers stay in the chats of those who asked.
@@ -5303,7 +5303,7 @@ The gateway accepts connections from the agent and, with a Team model, from Open
      "example": {"job": "PAY#01", "tran": "TX01", "earliest": "-4h", "latest": "now"}
    }
    ```
-4. [Check it](team-tools.md#splunk-check-templates). The first command needs the project's Python environment and no cluster; the second runs in the gateway pod and also runs the example:
+4. [Check it](team-tools.md#splunk-check-templates). The first command needs the project's Python environment and no cluster. The second also runs the example, in the gateway pod and by the deployed configuration, so first add a new index or macro to the gateway's file and deploy:
 
    ```sh
    PYTHONPATH=src .venv/bin/python -m rosetta.gateways.splunk --check-templates abends_by_feed.json
@@ -5312,9 +5312,9 @@ The gateway accepts connections from the agent and, with a Team model, from Open
    ```
 
    Repeat until it is right and fast.
-5. Add it to `backend.templates` and its indexes to `allowed_indexes`, check the whole file the same way and deploy. Then ask a question that needs it.
+5. Add it to `backend.templates`, check the whole file the same way and deploy. Then ask a question that needs it.
 
-`offer_to_agent` gives it to [the agent](team-tools.md#splunk-agent-templates) too: mark only templates whose every result all users of tool research may read. `default_earliest`, for example `-4h`, is the start that most questions need, and the agent's planner is told it: the shorter the range, the faster the search. The agent reads templates at its start, so restart it after the
+`offer_to_agent` gives it to [the agent](team-tools.md#splunk-agent-templates) too: mark only templates whose every result all members of `SPLUNK_TOOL_GROUPS` may read. `default_earliest`, for example `-4h`, is the start that most questions need, and the agent's planner is told it: the shorter the range, the faster the search. The agent reads templates at its start, so restart it after the
 gateway is ready. Its log line `tool_research_splunk_site_templates` names those that it could not use, and why. For counts over a long time, a [counting template](team-tools.md#splunk-counting-templates) is faster.
 
 <a id="gitlab-gateway-deploy"></a>
@@ -5330,14 +5330,14 @@ The two ways to it, the caller modes (`GITLAB_GATEWAY_AUTH_MODE`) and the networ
    projects change. If it does not hold, stop.
 2. **CA bundle.** The PEM certificates of the CA that issued GitLab's certificate, as a file named by `GITLAB_GATEWAY_CA_FILE`.
 3. **Egress.** `GITLAB_GATEWAY_EGRESS_CIDRS` and `GITLAB_GATEWAY_EGRESS_PORT` (443); in `oidc` mode `GITLAB_GATEWAY_IDP_EGRESS_CIDRS` and `GITLAB_GATEWAY_IDP_EGRESS_PORT` (443). `TEAM_MODEL_EGRESS_*` is one setting for both gateways. For a Service in the cluster, give the addresses of its pods.
-4. **Secrets.** The Secret named by `GITLAB_GATEWAY_SECRET` with `gitlab-token` and, in `bearer` mode, `bearer-secret` (the command is in `airgap.env.example`), and for a Team model `openwebui-llm-api-key`, as in Splunk's step 4. After a change of the token restart
+4. **Secrets.** The Secret named by `GITLAB_GATEWAY_SECRET` with `gitlab-token` and, in `bearer` mode, `bearer-secret` (the command is in `airgap.env.example`); in `oidc` mode `token-exchange-client-secret` as for Splunk. For a Team model `openwebui-llm-api-key` in the Secret of `GATEWAY_API_KEY_SECRET`, as in Splunk's step 4. After a change of the token restart
    `deploy/rag-gitlab-gateway`; after one of `bearer-secret` also `deploy/rag-openwebui`.
 5. **Gateway configuration.** Start from [the example](../deploy/gateways/gitlab-gateway.example.json), keep the file at the site and name it in `GITLAB_GATEWAY_CONFIG_FILE` ([all keys](team-tools.md#gitlab-gateway)):
    - `auth`: only in `oidc` mode, with groups from `GITLAB_TOOL_GROUPS`;
    - `limits`: in `bearer` mode leave out `rate_per_minute` and `max_concurrent_per_user`; keep `tool_timeout_s` (30) above `backend.max_job_log_read_s` (20);
    - `backend`: `base_url`; `ca_file` exactly `/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt`; `allowed_groups` and `allowed_projects`, only what step 1 confirmed.
 6. **Groups.** `GITLAB_TOOL_GROUPS`, as in Splunk's step 6.
-7. **Enable.** Set `GITLAB_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_AUTH_MODE`, then run `sh scripts/tools/run-task.sh airgap:validate` and `sh scripts/tools/run-task.sh airgap:deploy`. As for Splunk, a gateway that is not ready after 330 seconds fails the deploy at its end. The reason is in
+7. **Enable.** Set `GITLAB_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_AUTH_MODE`, then run `sh scripts/tools/run-task.sh airgap:validate` and `sh scripts/tools/run-task.sh airgap:deploy`. As for Splunk, a gateway that is not ready in time fails the deploy at its end. The reason is in
    `oc logs deploy/rag-gitlab-gateway`, in the line `{"action":"gitlab_gateway_start","decision":...}` ([what it means](team-tools.md#gitlab-gateway)).
 8. **Site probe.** With a job that has a long log, and an issue whose labels or state changed:
 
@@ -5377,7 +5377,7 @@ reasons are in [ADR-0012](adr/0012-zos-dataset-read-pilot.md).
 
 `ZOS_READ_ENABLED=true` deploys one pod, `rag-mcp-ftp`, on the agent image, so it needs no further image. Only agent
 pods reach it (Service `rag-mcp-ftp`, port 8081, no Route); it reaches only DNS and `ZOS_FTP_HOST_IP`. It contacts
-z/OS only when a question needs a read, never at start. Who may read is [`ZOS_TOOL_GROUPS`](#tool-groups). For
+z/OS only when a question needs a read, never at start; with [jobs](#zos-jobs) also every 6 hours, to delete old results. Who may read is [`ZOS_TOOL_GROUPS`](#tool-groups). For
 several z/OS systems, use the [systems file](#systems-file).
 
 | Key in `airgap.env` | Default | What it does |
@@ -5395,7 +5395,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_FTP_ENCODING` | `latin-1` | The code page in which the server sends text; take it from the site probe |
 | `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), and `job_status`, `jes_spool_read` once the site has recorded the guards for job output that ADR-0012 D4 asks for |
 | `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` | empty: nothing | [Which names may be read](#zos-no-lists) |
-| `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets that are not on disk. Try one read after the deploy: an entry in a form the bridge does not know refuses the read too |
+| `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
 | `ZOS_FTP_MAX_SESSIONS` | 0: no limit | [Sessions at once](#zos-session-cap) |
@@ -5434,7 +5434,7 @@ While reads are on, the platform's metrics scrape of the agent is off; the bundl
    error, 3 on an unexpected one. Keep its receipt: it holds codes and counts, no names.
 
    Set `ZOS_FTP_ENCODING` from the check `zos.stat_sbdataconn`. When only another [name form](#zos-name-forms) reads, the probe prints the
-   line for `airgap.env`. Both probes print the address of the node, which z/OS normally sees.
+   line for `airgap.env`. Both probes print the address of the node: z/OS sees it unless the bridge has [an address of its own](#zos-source-address).
 6. *Ask in the chat* about the member, as a member of a permitted group. The agent's log has a `live_fetch` line with
    `degraded: dry_run` and an `audit_tag`. The same question sent straight to the agent, without the Pipe secret, plans no read: that shows that the
    gate holds.
@@ -5485,18 +5485,19 @@ another node makes a new pod. Validate, `--probe` and start-up send none. `POST 
 its token, counts as a new pod; 503 `not_reset` means that nothing changed, for example while a logon is under way.
 
 *Before a deploy,* `airgap:validate` and `airgap:deploy` ask the running bridge pods, and refuse (`E_ZOS_LOGON_STOPPED`) while one has stopped, its Secret was
-not changed since, and a new pod would send that password again. If the password was right and the security team has let the user on again, delete the
-ConfigMap `rag-zos-logon-stops`, which remembers this also for a connector that is gone. Without a [systems file](#systems-file) you get a notice only, and the deploy goes on.
-A pod that the cluster moves is not checked.
+not changed since, and a new pod would send that password again. If the password was right and the security team has let the user on again, restart that
+deployment as in step 2; for a connector that is gone, the message gives the command that deletes its record. A bridge that was set up without a [systems file](#systems-file) gives a notice only, and the deploy goes on.
+
+A pod that the cluster moves is not checked. So while one more refusal could suspend the user, set `ZOS_READ_ENABLED=false` until the password is right. A second release that uses the same z/OS user counts for itself: the refusals add up.
 
 <a id="zos-no-lists"></a>
 ### Which names may be read
 
 For data sets and for jobs, choose one of two ways. Without either, nothing is read.
 
-- **Lists of exact names.** `ZOS_READ_DATASET_ALLOWLIST` holds data sets and members, such as `SYS1.PARMLIB(IEASYS00)`.
+- **Lists.** `ZOS_READ_DATASET_ALLOWLIST` holds exact names of data sets and members, such as `SYS1.PARMLIB(IEASYS00)`.
   `ZOS_READ_LIBRARY_ALLOWLIST` holds libraries; each admits every member, also one added later. There are no wildcards and no
-  prefixes. Jobs need `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES`. Write each key once, on one line, in single
+  prefixes. Jobs need `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES`, which hold beginnings: `PAY1` admits `PAY10` too; with both set, a job must match both. Write each key once, on one line, in single
   quotes when a value holds `$` or parentheses: `ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`.
 - **The word `security-product`:** the z/OS user's own permissions decide. `ZOS_READ_DATASET_ALLOWLIST=security-product` covers data sets, libraries and
   member lists, and the library list stays empty; `ZOS_READ_JES_JOBNAME_PREFIXES=security-product` covers jobs, and the owner list stays
@@ -5512,11 +5513,13 @@ For data sets and for jobs, choose one of two ways. Without either, nothing is r
 Ask also how many refused accesses suspend the user, within what time, and what counts as one.
 
 *Refused names.* z/OS usually answers the same for a name that does not exist and one the user may not read, and each attempt can count against
-the user. So a refused name is not sent again for 10 minutes, and after 4 refused names from one person, or 12 from everybody, within 15 minutes
+the user. So with `security-product` a refused name is not sent again for 10 minutes, and after 4 refused names from one person, or 12 from everybody, within 15 minutes
 no new name is sent until the 15 minutes are over. Names read since the bridge started keep working. The user reads which of the two happened.
 
+With lists nothing is counted: a listed name that z/OS refuses is sent at every question.
+
 If the product suspends after fewer attempts, lower `zos.max_refused_names_per_person` and `zos.max_refused_names` in the
-[limits file](#limits-file) or use lists, and set the [name forms](#zos-name-forms): `auto` can send one refused name four times. When the security
+[limits file](#limits-file), or use lists of names that the user may read, and set the [name forms](#zos-name-forms): `auto` can send one refused name four times. When the security
 team corrects a permission, `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp` makes the bridge forget the refused names.
 
 <a id="zos-session-cap"></a>
@@ -5574,7 +5577,7 @@ or stopped stops no other.
 
 A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the result
 ([what users write and read](agent.md#zos-jobs)). It is off unless an entry of the [systems file](#systems-file) has a `jobs` block. The decision is
-[ADR-0027](adr/0027-jobs-on-a-test-system.md). Nothing is sent to z/OS before step 6.
+[ADR-0027](adr/0027-jobs-on-a-test-system.md). Steps 1 to 4 send nothing to z/OS. From the deploy in step 5 on, the group can order jobs, and the connector logs on every 6 hours to delete old results.
 
 1. *One path for all data sets of the service,* such as `DEMO.WORK`; each is deleted after a day. A first part that is no user ID needs a catalog of its own, or z/OS
    refuses the first data set. Nothing below the path may ever be in a link list, an APF list or a procedure library.
@@ -5594,11 +5597,11 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 |---|---|---|
 | `enabled` | must be set | `false` keeps the block and runs nothing |
 | `groups`, `prefix`, `job_card` | must be set | Steps 4, 1 and 3 |
-| `volume` | must be set | Where sources are expected; another volume is reported and stops nothing |
+| `volume` | must be set | The 3390 volume that each job names for its results; a source that lands on another one is only reported |
 | `job_prefix` | must be set | 1 to 4 characters; the rest of a job's name comes from its id |
 | `system` | the entry's only system | With several systems, the one that `ftp.host` reaches |
 | `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which FTP must be able to read |
-| `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets each takes up to 56 tracks of the work volume for a day |
+| `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets an assembly takes up to 56 tracks of the work volume for a day, a disassembly 97 |
 | `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where the assembler and disassembler are, if not in the link list |
 | `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
@@ -6306,13 +6309,13 @@ At night Rosetta can test other settings on questions that it writes from the si
 | `SITE_EVAL_ROWS` | 200 | 48 to 400 questions for a comparison; a change starts a new one |
 | `SITE_EVAL_ARMS` | none | What to test, below |
 
-**Load.** The nights use the agent's own gateway key; of all Secrets the pod gets only the model keys and the read-only Qdrant key. A Job still at work 20 minutes after the window is stopped.
+**Load.** The nights use the agent's own gateway key; of all Secrets the pod gets only the model keys and the read-only Qdrant key. It takes the resources of one agent pod, for which the namespace's quota needs room. A Job still at work 20 minutes after the window is stopped.
 
 Each call is counted before it starts, at the most that it can cost: an answer as up to 4, up to 5 with `LLM_STREAM`, and more with research mode. Embedding and rerank requests are not counted, nor are the small extra requests of a prompt that is too long. When a call
 takes more than about 22 seconds, the window ends the night before 600 calls.
 
-**What to test.** `SITE_EVAL_ARMS` lists up to 12 *arms*, each compared with today's settings in turn. An arm is `KEY:value`, or up to 4 of them joined by `+`; `,` stands between arms; no blanks, no quotes: `SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`. `none` tests
-nothing, `default` the list of the release *(proposed)*. The keys that an arm may change:
+**What to test.** `SITE_EVAL_ARMS` lists up to 12 *arms*, each compared with today's settings in turn. An arm is `KEY:value`, or up to 4 of them joined by `+`; `,` stands between arms; no blanks, no quotes: `SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`. `default` is the
+list of the release *(proposed)*. `none`, the same as no value, compares today's settings with themselves once, which takes calls too, and is then idle. The keys that an arm may change:
 - *what is found and packed:* `ANSWER_HIT_LIMIT`, `RETRIEVE_MAX_CHUNKS_PER_DOC`, `RETRIEVE_MAX_CHUNKS_PER_PAGE`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, `ANSWER_EXPAND_ENABLED`, `ANSWER_NEAR_TOKENS`, `ANSWER_WINDOW_ENABLED`, `ANSWER_WINDOW_PER_SIDE`, `ANSWER_WINDOW_HITS`, `ANSWER_WINDOW_BUDGET`,
   `READ_WHOLE_ENABLED`, `ANSWER_EXCERPT_NUMBERS_ENABLED`;
 - *selection:* `ANSWER_SELECT_ENABLED`, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED`, `ANSWER_SELECT_BY_NEED_ENABLED`, `ANSWER_SELECT_EXCERPT_CHARS`, `ANSWER_SELECT_TIMEOUT_S`;
@@ -6320,14 +6323,14 @@ nothing, `default` the list of the release *(proposed)*. The keys that an arm ma
 - *effort:* `LLM_REASONING_EFFORT_SIMPLE`, `LLM_REASONING_EFFORT_COMPLEX`, `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `LLM_THINKING_RESERVE_TOKENS_COMPLEX`;
 - *research:* `RESEARCH_MODE_ENABLED` (needs `REQUEST_DEADLINE_S`) and, while it is on, `RESEARCH_MAX_ROUNDS`, `RESEARCH_MAX_SEARCHES`, `RESEARCH_MAX_PACKED_EXCERPTS`, `RESEARCH_SELECT_ENABLED`.
 
-`airgap:validate` refuses an arm that cannot act: another key, a value out of its range or equal to today's, reranking without `RERANK_BASE_URL`, a research key without research mode, or an effort that `LLM_REASONING_EFFORTS` does not list. It names the arm by its place in the list, never by its value.
+`airgap:validate` refuses another key, a value out of its range or equal to today's, reranking without `RERANK_BASE_URL`, a research key without research mode, or an effort that `LLM_REASONING_EFFORTS` does not list. It names the arm by its place in the list, never by its value. An arm without effect here, such as a window size while the window is off, passes; the night closes it as `arm_not_applicable`.
 
 *How long it takes.* With the defaults a comparison ends after about 4 nights when half of the questions written are usable, after 6 when a quarter are, and after 9 when a tenth are; with `LLM_STREAM` after 6, 9 and 16. The run's `rate` is the measured share. An arm asks every question once more, which adds a night or two.
 
 **Switch on.** Set `SITE_EVAL_ENABLED=true`, deploy, and start a short trial with `sh scripts/airgap/site_eval.sh rehearse` (up to 20 passages, 2 questions). It returns at once. Then `sh scripts/airgap/site_eval.sh status`, which only reads, shows `ran` with `rehearsed`, or `failed` with the reason; rehearse
-again after a correction. The first night under a new release is such a trial too. No command starts a full night.
+again after a correction. Until a trial has passed under a release, every night is such a trial. No command starts a full night.
 
-**Look at the nights** with the same `status`: the schedule, the claim, each run with its result, and the newest page, without any text of questions, answers or manuals. `endpoint_pressure` means that several calls in a row failed: look at the model's endpoint before the next night. `idle` nights had nothing left to test, or too few usable questions.
+**Look at the nights** with the same `status`: the schedule, the claim, each run with its result, and the page of the newest pod, without any text of questions, answers or manuals; the pod of a rank sweep has none. `endpoint_pressure` means that several calls in a row failed: look at the model's endpoint before the next night. `idle` nights had nothing left to test, or too few usable questions.
 
 **Rank sweep.** `sh scripts/airgap/rank_sweep.sh --generated` compares rerank settings on the questions kept here, while the evaluation is on, by ranking alone; `--questions FILE --state FILE` does it with your own questions in a serving agent pod, so in quiet hours ([what it measures](eval.md#rank-sweep)). Both need `RERANK_BASE_URL` and
 `RERANK_MODEL`, may run while `RERANK_ENABLED` is off, and refuse while an ingest or generations Job runs.
@@ -6732,7 +6735,7 @@ python3 -I scripts/devkit/isolation_proof.py \
   --probe --output <record.json>
 ```
 
-- *You need* the rights of a namespace administrator in both namespaces, NetworkPolicies and ConfigMaps included, and room for three pods in the production namespace's quota.
+- *You need* the rights of a namespace administrator in both namespaces, NetworkPolicies and ConfigMaps included, and room for three small pods in the quota of each.
 - *The parameter file* has lines `KEY=VALUE`: the parameters of the two templates, `PULL_SECRET` and `REGISTRY_PATH` of the runner configuration, and `RUNNER_TOKEN_SECRET`. `--param KEY=VALUE` replaces one.
 - *Run one at a time.* It starts small pods with the dev kit image and removes them. After a kill the next run removes what was left.
 - *Keep the record* in `gap/records/`, beside the entry for the proof. It holds rights, names and results, never a Secret's value.
@@ -6742,6 +6745,8 @@ python3 -I scripts/devkit/isolation_proof.py \
 - *A key of the runner configuration.* Only listed keys and values may stand there, so that a job cannot change its pod.
 - *An egress rule* that is empty, open to the world, or covers the cluster's own networks. `unchecked` means that these networks could not be read: name them with `--cluster-network CIDR`.
 - *A target that a role reached.* `prod_listener` is a pod that the proof opens to everybody: when a role reaches it, the role's own egress rules are too wide. `prod_qdrant` and `prod_agent` are blocked also by their own ingress rules.
+- *`policy-outside-contract`, `unclassified-pod`.* The CI namespace may hold only the network policies of the workspaces, and only their pods and the runner's. Take out anything else, also what the cluster adds to every new project.
+- *`control-did-not-reach`.* The proof's own pod in the production namespace did not reach the target either, so the block proves nothing. The release must run, and the API server, the registry and LiteLLM must be open from that namespace.
 - *A target that was not tried,* because its range is wider than one address: `--probe-host CLASS=HOST`.
 
 **The Kind lane** `kind-workspace-isolation` runs the same proof against stand-ins for pull requests that change it, and nightly. It cannot show how the site's network treats translated addresses, paths between nodes, or one address for GitLab and the registry, nor OpenShift's DNS and pod admission, nor the real GitLab Runner and TLS. Only a

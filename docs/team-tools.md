@@ -20,10 +20,10 @@ signature, issuer, audience, expiry and groups. Its settings are the `auth` sect
 | Key | Default | What it is |
 |---|---|---|
 | `issuer`, `audience` | required | Exactly as the provider writes them; a token for more than one audience is refused |
-| `jwks_url` or `jwks_file` | one of them | The provider's public keys: an https URL, or a file |
+| `jwks_url` | required | The https address of the provider's public keys. `jwks_file` would name a file instead, but the deployed pod has no place for one |
 | `allowed_groups` | required | The user must be in one of these groups |
 | `group_claim` | `groups` | The claim that names the groups |
-| `accepted_audiences` | none | Further names of this same gateway, such as an AD FS resource URI |
+| `accepted_audiences` | none | Further names of this same gateway, such as an AD FS resource URI. Never Open WebUI's own client: every token issued to it would then open the gateway |
 | `algorithms` | `["RS256"]` | Or `ES256` |
 | `leeway_s` | 30 | Difference of clocks that is allowed, at most 300 |
 | `jwks_ttl_s`, `jwks_min_refetch_s`, `jwks_max_stale_s`, `jwks_timeout_s` | 300, 30, 3600, 5 | Seconds until the keys are fetched again; shortest pause between two fetches; how long the last keys stay valid while the provider does not answer; time for one fetch |
@@ -31,8 +31,8 @@ signature, issuer, audience, expiry and groups. Its settings are the `auth` sect
 While the identity provider does not answer, users go on for `jwks_max_stale_s`; then every call is refused. A key that the
 provider withdrew stops working at the next fetch that succeeds.
 
-The optional `token_exchange` section has the gateway exchange the user's token at the provider for one made for it: `token_endpoint`
-(https), `client_id`, `audience`, `client_secret_env` (`SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET` or `GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET`), and if needed
+The optional `token_exchange` section has the gateway exchange the user's token at the provider for one made for it, by RFC 8693; the
+on-behalf-of flow of AD FS is a different one and does not work. Its keys: `token_endpoint` (https), `client_id`, `audience`, `client_secret_env` (`SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET` or `GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET`), and if needed
 `subject_token_type`, `requested_token_type` and `timeout_s` (5).
 
 | Answer | HTTP | Why |
@@ -46,7 +46,7 @@ The log has one line for each call, `{"action": "tool_auth", "gateway", "sub", "
 
 <a id="service-bearer"></a>
 **Mode `bearer`:** Open WebUI sends one shared secret for all users. All users are then one caller, for rates and for searches at once,
-and the log names nobody. [deploy.md](deploy.md#splunk-gateway-deploy) compares the two modes.
+and the log names nobody: only the chats kept in Open WebUI show who asked. [deploy.md](deploy.md#splunk-gateway-deploy) compares the two modes.
 
 <a id="gateway-runtime"></a>
 ## What every gateway does
@@ -91,9 +91,10 @@ half its time and is then `busy`. The agent has limits of its own: in Splunk 60 
 
 **Log.** Each call writes `{"action": "gateway_call", "gateway", "request_id", "sub", "sub_hash", "tool", "decision", "rows", "bytes_out", "truncated", "elapsed_ms"}`. Arguments, answers and secrets are never logged; `gateway_fault` is a fault of the gateway itself.
 - `decision` is `ok`, a code above, `caller_left` (the chat was closed), `unknown_tool`, or `untagged` (the agent sent no tag of the user).
-- `cause` stands on a failed call to the backend: `not_connected`, `rate` (HTTP 429), `overloaded` (503), `search_quota` or `disk_quota` (Splunk's limits), `timeout`, `broken` (cut off after the request), `status` (another
-  status), `rpc_error` or `search_error`.
-- `sub_hash` is a hash of the user. Splunk searches carry it in a comment, so this line tells who ran a search.
+- `cause` stands on a failed call to the backend: `not_connected`, `timeout`, `broken` (cut off after the request), `status` (an HTTP status), and for Splunk also `rate` (HTTP 429), `overloaded` (503), `search_quota` or `disk_quota` (its limits),
+  `rpc_error` or `search_error`.
+- `tries` and `pause_ms` stand on a Splunk search that was turned away before it ran and was sent again, up to three times.
+- `sub_hash` stands for the caller. Splunk searches carry it in a comment, so this line tells who ran a search. In mode `bearer` it is the same for everybody. For the agent's calls it is the start of the `audit_tag` in the agent's `live_fetch` line.
 
 **The file,** `GATEWAY_CONFIG_FILE` in the pod, is one JSON object: `gateway`, `auth`, `token_exchange`, `limits` and `backend`. An unknown key or a wrong value
 stops the start with a message that names the key and never the value. Secrets do not belong in it.
@@ -106,7 +107,7 @@ At the start it checks the file (exit code 2, `config_error` names the rule) and
 
 | Reason | What it means |
 |---|---|
-| `token_scope_too_wide` | The token may do more than read: issue one with `read_api` only (`read_repository` beside it is accepted) |
+| `token_scope_too_wide` | The token may do more than read: issue one with `read_api` only. With `read_repository` beside it the gateway starts, but its site probe fails |
 | `token_scope_missing` | `read_api` is missing |
 | `token_inactive` | It has expired or was revoked |
 | `scope_unverifiable` | GitLab did not say what the token may do |
@@ -129,7 +130,7 @@ The `backend` section:
 `read_file` and `read_job_log` only.
 
 - A list that leaves rows out ends with `[gateway: <n> more <rows> not shown; call <tool> again with start=<s> and the other arguments unchanged]`. Past the last page it can read, it says that the
-  request must be narrowed.
+  request must be narrowed. Only `list_projects` does not say so: it shows one page of each group, the last active projects first; ask for more with `page` or `search`.
 - `list_issue_notes` shows internal notes too, and GitLab's own notes (changes of labels and states) only with `include_system`.
 - `read_job_log` shows the end of the log, by default up to half of `max_result_bytes`, and never fails for the log's size. The first line says how much of the log
   before it is left out, or that reading stopped before the end.
@@ -145,8 +146,8 @@ decision. At the start it checks the file (exit code 2; `config_error` names the
 | Reason | What to do |
 |---|---|
 | `protocol_unsupported` | The server does not speak MCP of 2025-06-18 or 2025-03-26: ask for one that does |
-| `tool_missing` | Correct `tool_name` |
-| `tool_schema_unreadable`, `query_argument_missing`, `extra_argument_missing`, `required_argument_unset` | Correct `query_argument` and `extra_arguments` |
+| `tool_missing`, `tool_schema_unreadable` | The server has no such tool, or does not say what it takes: correct `tool_name` |
+| `query_argument_missing`, `extra_argument_missing`, `required_argument_unset` | Correct `query_argument` and `extra_arguments` |
 | `macros_unverifiable` | The macros' definitions could not be read: correct [`macro_source`](#splunk-macros), or set `allow_unverified_macros` |
 | `macro_…`, `index_not_bounded` | [The macro](#splunk-macros) named in `macro` does what a template may not |
 | `upstream_…` | Splunk refused the token, did not answer, or answered wrongly |
@@ -206,9 +207,10 @@ What stops a template at the start; the message names its position, and the [che
 - `{name}` stands for a parameter, inside double quotes unless the parameter is an `integer`, and every parameter is used.
 - Quotes and parentheses balance. Outside quotes there is no backslash, `[` or `]`, and a backtick only calls a macro of `allowed_macros`: `` `name(a,b)` ``, each argument a `{param}`, a word of `A-Za-z0-9_.:*-` or a
   quoted text without quote, backslash, comma, pipe, backtick or brace.
-- A field name with a dot is written `smf.JOB="{job}"`, also after `BY`, and in quotes in `eval` and `where`: `'smf.CC'>0`.
 - No word sets an index or a time, such as `index`, `earliest` or `savedsearch`.
 - After a pipe stands no command that writes, sends, runs something or reads elsewhere, such as `outputlookup`, `sendemail`, `map`, `inputlookup`, `tstats`, `join` or `append`.
+
+Nothing checks this one: a field name with a dot is written `smf.JOB="{job}"`, also after `BY`, but in single quotes in `eval` and `where`: `'smf.CC'>0`. Without them the search finds nothing or something wrong, and gives no error.
 
 A call takes the template's parameters, `earliest`, `latest` (`now`, `-4h`, `-1d@d`, `@d`, with the units `s m h d w`) and `rows`, and runs:
 
@@ -216,11 +218,11 @@ A call takes the template's parameters, `earliest`, `latest` (`now`, `-4h`, `-1d
 search index="<i>" earliest=<earliest> latest=<latest> (<search up to the first pipe>) <the rest> | head <rows> ```mfr sub_hash=<16 hex> req=<request id>```
 ```
 
-The time range must fit the template's `max_window_s`; one rounded with `@` counts as its whole unit. A result with as many rows as `rows` may lack more; the agent's searches then say so. A search that Splunk refuses or cannot finish is `search_refused`.
+The time range must fit the template's `max_window_s`; rounding with `@` adds one unit, so `-1d@d` counts as two days. A result with as many rows as `rows` may lack more; the agent's searches then say so. A search that Splunk refuses or cannot finish is `search_refused`.
 
 <a id="splunk-counting-templates"></a>
 **Counting templates** count events from Splunk's index alone, without reading them, so they stay fast over a long time. They see indexed fields only: `host`, `source`, `sourcetype` and those that the Splunk owner has indexed when
-the data comes in. A filter over another field finds nothing and gives no error, so every answer says that a zero is no proof.
+the data comes in. A filter over another field finds nothing and gives no error, so the model is told that a zero is no proof.
 
 ```json
 "tstats": {
@@ -254,24 +256,24 @@ With `splunk_search` in the [tool research](deploy.md#owui-tool-research) the ag
 and, once set up, the [general search](#splunk-explore); a Team model never gets the SMF searches. Each call carries a tag of the asking user, which Splunk sees as `sub_hash`. A call without one is refused.
 
 **The SMF searches** tell which jobs ran a program, the steps of a job, the failed steps, and which jobs used a data set. They take the site's names from `TOOL_RESEARCH_SPLUNK_SMF30` (SMF 30, step ends), `TOOL_RESEARCH_SPLUNK_SMF14_15` and `TOOL_RESEARCH_SPLUNK_SMF62_64` in
-`airgap.env`, whose comments give the names: index, sourcetype, `retention_days` (the longest window, 1 to 366) and the field of each value. Field names are letters, digits, `_` and single dots. A search whose records are not named is not offered. `smf30` may add:
+`airgap.env`, whose comments give the names: index, sourcetype, `retention_days` (the longest window, 1 to 366, but never above `backend.max_window_s`) and the field of each value. Field names are letters, digits, `_` and single dots. A search whose records are not named is not offered. `smf30` may add:
 - `subtype_value`: what the `subtype` field holds for a step end, `4` when left out;
 - `good_code`: the zeros that the records write for a good step. Then Splunk drops good steps before anything else, which is faster. A code written otherwise costs that speed and never a row;
 - <a id="splunk-job-numbers"></a>`job_number`: the field with SMF30JNM, the job number of JES. `smf_job_steps` and `smf_failed_steps` then show it, and `smf_jobs_by_program` shows one row for each job, with `different_job_numbers` and `last_job_number`. A record without a number counts
   as `unknown`. JES uses numbers again, so a run is the name, the number and the time together.
 
 <a id="splunk-data-set-use"></a>
-**Data set use.** When both `SMF14_15` and `SMF62_64` give `system`, the field with the system's id, the search for jobs that used a data set also says how, and a second search tells which data sets a job used. A row says
+**Data set use.** When both `SMF14_15` and `SMF62_64` give `system`, the field with the system's id, the search for jobs that used a data set also shows the system, and a second search tells which data sets a job used. A row says
 `input`, `output`, `vsam_open` or `vsam_open_unconfirmed`. The last means only that a VSAM file was asked for; to confirm opens, `opened` names the field that says that an open worked and `opened_value` what it holds then (`1`).
 
-All generations of a group count under its base name, and temporary data sets as `temporary`. Every answer says what it cannot see: VSAM files opened before the window or not closed in it, z/OS UNIX files, Db2 tables, files opened by
-system tasks, and the program behind the job. First ask for a data set and a job whose use you know: a wrong field name finds nothing and gives no error.
+All generations of a group count under its base name, and temporary data sets as `temporary`. Every answer says what it cannot see: VSAM files opened before the window, other files not closed in it, z/OS UNIX files, Db2 tables, files opened by
+system tasks, and the program behind the job. First ask for a data set and a job whose use you know: a wrong field name, or a `record_type` written otherwise than `14` or `014`, finds nothing and gives no error.
 
 <a id="splunk-step-ends"></a>
 **When a search over SMF 30 finds nothing,** the gateway asks for any step end of the last day, unless it found one in the last ten minutes. When there is none, the answer says that the names or the SMF feed need a check; when it could not ask, the answer says that.
 
 <a id="splunk-agent-templates"></a>
-**Templates for the agent** have `"offer_to_agent": true`; everybody who may use tool research can then read what they return. The Team model sees every template, marked or not. A marked template needs:
+**Templates for the agent** have `"offer_to_agent": true`; every member of `SPLUNK_TOOL_GROUPS` can then read what they return. The Team model sees every template, marked or not. A marked template needs:
 - `example`, a set of arguments with `earliest` and `latest`, which the site probe runs;
 - a `description` of up to 300 characters and descriptions of its parameters of up to 120, printable ASCII without backtick, angle or square bracket;
 - at most 6 parameters, none of type `index`, an `enum` with at most 64 values, and no `index_param`;
@@ -280,15 +282,19 @@ system tasks, and the program behind the job. First ask for a data set and a job
 `lag_s` (up to 604800) says how many seconds behind its slowest source can be: the agent then says that a range which ends inside it may lack events.
 
 *How many.* At most `splunk.max_templates` templates may be marked (12, or 1 to 200 in the [limits file](deploy.md#limits-file)). The agent's planner sees twelve of them whole, those most like the question first, and the others in one line each. So begin every description with a sentence that says what the
-template is for, and put the templates used most first. More choices are harder for a model: after adding some, run the [tool qualification](eval.md#tool-research-qualification) again and ask one question for each new template.
+template is for, and put the templates used most first: only Latin letters, digits, `#`, `$` and `@` are compared, so a question in another script that names nothing in them gets the first twelve.
 
-`airgap:validate` says how much room they take in the model's window and refuses a list that cannot fit. A step without room for them shows fewer whole, at last names only; the agent's log line `tool_research_splunk_templates_do_not_fit` says in how many steps.
+More choices are harder for a model: after adding some, run the [tool qualification](eval.md#tool-research-qualification) again and ask one question for each new template.
+
+`airgap:validate` says how much room they take in the model's window and refuses a list that cannot fit. A step without room for them shows fewer whole, then names only, and then leaves out the last of the file; the agent's log line `tool_research_splunk_templates_do_not_fit` says in how many steps, and in `left_out` how many.
 
 <a id="splunk-explore"></a>
 ### The general search
 
 `splunk_explore` answers questions that no template answers. The model chooses a form, a source, filters and a time range; the gateway writes the search, and refuses one that would read too much. The forms are `rows`, `top` (the largest groups), `over_time`, `seen` (first and last), `compare` (two time ranges)
 and `around` (what sources hold around one moment). Only the agent gets it, only when the file has a `catalogue` and `TOOL_RESEARCH_TOOLS` names `splunk_explore` beside `splunk_search`. Both are off by default.
+
+`compare` does not notice a feed that stopped for a part of a time range, and without `system_field` (below) only one that was silent altogether. So jobs that it shows as gone may only be missing records.
 
 **What it may read** is the catalogue and nothing else. A field that is not in it, or not `"open": true` there, cannot be shown, filtered or counted, and the answer to a request for it is the same as for a field that does not exist. A value holds letters, digits, blanks and `_ . : # $ @ / = + -` only. The gateway's log
 has the form, the sources, the field names and the price, never a value.
@@ -320,7 +326,7 @@ A call makes up to 10 searches, one after the other. Searches after the first co
 1. In the gateway pod, `python -m rosetta.gateways.splunk --draft-catalogue` lists the indexes and sourcetypes with their events a day.
 2. The same with `--index I --sourcetype S --name steps`, and `--select FIELD=VALUE` for one record type, prints a proposal: fields that look harmless, fields to look at (hidden), and fields left out. It never prints a value. `--write FILE` writes it into a new file.
 3. Read every line. Write the `about` texts, correct `time_zone`, close each field that some member of the groups may not read, such as user ids and message text, add a `check`, and delete the line `delete_this_line_when_read`.
-4. `--check-catalogue FILE` checks the file without Splunk and prints what the model will read. With `--run` in the gateway pod it measures the events, which fields are indexed and the known answer. Go on only when it does not say `NOT RIGHT`.
+4. `--check-catalogue FILE` checks the file without Splunk and prints what the model will read. With `--run` in the gateway pod it measures the events, which fields are indexed and the known answer. Go on only when it ends with `Everything that was measured agrees.`
 5. Put the file into `backend.catalogue`, deploy, and run the [tool qualification](eval.md#tool-research-qualification) with `--tools splunk_search,splunk_explore`. Then add `splunk_explore` to `TOOL_RESEARCH_TOOLS` and deploy.
 
 *Trying it.* Ask 20 past questions whose answers you know at Rosetta – High, as a member of the group: 8 that no template answers, 4 whose answer is "nothing", 4 that are too broad, 2 about a hidden field and 2 about one moment. Take `splunk_explore` off `TOOL_RESEARCH_TOOLS` again when:
@@ -338,8 +344,11 @@ When the lines of the tool do not fit into a step's prompt, the step shows the s
 `python -m rosetta.gateways.splunk --check-templates FILE` checks templates without Splunk, network or secret ([the commands](deploy.md#splunk-agent-site-template)). `FILE` is a template, a list, a whole gateway file, a directory of `*.json` files, or `-` for standard input. It names every wrong template with the
 place in its search and what to write instead, prints the search of each `example` ready for Splunk, and counts the templates marked for the agent.
 
+Where the Python packages are missing, as on a bastion, `airgap:validate` checks the
+whole gateway file by the same rules and names the wrong template.
+
 The allowed indexes and macros come from `--config FILE`, else from the input, else from the pod's file; without any of them it says that they were not checked.
-- With `--run`, in the gateway pod, it runs each `example` once through Splunk and prints rows and seconds. These searches count for the Splunk user. A counting template needs a short range, because it makes several searches.
+- With `--run`, in the gateway pod, it goes by the deployed configuration, so a new index or macro must be allowed there first. It runs each `example` once through Splunk and prints rows and seconds. These searches count for the Splunk user. A counting template needs a short range, because it makes several searches.
 - With `--run --compare SLOW.json` it runs templates of the same names in a slower form that you trust, and prints the rows lost and added. Equal rows for one example prove that example only.
 
 It ends with 0 when all is right, 1 when something is wrong, lost or did not run, 2 when the input could not be read. Rows go to the screen only and to no log; treat that screen as Splunk data.
@@ -354,9 +363,9 @@ It ends with 0 when all is right, 1 when something is wrong, lost or did not run
 | `splunk.initialize`, `splunk.startup_check`, `splunk.macros` | What the start checks |
 | `splunk.result_shape` | Rows are where `result_source` and `result_path` say |
 | `splunk.comment` | Splunk accepts the comment; else set `attribution_comment` to `false` |
-| `splunk.search_prefix` | Whether the search works with or without `search` in front; correct `search_prefix` when the counts differ |
+| `splunk.search_prefix` | Whether the search works with or without `search` in front; on `prefix_mismatch` set the other value of `search_prefix` |
 | `splunk.composed_search` | A search such as a user's runs, and its rows are found |
 | `splunk.smf_step_ends` | With SMF 30 names: the last day has a step end. `no_step_ends`: check `sourcetype`, `subtype` and `subtype_value`; `no_records`: the index has nothing |
 | `splunk.agent_templates` | The `example` of every template marked for the agent runs |
 
-After a check that fails, those after it are `inconclusive` with `not_reached`.
+When `splunk.initialize` or `splunk.startup_check` fails, the checks after it are `inconclusive` with `not_reached`.
