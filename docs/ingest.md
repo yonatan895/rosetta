@@ -1,424 +1,195 @@
 # Ingest pipeline reference
 
-Owner: this file. Design overview: `docs/architecture.md` §4.1. Runbook:
-`docs/install_and_ops.md` §3.10 (collections) and §4.5 (air-gap ingest Job).
-Tests: `docs/testing.md` (hermetic, claimed-path, IPC rules).
+How documents become searchable passages: what is read, what is stored, and what must hold before a
+build is published. It is written for those who change this code. The steps of an installation or a
+run stand in [installation and operations](install_and_ops.md), the settings in
+[deployment](deploy.md), the design in [architecture](architecture.md), the rules for tests in
+[testing](testing.md).
 
-> One fact, one owner — this file owns ingest internals. Do not duplicate
-> `architecture.md` (design), `install_and_ops.md` (procedure), or code
-> comments (rationale lives here only when no other doc owns it).
-> Code is named by module and function, never by line number.
-
-Pipeline shape: `walk` → `parse_pdf` (+ `sanitize`) → `strip_chrome` →
-`make_chunks` (+ `classify`, message/member extraction) → `embed_batch`
-(+ optional contexts) → `upsert_chunks`. Orchestrated by `run_ingest.py` in
-two stages: spawn-pool parse+embed, then thread-pool check-delete-upsert,
-with an inventory file for resume. A text document takes `text_document` in
-place of `parse_pdf` and `strip_chrome` and joins the same pipeline at
-`make_chunks` (§2, Text documents).
-
----
+`run_ingest.py` works in two stages. Worker processes each take one document: they read it
+(`ibm_pdf`, or `text_doc` for a text file), take out running heads (`chrome`), cut it into passages
+(`chunk`, `classify`) and compute the vectors (`embed`). Threads then write the finished documents
+to Qdrant (`qdrant_io`), and the run checks and publishes the whole build (`publish`). An inventory
+file remembers which documents are done, so that a stopped run goes on.
 
 ## 1. Discovery and vendor inference (`walk.py`)
 
-`walk_documents(root, text_suffixes)` returns a deterministically **sorted**
-list of documents; `--limit` truncates that order, so limited dry runs plan a
-stable prefix, not a sample (a real run is a publication of the whole corpus
-and refuses `--limit`). `walk_pdfs(root)` is the same walk with no text
-suffix, path for path.
+Which files belong to the corpus, and what their path says about them.
 
-- `suffix.lower() == ".pdf"` is always kept; `.pdx`/`.idx` catalogs are
-  ignored by omission.
-- **Text documents** are kept by suffix when the run asks for them:
-  `.md` (Markdown) while `ingest_text_md_enabled` is true, the default, and
-  `.txt` (plain text) while `ingest_text_txt_enabled` is true (default
-  false). One spelling each: `.markdown`, `.rst`, `.docx` and every other
-  suffix are not documents. The two suffixes are the two readers §2 has: one
-  whose headings are structure and one in which no line is. `.txt` is off by
-  default because corpus folders hold `.txt` files that are not documents
-  (transfer logs, read-me files), and every walked file must ingest or the
-  run fails. The files are UTF-8 only. `corpus_scan.text_suffixes` turns the
-  two settings into suffixes for the plan, the publication prewalk and the
-  readability probe alike. Turning a switch off does not retire the documents
-  it stops walking: they are then missing from the walk, and publication
-  refuses until they are retired (§9).
-- <a id="files-left-out"></a>**Files left out.** Files the walk passes over because of
-  their suffix are counted in one info line per walk, in the plan (a dry run's too) and in the
-  readability probe: `{"action": "files_left_out", "files": 4, "suffixes": {".docx": 3,
-  ".html": 1}, "names": [...]}`. It shows the ten most frequent suffixes (`(none)`: no
-  suffix, `(other)`: not a plain one, `(more)`: the rest) and up to five paths, one of each suffix
-  first, a path over 100 characters by its end. No line means that nothing was left
-  out. Hidden files, the skipped folders below and `access-labels.conf` are not
-  counted. The line changes neither the exit code nor what is stored
-  (`corpus_scan.py`, not a rule module).
-- Member libraries and Word documents are converted outside ingest
-  ([adding documents](install_and_ops.md#adding-documents)).
-- Any path component starting with `.`, plus `__MACOSX` and `lost+found` at
-  any depth **below `root`**, is skipped. Dot-directories above
-  the corpus root never exclude the corpus itself.
-- `VENDOR_MARKERS` is a substring table checked **first-match in dict order**:
-  `broadcom`, `ca-`, `/ca/` → Broadcom; `bmc` → BMC; `precisely`; `ibm`;
-  `red-hat`, `redhat`. Order matters: a path containing both `ca-` and `ibm`
-  reports Broadcom. `bmc`/`ca-` can false-positive on unrelated names —
-  known limitation, reason unknown.
-- `detect_vendor(path, root)` searches only the path **below the corpus
-  root**, prefixed with `/` so `/ca/` matches a top-level directory; with no
-  root, only the file name. It lowercases, normalizes `\` → `/`, and defaults
-  to `"unknown"` (also for a path outside the root). The mount's own name
-  never decides a vendor, so moving the corpus keeps every source revision.
-- `infer_from_path` requires the layout `root/vendor/product/version/<file>`
-  (exactly 4 path parts after resolving against the root); anything else —
-  deeper trees, shallower paths and unresolvable paths — yields
-  `("unknown", "unknown", "")`. Deeper trees used to count too, which read
-  an IBM kit's folder names as product and version. Note
-  the empty-string (not `None`) version.
+- **Documents** are `.pdf` files, `.md` files unless `INGEST_TEXT_MD_ENABLED=false`, and `.txt`
+  files only with `INGEST_TEXT_TXT_ENABLED=true`: corpus folders often hold logs and read-me files
+  under that suffix, and a document that cannot be ingested fails the run. Word files and member
+  libraries are [converted first](install_and_ops.md#adding-documents).
+- **A suffix that is switched off** removes its published documents from the corpus, so they must be
+  [retired](#retired-documents).
+- **Skipped:** files and folders below the root whose name begins with a dot, `__MACOSX` and
+  `lost+found`.
+- **Order:** sorted by path, so `--limit` takes the same first files each time. Only a dry run
+  accepts it; a real run publishes the whole corpus.
 
-**Corpus confinement.** `walk_pdfs` is the corpus
-definition but does not check where a path leads or whether a subtree could be
-listed, so the planner (`corpus_scan.py`, called from `_plan` and the
-publication prewalk; `walk.py` is unchanged) enforces three rules:
+<a id="files-left-out"></a>
+**Files left out.** One log line for each walk counts the files with any other suffix; without the
+line there were none:
+`{"action": "files_left_out", "files": 4, "suffixes": {".docx": 3, ".html": 1}, "names": [...]}`. It
+shows the ten most frequent suffixes (`(none)`, `(other)` for unusual ones, `(more)` for the rest)
+and up to five paths. Skipped folders and `access-labels.conf` are not counted.
 
-- A file symlink whose target resolves outside the corpus root is refused with
-  `OutOfRootLinkError` (code `corpus_symlink_outside_root`) before any parse,
-  storage or inventory write. A symlink resolving inside the root is walked.
-- A **symlinked directory is never traversed**, in-root or out: its PDFs are
-  not part of the corpus. The skip is logged as `symlinked_dir_skipped`.
-- A directory that cannot be listed (or a PDF name that cannot be stat'ed
-  because its directory has no search permission) makes the walk partial and
-  fails closed with `UnreadableSubtreeError` (code `corpus_subtree_unreadable`);
-  no alias can be published over it.
-- An unreadable file (open/read `OSError`) stops a publish run before staging:
-  the run logs one fixed `error` line per such file (`path`, `error_type`
-  `UnreadableFile`) and exits nonzero, and writes nothing: no inventory record,
-  publish state, staging collection or embedding request. A build of the readable
-  part could never publish, and its recorded inputs would refuse the run after the
-  file is fixed; an inventory record would supersede a published file's approved
-  record. Make the file readable, or remove it (with `--retire-doc` when it was
-  published), and run again (§9). A dry run writes a fixed `error` inventory record
-  per such file (fixed message, empty sha), still plans the readable files and exits
-  nonzero. A file that turns unreadable after the publish scan gets the same record
-  in planning, and that run continues and does not publish, as for any other failed
-  document.
-- **Parse-time re-check (TOCTOU).** The scan confines a path once. The worker
-  re-checks that it still resolves inside the corpus root, then copies the file
-  once into a private 0700 directory, hashing the same bytes while copying
-  (an in-root symlink keeps its lexical path as a link to the copy, so layout,
-  stem and vendor-marker labels derive exactly as from the live path). The
-  parser and the page-text read use only that copy, and only if its sha256
-  equals the walk digest; otherwise the record is a fixed `error`
-  (`WalkedFileMovedError`, `WalkedFileChangedError`). The inventory keeps the
-  original path.
-- **Private copy location.** Each call makes its `rosetta-parse-*`
-  directory (0700) under `ingest_parse_tmp_dir` (`INGEST_PARSE_TMP_DIR`),
-  created 0700 if missing; empty (the default) means the default temp dir, so
-  local and CLI runs need no setting. The ingest Job sets `/work/parse-tmp`,
-  on the sized `ingest-work` volume, not node ephemeral `/tmp`. The directory
-  is removed in the worker's `finally` on every path. Any `OSError` on the
-  scratch side (making the directory, opening or writing the copy: scratch
-  full, I/O error) is that
-  document's `error` record: `error_type` `ParseScratchError`, fixed message
-  `parse_scratch_failed: ...` (no errno text or path); other documents
-  continue and the run exits non-zero. A failure reading the source keeps
-  its own type (e.g. `PermissionError`). A killed run or worker (SIGKILL,
-  OOM) leaves its copies there, and the ingest Job's volume outlives the pod. The next
-  run that uses the directory removes them before it parses (`parse_leftovers_removed` with
-  their number in the log), unless another run is alive: each run holds a lock on the directory.
-  Until then they are private copies of manuals on `ingest-work`. In the default temp
-  dir nothing is removed.
-- **Residual:** hardlinks to files outside the root have no path to detect
-  and are out of scope; only symlinks are confined.
+**Labels from the path.** Only a file at exactly `<root>/<vendor>/<product>/<version>/<file>` gets
+its product and version from the path. At another depth they stay open, because the inner folders of
+a vendor's delivery would be read as product and version.
 
-Contract tests: `tests/test_generic_pdf.py` (`detect_vendor`,
-`infer_from_path`), `tests/test_parser_ibm_shape.py` (walker filtering),
-`tests/test_ingest_revisions.py` (one source revision on both ingest paths
-and under any mount name).
+The vendor is the first word of `VENDOR_MARKERS`, in the order of that table, that occurs anywhere
+in the path below the root (`broadcom`, `ca-`, `bmc`, `precisely`, `ibm`, `red-hat` and variants),
+otherwise `unknown`. Known limit: `ca-` and `bmc` occur in other names too. The path of the root
+itself never counts, so a corpus can move without a change of its source revisions.
+
+**Only the corpus, and all of it** (`corpus_scan.py`):
+
+| Found | What happens |
+|---|---|
+| A link to a file outside the root | The run is refused before it writes anything (`corpus_symlink_outside_root`). A link inside the root is followed |
+| A link to a folder | It is not entered (`symlinked_dir_skipped` in the log) |
+| A folder that cannot be listed | The run is refused (`corpus_subtree_unreadable`), since part of the corpus would be missing unnoticed |
+| A file that cannot be read | A real run stops before it writes anything, with an `UnreadableFile` line for each. Make it readable, or remove it, with `--retire-doc` if it was published. A dry run records it and goes on |
+| A hard link to a file outside | It is not noticed: it has no path of its own |
+
+**A document is read from a private copy.** Otherwise a file that changes between the walk and the
+reading would be stored under a digest that is not its own. The worker copies the file, checks that
+the copy has the digest of the walk, and reads nothing else; a difference is the document's error
+(`walked_file_changed`, `walked_file_outside_root`).
+
+The copies lie in `INGEST_PARSE_TMP_DIR`, in the Job on the scratch volume
+([`INGEST_WORK_SIZE`](deploy.md#ingest-job-replacement)), and each is deleted after its document. A
+full volume shows as `parse_scratch_failed`. A killed run leaves its copies of manuals behind; the
+next run removes them (`parse_leftovers_removed`), unless another run is still at work there or the
+key is empty and the copies lie in the default temporary folder.
 
 ## 2. Parsing and metadata (`ibm_pdf.py`)
 
-PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
+Which document a PDF is, and what it says about itself. PyMuPDF is the only parser. What is typical
+of IBM manuals is used where it is found and never required.
 
-`doc_id` precedence:
-1. `FILENAME_DOCNO_RE` on `stem.upper()` — the filename wins.
-2. The number the cover states: the only `DOCNO_RE` number on the first page,
-   on a line of its own. One without an edition (`SC99-0002`) takes the full form
-   of the same number when the first 4 pages give it.
-3. Without one (no number there, several, or one inside a sentence), the
-   most frequent `DOCNO_RE` match in the first 4 pages (or fewer for short
-   docs).
-4. Fallback: `path.stem`.
+**The document id** is the first of these that exists:
 
-Rule 2 is there because an edition notice names the edition it replaces: by
-frequency alone the older number, equal in count and lower in sort order,
-won, and the manual was cited under it. Two files whose covers state one
-number are refused while the run is planned, before any document is parsed
-or embedded, with both file names
-([collisions](#identity-contract-and-proof-boundaries)); `--dry-run`
-plans the same way and writes nothing.
+1. an IBM form number at the start of the file name;
+2. the only form number on the first page, on a line of its own, with the edition that the next
+   pages add;
+3. the most frequent form number of the first four pages;
+4. the file name without its suffix.
 
-- `FILENAME_DOCNO_RE` is anchored with a trailing guard and is deliberately
-  **not** `regexes.DOCNO_RE`: sharing the pattern would churn UUID5 point
-  ids.
-- `_doc_id_from_pages` breaks equal-count ties with `max` over the
-  **sorted** set of matches. The sort is load-bearing: `PYTHONHASHSEED`
-  differs per spawn worker, so an unsorted tie-break flips `doc_id` between
-  runs (found on a real z/OS corpus — DCF books carry several form numbers
-  with equal counts). Never "clean up" the sort.
-- Product/version and title scan the first pages only (4 for product/version,
-  first 10 lines for title); `z/OS` normalizes via `lower().replace("/","")`;
-  a generic version returns `(None, "X.Y")`; title prefers the PDF metadata
-  title, then the first non-identifier line of the first 10 lines, then
-  `doc_id`, then `"Untitled"`.
-- <a id="document-release"></a>**Release and edition.** The version read from
-  the text is the first the first 4 pages name, often that of a required
-  product. It stays the label that the embedded header and `source_rev`
-  hold, so correcting a release moves no vector and no point id; what
-  is stored as `version` for readers and filters is `extract_release`.
-  `V2R5`, `Version 2 Release 5` and `2.5` are one release. The pointed form is easily a
-  section, a date or another product's level, so it counts only after `Version` or `Release`, beside the
-  product (`z/OS 3.1`, `3.1 of z/OS`, not `requires z/OS 2.4` or `2.4 or later`), or as the cover's one line that is only such a
-  number.
-  It takes a release only when two of three places state it (the edition
-  notice, "This edition applies to ...", the cover and the metadata title),
-  none states another as often, the cover does not state a different one, and,
-  when the product was read from the text too, the pages state it as a release
-  of that product. Otherwise the document has none: a wrong release is worse than
-  none. A version from the command line or the folder layout is stored as it is
-  and the text is not asked. `edition` is the one line of the first 4 pages
-  that is an edition and nothing else ("Ninth edition (July 2013)"), as printed.
-  A document that states none of this is ingested as before.
-- Final precedence for product/version/title:
-  CLI > path layout (when not `unknown`/`""`) > text detection >
-  `unknown`/`None`. Vendor: CLI > `detect_vendor` below the corpus root >
-  `"unknown"`; the layout's vendor segment is not used. `parse_open_pdf`
-  (which `parse_pdf` calls) is the one place that resolves it, for the build workers and for publication's
-  retirement check alike (the build path used to match markers
-  against the absolute path while publication took the layout's vendor, so
-  the two could compute different source revisions). Both paths reach it
-  through `run_ingest.parse_walked` (the run's CLI labels, corpus root and walk
-  digest) and take the key from `walked_source_rev`, which `_upsert_one`'s
-  locks and deletes use too. `walked_source_rev`, the chunk-id
-  revision in `chunk.make_chunks` and the stored payload `source_rev` all
-  come from one mapping, `identity.parsed_source_rev` (before,
-  `chunk.py` and `payload.py` each spelled it). Empty version becomes
-  `None`, empty vendor becomes `"unknown"`; the TOC comes from `get_toc(simple=True)`;
-  the document is closed in a `finally`.
-- Metadata sanitizing: `/Title`, bookmark titles and
-  `/PageLabels` are free-form strings that citations repeat, so none is
-  stored raw. The title (metadata or first-page line) is one line:
-  `sanitize_page_text`, then every whitespace run (newlines, tabs) collapsed
-  to one space, stripped, and cut at a word boundary to `TITLE_MAX_CHARS =
-  200`. A metadata title that sanitizes to nothing falls through to the
-  first-page line. Bookmark titles (each `heading_path` element) are made
-  one line and cut at a word boundary to the same 200 chars, so a cut title
-  is still a title-line prefix for same-page splitting; the joined
-  `heading_path` is capped at `chunk.HEADING_PATH_MAX_CHARS = 512` by
-  dropping the outermost ancestors whole, keeping the leaf (a 5,000-char
-  bookmark used to store a 5,000-char `heading_path`). Both bounds plus the
-  maximal context prefix and the body bound bound the embedded string
-  (`tests/test_embed_budget.py`): no body passes
-  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` = 3,902 chars on any input
-  (§4), so with header labels at the 255-char name bound a dense input is at
-  most 5,885 chars. Under the embedder's byte-level tokenizer (an assumption
-  the test names) that is at most 5,886 tokens for ASCII text, inside an
-  8,192-token window. Whatever the script, the chunker also holds every dense
-  input without the contextual prefix to `EMBED_INPUT_MAX_BYTES` = 8,191
-  bytes once NFC normalized, as the tokenizer reads it (`_cap_input_bytes`,
-  §4), so it takes at most 8,191 tokens and the end token. Not covered: the
-  contextual prefix (off by default) on text outside ASCII, and the local
-  development profile's 4,096-token window.
-  A page label is decoded,
-  sanitized and collapsed the same way; one longer than
-  `PAGE_LABEL_MAX_CHARS = 32` is absent rather than truncated, since a cut
-  label would name another page. Printable content is otherwise kept as
-  written: ingest does not judge a `, p.` or doc number inside a title or
-  label; the citation builder owns that refusal ([retrieval](retrieval.md)).
-- `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
-  zero-width chars **in that order**, preserving `\t` and `\n` (a form feed or
-  vertical tab between two words becomes a space, so they stay two words), then spells
-  the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
-  typed queries match, then drops the tag block U+E0000-E007F (invisible, and
-  able to spell text no reader sees); all other printable bytes (including JCL padding,
-  full-width forms and private-use glyphs) are byte-identical. Not covered,
-  and kept as written: the variation selectors (U+FE00-FE0F, U+E0100-E01EF),
-  the soft hyphen U+00AD, the direction marks U+200E, U+200F and U+061C, the
-  word joiner and invisible operators U+2060-2064, and every other character.
-  The tag rule applies to every caller: page text, the metadata title, bookmark
-  titles, page labels and text documents (where structure is read before the
-  tags go: Text documents, below). Sanitizing
-  happens **before** chrome stripping — fractured control bytes would
-  otherwise break line matching. The parse worker counts the tag characters
-  dropped from a document's page text (a text document: from the whole file);
-  when the count is above zero, ingest logs one line
-  `{"doc_id", "action": "hidden_text_dropped", "tag_characters"}`, a count
-  only, never the text. The tags in a PDF's title, bookmarks and labels are
-  dropped but not counted. The rule is fixed, not a site key: a key that let a
-  site store hidden text would reopen what the rule closes, and changing the
-  rule changes the rules version anyway.
-- `sha256_file` reads in 1 MiB chunks. The parent hashes each PDF once for
-  the inventory skip-check and passes the digest through
-  `parse_pdf(sha256=...)` so workers never re-read the file.
+Rule 2 stands before rule 3 because an edition notice also names the edition it replaces. Two files
+with the same id are refused before any work
+([collisions](#identity-contract-and-proof-boundaries)). Every point id depends on this id, so two
+things that look redundant must stay: `FILENAME_DOCNO_RE` beside `regexes.DOCNO_RE`, and the sort
+before equal counts are decided. Without the sort, two processes could choose different ids.
+
+**Labels:**
+
+| Label | First source that has one |
+|---|---|
+| Product, version | The run's options, the [folders](#1-discovery-and-vendor-inference-walkpy), the first four pages |
+| Vendor | The run's options, the path, else `unknown` |
+| Title | The PDF's own title, the first of the first ten lines that holds no form number, the document id |
+
+The build, the publication and the retirement check all take a document's revision from
+`run_ingest.walked_source_rev`. A second way to compute it would let a document be stored under one
+revision and retired under another.
+
+<a id="document-release"></a>
+**Release and edition.** The first version in a text is often that of a required product. It stays
+in the embedded header and in `source_rev`, so that no vector and no id depends on a better reading.
+
+What readers see and filter by as `version` is a release that at least two of three places state:
+the edition notice, the cover and the PDF's title. Where they disagree there is none, because a
+wrong release is worse than none. A version given by the run or the folder is taken as it is.
+`edition` is the printed line, such as "Ninth edition (July 2013)".
+
+**Cleaning.** Titles, bookmarks and page labels are free text that citations repeat, so each becomes
+one clean line:
+
+| Text | Longest | A longer one |
+|---|---|---|
+| Title, each bookmark | 200 characters | is cut at a word |
+| Heading path | 512 characters | loses its outer headings, never the innermost |
+| Page label | 32 characters | is left out, since a cut label would name another page |
+
+These characters are removed everywhere: terminal escape sequences, control characters except tab
+and line end, zero-width characters, the controls that embed, override or isolate a reading
+direction, and the tag characters U+E0000-E007F, which can spell a text that no reader sees.
+Ligatures are spelled out, so that a typed word finds them. All else stays as printed, among it soft
+hyphens, variation selectors and plain direction marks.
+
+`{"doc_id", "action": "hidden_text_dropped", "tag_characters"}` in the log counts tag characters
+that a document held in its text. There is no setting for this, because it would let hidden text in
+again.
 
 ### Text documents (`text_doc.py`)
 
-A Markdown (`.md`) or plain-text (`.txt`) file in the corpus is read by
-`text_doc.text_document` and its pages go to the same `make_chunks`. No PDF
-is rendered and none is extracted: `run_ingest.parse_walked` and the parse
-worker send a file to this reader by its suffix alone
-(`walk.is_text_document`), before the PDF library is touched (PyMuPDF opens
-a text file as a document of its own, with pages, so a missed dispatch would
-not fail).
+How a `.md` or `.txt` file is read. Three programs share these rules: this reader, the Word
+migration tool that writes such files, and the checks `text_check` and `book_check`. The tool
+restates them and never imports the reader, so change both sides together. What an author must keep
+to stands in [adding documents](install_and_ops.md#adding-documents).
 
-What is stored is the file's text in the order it was written (logical order,
-in any script). The reader changes five things and nothing else:
+The text is stored as it was written, in its own order and in any script, with these changes only:
 
-1. **Extract-time sanitising, the PDF path's own** (`sanitize_page_text`):
-   terminal escape sequences, C0 controls except tab and line ends (a form feed
-   or vertical tab between two words becomes a space), DEL, the
-   bidirectional embedding, override and isolate controls (U+202A-202E,
-   U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
-   (a leading byte-order mark and the same character anywhere else in the
-   text) are removed; ligatures U+FB00-FB06 are spelled out. The tag block
-   U+E0000-E007F is removed from what is stored (page text, title, outline and
-   header values) but not before structure is read ("Characters removed before
-   structure is read", below). The direction marks
-   U+200E, U+200F and U+061C are kept, as are combining marks, Hebrew points,
-   no-break spaces and every other character.
-2. **Line ends**: CR LF, CR, NEL, LS and PS each become one LF.
-3. **Heading lines**: in Markdown, an ATX heading line of level 1 to 3 is
-   stored as its words, without the `#` marks (and without a closing run of
-   `#`). The words are also the title or an element of the heading path, and
-   the chunker finds a section on a shared page by the line that opens with
-   them.
-4. **Escapes** (Markdown only, outside front matter and fenced code blocks;
-   `text_doc.markdown_lines`): one backslash that keeps a line from being read
-   as structure is removed, so a line of the unified Markdown form (the Word
-   migration tool's output) is stored as its author wrote it. The rule is the
-   exact inverse of that tool's writer and is defined below ("Escapes").
-5. **Pages**: a Markdown file starts a new page at each heading of level 1
-   to 3, unless the page so far holds only headings and blank lines (a
-   heading with no text of its own shares the page of the next one). A
-   plain-text file is one page.
+1. Some [invisible characters](#removed-characters) go, ligatures (U+FB00-FB06) are spelled out, and
+   a page break character becomes a blank.
+2. Every line end becomes one line feed.
+3. A Markdown heading of level 1 to 3 is stored without its `#` marks.
+4. One [escaping backslash](#text-escapes) goes.
+5. A Markdown file starts a new page at each heading of level 1 to 3; a heading without text shares
+   the page of the next one. A `.txt` file is one page.
 
-The chunker then treats the pages as it treats a PDF's (§4), so a stored
-excerpt differs from the page text in blanks only: a paragraph loses its
-leading and trailing blanks (the first line of a column listing loses its
-indent), a run of blank lines is one, code lines are grouped by statement and
-a paragraph longer than a chunk is cut by length, where the next chunk may
-repeat the end of the one before it. No visible character is added, dropped or
-moved.
+What the document says about itself:
 
-Structure:
+- **Document id:** the file stem, always. A form number in the text is never read, because a
+  procedure that names a manual is not that manual.
+- **Title and outline:** the first level-1 heading, if no other heading stands before it, is the
+  title; without one the document id is. The other headings of level 1 to 3 are the outline. Deeper
+  and underlined headings are text.
+- **No heading** is read in a fenced code block, or in front matter (from `---` on the first line to
+  the next `---` or `...`). Any other `# comment` line is one.
+- **Product, version and vendor** come from the run and the folders ([section
+  1](#1-discovery-and-vendor-inference-walkpy)), never from the text.
+- **Page label:** none. A citation counts the pages of point 5 and says `p. PDF n`.
 
-- **Document id** is the file stem, always. No form number is read from the
-  text, so a procedure that names an IBM manual is not filed as that manual.
-- **Title** is the first level-1 heading outside front matter when no other
-  heading precedes it, else the document id. No front-matter key is read (a
-  `title:` key is text). **Outline**: every other heading of level 1 to 3, at
-  its own level. Level 4 and deeper, underlined (setext) headings, list
-  markers, emphasis, links, tables and thematic breaks are text and are
-  stored as written. No heading is read inside a fenced code block
-  (three or more backticks or tildes); an indented line is text. Any other
-  line of the form `# words` is a level-1 heading, a comment line included:
-  outside front matter and fences, `# comment` becomes the title or an
-  outline entry, and the sections after it are filed under it.
-- **Front matter** is recognised only when the file's first line is `---`
-  and a later line is `---` or `...` (trailing blanks allowed); the lines
-  from the first to that closing line are text, stored as written, and none is
-  a heading or an escape. A first line `---` that nothing closes is an
-  ordinary line, and a document whose first and a later line are both `---`
-  is read as front matter up to that later line.
-- **Plain text** has no structure: its title and its one heading are the
-  document id, and every chunk cites page 1.
-- **Product, version and vendor** come from the run's labels, then the corpus
-  layout (§1); never from the text.
-- **Page label** is empty: a text document has no printed folio. Its
-  citations read `<doc id> <title>, <heading path>, p. PDF n`, where n is
-  the reader's page (5. above), not a page of a PDF. The citation string is
-  `retrieve.query.format_citation`'s, unchanged.
+Three rules for manuals do not apply. Repeated lines at a page edge stay, because here they are
+labels of the author. Nothing on the first pages names the document. A section named like a manual's
+front or back matter (Contents, Index, Notices) is not skipped: the document is refused
+(`text_heading_skipped`), so that no text of the author disappears.
 
-Escapes. The Word migration tool writes a unified Markdown form; on a body
-line, a sub-step line and an unwrapped table cell it puts one backslash before
-a leading mark that would otherwise make the line structure, and on a table row
-one before every `|` in a cell. The reader removes exactly those backslashes,
-so the stored line is the author's line (`text_doc.markdown_lines`, restated
-here, never imported from the tool; the contract tests hold the tool's own
-escaped lines, Hebrew and mixed-direction lines among them):
+<a id="text-escapes"></a>
+**Escapes.** The migration tool puts a backslash before a mark that would turn the author's line
+into structure. The reader removes exactly that one:
 
-| The tool writes | Reader rule | Stored |
-|---|---|---|
-| `\# note`, `\#5`, `\#######` | line start | `# note`, `#5`, `#######` |
-| `\> quote`, `\>>> READY` | line start | `> quote`, `>>> READY` |
-| `` \```jcl ``, `\~~~ end` | line start | `` ```jcl ``, `~~~ end` |
-| `\\# x`, `\\\server` (the author typed `\# x`, `\\server`) | line start | `\# x`, `\\server` |
-| three spaces, then any of these (a sub-step) | line start | the three spaces and the line without that backslash |
-| `## C \#` (not written by the tool today) | heading end | the heading `C #` |
+- **Start of a line:** after at most three spaces, one backslash before `#`, `>`, `|`, three
+  backticks, three tildes or another backslash. `\# note` is stored as `# note` and is no heading.
+- **Table row:** in a line that starts with a bar, every `\|` becomes a bar.
+- **End of a heading:** `## C \#` is the heading `C #`. Without the backslash a final `#` is dropped
+  as a closing mark.
 
-Vertical bars, kept out of the table above: a paragraph the tool writes as
-`\| text \| more` is stored as `| text \| more` (line start only), and a
-table row the tool writes as `| REXX | say a \|\| b |` is stored as
-`| REXX | say a || b |` (table row).
+Any other backslash is text, and so is every one in front matter, fenced code and `.txt` files. A
+backslash that somebody typed by hand in one of the three places is lost too, as a Markdown viewer
+hides it.
 
-- **Line start:** after at most three spaces, one backslash followed by `#`,
-  `>`, `|`, three backticks, three tildes or another backslash is removed;
-  the rest of the line stays. The line is read before the backslash goes:
-  `\# note` is not a heading and an escaped fence opens nothing. A backslash
-  before any other character is text (`\server\share`, `\*`, `\-`).
-- **Table row:** a line whose first mark is an unescaped `|`. Every `\|` in
-  it is `|`, so a cell's stored text is the author's cell text; the stored row
-  then does not mark where cells meet when a cell holds a bar. The chunker
-  reads a stored line that opens this way and ends with `|` as a table row
-  (`classify.is_bar_row`; section 4, table regions), so the closing bar keeps
-  an escaped `\| text \| more` paragraph prose; an author's `| a | b |`
-  paragraph reads as a row.
-- **Heading end:** in a heading of level 1 to 3 whose words end in a blank,
-  then backslashes and a run of `#`, one backslash is removed and the run is
-  part of the words instead of the closing marks. The tool does not escape
-  headings today, so a heading whose words end in a blank and `#` (`C #`)
-  loses that run, and one ending in `\#` loses its backslash; the tool's
-  side of this rule is one backslash before such a final run.
-- Nowhere else: a backslash in the middle of any other line, in front matter,
-  inside a fenced code block and in a `.txt` file is text.
+<a id="removed-characters"></a>
+**Characters removed before structure is read.** The tool must decide its escapes on the text
+without them, or a hidden character would hide a mark: U+0000-0008, U+000B, U+000C, U+000E-001F,
+U+007F, U+200B-200D, U+202A-202E, U+2066-2069, U+FEFF, and a terminal escape sequence as a whole. A
+line ends at U+000A, U+000D, U+0085, U+2028 or U+2029.
 
-Characters removed before structure is read. The reader sanitises the whole
-file first (1. above) and reads headings, fences, front matter, table rows and
-escapes on what is left, so the tool must decide each escape on its text
-without these characters. Removed before structure is read: U+0000-0008,
-U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069,
-U+FEFF, and a terminal escape sequence (ESC `[`, parameter bytes, one final
-byte) as a whole. Line ends: U+000A, U+000D, U+0085, U+2028 and U+2029 each
-end a line before structure is read, wherever they stand in a paragraph.
-Every other character stays and is read as written; a line that starts with
-one (the direction marks U+200E, U+200F and U+061C, U+00A0, a tab) is never a
-heading, a fence, a table row or an escape. A ligature U+FB00-FB06 is spelled
-out, which never makes or unmakes a mark. The tag block U+E0000-E007F is read
-as written too and removed only from what is stored: a line that starts with a
-mark only once its tag characters are gone is text, stored with its mark, as a
-reader of the Word file and a Markdown renderer both see it. A comment in a
-Markdown file (`<!-- -->`, `[//]: # (note)`) is stored as text, like any
-other line: a converted Word paragraph can hold those marks as visible text.
+The tag characters U+E0000-E007F are removed only from what is stored, after structure is read.
+Every other character stays, such as direction marks, Hebrew points and no-break spaces. A line that
+starts with one of those is never a heading, a fence, a table row or an escape.
 
-The tool does not escape heading, label or note lines. A heading's words are
-read as above; a label line (`#### ...`) is level-4 text, stored as written;
-a note paragraph after the first one of its note is written without its
-`[^n]:` prefix, so one that starts with `#` is read as a heading.
-
-A Markdown file written by hand follows the same rules: a backslash typed at
-a line start before one of those marks or another backslash, before a bar in
-a table row or before a heading's final `#` run is removed, as a Markdown
-viewer hides it (`\# x` typed by hand is stored as `# x`, `\\server\share`
-as `\server\share`).
-
-Header block fields (`text_doc.header_fields`). The Word migration tool
-writes a header block under the title line (it can fill a field from the Word
-document's properties; the read-only [site book check](install_and_ops.md#site-book-check)
-reads a folder of such documents before ingest; ingest reads neither and
-gates on neither). Its form, restated from the
-tool's documented unified form (the tool is never imported):
+<a id="header-block-fields"></a>
+**Header block fields.** A Markdown file that opens with this block stores its values as fields on
+every passage, beside the text:
 
 ```text
 # <title>
-Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
-Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
+Document: <doc id>   Kind: <kind>   Area: <area>
+Audience: <who>   Owner: <person or team>   Status: <status>
 Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
 Version: <the document's version>
 English title: <one line>
@@ -426,325 +197,72 @@ English summary: <one line>
 Property <name>: <value>
 Header: <running head line>
 Footer: <running foot line>
-
-<the body>
 ```
 
-The tool writes a value it was not given as `not stated`, a date as
-`YYYY-MM-DD` or `not stated`, Kind and Status from its closed lists (or
-`not stated`), and no value that is empty, longer than 200 characters, has a
-blank at either end, holds a run of three spaces or a character Python does
-not print (a no-break space included). The Source file name takes the same
-check and never holds `, sha256 ` or `, migrated `. It escapes no header
-line.
+- The first four lines must be there in this order and spelling: one space after each colon, exactly
+  three between fields, and each value 1 to 512 characters, without a blank at either end. Only
+  Source may hold three spaces in a row.
+- Then, up to the first empty line, only the other lines may follow: the first three at most once
+  and in this order, then any number of `Property`, `Header:` and `Footer:` lines, which are text
+  only.
+- Any other form stores none of the fields. It is never a refusal: `text_check plan` reports it
+  ([adding documents](install_and_ops.md#adding-documents)).
 
-The rule: a Markdown file has header fields when, on the lines the reader
-reads structure from (after 1. and 2. above, in the same order of operations
-as every other structure rule), its first line is a level-1 heading and its
-next three lines are the three field lines above in this form: the labels in
-this order and letter case, each followed by a colon, one space and its
-value; a value with no blank at either end, not empty, at most 512
-characters and, except Source (the rest of its line), free of a run of three
-spaces; the fields of a line joined by exactly three spaces; blanks at the
-end of the line ignored. The lines after them up to the first blank line or
-the end of the file are only a line starting `Version:`, then a line starting
-`English title:`, then a line starting `English summary:` (each optional, at
-most once, in that order),
-then any number of lines starting `Header:`, `Footer:` (with or without a
-space after the colon), or `Property ` and a character that is not white
-space. In this section a space is U+0020 and a blank is a space or a tab.
-Any other file has none of the fields. In a recognised block, Source adds its
-three parts when it splits, and the Version line and each English line add
-their own field (below).
-Recognition is never a gate.
-
-| Payload key | Value of | State |
-|---|---|---|
-| `header_kind` | Kind | built; names approved |
-| `header_area` | Area | built; names approved |
-| `header_audience` | Audience | built; names approved |
-| `header_owner` | Owner | built; names approved |
-| `header_status` | Status | built; names approved |
-| `header_reviewed` | Reviewed | built; names approved |
-| `header_review_by` | Review by | built; names approved |
-| `header_source` | Source, whole: the file name, digest and migration date as one string | built; names approved |
-| `header_source_file` | the Source file name, when Source splits | built; approved |
-| `header_source_sha256` | the Source digest, when Source splits | built; approved |
-| `header_migrated` | the Source migration date (`YYYY-MM-DD` or `not stated`), when Source splits | built; approved |
-| `header_version` | Version, the document's own version, when the line is in the block (never the layout `version` label) | built; name approved |
-| `header_english_title` | English title, when the line is in the block | built; names approved |
-| `header_english_summary` | English summary, when the line is in the block | built; names approved |
-| `text_kind` | `markdown` or `plain_text`: how the text document was read, on every chunk of every text document; never on a PDF's | built; approved |
-
-- **Three spaces, exactly.** The fields of a line are joined by three
-  spaces; four, a tab, two spaces after a colon, or a blank at either end of
-  a value, is not the form and stores no field. A tab inside a value is kept
-  as written (`Area: a<TAB><TAB><TAB>b` stores `a<TAB><TAB><TAB>b`). Blanks
-  at the end of a field line are ignored.
-- **Empty values.** A value made only of blanks, no-break spaces (U+00A0,
-  U+2007, U+202F) and direction marks (U+200E, U+200F, U+061C) is empty: the
-  block stores no field. Otherwise a value is stored as written, after the
-  reader's sanitising; no backslash is removed (a header line starts with a
-  label, never a mark).
-- **Bounds, and their asymmetry.** One of the eight values over 512
-  characters stores no field at all; an English line over its own bound (512
-  for the title, 2,048 for the summary) or without a value loses only its own
-  key. The tool writes at most 200. Neither ever refuses the document.
-- **The Version line** is read as the English lines are (`Version: <value>`,
-  `Version: ` and `Version:`, the value trimmed of blanks, at most 512
-  characters, else no key of its own) and stored as written. A block written
-  before the line existed has none and keeps its other fields. It is the
-  document's own version; the payload's `version` stays the corpus layout's
-  label. The value is stored as written, a run of blanks included: a
-  hand-written `Version: 3.2   Status: superseded` stores all of that text as
-  the version and sets no other field, so write the version alone on its
-  line. An ingest release that predates the line reads a block holding it as
-  out of form and stores none of its fields: render with this release's tool
-  only for this release's ingest, and run `text_check plan` from the release
-  that will ingest.
-- **English lines in any documented form.** `English title: <value>`,
-  `English title: ` and `English title:` (an editor trimmed the blank of an
-  emptied line) are each the English title line, and likewise for the
-  summary: the value is the rest of the line, trimmed of blanks. None costs
-  the eight fields or the other English line.
-- **Running lines with or without the space.** `Header: <line>` and
-  `Header:<line>` (an editor trimmed the space, or the line is empty) are
-  both a running head line, and likewise `Footer:`: the label and its colon,
-  then anything. They are text only, so either form stores the same fields.
-- **Kind and Status are free strings.** They are stored as written, also
-  outside the tool's closed lists (a Hebrew Kind, `draft`); never a gate.
-- **The Document value is not compared** with the file name, and not stored:
-  the doc id is the file stem. It must hold a value.
-- **`not stated` is stored as written**, in every field and English line.
-  A later reader treats `not stated` as absent.
-- **Source split.** Source is read from the right, as the tool documents it:
-  `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`; the file
-  name is what is left and may hold a comma. It splits only when the date is
-  one the tool writes: `YYYY-MM-DD` in ASCII digits naming a real calendar
-  date, or `not stated`. The three parts are then stored as written. Any
-  other Source (other text after `, migrated `, such as a two-digit year,
-  month 13, other separators, digits of another script, or text after the
-  date; a digest of another length or letter case; the parts out of order;
-  no file name) stores `header_source` whole and no split key, and the other
-  fields are stored, never a refusal: the whole value keeps every character,
-  where not recognising the block would lose the other fields. Only the
-  migration date gates the split; Reviewed and Review by are stored as
-  written, never checked. `text_check plan` says which: `header_source_form`
-  is `split`, `whole` or `none` (no fields).
-- **`text_kind`** lets a later citation form for documents without pages
-  tell a text document's chunks from a PDF's: no other stored key does
-  (`page_label` is empty on PDFs without printed labels as well).
-- **All eight or none.** No block, part of a block, an unknown or duplicated
-  line anywhere in the block (under the field lines too), lines or labels out
-  of order, an empty value, a block not directly under a first-line title (a
-  blank line, text or front matter before it), a near form (other
-  separators, letter case or punctuation), a `.txt` file and every PDF store
-  none of the `header_` keys: they are absent, never empty or null.
-  `text_check plan` reads `near_form` for a block that one space added, or
-  one blank removed, on one line would put in the form, and
-  `not_recognised` for any other Markdown file without fields.
-- **Cost.** A field line longer than its longest form (three values at 512,
-  1,571 characters; blanks at its end not counted) is not the form, and
-  nothing in it but those end blanks is read; every other header line is
-  read in a fixed number of passes, so reading the block costs no more than
-  reading its lines. The ingest parse worker and `text_check plan` read the
-  block only after the file's size, pages and line bounds and the
-  heading-name refusal: a file one of them refuses is never read for its
-  block. The retirement check and `text_check stored` read it with no bound,
-  at the same linear cost. Plan's near-form check reads the head a bounded
-  number of times.
-- **Flat keys with a common prefix:** every payload index, filter and
-  `with_payload` list of this repository names flat top-level keys (§8), so a
-  later index or filter on `header_status` is the same change as one on
-  `doc_id`; the prefix keeps them apart from `chunk_type`, `source_rev` and
-  `title` and lets an allowlist name them as one family. The English lines
-  are fields; the carried `Property`, `Header:` and `Footer:` lines are
-  text only, whatever their length.
-- **What a later change costs.** Every key and value here is produced by a
-  rule module (`text_doc.py`, `payload.py`), so changing a name, a form, a
-  value, a bound or the recognition, or folding values, is a re-embed of
-  every corpus; there is no payload-only rewrite. A payload index on these
-  keys, read-side aliasing of a name, and read-side parsing need none.
-- **What is not done with them.** The lines stay in the chunk text exactly as
-  before: title, pages, outline, chunks and every stored character are
-  unchanged. No identity input reads a value: doc id, document hash, source
-  revision and chunk keys are computed as for a file without the block. No
-  payload index, filter, boost, rerank, selection, prompt, citation, evidence
-  reference, API field, UI, log line, audit line, metric label or receipt
-  reads or carries them or `text_kind`: retrieval fetches
-  `RETRIEVE_PAYLOAD_FIELDS`, the neighbour read `IDENTITY_FIELDS`, and the
-  hit conversion and the evidence envelope name their fields; none names a
-  `header_` key or `text_kind`.
-- **Lifecycle.** A changed value changes the file's bytes, so it is a new
-  revision like any edit: the next ordinary run replaces every chunk, and the
-  stored values are the new ones on every point; retirement removes them with
-  the points.
-
-Rules of the PDF path that are **not** applied, and why:
-
-- **Chrome stripping (§3).** A text file has no running header, footer or
-  folio. Applied to these pages, the rule would delete a label repeated under
-  several headings and a bare number at a page edge.
-- **Form-number, product and title scans of the first pages.** They exist to
-  identify a manual that does not say what it is; a text document's name
-  says it.
-- **Named-heading skips.** `outline_sections` drops or re-files sections whose
-  heading reads as a manual's front or back matter (Contents, Figures,
-  Tables, Summary of changes, Notices, Trademarks, Index, Copyright ...). In a
-  text document those are the author's sections, so the worker refuses the
-  document (`text_heading_skipped`, below) instead of losing them.
-
-The converter's refusals (`tools/text_to_pdf.py`) that are not ingest rules
-here: characters outside Latin-1 and typographic folding (the text is stored
-as written), underlined headings (stored as text), cite-field checks on the
-title and headings (serving cleans a stored title and heading for the cite,
-as it does a PDF's metadata: `retrieve.query.clean_cite_field`), and lines
-that look like literal credentials. Ingest does not look for credentials in
-any document; `python -m rosetta.tools.text_check plan` reports their
-line numbers with the converter's pattern before a file is placed
-([adding documents](install_and_ops.md#adding-documents)).
-
-The query screen (`retrieve/screen.py`) reads the question, not the stored
-text, so it has no document-format branch; excerpts of either format reach
-the model as retrieved data.
-
-Refusals, each one fixed `error` inventory record with a stable code and no
-name, path or text of the document (`run_ingest.py`; other documents
-continue and the run exits non-zero):
-
-| Code / type | When |
+| Field | Value |
 |---|---|
-| `text_doc_id_refused` (`TextDocIdRefused`) | the stem is not letters and digits joined by `-`, `_` or `.` with at least two parts and at most 100 characters, or holds an IBM form number (the converter's `check_stem` rule; the citation parser's generic stem). Checked before the file is read |
-| `DocumentTooLarge` `text_bytes` | the file is larger than `ingest_max_text_bytes` (default 8 MiB). Checked before the file is read |
-| `text_not_utf8` (`TextDocumentNotUtf8`) | the bytes are not UTF-8 (UTF-16, a legacy code page, a cut sequence). Nothing is guessed or replaced |
-| `DocumentTooLarge` `pages`, `chunks` | the shared per-document bounds (§9) |
-| `DocumentTooLarge` `text_line_chars` | a line is longer than `ingest_max_text_line_chars` (default 16,384) |
-| `text_heading_skipped` (`TextHeadingSkipped`) | a heading has a name the outline rules skip; the count only |
+| `header_kind`, `header_area`, `header_audience`, `header_owner`, `header_status`, `header_reviewed`, `header_review_by`, `header_source` | The value of that name, all eight or none |
+| `header_source_file`, `header_source_sha256`, `header_migrated` | The parts of Source, when it has the form above, with 64 lower-case hex digits and a real date `YYYY-MM-DD` or `not stated`. Otherwise only the whole is stored |
+| `header_version` | The document's own version. `version` stays the label of the folder or the run |
+| `header_english_title`, `header_english_summary` | At most 512 and 2,048 characters. An empty or longer line loses only its own field, as does the Version line (512) |
+| `text_kind` | `markdown` or `plain_text`, on every passage of a text document and never on one of a PDF |
 
-A `DocumentTooLarge` record's `error` reads `document exceeds ingest bound: <dimension> <actual> > <limit>` (numbers only), and `text_check plan` reports the two text bounds as `result` `refused` with `refusal` `over_bound_text_bytes` or `over_bound_text_line_chars`.
-
-A file with no text gives zero chunks and fails as an empty document does (§9).
-The run's `start` log line and its trace attribute keep their names (`pdfs`,
-`ingest.pdfs`) and count every walked document.
-
-Contract tests: `tests/test_text_doc.py` (structure, every code point of the
-Basic Multilingual Plane against the declared set, Hebrew and mixed lines code
-point for code point, the unified form's escapes and front matter, the header
-block's literal forms and every input that stores no field, the Source split,
-the cost of a long field line and the heading reader against the pattern it
-replaced, generated documents through the chunker, each refusal and the
-bounds read before the header block,
-the citation round trip, the checks of `tools/text_check.py`),
-`tests/test_ingest_publish.py` (publication, replacement, retirement, a
-changed header block, and the planning refusals of §9) and
-`tests/test_agent_api.py` (header fields reach no response, prompt, citation
-or evidence reference).
+- **Empty values.** A value of nothing but blanks, no-break spaces and direction marks is empty, so
+  the block has no fields.
+- **Nothing is checked or corrected:** an unknown Kind or Status is stored as it stands, and so is
+  `not stated`, which a reader treats as absent.
+- **No identity depends on a value.** A changed value is a changed file, so the next run stores it
+  like any edit.
+- **Who reads them:** [the currency line](agent.md#the-currency-line) reads version, owner and
+  status, and [read whole](agent.md#read-whole) reads `text_kind`; both are off by default. No
+  search filters or ranks by them.
 
 ### Page text extraction and table rows
 
-`ibm_pdf.extract_page_texts_counted` (re-exported to `run_ingest`, where the
-parse worker calls it; `_extract_page_texts` is the same without the
-tag-character count) owns page text extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
-into `extraction_rules_version`, so any payload-changing extraction rule
-here moves the version and forces a distinct-generation re-ingest. A rule
-left in `run_ingest.py` would not, and resumed ingests would keep stale
-payloads. **This change alters extracted payload text; existing
-collections need a re-ingest.**
+How the text of a PDF page is put in order (`ibm_pdf.extract_page_texts_counted`;
+`_extract_page_texts` gives the same without a count). The code stands in this module because the
+rules version covers it: a rule elsewhere would let a resumed run mix two readings.
 
-- Plain `page.get_text()` follows content-stream order, so a table drawn
-  column by column (or whose cells MuPDF emits one per line) extracts as
-  column lists and the row/value association is gone before chunking.
-- `get_text(sort=True)` was evaluated and rejected: in current PyMuPDF it
-  simulates layout (space padding, blank lines, words from different
-  columns on one line) and interleaves two-column prose.
-- `extract_page_text` therefore keeps plain extraction and corrects only
-  positively supported table regions. Consecutive text blocks that are *cell-like* (mean
-  <= 5 and max <= 8 words per line) and vertically adjacent (gap <= 1.5
-  line heights) form candidates. Admission requires at least two aligned
-  recognized table headings, three shared baselines and a consistently compact
-  key/value column. Centered headings may have different starts from their
-  data: repeated data starts beneath each heading's horizontal span establish
-  distinct ordered column alignment; headings that infer the same data column
-  keep stream order. Only blocks aligned to those columns become row lines,
-  cells ordered by x and joined by two blanks, the rows a paragraph of their
-  own (a blank line before and after), so the chunker reads them as a column
-  table (section 4, table regions); a wrapped continuation follows its row. Captions and adjacent prose retain their original block
-  positions. Short independent procedures alone do not establish a table.
-  Ambiguous regions and pages whose blocks do not exactly reproduce plain text
-  stay in stream order, including whitespace-only blocks.
-- A standalone `|` is removed only as part of a repeated aligned run in
-  whitespace (a page margin or a column gutter: no text on the bar's own
-  row within half a line height), paired with at least three
-  nonmonospaced prose sentences. Monospaced glyphs, bars within a line,
-  short-label diagram walls, bars beside table cells and lone margin glyphs
-  retain content. These geometry/typography signals are heuristic: they do
-  not establish the author's semantic intent or guarantee every diagram
-  shape. Source-fidelity qualification still needs SME review.
-- Known limits: unrecognized headings, prose-length cells (more
-  than 8 words per line), mixed prose/table blocks or no compact column keep
-  stream order. Wrapped cells use line baselines, not semantic cell objects;
-  ruling lines are not consulted. These conservative controls are not a
-  universal table/prose classifier. Chunk ids and the four-type vocabulary
-  retain their existing contract; the extraction hash changes and re-ingest
-  remains mandatory.
-- Historical census for the original PR rule, before the review correction,
-  on five local manuals (parse + chunk only, counts; z/OS 2.2
-  MVS Init & Tuning Reference, Principles of Operation, Program Management,
-  Device Validation Support, one CICS book; 3,799 pages): 1,470 pages
-  changed by the table rule, 0 pages gained or lost a word (the rebuild
-  only reorders), 0 prose lines of 9+ words disturbed, 0 duplicate chunk
-  texts before and after, chunk counts 4,144 -> 4,136 and chunk text 10.27M
-  -> 10.25M chars (change bars and merged cell lines). Word retention alone
-  did not establish source associations; this is not current-rule acceptance.
+- **Order:** as the PDF holds the text. PyMuPDF's sorted order is not used, since it mixes the lines
+  of two columns.
+- **Tables:** many PDFs draw a table column by column, so that a value would lose its parameter. The
+  rows are put together again where the evidence is clear: two known column headings
+  (`classify.TABLE_HEADINGS`), three rows on common lines, short cells of at most eight words, and a
+  column of names or numbers. Otherwise the order stays as it was, and the table is stored as lists
+  of cells.
+- **Change bars:** a `|` that stands alone in the margin, three or more below each other beside
+  sentences, is removed. Bars in a line, a diagram, a listing or a table stay.
 
-Contract tests: `tests/test_parser_ibm_shape.py`,
-`tests/test_generic_pdf.py`, `tests/test_sanitize.py`.
+No word is added or lost. Whether a rebuilt table means what its author meant is not proven; that
+needs a reader who knows the subject.
 
 ## 3. Chrome stripping (`chrome.py`)
 
-Frequency-based running header/footer removal, computed **once per document**
-(`strip_chrome`). PDFs only: a text document's pages skip it (§2, Text
-documents).
+Removes what a manual prints on every page: running heads, running feet and page numbers. Text
+documents do not pass through it.
 
-- Chrome and folios live at page edges only. Only the first and last
-  `EDGE_LINES` (4) text lines of a page are considered; lines with no letter or
-  digit (change bars, rules) do not count. A bare number or a structural label
-  (`Explanation:`) in the page body is content, never chrome (a
-  bare completion-code line such as `806` was deleted as a folio, and
-  repeating labels as running chrome).
-- A line becomes chrome when it appears in the edge lines of at least
-  `max(3, int(0.35 * n_pages))` pages. Documents under 8 pages skip
-  chrome removal entirely — a minimum-1 threshold would wipe short PDFs.
-- Every page is counted. The earlier fixed-step sample of 64
-  pages took only even pages whenever its step was an even integer (128, 384
-  or 640 pages), so a running footer on alternate pages, the usual book
-  layout, was never counted.
-- Each page votes once per line (per-page deduped set before counting), so a
-  line repeated 50× on one page counts once.
-- Matching is case- and whitespace-insensitive (whitespace collapsed,
-  stripped, lowercased).
-- Page numbers are stripped even when infrequent, but only in the edge lines:
-  ASCII decimals (no inner dot, so `1.2` survives) or strict roman numerals. A
-  loose roman match once deleted words like `XML`, `civil`, `dim` — the strict
-  form is a regression fix; `mix=1009`/`di=501` stay numerals by design.
-- An entry range (the page's first and last entry around a bullet) is stripped
-  at either edge, even above a footer folio: codes (`805 • 806`, `AC8 • AFB`),
-  families with a lowercase placeholder (`0BB • 0Cx`) and message IDs
-  (`ICH408I • ICH409I`, `U901 • U902`, `$HASP458 • $HASP460`). Tokens are
-  case-sensitive hex, or letters then a digit (a `$` may lead), so `Yes • No` stays. In the footer it counts as the
-  page's folio. Message manuals print it as a header, which the one-folio
-  rule below used to keep on most pages.
-- A page has one folio: the number nearest the page's bottom end within the
-  bottom edge, else, when that edge carries no folio, the number nearest the
-  top. Every other bare number in the edge lines is content, so a table's last
-  values and an entry code line that starts a page survive. Known limits: a
-  manual with header folios only still loses a number in its bottom edge, and a page
-  that prints two folios keeps the inner one.
-- `strip_page` keeps blank lines, drops edge chrome or page-number lines, and
-  strips newlines only (not spaces) from the joined result.
+- **Only the edges count,** the first and last four lines of a page that hold a letter or digit. In
+  the body the same words are content: `Explanation:` stands on most pages of a message manual, and
+  a line `806` is a completion code.
+- **Frequent lines** go when they stand at the edge of 35 % of the pages (at least 3) and hardly
+  ever in a body. All pages are counted, because left and right pages differ. In a document of fewer
+  than 8 pages no line goes for this reason, since ordinary text would reach the limit there.
+- **One page number** goes from each page, the one nearest the bottom, else nearest the top. Any
+  other number at an edge stays: it can be a value of a table or a code that begins an entry.
+- **At either edge** go a range of entries (`805 • 806`, `ICH408I • ICH409I`) and a copyright line
+  with its year.
 
-Contract tests: `tests/test_classify_messages.py`, `tests/test_code_entries.py`; `testing.md` mandates a
-≥8-page chrome fixture.
+Known limits: where page numbers stand only at the top, a number in the last lines of a page is
+lost; of two page numbers on a page, one stays.
 
 ## 4. Chunking (`chunk.py`)
 
@@ -767,7 +285,7 @@ gives new ones to the whole document.
 | `SECTION_MAX_CHARS` | 3,500 characters | Target of a passage. A statement or table row up to this length is never cut |
 | `SPLIT_OVERLAP_CHARS` | 400 characters | Repeated at the start of the next passage, from a word start, or as whole rows and statements |
 | Longest passage | 3,902 characters | Overlap, separator and one item at the target; the packing of prompts and the embedding request rely on it |
-| `EMBED_INPUT_MAX_BYTES` | 8,191 bytes of UTF-8 | Header, title, heading path and text together. Bites only in scripts with several bytes a character |
+| `EMBED_INPUT_MAX_BYTES` | 8,191 bytes of UTF-8 | Header, title, heading path and text together. No token is shorter than a byte, so any script fits a window of 8,192 tokens; the contextual prefix is not counted |
 
 ### Sections, and what is not stored
 
@@ -868,197 +386,82 @@ A wider rule moves passages between types, so measure search before and after
 
 ## 6. Contextual prefixes (`context.py`)
 
-Opt-in via `CONTEXTUAL_EMBED_ENABLED` (default off).
-**Enabling changes every dense vector: recreate the collection on first use.**
+An option, off by default: a small chat model writes one or two sentences on what each passage
+states, and they are embedded with the passage. `CONTEXTUAL_EMBED_ENABLED=true` changes every dense
+vector, so it costs a new embedding of the corpus.
 
-- Per-chunk 1–2 sentence gist from a cheap chat model (never the reasoning
-  model): `CONTEXT_LLM_BASE_URL` / `CONTEXT_LLM_MODEL` with a short,
-  dedicated timeout (`CONTEXT_LLM_TIMEOUT_S`, 30.0s) distinct from the 300s
-  answer timeout. `CONTEXT_LLM_API_KEY` (unset = keyless) rides the gist
-  calls as a Bearer virtual key behind a gateway.
-- Prompt template `CONTEXT_PROMPT_VERSION = "v2"` (v1 duplicated the header
-  and echoed instructions). The representation manifest records only this
-  version, so a template edit (system prompt, message builder or completion
-  cap) must bump it: `tests/test_contextual.py` pins the template digest per
-  version and fails until the bump and its new pin land.
-- Cache identity: `ContextBinding` in `context.py` is the one
-  owner of the sidecar key and record. A cached gist is reused only when ALL
-  of these match: prompt version, doc sha256, chunk id, the contextual model
-  name (`CONTEXT_LLM_MODEL`), the `CONTEXT_MAX_CHARS` cap, and a sha256 of the
-  exact messages sent to the model (system prompt, header, section path, body).
-  Any change is a miss that calls the model; the same exact input is a hit
-  with zero calls. Entries for other models/caps stay valid under their own
-  identity, so switching back hits again. Not bound: the endpoint behind a
-  model name and any revision the operator does not put in the name — use a
-  revision-qualified `CONTEXT_LLM_MODEL` or a fresh `CONTEXT_CACHE_PATH`.
-  Records are `schema: 2` JSON lines (`v`, `doc_sha256`, `chunk_id`, `model`,
-  `max_chars`, `input_sha256`, `context`); the loader recomputes the key from
-  those fields and rejects wrong types or a context longer than its own cap.
-  Records without the current `schema` (including lines from older releases) and malformed
-  lines are misses, each logged as `context_cache_skip_line`; the file is
-  append-only and is never rewritten or required to be deleted. A hit that is not already whitespace-collapsed and
-  within the cap is regenerated.
-  An append that finds a torn last line (parent killed mid-write) starts on a
-  fresh line, so the partial fragment is a skipped line and the new record
-  still loads. A worker that fails partway through a document returns an error
-  record and nothing from that document reaches the sidecar; a restarted worker
-  regenerates it, while a live worker retrying the same document reuses the
-  gists it already completed (identity unchanged).
-- Preflight (`model_config.validate_model_config`, run by `validate.sh` and the
-  values mapper): `CONTEXTUAL_EMBED_ENABLED` is a strict boolean, and
-  `true` requires both `CONTEXT_LLM_BASE_URL` and `CONTEXT_LLM_MODEL`; the
-  ingest parent and each worker re-check (`require_context_llm`). Enabling the
-  flag is supported with the identity above; it stays default-off.
-- Model budget 256 completion tokens; deterministic `CONTEXT_MAX_CHARS`
-  (500) cap with collapse-and-rstrip normalization; empty gists raise
-  (never stored silent-empty).
-- Cache file: explicit `CONTEXT_CACHE_PATH` (unset = sibling
-  `<stem>.contexts.jsonl`); last-wins load, corrupt lines warn and
-  regenerate; the parent is the single-writer appender (no lock); workers
-  take a snapshot (sibling docs invisible by design); chunks scored
-  sequentially.
-- Fail-fast twice (parent pre-pool + worker defense-in-depth): hash mode
-  with the flag on raises, missing context LLM raises, missing cache path
-  raises.
-- Stored in payload `context` (unindexed, observability only) and embedded
-  **dense-only** — sparse stays raw terms (§7).
-
-Contract tests: `tests/test_contextual.py`.
+- **Model:** `CONTEXT_LLM_BASE_URL` and `CONTEXT_LLM_MODEL` are required, `CONTEXT_LLM_API_KEY`
+  where the endpoint asks for a key. Never use the reasoning model: it is called once for each
+  passage. `CONTEXT_LLM_TIMEOUT_S` is 30, `CONTEXT_MAX_CHARS` 500.
+- **Dense vector only.** The word search keeps the words of the manual. The sentences are stored as
+  `context`.
+- **No silent gap:** a missing setting, hash mode or an empty answer is an error, never a passage
+  without its prefix.
+- **A change of the prompt** must raise `CONTEXT_PROMPT_VERSION`, the only trace of the prompt in
+  the [representation contract](#metadata-contract).
+- **Cache:** `CONTEXT_CACHE_PATH`, or `<inventory name>.contexts.jsonl` beside the inventory. A
+  stored sentence is used again only for the same prompt version, file, passage, model name, length
+  limit and exact request. Another model behind the same name is not noticed, so put its revision
+  into the name or take a new file.
+- **The cache only grows.** What the model wrote about a removed document stays in it until somebody
+  deletes the file.
 
 ## 7. Embeddings (`embed.py`)
 
-One `Embedder` (`dense`, `dense_query`, `sparse`, `sparse_query`) built once by
-`build_embedder` — callers never branch on `embed_mode`. `dense` and `sparse`
-encode documents; retrieval encodes queries only with `dense_query` and
-`sparse_query`.
+How a passage and a question become vectors. `build_embedder` gives one object for both sides:
+`dense` and `sparse` for passages, `dense_query` and `sparse_query` for questions. Nothing else asks
+which mode is on.
 
-- Embed text: a header of product/version/doc_id, then title, heading path,
-  optional context, and body, joined by newlines with falsy parts dropped.
-  The contextual prefix sits between heading and body so chunk terms keep
-  the tail position.
-- **Asymmetry contract:** the **dense** leg takes the context
-  (`embed_text.dense_embed_input`); sparse embeds the raw header/title/heading/body
-  (`embed_text.sparse_embed_input`) — BM25 must match the terms operators type, never
-  LLM prose. `embed_batch` sends exactly these strings, and the leg rule is under the
-  rules version (§9).
-- Hash leg (CI/dev): `[A-Za-z0-9]{2,}` tokens lowercased (1-char tokens
-  dropped); `blake2b` buckets with `dense`/`spars` domain separators; dense
-  `1.0+log(count)` L2-normalized, sparse raw counts with sorted indices and
-  buckets mod 2³¹ (Qdrant applies IDF). `dense_query` is identical to
-  `dense` — no prefix — and `sparse_query` to `sparse`. The hash dim is
-  fixed at 256 so CI never depends on a vLLM dim.
-- vLLM leg: lazy endpoint validation; 60s client timeout (operator key
-  `EMBED_TIMEOUT_S`, 10..600, ingest Job only) with connect
-  retries only (no POST retry); `POST {base}/embeddings` with `{model,
-  input}`, results resorted by `index`.
-- **Request bound:** `VllmEmbedder.dense` packs its inputs,
-  in order, into POSTs of at most `embed_request_max_inputs` (16) inputs and
-  `embed_request_max_chars` (48,000) total characters; an input longer than
-  the character bound goes alone and whole. Request time grows faster than
-  linearly with size at the site: a 128-chunk request (~396k chars)
-  outlived the gateway's 95 s backend cut while 16 chunks took ~5 s with 4
-  workers. Independent of `batch_size` (the upsert loop below); vectors,
-  identity and `rules_version` are unchanged. Operator keys
-  `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job.
-  Diagnostics (logger `embed`, counts and timings only, never text): a
-  failed request logs `embed_request` / `error` at WARNING with its
-  `inputs`, `chars`, HTTP `status` and `elapsed_ms`; one slower than half
-  of `embed_timeout_s` logs `slow`; a call split into several requests logs
-  one INFO `embed_requests` summary (`requests`, `max_request_ms`).
-  A reply that does not hold exactly one vector for each input fails with
-  `EmbedReplyMismatch` (counts only), in ingest and for a question: a vector
-  is never stored or searched under another text.
-- **Request streams:** `embed_request_streams` (1, operator key
-  `EMBED_REQUEST_STREAMS`, 1..16, a site tunable of the ingest Job) is how
-  many of one call's requests are in flight at once; at 1 they are sent one
-  at a time, as before. Above 1 a thread pool owned by the call sends them
-  over the worker's one HTTP client, and the vectors are put back in input
-  order whatever order the responses arrive in. A failed request fails the
-  call as before: no request starts after it, the requests in flight end,
-  and the error of the first failed request in input order is raised, with
-  no partial result. Above 1 the failure is reported only after the
-  requests already in flight finish, and an interrupt waits for them too:
-  both waits are bounded by the request timeout (`embed_timeout_s`); a wait
-  for a busy endpoint (below) ends at once on an interrupt. Each
-  request keeps its own diagnostics, and the
-  summary gains `streams` (absent at 1; `elapsed_ms` is wall time). The
-  endpoint sees up to `INGEST_WORKERS` times this many requests, and fewer
-  when a call has fewer requests: one upsert batch (`batch_size`, 128) at
-  the default bounds is about eight. The request bounds, the vectors,
-  chunk identity and `rules_version` are unchanged.
+- **What is embedded** (`embed_text.py`): product, version and document id, title, heading path,
+  contextual prefix, text, each on its own line. The word vector never gets the contextual prefix:
+  it must match the words that people type, not those of a model.
+- **A question differs from a passage:** its dense text begins with an
+  [instruction](retrieval.md#tuning-keys), and in its word vector each word counts once.
+- **Hash mode,** for development and CI, computes 256 dimensions from the words without a model. It
+  shows that the parts work together, never how good a search is.
+
+**Request bound.** Passages go in order to `POST {EMBED_BASE_URL}/embeddings`, at most 16 of them
+(`EMBED_REQUEST_MAX_INPUTS`) and 48,000 characters (`EMBED_REQUEST_MAX_CHARS`) in one request; a
+longer passage goes alone and whole. The time of a request grows faster than its size, and a gateway
+cuts a long one. `EMBED_REQUEST_STREAMS` (1) requests run at once in each worker. No vector depends
+on these [keys](deploy.md#site-tunables). A reply without exactly one vector for each passage is an
+error (`EmbedReplyMismatch`), because a vector could be stored under another text.
+
+**Input bound.** `EMBED_MAX_INPUT_CHARS` (unset: none) refuses a longer passage or question before
+the request (`EmbedInputTooLarge`); nothing is ever cut to fit. It has one value for the ingest Job
+and the agent. The [sizes of passages](#sizes) keep ordinary ones far below it.
+
 <a id="embedding-endpoint-busy"></a>
-- **Busy endpoint (429), ingest only** (`ingest/embed_busy.py`): an ingest's embedder waits and
-  sends the same request again when the endpoint answers 429. The agent's embedder does not: a
-  question fails at once. No other status, and no timeout, is asked again.
-  - *How long:* what `Retry-After` asks for, as seconds or as a date (read against the pod's
-    clock), 60 s at most at a time. Without a usable statement (absent, unreadable, zero, past)
-    1 s, doubling to 30 s with each refusal of that request. A wait is up to a quarter longer
-    than that, within the same limits, so that processes do not ask in step.
-  - *Who waits:* every request stream of the process. After the pause one request asks; the
-    others go when it is answered, and wait on when it is refused, so a pause never ends in a
-    burst. Parse workers are processes and pause each on its own: at most `INGEST_WORKERS`
-    requests ask after a pause.
-  - *How long in all:* a request that has waited 5 minutes asks a last time and then fails as
-    before: its document is an `error` record, the run goes on and ends unpublished. If the
-    endpoint answered none of the process's requests in that time, its next requests fail at
-    their first 429, until one is answered: an endpoint that refuses for good costs each worker
-    5 minutes, not 5 minutes per document up to the Job's deadline.
-  - *Meanwhile:* the upsert streams go on writing, the publish lock stays held (a file lock
-    without an expiry), and no timeout runs: `embed_timeout_s` bounds one POST, not the wait
-    between two. SIGTERM (a deleted Job, its deadline) and an interrupt end the wait at once.
-  - *Logs* (logger `embed`, WARNING): one `{"action":"embed_wait","status":429,"seconds":...,
-    "stated":true|false,"count":...}` per pause, `count` numbering the pauses of that process.
-    A run that waited logs one sum before its `stages` line: `{"action":"embed_waits","waits":...,
-    "worker_seconds":...,"gave_up":...}`, the pauses and their seconds summed over the
-    processes, and the requests that failed on a 429. The seconds are also inside
-    `worker_seconds.dense`. The sum lacks a document whose worker died.
-  - Vectors, stored bytes, chunk identity and `rules_version` are unchanged: only the moment a
-    request is sent moves. Fewer requests at once (`INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`)
-    is the remedy for an endpoint that is often busy.
-- `dense_query` prepends `Settings.dense_query_prefix` when set — query
-  vectors only, never document chunks.
-- **Input bound:** `embed_max_input_chars` (default 0 =
-  unbounded, the legacy behaviour — a 43k-character JCL statement is embedded
-  whole). When set, `VllmEmbedder.dense` refuses a batch containing any
-  over-bound text *before* the POST (`EmbedInputTooLarge`, counts only, no
-  truncation), and `_parse_one` pre-checks the whole document before any
-  context-LLM or embed call (allowing `context_max_chars` for a contextual
-  prefix), so the refusal is the explicit per-document error of §9, never a
-  partial or falsely complete ingest. Not an extraction rule; outside
-  `rules_version` and the manifest. The operator key `EMBED_MAX_INPUT_CHARS`
-  (1000..1000000) renders the same value into the ingest Job and the
-  agent; unset keeps 0.
-- The sparse BM25 model is a process-wide single (one-entry cache) loaded
-  from `BM25_MODEL` (`Qdrant/bm25`); `BM25_CACHE_DIR` overrides the weight
-  location (images set it to the baked `/opt/bm25`, unset = library
-  default cache). `sparse` is FastEmbed's BM25 document encoder
-  (term-frequency saturation, length normalization); `sparse_query` is its
-  query encoder (each distinct term at weight 1; Qdrant applies IDF), so a
-  repeated query term is not weighted like a document's. Weights and lengths
-  are the library's defaults (k 1.2, b 0.75, average length 256).
-- <a id="bm25-words"></a>**The words BM25 reads.** Both encoders get their text through
-  `embed_text.bm25_text`, for stored chunks and for questions alike. The encoder
-  lower-cases, splits at everything but letters, digits and the underscore, drops
-  English filler words and cuts word endings. Three things are changed before it:
-  - `IF`, `THEN`, `WHILE`, `UNTIL`, `AND`, `OR`, `NOT`, `NO`, `ON`, `OFF`, `ALL`,
-    `ANY` and `HAVING` written in capitals are kept as terms of their own (they are
-    operators and conditions in JCL, REXX and commands); in small letters they are
-    dropped as filler. `DO`, `WHEN` and `WHERE` are dropped in both, because a
-    question typed in capitals holds them as filler;
-  - "data set" (also with a hyphen or a line end, and in the plural) and "dataset" each
-    gain the other spelling;
-  - a Hebrew letter that touches a Latin letter or a digit is parted from it, so
-    `בPARMLIB` holds the term `PARMLIB`.
-  The dense leg, the stored `text` and hash mode are not touched, so a change here embeds
-  nothing again and moves no chunk id. The function is under the rules version: the
-  contract's `extraction_rules` field refuses an index made with other words
-  (`sparse_model` and `sparse_weights_revision` do not name them).
-- Timeouts: embed calls 60s (`embed_timeout_s`); ingest-side Qdrant calls
-  use a 120s timeout vs 30s on the query side — split because the call
-  shapes differ.
+**Busy endpoint.** When the endpoint answers 429, an ingest waits and asks again (`embed_busy.py`);
+a question fails at once. No other status and no timeout is asked again.
 
-Contract tests: `tests/test_hash_embed.py`, `tests/test_contextual.py`
-(dense-only), `tests/test_embed_budget.py`, `tests/test_failfast.py`.
+- **How long:** what `Retry-After` says, at most 60 s at a time; without it 1 s, doubling up to 30
+  s. After a pause one request of the process asks first, so that a pause does not end in a burst.
+- **When it gives up:** after 5 minutes. The document is then an error and the run ends unpublished.
+  If nothing at all was answered in that time, the next requests fail at once, so that an endpoint
+  which stays closed costs each worker 5 minutes and not 5 for each document.
+- **Log** (logger `embed`):
+  `{"action":"embed_wait","status":429,"seconds":...,"stated":true|false,"count":...}` for each
+  pause and `{"action":"embed_waits","waits":...,"worker_seconds":...,"gave_up":...}` at the end.
+  [What an operator does](install_and_ops.md#ingest-endpoint-busy).
+
+The same logger writes `embed_request` for a request that failed (`"result":"error"`, with `status`,
+`inputs`, `chars`, `elapsed_ms`) or took over half of `EMBED_TIMEOUT_S` (`"slow"`), and
+`embed_requests` as the sum of several requests. It never writes text.
+
+<a id="bm25-words"></a>
+**The words BM25 reads.** Passages and questions both pass through `embed_text.bm25_text`, or the
+two sides would stop matching. The encoder (`BM25_MODEL`, its weights in `BM25_CACHE_DIR`) then
+lower-cases, splits at everything but letters, digits and the underscore, drops English filler words
+and cuts word endings. Three things are changed before it:
+
+- `IF`, `THEN`, `WHILE`, `UNTIL`, `AND`, `OR`, `NOT`, `NO`, `ON`, `OFF`, `ALL`, `ANY` and `HAVING`
+  in capitals are kept, since they are operators in JCL, REXX and commands. `DO`, `WHEN` and `WHERE`
+  are not, because a question typed in capitals holds them as filler.
+- "data set" and "dataset" each gain the other spelling.
+- A Hebrew letter is parted from a Latin letter or digit, so `בPARMLIB` holds the word `PARMLIB`.
+
+A change here costs a new index; [dense reuse](#dense-reuse) then saves the dense vectors.
 
 ## 8. Qdrant load (`qdrant_io.py`)
 
@@ -1132,8 +535,9 @@ of the heading the weight they would have in a passage that holds nothing else.
 **`access_label`** is one label per document, stored so that a later release can limit documents per
 group without a rebuild. **It protects nothing: no search, answer, page read or listing looks at it.
 Keep restricted documents out of the corpus.** The file `access-labels.conf` in the corpus root
-names folders ([how to write it](install_and_ops.md#adding-documents)); the deepest listed one
-decides, and a document under none has `everyone`.
+lists folders under a line `[label]`, 1 to 32 characters of `a-z`, `0-9` and `-`
+([example](install_and_ops.md#adding-documents)). The deepest listed folder decides, and a document
+under none has `everyone`.
 
 - A changed label is not a changed document: it is no input of an id, an embedded text, a digest or
   a fingerprint. The next ordinary run sets it in a copy of the serving generation, never in place,
@@ -1532,7 +936,8 @@ collection goes last, so that `list` still names what is left.
 <a id="data-disposal"></a>
 **`dispose --build-id <uuid>`** deletes the data of one superseded build: data collection, data
 alias, data snapshots. Its control collection, control alias and a tombstone stay; they keep the
-name taken and tell readers that the build is gone.
+name taken and tell readers that the build is gone. The tombstone says who disposed of it, when, and
+the ticket (`list --format json` shows it).
 
 - It refuses the serving build, the newest kept ones and any that the state file names. Each kept
   build must still match its content seal, or it would be no way back.
@@ -1590,10 +995,11 @@ with exit 1, and nothing is switched.
 | `DocumentTooLarge`: `text_bytes`, `text_line_chars` | A text document over `ingest_max_text_bytes` (8,388,608), or a line over `ingest_max_text_line_chars` (16,384), which would become one oversized embedding input |
 | `EmbedInputTooLarge` | A passage over `EMBED_MAX_INPUT_CHARS` ([section 7](#7-embeddings-embedpy)) |
 | `empty` | No text was found, as in a scan without recognised text |
+| `text_doc_id_refused`, `text_not_utf8`, `text_heading_skipped` | Only [text documents](#text-documents-text_docpy); the message says what to change |
 
-[Reading problems](#1-discovery-and-vendor-inference-walkpy) and [text
-documents](#text-documents-text_docpy) have their own codes. When the run was also changing the
-representation, the contract stays pending and only `--reingest` goes on with it.
+[Files that cannot be read](#1-discovery-and-vendor-inference-walkpy) have their own codes. When the
+run was also changing the representation, the contract stays pending and only `--reingest` goes on
+with it.
 
 ### Workers, exit code and logs
 
@@ -1660,7 +1066,7 @@ embedding endpoint is the limit. `dense_requests` counts its answers.
 | `identity` | Resolves every document id, refuses collisions | Documents opened |
 | `resolve` | Lock, serving generation, state file, removals, early refusal | Files opened for the early refusal |
 | `dense_reuse` | A new reuse build: the two start checks | Endpoint speed; `INGEST_DENSE_REUSE` |
-| `copy` | Prepares the new generation; `mode` is `cloned`, `uncopied`, `fresh`, `reused`, `repaired` or `sealed` | Points × vector size; `INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`, `INGEST_COPY_SERVER_SIDE`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS` |
+| `copy` | Prepares the new generation. `mode`, also in the line `publish_stage`: `cloned`, `uncopied`, `fresh` (nothing served before), `reused` (a recorded build), `repaired` (an interrupted copy) or `sealed` | Points × vector size; `INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`, `INGEST_COPY_SERVER_SIDE`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS` |
 | `carry_seal` | Compares the copy with the serving seal; decides carry | Points × vector size; `INGEST_SEAL_READERS`, `INGEST_UNCOMPRESSED_READS` |
 | `preflight` | Collections, rules and representation checks | — |
 | `plan` | Skip, carry or embed, per document | Documents, one payload pass |
