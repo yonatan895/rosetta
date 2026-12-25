@@ -7,11 +7,14 @@ Dynamic dispatch is the known gap; CI's unit lane is the backstop.
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
+import gc
 import posixpath
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,8 +60,35 @@ def is_test_module(path: str) -> bool:
 class Graph:
     paths: dict[str, str]                  # module name -> repo path
     importers: dict[str, frozenset[str]]   # module name -> internal modules importing it
-    strings: dict[str, tuple[str, ...]]    # module name -> its string literals
+    strings: dict[str, str]                # module name -> its string literals, joined by newlines
     evidence: dict[str, frozenset[str]]    # boundary path -> context-map evidence test paths
+    # Answers kept for the next changed path: a widely imported module asks for most of them.
+    _closures: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict, repr=False, compare=False)
+    _naming: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict, repr=False, compare=False)
+
+    def closure(self, module: str) -> frozenset[str]:
+        """The module and every internal module whose imports reach it."""
+        if module not in self._closures:
+            seen, stack = {module}, [module]
+            while stack:
+                for importer in self.importers.get(stack.pop(), ()):
+                    if importer not in seen:
+                        seen.add(importer)
+                        stack.append(importer)
+            self._closures[module] = frozenset(seen)
+        return self._closures[module]
+
+    def naming(self, path: str) -> frozenset[str]:
+        """Modules with a string literal that names the file."""
+        if path not in self._naming:
+            words = [(word, re.compile(r'(?<![\w.-])' + re.escape(word) + r'(?![\w])')) for word in _words(path)]
+            self._naming[path] = frozenset(
+                module for module, text in self.strings.items()
+                if any(word in text and pattern.search(text) for word, pattern in words))
+        return self._naming[path]
+
+    def tests_of(self, modules: Iterable[str]) -> set[str]:
+        return {self.paths[m] for m in modules if m in self.paths and is_test_module(self.paths[m])}
 
 
 def _imports(name: str, is_package: bool, nodes: list[ast.AST]) -> set[str]:
@@ -102,10 +132,23 @@ def _context_evidence(root: Path) -> dict[str, frozenset[str]]:
     return {k: frozenset(v) for k, v in mapping.items()}
 
 
+@contextlib.contextmanager
+def uncollected() -> Iterator[None]:
+    """No garbage collection meanwhile: syntax trees are millions of live objects, which it only rescans."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
+@uncollected()
 def build_graph(root: Path = ROOT) -> Graph:
     paths: dict[str, str] = {}
     importers: dict[str, set[str]] = defaultdict(set)
-    strings: dict[str, tuple[str, ...]] = {}
+    strings: dict[str, str] = {}
     for tree_dir in SOURCE_TREES:
         for file in sorted((root / tree_dir).rglob('*.py')):
             rel = file.relative_to(root).as_posix()
@@ -122,28 +165,13 @@ def build_graph(root: Path = ROOT) -> Graph:
             nodes = list(ast.walk(tree))
             for target in _imports(name, file.name == '__init__.py', nodes):
                 importers[target].add(name)
-            strings[name] = tuple(sorted({n.value for n in nodes
-                                          if isinstance(n, ast.Constant) and isinstance(n.value, str)}))
+            strings[name] = '\n'.join(sorted({n.value for n in nodes
+                                              if isinstance(n, ast.Constant) and isinstance(n.value, str)}))
     return Graph(paths, {k: frozenset(v) for k, v in importers.items()}, strings, _context_evidence(root))
 
 
-def _closure(graph: Graph, starts: set[str]) -> set[str]:
-    seen, stack = set(starts), list(starts)
-    while stack:
-        for importer in graph.importers.get(stack.pop(), ()):
-            if importer not in seen:
-                seen.add(importer)
-                stack.append(importer)
-    return seen
-
-
-def importing_tests(graph: Graph, module: str) -> set[str]:
-    """Test module paths whose import closure reaches `module` (no string references)."""
-    return {graph.paths[m] for m in _closure(graph, {module})
-            if m in graph.paths and is_test_module(graph.paths[m])}
-
-
-def _tokens(path: str) -> list[re.Pattern[str]]:
+def _words(path: str) -> list[str]:
+    """The names a literal can call the file by: its path, its module, its base name where that is telling."""
     words = [path]
     name = module_name(path)
     if name:
@@ -151,20 +179,18 @@ def _tokens(path: str) -> list[re.Pattern[str]]:
     base = PurePosixPath(path).name
     if (path.startswith('scripts/') or not path.endswith('.py')) and base != '__init__.py':
         words.append(base)
-    return [re.compile(r'(?<![\w.-])' + re.escape(word) + r'(?![\w])') for word in words]
+    return words
 
 
 def tests_for(graph: Graph, path: str) -> set[str]:
     """Test module paths that exercise `path` under the static rules."""
     name = module_name(path)
-    affected = _closure(graph, {name}) if name else set()
-    files = {path} | {graph.paths[m] for m in affected if m in graph.paths}
-    patterns = [p for file in sorted(files) for p in _tokens(file)]
-    referencing = {m for m, literals in graph.strings.items()
-                   if any(p.search(s) for s in literals for p in patterns)}
-    modules = affected | _closure(graph, referencing)
-    found = {graph.paths[m] for m in modules if m in graph.paths and is_test_module(graph.paths[m])}
-    return found | set(graph.evidence.get(path, ()))
+    affected = graph.closure(name) if name else frozenset()
+    modules = set(affected)
+    for file in {path, *(graph.paths[m] for m in affected if m in graph.paths)}:
+        for module in graph.naming(file):
+            modules |= graph.closure(module)
+    return graph.tests_of(modules) | graph.evidence.get(path, frozenset())
 
 
 @dataclasses.dataclass(frozen=True)
