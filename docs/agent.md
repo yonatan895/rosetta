@@ -3102,49 +3102,78 @@ is unchanged, and a request carrying no `state_of_play` never reads either key.
 <a id="chat-auto-compact"></a>
 ## Chat auto-compact
 
-`CHAT_COMPACT_AT_TOKENS` (32,000 to 1,000,000; unset: off), a [site tunable](deploy.md#site-tunables)
-of the agent that the chart also gives the docs Pipe, keeps a chat whole until an answer's prompt,
-without the text of its live reads, reaches that many tokens. The model then summarises the older part, after that answer and in the same
-request; later turns are built from the summary and the newest messages word for word. Owners:
-`src/rosetta/agent/chat_compact.py` (texts, block, plan, calls), `src/rosetta/agent/read_findings.py`
-(answers that used a live read), `app._compaction_due` (the count), `app._summary_frames` (stream),
-`docs_pipe.py` (the browser's side). Unset, prompts, requests, responses and frames are those of a
-release without the key.
+With `CHAT_COMPACT_AT_TOKENS` (off; a [site tunable](deploy.md#site-tunables)) a chat is sent whole until it
+reaches that many tokens. The model then summarises the older part, after its answer and in the same request. Later turns are
+built from the summary and the newest messages word for word. The agent's side is `agent/chat_compact.py`, the browser's
+`docs_pipe.py`.
 
-| Concern | Behaviour |
+**What the setting changes at once**
+
+- `CHAT_MAX_TURNS` and `CHAT_MAX_PRIOR_TURN_CHARS` have no effect.
+- The size guard of a chat is 8 characters for each token of the largest threshold, if that is more than `CHAT_MAX_BODY_CHARS`.
+  One message alone keeps the normal limit.
+- The threshold, the output reserve, the larger thinking reserve and 128 must fit `LLM_MAX_MODEL_LEN` together. Else
+  `airgap:validate` and the agent's start refuse, with the highest value that fits.
+- Each of [several models](#served-models) has a threshold of its own, `compact_at`. A model without one gets the capped history.
+
+**When a summary is written.** After an answer whose prompt reached the threshold, or from which older messages had to be left out.
+The text of this turn's live reads does not count, because it is not sent again. Where the model server gives no count, a safe upper
+bound takes its place, so the chat is summarised earlier.
+
+**What stays word for word:** the question, its answer, and the newest whole exchanges up to an eighth of the threshold. All before
+that is covered by the summary.
+
+**The summary block** ends the answer that it was written after. The agent stores nothing: the chat itself holds the block.
+
+- It is a folded `<details>` block, headed "Earlier messages in this chat were summarised to make room. The newest messages are kept
+  word for word." Its last line is `covers=<messages> kept=<messages> check=<sha256> at=<threshold>`.
+- The Pipe compares the digest with the messages of the chat and sends the block in their place. After an edit of a covered
+  message or of the block it sends the whole chat. A client that sends whole chats gets the same check from the agent.
+- Below the model's text, code adds the manual pages that earlier answers cited (40), the names of live reads (24) and up to
+  2,000 characters of identifiers and data set names. [limits.yaml](deploy.md#limits-file) can raise the first and the last.
+- Passwords that a word on their line announces become `(credential removed)`. One that nothing announces can stay.
+- The block is text from the client. It enters the prompt as data, at most a quarter of the threshold long, and never as an
+  excerpt: a page that only the summary names cannot be cited.
+
+**Live reads in a summary.** What an answer concluded from a live read is kept under "Findings", with the name and time of the read.
+
+- Copied log, JCL or table lines are replaced by their number. This limits size and age and is no protection of secrets: a few
+  copied lines, or copied text in sentences, still pass.
+- Code does not know which read a finding belongs to. When it cannot tell, it writes
+  `(a live read, which one and when is not known)` rather than a wrong time.
+- The model is told that a finding is neither the present state nor evidence. A state of play never reads a summary.
+
+**In the next prompt** the excerpts come before older messages, and the summary gets what they leave, or half of the room if that is
+more. No question is refused that would be answered with the setting off.
+
+- When the summary had to be shortened, the answer ends with
+  `[The whole summary of the earlier chat did not fit beside this question, so the answer may miss something said earlier.]`
+- `turns_omitted` in the final response is the number of older exchanges that were left out. The Pipe then says "Earlier messages in
+  this chat were not sent".
+
+**Time and place**
+
+| Answer | The summary |
 |---|---|
-| What the key replaces | While set: every earlier message is offered to the prompt whole (`chat_max_turns` and `chat_max_prior_turn_chars` have no effect); the chat's request-size guard is `max(chat_max_body_chars, 8 x threshold)` characters, on the agent (`Settings.chat_body_limit`) and in the Pipe (`chat_limits`), with the largest threshold of all [served models](#served-models) that have one, and one message alone keeps `chat_max_body_chars` and the valve |
-| Which thresholds fit | A turn without a live read sends all that the threshold counts, so the threshold itself must fit. Threshold + `LLM_RESERVED_OUTPUT_TOKENS` + the larger thinking reserve + 128 must not exceed `LLM_MAX_MODEL_LEN`: refused by `airgap:validate`, the values mapper, `airgap:config` and at start-up; the operator checks name the highest value that fits. With the default reserves that is 251,264 in a 262,144-token window (so 235,000 fits) and 989,120 in 1,000,000. Larger reserves lower it: 16,384 and 32,768 leave 212,864 of 262,144. `LLM_ANSWER_OUTPUT_CEILING` is not counted: near the threshold the room it can use is what the prompt leaves. A turn with live reads can send more than the threshold: its prompt is fitted to the window as any other, and messages left out there make a summary due |
-| When it is due | After an answer whose prompt, without the text of this turn's live reads, reached the threshold, or from which older messages had to be left out, whatever its size. The size is the prompt count the model server reported with that answer (without one, the prompt builder's) less the reads' share of it. That share is priced here, as the smaller of two ratios of reads to prompt: by the ordinary estimate and by the upper bound (`answer._least_share`). No `/tokenize` call is needed for the decision, and no prompt is fitted by it |
-| What is counted | What the next question sends again: the system text, the chat and the question. The excerpts count as well, although they are not sent again, because the next question brings about as many of its own. A live read comes with the turn that asked for it only. The answer just written is counted from the next answer on |
-| A prompt no server counted | While `/tokenize` fails or is paused, the prompt is held to the local upper bound (`user_message.uncounted_prompt_tokens`: the bound of the text and of its NFC form, plus 2%), which is well above the real count of ordinary text. Older messages that do not fit under it are left out and the chat is compacted at once, so such a chat is compacted earlier. The summary then stands in the chat, so a count that works again changes nothing back |
-| The endpoint refuses the prompt | Any HTTP 400 on the answer call, before any text: the prompt is built again with only the last exchange before the question, in its [short form](#earlier-messages) and without a summary, and asked once more; then the chat is compacted. When that leaves nothing out, the refusal stays `upstream_error` |
-| What gives way | No question that is answered with the key off is refused with it on. The question and the live reads are cut exactly as with the key off. The excerpts are placed before older messages: beyond the last exchange, the chat gets what they leave, oldest out first. What the question, the reads and the [short form](#earlier-messages) of the last exchange leave, priced by the upper bound, is shared so: the last exchange grows, to at most an eighth of the threshold a message, only in what the excerpts and the summary leave. The summary gets what the excerpts leave, or half when that is more, so a full prompt can still hold fewer excerpts than with the key off. The summary is shortened at a line end, its carried names and pages first, or left out for that turn, and a prompt that still does not fit is built as with the key off. When some of the model's own summary text was left out, the shown answer ends with one fixed line (`SUMMARY_CUT_LINE`), after the text and before its citations list; it is no part of the parsed answer or the feedback record, and is taken out of the messages a client sends back |
-| What stays word for word | The question, its answer and the newest whole exchanges before them that together price under an eighth of the threshold. The rest is covered; under an eighth to cover, nothing is done. The next prompt is therefore at most about three eighths of the threshold (the summary at most a quarter), plus the last question and answer and the excerpts |
-| The calls | A chat without a live read is asked with the prompt it always had; one with a read with that prompt and a heading for findings (`SYSTEM_PROMPT_FINDINGS`). Reasoning model at the lowest effort `LLM_REASONING_EFFORTS` offers (`reasoning_depth_effort`), temperature 0, no tools, cap 4,096 tokens for the text plus the larger thinking reserve. A covered part larger than the window less that cap is sent oldest first in several calls, each with the summary so far. The [turn record](#turn-record) kind is `chat_compact` |
-| A reply cut by the length limit | It lacks its last headings, so it is never taken as complete. It is asked for once more with twice the cap, as far as the window has room, when more time is left than the first call took. A reply still cut is used up to its last full line, no further part is asked for, and the newest messages it was given stay word for word instead of being covered: the last exchange and those before it under an eighth of the threshold. The log line then has `error: SummaryCut` |
-| What code adds | Under the model's text, carried from summary to summary: manual pages that earlier answers cited (40, newest kept), live reads by name (24, newest kept), and up to 2,000 characters of identifiers and data set names; at a site with several z/OS systems, before these, the system that the covered user messages named last ([several z/OS systems](#several-zos-systems)). Those names help the model and guarantee nothing: they are the ones people and answers used in their own sentences or in a message of up to three lines, used in most messages first, then the newest; a name that stands only in a pasted log is not in the list, nor is one that no pattern reads. A name that stands as a password is left out everywhere, one in a logon position is not counted there (`chat_compact._names`); a password that the chat repeats without saying so can still pass. In the model's own text a password is replaced by `(credential removed)` and its line stays, before the summary is stored and again whenever a stored one is read (`without_credentials`; the exact name of a live read of this chat stays, as does a time, and what stands as a password around it goes; a name that is no read of the messages sent or of the carried list, nor, while the next summary is written, one that a finding of the stored summary ends with in brackets, is screened like any other word): the value of a password operand, the second half of a user and password pair on a logon line (`LOGON user/password`, `DATA('user/password')`), and in a sentence about a password or in a logon block a value that looks like one. Operands that ordinary statements have too count only when the value or the line shows a credential: `KEY=` and `TOKEN=` with the shape of a key or token, `PS=` on a sign-on line. One that nothing before it announces, or a plain word in the middle of a sentence, stays. The search anchor of a follow-up reads the kept messages; [earlier reads](#tool-directed-research) also reads the carried names |
-| Where it lives | In the chat: the block ends the answer, folded under one line, after the answer reference. The agent stores nothing. Its last line holds how many messages it covers, a digest of them and the threshold it was written for. The Pipe checks the digest, sends the block and the messages after it, and sends the whole chat when it does not fit (an earlier message was edited, or the block was). A regenerated answer or a branch uses the newest block that fits its own messages. A client that sends whole chats gets the same check from the agent |
-| Trust | The block is client text. It enters the prompt as framed data in the user message, at most a quarter of the threshold, never as an excerpt or a citation source: a citation only it names does not validate |
-| Findings of live reads | An answer that opens with the agent's own list of reads reaches the summary call as what it concluded, under each read's name and time. Not with it (`read_findings.own_words`): its citations list, every fenced block (to the end when one is not closed), and more than two lines in a row (or 300 characters) that look copied, which become a count of lines with the message ids and abend codes in them. JCL, log and script lines, JSON and `key=value` rows, columns and messages with their id first look copied. The answer's own lists stay: a line that begins with a list mark, a number or bold text, a table row, a name or message id with an explanation, a short line in words; more than 10 such lines in a row that are no sentences are counted too. An inline quotation over 120 characters is replaced by its length, and a password that a word on its line announces by a mark. Losing a conclusion is worse than letting a copied line through, so the rule passes much: one or two copied lines, copied lines that the answer wrote as points or as a table of up to 10 rows, and text of a read repeated in sentences (a comment, a README, a log line in words). It limits size, age and instructions hidden in a read and is no secrecy boundary; the reader and the model hold the whole answer already. Where a marker stands in any other place the whole message is replaced by a fixed line |
-| How a finding stands in a summary | The model writes it under "Findings" and copies the read and its time. Code does not work out which read a finding belongs to. When a summary is written (`read_findings.bound`), a finding in the same words as one in the summary before keeps only the read it had there, and any other finding keeps only a read that the messages just covered used; every other read becomes `(a live read, which one and when is not known)`, and so does a missing one. One exception: with no summary before, exactly one read in the messages covered and a reply that was not cut, a finding that names no source gets that read. So an earlier finding loses its time when the model puts it in other words (the prompt asks to copy it word for word), or when it moves the same words to a newer read. A read whose own time is unknown stands with `time not known`. When a stored summary is read (`read_findings.marked`), no read or time is given or changed; a finding without one gets the open mark. Each finding is one line, so shortening drops whole findings, the oldest first, never corrections or open points. A conclusion that a later message corrected is not kept as a finding: the prompt asks for the correction instead. Not noticed: a read that the model itself puts wrongly (another read of the messages just covered, beside a new finding, or beside an earlier one in other words or with other brackets, also one that had the open mark), a finding under another heading or left out, a correction it misses, and what a person changed in the block. When only the summary block is sent, as the docs Pipe does, a finding about a password whose read is no longer among the 24 listed keeps its source and time, but a part of the read's name that looks like a password becomes `(credential removed)`. The prompt then says that such a line is no present state and no evidence, and that the source has to be read again when it matters |
-| Live reads by name | What a later answer quoted from a read is not taken out, and stays in the same chat. The read's notice line stays in the block with its marker, so the chat stays out of the feedback store, and a state of play still refuses it (the Pipe sends it the messages, never a block) |
-| Stream | After the finish chunk and before `[DONE]`: progress `compacting started`, keepalive comments, one content delta with the block, `compacting done`, whatever `CHAT_STREAM_PROGRESS_ENABLED` says. The answer's own deadline has ended; the summary gets a new one as long. The Pipe shows all of the answer before it waits: the list, the answer reference, the source cards and the verdict. Stop during the wait loses the summary alone; it is then due again after the next answer, and stopping each one repeats that call |
-| Buffered | The summary has the time the request's deadline has left, less 2 s, and is appended to the content. With less than 30 s left it is not started and nothing is said: a later answer writes it |
-| A tool-research turn | While the whole chat still fits its prompt, the operation deadline holds the summary too ([ADR-0017](adr/0017-tool-directed-research.md) D6), and the row above applies. When older messages had to be left out, the summary has the period of an ordinary stream: one more `REQUEST_DEADLINE_S` after the finished answer (300 s, `ANSWER_TIMEOUT_S`, with that deadline off), not the mode's own deadline. So a chat whose turns all end late still gets one. The answer keeps the operation deadline and is sent before that period starts |
-| An agent pod that stops, a connection that ends | The answer is already complete on the page. A stopping pod can still finish the summary within its grace period, which is not sized for it; otherwise the summary alone is lost, and the next answer makes it due again. The keepalive comments keep the Pipe's read limit (`TIMEOUT_S`, for each read) from ending the wait |
-| What it costs others | A summary holds its turn's request slot, for up to one more `REQUEST_DEADLINE_S` on a stream; with `REQUEST_MAX_CONCURRENT` set, other questions queue and then get `503 overloaded`. In the browser the next question of the same chat may wait until the summary ends or is stopped |
-| Failure | A timeout, a model error, or an empty or unusable text (under 40 characters) ends the answer with one line saying so; parts already finished are used. The answer itself is never failed. No new attempt while one of the last three answers carries that line; until then the oldest messages that do not fit are left out |
-| Several models | Each [served model](#served-models) has its own threshold (`compact_at`), on the agent and in the Pipe; one without it is sent the capped history. The model that answers writes the summary, in the slot and with the credential of that request |
-| To a smaller model | A chat that is too long for it is answered from the newest messages that fit; the reader is told (next row) and the chat is compacted after that answer. A summary written for a larger threshold is used: it is cut to a quarter of the smaller one, and kept messages that do not fit are left out |
-| Messages with no room | The final response has `turns_omitted`, the number of older exchanges left out of the prompt, absent when none; the Pipe then shows "Earlier messages in this chat were not sent" |
-| Back to a larger model | A summary written for a smaller threshold is not used while the chat without it stays under the larger one, by the local estimate: that model gets the messages themselves. Beyond it, the newest such summary is used. When the estimate is too low, the two rows above apply |
-| Two requests at once | Each writes its own summary into its own answer. Nothing is shared or locked |
-| Logs | One `chat_compact` line: outcome, number of calls, messages, characters, time, error type and, with a models file, `model_id`. Never chat text |
+| stream | comes after the finish chunk and before `[DONE]`: progress `compacting` started, keepalives, one delta with the block, progress done. The Pipe shows the whole answer before it waits. The summary has a second `REQUEST_DEADLINE_S` |
+| buffered | is added to the text, within the time that the request has left, less 2 seconds. With less than 30 seconds left a later answer writes it |
+| with live tools | shares the turn's deadline while the whole chat still fits; when messages were left out, it has the time of a stream |
 
-The key off again: the blocks are taken out of the messages and the caps above apply. The threshold
-is a size, not a question-level setting: a site evaluation asks short chats that never reach it, so it
-is no `SITE_EVAL_ARMS` key.
+It holds the place of its request meanwhile: with `REQUEST_MAX_CONCURRENT` set, other questions wait and can get `overloaded`. Pressing
+stop, a lost connection or a stopping pod costs the summary alone, and the next answer makes it due again.
+
+**When something fails**
+
+- *The endpoint refuses the prompt* with HTTP 400 before any text: it is asked once more with the last exchange only, and then the
+  chat is summarised.
+- *No usable summary:* the answer stands and ends with "The earlier part of this chat could not be summarised. The chat goes on; when
+  it no longer fits, the oldest messages are left out." While one of the last three answers has this line, no new attempt is made.
+- *A summary cut at the length limit* is asked for once more with twice the cap, then used up to its last whole line.
+- One log line `chat_compact` has outcome, calls, messages, characters, time and error type, never text.
+
+**Changing model or setting.** Under a smaller threshold a summary is cut to a quarter of that, and the newest messages that fit are
+sent. Under a larger one the messages themselves are used while they fit. With the setting off again, blocks are taken out of the
+messages.
 
 <a id="http-model-contract"></a>
 ## HTTP/model fallback and lifecycle policy
