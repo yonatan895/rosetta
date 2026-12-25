@@ -146,8 +146,8 @@ def format_openai_chunk(
 # and a source read; and the summary of a chat's older part after an answer (chat auto-compact).
 # None of these changes anything outside. A step that does needs a kind of its own, sent before the step
 # starts and on every entry: the docs Pipe may ask a question again whose connection broke, but never past a
-# kind that is not in its REPEATABLE_STEPS (docs/agent.md#asking-once-more).
-PROGRESS_KINDS = ("search", "planning", "answering", "read", "compacting")
+# kind that is not in its REPEATABLE_STEPS (docs/agent.md#asking-once-more). `job` is one: an order for a job (ADR-0027).
+PROGRESS_KINDS = ("search", "planning", "answering", "read", "compacting", "job")
 PROGRESS_STATES = ("started", "done")
 
 

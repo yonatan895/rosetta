@@ -38,6 +38,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"rosetta.zos_jobs" = ["templates/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -m 'not integration'"
@@ -177,6 +180,17 @@ module = [
     "rosetta.tools.docx_unify.numbering",
     "rosetta.tools.docx_unify.structure",
     "rosetta.tools.docx_unify.unified",
+    "rosetta.zos_jobs",
+    "rosetta.zos_jobs.joblog",
+    "rosetta.zos_jobs.jobstatement",
+    "rosetta.zos_jobs.messages",
+    "rosetta.zos_jobs.reports",
+    "rosetta.zos_jobs.results",
+    "rosetta.zos_jobs.service",
+    "rosetta.zos_jobs.session",
+    "rosetta.zos_jobs.system",
+    "rosetta.zos_jobs.templates",
+    "rosetta.zos_jobs.texts",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

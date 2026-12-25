@@ -327,9 +327,22 @@ src/rosetta/
     dataset_lines.py  # dataset_lines: the lines of one data set that hold a text, from a stream with a ceiling
     directory.py      # DirectoryBackend types and DIR listing parsers (member_list, dataset_list, dataset attributes)
     ftp_backend.py    # Default FTP/FTPS ZosBackend implementation (TYPE A, SITE pins, passive mode, name forms, FtpDirectory)
+    zosmf_backend.py  # z/OSMF ZosBackend implementation (HTTPS, one logon under the shared breaker, never a recall)
+    zosmf_probe.py    # Read-only site check of the z/OSMF connection
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery
     site_probe.py     # Read-only D8 FTP site probe
     mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)
+  zos_jobs/           # Assemble and disassemble on a test system (ADR-0027): the route /jobs of a connector, off by default
+    service.py        # One job's life, cleaning and limits, the self-test, the finished JCL without a submit
+    reports.py        # The states, reasons and reports a call returns
+    results.py        # What an ended job left, in data sets or on the spool, and what that says
+    session.py        # The user's FTP session: write, read back, submit once, read, delete (reads through mcp/ftp_backend.py)
+    system.py         # One system's parameter object; the z/OS user, held by one process with its count of refused logons
+    jobstatement.py   # The site's own JOB statement: its two places and its form
+    templates.py      # The fixed steps in templates/ and the form of every value that goes into them
+    joblog.py         # The return code or abnormal end of each step, from the job's log
+    messages.py       # The assembler's diagnostics on the user's own line numbers
+    texts.py          # The sentence a person reads for each outcome
   config.py           # Pydantic Settings & environment validation
   logs.py             # One-JSON-object-per-line logging
   manifest.py         # Run manifests (unreachable Qdrant version is unknown, never the pin)

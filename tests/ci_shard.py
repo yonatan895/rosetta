@@ -1,6 +1,7 @@
 """Opt-in, dependency-free partition of pytest's selected items."""
 
 import base64
+import faulthandler
 import importlib.metadata
 import inspect
 import json
@@ -13,11 +14,17 @@ from pathlib import Path
 import pytest
 from scripts.unit_evidence import POLICY, input_hashes, rule_record, select_nodes
 
+# A test that runs so long hangs. It ends its process, with its name and every stack in the log. Before, the
+# whole job ran into its own limit, and GitHub keeps no log of a job that ends like that.
+TEST_LIMIT_S = 240
+
 
 def pytest_addoption(parser):
     parser.addoption('--unit-evidence')
     parser.addoption('--unit-phase', choices=('collect', 'execute'))
     parser.addoption('--unit-shards', type=int, choices=(2, 4, 8), default=2)
+    parser.addoption('--unit-part', type=int, default=1, help='This process of those that share one shard.')
+    parser.addoption('--unit-parts', type=int, default=1)
     parser.addoption('--unit-durations', default=None,
                      help='Repo-relative durations file: balance shards by recorded test time.')
     parser.addoption(
@@ -37,13 +44,21 @@ def pytest_collection_modifyitems(config, items):
     shards = config.getoption('--unit-shards')
     if shard > shards:
         raise pytest.UsageError('unit shard exceeds the configured shard count')
-    selected_ids = set(select_nodes([item.nodeid for item in ordered], shard, shards,
-                                    durations_text(config)))
+    selected_ids = set(own_nodes(config, [item.nodeid for item in ordered], durations_text(config)))
     selected = [item for item in ordered if item.nodeid in selected_ids]
     assert len(selected) == len(selected_ids)
     deselected = [item for item in ordered if item.nodeid not in selected_ids]
     config.hook.pytest_deselected(items=deselected)
     items[:] = selected
+
+
+def own_nodes(config, nodes, durations):
+    """The tests of this process: its part of its shard."""
+    option = config.getoption
+    if not 1 <= option('--unit-part') <= option('--unit-parts'):
+        raise pytest.UsageError('unit part exceeds the configured parts')
+    of_shard = select_nodes(nodes, option('--unit-shard'), option('--unit-shards'), durations)
+    return select_nodes(of_shard, option('--unit-part'), option('--unit-parts'), durations)
 
 
 def durations_text(config):
@@ -71,11 +86,14 @@ class UnitCoverage:
         self.phase = config.getoption('--unit-phase')
         self.shard = config.getoption('--unit-shard')
         self.shards = config.getoption('--unit-shards')
+        self.part, self.parts = config.getoption('--unit-part'), config.getoption('--unit-parts')
+        self.now = self.output.with_suffix('.now')
+        self.stderr = os.dup(2)  # pytest catches descriptor 2 while a test runs
         self.executed = []
         self.record = None
         self.durations = durations_text(config)
         if (self.output.exists() or self.phase is None or self.shard is None
-                or not 1 <= self.shard <= self.shards):
+                or not 1 <= self.shard <= self.shards or not 1 <= self.part <= self.parts):
             raise pytest.UsageError('native unit coverage needs fresh output and explicit phase/shard')
         if os.environ.get('PYTEST_ADDOPTS') or os.environ.get('PYTEST_PLUGINS'):
             raise pytest.UsageError('ambient pytest selection/plugins are not native evidence')
@@ -126,8 +144,7 @@ class UnitCoverage:
         if before != after or len({node for node, _ in before}) != len(before) or plugins != self.plugins():
             raise pytest.UsageError('collection hook removed, duplicated or changed required items')
         eligible = [node for node, integration in before if not integration]
-        selected = eligible if self.phase == 'collect' else select_nodes(
-            eligible, self.shard, self.shards, self.durations)
+        selected = eligible if self.phase == 'collect' else own_nodes(self.config, eligible, self.durations)
         self.record = {'phase': self.phase, 'inputs': self.inputs, 'policy': self.policy, 'versions': self.versions,
                        'plugins': plugins, 'all': [node for node, _ in before], 'eligible': eligible,
                        'integration': [node for node, integration in before if integration], 'selected': selected}
@@ -145,6 +162,15 @@ class UnitCoverage:
             return  # Preserve the original collection error.
         if [item.nodeid for item in session.items] != self.record['selected']:
             raise pytest.UsageError('final unit collection differs from required selection')
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_protocol(self, item):
+        self.now.write_text(item.nodeid, encoding='utf-8', errors='backslashreplace')
+        faulthandler.dump_traceback_later(TEST_LIMIT_S, exit=True, file=self.stderr)
+        try:
+            return (yield)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
 
     def pytest_runtest_logreport(self, report):
         # Passing subtests contribute to their parent's one JUnit testcase.

@@ -40,6 +40,8 @@ _NAME_ARGUMENT: Final[Mapping[str, str]] = MappingProxyType(
 _CONTENT_TOOLS: Final = ("dataset_read", LINES_TOOL)
 # The codes that say that a name is not there for this reader, after which its kind is looked for further on.
 _MISSES: Final = frozenset({"denied", "not_found", "not_readable"})
+# The bridge's word for a library that was read without a member.
+IS_LIBRARY: Final = "is_library"
 # Names one prompt shows, close names one line gives, corrections of one turn (a step that made no
 # call, or a request refused before anything was sent) and correction lines one prompt holds.
 NAMES_SHOWN_MAX: Final = 8
@@ -119,9 +121,11 @@ CORRECTIONS_HEADING: Final = "Requests that brought nothing, and what to do next
 CLOSE: Final = " Close names the site gives: {names}."
 CLOSE_TOGETHER: Final = " They can be read in one step."
 NONE_CLOSE: Final = " The site gives no close name that is left to try."
+_NAME_A_MEMBER: Final = "this is a library: name one member of it, as LIBRARY(MEMBER)."
 READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "denied": "not on the site's list of readable names; asking again does not change that.",
-    "library": "this is a library: name one member of it, as LIBRARY(MEMBER).",
+    "library": _NAME_A_MEMBER,  # by the site's names
+    IS_LIBRARY: _NAME_A_MEMBER,  # by the data set's own entry
     "invalid_request": "the form of the name was refused before any read.",
     "not_found": "the name was not found or may not be read; z/OS did not say which.",
     "not_readable": (
@@ -875,7 +879,9 @@ class Guidance:
             text = self._read_text(obs)
             if not text:
                 continue
-            if obs.code == NOT_IN_CODE_PAGE:  # the name was not at fault
+            if obs.code in (NOT_IN_CODE_PAGE, IS_LIBRARY):  # the name was not at fault
+                if obs.code == IS_LIBRARY and self._listing:
+                    text += REFUSAL_TEXTS["wildcard_list"]
                 lines.append(f"- {obs.target}: {text}")
                 continue
             following = "" if held else self._next(obs, tried)

@@ -103,13 +103,15 @@ SIGNING_CLOSURE = (
     'src/rosetta/gateways/config_file.py', 'src/rosetta/gateways/smf_templates.json', 'src/rosetta/gateways/splunk_catalogue.py',
     'src/rosetta/gateways/splunk_file.py',
     'src/rosetta/levels.py', 'src/rosetta/limits.py', 'src/rosetta/site_map.py',
+    'src/rosetta/zos_jobs/form.py', 'src/rosetta/zos_jobs/jobstatement.py',
 )
 # Same-name package or module forms in the closure's sys.path dirs could load instead of the
 # reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).
-SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap', 'src/rosetta', 'src/rosetta/gateways')
+SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap', 'src/rosetta', 'src/rosetta/gateways',
+                       'src/rosetta/zos_jobs')
 SIGNING_IMPORT_NAMES = (
-    'allowlist', 'charts_image', 'check_app_ownership', 'config_file', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
-    'image_manifest',
+    'allowlist', 'charts_image', 'check_app_ownership', 'config_file', 'dependency_lock', 'devkit_key', 'form', 'image_inventory', 'image_layers',
+    'image_manifest', 'jobstatement',
     'levels', 'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'release_facts', 'scripts', 'sign_vault',
     'splunk_catalogue', 'splunk_file', 'systems_file', 'tunables',
 )

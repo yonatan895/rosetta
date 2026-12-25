@@ -26,7 +26,7 @@ from opentelemetry import trace
 from rosetta import call_parts, zos_lines
 from rosetta import tracing as tracing_mod
 from rosetta.mcp import bridge
-from rosetta.mcp.backend import ZosBackend, ZosBackendError
+from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
 
@@ -128,7 +128,7 @@ def _open_backend(config: bridge.FTPConfig, connect: ConnectFn) -> ZosBackend:
     when needed (so non-FTP backends never import ``ftplib``)."""
     try:
         handle = connect(config)
-    except ZosBackendError:
+    except (ZosBackendError, bridge._LogonBreakerOpen):
         raise
     except Exception as exc:
         if "ftplib" in sys.modules:
@@ -266,9 +266,10 @@ def _read_in_session(
 ) -> dict:
     """Open one session, run the tool in it and end it with QUIT."""
     # Only session setup (connect + logon) holds a breaker slot; the read
-    # below runs outside it, so concurrent reads stay concurrent.
+    # below runs outside it, so concurrent reads stay concurrent. Over z/OSMF most sessions log on to
+    # nothing, and one that does takes the slot itself: a slot without a logon would clear the count.
     try:
-        if breaker is None:
+        if breaker is None or config.backend == ZOSMF:
             with call_parts.during("session"):
                 backend = _open_backend(config, connect)
         else:
@@ -535,6 +536,7 @@ def handle_request(
                         session_call=session_call, deadline=deadline, caller=_caller(params),
                         system=_system(params),
                     )
+                    result = bridge.in_words_of(config, result)
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
             span.set_attributes(
@@ -618,11 +620,13 @@ def create_app(
     *,
     auth_token: str | None = None,
     breaker: LogonBreaker | None = None,
+    jobs: str | None = None,
 ) -> FastAPI:
     """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp, run in a worker thread.
     With `auth_token`, constant-time bearer auth on every path but `GET /healthz` and
     `GET /readyz`, which answers 503 while logons are stopped, so the pod shows it;
-    `POST /admin/reset-logon-breaker` lets logons start again."""
+    `POST /admin/reset-logon-breaker` lets logons start again. `jobs`, a system's jobs block, adds
+    the route of the job library (ADR-0027); without it that library is not even loaded."""
     expected_auth: bytes | None = None
     if auth_token is not None:
         if not auth_token.strip():
@@ -719,4 +723,10 @@ def create_app(
             return JSONResponse({}, status_code=202)
         return JSONResponse(reply)
 
+    if jobs is not None:
+        if expected_auth is None:
+            raise ValueError("jobs need the bearer token")
+        from rosetta.zos_jobs.endpoint import mount
+
+        mount(app, config, active_breaker, sessions, jobs)
     return app

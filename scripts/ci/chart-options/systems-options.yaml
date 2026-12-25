@@ -1,16 +1,33 @@
 # The systems file of the option set that names ZOS_SYSTEMS_FILE. Its site map states the default system.
 connectors:
   prod:
-    systems: [SYSA, SYSB]
+    systems: [SYSA]
     groups: [staff, docs-admins]
     user_secret: zos-user-prod
     token_secret: zos-token-prod
     ftp: {host: sysa.example.invalid, host_ip: 192.0.2.34, passive_ports: 50000-50100, transport: ftps, ca_file: scripts/ci/chart-options/ca.pem}
     hints:
       - {name: OPS.SHARED.PROCLIB, says: "shared with SYST, prefer the libraries of SYSA"}
+  mf:
+    systems: [SYSB]
+    groups: [docs-admins]
+    user_secret: zos-user-mf
+    token_secret: zos-token-mf
+    connection: zosmf
+    zosmf: {host: sysb.example.invalid, host_ip: 192.0.2.36, port: 10443, ca_file: scripts/ci/chart-options/ca.pem, code_page: IBM-1047}
   test:
     systems: [SYST]
     groups: [testers, docs-admins]
     user_secret: zos-user-test
     token_secret: zos-token-test
     ftp: {host: 192.0.2.35, passive_ports: 50000-50100, transport: plain, plain_accepted: true}
+    jobs:
+      enabled: true
+      groups: [testers]
+      results: spool
+      prefix: DEMO.$WORK
+      volume: WORK01
+      job_prefix: DEM$
+      job_card: |
+        //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X
+      volume_hints: {SHR001: shared with SYSA}

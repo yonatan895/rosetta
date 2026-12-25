@@ -57,6 +57,7 @@ from rosetta.agent.answer_tools import (
     _neutralize,
     _Read,
     _usable_hits,
+    as_search,
     dataset_named,
     held_text,
     job_named,
@@ -441,8 +442,9 @@ class _Round:
                 return "invalid_arguments"
         checked = validated_target(action, self.catalogue, self.splunk_offers, self.gitlab_schemas)
         if isinstance(checked, str):
-            if action.tool == SPLUNK_TOOL and checked == "invalid_arguments":
-                self.site_lines.brings_back(action.args)
+            meant = as_search(action, self.splunk_offers)
+            if meant.tool == SPLUNK_TOOL and checked == "invalid_arguments":
+                self.site_lines.brings_back(meant.args)
             return checked
         tool, target = checked
         if self._refused_call(tool):

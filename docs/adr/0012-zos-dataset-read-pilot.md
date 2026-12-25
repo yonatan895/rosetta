@@ -1084,7 +1084,8 @@ above with no open point remaining. The maintainer accepted this record on
      conflict; a hint of the site changes what the model is told and refuses no call.** An entry takes no list of names, and the lists stay for sites with the single keys.
      Ours remain: which user groups may use a connector, one process for each password, the stop after a refused logon, and the form of names, sizes, times and counts.
   3. **One entry may name several systems** when they share a catalog and security database. A system stands in one entry. With a site map, its names are the only list of systems.
-  4. **The connector only reads.** That is the bridge's code (D1, G3) and no setting. An entry with `jobs` is refused.
+  4. **The connector's tools only read.** That is the bridge's code (D1, G3) and no setting. An entry with `jobs` gets a second route beside them, which the
+     tools cannot reach; its user then needs more than read ([ADR-0027](0027-jobs-on-a-test-system.md)).
   5. **Every name carries its system** from the check of a request to the audit line, in one string (`SYSA:SYS1.PARMLIB(IEASYS00)`). A result
      holds for that system; "not found" is said of that system only.
   6. **The call names its system, and the connector checks it.** A call for a system that it does not speak for is refused before any logon.
@@ -1117,3 +1118,62 @@ above with no open point remaining. The maintainer accepted this record on
   *the count of refused logons on a volume* (one more thing to lose, and a corrected password would need a second step).
 - **Owners:** `scripts/airgap/systems_file.py` (file), `scripts/airgap/logon_stops.py` (check before a deploy), `src/rosetta/zos_systems.py` (choice),
   `agent/zowe_mcp.py` (`SystemsZoweMCP`), `mcp/server.py` (the connector's check); [deploy](../deploy.md#systems-file) (procedure).
+
+## Amendment (proposed 2026-12-24): reading over z/OSMF
+
+- **Status:** accepted by the maintainer 2026-12-25. It amends D4, D5, D8 and D9. What is built is off: an entry of the systems file without `connection: zosmf` renders, sends and says
+  what it did, byte for byte.
+- **Context.** FTP gives listings to be parsed, needs a range of passive ports and logs on for every call. z/OSMF, a part of z/OS, answers the same questions over HTTPS on one port with JSON.
+- **Decision.**
+  1. **A second implementation of the bridge's reading seam** (`ZosBackend`), chosen for each entry of the systems file by `connection`, default `ftp`. Policy, limits, screening, frames and audit stay one
+     code above both. It only reads; running jobs is no part of it.
+  2. **Transport (D5): TLS always,** with the site's authority and the name checked. There is no plain mode and no switch. A redirect is never followed.
+  3. **Logon (D9): one, at the authentication service, for all calls of the process;** its token serves until z/OSMF ends it. The password goes to that one address and into no other request, log or exception.
+     Every answer to it that brings no token stops further logons, but for 503. The breaker, its count and its file are the FTP connection's, so one refused logon stops the user on both. A token refused right
+     after its logon is no reason for another one in that call.
+  4. **Network rule (D4): one address and one port;** no passive range.
+  5. **Nothing is recalled:** each request that could open a data set forbids it, and an entry counts as on disk only when three of its fields say so.
+  6. **An answer is taken only when it proves itself; doubt is a failed request, never "not found".** One rule holds for every request: status 200 (or 204 where it is documented for "nothing fits"), the kind of content that was asked
+     for, and the documented shape. Any other success, and a list that says that rows are missing, is a part: it is shown as cut, and no absence is concluded from it. Only a whole list without the name, or a report that says by its own
+     numbers that a name is not there, or not for this user, is "not found". A text whose end is not proven is shown as cut.
+  7. **Unknown fields are dropped and unknown answers named by numbers** in the operator's log, because the bridge was tested only with a stand-in written from the books.
+  8. **A read-only site check (D8)** runs with the bridge's own client, one logon at most, and writes a receipt without names or texts.
+- **Guarantees and what establishes them.**
+
+  | Guarantee | Established by | Who can change it |
+  |---|---|---|
+  | Both connections answer alike, or differ as written down | one set of cases over both in `tests/test_mcp_zosmf.py` | a server that answers unlike the stand-in |
+  | One refused logon is the last | the breaker's count in the pod's file; the check before a deploy, across pods | a pod that is moved or restarted by hand |
+  | No password to another server | the certificate is checked before the first byte of a request | the operator, with the authority in `ca_file` |
+  | Every call ends | one timer for each request, the call's deadline, a most size for each answer | |
+
+- **Site inputs that the first use confirms:** times, the start of address spaces and what a cut request leaves behind; the security product's permissions and refusal numbers; certificates; the values of the
+  fields; held output.
+- **Sentences this amendment changes** (old, then new):
+
+  | Where | Before | Now |
+  |---|---|---|
+  | D4 | egress to the z/OS host's control port and passive range | with z/OSMF, to one port |
+  | D5 | verified FTPS, or accepted plain FTP | with z/OSMF, verified TLS only |
+  | D9 | one count for the bridge's FTP logons | one count for the user's logons, whichever connection |
+
+- **Rejected:** *the password in every request* (each is a logon that can count); *a switch for unverified certificates*; *trying FTP when z/OSMF fails* (a second logon, and an answer nobody expects);
+  *a list of ours for data sets or jobs* (the security product decides alone); *a second copy of the policy* (two would drift apart).
+- **Owners:** `mcp/zosmf_backend.py` (client), `mcp/zosmf_probe.py` (site check), `scripts/airgap/systems_file.py` (choice), `tests/fake_zosmf.py` (stand-in); [deploy](../deploy.md#zosmf) (procedure).
+
+## Amendment (proposed 2026-12-24): a library without a member, and a job that JES does not list
+
+- **Status:** accepted by the maintainer 2026-12-25. Built; no key.
+- **Why.** One text, "not found, or may not be read", stood for two things that z/OS had told apart. The model then asked for other names, and an
+  investigation ended early.
+- **A library read without a member** is `is_library`, outcome `no_target`, when the entry that the read looks at anyway shows `PO` or `PO-E`. Nothing is
+  opened, no command and no logon is added, and no refused name is counted. Where the bridge does not look at the entry the reply stays as it was.
+- **A job log whose job is not in JES's list** is `not_on_spool`, outcome `not_found`, where the security product decides about jobs and the list was made with the filters confirmed.
+  JES may leave out a job that the user may not see, so the text says what JES lists "for the z/OS user" and no more than "most likely" of the rest.
+- **What stays.** A missing and an unreadable data set are one code, `not_readable`, and so is a job log answered with 550. The bridge's own limits count a job that is not listed as before.
+- **Sentences this amendment changes** (old, then new):
+
+  | Where | Before | Now |
+  |---|---|---|
+  | Amendment of 2026-12-22, the reply tells whether a data set exists | the one reply for "absent" and "not permitted" becomes one code, `not_readable` | the same for data sets and for a 550; a job that JES's own list does not hold is `not_on_spool` |
+  | ADR-0003 decision 6 | "`no_target` (no exact target extracted, no call made)" | "`no_target` (no exact target: none extracted and no call made, or a library named without a member and nothing opened)" |

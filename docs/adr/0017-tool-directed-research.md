@@ -3002,3 +3002,14 @@ The contract is [not filed](../agent.md#not-filed).
   (it multiplies logons, and names the user did not ask about count against each connector's limits); *a system's name in the tool's name* (the catalogue would grow with the site).
 
 The contract is [several z/OS systems](../agent.md#several-zos-systems).
+
+## Proposed amendment (2026-12-24): a template's name in the tool's place
+
+- **Status:** accepted by the maintainer 2026-12-25. Built; no key and no new prompt bytes.
+- **D1, D3.** `{"tool": "<template>", "args": {<its parameters>}}` is read as `splunk_search` with that template and those parameters, when the search is in the
+  request's catalogue and the template among those this reader is offered. The step then goes through the one check of a planned step, as if it had been written in full.
+- **Why this is no repair of a reply.** The template's name says which search is meant, and nothing in the arguments is changed, added or left out. A tool's name is always the
+  tool's, so a site cannot give a template the place of a tool. Any other name stays `unknown_tool`.
+- **Rejected:** *a sentence in the prompt instead* (new prompt bytes, and a model may still write the form); *a wrapper around the parameters accepted too* (not seen, and each further form is a grammar of its own).
+
+The contract is the Action row of [tool research](../agent.md#tool-directed-research).

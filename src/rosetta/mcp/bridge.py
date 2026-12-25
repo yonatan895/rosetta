@@ -38,6 +38,7 @@ from rosetta.mcp.backend import (
     LOGON_MAY_COUNT,
     SUPPORTED_ZOS_BACKENDS,
     ZOS_BACKEND_ENV,
+    ZOSMF,
     CutWord,
     DatasetAttributes,
     DatasetListing,
@@ -45,6 +46,7 @@ from rosetta.mcp.backend import (
     DirectoryBackend,
     JesUnavailable,
     JobFiltersNotSet,
+    JobNotListed,
     JobRecord,
     LogonFailed,
     MemberListing,
@@ -130,7 +132,7 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
-    "not_in_code_page",
+    "not_in_code_page", "is_library", "not_on_spool",
 ]
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
@@ -146,6 +148,12 @@ NOT_ONLINE: Final = "not_online"
 # Without a list of its own the bridge says what the server's one reply can mean, and no more.
 NOT_READABLE: Final = "not_readable"
 NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
+# Of a read whose data set entry the bridge looked at, and of a job log without a list of the bridge's own
+# (both accepted 2026-12-25): what the source established, where one word for all would hide it.
+IS_LIBRARY: Final = "is_library"
+IS_LIBRARY_MESSAGE = "the data set is a library; name one member of it"
+NOT_ON_SPOOL: Final = "not_on_spool"
+NOT_ON_SPOOL_MESSAGE = "JES lists no such job for the z/OS user"
 NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
 NOT_IN_CODE_PAGE_MESSAGE = (
@@ -166,6 +174,7 @@ RECFM_VALUES: frozenset[str] = frozenset({
 })
 DSORG_VALUES: frozenset[str] = frozenset({"PS", "PO", "PO-E", "HFS"})
 RECORD_SIZE_MAX = 32767
+LIBRARY_DSORGS: frozenset[str] = frozenset({"PO", "PO-E"})
 UNDEFINED_RECFM: frozenset[str] = frozenset({"U", "UA", "UM"})
 
 # Fixed lines inside a member listing (model-visible; counts are the only variable part).
@@ -488,6 +497,8 @@ class FTPConfig:
     member_form: str = DEFAULT_MEMBER_FORM
     # Backend selector (`MCP_ZOS_BACKEND`, default `"ftp"`; unknown values fail closed).
     backend: str = DEFAULT_ZOS_BACKEND
+    # The EBCDIC page of the texts, named in each z/OSMF request (MCP_ZOSMF_CODE_PAGE); empty: that server's own.
+    code_page: str = ""
     # The forms in use for the life of this configuration (one per bridge process): with
     # `auto` it holds the learned form per kind. Built from the two fields above.
     name_forms: NameForms = field(init=False, repr=False, compare=False)
@@ -496,6 +507,10 @@ class FTPConfig:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "backend", parse_zos_backend(self.backend))
+        if self.backend == ZOSMF:
+            if self.code_page and not re.fullmatch(r"IBM-\d{3,5}", self.code_page, re.ASCII):
+                raise ValueError("the z/OSMF code page must be written as IBM-1047 is")
+            object.__setattr__(self, "encoding", "utf-8")  # each text is asked for in it
         if self.transport_mode not in ("ftps", "plain"):
             raise ValueError("transport_mode must be 'ftps' or 'plain'")
         if self.transport_mode == "plain" and not self.plain_ftp_accepted:
@@ -547,6 +562,21 @@ class FTPConfig:
         check_form(MEMBER_FORM_ENV, self.member_form, member=True)
         object.__setattr__(self, "name_forms", NameForms(self.dataset_form, self.member_form))
 
+    @property
+    def text_page(self) -> str:
+        """The codec that holds the characters a text of z/OS can have. Over z/OSMF that is the EBCDIC page:
+        a text to look for that the page lacks is refused, never reported as missing. Of a page that
+        Python does not know only the plain ASCII characters are taken as held."""
+        if self.backend != ZOSMF:
+            return self.encoding
+        number = self.code_page.removeprefix("IBM-") or "1047"
+        if number == "1047":
+            return "latin-1"  # the same characters in another order
+        try:
+            return codecs.lookup(f"cp{int(number):03d}").name
+        except LookupError:
+            return "ascii"
+
     def wire_name(self, dsn: str, member: str | None = None) -> str:
         """A validated data set or member name in its configured fixed wire form (`auto` has no
         single form: it raises; commands go through `name_forms`)."""
@@ -574,6 +604,11 @@ LOGON_COUNT_UNUSABLE = (
 )
 
 
+def for_connection(backend: str, text: str) -> str:
+    """A fixed text of the bridge for the connection in use: over z/OSMF "z/OS" stands where it names FTP."""
+    return re.sub(r"(?:z/OS )?FTPS?\b", "z/OS", text) if backend == ZOSMF else text
+
+
 def _logon_count(exc: Exception) -> int:
     """What a failed session setup adds to the count: 0 when no password went out, or the server
     answered that its service is not available."""
@@ -596,8 +631,9 @@ class LogonBreaker:
     the count and the one logon at a time with the site probe run beside the bridge. A count that cannot
     be written admits no logon."""
 
-    def __init__(self, *, state_file: Path | None = None) -> None:
+    def __init__(self, *, state_file: Path | None = None, backend: str = DEFAULT_ZOS_BACKEND) -> None:
         self._state_file = state_file
+        self._backend = backend  # for the words of its lines only: the count is one for both connections
         self._cond = threading.Condition(threading.Lock())
         self._count = 0
         self._in_flight = False
@@ -661,8 +697,12 @@ class LogonBreaker:
 
     def _why(self, count: int) -> str | None:
         if count >= _LOGON_STOP:
-            return LOGON_STOPPED if count >= _LOGON_REFUSED else LOGON_UNANSWERED
-        return LOGON_COUNT_UNUSABLE if self._unusable else None
+            line = LOGON_STOPPED if count >= _LOGON_REFUSED else LOGON_UNANSWERED
+        elif self._unusable:
+            line = LOGON_COUNT_UNUSABLE
+        else:
+            return None
+        return for_connection(self._backend, line)
 
     def _tell(self, line: str | None) -> None:
         """Log once why no logon is sent."""
@@ -740,10 +780,11 @@ class SessionCap:
     nothing."""
 
     def __init__(
-        self, limit: int, *, wait_s: float, clock: Callable[[], float] = time.monotonic
+        self, limit: int, *, wait_s: float, clock: Callable[[], float] = time.monotonic, name: str = "ftp"
     ) -> None:
         if limit < 1:
             raise ValueError("limit must be >= 1")
+        self._name = name  # of the connection, in the log lines
         self._limit = limit
         self._wait_s = wait_s
         self._clock = clock
@@ -775,7 +816,7 @@ class SessionCap:
         if in_time:
             # Whatever ends the wait, the log write included, the call leaves the line.
             try:
-                print(f"mcp bridge: ftp session wait {counts}", file=sys.stderr, flush=True)
+                print(f"mcp bridge: {self._name} session wait {counts}", file=sys.stderr, flush=True)
                 with self._cond:
                     # The deadline is asked first: a slot that comes free after it is not taken.
                     while not call._left and (remaining := call._deadline - self._clock()) > 0:
@@ -792,7 +833,7 @@ class SessionCap:
         if call._held:
             return
         call.refuse_if_left()
-        print(f"mcp bridge: ftp session wait timed out {counts}", file=sys.stderr, flush=True)
+        print(f"mcp bridge: {self._name} session wait timed out {counts}", file=sys.stderr, flush=True)
         raise TimeoutError("no FTP session slot within the FTP timeout")
 
     def _give_back(self, call: SessionCall) -> None:
@@ -830,7 +871,7 @@ class SessionCall:
             if not self._left:
                 return
             counts = self._cap._counts()
-        print(f"mcp bridge: ftp session not opened, caller left {counts}", file=sys.stderr, flush=True)
+        print(f"mcp bridge: {self._cap._name} session not opened, caller left {counts}", file=sys.stderr, flush=True)
         raise _CallerLeft("the caller left before its FTP connection was opened")
 
     def give_back(self) -> None:
@@ -849,7 +890,7 @@ def session_cap(
     without the key has no cap on its path. A call waits `timeout_s` for a slot at most."""
     if config.max_sessions == 0:
         return None
-    return SessionCap(config.max_sessions, wait_s=config.timeout_s, clock=clock)
+    return SessionCap(config.max_sessions, wait_s=config.timeout_s, clock=clock, name="z/OS" if config.backend == ZOSMF else "ftp")
 
 
 class CallDeadline:
@@ -1279,13 +1320,23 @@ def _tool_result(
 
 
 class ToolError(dict[str, Any]):
-    """An error result. Its attributes stay in the bridge: the code, and whether the source refused the
-    name (`ZosBackendError.name_refused`), which `send_unlisted` counts."""
+    """An error result. Its attributes stay in the bridge, for `send_unlisted`: the code, whether the
+    source refused the name (`ZosBackendError.name_refused`), which it counts, and whether JES listed no
+    such job."""
 
-    def __init__(self, code: ErrorCode, message: str, *, name_refused: bool = False) -> None:
+    def __init__(self, code: ErrorCode, message: str, *, name_refused: bool = False, no_job: bool = False) -> None:
         super().__init__(content=[{"type": "text", "text": f"{code}: {message}"}], isError=True)
         self.code = code
         self.name_refused = name_refused
+        self.no_job = no_job
+
+
+def in_words_of(config: FTPConfig, result: dict[str, Any]) -> dict[str, Any]:
+    """The result as the connection in use words it: only the bridge's own error texts name one."""
+    if config.backend != ZOSMF or not isinstance(result, ToolError):
+        return result
+    message = str(result["content"][0]["text"]).removeprefix(f"{result.code}: ")
+    return ToolError(result.code, for_connection(config.backend, message), name_refused=result.name_refused)
 
 
 def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
@@ -1294,7 +1345,8 @@ def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
 
 def _failure(exc: Exception) -> dict[str, Any]:
     """The error result of a call that failed at the source."""
-    return ToolError(*_classify_error(exc), name_refused=isinstance(exc, ZosBackendError) and exc.name_refused)
+    return ToolError(*_classify_error(exc), name_refused=isinstance(exc, ZosBackendError) and exc.name_refused,
+                     no_job=isinstance(exc, JobNotListed))
 
 
 def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
@@ -1497,7 +1549,7 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             if zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None:
                 raise _InvalidParamsError("no lines are asked for")
             _check_dataset_policy(config, args.get("dataset", ""))
-            if not all(zos_lines.can_occur(text, config.encoding) for text in args.get("find") or ()):
+            if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
                 return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
@@ -1532,7 +1584,8 @@ def send_unlisted(
     config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]]
 ) -> dict[str, Any]:
     """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
-    remembered; a new name past a limit is `names_held` and nothing is sent."""
+    remembered; a new name past a limit is `names_held` and nothing is sent. A job that JES does not
+    list is counted like a refusal and reads as `not_on_spool`."""
     verdict, charge = config.refused_names.ask(name, caller)
     if verdict == "repeated":
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
@@ -1547,6 +1600,8 @@ def send_unlisted(
     finally:
         config.refused_names.settle(name, charge, refused=refused, read=read)
     if isinstance(result, ToolError) and result.code == NOT_FOUND:
+        if result.no_job:
+            return _tool_error(NOT_ON_SPOOL, NOT_ON_SPOOL_MESSAGE)
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
     return result
 
@@ -1567,7 +1622,8 @@ def dataset_read(
     ``backend.describe_dataset`` by default) is read first and returned closed-form in
     ``structuredContent``. The read fails closed: content is read only when the entry
     confirms the data set on disk; any other entry is ``not_online``, one of undefined
-    record format ``not_text``, both before any content read. With no list of names of its
+    record format ``not_text``, a library without a member ``is_library``, all before any
+    content read. With no list of names of its
     own the bridge always looks first: any name can be asked for then, and a read of a
     migrated data set would recall it."""
     cfg = _resolve_config(backend, config)
@@ -1579,7 +1635,7 @@ def dataset_read(
 
     canonical = canonical_dataset_name(dsn, mem)
     try:
-        attributes, refused = entry_for_read(cfg, directory if directory is not None else backend, dsn)
+        attributes, refused = entry_for_read(cfg, directory if directory is not None else backend, dsn, mem)
         if refused is not None:
             return refused
         read = backend.read_dataset(dsn, mem, max_bytes=cfg.max_bytes)
@@ -1598,10 +1654,11 @@ def dataset_read(
 
 
 def entry_for_read(
-    config: FTPConfig, directory: DirectoryBackend, dsn: str
+    config: FTPConfig, directory: DirectoryBackend, dsn: str, member: str | None
 ) -> tuple[dict[str, str | int] | None, dict[str, Any] | None]:
     """(the entry when the bridge looks at it, the refusal when its content may not be read): the one
-    rule on recalls and undefined records, for every operation that reads a data set's content."""
+    rule on recalls, undefined records and libraries named without a member, for every operation that
+    reads a data set's content."""
     if not (config.dataset_attributes or DATASETS in config.security_product_decides):
         return None, None
     attributes = _attributes_for_read(directory, dsn)
@@ -1609,6 +1666,8 @@ def entry_for_read(
         return attributes, _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
     if attributes["recfm"] in UNDEFINED_RECFM:
         return attributes, _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
+    if member is None and attributes["dsorg"] in LIBRARY_DSORGS:
+        return attributes, _tool_error(IS_LIBRARY, IS_LIBRARY_MESSAGE)
     return attributes, None
 
 
@@ -2054,6 +2113,8 @@ def jes_spool_read(
             assert sid is not None  # exactly one of the two, checked above
             sid_num = int(sid)
         if sid_num not in spool_dds:
+            if detail.server_limit and cfg.backend == ZOSMF:  # as above; over FTP it stays as it was
+                raise UpstreamError("the job's files were not all listed")
             raise SourceNotFound("the job has no such file")
         ddname, byte_count = spool_dds[sid_num]
         if ddname not in ALLOWED_JES_DDS:

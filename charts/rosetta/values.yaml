@@ -385,7 +385,9 @@ zosRead:
     maxSessions: 0
   # Several z/OS systems (docs/deploy.md#systems-file): one bridge, Service, network rule and
   # pair of Secrets for each entry; secretName, bridgeToken and ftp above then stay unset. Entry:
-  # {id, systems, groups, hints: [{name, says}], secretName, bridgeToken, ftp}.
+  # {id, systems, groups, hints: [{name, says}], secretName, bridgeToken, ftp}, and jobs for an entry
+  # that may assemble and disassemble (ADR-0027). With connection: zosmf the bridge reads over z/OSMF,
+  # and zosmf: {host, port, hostIp, caBundle, codePage} takes the place of ftp.
   connectors: []
   # The system meant when a question names none; empty with a site map, which states it.
   defaultSystem: ""

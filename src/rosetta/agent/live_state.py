@@ -159,6 +159,11 @@ _OUTCOMES: dict[str, OutcomeText] = {
     # Only of a search inside a data set, before anything is sent (mcp/dataset_lines.py).
     "not_in_code_page": ("denied", ("a text to look for has characters that the bridge's code page does not hold, "
                                     "so nothing was looked through")),
+    # Only where the bridge looked at the data set's entry (accepted 2026-12-25).
+    "is_library": ("no_target", "this is a library, so one member of it must be named"),
+    # Only from a bridge with no list of its own for jobs (accepted 2026-12-25).
+    "not_on_spool": ("not_found", ("JES lists no job with this number for the z/OS user; its output is most likely "
+                                   "no longer on the spool")),
     "not_text": ("denied", "the data set is not text, so it was not read"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),

@@ -36,6 +36,7 @@ from rosetta.mcp.backend import (
     JobDetail,
     JobFiltersNotSet,
     JobListing,
+    JobNotListed,
     JobRecord,
     LogonFailed,
     MemberListing,
@@ -1131,7 +1132,7 @@ class FTPSession:
             limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply))
             if job_info is None:
                 unread = limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines)
-                missing = UpstreamError("the job's row could not be read") if unread else SourceNotFound("no such job")
+                missing = UpstreamError("the job's row could not be read") if unread else JobNotListed("no such job")
                 filters.require(missing)
                 raise missing
             spool_files = tuple(

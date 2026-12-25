@@ -4042,9 +4042,11 @@ variable: manifests, release values, the output of validate and deploy, and ever
 - **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
   guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
   this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
-  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A new script in no named language beside code
-  ("Write a script that runs this") gets the same. Name only the language you want, and put code between lines of three backticks: outside
-  them a word in the code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
+  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (accepted 2026-12-25). A
+  new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
+  in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
+  code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
   and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
   called from REXX" and "Write a CSECT that C programs call", and that of the code in `תכתוב שני צעדים שמריצים את זה`. Guidance and an
   approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
@@ -6401,6 +6403,8 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 | `groups` | `ZOS_TOOL_GROUPS` | 1 to 8 Open WebUI groups that may use this connector; every admin role must be in every entry. All entries together name at most 8 different groups |
 | `user_secret`, `token_secret` | `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET` | a Secret of its own each; one that stands twice, or two that hold one password or one token, are refused |
 | `ftp.host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form`, `max_sessions` | the `ZOS_FTP_*` key of that name | as for a site with one system |
+| `connection` | | `ftp` (when left out) or `zosmf`: [over z/OSMF](#zosmf). The other connection's block may stay in the file and renders nothing |
+| `zosmf.host`, `host_ip`, `port`, `ca_file`, `code_page` | | for `connection: zosmf` |
 | `hints` | | up to 12, each a `name` (44 characters) and what the site `says` of it (160) |
 | `enabled` | | `false` leaves the connector out of the next deploy and touches no other |
 
@@ -6422,7 +6426,139 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **While a deploy runs** (accepted 2026-12-25) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
   Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
   pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
-- **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
+- **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
+
+<a id="zos-jobs"></a>
+**Assemble and disassemble on a z/OS test system, on a user's order** (accepted 2026-12-25,
+[ADR-0027](adr/0027-jobs-on-a-test-system.md)). Off without a `jobs` block in the [systems file](#systems-file); an entry without it runs no job.
+A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the report.
+What users can write and what they read is in [the agent's contract](agent.md#zos-jobs).
+
+*First set-up, in this order.* Steps 1 to 3 need the z/OS team; nothing is sent to z/OS before step 6.
+
+1. **Choose one path for the service to write under,** such as `DEMO.WORK`. Every source, result and finished record is a data set below it, deleted after a day. If its first
+   part is a name of its own (no user ID), it needs a catalog of its own (an alias in the master catalog), or z/OS refuses the first data set.
+   Nothing below the path may ever be in a link list, an APF list or a procedure library.
+2. **Have the security team extend the profile of the entry's z/OS user,** or make a user and an entry only for jobs. It needs: create, read, write and delete under
+   the path; read for the macro libraries and for the load libraries that people will disassemble; submit on the test system only, as itself,
+   for the job names chosen in step 3; with `results: spool` also list, read and delete the output of its own jobs. The whole list, with what
+   to refuse, is in [the ADR](adr/0027-jobs-on-a-test-system.md#what-rests-on-the-sites-profile-alone). **This profile alone decides what a job may touch;** nothing here repeats it.
+3. **Write the JOB statement** with the people who run the test system. Start from `src/rosetta/zos_jobs/templates/job-statement.example`, whose comments say what
+   each value costs or gains. `@JOB@` stands where the job's name goes and `@ID@` where the id goes. Name the test system there if other systems could run the job.
+4. **Create the group of users** at the identity provider, and [bring it to Open WebUI](#user-group-names) as for the other tools. Permission to read data sets does not count here.
+5. **Add the block** to the entry, as `docs/systems.example.yaml` shows, then run `airgap:validate`. An error names the line of the file, also inside the JOB statement. Then `airgap:deploy`.
+6. **Look at the finished job; nothing is sent:**
+   `CONNECTOR=test CHECK=jcl sh scripts/airgap/zos_jobs.sh` (and with `KIND=disassemble`). `CONNECTOR` is the entry's name in the file. Show it to the z/OS team.
+7. **Run the self-test:** `CONNECTOR=test CHECK=self-test sh scripts/airgap/zos_jobs.sh`. It creates, reads and deletes one data set, sends one job that copies a
+   line, reads its output and deletes it. Each stage is one line, and the first that failed says what to look at. Exit code 0 means that all passed. It takes up to 2 minutes.
+8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id. Somebody outside the group who orders one must be told that jobs are not open.
+
+| Field of `jobs` | Default | |
+|---|---|---|
+| `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
+| `groups` | none, must be set | who may order jobs **and read and delete everybody's** |
+| `prefix` | none | the path of step 1 |
+| `volume` | none | where the source is expected; another volume is reported and stops nothing |
+| `job_prefix` | none | one to four characters; the rest of a job's name comes from its id |
+| `job_card` | none | the JOB statement of step 3, as a block text (`|`) |
+| `system` | the entry's only system | needed when the entry names several: the one that `ftp.host` reaches |
+| `results` | `data_sets` | or `spool`: outputs stay in the job's output class, which FTP must be able to read |
+| `max_kept` | 20, or 60 with `spool` | jobs kept at once, at most 200. In data sets one job holds up to 56 tracks of the work volume for a day |
+| `macro_libraries` | `SYS1.MACLIB`, `SYS1.MODGEN` | what an assembly gets when the order names none |
+| `step_libraries` | none | where the assembler and disassembler are, if not in the link list |
+| `code_page` | `IBM-1047` | of source and results |
+| `volume_hints` | none | what the report says when a source lands on that volume, for example that another system shares it |
+
+- **Everybody in the block's groups sees every job** that this service sent there: result, listing, log and source, and may delete it. If two groups stand in one block, they see each other's.
+  The list "jobs on SYST" does not say who sent a job.
+- **Readers can see them too, with results in data sets.** The read tools of the same entry can read what lies under the path, for the entry's reading groups. If that is
+  not wanted, give jobs an entry with a z/OS user of its own. In the same way the reading groups can read whatever is permitted to the user for the sake of jobs.
+- **When no more jobs are taken** because as many are kept as may be: somebody deletes one in the chat ("jobs on SYST", then "delete" and its id), or the oldest go after a day.
+- **Sessions.** An order keeps one FTP session of the connector until its job ends, for up to 45 seconds; it does not log on again for each look, because every logon sends the
+  password. By default there is no limit. If you set `ftp.max_sessions`, take what reads alone need (2, or more with [reads at the same time](#reads-per-step)) and add one for each order that may wait at the
+  same time: 5 for three people. With too few, a call waits up to the FTP timeout; an order then answers that all sessions are in use and nothing was sent, and a read that it timed out.
+- **One prefix for each system** if systems share disks or a catalog: with the same one, each lists, counts and deletes the jobs of the other. The file cannot show that, so `airgap:validate` prints a NOTE for
+  every prefix that two blocks have.
+- **No password in `job_card`.** The JOB statement stands in the connector's `Deployment`, for everybody who may read that.
+- **With `ZOS_READ_DRY_RUN=true`** no order reaches z/OS, and the user reads that.
+- **After a refused logon** jobs and reads of this entry stop together, because they share the user: [logon stop](#zos-logon-stop).
+- **Two people, one job.** While somebody reads a result, a delete of it is refused with the request to try again.
+- **An order is never sent twice by the service.** If a connection breaks after the submit, the answer says that it is not known whether the job ran, and how to look.
+- **Log lines.** The agent writes `"action":"job_order"` with outcome, system, id and audit tag; the connector writes `zos jobs: …` with system, id, job number and state. No source and no listing is logged.
+- **To turn it off,** set `enabled: false` or remove the block, and deploy. Data sets that are left are then deleted by nobody: delete the jobs in the chat first, or have them deleted under the path.
+
+<a id="zosmf"></a>
+**Reading a system over z/OSMF instead of FTP** (accepted 2026-12-25,
+[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf)).
+z/OSMF is z/OS's own HTTPS service. Each entry of the [systems file](#systems-file) chooses its connection; left out it is `ftp`, and nothing changes.
+**It was built from IBM's books and tested only with a stand-in, never with a real z/OSMF.** So start with a test system and with the site check below.
+
+```yaml
+  test:
+    connection: zosmf          # ftp when left out: the one word to change, and to change back
+    zosmf:
+      host: syst.example.invalid
+      host_ip: 192.0.2.35
+      ca_file: zos-ca.pem
+    ftp: {...}                 # may stay for the way back; it renders nothing
+```
+
+| Field of `zosmf` | |
+|---|---|
+| `host` | the name in the server's certificate |
+| `host_ip` | the one IPv4 address that the network rule admits; may be left out when `host` is that address |
+| `port` | 443 when left out; the rule admits this port only, and no passive ports |
+| `ca_file` | the certificate authority as PEM. Required: the certificate and its name are always checked, and nothing turns that off |
+| `code_page` | the EBCDIC code page of texts, such as `IBM-1047`; left out, z/OSMF's own default |
+
+*Before you change the word.*
+1. The platform team starts z/OSMF with its REST services for data sets and files and for jobs, and gives name, address, port and authority.
+2. The security team permits the service user what IBM's z/OSMF configuration guide lists for these two services; for data sets that includes a TSO segment, because z/OSMF
+   reads them in a TSO address space of that user. Ask whether the user can then also log on at a terminal, and close that if so. Which data sets and jobs may be read stays decided by the
+   security product alone.
+3. The firewall admits the bridge to the new port. Leave the FTP rule until you no longer need the way back.
+4. Change the word, run `airgap:validate` and `airgap:deploy`. The names `rag-mcp-ftp-NAME`, the label and the Secret with its keys `ftp-user` and `ftp-password` stay.
+5. Run the site check once. It only reads, logs on once at most, and not at all while logons are stopped:
+
+```sh
+oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp-NAME -- python3 -m rosetta.mcp --site-probe \
+  --dataset 'LIBRARY(MEMBER)' --library LIBRARY --job-id JOBnnnnn --migrated A.MIGRATED.DATASET --receipt /tmp/receipt.jsonl
+```
+
+The receipt holds counts, closed words and the numbers of refused answers, never a name, a text or a password. `inconclusive` means: not named, or answered in a way the bridge does not know.
+
+| Check | What it proves |
+|---|---|
+| `zosmf.tls` | the certificate, before any password is sent |
+| `zosmf.token` | the one logon |
+| `zosmf.info` | that the token is taken, and which release answers |
+| `zosmf.entry`, `zosmf.read` | the data set is listed as on disk; its text can be read |
+| `zosmf.members` | the member list of the library |
+| `zosmf.recall_refused` | a migrated data set stays migrated when it is asked for. Ask the storage team to confirm it |
+| `zosmf.jobs`, `zosmf.spool` | the job, its files and its `JESMSGLG` |
+
+*What is the same.* Tools, limits, screening, frames, the audit tag and what users read. **One refused logon [stops all logons](#zos-logon-stop)** of the user: the bridge, the site check and both
+connections keep one count in the pod, and the check before a deploy also refuses a change of the connection while a refused password is unchanged. Nothing is recalled from migration or mounted from tape.
+
+*What differs.*
+- One logon serves all calls until z/OSMF ends its token; then the bridge logs on once more. FTP logs on for each call.
+- At most 4 calls are served at once by each connector, because z/OSMF reads data sets in TSO address spaces, of which z/OS admits few. Further calls wait as under [the session limit](#zos-session-cap).
+  The first read after a pause may be slow: the address space starts.
+- Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
+- A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
+- Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
+- [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
+  runs jobs stays on FTP for its reads too.
+
+*When it does not work.* The log names an answer by numbers only:
+- `mcp bridge: the z/OSMF logon got no token: status=401 returnCode=8 reasonCode=28`: the password was refused. Reason 12: it has expired; 28: the user is revoked; others: password or permission. Go on as
+  under [the stop](#zos-logon-stop); do not try again first.
+- `mcp bridge: no usable answer from z/OSMF: ...`: an answer did not prove itself, so the request failed; nothing of it was shown, and "not found" was not said. It had another status, `field=Content-Type` (not text or JSON as asked,
+  such as a logon page of a proxy), another shape (`field=body`), or it was a part, or had rows that cannot be read, from which nothing can be concluded (`field=rows`, `moreRows` or the field of a row). Send the line to the maintainer: it holds no name.
+- `mcp bridge: z/OSMF answer not understood: ...`: a part of an answer was not understood, or a text came without a proven end; what was left out is said in the result. Send this line too.
+- `tls_error` in the site check: the authority in `ca_file` did not sign the certificate, or the name in it is not `host`. No password was sent.
+
+*The way back.* Write `connection: ftp`, or take the line out, and deploy.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,

@@ -156,7 +156,11 @@
 # One connector for each z/OS user (docs/deploy.md#systems-file), each with its own bearer.
 {{- $systems := list }}
 {{- range .Values.zosRead.connectors }}
-{{- $systems = append $systems (dict "id" .id "systems" .systems "groups" .groups "hints" (.hints | default list) "url" (printf "http://rag-mcp-ftp-%s:8081" .id)) }}
+{{- $entry := dict "id" .id "systems" .systems "groups" .groups "hints" (.hints | default list) "url" (printf "http://rag-mcp-ftp-%s:8081" .id) }}
+{{- with .jobs }}
+{{- $_ := set $entry "jobs" (dict "system" .system "groups" .groups) }}
+{{- end }}
+{{- $systems = append $systems $entry }}
 - name: ZOWE_MCP_AUTH_TOKEN_{{ .id | upper | replace "-" "_" }}
   valueFrom:
     secretKeyRef:

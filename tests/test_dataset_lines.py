@@ -246,8 +246,9 @@ def test_a_request_outside_the_grammar_is_refused_before_any_call(asked: dict) -
     ({"dataset_allowlist": ("QTST.OTHER",)}, None, "denied"),
     ({"dataset_attributes": True}, DatasetAttributes(location="not_online"), "not_online"),
     ({"dataset_attributes": True}, DatasetAttributes(location="online", recfm="U"), "not_text"),
+    ({"dataset_attributes": True}, DatasetAttributes(location="online", recfm="FB", dsorg="PO-E"), "is_library"),
     ({"dataset_allowlist": (), "security_product_decides": ("datasets",)}, DatasetAttributes(location="unknown"), "not_online"),
-], ids=["not-listed", "migrated", "load-module", "no-answer"])
+], ids=["not-listed", "migrated", "load-module", "library", "no-answer"])
 def test_a_search_opens_no_data_set_that_a_read_would_not(over: dict, entry: DatasetAttributes | None, code: str) -> None:
     cfg, answers = _config(**over), []
     for call in (lambda b: dataset_lines.dataset_lines(b, cfg, LISTING, ["AB"]),

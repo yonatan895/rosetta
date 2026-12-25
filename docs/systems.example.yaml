@@ -32,3 +32,18 @@ connectors:
       transport: ftps
       ca_file: zos-ca.pem
     # enabled: false                  # leaves this one out of the next deploy
+    # Assemble and disassemble on this system (docs/deploy.md#zos-jobs). Without this block it runs no job.
+    # jobs:
+    #   enabled: true
+    #   groups: [zos-test-jobs]         # these users order jobs and see each other's; reading data sets does not count
+    #   results: data_sets              # or spool: the listing stays in the output class of the JOB statement
+    #   prefix: DEMO.WORK               # the service writes here and nowhere else
+    #   volume: WORK01
+    #   job_prefix: DEMO                # one to four characters; the rest of a job's name differs from job to job
+    #   job_card: |                     # your JOB statement (src/rosetta/zos_jobs/templates/job-statement.example)
+    #     //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X,
+    #     // MSGLEVEL=(1,1),TIME=(1,0)
+    #   macro_libraries: [SYS1.MACLIB, SYS1.MODGEN]
+    #   volume_hints: {SHR001: shared with SYSA}
+    # connection: zosmf               # reads over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
+    # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}

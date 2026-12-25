@@ -20,6 +20,7 @@ from rosetta.agent.script_order import (
     ScriptLanguage,
     holds_code,
     known,
+    mentioned,
     named,
     ordered_thing,
     orders_a_script,
@@ -67,6 +68,7 @@ _SENTENCE_END_RE: Final = re.compile(r"[.!?](?:\s|$)|\n")
 _CODE_FORMS: Final = {  # the language of pasted code, by a line that shows it
     "JCL": re.compile(r"(?m)^//[^\s*]*\s+(?:JOB|EXEC|DD|PROC)\b"), "REXX": re.compile(r"(?i)/\*\s*rexx\b"),
     "C": re.compile(r"(?m)^[ \t]*#include[ \t]*[<\"]"), "HLASM": re.compile(r"(?im)^\S*[ \t]+csect\b")}
+_LABEL_RE: Final = re.compile(r"(?m)^`{3}[ \t]*([^\s`]+)")  # of a fence
 _BLANKS_RE: Final = re.compile(r"([ \t])[ \t]+|(\n)\n+")
 # Past so many sentences a message with a code in it is read as a report.
 _SENTENCES_READ: Final = 500
@@ -74,7 +76,7 @@ _SENTENCES_READ: Final = 500
 
 def _pasted_languages(message: str) -> set[str]:
     """The languages of the code in the message, where its form or a fence says them."""
-    fences = {name for label in re.findall(r"(?m)^`{3}[ \t]*([^\s`]+)", message) for name in named(label.upper())}
+    fences = {name for label in _LABEL_RE.findall(message) for name in named(label.upper())}
     return fences | {name for name, form in _CODE_FORMS.items() if form.search(message)}
 
 
@@ -110,7 +112,7 @@ _RULED_OUT_RE: Final = re.compile(  # "not in REXX", "do not write it in C", "ot
 # A job log and an EXEC statement are no job and no exec.
 _NO_NAME: Final = r"(?![a-z0-9]| (?:logs?|names?|ids?|numbers?|class(?:es)?|cards?|(?:and [a-z]+ )?statements?|pgm|proc)\b)"
 _JCL_RE: Final = re.compile(
-    r"(?i)(?<![a-z0-9])(?:job ?(?:steps?|streams?)|jobs?|steps?|procs?|(?:catalogu?ed|in-?stream) procedures?)" + _NO_NAME + r"|(?:ג['׳]?וב|סטפ)(?:ים)?(?![א-ת])")
+    r"(?i)(?<![a-z0-9])(?:job ?(?:steps?|streams?)|jobs?|steps?|procs?|(?:catalogu?ed|in-?stream) procedures?)" + _NO_NAME + r"|(?:ג[^\w\s]?וב|סטפ)(?:ים)?(?![א-ת])")
 _EXEC_RE: Final = re.compile(r"(?i)(?<![a-z0-9])execs?" + _NO_NAME)
 _JCL_THING_RE: Final = re.compile(
     r"(?i)\b(?:jobs?|procs?|job ?streams?|(?:job ?)?steps?|(?:catalogu?ed|in-?stream) procedures?|cards?|statements?|commands?|ג['׳]?וב)$")
@@ -126,11 +128,13 @@ def _own_languages(thing: str, rest: str = "") -> set[str]:
 
 def _only_language(message: str, own: set[str], pasted: set[str]) -> ScriptLanguage | None:
     """The one language that the message names: in its words or in 'own', that of what is ordered or changed. None for two,
-    'pasted' among them, whatever is said of them, for one without a shelf and for one that the words may rule out."""
+    'pasted' among them, whatever is said of them and however they are written, for one without a shelf and for one that the
+    words may rule out."""
     text = prose(message)
     own = {*named(text), *own}  # not a job or an exec that is only mentioned, nor "ה-REXX שלנו" (our REXX)
     text = SEAM_RE.sub(" ", text)
-    every = own | pasted | {*named(text), *(["JCL"] if _JCL_RE.search(text) else []), *(["REXX"] if _EXEC_RE.search(text) else [])}
+    every = own | pasted | mentioned("\n".join([text, *_LABEL_RE.findall(message)])) | {
+        *(["JCL"] if _JCL_RE.search(text) else []), *(["REXX"] if _EXEC_RE.search(text) else [])}
     return known(own.pop()) if len(own) == len(every) == 1 and not _RULED_OUT_RE.search(text) else None
 
 

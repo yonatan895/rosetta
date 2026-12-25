@@ -361,7 +361,8 @@ def test_prunes_and_starts_run_at_once_take_turns_and_a_killed_one_holds_no_lock
     """16 prunes at once, the one that gets furthest SIGKILLed midway; then 4 starts of new workers beside
     8 prunes while another start holds the worktrees. Each prune runs whole or refuses with the fixed
     message, the starts run beside each other, nothing is pruned twice, and the next ordinary prune and
-    start run."""
+    start run. git now and then fails one of several worktrees added at once ("failed to read ...commondir"):
+    that start says so, leaves nothing behind and runs when it is given again."""
     import fcntl
     ctx = pruning
     tmp = ctx["tmp"]
@@ -383,8 +384,9 @@ def test_prunes_and_starts_run_at_once_take_turns_and_a_killed_one_holds_no_lock
     def outcomes(procs):
         codes = {name: proc.wait(timeout=120) for name, proc in procs.items()}
         for name, code in codes.items():
-            err = (out / f"{name}.err").read_text()
-            assert code == -signal.SIGKILL or (code, err) in ((0, ""), (2, refusal)), (name, code, err)
+            said, err = ((out / f"{name}.{end}").read_text() for end in ("out", "err"))
+            lost_to_git = (code, err) == (1, "") and said.endswith(" start=failed step=worktree rc=128\n")
+            assert code == -signal.SIGKILL or (code, err) in ((0, ""), (2, refusal)) or lost_to_git, (name, code, said, err)
         return codes
 
     prune = ("prune", "--repo", str(ctx["repo"]))
@@ -394,14 +396,17 @@ def test_prunes_and_starts_run_at_once_take_turns_and_a_killed_one_holds_no_lock
     assert _still_locked([ctx["worktrees"] / ".lock"]) == []
     with open(ctx["worktrees"] / ".lock", "a") as held:
         fcntl.flock(held, fcntl.LOCK_SH)  # a start in progress
-        procs = {}
+        starts = {}
         for i in range(4):
             tasks = tmp / f"tasks-{i}.txt"
             tasks.write_text(f"new{i}\tTask new{i}\n")
-            procs[f"start-{i}"] = run(f"start-{i}", "start", "--repo", str(ctx["repo"]), "--tasks", str(tasks))
+            starts[f"start-{i}"] = ("start", "--repo", str(ctx["repo"]), "--tasks", str(tasks))
+        procs = {name: run(name, *start) for name, start in starts.items()}
         for i in range(8):
             procs[f"later-{i}"] = run(f"later-{i}", *prune)
         second = outcomes(procs)
+        for name in [name for name, code in second.items() if code == 1]:
+            second |= outcomes({name: run(name, *starts[name])})
     assert {name: code for name, code in second.items() if name.startswith("later-")} == {
         f"later-{i}": 2 for i in range(8)}
     assert {name: code for name, code in second.items() if name.startswith("start-")} == {

@@ -4156,7 +4156,8 @@ Nothing is removed from the extension surface.
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
 - Where the first places of a request for a script are on: a request that names two languages, in its words or by the code in it, gets no
   approved script, no example and no guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec", and also
-  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX. Name only the language you want.
+  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). Name only the
+  language you want.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
@@ -4255,6 +4256,48 @@ For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security produ
 
 Nothing is removed from the extension surface.
 
+## 2026-12-24 Assemble and disassemble on a z/OS test system, off by default
+
+- **New, for a site that allows it: users can order a job in the chat.** "Assemble this on SYST" with a source, or "disassemble member X of library Y on
+  SYST", runs one job on the test system and answers with the return code, the assembler's messages by line, or the source. "Listing of", "log of" and "source of" its id show more.
+- **You do nothing if you do not want it.** Without a `jobs` block in the systems file nothing changes, on z/OS or in any prompt or object.
+- **To try it:** follow the [first set-up](deploy.md#zos-jobs). It needs one path to write under, a wider z/OS profile, your own JOB statement and a group of users.
+  `scripts/airgap/zos_jobs.sh` prints the finished job without sending it, and runs a self-test that says which step fails.
+- **What you should know first:** everybody in the group sees and can delete everybody's jobs; what a job may touch is decided by the z/OS profile alone;
+  an order goes to z/OS once, and if a connection breaks the answer says that it is not known whether the job ran.
+- To turn it off: `enabled: false` in the block, and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 z/OS can be read over z/OSMF, off by default
+
+- **New: `connection: zosmf`** in an entry of the systems file, with a `zosmf` block (host, address, port, certificate authority, code page). That system is then read over z/OSMF, z/OS's own HTTPS service,
+  instead of FTP: one port, always verified TLS, and one logon for many reads. Left out, the entry reads over FTP as before.
+- **You do nothing if you stay on FTP.** Rendered objects, messages, prompts and log lines are the same as before.
+- **Tested only with a stand-in, never with a real z/OSMF.** Begin with a test system and run the read-only site check first ([procedure](deploy.md#zosmf)).
+- **What may be read is still decided by the security product alone,** and one refused logon still stops the user, on both connections together.
+- **What users see:** the same answers. Error messages of such a system say "z/OS" and not "FTP".
+- To go back: take the line `connection: zosmf` out and deploy. Leave the `ftp` block and its firewall rule in place until you are sure.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job
+
+For sites with tool research or investigations on. No key is added.
+
+- **Splunk templates.** The model sometimes writes a template's name where the tool's name belongs. The request was refused as an unknown
+  tool. Now it runs as that template's search, with the same groups, templates, limits and checks of the values. Any other unknown name is still refused.
+- **Libraries.** A read of a library without a member said "was not found, or the z/OS user may not read it". Where the bridge has looked at the data
+  set's entry (`ZOS_READ_DATASET_ATTRIBUTES=true`, or no list of data sets), it now says "this is a library, so one member of it must be named". There is no further logon, and it
+  is no refused name. Elsewhere the text is as before.
+- **Job logs that are gone.** Where the security product decides about jobs, the log of a job that JES does not list now reads "JES lists no job with
+  this number for the z/OS user; its output is most likely no longer on the spool". It no longer brings an investigation closer to its end after two refused names. A name that z/OS
+  refuses still does, and a refused logon still ends it at once.
+- **Unchanged:** the bridge still counts such a job log among a person's 4 refused names in 15 minutes.
+- You do nothing. The bridge and the agent come from the same release.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 A request for a script starts from your own rules and examples (off by default)
 
 - **New key:** `ANSWER_SCRIPT_PLACES_ENABLED` (`false`, measured). With it on, a message that asks for a new script in JCL,
@@ -4273,8 +4316,8 @@ Nothing is removed from the extension surface.
   you turn the key on.
 - Known limits: a request that names two languages, or one beside code in another, gets no approved script, no example and no guidance for
   a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert this job to
-  REXX". A job or a step counts as JCL and an exec as REXX. A language that is ruled out and is the only one named ("REXX is no option.
-  Write a script") can still be taken for the one you want. Name only the language you want.
+  REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). A language that is ruled out and is the
+  only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only the language you want.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it

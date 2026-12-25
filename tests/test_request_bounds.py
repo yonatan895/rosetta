@@ -1656,7 +1656,7 @@ def test_keepalive_interval_is_below_every_hop_idle_limit():
 
 def test_progress_frames_take_only_the_closed_vocabulary():
     # ADR-0017 D6's kinds: a manuals search, planning, answering, and a source read.
-    assert sse_mod.PROGRESS_KINDS == ("search", "planning", "answering", "read", "compacting")
+    assert sse_mod.PROGRESS_KINDS == ("search", "planning", "answering", "read", "compacting", "job")
     assert sse_mod.PROGRESS_STATES == ("started", "done")
     frame = sse_mod.format_openai_progress("chatcmpl-x", "m", 3, "planning", "started")
     assert json.loads(frame.removeprefix("data: "))["progress"] == {

@@ -35,8 +35,12 @@ log = logging.getLogger("agent")
 ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines")
 
 _MCP_PATH = "/mcp"
+# The job orders of a user (ADR-0027): a path of its own and no tool, so no planner and no catalogue ever names it.
+_JOBS_PATH = "/jobs"
 # How long the start waits for the tool lists of several connectors, asked at the same time.
 START_TIMEOUT_S = 5.0
+# What a connector may need after the time of an order: its last FTP step, and the answer.
+JOB_REPLY_S = 8.0
 
 _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "requested z/OS target was not found"),
@@ -49,11 +53,17 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "jes_unavailable": ("jes_unavailable", "z/OS JES interface is unavailable"),
     "not_text": ("not_text", "z/OS data set is not text"),
     "not_online": ("not_online", "z/OS data set is not on disk"),
+    "is_library": ("is_library", "z/OS data set is a library and no member was named"),
+    "not_on_spool": ("not_on_spool", "z/OS JES lists no such job"),
     "not_in_code_page": ("not_in_code_page", "z/OS bridge cannot look for this text"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),
 }
+
+
+# The two of them that name FTP, for a bridge whose own words name no FTP: it reads over z/OSMF.
+_NOT_FTP = {"logon_failed": "z/OS authentication failed", "tls_error": "z/OS server verification failed"}
 
 
 class ZoweMCPError(Exception):
@@ -72,6 +82,8 @@ def _classify_tool_error(content: list) -> tuple[str, str]:
             prefix = item["text"].split(":", 1)[0].strip()
             mapped = _BRIDGE_ERROR_MAP.get(prefix)
             if mapped is not None:
+                if prefix in _NOT_FTP and item["text"].startswith(f"{prefix}: z/OS "):
+                    return prefix, _NOT_FTP[prefix]
                 return mapped
             break
     return "tool_error", "z/OS bridge tool call failed"
@@ -101,7 +113,7 @@ class HttpZoweMCP:
                 self._client = new_http_client(self._timeout, self._settings.http_connect_retries)
             return self._client
 
-    def _post(self, payload: dict, timeout_s: float | None = None) -> dict:
+    def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self._auth_token is not None:
             headers["Authorization"] = f"Bearer {self._auth_token}"
@@ -109,6 +121,29 @@ class HttpZoweMCP:
             propagate.inject(headers)
         except Exception:  # noqa: BLE001 — fail-open, request proceeds untraced
             log.debug("otel egress inject failed; continuing untraced")
+        return headers
+
+    def order_job(self, system: str, request: Mapping[str, object], within_s: float) -> dict:
+        """One order for a job, sent once: the client's own retries are of connections that were never made. `ZoweMCPError` with the
+        code `not_sent` when nothing can have run, and `unknown` when the connector had the order and gave no answer that can be
+        read. The connector gets `within_s` for its work and some seconds more to say how it ended."""
+        try:
+            resp = self._http().post(f"{self._base_url}{_JOBS_PATH}", json={"system": system, "within_s": within_s, **request},
+                                     headers=self._headers(), timeout=within_s + JOB_REPLY_S)
+            if 400 <= resp.status_code < 500:
+                raise ZoweMCPError("not_sent", "z/OS connector did not take the order")
+            resp.raise_for_status()
+            data = resp.json()
+            if not (isinstance(data["text"], str) and all(isinstance(line, str) for line in data["lines"])):
+                raise ValueError("not an answer to an order")
+            return data
+        except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as exc:
+            raise ZoweMCPError("not_sent", "z/OS connector was not reached") from exc
+        except (httpx2.HTTPStatusError, httpx2.RequestError, ValueError, KeyError, TypeError) as exc:
+            raise ZoweMCPError("unknown", "z/OS connector gave no answer to an order") from exc
+
+    def _post(self, payload: dict, timeout_s: float | None = None) -> dict:
+        headers = self._headers()
         try:
             resp = self._http().post(
                 f"{self._base_url}{_MCP_PATH}", json=payload, headers=headers,
@@ -217,6 +252,19 @@ class SystemsZoweMCP:
         except ZoweMCPError as exc:
             outcome = exc.code
             raise
+        finally:
+            self._count(connector.id, outcome)
+
+    def order_job(self, system: str, request: Mapping[str, object], within_s: float) -> dict:
+        """An order for the one system on which a connector runs jobs (`Connector.jobs`), and for no other of its systems."""
+        connector = self._systems.connector_of(system)
+        if connector is None or connector.jobs is None or connector.jobs.system != system:
+            raise ZoweMCPError("not_sent", "no z/OS connector runs jobs on this system")
+        outcome = "upstream_error"
+        try:
+            reply = self._clients[connector.id].order_job(system, request, within_s)
+            outcome = "complete"
+            return reply
         finally:
             self._count(connector.id, outcome)
 
