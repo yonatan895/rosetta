@@ -56,18 +56,22 @@ def _faults(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
     program = statements(lines)
     steps: dict[tuple[str, str], int] = {}
     ifs: list[int] = []
+    stray = unnamed = False  # what follows from a fault that was told is not told too
     for one in program:
         if one.operation in _NO_STATEMENT:
-            yield one.line, _NO_STATEMENT[one.operation] if one.text else _EMPTY
+            if not stray or one.operation != STRAY:
+                yield one.line, _NO_STATEMENT[one.operation] if one.text else _EMPTY
         elif one.operation not in _CAN_STAND:
             yield one.line, _OTHER
         elif one.operation == "EXEC":
+            unnamed = not one.name
             if not _STEP_RE.fullmatch(one.name) or one.name in _OURS:
                 yield one.line, _NAME
             elif (first := steps.setdefault((one.procedure, one.name), one.line)) != one.line:
                 yield one.line, _TWICE.format(line=first)
         elif one.operation in ("DD", "OUTPUT") and not one.step:
-            yield one.line, _NO_STEP
+            if not unnamed:
+                yield one.line, _NO_STEP
         elif one.operation == "IF":
             ifs.append(one.line)
         elif one.operation in ("ELSE", "ENDIF"):
@@ -77,6 +81,7 @@ def _faults(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
                 ifs.pop()
         if one.ends:
             yield one.line, _NO_END
+        stray = one.operation == STRAY and (stray or one.text != "")
     yield from ((line, "this IF has no ENDIF.") for line in ifs)
     if program and program[-1].going:
         yield program[-1].line, _NOT_WHOLE

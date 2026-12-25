@@ -105,10 +105,10 @@ ONE = "//ONLY     EXEC PGM=IEFBR14"
     (f"{ONE}\n//IN DD DATA\n1\n//* 2", "Line 2: the data of this statement has no end."),
     (f"{ONE}\n//IN DD *,DLM='$$'\n1\n/*\n// DD DUMMY", "Line 2: the data of this statement has no end."),
     (f"{ONE}\n//IN DD DATA,DLM='$'\n1\n$", "Line 2: the data of this statement has no end."),
-    (f"{ONE}\n//IN DD *\n1\n/* REXX */\nSAY 1\n/*", "Line 5: in-stream data ended before this line"),
-    (f"{ONE}\n\n//TWO EXEC PGM=IEFBR14", "Line 2: an empty line is read as data."),
+    (f"{ONE}\n//IN DD *\n1\n/* REXX */\nSAY 1\n\nSAY 2\n/*", "Line 5: in-stream data ended before this line"),
+    (f"{ONE}\n\nTWO", "Line 2: an empty line is read as data. Leave it out, or write //* there. Line 3: in-stream data ended before this line"),
     ("//SAIDC    EXEC PGM=IEFBR14", "Line 1: a step needs a name of 1 to 8 characters, and none of these: BEGUN, "),
-    ("//         EXEC PGM=IEFBR14", "Line 1: a step needs a name of 1 to 8 characters, and none of these: BEGUN, "),
+    ("//         EXEC PGM=IEFBR14\n//IN DD DUMMY", "Line 1: a step needs a name of 1 to 8 characters, and none of these: BEGUN, "),
     (f"{ONE}\n{ONE}", "Line 2: line 1 has a step with this name already."),
     (f"{'// IF (ONLY.RC = 0) THEN':<71}X\n// ENDIF\n{ONE}", "Line 1: this IF has no ENDIF."),
     (f"{ONE}\n// ENDIF\n// IF (RC = 0) THEN\n//TWO EXEC PGM=IEFBR14", "Line 2: this ENDIF has no IF. Line 3: this IF has no ENDIF."),
@@ -121,7 +121,8 @@ ONE = "//ONLY     EXEC PGM=IEFBR14"
         "a DLM of one character", "data that ends early", "an empty line", "a step of ours", "no name", "a name twice", "an ENDIF in a comment", "ENDIF without IF",
         "ELSE without IF", "PROC without PEND", "a comma at the end", "a mark at the end", "no step"])
 def test_a_text_that_would_break_the_job_around_it_is_refused_before_a_job(text, words):
-    assert jcl.LANGUAGE.fault(text.split("\n")).startswith(f"The program was not run. {words}")
+    told = jcl.LANGUAGE.fault(text.split("\n"))
+    assert told.startswith(f"The program was not run. {words}") and told.count("Line ") == words.count("Line ")  # and nothing else
 
 
 CALLS = """\
