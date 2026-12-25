@@ -676,7 +676,9 @@ served, nothing else changes, and validate and `--check-templates` name the key 
 - **Limits.** Every result, an empty one too, carries the data file's `limits` text to the model and to the
   answer's list of searches, and is never taken as whole (`no_proof`): VSAM files opened before the window, other
   files not closed in it, z/OS UNIX files, Db2 tables, files opened by system tasks (types 14 and 15 are written for
-  problem programs only, type 62 not for a system task), and programs (only the job is named, also behind a driver such as IKJEFT01).
+  problem programs only, type 62 not for a system task), and programs: the searches name only the job. Records of types 14 and 15
+  also hold the step and its program (`SMF14SPN`, `SMF14PGN`; behind a driver such as IKJEFT01 that is the driver), those of
+  type 62 do not (wording proposed 2026-12-24).
 - **A field that a feed gives twice in one event** is read once, by its first value.
 - **Before relying on it,** ask for a data set and a job whose use is known. A wrong field name or a record type
   written otherwise than `14` or `014` finds nothing, without an error.
