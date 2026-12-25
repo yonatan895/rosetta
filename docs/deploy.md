@@ -67,8 +67,7 @@ ingest.
 ### One command for a change: `sh scripts/airgap/apply.sh`
 
 It brings an installed namespace to its settings: validate, show, ask, deploy, prove, record. For a new release run
-`airgap:load` first. It does not serve for a first installation, for a release that needs a new index, or with
-`ARGOCD_PROJECT`.
+`airgap:load` first. It does not serve for a first installation or for a release that needs a new index.
 
 | Call | What it does |
 |---|---|
@@ -326,7 +325,7 @@ well.
 ## 3. Render pipeline
 
 This section tells what `airgap:deploy` changes in the namespace, and how to run the network policies, the feedback
-service, your own Qdrant keys and Argo CD. [Open WebUI](#docs-front-end), [Splunk](#splunk-gateway-deploy) and
+service and your own Qdrant keys. [Open WebUI](#docs-front-end), [Splunk](#splunk-gateway-deploy) and
 [GitLab](#gitlab-gateway-deploy) have sections of their own.
 
 ### What a deploy does
@@ -341,6 +340,10 @@ service, your own Qdrant keys and Argo CD. [Open WebUI](#docs-front-end), [Splun
 
 A deploy never starts an ingest and never changes the corpus claim or `ingest-work`. The files it writes to `dist/`,
 such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env` instead.
+
+<a id="argo-cd"></a>
+**Argo CD is not used.** A deployment goes through [`apply.sh`](#one-command) or `airgap:deploy`, with Helm;
+[ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) records why.
 
 | Workload | Longest wait in seconds |
 |---|---|
@@ -489,8 +492,8 @@ by hand without its third key, `local.yaml`: Qdrant then starts without any pass
 
 <a id="qdrant-operator-secret"></a>
 **Your own keys (`QDRANT_OPERATOR_SECRET_ENABLED`, default `false`).** With `true` you own the Secret and the chart
-makes no key; Argo CD needs that. Once set, leave it set: it belongs to the namespace. The Secret always holds
-`api-key`, `read-only-api-key` and `local.yaml`, so a pod of either form asks for a key.
+makes no key. Once set, leave it set: it belongs to the namespace. The Secret always holds `api-key`,
+`read-only-api-key` and `local.yaml`, so a pod of either form asks for a key.
 
 | You want | Do this |
 |---|---|
@@ -512,56 +515,6 @@ oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<rel
 
 Do not use `helm rollback` after new keys: it brings the old ones back. `helm uninstall` in the chart's form deletes
 the Secret.
-
-<a id="argo-cd"></a>
-### Deploy through Argo CD
-
-With `ARGOCD_PROJECT` set to the platform's project name, `airgap:deploy` stays the one command, but Argo CD applies
-the objects instead of Helm and shows them, with every difference, in its own view. It is a first version for a new
-development namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md)).
-
-**Ask the platform team first.** Does Argo CD watch this namespace, and under which project? May the project use
-`oci://` from your registry, and with which login and CA? Does it track objects by label
-(`resourceTrackingMethod: label`)? With `annotation`, the usual value, `prove.sh` fails and the way back deletes
-Qdrant's StatefulSet. Do they add automatic sync, self-heal or a finalizer? May it change and delete every kind of
-object in the charts? Who else may edit Applications here?
-
-**To try it:** `sh scripts/airgap/qdrant_keys.sh create`; set `QDRANT_OPERATOR_SECRET_ENABLED=true` and
-`ARGOCD_PROJECT` and leave them set; then `airgap:load`, `airgap:validate`, `airgap:deploy`. The charts come from
-`<INTERNAL_REGISTRY>/rosetta-charts` at the digest in the signed MANIFEST.
-
-- `E_ARGOCD_SYNC` and `E_ARGOCD_TIMEOUT` (after 600 s) name the failing objects in Argo CD's words. "Argo CD has not
-  started this sync" means that it does not watch the namespace or that the project forbids it.
-- Nothing syncs between deploys. Argo CD shows a changed object, and the next deploy repairs it.
-- Whoever may edit Applications here can point this one to other charts until the next deploy: limit that right to the
-  operators.
-- To go back to an earlier release that knows `ARGOCD_PROJECT`, run that release's `airgap:deploy`. For an older one
-  take the way back to Helm first.
-
-**Way back to Helm,** from the workspace. Pods keep running, volumes and keys stay. If the first command prints a
-finalizer, stop: the deletion could take the objects with it. You may run the block again. Leave `,servicemonitor` out
-of `kinds` only if no deploy here ever had `METRICS_ENABLED=true`.
-
-```sh
-: "${NAMESPACE:?set it as in airgap.env}" "${QDRANT_RELEASE:?set it as in airgap.env}"
-K="oc -n $NAMESPACE"; mine="app.kubernetes.io/instance=${NAMESPACE}_rosetta"
-kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route,servicemonitor
-$K get applications.argoproj.io/rosetta -o 'jsonpath={.metadata.finalizers}'
-$K delete applications.argoproj.io/rosetta --cascade=orphan
-$K annotate $kinds -l "$mine,helm.sh/chart" --overwrite \
-  "meta.helm.sh/release-name=$QDRANT_RELEASE" "meta.helm.sh/release-namespace=$NAMESPACE"
-$K label $kinds -l "$mine" app.kubernetes.io/instance-
-# Makes Helm the owner of the fields Argo CD wrote; without it a later deploy that changes one stops on a conflict:
-$K get $kinds -o json --show-managed-fields | python3 -I scripts/airgap/argocd_application.py handover |
-  while read -r object patch; do $K patch "$object" --type=merge -p "$patch"; done
-# Only when `helm -n $NAMESPACE list` does not show the Qdrant release (Helm never installed it here):
-$K delete "statefulset/$QDRANT_RELEASE" --cascade=orphan
-```
-
-Then remove `ARGOCD_PROJECT`, keep `QDRANT_OPERATOR_SECRET_ENABLED=true` and run `airgap:deploy`. If the last command
-of the block ran, a deleted Qdrant pod does not come back until that deploy succeeds. If the deploy refuses with
-"deployed by Argo CD", nothing was changed: add the kind of the named object to `kinds`, run the block again ("not
-found" for the Application and the StatefulSet is expected) and deploy.
 
 ## 4. Signing and provenance
 
@@ -1003,8 +956,8 @@ needs.
 ### Quay image roles and platform compatibility
 
 `airgap:load` pushes to these paths under `INTERNAL_REGISTRY` (host, and a folder if you use one). The push login must
-be able to write there, the logins of the cluster and the runner to read. The agent, the ingest and the charts have
-the release commit as tag, the others a version.
+be able to write there, the logins of the cluster and the runner to read. The agent and the ingest have the release
+commit as tag, the others a version.
 
 | Image | Path | Used by |
 |---|---|---|
@@ -1015,7 +968,6 @@ the release commit as tag, the others a version.
 | Collector | `otel/opentelemetry-collector-contrib` | metrics, beside that OpenObserve with `METRICS_ENABLED=true` |
 | Open WebUI | `rosetta-openwebui` | the chat page, on by default |
 | Its proxy | `nginxinc/nginx-unprivileged` | the same pod |
-| Charts | `rosetta-charts` | Argo CD; pushed only with `ARGOCD_PROJECT` |
 | Dev workspace | `qdrant-pdf-rag-devkit:<kit key>` | the bastion, the dev pod and every GitLab job; comes with the [dev kit](runbooks/devkit-windows.md), not with a release |
 | CI job services | `qdrant/qdrant@sha256:<registry digest>` (`CI_QDRANT_IMAGE`), `openobserve/openobserve@sha256:<registry digest>` (`CI_OPENOBSERVE_IMAGE`) | GitLab jobs `setup-services`, `sim`, `gate-l1`, `load`, `agent-probes`; put in place by `sh scripts/airgap/ci_service_images.sh` |
 
