@@ -1721,7 +1721,8 @@ messages.
 ## HTTP/model fallback and lifecycle policy
 
 This section says which failed calls are made again, and how often. A new retry, fallback or time limit changes behaviour: it
-needs a bounded setting, a test and a line here.
+needs evidence for the failure that it answers, a bounded setting of its own, a test and a line here. Nothing is asked again once text
+of the answer was shown.
 
 | Operation | When it fails |
 |---|---|
@@ -1810,7 +1811,7 @@ The finished prompt is counted once in each round of cutting, normally one. `LLM
 | Value | Source |
 |---|---|
 | `tokenize` | `/tokenize` of the model server, with the template arguments of the answer |
-| `completion_usage` | the same request with `max_tokens: 1`; the count is `usage.prompt_tokens` of the reply. For a gateway without `/tokenize` |
+| `completion_usage` | the same request with `max_tokens: 1`; the count is `usage.prompt_tokens` of the reply. For a gateway without `/tokenize`. Both requests must reach the same replica of the model server, or it reads the prompt twice |
 | `auto` (default) | `/tokenize`; where that is not served, `completion_usage` |
 | `estimate` | the agent's own estimate; the server is never asked |
 

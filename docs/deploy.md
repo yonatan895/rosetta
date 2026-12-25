@@ -85,6 +85,8 @@ It brings an installed namespace to its settings: validate, show, ask, deploy, p
 - **To go back,** `git revert` the settings, or put back your copy of `airgap.env`, and run it again. Files outside
   the settings project keep their new content. For an earlier release follow [going
   back](install_and_ops.md#going-back).
+- **It loads no image and never starts an ingest.** For a new release run `airgap:load` in the new folder first. When
+  the release needs the index built again, use `airgap:pipeline` in its place.
 
 <a id="change-lock"></a>
 **One change at a time.** Every command that changes the release or the index takes the ConfigMap
@@ -562,8 +564,9 @@ file outside every workspace and bundle, on the bastion in `/work/anchors/`:
 - `SNEAKERNET_TRUSTED_PUB`: the key of the project's releases (`origin: upstream`).
 - `SNEAKERNET_GAP_TRUSTED_PUB`: the key of releases packed at your site (`origin: gap`). It must be another key.
 
-Every command compares the bundle's key with yours and checks the signature again; `bootstrap.sh` compares only when
-you exported the variable in the shell, so do that first. `signed: ephemeral` in the MANIFEST means a throwaway key:
+Every command compares the bundle's key with yours and checks the signature again. When they differ, keep your key file and
+do not use the bundle: never replace the file with a key that came with it. `bootstrap.sh` compares only when you exported
+the variable in the shell, so do that first. `signed: ephemeral` in the MANIFEST means a throwaway key:
 never carry such a bundle to a site. `signed: true` is only a label.
 
 **For the maintainer.** The private key exists only as the secret `SNEAKERNET_SIGNING_KEY` of the GitHub environment
