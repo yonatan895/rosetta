@@ -1,9 +1,13 @@
 """Actual pinned host tool fixture: provisioned explicitly, never downloaded by tests."""
 
+import io
 import os
 import shutil
 import tarfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -55,3 +59,34 @@ def task_manifest() -> str:
         f"task_binary_sha256: {TASK_BINARY_SHA256}\n"
         f"task_license_sha256: {TASK_LICENSE_SHA256}\n"
     )
+
+
+@contextmanager
+def small_task(harness: ModuleType) -> Iterator[None]:
+    """For tests of something else: the bundles and repositories that `harness` (a test module)
+    makes carry a script of a few bytes under a pin of its own instead of the Task archive.
+    Unpacking and hashing the real one is a third of a release import."""
+    script, licence, packed = b"#!/bin/sh\necho 3.53.1\n", b"licence\n", io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+        for name, data in (("task", script), ("LICENSE", licence)):
+            member = tarfile.TarInfo(name)
+            member.size, member.mode = len(data), 0o755
+            archive.addfile(member, io.BytesIO(data))
+
+    def own_pin(text: str) -> str:
+        for real, data in ((TASK_SHA256, packed.getvalue()), (TASK_BINARY_SHA256, script), (TASK_LICENSE_SHA256, licence)):
+            text = text.replace(real, sha256_bytes(data))
+        return text
+
+    pin = own_pin((REPO / "scripts/tools/task-pin.txt").read_text())
+
+    def copy_tools(repo: Path) -> None:
+        copy_task_tools(repo)
+        (repo / "scripts/tools/task-pin.txt").write_text(pin)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(harness, "copy_task_tools", copy_tools)
+        patch.setattr(harness, "task_manifest", lambda: own_pin(task_manifest()))
+        patch.setattr(harness, "_task_members", lambda: {
+            TASK_ASSET: packed.getvalue(), "task-pin.txt": pin.encode(), "task-LICENSE": licence})
+        yield
