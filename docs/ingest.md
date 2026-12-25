@@ -1967,229 +1967,112 @@ embedding endpoint is the limit. `dense_requests` counts its answers.
 <a id="identity-contract"></a>
 ## Identity contract and proof boundaries
 
-Future full build IDs and retained exact references are proposed in the
-[exact-evidence contract](evidence-contract.md#evidence-contract). They do not
-change the existing identity formats described below in this documentation PR.
+Which names a document, a passage and a generation have, and what each of them may decide.
 
-**Status:** implemented with unit evidence for the named identity functions;
-complete publication safety remains partial.
-**Decision owners:** `identity.source_rev_key`, `ibm_pdf.resolve_doc_id`,
-`chunk.make_chunks`, `completion.representation_fingerprint` and
-`publish.staging_name_for`.
-
-| Identity / input | Producer → persisted state → consumers | Lifetime / distinction |
+| Identity | Made of | What it decides |
 |---|---|---|
-| Printed document identity | Parser → payload `doc_id` → citation formatting, family filters, eval | A printed family key is not a destructive revision selector. A text document's id is its file stem (§2, Text documents); its source revision, chunk ids and stored fields use the same mappings as a PDF's (a text document adds `text_kind` and its header-block fields), and neither is an input to any of them |
-| Source revision | `source_rev_key` → chunk payload, inventory, completion → locks/deletes/refresh planning | Normalized labels and source content; mount location is not identity; labels containing `\|` are refused at ingest (§9) |
-| Representation | `representation.build_manifest` and `compare_manifests` → fixed-ID contract and completion digest → ingest preflight, serving | `REEMBED_FIELDS` in code is the authoritative field policy; no second hash-field list here |
-| Physical build/publication | `doc_generation_id`, publication fingerprints → physical collection, its completion collection, alias → reader gate | Deterministic naming binds inputs; it neither makes storage immutable nor serializes publishers |
-| Query-only configuration | `compare_manifests` record-only classification → manifest/log evidence → query embedding/evaluation | Query-only drift can require evaluation without re-embedding stored documents |
+| `doc_id` | A form number from the file name or the text, else the file name ([section 2](#2-parsing-and-metadata-ibm_pdfpy)) | Citations, filters, evaluation. Never a deletion, because two files can carry one number |
+| `source_rev` | `vendor\|product\|version\|sha256`: labels trimmed and in lower case, `\` and `\|` in them escaped with `\` | Locks, deletions, markers, chunk ids. The path is no part of it, so a folder can move |
+| Chunk id | A UUID5 over the [chunk key](#4-chunking-chunkpy) | The point id, and which passages a rerun overwrites |
+| Representation | The fields in `representation.REEMBED_FIELDS`: extraction rules, embedding mode, model, revision and size, contextual settings, word model | Whether stored vectors fit this configuration ([outcomes](#metadata-contract)) |
+| Generation | Representation, labels and walked files | The name of the collections ([builds](#what-a-publish-run-builds)) |
+| Build | A random UUID, allocated once per build | The receipt and the two fixed aliases; never derived from a name, never given again |
 
-**Preconditions/failures:** identity attestation is supplied by the model owner;
-blank vLLM revision must fail even with force. Deduplication and collision checks
-precede destructive work; revision-less (legacy) points fail rather than
-deleting a sibling. Revision-separated UUIDs prevent cross-revision collisions, but two
-writers of the same revision can still target the same points.
-**Evidence:** `tests/test_ingest_identity.py`, `tests/test_ingest_revisions.py`
-(including the closure pins: exact product/version filter partition plus
-family-citation round-trip over coexisting revisions, and an event-ordered
-threaded lock test proving same-revision exclusion with unblocked coexisting
-revisions), `tests/test_representation.py::test_fingerprint_identity_policy`
-pins identity behavior (revision, dimension and rules; record-only prefix), and
-`tests/test_integration_sim.py::test_snapshot_restore_keeps_coexisting_revisions`
-proves coexistence, server-side revision scoping, and snapshot-restore
-rollback against a real server. They do not prove corpus-wide coverage or
-concurrent publication safety; publication and lifetime gaps are
-covered under [Completeness, publication and writer coordination](#publication-contract).
+Rules that follow:
+
+- **The model revision is declared, not found out.** The gateway shows only a name that can change
+  its meaning. So a blank `EMBED_MODEL_REVISION` refuses with real embeddings, with `--reingest`
+  too.
+- **The query prefix is recorded but never asks for a new embedding.** It changes questions, not
+  stored vectors; evaluate search again after a change.
+- **Equal bytes are one document.** The first path in sort order wins, and the others are logged
+  (`action: duplicate`).
+- **One `doc_id` with different bytes stops the run** before any write (`RevisionCollisionError`).
+  `--vendor/--product/--version` cannot separate the files, because they apply to the whole run:
+  give each file name its own form number.
+- **A text document whose name a PDF has** (`text_pdf_same_stem`), or whose bytes a file of another
+  name has (`text_same_bytes`), stops it too: one document would be stored twice, or one would
+  vanish without a record.
+- **A check of ids before parsing** must resolve them through `ibm_pdf.resolve_doc_id`, as the parse
+  workers do. Otherwise the checked id and the stored one can differ.
 
 <a id="publication-contract"></a>
 ## Completeness, publication and writer coordination
 
-**Status: partially implemented.** **Decision owner:**
-`completion` verification, `run_ingest._commit_migration_representation`,
-`publish.verify_searchable_coverage`, `publish.verify_all_complete`,
-`run_ingest._run_publish`. Static inspection below was at
-`d8d9ecb7a9a6f426529c715368b513926f6c5a96`; a later audit re-checked
-`ff5ccba` and its commit-scope/legacy-attribution findings are
-implemented with the tests named under Existing evidence.
+What must be true before a generation serves, who may write, and what stays afterwards. The
+publisher is `run_ingest.py` with `publish.py`.
 
-**Required invariant:** all searchable points in a published generation are
-attributable to verified generation coverage. A scan finding no stale completion
-markers does **not** establish coverage of unmarked points. Per-walked-document
-success does not establish coverage of retained, removed or unwalked data.
+**Every stored passage is accounted for.** Each point of a published generation belongs to a walked
+document that this run verified. Markers alone do not prove that: a point without one shows only
+when all points are read. So the run reads them all before the switch. A point that nothing explains
+stops the run and is kept, never deleted.
 
-**Inputs and transitions:** source walk + wanted representation + prior physical
-and inventory → resolve → prepare staging/metadata → ingest and verify documents
-→ verify complete target and contract → publish alias → retain old target for
-rollback. Producers are ingest/admin writers; persistent boundaries are data,
-completion records, manifest, inventory and alias; consumers include serving,
-readiness, retrieval, answer/chat/console, recovery tools and evaluation.
+**The order before the switch** is fixed, because each step relies on the one before: documents
+written and read back, contract committed, removals applied, indexes built, shards and copies
+checked, every document and point verified, source catalog, content seal and receipt, then the
+optional hold, the snapshot of the old generation and the alias. One request moves the serving alias
+and creates the two fixed aliases `<alias>__build_<uuid>` and `<alias>__build_<uuid>__completions`.
 
-**Current behavior and limits:**
+**Shards and copies.** The three values of the [collection policy](deploy.md#collection-policy) are
+used as given; a collection with others is refused, never changed. Before the switch every shard
+needs all its copies active on different peers, asked of each address in `QDRANT_PEER_URLS`. What
+cannot be read counts as missing. More than one copy without peer addresses refuses before the
+folder is read, since the end would refuse anyway.
 
-- `is_doc_complete` checks marker binding plus stored point counts/digests;
-  vector/chunk length mismatches fail before load; zero chunks are explicit
-  `empty`, never a successful document publication.
-- Collection distribution: the corpus and completion
-  constructors carry the explicitly selected policy
-  (`QDRANT_SHARD_NUMBER` / `QDRANT_REPLICATION_FACTOR` /
-  `QDRANT_WRITE_CONSISTENCY_FACTOR`) to creation verbatim. The air-gap
-  production default is the checked-in 6/3/2 tuple, and the loader validates
-  the complete effective tuple after explicit caller > operator file >
-  `scripts/airgap/collection-policy.env` precedence; a partial override
-  inherits the remaining preset values and local/one-node lanes select 1/1/1
-  explicitly. An existing collection
-  whose configured values differ from the selected policy refuses before
-  load — examined read-only, never recreated or mutated. Unreadable live
-  values are unknown, not mismatches, at this compatibility check; the
-  strict production verifier (`scripts/verify_placement.py`,
-  [deploy policy](deploy.md#collection-policy)) refuses unknown placement
-  and checks actual per-shard active copies for the corpus plus control
-  collection. Publication additionally re-checks the exact staging
-  candidate's configured policy for both collections immediately before
-  cutover (`publish.verify_staging_distribution`, also applied to the
-  already-live re-verify): a missing, unreadable, or mismatched value
-  refuses with the alias untouched and names the snapshot-gated migration,
-  never a policy downgrade. Publication then enforces per-shard ACTIVE
-  copies in process (`publish.verify_staging_placement`, same two call
-  sites): every required shard of the staging corpus and control pair must
-  hold RF ACTIVE copies on distinct peers observed through direct peer
-  endpoints (`QDRANT_PEER_URLS`), with a healthy cluster verdict —
-  degraded, recovering, unverifiable and unservable all refuse with the
-  alias untouched while the old generation keeps serving. Zero observations
-  never certify (RF>1 without peer endpoints fails closed); the explicit
-  1/1/1 profile judges its single copy through its one endpoint. Because
-  that refusal would come only after the whole build, a real run checks the
-  same condition first (`run_ingest.placement_lacks_peer_endpoints`: an
-  explicit policy other than 1/1/1 and no endpoint in `QDRANT_PEER_URLS`)
-  and refuses before the corpus walk, any lock, parse, embedding request or
-  Qdrant call, with a fixed message naming the key; nothing is written. A
-  dry run publishes nothing and is not refused. Moving
-  replicas to repair an under-replicated candidate remains the
-  snapshot-gated migration slice, never automatic.
-  Update staging preparation copies through the points API and is not
-  limited by topology (with the [server-side copy](#server-side-copy) key on, each
-  peer recovers the staging's shards from its own stream of live's, only on the
-  layout that copy was proven on and the points API otherwise); no node-local
-  snapshot is a restore point ([deploy](deploy.md#distributed-recovery)).
-  Supply the comma-separated non-secret URLs via the operator env file or
-  caller environment/Task variable (caller takes precedence). The launcher
-  maps this to chart `ingest.peerUrls` and the ingest Job environment;
-  runtime trims entry whitespace and uses the existing ingest credential.
-  No endpoints are inferred; duplicate identities cannot establish RF copies.
-- Representation migration writes `pending`, then commits after no document
-  failures, `stale_completion_markers` finds no differently stamped markers,
-  and the read-only scope proof attributes every searchable point to a verified
-  walked document of this run (`verify_searchable_coverage`). This detects marked residue AND unmarked data. An
-  explicitly approved removal planned under the target lock is excused at
-  commit and enforced gone before the swap.
-- `verify_all_complete` checks the walked inventory, rejects a present pending
-  contract, a missing/unreadable/drifted final manifest on a walked corpus,
-  and any searchable point no verified walked generation accounts for — a
-  revision-less point never counts (read-only residue audit; explicit `--retire-doc` removals are the only
-  deletions and are applied before verification).
-- Distinct staging plus the alias update isolates ordinary cutover and forced
-  repair under the coverage and writer assumptions below; the serving
-  generation is never mutated in publish mode.
-- Corpus deletion is not automatic garbage collection. On a disposable synthetic
-  regenerated corpus, use an isolated fresh target; a delete-and-rebuild is
-  destructive and is never an instruction to delete a live collection.
-  Real-corpus recovery follows [its runbook](local-real-corpus.md).
+**One publisher per alias.** The publish lock is a file beside the inventory and works only between
+runs that share that directory. A run elsewhere is noticed only when the alias has moved: it is read
+again just before the switch, but Qdrant cannot compare and swap in one step. So run one ingest at a
+time.
 
-**Coordination/lifetime assumptions:** serialize the **entire** resolve/prepare/
-ingest/verify/publish interval across every writer/admin actor to the same target.
-Publish mode holds one target-identified advisory file lock
-(`publish-<alias>.lock` beside the progress file; an alias outside
-`[A-Za-z0-9_.-]` gets a digest of the full alias appended, so distinct aliases
-never share a lock or the `.json` build sidecar; the acquire also
-takes the legacy sanitized-name lock after it, and refuses while a legacy
-`.json` state exists: resume with the previous release or remove it explicitly) from staging resolution
-through cutover; a second live publisher for the same target fails closed
-(fcntl releases on process death, so a held lock means a live holder — locks
-are never stolen). Same-alias runs must share the progress directory; a
-pre-swap live recheck refuses a candidate overtaken by a lock-bypass writer
-(different directory or host), without which the alias could swing back to
-an older generation. The swap itself repeats that check after the
-catalog/seal phase, immediately before its atomic alias call,
-so a writer overtaken there refuses too; only the read-to-call gap remains.
-Different progress directories stay unsupported. The inner build keeps its own progress lock; `_DocLocks`
-only serializes revisions inside one process. Supported operation requires
-operator-serialized jobs, not a claim of distributed lock enforcement. No HA
-claim follows from a single-node run.
+**The receipt is written last** and closes the build. It holds `build_schema` 3, the build UUID, the
+names of both collections, the input fingerprints, the digest of the source catalog and the content
+seal: a hash over every stored payload and vector, control records included (`seal.py`). From then
+on nothing writes to the build, not even `--reingest`; a rerun only checks it. The seal shows any
+change, the loss of a whole document with its marker included. It does not stop an administrator who
+rewrites both.
 
-**Maintenance and rollback:** in-place ingest and `INGEST_ALIAS_PUBLISH` are
-retired: every real run is a publication, any non-empty `INGEST_ALIAS_PUBLISH`
-refuses via `RETIRED_KEYS`, and the builder refuses a real run without
-a publication staging generation. A pre-publication collection that still
-carries the logical name is unsupported and refused, never migrated. Any
-operator repair outside ingest still requires quiescing writers and draining
-affected readers first; setting a manifest pending or waiting a TTL alone does
-not drain in-flight requests. Alias-mode repair is a normal
-distinct-generation publish: the old physical keeps serving until the
-verified atomic swap, and is retained afterward. Preserve a restorable backup
-and the old physical **and its own metadata**. Alias rollback still needs
-compatible settings and reader revalidation. Retain old state until readers
-have drained; GC is an explicit operator action, never automatic. See
-[serving lifetime](agent.md#serving-contract)
-and [release recovery](release-verification.md#kind-acceptance).
+**Source catalog** (`catalog.py`). One entry per document revision lets `GET /v1/sources` and
+`sources_list` answer without reading every passage: ids, title, product, version, number of
+passages, first and last page with their printed labels, pages that hold text. The fields lie under
+`entry`, because readers of the control collection take a `doc_id` at the top level for a completion
+marker. Writer and reader share `decode_catalog_point`.
 
-**Existing evidence:** `tests/test_ingest_completion.py` checks per-document failure
-boundaries; `tests/test_qdrant_io.py` checks corpus-constructor forwarding and
-read-only distribution examination; completion-constructor policy checks live
-beside the generation-scoping tests in `tests/test_ingest_completion.py`; `tests/test_ingest_publish.py` includes staging visibility, failed
-swap recovery, pending/missing/drifted-manifest refusal, forced same-contract
-repair as a distinct generation (no live mutation, resumable, reader-compatible
-mid-build: `test_publish_force_same_contract_repairs_distinct_generation`,
-`test_forced_repair_never_touches_live_during_build`,
-`test_interrupted_same_contract_repair_resumes_recorded_build`,
-`test_partial_walk_refuses_and_preserves_unretired_doc`) and rollback,
-plus the retained-generation lifecycle: partial-walk refusal with
-preservation, explicit retirement with rollback history, fail-closed unknown
-and contradictory retirements, read-only residue audit, same-target writer
-serialization, overtaken-publisher refusal, same-staging resume, retained
-generation immutability, and the physical-target refusal
-(`test_publication_refuses_a_generation_targeted_by_name`). The commit-scope
-proof adds `tests/test_run_ingest.py::test_unmarked_searchable_point_blocks_migration_commit`
-(a walk that does not account for an unmarked old-rules point refuses and preserves it) and
-`test_ingest_publish.py::test_walked_doc_revision_less_point_refuses_without_deletion`
-(attribution needs a verified revision, not a printed-doc_id match), plus the migration-with-retirement pair
-(`test_publish_migration_with_explicit_retire_single_run`,
-`test_publish_migration_retire_unapproved_stray_refuses`). Warm-cache mutation and
-serving-reader draining remain open acceptance counterexamples; retain
-independent expected membership and real client projection semantics.
+**A published generation is never changed,** repaired or reused. The one it replaces keeps its data,
+its own contract and its aliases, so that readers and a step back find it whole, until somebody
+[disposes of it](#data-disposal). Builds of schema 1 and 2 stay readable, and nothing is added to
+them later.
+
+**Not supported, and refused before any write:** a collection that itself has the configured name, a
+serving generation without a build record, `QDRANT_COLLECTION` naming a generation instead of the
+alias, and any value in `INGEST_ALIAS_PUBLISH`. For old data, build the corpus into a new
+collection.
+
+**Repairs outside an ingest** need every writer and reader stopped first. A pending contract or an
+expired cache does not end a request that is under way ([reader side](agent.md#serving-contract)).
 
 <a id="metadata-contract"></a>
 ## Representation metadata outcomes
 
-**Status: partially implemented.**
-**Decision owner:** `representation.read_manifest_record`, its async counterpart,
-`check_ingest_compatible`, `serving_outcome`, and the final publication check.
-**Inputs/producers:** operator-attested wanted contract and ingest-written
-manifest envelope → `<physical>__completions` → ingest, publication, reader gate.
+What a run and the agent do with the representation contract, the record in
+`<collection>__completions` that says how the stored vectors were made (`representation.py`).
 
-| State / observation | Required decision and currently visible distinction |
-|---|---|
-| Explicitly empty/bootstrap | Establish no searchable data; readiness may allow bootstrap, requests still refuse |
-| Compatible committed | Eligible under the coverage/lifetime preconditions, not proof of those preconditions |
-| Record-only drift | Existing policy permits reads; record and evaluate query behavior |
-| Pending | Refuse serving/ordinary skips/publication; a forced retry of the same bound alias build can verify completed document checkpoints, never promote merely on startup |
-| Missing on a populated target | Must refuse certification; serving classifies legacy; final publication guard has the gap above |
-| Corrupt | Must not authorize a populated target; decoder folds malformed records into absent/legacy |
-| Unsupported schema/state | No dedicated unsupported outcome: a schema-version mismatch compares as re-embed drift; an unfamiliar envelope state is noncommitted/pending |
-| Unreadable store | Must not authorize a populated target; sync manifest retrieval folds fetch errors into absent (existence-check errors can propagate), async serving reports unknown |
-| Representation drift | Refuse until approved re-embedding migration; force never supplies missing model attestation |
+| Found | Ingest | Agent |
+|---|---|---|
+| `empty`: no points, no contract | Starts | Refuses questions |
+| `compatible`: committed and equal | Goes on | Serves |
+| `record_only_drift`: only the query prefix differs | Goes on without carry, logs `representation_drift` | Serves |
+| `reembed_required`: another field differs | Only with `--reingest` | Refuses |
+| `pending`: a change that never finished | Only with `--reingest` | Refuses |
+| `legacy`: points without a contract | Refuses always; build a new collection | Refuses |
+| `unknown`: Qdrant does not answer | Fails | Refuses |
 
-The desired distinctions above are not new implemented enum values. Missing,
-corrupt, unsupported and unreadable must stay separate in diagnosis even where
-current helpers collapse them. No new schema or defaults are introduced here.
-`begin_manifest` can retain an already committed same-contract record during
-forced repair; pending is not a universal mutation barrier. Cached validation
-has the [reader contract's limits](agent.md#serving-contract).
+**Changing the representation.** The run writes the new contract as `pending` before its first
+deletion or write. It becomes `committed` only when no document failed, no marker under the old
+contract still has points, and every point belongs to a document verified in this run. So an
+interrupted change can never declare old vectors to be new ones. When `--reingest` goes on with a
+pending build, it keeps the documents that this build itself finished and verified; copied or
+carried markers do not count.
 
-**Evidence:** `tests/test_representation_gate.py` covers empty, compatible, drift,
-corrupt-as-legacy, pending and unreadable-serving paths; `tests/test_serving_gate.py`
-checks physical metadata binding. These do not close the final-verifier or
-whole-data coverage gaps. Observability has a separate bounded fail-open
-policy ([agent logging/tracing](agent.md)); do not copy it into required metadata.
-
-
+**Known limits.** A damaged contract reads as a missing one, and one of another schema version as
+`reembed_required`. In an ingest, a failed read of the contract also reads as missing; the points
+then make the run refuse.
