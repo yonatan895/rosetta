@@ -4299,20 +4299,22 @@ secret identifies the Pipe, not a user).
 
 1. Review the file at a merged commit and record `sha256sum
    charts/rosetta/files/openwebui/docs_pipe.py`.
-2. Admin Panel → Functions → new function: id `docs`, name `Rosetta`, content =
-   the file. The API equivalent is `POST /api/v1/functions/create` with
-   `{"id": "docs", "name": "Rosetta", "content": <file>, "meta": {...}}` and an
-   admin key, then `POST /api/v1/functions/id/docs/toggle` to enable it.
+2. Admin Panel → Functions → new function: id `mainframe_rag_docs` (a deploy
+   refuses a Function with another id), name `Rosetta`, content = the file. The
+   API equivalent is `POST /api/v1/functions/create` with
+   `{"id": "mainframe_rag_docs", "name": "Rosetta", "content": <file>, "meta": {...}}`
+   and an admin key, then `POST /api/v1/functions/id/mainframe_rag_docs/toggle`
+   to enable it.
 3. Set `AGENT_URL` (Function valves, or
-   `POST /api/v1/functions/id/docs/valves/update`).
+   `POST /api/v1/functions/id/mainframe_rag_docs/valves/update`).
 4. Model settings for each Rosetta entry (one model per answer level): no
    tools, no knowledge, and web search, code interpreter, file upload and memory
    off. Keep the `citations` capability on so source events render. Grant each
    entry to the docs group.
 5. Point `TASK_MODEL_EXTERNAL` at a platform model or turn the generation
    tasks off. The Pipe's fixed task reply is the backstop, not the setting.
-6. Integrity: `GET /api/v1/functions/id/docs` and compare the sha256 of its
-   `content` with step 1. Repeat after every Open WebUI upgrade or admin edit;
+6. Integrity: `GET /api/v1/functions/id/mainframe_rag_docs` and compare the
+   sha256 of its `content` with step 1. Repeat after every Open WebUI upgrade or admin edit;
    any difference means reinstall from the repository.
 
 An Open WebUI upgrade is a dedicated change: bump the constant and the
