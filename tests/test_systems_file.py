@@ -21,6 +21,7 @@ from rosetta.coding_loop.prompt import Prompt
 from rosetta.config import Settings
 from rosetta.mcp import __main__ as mcp_main
 from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
+from tests.helpers_helm import parsed
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
 EXAMPLE = (REPO / "docs/systems.example.yaml").read_text(encoding="utf-8")
@@ -157,7 +158,7 @@ def _values(tmp_path: Path, text: str = EXAMPLE, **over: str) -> dict[str, Any]:
 def _objects(values: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     done = _helm_render(values)
     assert done.returncode == 0, done.stderr
-    return {(one["kind"], one["metadata"]["name"]): one for one in yaml.safe_load_all(done.stdout) if one}
+    return parsed(done.stdout)
 
 
 def _env(workload: dict[str, Any]) -> dict[str, Any]:
