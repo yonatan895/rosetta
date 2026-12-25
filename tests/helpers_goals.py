@@ -121,6 +121,7 @@ class Zowe:
 
 
 async def search(query: str) -> Sequence[Mapping[str, Any]]:
+    await asyncio.sleep(0)  # as one that is far away: others go on meanwhile
     if query == "nothing":
         raise Refused(texts.NO_MANUALS)
     if MSG_RE.fullmatch(query):

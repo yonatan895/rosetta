@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -125,11 +124,18 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
     the row `end`. `state()` is what a new conversation begins with. `Stop` ends the task."""
     specs = [tool.spec for tool in tools.values()]
 
-    async def make(call: Message, before: int, same: int, most: int) -> None:
-        """One call: made, or answered with what was wrong. Every call gets a result, so the conversation stays whole."""
+    def source(call: Message) -> str:
+        tool = tools.get(call["function"]["name"])
+        return tool.source if tool else ""
+
+    async def make(call: Message, earlier: Sequence[Message], most: int) -> None:
+        """One call: made, or answered with what was wrong. Every call gets a result, so the conversation stays whole. `earlier` are all calls
+        of the goal before this one, those of the same reply among them, which may still be on their way."""
         name, given = call["function"]["name"], call["function"]["arguments"]
         stop: Stop | None = None
         try:
+            if len(earlier) >= limits.calls:
+                raise Refused("Not made: the calls of this goal are used up.")
             if name not in tools:
                 raise Refused(f'There is no tool "{name}". The tools are: {", ".join(tools)}.')
             tool = tools[name]
@@ -139,7 +145,7 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
                 args = None
             if not isinstance(args, dict):
                 raise Refused(f"The arguments were not one JSON object. {name} takes {json.dumps(tool.parameters.get('properties', {}))}")
-            if tool.source and before >= limits.source_calls:
+            if tool.source and sum(source(one) == tool.source for one in earlier) >= limits.source_calls:
                 raise Refused(f"Not made: one goal may ask {tool.source} {limits.source_calls} times. The other tools still work.")
             text = fit(await tool.run(args, call["id"]), most)
         except Refused as no:
@@ -149,29 +155,24 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
         except Exception as fault:  # noqa: BLE001 - the model is told that it was not its arguments
             text = (f"The call failed inside the program ({type(fault).__name__}), not through your arguments. Try it once more or take "
                     "another way.")
-        if same >= 2 and name in tools and tools[name].source:
+        same = sum(one["function"] == call["function"] for one in earlier)
+        if same >= 2 and source(call):
             text += f"\n(You have now made this same call {same + 1} times.)"
         log.add(task, ("message", {"role": "tool", "tool_call_id": call["id"], "content": text}))
         if stop:
             raise stop
 
-    async def make_all(todo: Sequence[Message], done: Sequence[Message]) -> None:
-        def source(call: Message) -> str:
-            tool = tools.get(call["function"]["name"])
-            return tool.source if tool else ""
-
-        before, same = Counter(map(source, done)), Counter(json.dumps(call["function"]) for call in done)
+    async def make_all(todo: Sequence[Message], every: Sequence[Message]) -> None:
         most = min(limits.one_result, 2 * limits.one_result // len(todo))
         stops: list[Stop] = []
 
         async def in_turn(calls: Sequence[Message]) -> None:
             for call in calls:
                 try:
-                    await make(call, before[source(call)], same[json.dumps(call["function"])], most)
+                    await make(call, every[: every.index(call)], most)
                 except Stop as stop:
                     stops.append(stop)
                     return
-                before[source(call)] += 1
 
         await asyncio.gather(in_turn([call for call in todo if not source(call)]),
                              *(in_turn([call]) for call in todo if source(call)))
@@ -180,15 +181,14 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
 
     while True:
         rows = log.rows(task)
-        sent = messages(rows)
+        sent, every = messages(rows), calls_of(of(rows, "message"))
         said = of(since(rows, "question"), "message")
-        done = [call for call in calls_of(of(rows, "message")) if call["id"] in answered(of(rows, "message"))]
         if todo := [call for call in calls_of(sent) if call["id"] not in answered(sent)]:
-            await make_all(todo, done)
+            await make_all(todo, every)
             continue
         tokens = sum(one["in"] + one["out"] for one in of(rows, "used"))
         asked_at = next((row.at for row in reversed(rows) if row.kind == "question"), log.clock())
-        why = ("its calls are used up" if len(done) >= limits.calls
+        why = ("its calls are used up" if len(every) >= limits.calls
                else "its tokens are used up" if tokens >= limits.tokens
                else f"it has worked for {limits.hours:g} hours since the user's last order" if log.clock() - asked_at > limits.hours * 3600
                else "")
@@ -220,7 +220,6 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             message["content"] = message.get("content") or "(cut)"
             log.add(task, reply.used, ("message", message), ("message", {"role": "user", "content": texts.CUT}))
             continue
-        made = len(calls_of(of(rows, "message")))
         if message.get("tool_calls"):
-            message["tool_calls"] = [{**call, "id": f"c{made + k}"} for k, call in enumerate(message["tool_calls"])]
+            message["tool_calls"] = [{**call, "id": f"c{len(every) + k}"} for k, call in enumerate(message["tool_calls"])]
         log.add(task, reply.used, ("message", message))

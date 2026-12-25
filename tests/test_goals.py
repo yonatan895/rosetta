@@ -157,18 +157,13 @@ def test_a_killed_worker_goes_on_and_does_no_work_twice(tmp_path: Path, monkeypa
     assert not list(second.stand.folder.iterdir()) and len(of(second.rows(), "proposal")) == 1
 
 
-def loops(tool: str, **args: Any) -> dict[str, Any]:
-    return line(call(tool, args), text="What I have.")
-
-
-@pytest.mark.parametrize(("limits", "lines", "calls", "says"), [
-    ({"calls": 5}, [loops("manuals_search", query="x")], 5, "calls are used up"),
-    ({"tokens": 4000}, [loops("manuals_search", query="x")], 4, "tokens are used up"),
-    ({"hours": 3.0}, [loops("manuals_search", query="x")], 4, "worked for 3 hours"),
-    ({"source_calls": 2, "calls": 6}, [loops("manuals_search", query="x")], 6, "may ask manuals 2 times"),
+@pytest.mark.parametrize(("limits", "at_once", "made", "says"), [
+    ({"calls": 5}, 3, 5, "calls are used up"),
+    ({"tokens": 4000}, 1, 4, "tokens are used up"),
+    ({"hours": 3.0}, 1, 4, "worked for 3 hours"),
+    ({"source_calls": 2, "calls": 6}, 3, 2, "may ask manuals 2 times"),
 ])
-def test_a_model_that_never_ends_is_ended_by_each_limit(
-        tmp_path: Path, limits: dict[str, Any], lines: Sequence[dict[str, Any]], calls: int, says: str) -> None:
+def test_a_model_that_never_ends_is_ended_by_each_limit(tmp_path: Path, limits: dict[str, Any], at_once: int, made: int, says: str) -> None:
     hours = [0.0]
 
     class Slow(Script):
@@ -176,9 +171,10 @@ def test_a_model_that_never_ends_is_ended_by_each_limit(
             hours[0] += 0.8
             return await super().ask(*asked)
 
-    rig = Rig(tmp_path, Slow(*lines), Limits(**{**SMALL, **limits}), log=Log(str(tmp_path / "goals.db"), clock=lambda: hours[0] * 3600))
+    again = line(*[call("manuals_search", {"query": "x"})] * at_once, text="What I have.")
+    rig = Rig(tmp_path, Slow(again), Limits(**{**SMALL, **limits}), log=Log(str(tmp_path / "goals.db"), clock=lambda: hours[0] * 3600))
     assert rig.play(new) == ["not_finished"]
-    assert len(tool_texts(rig)) == calls and says in rig.model.sent[-1] and not rig.model.may[-1]
+    assert sum("Passage 1" in text for text in tool_texts(rig)) == made and says in rig.model.sent[-1] and not rig.model.may[-1]
     assert "What I have." in said(rig.order("result"))
 
 
