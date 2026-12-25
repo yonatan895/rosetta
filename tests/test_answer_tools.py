@@ -2565,6 +2565,7 @@ async def test_any_other_splunk_action_is_refused_before_any_call(tmp_path: Path
     ("job-steps", ("splunk_search",), ("splunk_search", "job-steps job=PAY01 days=1")),
     ("cics_abends", ("splunk_search",), "invalid_arguments"),  # its own parameters, by its own rules
     ("night_ledger", ("splunk_search",), "unknown_tool"),  # no template that this reader is offered
+    ("JOB-STEPS", ("splunk_search",), "unknown_tool"),  # nor one of another letter case, which names none
     ("job-steps", ("dataset_read",), "unknown_tool"),  # the reader may not search
     ("job_status", ("splunk_search",), "unknown_tool"),  # a tool's name stays the tool's, offered or not
 ])
@@ -5505,6 +5506,7 @@ _REFUSALS = {  # the tool, the code, one request per number, the bridge's settin
     "a library off the list": ("member_list", "denied", lambda n: _list_ask(f"SYS1.LIB.N{n}"), {}, {}, 0),
     "a member not found": ("dataset_read", "not_found", lambda n: _ask(f"USER.JCL(N{n})"), {}, {}, 0),
     "a data set z/OS refuses": ("dataset_read", "not_readable", lambda n: _ask(f"SYS1.DATA.N{n}"), None, _DATA_SETS, 0),
+    "a library without a member": ("dataset_read", "is_library", lambda n: _ask(f"SYS1.LIB.N{n}"), None, _DATA_SETS, 0),
     "names held": ("dataset_read", "names_held", lambda n: _ask(f"SYS1.DATA.N{n}"), None, _DATA_SETS, 4),
     "a job by its id": ("job_status", "denied", lambda n: _job_ask("job_status", job_id=f"JOB0000{n}"), {}, {}, 0),
     "a job by its name": ("job_status", "denied", lambda n: _job_ask("job_status", job_name=f"ZZ{n}", owner="ZZ"), {}, {}, 0),
@@ -5523,7 +5525,7 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
 
     from rosetta.agent.zowe_mcp import HttpZoweMCP
     from rosetta.mcp import server
-    from tests.test_mcp_ftp_bridge import FakeFTP, _jes_config
+    from tests.test_mcp_ftp_bridge import DS_HEADER, FakeFTP, _jes_config
 
     tag = "ab" * 32
     tool, code, ask, lists, agent, before = _REFUSALS[case]
@@ -5533,6 +5535,10 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
         def retrlines(self, cmd: str, callback: Callable[[str], object]) -> str:
             self.commands.append(cmd)
             job = cmd.removeprefix("LIST").strip()
+            if job.startswith("'SYS1.LIB."):
+                callback(DS_HEADER)
+                callback(f"CPDLB1 2026/11/11      1         2  FB      80  3120  PO  {job[1:-1]}")
+                return "250 done"
             if not job.startswith("JOB"):
                 raise ftplib.error_perm("550 not found")
             callback("JOBNAME  JOBID    OWNER    STATUS CLASS")

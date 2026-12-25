@@ -1171,6 +1171,8 @@ above with no open point remaining. The maintainer accepted this record on
 - **A job log whose job is not in JES's list** is `not_on_spool`, outcome `not_found`, where the security product decides about jobs and the list was made with the filters confirmed.
   JES may leave out a job that the user may not see, so the text says what JES lists "for the z/OS user" and no more than "most likely" of the rest.
 - **What stays.** A missing and an unreadable data set are one code, `not_readable`, and so is a job log answered with 550. The bridge's own limits count a job that is not listed as before.
+- **A log that a listed job does not have** is `not_found` and no refused name: JES showed the job with all of its files, and nothing more was sent. Before, it was
+  `not_readable`, and four of them in 15 minutes held back the person's next new name.
 - **Sentences this amendment changes** (old, then new):
 
   | Where | Today | Proposed |

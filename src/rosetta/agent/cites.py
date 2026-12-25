@@ -48,6 +48,11 @@ _GENERIC_STEM_LED_RE = re.compile(r"^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+\s+")
 
 _CITATION_TAIL_RE = re.compile(r"^\S.*?,\s+.+?,\s+p\.\s+.+?\s*$")
 
+# ReDoS guard: what both patterns above need, looked for in one pass. On a line without a page they
+# try every comma, which takes seconds for a long list.
+_COMMA_RE = re.compile(r",\s")
+_PAGE_RE = re.compile(r",\s+p\.\s+.")
+
 
 def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
     """Remainder after a supplied doc id that leads `candidate`, else None."""
@@ -59,6 +64,9 @@ def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
 
 def is_citation_shaped(candidate: str, doc_ids: AbstractSet[str] = frozenset()) -> bool:
     """Citation shape led by an IBM doc number, a supplied doc id or any filename stem."""
+    comma = _COMMA_RE.search(candidate)
+    if comma is None or _PAGE_RE.search(candidate, comma.end() + 1) is None:
+        return False
     if CITATION_LINE_RE.match(candidate):
         return True
     rest = _known_doc_led(candidate, doc_ids)

@@ -679,7 +679,7 @@ def test_generations_mode_never_enables_the_ingest_job(monkeypatch, mapper_env):
         "args": ["dispose", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001"]}
     for first in ("purge", "--execute"):
         r, _ = mapper_env("--generations-arg", first, "--generations-arg", "dispose")
-        assert r.returncode == 1 and "only list, dispose-snapshots or dispose" in r.stderr
+        assert r.returncode == 1 and "only list, dispose-snapshots, dispose-unpublished or dispose" in r.stderr
 
 
 def test_no_secret_material_leaks(monkeypatch, mapper_env):

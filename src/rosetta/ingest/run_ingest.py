@@ -2625,17 +2625,24 @@ def _dense_reuse_attempt(
     a build recorded `on` keeps taking vectors only while this attempt asks for reuse and
     passes the eligibility check and the guard again; otherwise, and for a recorded
     `revoking`, every marker bound to the staging is dropped and the record becomes `off`,
-    so every document is embedded. `off` (or absent) never turns back on. The record then
-    holds the state; returns the decision."""
+    so every document is embedded. A check that could not run decides nothing: the attempt
+    stops with the record and the markers as they were. `off` (or absent) never turns back on.
+    The record then holds the state; returns the decision."""
     staging = staging_settings.qdrant_collection
     decision: dense_reuse.Decision | None = None
     if record.state.dense_reuse == dense_reuse.STATE_ON:
         if not wants_reuse:
-            reason: str | None = "key" if settings.ingest_dense_reuse != "reuse" else "not_forced"
+            reason: str | None = "key"
         else:
             with _sample_embedder(staging_settings) as embedder:
                 decision = dense_reuse.decide(client, staging_settings, embedder,
                                               live=live, staging=staging, rules_v=rules_v)
+            if decision.error_type is not None:
+                raise RuntimeError(
+                    f"the sample check of dense reuse could not run ({decision.error_type}); nothing was "
+                    "dropped and nothing embedded: run the same ingest again, or set "
+                    "INGEST_DENSE_REUSE=fresh to embed every document"
+                )
             dense_reuse.log_start(decision, live=live)
             reason = decision.reason
         if reason is None:
@@ -3125,7 +3132,8 @@ def _resolve_publication(
             remedy = (
                 "rerun with the recorded retirements"
                 if already_swapped
-                else "remove the state file explicitly to abandon the recorded build, then rerun"
+                else "rerun with the recorded retirements to finish it, or remove the state file "
+                "explicitly to abandon the recorded build, then rerun"
             )
             raise RuntimeError(
                 f"publish state records staging {state.staging!r} for different "
@@ -3557,7 +3565,7 @@ def _build_and_cut_over(
     # Dense reuse (docs/ingest.md#dense-reuse, ADR-0023): a new build decides before its first
     # record, so a kill during the clone below keeps the verdict; a recorded build keeps its own.
     reuse_state = state.dense_reuse if state is not None else None
-    wants_reuse = force_reingest and settings.ingest_dense_reuse == "reuse"
+    wants_reuse = forced and settings.ingest_dense_reuse == "reuse"
     decision: dense_reuse.Decision | None = None
     counts_path = dense_reuse_counts_path(progress, alias)
     if state is None:

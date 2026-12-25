@@ -100,8 +100,9 @@ def _evaluated_type_unions(tree: ast.Module) -> list[tuple[int, str]]:
 
 
 def test_the_operator_scripts_run_on_the_hosts_python_39():
-    """Each script parses as Python 3.9 and evaluates no type union at run time (an
-    annotation is not evaluated; a module-level alias, a cast or an isinstance argument is).
+    """Each script parses as Python 3.9, gives zip() no `strict` (3.10) and evaluates no type
+    union at run time (an annotation is not evaluated; a module-level alias, a cast or an
+    isinstance argument is).
     With a python3.9 on PATH, that interpreter also imports the registry chain, so an
     import-time construct the reading misses fails there; without one the reading alone
     decides, and the test never skips (a skipped test fails the unit lanes)."""
@@ -116,6 +117,8 @@ def test_the_operator_scripts_run_on_the_hosts_python_39():
         source = path.read_text(encoding="utf-8")
         ast.parse(source, filename=str(path), feature_version=(3, 9))  # match, except*, 3.10+ syntax
         found += [(path.name, *union) for union in _evaluated_type_unions(ast.parse(source))]
+        found += [(path.name, node.lineno, "zip(strict=)") for node in ast.walk(ast.parse(source))
+                  if isinstance(node, ast.Call) and ast.unparse(node.func) == "zip" and node.keywords]
     assert found == []
     python39 = sys.executable if sys.version_info[:2] == (3, 9) else shutil.which("python3.9")
     if python39 is None:

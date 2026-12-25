@@ -933,6 +933,12 @@ def _names_a_job(line: str) -> bool:
     return len(parts) > 1 and (batch_job_number(parts[1]) is not None or other_job_id(parts[1]))
 
 
+def _names_a_spool_file(line: str) -> bool:
+    """A row of a job's file table, whether or not it can be read: a number in the first column."""
+    parts = line.split(None, 1)
+    return len(parts) > 1 and parts[0].isdigit() and _SPOOL_COUNT_RE.fullmatch(line.strip()) is None
+
+
 def _is_level2_header(line: str) -> bool:
     """The JESINTERFACELEVEL=2 LIST header; at level 1 the columns differ
     (no OWNER) and would be misread, so the JES tools require it."""
@@ -1130,6 +1136,7 @@ class FTPSession:
                     spool_num, ddname, byte_count = parsed_spool
                     spool_dds[spool_num] = (ddname, byte_count)
             limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply))
+            unread_file = any(_names_a_spool_file(line) and _parse_spool_table_line(line) is None for line in lines)
             if job_info is None:
                 unread = limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines)
                 missing = UpstreamError("the job's row could not be read") if unread else JobNotListed("no such job")
@@ -1139,7 +1146,7 @@ class FTPSession:
                 SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
                 for sid, (dd, bc) in spool_dds.items()
             )
-            return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited)
+            return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited or unread_file)
         except ZosBackendError:
             raise
         except Exception as exc:

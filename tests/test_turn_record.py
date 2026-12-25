@@ -498,7 +498,8 @@ async def _drain(adapter):
 async def test_a_streamed_call_is_timed_to_its_last_byte_and_a_recovery_post_is_its_own_entry():
     """A stream whose terminal frame comes 0.2 s after its first token is recorded for at least
     those 0.2 s with its time to first token apart; an empty stream and the recovery POST that
-    follows are two attempts; a refused call and a timed-out one keep their class."""
+    follows are two attempts, and so are a broken stream and the one asked for after it; a refused
+    call and a timed-out one keep their class."""
     async def slow_tail():
         yield _sse(_TOKEN)[: -len(b"data: [DONE]\n\n")]
         await asyncio.sleep(0.2)
@@ -521,6 +522,16 @@ async def test_a_streamed_call_is_timed_to_its_last_byte_and_a_recovery_post_is_
     calls = await _one_call(empty_then_post, _drain)
     assert [(c["attempt"], c["stream"], c["outcome"], c.get("finish")) for c in calls] == [
         (1, True, "fallback", None), (2, False, "ok", "length")]
+
+    broken = [_sse(json.dumps({"error": {"message": MARK}}))]
+
+    def broken_then_whole(request):
+        content = broken.pop() if broken else _sse(_TOKEN, _FINISH)
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=content)
+
+    calls = await _one_call(broken_then_whole, _drain)
+    assert [(c["attempt"], c["stream"], c["outcome"], c.get("finish")) for c in calls] == [
+        (1, True, "fallback", None), (2, True, "ok", "stop")]
 
     async def chat(adapter):
         return await adapter.chat(_MESSAGES, "low", 0.0, 64)

@@ -1209,7 +1209,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ATTRIBUTES", _SEC_ZOS, "bool", False,
-        "The bridge reads a data set's directory entry before each dataset_read, returns its record format, lengths and organisation, and refuses an undefined-format or not-on-disk data set before reading it.",
+        "The bridge reads a data set's directory entry before each dataset_read, returns its record format, lengths and organisation, and refuses an undefined-format or not-on-disk data set before reading it. An entry in a form it does not know refuses the read too.",
         _EX_MAP, helm_path="zosRead.datasetAttributes",
         lifecycle="rollout",
         exit_evidence="a site probe that records the directory-entry reply shape",

@@ -749,9 +749,9 @@ def main(argv: list[str]) -> int:
     if deploy_only and generations_args:
         print("FAIL: --generations-arg and --without-ingest-job are exclusive", file=sys.stderr)
         return 1
-    if generations_args and generations_args[0] not in ("list", "dispose-snapshots", "dispose"):
+    if generations_args and generations_args[0] not in ("list", "dispose-snapshots", "dispose-unpublished", "dispose"):
         # Data disposal reaches the Job only through generations.sh, which stops the agent first.
-        print("FAIL: the generations Job runs only list, dispose-snapshots or dispose", file=sys.stderr)
+        print("FAIL: the generations Job runs only list, dispose-snapshots, dispose-unpublished or dispose", file=sys.stderr)
         return 1
     values = build_values(deploy_only=deploy_only, generations_args=generations_args or None)
     refuse_retired_values(values)

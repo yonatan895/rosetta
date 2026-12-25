@@ -67,9 +67,15 @@ for pod in pods:
         sys.exit(4)
     refused += 1
 print(f"Qdrant without a key: refused by {refused} of {len(pods)} pods", file=sys.stdout if refused else sys.stderr)
-sys.exit(0 if refused else 4)
+if not refused:
+    sys.exit(4)
+# Before the first publish the agent is ready and refuses every search.
+sys.exit(5 if data.get("representation") == "empty" else 0)
 PYEOF
-if [ "$_health_rc" -eq 4 ]; then
+status=0
+if [ "$_health_rc" -eq 5 ]; then
+    status=3
+elif [ "$_health_rc" -eq 4 ]; then
     die "E_QDRANT_OPEN: Qdrant is not proved to refuse a request that carries no key (see above). Any client that reaches it may read and change the corpus: docs/deploy.md#qdrant-operator-secret"
 elif [ "$_health_rc" -ne 0 ]; then
     die "/healthz probe did not report ok — check the printed body: representation reembed_required/pending needs --reingest, legacy needs a new collection (unsupported stored data), unknown means the store is unreachable, otherwise Qdrant/embedder connectivity"
@@ -88,7 +94,7 @@ EOF
 fi
 
 # exit 3 from the pod = empty result = nothing ingested yet (skip, not fail).
-if $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - "$QUERY" <<'PYEOF'
+[ "$status" -ne 0 ] || $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - "$QUERY" <<'PYEOF' || status=$?
 import httpx2
 import sys
 
@@ -99,9 +105,6 @@ hits = r.json()["hits"]
 print(f"hits={len(hits)}")
 sys.exit(0 if hits else 3)
 PYEOF
-then status=0
-else status=$?
-fi
 
 if [ "$status" -eq 3 ]; then
     echo "SKIP: nothing ingested yet — run sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<pvc> first"

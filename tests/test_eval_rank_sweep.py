@@ -261,11 +261,13 @@ def test_the_best_setting_is_chosen_on_one_half_and_reported_on_the_other(better
 def site(store, monkeypatch):
     """The module's process as the pod runs it: serving configuration from the environment with
     rerank off, the reranker over HTTP, the store in memory."""
-    seen = SimpleNamespace(requests=0, build="b1", order=[])
+    seen = SimpleNamespace(requests=0, build="b1", order=[], rejects="nothing")
 
     def answer(request: httpx2.Request) -> httpx2.Response:
         seen.requests += 1
         body = json.loads(request.content)
+        if seen.rejects in body.get("text_1", body.get("query", "")):
+            return httpx2.Response(400)
         scores = Reranker().score(body["text_1"], body["text_2"])
         return httpx2.Response(200, json={"data": [{"index": i, "score": s} for i, s in enumerate(scores)]})
 
@@ -301,6 +303,22 @@ def test_an_operators_questions_go_in_on_stdin_and_only_digests_and_rates_come_o
     assert "== all: 4 questions" in second.err and "NOT SEPARATED" in second.err or "no setting ranked" in second.err
     for text in (first.out, second.out, first.err, second.err):
         assert not any(word in text for word in ("spool", "SA00", "Secret", _id(0)[:20], "rerank.invalid"))
+
+
+def test_a_question_that_fails_in_two_runs_is_left_out_and_the_others_are_compared(site, monkeypatch, capsys):
+    site.rejects = "number 2"
+    state = ""
+    for expected in (rs.EXIT_STOPPED, rs.EXIT_OK):
+        monkeypatch.setattr("sys.stdin", io.StringIO(_operator_input(state)))
+        assert rs.main(["--stdin", *OPTIONS]) == expected
+        out = capsys.readouterr()
+        state += out.out
+        assert "3 of 4 questions complete" in out.err
+        assert ("== all: 3 questions" in out.err) == ("1 left out" in out.err) == (expected == rs.EXIT_OK)
+    site.rejects = "nothing"
+    monkeypatch.setattr("sys.stdin", io.StringIO(_operator_input(state)))
+    assert rs.main(["--stdin", *OPTIONS]) == rs.EXIT_OK
+    assert "== all: 4 questions" in capsys.readouterr().err
 
 
 def test_the_stored_generated_questions_of_the_serving_generation_are_swept_on_the_claim(

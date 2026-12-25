@@ -1320,7 +1320,7 @@ site: the release default is `expand-on`. `ANSWER_EXPAND_BUDGET` and
   `chat_stream` row of the [HTTP and model fallback
   contract](agent.md#http-model-contract), not the buffered one: one
   non-streaming second ask is allowed on an empty `stop` or a pre-output
-  stream failure, and `answer_timeout_s` bounds each model read (a stall),
+  stream failure (after an error frame, one more stream first), and `answer_timeout_s` bounds each model read (a stall),
   not the whole generation as it does for a buffered answer. The
   2026-09-11 L4 reference was recorded on buffered requests.
 - Pool depth: L2's sibling pool asks for `answer_hit_limit` hits (16 by
@@ -1758,7 +1758,9 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
 - **Resume.** Run the same command again: finished pairs are not scored again. The state belongs
   to one release, corpus build, embedder, reranker and retrieval configuration, and is refused under
   another (use a new `--state` file; on the claim each has its own). An early stop prints no
-  recommendation. A generation that changes during a sweep voids its summary.
+  recommendation, and neither does a run in which a request for some question failed. A question that fails again
+  in the next run is left out and counted above the summary, which then covers the others (serving would answer it
+  from the order without the reranker); a later run asks for it again. A generation that changes during a sweep voids its summary.
 - **Privacy.** The state (on the claim, or the `--state` file, mode 0600) holds digests
   and numbers. The summary holds counts, setting ids and rates, and may be shared.
 
