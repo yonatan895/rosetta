@@ -549,9 +549,12 @@ A test earns its place:
    against a model or a grammar when an independent oracle judges each and
    the test pins how many it played, so a shrink shows as a diff. This is
    not a loop over hand-listed cases, which stay one case each.
-8. **Ceiling.** `tests/suite-ceiling.json` states each area's cases and test
-   bytes; `scripts/suite_ceiling.py` checks it (first unit job, both
-   pipelines); a train sets it once.
+8. **Ceiling.** `tests/suite-ceiling.json` limits what the suite may cost: its
+   recorded seconds, and its bytes per byte of code. A cut lowers the numbers,
+   only the maintainer raises one. Every GitHub unit job also refuses more than
+   20 seconds of new tests that the record does not know. To record a green run:
+   `gh run download RUN -p 'evidence-unit-*' -D DIR`, then
+   `python scripts/suite_ceiling.py refresh DIR`.
 
 Homes: completion/publication/representation/serving suites own those
 boundaries; API/chat/stream suites own adapters; air-gap shell suites own
