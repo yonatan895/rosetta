@@ -456,7 +456,13 @@ def _automatic(site: Site, **mark: str):
 
 def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_failure(site: Site) -> None:
     look = _automatic(site)
-    assert "E_AUTO_FIRST" in look().stderr
+
+    def refused(said: str) -> bool:
+        """The scheduler learns of a refusal from the exit code alone."""
+        run = look()
+        return run.returncode != 0 and said in run.stderr
+
+    assert refused("E_AUTO_FIRST")
     # A person's first run.
     assert site.run("apply.sh", "--confirm", site.revision).returncode == 0
     site.deployed()
@@ -466,9 +472,9 @@ def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_
     # A change of Qdrant is a person's: refused once, and nothing is tried again, whatever is merged next.
     site.deployed(but="s/memory: 48Gi/memory: 32Gi/")
     site.set("QDRANT_MEMORY_LIMIT=48Gi", root=site.project)
-    assert "E_UNATTENDED_QDRANT" in look().stderr and "deploy" not in site.stages()
+    assert refused("E_UNATTENDED_QDRANT") and "deploy" not in site.stages()
     site.set("RRF_K=62", root=site.project)
-    assert "E_AUTO_STOPPED" in look().stderr and site.stages() == []
+    assert refused("E_AUTO_STOPPED") and site.stages() == []
 
 
 def test_the_automatic_deploy_takes_a_named_file_only_from_the_merged_folder(site: Site) -> None:
