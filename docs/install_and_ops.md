@@ -1177,68 +1177,46 @@ has finished (proposed 2026-12-24): run the same ingest again when the endpoint 
 <a id="adding-documents"></a>
 #### 4.5.1 Adding documents to the corpus
 
-Ingest reads PDFs and, beside them, UTF-8 text documents: Markdown (`.md`)
-and, when switched on, plain text (`.txt`) (`ingest/walk.py`,
-[ingest §1](ingest.md#1-discovery-and-vendor-inference-walkpy)). A text
-document is placed in the corpus as it is ("Text documents" below). Other
-sources become PDFs first, outside ingest:
+How a document gets into the index: name it, convert it if it needs that, check it, ingest it. Ingest reads PDFs and UTF-8
+text files. The converters below work inside the gap on local files, without a network connection.
 
-| Source | Converter | Doc id | Title | Heading path |
+| Source | Way in | Document id | Title | Heading path |
 |---|---|---|---|---|
-| Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m rosetta.tools.text_to_pdf library` | `--name` | `--title` | member name |
-| Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m rosetta.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
-| Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
-| Word procedure document (`.docx`), migrated once to Markdown | `python -m rosetta.tools.docx_unify`, then the Markdown converter (printable Latin-1 only; otherwise the `.md` goes in as a text document) | `--doc-id` | the TITLE line | H2, H2 > H3 |
-| Markdown or plain text, UTF-8, any script | none: the file is the document | file stem | the first `#` heading, else the doc id | `##`, `## > ###`; plain text: the doc id |
+| PDF | as it is | form number in the name or on the first four pages, else the file stem | Title property, else the first line of page 1 | bookmarks |
+| Markdown (`.md`), any script | as it is ([rules](#text-documents)) | file stem | first `#` heading | `##`, `## > ###` |
+| Plain text (`.txt`) | as it is, with `INGEST_TEXT_TXT_ENABLED=true` | file stem | the id | the id |
+| Member library: macros, samples, JCL, REXX, HLASM, C | `text_to_pdf library` | `--name` | `--title` | member name |
+| Markdown as a PDF, only for a corpus that already holds such PDFs | `text_to_pdf markdown`, printable Latin-1 only | file stem | the H1 | H2, H2 > H3 |
+| Word document | `docx_to_pdf.ps1`, on Windows with Word | file stem | Title property | Heading 1-3 |
+| Word procedure, moved once to Markdown | `docx_unify`, then as Markdown | `--doc-id` | the title line | H2, H2 > H3 |
 
-The Markdown converter stays for corpora that hold its PDFs. It takes Latin-1
-text only; a document in another script, or a new Markdown document, goes in
-as text. Documents converted earlier are not moved over.
+##### Names, folders and headings
 
-Rules for the three converted sources:
+- **The file name is the document id**, and every citation starts with it. Use letters and digits joined by `-`, `_` or `.`:
+  at least two parts, at most 100 characters, no IBM form number, such as `SITE-MACLIB-SYSA-20261117`. The same name with
+  other content is a new revision of the same document; a new export gets a new name.
+- **A form number wins in a PDF.** An IBM form number (`SA23-1385-07`) on the first four pages becomes the id instead of the
+  file name, and the document is filed as that manual. Move it behind page 4.
+- **Folders:** `<corpus root>/<vendor>/<product>/<version>/<file>`, exactly four levels, such as `site/macros/<sysname>/`,
+  `house/guidance/<date>/` or `site/procedures/<year>/`. They give the product and version labels; at another depth these are
+  guessed from the text or missing. Keep `ibm`, `bmc`, `ca-`, `broadcom`, `precisely` and `red-hat` out of your own folder and
+  file names: they set the vendor label.
+- **Title:** no comma and no page mark (`p.`, `pp.`), which break a citation. Set the Title property of a Word document
+  (File > Info > Properties).
+- **Headings make the citation path.** In Word use the built-in Heading 1-3 styles, with "Page break before" on Heading 1 and
+  2 where the exact section matters: the text at the top of a page is filed under the first heading on that page. A heading
+  named Contents, Figures, Tables, Summary of changes, Index, Notices, Copyright, Trademarks or Bibliography loses its section
+  in a PDF, and a Markdown file that has one is refused.
+- <a id="approved-scripts"></a>**Approved scripts:** one Markdown document for each script, in `site/scripts-jcl/<date>/`,
+  `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` or `site/scripts-c/<date>/`. The title says what the script does, in
+  the words that a request would use; one `##` heading in other words and the script in a fenced block follow. Stay within
+  12,000 characters (145 lines of 80 columns), write comment lines instead of blank lines, and leave no blanks at the end of a
+  line: any other script is found by a question but not copied ([script places](deploy.md#script-places)).
+- **Licensing.** Library contents (MACLIB, MODGEN, SAMPLIB, PROCLIB) are licensed with the site's z/OS, and internal documents
+  belong to the site. Convert, store and ingest them inside the gap only. Neither they nor the PDFs made from them go into git,
+  an issue, a release or a kit.
 
-- **The file name is the doc id.** Citations start with it. Use letters and
-  digits joined by `-`, `_` or `.`, with at least two parts and no IBM form
-  number, e.g. `SITE-MACLIB-SYSA-20261117`. A new export or version gets a new
-  name. Ingest treats changed bytes under the same name as a new revision of
-  the same document. One exception: if an IBM form number (`SA23-1385-07`)
-  appears anywhere in a PDF's first four pages, ingest takes that number as
-  the doc id instead of the file name, and the document is filed as that IBM
-  manual. The converter's cover pages prevent this. For Word documents, run
-  the check below and move such references past page 4.
-- **The title has no comma and no page mark** (`p.`, `pp.`). The comma
-  separates citation fields. The converter refuses such a title, and the Word
-  script warns. A Word document needs its Title property set (File > Info >
-  Properties). Without it, ingest takes the first line of page 1 as the title.
-- **Headings make the citation path.** Word documents need the built-in
-  Heading 1-3 styles. Ingest files a page under the bookmarks that start on
-  it, so text continued from the previous page goes under the page's first
-  heading. A repeated heading title such as "Examples" does not split its
-  page. Turn on "Page break before" for Heading 1 and Heading 2 where exact
-  sections matter. Headings that ingest skips by name (Notices, Index,
-  Copyright, an early Contents) lose their own section. The Markdown
-  converter refuses them, and library members with such names are
-  bookmarked as `<NAME> (member)`.
-- **Corpus layout:** `<corpus root>/<vendor>/<product>/<version>/<name>.pdf`,
-  exactly four levels. For example: `site/macros/<sysname>/` for member
-  libraries, `house/guidance/<date>/` for Markdown guides and `site/docs/<year>/`
-  for Word documents. Product and version come from the folders. In any other
-  depth they are read from the text and can change with it. Keep the vendor
-  markers `ibm`, `bmc`, `ca-`, `broadcom`, `precisely` and `red-hat` out of
-  folder and file names below the root: they set the vendor label.
-- <a id="approved-scripts"></a>**Approved scripts** (accepted 2026-12-25): one Markdown document for each script, in
-  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` or `site/scripts-c/<date>/`. The title says
-  what the script does, in the words that a request would use; one `##` heading in other words and the script in a fenced block follow. Keep the
-  document within 12,000 characters (145 lines of 80 columns): a longer one is found by a question but never placed first. Use
-  comment lines instead of blank lines and leave no blanks at the end of a line, in all four languages: a script is sent only when its
-  text in the index is shown to be that of the file ([script places](deploy.md#script-places)).
-- **Licensing:** site library contents (MACLIB, MODGEN, SAMPLIB, PROCLIB) are
-  licensed with the site's z/OS, and internal documents and shop code belong to
-  the site. Convert, store and ingest them inside the gap only. They never go
-  into git, an issue, a release or a kit, and neither do the generated PDFs.
-
-**Access labels** (optional, all documents). A file `access-labels.conf` in the corpus root gives the
-documents of a folder a label ([rules](ingest.md#access-labels)):
+**Access labels (optional).** A file `access-labels.conf` in the corpus root gives the documents of a folder a label:
 
 ```text
 # label, then its folders, relative to this file
@@ -1247,26 +1225,18 @@ vendor-a/product-b
 vendor-c
 ```
 
-- **A label protects nothing yet.** Every user of the site still finds and reads every document in the
-  index. Keep a document that not everyone may read out of the corpus.
-- Without the file every document has the label `everyone`, and ingest is otherwise as before.
-- Check the file with a dry run: its `access_labels` log line counts the documents of each label, 0
-  included.
-- When you move documents, correct the file too: ingest refuses a listed folder that is missing or holds
-  no document. Remove the line of a folder whose last document you retire.
-- To change a label, edit the file and run an ordinary ingest. It copies the serving generation, sets the
-  labels, embeds nothing and switches; the vector store needs room for one more generation. When the log
-  says `"result": "outdated"`, run the ordinary ingest once more.
-- Do not delete the file to remove labels: ingest then refuses. Empty it.
+- **A label protects nothing yet.** Every user finds and reads every document in the index: keep a document that not everyone
+  may read out of the corpus. A document in no listed folder has the label `everyone`.
+- A dry run checks the file: its `access_labels` log line counts the documents of each label. When you move documents, correct
+  the file too, because a listed folder that is missing or empty is refused ([rules](ingest.md#access-labels)).
+- To change a label, edit the file and run an ordinary ingest. It embeds nothing, but needs room for one more generation. When
+  its log says `"result": "outdated"`, run it once more. To remove all labels, empty the file; do not delete it.
 
-**1. Export.** Download a library's members as text into one folder per
-library: FTP in ASCII mode, IND$FILE or the site's usual transfer. One file
-per member, named after the member (`IEFBR14` or `iefbr14.txt`). The converter
-never contacts z/OS and opens no network connection.
+##### Member libraries and Markdown guides to PDF
 
-**2. Convert.** Run it where the checkout and its Python packages are, for
-example in the dev workspace pod (`PYTHONPATH=<checkout>/src python3 -m ...`)
-or in a project venv inside the gap. The bastion's host `python3` has no
+Download the members as text (FTP in ASCII mode, IND$FILE or the site's usual transfer): one folder per library, one file per
+member, named after it (`IEFBR14` or `iefbr14.txt`). Convert where the checkout and its Python packages are, in the dev
+workspace pod (`PYTHONPATH=<checkout>/src python3 -m ...`) or in a project venv inside the gap. The bastion's `python3` has no
 application packages.
 
 ```bash
@@ -1282,86 +1252,46 @@ python3 -m rosetta.tools.text_to_pdf markdown \
   --out-dir /work/corpus/house/guidance/2026-11-17 --corpus-root /work/corpus
 ```
 
-Library options:
+| Option | Meaning |
+|---|---|
+| `--columns N` | record length, default 80; a longer line is refused |
+| `--shop-names` | take file names as they are; without it each must be a member name (1-8 of `A-Z 0-9 @ # $`, no digit first) |
+| `--encoding` | input encoding, default UTF-8; an ASCII export is often `latin-1` or `cp1252` |
+| `--creation-date YYYY-MM-DD` | a fixed date in the PDF; without it there is none, and the same input always gives the same sha256 |
+| `--replace` | overwrite an output that has other content |
+| `--allow-secret-like` | convert although lines look like credentials (`PASSWORD=...`), after you have read them |
 
-- `--columns N` sets the record length; the default is 80. A longer line is refused.
-- `--shop-names` bookmarks file names as they are, instead of validating
-  them as PDS member names (1-8 of `A-Z 0-9 @ # $`, not starting with a digit).
-- `--encoding` sets the input encoding; the default is UTF-8.
-- `--creation-date YYYY-MM-DD` stamps a fixed date. Otherwise the PDF carries
-  no date, and the same input always gives the same sha256.
+A refusal (exit 2) names the member and line, never the text. Refused are characters outside printable Latin-1, underlined
+headings, links and subfolders, and more than 8 MiB in a member, 256 MiB or 20,000 members in a library, or 50,000 pages. What
+it writes has passed ingest's own parser. Columns are kept, except the leading blanks of the first line after a blank record. In
+Markdown, typographic quotes and dashes become ASCII.
 
-Tabs are expanded to 8 columns, trailing blanks and leading or trailing blank
-records are dropped. In Markdown:
+##### Word documents to PDF
 
-- typographic quotes, dashes, ellipses and arrows become ASCII;
-- fenced code, indented code and tables are kept verbatim;
-- H4 and deeper headings become bold lines;
-- thematic breaks (`---`) are dropped.
-
-The converter refuses underlined (setext) headings, and also:
-
-- characters outside printable Latin-1, which the PDF base fonts cannot carry;
-- inputs over the size caps (8 MiB per member, 256 MiB per library, 20,000
-  members, 50,000 pages);
-- symlinks and subfolders in the member folder;
-- an existing output with different bytes, unless `--replace` is given;
-- lines that look like literal credentials (`PASSWORD=...`), naming only member
-  and line. Remove those lines, or review them and pass `--allow-secret-like`.
-
-Before the PDF is moved into place, the converter runs ingest's own parse and
-chunk steps on it. It refuses unless the doc id, title, outline, each page's
-text and each chunk's heading are as planned. The first four pages are a cover
-that carries only the header, so ingest's first-pages form-number scan cannot
-take a number from a comment as the doc id. Every page repeats a four-line
-header and footer, which ingest removes as page chrome, so no source line
-(`MACRO`, `MEND`, a numeric record) sits at a page edge where it would be
-removed. A member starts a new page, and the page grows with it (up to 1,000
-lines), so its citation reads `<doc id> <title>, <member>, p. PDF n`. Columns
-are kept in chunk text with one exception: ingest strips the leading blanks
-of the first line of each paragraph. That affects a member's first line, any
-line after a blank record, and the first line of a continuation page. A
-member longer than 1,000 lines is split, where possible, before a column-1
-line (a label or comment) so that its continuation pages lose nothing.
-
-**Word documents** (`docx_to_pdf.ps1`, PowerShell 5.1 on Windows with Word):
+On Windows with Word and PowerShell 5.1:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\corpus\docx_to_pdf.ps1 `
   -SourceDir D:\docs\word -OutDir D:\docs\pdf
 ```
 
-It opens each document read-only and exports it with heading bookmarks,
-structure tags and the document properties, which carry the Title. It warns
-about:
+It opens each document read-only and exports the heading bookmarks and the Title. It warns about a missing heading style, an
+unusable Title or file name, and a form number in the text. It skips a `.doc` and `.docx` with the same stem, and a PDF that
+exists unless `-Force` is given. Exit 1: a file failed or was skipped. Exit 3: Word is not available.
 
-- a missing Heading 1-3 style;
-- an empty Title or one with a comma or page mark;
-- a file stem that is not a usable doc id;
-- an IBM form number in the text;
-- a `.doc` and `.docx` with the same stem, which it skips.
-
-It never overwrites a PDF without `-Force`. Exit codes: 1 when a file failed
-or was skipped, 3 when Word is not available.
-
-The warnings are early hints. Before placing Word PDFs in the corpus, check
-them with ingest's own parser:
+Then check the PDFs with ingest's own parser, before they enter the corpus:
 
 ```bash
 python3 -m rosetta.tools.text_to_pdf check /work/docs/pdf/*.pdf
 ```
 
-The check prints one line per file with the doc id and bookmark count. It
-exits 2 if any file has a problem: a doc id other than the file stem, a title
-with a comma, a page mark or a form number, or an unusable file name. These
-are reported as notices: missing bookmarks, headings that ingest skips by
-name, and headings with a page mark or form number, which the citation drops.
-Commas and typographic characters in headings are fine.
+It prints one line per file with the id, the number of bookmarks and the problems. Exit 2: a file has a problem, such as an id
+other than the file stem or a title with a comma. Missing bookmarks and headings that ingest skips are only notices.
 
-**Word procedure documents, migrated once** (`docx_unify`; standard library
-only, local files only, no Word, no network, no model). The unified Markdown
-becomes the source people edit in the site GitLab; Word stops being the source.
-Per document:
+##### Word procedures, moved once to Markdown
+
+For procedures that the site maintains as Markdown in its own GitLab from then on: Word stops being the source. The tool needs
+no Word, network or model. Save a `.doc`, encrypted or macro file as `.docx` first.
 
 ```bash
 D=/work/migrate/batch1   # one folder per batch: near-duplicates are looked for across it
@@ -1374,209 +1304,41 @@ python3 -m rosetta.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
   --lines $D/backup.lines.json --roles $D/backup.roles.txt
 ```
 
-**Files, modes and order.** extract and propose write the operator's working
-files, `NAME.lines.json` and `NAME.roles.txt`: they hold the document's
-text, are never corpus input, and are created owner-only (0600). render
-writes `DOC-ID.md` and `DOC-ID.report.json` as any new file is created,
-0666 less the umask, as the text-to-PDF converter writes its PDFs: 0644
-under the usual umask 022, so the ingest Job, which runs as another user,
-reads the document, and the book check reads the report beside it. Under a
-umask such as 077 they are owner-only as well and ingest reports the
-document unreadable and publishes nothing: convert under umask 022, or
-`chmod a+r` both. Rendering again with the same content changes no byte and
-gives a document and report that an earlier version wrote owner-only this
-mode; a render that finds them so leaves them untouched. Each file is
-written under a hidden temporary name beside it (random letters at the end,
-never `.md` or `.txt`) and renamed over it, so no reader sees half a file. The order per batch: extract, propose, correct the
-roles, render and check every document in `$D`; then run the
-[site book check](#site-book-check) on `$D` (it skips the roles files);
-then copy each `DOC-ID.md` with its `DOC-ID.report.json`, and nothing else,
-to `<corpus root>/site/docs/<year>/` (ingest skips the `.json`). A roles
-file in the corpus is read as a plain text document by a run that takes
-`.txt` files. The book check's listing holds titles, owners and versions
-for the operator alone and is written owner-only.
+1. **extract** reads the document into numbered lines. A picture becomes a marker (`[image without text: ...]` or
+   `[image, alternative text: ...]`), tracked changes count as accepted, and comments, hidden and deleted text are left out and
+   counted.
+2. **propose** writes one line for each: `number key ROLE explicit|inferred rule | preview`. Correct a wrong `ROLE` and write
+   `person` or `model` as its rule. Roles are `TITLE SECTION PROC PRE_LABEL STEP_LABEL PRE WARN STEP SUB TEXT`, for tables
+   `T_STEPS T_LAYOUT T_DATA T_BOX`. After a new extraction, `propose --keep OLD.roles.txt` carries your corrections over; exit 1
+   names the lines whose role was lost.
+3. **render** writes `DOC-ID.md` and `DOC-ID.report.json`.
+4. **check** proves, before the first edit, that every word of the source stands in the Markdown, once and on its line. Later
+   edits show as missing and extra words; the merge request reviews them.
+5. **Read the report.** It holds counts and line numbers, never text. The document's owner approves the outline and what
+   `needs_person_because` lists:
 
-1. **extract** reads every text-bearing part into numbered lines with the
-   author's signals: body, lists with the labels Word prints, tables, text
-   boxes, content controls, footnotes and endnotes, running heads and feet,
-   document properties. Pending tracked changes are carried as accepted and
-   counted. Its **census** is the tool's own invariant: every text element
-   and every picture of every XML part of the package (`docProps/` and
-   `customXml/` aside) is either carried into the lines or counted under one
-   named reason, and the two sums equal the package's total. A difference is
-   a failed check that names element kinds and counts, never text.
-   - *Carried:* paragraphs and runs, hyperlinks, field results, tracked
-     insertions; the words before and after a field mark in the same
-     paragraph (no paragraph is dropped whole for a mark: a heading that
-     starts with a table of contents' end mark keeps its words); what a
-     button field shows (`MACROBUTTON`, `GOTOBUTTON`: the instruction after
-     its first argument); the result of an `ADDIN` field (where reference
-     managers keep citations and bibliographies: Word shows it); a form
-     field's shown value (a text field's result, or its default text when the
-     result is empty, a drop-down list's chosen entry, a check box as
-     `[check box: checked]` or `[check box: not checked]`); tables with rows and cells inside content controls or custom
-     XML at any level; content controls and custom XML at block, row, cell
-     and run level; every text box of a drawing or group (DrawingML or VML)
-     in the order the file holds them, after the paragraph that anchors them;
-     the chosen branch of alternate content; footnotes and endnotes after the
-     line that refers to them; running heads and feet (the parts the document
-     references); every picture, as one image marker (a group of a picture and
-     a callout gives one marker and the callout's text).
-   - *Counted, not carried:* deleted and moved-from tracked text, field codes
-     (and anything inside another field's instruction), a table of contents'
-     cached lines, the result of a field Word does not show (`XE`, `TC`,
-     `SET` and the others in the table), a text form field's default when
-     it has a result, the list entries not chosen, a content control's list items, date and check
-     box state (its content is what it shows), the fallback copy of alternate content,
-     hidden text (direct, or from a character, paragraph or table style through
-     its basedOn chain; `w:vanish` toggles across style levels as ECMA-376
-     17.7.3 says), comments, content-control placeholder text, page-number and
-     repeated running-head fields, unreferenced notes, the glossary (building
-     blocks), the SmartArt drawing copy and definitions, a leftover Title
-     property.
-   - *Counted and flagged for a person* (`needs_person`, reason
-     `text_not_carried`): SmartArt text, imported chunks (`altChunk`), chart
-     text, equations, WordArt, an element the reader does not know, a part
-     nothing references, the instruction of a field that never ends (such
-     a field is no field, ECMA-376 17.16.18, so what follows it is carried as
-     text), a field kind not in the table (`unknown_field_text`; `DATA`, which
-     17.16.5 does not define, is one), and what a
-     field shows that the file does not hold or the tool cannot place
-     (`field_shown_not_carried`: `AUTONUM`, `LISTNUM`, `EQ`, `SYMBOL` and
-     the others the table names computed; a button whose instruction holds a
-     quote, a backslash or a nested field, spans paragraphs or has a result; a
-     drop-down list whose index names no entry).
-   The census reason of any text inside a field comes from one table of field
-   kinds (`FIELD_KINDS` in `extract.py`): result shown, table of contents,
-   instruction shown, form, computed by Word, not shown; the census also
-   counts values held in attributes (a simple field's instruction, form field
-   defaults, entries and check boxes, content-control list items, dates and
-   check boxes). Their order in the body is not well defined, so the tool does not
-     place them; a person who adds their words by hand after the check sees
-     them as extra words, reviewed in the merge request.
-   **Numbers.** A list label is printed only when the tool can prove from
-   ECMA-376 (17.9, 17.18.59) and Microsoft's implementation notes what Word
-   prints. The numbering definition is resolved through list styles
-   (`numStyleLink`, `styleLink`), level overrides and start overrides; an
-   omitted format is decimal and an omitted start is 0; every numbered
-   paragraph Word numbers advances the count, an empty one too (counted as
-   `empty_numbered_items` and flagged, because the Markdown skips its number).
-   Counts belong to the abstract definition, shared by every list instance
-   that uses it. A start override, on any level, restarts that level and the
-   deeper ones at the instance's first paragraph and is the level's start
-   when it first starts for that instance. A whole level override replaces
-   the level's format, text and `isLgl`; Word ignores its start and restart
-   rule (MS-OI29500 2.1.292 b, 2.1.282 b), so a different value there, or a
-   count mixing it with another instance, is flagged. A level restarts when
-   any higher level is used, or as `lvlRestart` names (17.9.10 with MS-OI29500
-   2.1.282 c, d; 0 never); a rule naming a level not higher is flagged.
-   Two readings are conservative, awaiting a check in Word, and flag rather
-   than print:
-   - *A restart under a start override*
-     (`restart_under_start_override`): when a level restarts for an instance
-     after that instance first started it, the first edition (2.9.28)
-     restarts at the override and the fifth (17.9.26 with 17.9.10 and
-     17.9.25) at the level's own start. Where the two values differ, the
-     restarted items and every item that prints that level's number after
-     them are flagged, until the level starts again where they agree.
-   - *A list in more than one story* (`list_in_several_stories`): 17.9
-     does not say how one count runs across the main text, a header or
-     footer part, the footnotes, the endnotes, the comments and each text
-     box. Every item of a numbering definition used in more than one of
-     them is flagged and prints no number (a bullet stays a bullet).
+| Reason | What to do |
+|---|---|
+| `image_only_lines` | write the instruction in the picture as text |
+| `text_not_carried`, `unknown_elements`, `census_unbalanced` | compare with Word and add the missing words: SmartArt, charts, equations and computed fields are not read |
+| `unrendered_numbering`, `empty_numbered_items` | take the list numbers from Word: a number that the tool cannot prove is written as `-` |
+| `lines_joined`, `leading_blanks_dropped` | compare the columns of samples with Word |
+| `near_duplicates` | read both documents and keep one |
+| `inferred_headings`, `steps_outside_a_procedure`, `title_...` | correct the roles and render again |
 
-   | Format | Printed for | Example |
-   |---|---|---|
-   | `decimal` | 0 and up | 0, 1, 12 |
-   | `decimalZero` | 1 and up | 01, 09, 10 |
-   | `lowerLetter`, `upperLetter` | 1 to 780 | a, z, aa, zz, aaa |
-   | `lowerRoman`, `upperRoman` | 1 to 3999 | iv, xl, mcmxciv |
-   | `hebrew1` | 1 to 11, 15, 16, the round tens, the round hundreds to 400, and 123 | א, יא, טו, טז, כ, ק, קכג |
-   | `hebrew2` | 1 to 22, and 123 | U+200F then one letter (Word adds the mark) |
-   | `bullet` | always | `-` |
-   | `none` | always | nothing (not a list item) |
-   | a level with `isLgl` | every number of its text in decimal | 1.1 |
+Exit codes: 0 pass, 1 a check failed, 2 refused, 3 internal error. For a batch, do all documents in one folder, run the
+[site book check](#site-book-check) on it, then copy each `DOC-ID.md` with its `DOC-ID.report.json`, and nothing else, into the
+corpus. The `.lines.json` and `.roles.txt` files hold the document's text for you alone. If your umask is 077, run
+`chmod a+r` on the two files, or the ingest Job cannot read them. Do not turn this Markdown into a PDF: the converter keeps the
+escape marks and joins lines.
 
-   Any other format or value (the other `hebrew1` values, which combine
-   letters in an order the standard does not settle: its fifth-edition
-   enumeration example writes 17-19 and 21 with the ones letter first,
-   against its steps, ECMA-376 17.18.59; 11 is printed because the first
-   edition's example writes it, 123 because the field-switch example of
-   17.16.4.3 does; the other `hebrew2` values;
-   an unsettled override or restart rule as above; the two conservative
-   readings above; a level or definition that does not resolve)
-   is carried as a `-` list item with no number of the tool's own and counted
-   in `unrendered_numbering` by format name or reason; the document needs a
-   person.
+**Header values** come from `--kind`, `--area`, `--audience`, `--owner`, `--status`, `--reviewed`, `--review-by`, `--migrated`,
+`--version`, `--english-title` and `--english-summary`. Without the option, owner and version come from the Word document's
+properties, then every field from `header_defaults` in the settings, else it reads `not stated`. The settings file
+(`--settings site.json`, the same for extract, propose and render) can also map Word styles to roles (`style_roles`). All its
+keys and defaults: `src/rosetta/tools/docx_unify/structure.py`.
 
-2. **propose** writes the roles file, one line per source line:
-   `number key ROLE explicit|inferred rule | preview`. Roles: `TITLE SECTION
-   PROC PRE_LABEL STEP_LABEL PRE WARN STEP SUB TEXT`, and for tables `T_STEPS
-   T_LAYOUT T_DATA T_BOX`. Header, footer, property and note lines take
-   `TEXT` or `TITLE`.
-3. **Fill or correct the roles.** The roles file is the only input that
-   carries judgement. Change a ROLE and write the rule that justifies it
-   (`person`, `model`). A role outside the list, a table role on a paragraph,
-   a line or key that does not exist, a line without a role or a rule, and
-   titles with different text are refused. `propose --keep OLD.roles.txt`
-   carries corrected roles to a new extraction by line key, so an unchanged
-   line keeps its role when lines around it move. Lines with identical text
-   share a key; their roles are carried only when the number of copies is
-   unchanged and every copy had the same role, otherwise propose refuses and
-   names the lines, so a correction never moves to another copy. A key reads
-   every run of blanks and line ends as one blank, so a role a person set is
-   carried across a change of blanks alone. A lines file of an earlier format
-   is refused: extract the `.docx` again with this version, then propose with
-   `--keep` and the earlier roles file. A roles file of the previous format
-   (`docx-unify-lines/3`) is matched by the key that format gave, where the
-   line's text then can be told from its text now (its blanks at the start and
-   next to a line break dropped, a cell's paragraphs joined by one blank). A
-   role a person set (rule `person`, `model` or one a person typed) that is
-   not carried, because its line is gone or that format joined its words (at a
-   page or column break, or across a symbol, an inline picture or a note
-   reference), is named in the receipt (`person_roles_not_kept_at_lines`, the
-   earlier roles file's line numbers) and propose exits 1, with the roles file
-   written: set those roles again.
-4. **render** writes `<doc id>.md` and `<doc id>.report.json`, and refuses
-   unless its own word and label checks pass. With an unbalanced census it
-   writes both for the person and exits 1. It overwrites a different file
-   only with `--replace`.
-5. **check** compares the document's words with the extraction (below).
-6. **Review the structure report**: counts, rule names and line numbers only.
-   It lists the title source, headings explicit and inferred, roles and the
-   rules that gave them, images with and without text, image-only lines,
-   tracked changes, comments, dropped text by reason, unknown elements,
-   right-to-left lines, near-duplicates among the other `*.lines.json` in the
-   folder (word 3-gram similarity), the census, unrendered numbering, and
-   `needs_person` with its reasons, and `changed_blanks` (below). Names in it
-   are closed lists: reasons; element kinds as `prefix:name` for an element
-   the reader names, `prefix:other` for any other element of a known
-   namespace, `other` otherwise; format names from ST_NumberFormat or
-   `other`; and each role's rule as `explicit|inferred: <code>`, where the
-   code is one of the rules propose writes (a rule naming a Word style is
-   reported by its kind alone: `style map`, `heading_style`,
-   `based_on_style`, `title_style`, `font size`), `person`, `model`, or
-   `other` for any rule a person typed. A refusal names a package part only
-   when Word writes that name (`word/document.xml`, `word/header2.xml`),
-   otherwise "a part with a name of the package's own". The owner approves
-   the outline and the flags, not the full text.
-7. **Convert or wait.** A document in printable Latin-1 goes through the
-   Markdown converter above. A document with Hebrew or other text outside
-   Latin-1 is not converted to PDF: it goes into the corpus as a text document ("Text documents" below).
-   The converter is not this tool's reader: it reads the escapes below as
-   text and keeps every escape backslash (`\#`, `\\`, `\|`, a heading's
-   `\#`) in the PDF's text and bookmarks, and joins a prose line's blank runs,
-   the header block's three-blank separators and a JCL card's columns
-   among them. It also joins the lines of a Markdown paragraph into one line,
-   so on that route the cards of a sample typed in one Word paragraph, and a
-   card written directly under the line before it to keep its indent, run
-   into their neighbours; a card that is a paragraph of its own stays a line of
-   its own, its blank runs joined. It refuses a line of dashes or equals signs
-   under a prose line (an underlined heading), a heading whose blank runs a
-   citation would collapse, and a title with a comma. On that route a leading
-   mark the author typed reads with its backslash.
-
-The unified form:
+**The header block** opens every such document:
 
 ```text
 # <title>
@@ -1593,537 +1355,100 @@ Footer: <running foot line>
 <the body: the source's words, in order, and closed scaffolding only>
 ```
 
-The fields come from `--kind`, `--area`, `--audience`, `--owner`,
-`--status`, `--reviewed`, `--review-by`, `--migrated`, `--version`, `--english-title` and
-`--english-summary`, or the settings' `header_defaults`; otherwise they read
-`not stated`. Owner and Version may also come from the Word document's properties
-(`header_properties`, below). Precedence, highest first: the field's option on
-the render command (the one statement made for this document alone), the first
-mapped document property, `header_defaults` (a family-wide fallback), `not
-stated`. A property never overrides the option; it does override
-`header_defaults`. Nothing in the document's body is inferred into a field,
-and no output carries a clock value.
+When you edit it, change values only. Keep the labels, their order, one blank after a colon and exactly three blanks between
+two fields. An empty value is `not stated`, a date is `YYYY-MM-DD`, a value has at most 200 characters, and the block ends at
+the first empty line. Ingest stores the values with every passage ([fields](ingest.md#text-documents-text_docpy)), and the
+[currency line](deploy.md#currency-line) shows three of them. A block out of this form is stored as text without fields; the
+document is not refused for it.
 
-**Document properties into the header** (`header_properties` in the
-settings): per field, a list of property names, tried in order; the first
-property the document holds with a value the field check accepts wins. A
-name is a custom property's name (compared in any case, blanks collapsed; a
-carried core property such as `subject` matches by its name too) or
-`core:` and one of `creator`, `lastModifiedBy`, `revision`, `version`
-(read from the core properties, never carried as lines). A value the field
-check refuses (over 200 characters, not printable) is passed over and counted.
-The default lists are `"owner": ["Owner", "Document owner", "בעלים", "בעל המסמך"]`
-and `"version": ["Version", "Document version", "גרסה", "גירסה", "core:version"]`;
-a field the site file names replaces that field's list, and an empty list
-turns it off. `core:creator` and `core:lastModifiedBy` name whoever made or
-last saved the file and `core:revision` is Word's save counter, so none is in
-the default list. The report's `header_from` says per field where its value
-came from (`flag`, `property`, `settings` or `none`), with the
-property's list `position`, its `kind` (`core` or `custom`) and how many
-mapped properties held a value that was passed over (`unusable`); never a
-name or a value. The render receipt repeats `from` per field. The lines file
-holds under `core_properties`, apart from the lines, only the core values
-that `header_properties` names (with the default lists, `version` alone);
-`creator` and `lastModifiedBy` are people's names and are kept only when
-mapped. Give extract and render the same settings file: a core property
-mapped only at render is not in the lines file and reads as absent. A lines
-file written by an earlier version has none, so extract again. The body adds only: `##`/`###` for sections and
-procedures, `####` for labels, the list label Word prints, `-` for a bullet,
-table pipes (a steps table keeps one row per paragraph), `[^n]` footnote
-marks, and two image markers, `[image without text: the instruction in this
-image is not available as text]` and `[image, alternative text: ...]`.
+##### Text documents
 
-**The header block** is a contract with ingest, which stores the values of
-its three field lines, its Version line and its two English lines as fields; Property, Header
-and Footer lines are stored as text only. Its exact form:
+A `.md` or `.txt` file is stored as it is written, in any script ([what is removed](ingest.md#text-documents-text_docpy)).
 
-- It stands right after the title line (line 1, `# <title>`) and ends at the
-  first empty line; the body follows.
-- Lines 2 to 7 are always written, in this order:
-  - `Document: <doc id>   Kind: <kind>   Area: <area>`
-  - `Audience: <who>   Owner: <owner>   Status: <status>`
-  - `Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>`
-  - `Version: <value>`
-  - `English title: <value>`
-  - `English summary: <value>`
-- Then optional lines, in the document's order: one `Property <name>: <value>`
-  per document property with text (the core `title`, `subject`,
-  `description`, `keywords`, `category`, then custom properties by
-  their names), one `Header: <field>` per running-head field, then one
-  `Footer: <field>` per running-foot field (a field is the text between
-  tabs, line ends and the paragraphs of a table cell; a field that repeats one
-  already written is dropped and counted, `header_footer_repeats`).
-- A field is its label, a colon, one blank and the value. Fields on one line
-  are joined by exactly three blanks (U+0020). The Source value is read from
-  the right: `, migrated <date>`, then `, sha256 <64 lowercase hex digits>`;
-  the file name is what is left (it may hold a comma).
-- No value is escaped, trimmed or otherwise changed: a value that cannot be
-  written as it is, is refused. A field value (from the options or the
-  settings) must be one line of printable characters (a no-break space is
-  not; the direction marks LRM, RLM and ALM, U+200E, U+200F and U+061C, which
-  the reader keeps, are allowed, but not alone: a value of marks only is
-  empty to ingest), with no blank at either end, no run of three blanks and at most 200
-  characters. `Kind` and `Status` are closed lists: `procedure`, `runbook`,
-  `reference`, `form`; `current`, `superseded`, `unknown` (or `not stated`);
-  adding a value is a change to the tool and to ingest. The source file name
-  takes the same check and must not hold `, sha256 ` or `, migrated `. A
-  property name must be printable and must not hold a colon followed by a
-  blank or end in a colon.
-- An empty value is written `not stated`. A date (`Reviewed`, `Review by`,
-  `migrated`) is `YYYY-MM-DD`, a real calendar date, or `not stated`.
-- Property, header and footer values are the document's text with every run
-  of blanks written as one blank and the blanks at either end dropped
-  (counted, `header_value_edge_blanks_dropped`). When collapsing changes a
-  value inside it (`header_block_value_changed`), the report's
-  `needs_person` names it.
-- Ingest reads the block as follows (docs/ingest.md, "Header block
-  fields"): the three field lines, their fields joined by exactly three
-  blanks, each value with no blank at either end, not empty (a value of
-  blanks, no-break spaces or direction marks only is empty), at most 512
-  characters, and none but Source holding a run of three blanks; otherwise it
-  stores no field for the block. The tool writes at most 200 characters a
-  value. Source is also stored in its three parts, read from the right as
-  above. Then, up to the first empty line, an optional `Version:` line, an
-  optional `English title:` line and an optional `English summary:` line,
-  once each and in that order (one over its bound, 512, 512 or 2,048
-  characters, loses only its own field; a block without the Version line, as
-  an earlier tool wrote it, keeps its other fields),
-  and any number of lines starting `Property ` and a character that is not
-  white space, `Header:` or `Footer:` (with or without a blank after the
-  colon; the tool writes one), stored as text only (the tool writes property
-  names with their blanks collapsed). Any other
-  line there: no field for the block.
-- The word check reads the block with patterns that are the exact inverse of
-  this form (`_FIELD_LINES`, `_CARRIED` in `unified.py`); a line out of form
-  fails the check. The block has no other line type: a new one needs a
-  reader change first.
+- **Headings.** `#`, `##` and `###` make the citation path, and each starts a new page: `p. PDF n` is the section's number in the
+  file. Deeper and underlined headings are text. Outside a fenced block every line `# comment` is a heading.
+- **Backslashes.** One backslash before `#`, `>`, `|`, a fence or another backslash at the start of a line is a Markdown escape
+  and is dropped: `\\server\share` is stored as `\server\share`.
+- **Every `.md` file in the corpus is a document**, `NOTES.MD` too: a note named `meeting-notes.md` becomes citable, with any
+  password in it. A name of one part (`README.md`) is refused, and one refused file fails the run. Move such files out, or set
+  `INGEST_TEXT_MD_ENABLED=false` to ingest PDFs only. Switching a suffix off while such documents are published is a removal:
+  [retire them](#retire-and-delete).
+- **One document, one file.** A text file and a PDF with the same stem are refused (`text_pdf_same_stem`), and so are two text
+  files with the same content (`text_same_bytes`). To replace a PDF by its text, remove the PDF and retire its id in one
+  run, without the text file in the corpus, then place the text file for the next run.
+- **Limits:** UTF-8 only, `INGEST_MAX_TEXT_BYTES` (default 8 MiB) per file, `INGEST_MAX_TEXT_LINE_CHARS` (default 16,384) per line.
 
-Refused, naming file and line only: a `.doc` or encrypted file (save it as
-`.docx` first); a file that is not a `.docx` package, a macro document or a
-template; a file over 256 MiB, an XML part over 16 MiB, XML parts over 48 MiB
-together, more than 1,000,000 XML elements, nesting deeper than 200
-elements, a document type declaration anywhere in a part (pictures are never
-read, so they do not count); a literal credential
-(the converter's pattern; review and pass `--allow-secret-like`); a doc id
-outside the file-name rule above; a title a citation would change (a comma
-with a blank before it, two commas with only blanks between, or one at either
-end; a page mark, a form number, ` > `, a control or format character other
-than LRM, RLM and ALM, no letter or digit, over 200 characters). The title is
-one line: a line end in it is one blank (`line_ends_as_blank`, flagged
-`lines_joined`), a character the reader removes is dropped
-(`title_removed_characters`) and blank runs are written as one blank
-(`title_blanks_collapsed`), each counted. A comma the citation keeps is
-carried (a JCL job card as a title keeps `(ACCT),'TK',CLASS=A`); the
-direction marks are stored in the title and a citation does not show them.
-The Markdown converter still refuses a comma in a title (step 7).
-
-Settings (`--settings site.json`; an unknown key is refused): `style_roles`
-(Word style name to role, one entry per document family),
-`infer_headings_from_bold`, `infer_headings_from_size`,
-`infer_headings_from_caps`, `heading_size_ratio`, `heading_max_chars`,
-`warning_labels`, `precondition_labels`, `step_labels`, `warning_openers`,
-`typed_step_patterns`, `typed_substep_patterns`, `steps_table_header_words`,
-`junk_titles`, `header_footer_drop_patterns`, `tracked_changes` (`accept` or
-`refuse`), `near_duplicate_threshold`, `header_defaults` and
-`header_properties`. Not settings:
-the role list, the word check and the image markers (both define the corpus
-text), and the doc id rule (ingest and citations own it).
-
-**Site check (read-only).** On a rendered document and the files it came
-from, before its first edit:
-
-```bash
-python3 -m rosetta.tools.docx_unify check /work/migrate/batch1/SITE-PROC-BACKUP-2026.md \
-  --lines /work/migrate/batch1/backup.lines.json --roles /work/migrate/batch1/backup.roles.txt
-```
-
-It writes nothing and prints one receipt: `result`, `source_words`,
-`document_words`, `missing`, `extra`, `lines_wrong`, the source line numbers
-of missing words and of words on a wrong line and the Markdown line numbers of
-extra words (the first 50 of each),
-header-block lines out of form, the census (`balanced` or `unbalanced`, with
-what was unaccounted or counted twice by element kind) and the label check
-(`labels_checked`, `labels_mismatched`). Counts and line numbers only, never
-text. Words are compared as written, whitespace-separated with their
-punctuation, so a changed dataset, member or operand (`SYS1.PARMLIB(IEASYS00)`,
-`RC=0`) is a changed word; a run of punctuation alone is not compared, except
-as the whole of a line (a JCL `/*` or `//` card), which is compared by all its
-chunks. Lines are compared too: each word aligned with its source must stand on
-the Markdown line render puts its source line on (one line per line of a lines
-kind or an unwrapped cell, one per heading, label or wrapped row), so a line
-removed, joined, split or moved fails the check (`lines_wrong`). The check reads the escapes below
-back as the ingest text reader does. The
-label check reads each list label of a paragraph or a top-level table cell as
-the Markdown prints it (the words the word check aligns with the source's
-label; a label inside a nested table or on the title line is not read back) back against its level text, with
-a decoder that shares nothing with the formatter, and compares it with the
-number the extraction counted. It does not recount: a count that is wrong
-the same way in the lines file and the document is not caught by the check;
-the numbering rules above are tested against expectations written from the
-standard. Exit 0 pass, 1 fail, 2 refused, 3 an internal
-error (a fixed message, no traceback). It proves the migration lost and added
-no word; later edits show as extra or missing words, and their review is the
-merge request.
-
-**Lines and the ingest text reader.** Every line render writes reads back through the ingest text reader
-(docs/ingest.md, section 2, "Text documents", as the text entry into
-ingest adds it) as the author's text, and no line reads as
-structure the author did not write. The reader first removes U+0000-0008,
-U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069,
-U+FEFF and a terminal escape sequence as a whole, and ends a line at U+000A,
-U+000D, U+0085, U+2028 and U+2029. The tool restates both lists
-(`READER_REMOVED`, `READER_LINE_ENDS` in `unified.py`, pinned by a test to
-the documented ones) and decides every escape on the line as the reader sees
-it, without the characters it removes, so a removed character before a mark
-never hides the mark. The stored text is the author's text less those
-characters.
-
-| Line kind | Written as | Reader rule | Stored |
-|---|---|---|---|
-| Title | `# ` and the title on one line (line ends one blank, removed characters dropped, blanks collapsed, each counted); one `\` before a final blank-then-`\`s-then-`#`s run | heading-end escape: drops that `\` | the title |
-| Section, procedure | `## ` or `### ` and the words on one line (a line end is one blank, counted), the same final-run escape; no letter or digit: refused | the same | the words |
-| Label (`PRE_LABEL`, `STEP_LABEL`) | `#### ` and the words on one line (the same) | level 4 is text | the line as written |
-| Body, step, precondition, warning, a layout or box cell, a note's later line | one Markdown line per line the author wrote, each with one `\` before the first kept character when, after at most three blanks, it is `#`, three backticks, `~~~`, `>`, `\|`, or a `\` before one of those or before another `\` | drops that one `\` | each line |
-| Sub-step | three blanks before its first line, then the same escape, decided on the whole line; later lines as a body line | the same | each line |
-| A note's first line | `[^n]: ` and the first line; later lines as a body line | text | each line |
-| Table row (steps or data table) | `\| cell \| cell \|`, a `\|` in a cell as `\\|`; a cell's lines and paragraphs joined by one blank (`cell_lines_joined`) | on a row, every `\\|` is `\|` | the row |
-| Header block | `Label: value`, never escaped (refused instead) | text, stored as fields | the line |
-
-**Line ends.** A line break, a carriage return, a page or column break (also
-counted in `read.page_and_column_breaks`), U+0085, U+2028 or U+2029 inside a
-paragraph ends a line, and so does each paragraph of a table cell and each
-line of each cell of a table nested in a cell (cell by cell, in reading order;
-no ` ; ` or ` / ` is written between them). In a body,
-step, precondition, warning, sub-step or note paragraph and in a layout or box
-cell each line is its own Markdown line, with the same escape decision as any
-other line, so a JCL sample keeps one card per line with its columns however
-it was typed: one paragraph per card, one paragraph with line breaks, a table
-cell, a text box, tabs, a monospaced style, or an indented in-stream card. A
-kind whose form is one line (the title, a section, a procedure, a label, a row
-of a steps or data table) writes each line end as one blank, counted
-(`line_ends_as_blank`, `cell_lines_joined`), and `needs_person` names
-`lines_joined`. Empty lines at either end of a paragraph (a page break before
-a heading) are dropped and counted (`edge_line_breaks_dropped`).
-
-**Blanks.** Every line keeps the blanks, tabs and no-break spaces inside it
-and at its start (a card's columns and indent); blanks at the end of a line are
-dropped and counted (`trailing_blanks_dropped`). The reader's chunker drops
-the blanks a paragraph (the lines between empty lines) starts with, so a block
-whose first line starts with blanks is written directly under the body, step,
-precondition, warning, sub-step or cell lines before it, where the reader keeps
-them. Where the form cannot keep them (the first line after a heading, a table
-row, a note's opening line or an empty line, and the start of a heading, whose
-words the reader starts at the first visible one) they are counted
-(`leading_blanks_dropped`) and `needs_person` names it. An indent set in
-Word's paragraph format, not typed as blanks, is formatting and is not
-carried. The title, running heads and feet and properties collapse runs to one
-blank (`title_blanks_collapsed`, `running_head_blanks_collapsed`,
-`property_blanks_collapsed`).
-
-**Between two words.** Something Word shows between two words that the lines
-do not carry as text (a symbol-font character, an inline picture, a note
-reference, an equation, a page number or date glyph, a placeholder, a field the
-tool does not place) is written as one blank when it stands between two
-characters that are not blanks (letters, digits, punctuation, Hebrew points, a
-geresh: `object_between_words_as_blank`) and as nothing next to a blank, so two
-words are never joined (a note reference before a full stop is written
-`word .`). A floating drawing or text box (anchored, or a VML shape positioned
-absolutely) stands beside the text: nothing is written for it there. A soft hyphen shows only
-where Word breaks the line, so the words on either side stay one word; a
-no-break hyphen is `-`; a tab is a tab. Word's accepted state of a deleted
-paragraph mark joins two paragraphs; it is a pending tracked change, counted
-and named in `needs_person`.
-
-The tool's tests hold, besides the generated documents, two sets written apart
-from the tool: hand-written procedure packages (12) and construct packages for
-the census and numbering, whose expectations were written from the file format
-before the tool ran on them. The hand-written set's figures (29 of 32
-procedures, 118 of 130 steps, 11 of 12 titles) are a regression floor on
-documents the prototype's rules were tuned on, not a measure on unseen
-documents.
-
-**Text documents** (`.md`, `.txt`): no converter. A UTF-8 Markdown file placed
-in the corpus is ingested as it is written, in any script: Hebrew, Hebrew
-mixed with English identifiers, numbers and brackets are stored in the order
-they were typed ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
-"Text documents", lists the few characters that are removed). A Word document
-enters this way once it is saved or converted to Markdown.
-
-- **Name.** The file stem is the doc id, always; the rule of "The file name
-  is the doc id" above applies, and a name that breaks it, or holds an IBM
-  form number, is refused. Text inside the file never changes the id.
-- **Headings.** The first `#` heading is the title; `#`, `##` and `###`
-  headings make the citation path, and each starts a new cited page, so a
-  citation reads `<doc id> <title>, <heading path>, p. PDF n` with n the
-  section's number in the file, not a printed page. Deeper headings and
-  underlined headings are ordinary text. A heading named like a manual's
-  front or back matter (Contents, Index, Notices, Copyright, Trademarks,
-  Figures, Tables, Summary of changes) is refused: reword it. Front matter
-  between a first line `---` and a closing `---` is stored as text, and a
-  `#` comment in it is not a heading; any other `# comment` line is a
-  heading.
-- **Backslashes.** A backslash at a line start before `#`, `>`, `|`, three
-  backticks, three tildes or another backslash, before `|` in a table row, or
-  before a heading's closing `#` marks is removed: it is the Markdown escape the Word migration
-  tool writes, and the stored line is the author's. In a hand-written file
-  that backslash is lost the same way ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy),
-  "Escapes").
-- **Header block.** A document in the Word migration tool's unified form
-  opens with its title and three header lines (`Document: ...   Kind: ...
-  Area: ...`, `Audience: ...   Owner: ...   Status: ...`, `Reviewed: ...
-  Review by: ...   Source: ...`). Their eight values (Kind, Area, Audience,
-  Owner, Status, Reviewed, Review by, Source) are stored on every chunk as
-  fields (`header_kind` ... `header_source`) as well as text, with the
-  `English title` and `English summary` lines under them
-  (`header_english_title`, `header_english_summary`) and the Version line's value (`header_version`) when the block holds
-  them; Source is also stored in its three parts (`header_source_file`,
-  `header_source_sha256`, `header_migrated`) when it reads as the tool
-  writes it, its migration date `YYYY-MM-DD` or `not stated` (any other
-  Source is stored whole only). Every chunk of a text document also records how it was read
-  (`text_kind`: `markdown` or `plain_text`). Nothing uses them yet: no
-  search, ranking, answer, citation or user interface reads them. They are
-  stored now so that a later release can filter or flag documents by status,
-  owner or review date without another re-embed. Keep the three lines
-  exactly as the tool writes them: a block edited out of that form (a blank
-  line moved in, two or four spaces instead of three, a space or tab added
-  at the start or end of a value, a renamed label, an emptied value) is stored as
-  text only, without fields, and the document is never refused for it. A
-  re-review that changes a value is an ordinary edit: the next run stores the
-  new values on every chunk
-  ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy), "Header block
-  fields").
-- **Plain text** (`.txt`) has no headings: the title and heading are the doc
-  id and every citation says page 1. Use it for listings; prefer Markdown
-  for anything with sections.
-- **Every `.md` the walk reaches is a document**, in any letter case of
-  the suffix (`NOTES.MD` too); the walk skips only names and folders that
-  start with `.`, `__MACOSX` and `lost+found`. A note whose name
-  can be a doc id (two or more parts: `meeting-notes.md`,
-  `README-FIRST.md`, `release-notes.md`) is ingested and becomes a citable
-  document: its text reaches answers and citations, credentials included. Only
-  a name that cannot be a doc id is refused, and that refusal fails the run:
-  one part (`README.md`, `notes.md`), a character other than ASCII letters,
-  digits, `-`, `_` and `.` (a blank, a Hebrew letter), more than 100
-  characters, or an IBM form number. Move every `.md` that is not a
-  document out of the corpus, or set `INGEST_TEXT_MD_ENABLED=false` to
-  ingest PDFs only. `.txt` files are not
-  walked unless `INGEST_TEXT_TXT_ENABLED=true`. Switching either off while
-  such documents are published is a removal: retire them (4. below).
-- **One document, one file.** A text file and a PDF with the same stem are
-  refused before anything is written (`text_pdf_same_stem`, naming both
-  files): a PDF converted earlier from the same Markdown is the same document.
-  Keep one. To keep the PDF as it is, move the `.md` (or `.txt`) out of the
-  corpus. To store the text instead, remove the `.pdf` and retire the PDF's
-  doc id in that run. A converted PDF's doc id is its stem, the text
-  document's id too, so the text file stays out of the corpus for that run
-  (an id still walked cannot be retired, and an id whose file changes from the
-  PDF to the text file in one run leaves the PDF's chunks as residue) and is
-  placed again in the next run. Two
-  text files with the same bytes under different names are refused
-  (`text_same_bytes`): keep one.
-- **Limits.** UTF-8 only (re-save UTF-16 or a legacy code page as UTF-8);
-  `INGEST_MAX_TEXT_BYTES` (default 8 MiB) per file and
-  `INGEST_MAX_TEXT_LINE_CHARS` (default 16,384) per line.
-- **Credentials.** Ingest does not look for them in any document. The plan
-  check below lists the lines that look like literal credentials; read those
-  lines before the file is placed.
-- **Corpus layout and licensing** are as above, e.g.
-  `site/procedures/<year>/<name>.md`.
-
-Check the files before placing them, where the checkout and its packages are
-(as for the converter). It needs no service and prints one line per file with
-counts, line numbers and states, never text:
+Check them before you place them, with the release that will ingest them:
 
 ```bash
 find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
   -exec python3 -m rosetta.tools.text_check plan {} +
 ```
 
-The suffix is matched in any letter case (`-iname`), as the walk matches it:
-a `NOTES.MD` is a document too. Run the plan, and the book check, from the
-release that will ingest the files: each reads the header block as that
-release's ingest does. An earlier release reads a block holding the
-`Version:` line as `not_recognised` with `header_fields` 0, and its plan
-still prints `result` `ok`.
-
-`result` is `ok`, `review_secret_like_lines` (with the line numbers) or
-`refused` with the code ingest would record. `header_block` says whether a
-Markdown file's header block is recognised (`recognised`; `near_form` when
-one space added, or one space or tab removed, on one line would make it so;
-`not_recognised`; or `plain_text` for a `.txt` file), `header_source_form`
-whether its Source is stored split into its three parts (`split`), only
-whole because its migration date or another part is not as the tool writes
-it (`whole`), or not at all (`none`), and `header_fields` how many
-`header_` keys each chunk would carry: 0, or the eight fields, plus the three
-parts of Source when it splits and one for the Version line and each English
-line with a value (14 for a block in the tool's full form).
-`tag_characters_dropped` counts the tag characters ingest will not store,
-because a reader never sees them ([ingest](ingest.md#text-documents-text_docpy));
-a count only, never the text. A migrated document that reads
-`near_form` has a stray blank in its block, and one that reads
-`not_recognised` a block out of the tool's form (or none): correct it before
-placing the file, or it is stored without fields. Exit 0 only when every file is
-`ok`. The two size limits are read from the environment the check runs in,
-not from the ingest Job: export the site's `INGEST_MAX_TEXT_BYTES` and
-`INGEST_MAX_TEXT_LINE_CHARS` first when they are set. A refused file in the
-corpus fails the whole run and nothing is published; after removing or renaming it, the failed build's recorded inputs
-no longer match, so [remove that build](#remove-an-unpublished-build) and
-run again. Do this only after that refusal (`publish state records staging …
-for different inputs`): a rerun with unchanged inputs resumes the recorded build,
-and a held build is lost with it ([upgrade](#upgrade-across-a-rules-change)).
-A file ingest cannot read (an `UnreadableFile` error line in the Job log)
-stops the run before it writes anything: make the file readable, or remove it
-(with `--retire-doc` when it was published), and run again, with nothing to remove;
-a build left by a release that continued past such a file needs the same
-removal.
+One line per file, never text. `result` is `ok`, `refused` (with the reason in `refusal`) or `review_secret_like_lines`: read
+those lines, because ingest does not look for credentials. `header_block` is `recognised`, `near_form` (one blank too many or
+too few), `not_recognised` or `plain_text`. Exit 0 only when every file is `ok`. If the site sets the two limits, export them
+first: the check reads its own environment.
 
 <a id="site-book-check"></a>
-**The site book check (read-only, before ingest).** Over a folder of unified
-documents it says which are owned, versioned and current, and whether one
-procedure is present twice. It reads the files with ingest's own reader and
-needs no service; it is never an ingest gate:
+**The site book check** looks at a folder of unified documents before ingest: which have an owner, a version and a status, and
+which procedure is there twice. It is for people; ingest does not depend on it.
 
 ```bash
 python3 -m rosetta.tools.book_check /work/corpus/site/procedures \
   --listing /work/book-listing.jsonl [--settings /work/migrate/site.json]
 ```
 
-The Word tool's roles files (names ending `.roles.txt`, in any case) are
-its working files, not documents: the check skips them, so it runs on the
-tool's batch folder as on the corpus folder. Ingest does not skip them, so
-never give a text document such a name.
+It prints counts. The listing has one line for each document with its title, owner and version: keep it on your machine, outside
+the folder checked. Exit 0: nothing found; 1: findings; 2: refused; 3: internal error.
 
-It prints one receipt of counts, never a title, name or value:
-`documents`; `form` (`in_form`, `near_form`, `not_recognised`,
-`plain_text`, `not_utf8`, as `text_check plan` reads the header block)
-and `not_in_form`; `status` (`current`, `superseded`, `unknown`, `not
-stated`, `other`); `owned` and `versioned`; `owner_from` and
-`version_from`: `property` (the Word tool's report beside the document,
-`DOC-ID.report.json`, says the value came from a document property),
-`header` (the header states it, with no such report) or `missing`;
-`in_property_line_only` (the header says `not stated` but a carried
-`Property` line named in the tool's `header_properties` holds a value:
-render again); `same_procedure_groups`, `documents_in_groups`,
-`superseded_by_version`, `same_version`, `groups_not_ordered` and
-`stated_current_but_superseded`; `possibly_same_procedure` (documents)
-and `possible_links` (pairs). The listing (JSON lines, one per document:
-path, doc id, title, owner, version, status, Source file, where each value
-came from, its group, `same_procedure_as` and `possibly_same_procedure_as`
-with what links each pair, and its `currency`) holds names and values: it
-stays on the operator's machine and must be written outside the folder
-checked.
+- Documents with the same title are one procedure. The highest version is `highest_version` and the others are `superseded`;
+  versions that are not numbers joined by dots are `not_compared`.
+- Documents that share only the Word file name are `possibly_same_procedure_as`: read both.
+- `in_property_line_only` counts documents whose Word properties hold an owner or version that the header does not state: render
+  them again.
 
-Two documents are one procedure when their titles are equal (in any case,
-blanks collapsed; a title taken from the file name counts as none). Each pair
-in a group is linked by `title`, or by `title_and_source_file` when their
-Source file names are equal too, which adds nothing to the order; equal titles
-need no chain. Only such a group is ordered: the highest version is
-`highest_version` and the others `superseded` (with `superseded_by`); two
-holding the highest are `same_version`. A version is ordered only when it
-reads as ASCII digits joined by dots (an optional leading `v`; `1.10` is
-after `1.9`, `2` equals `2.0`); any other version, or none, leaves the
-group `not_compared`. Two documents with equal Source file names and
-different titles (or one without a title) are only possibly one procedure,
-linked by `source_file` under `possibly_same_procedure_as`: a Word file
-name such as `Document1.docx` is shared by unrelated files, so such a pair
-is never ordered or superseded. Two procedures that share a title are put in
-one group, and a procedure retitled between versions is not. Every group and
-every possible pair is a finding to look at before ingest: read both
-documents and decide whether one replaces the other; the check never decides
-that for you. Exit 0 when every document is in the form, no title is present
-twice and no two documents share a Source file name, 1 on any finding, 2 on a
-refusal, 3 on an internal error (its class name only).
+##### Place, ingest and verify
 
-**The site book by hand.** When the site keeps its unified documents in a
-repository: pull it into its corpus folder (or copy a clean export there),
-run the book check on that folder and fix its findings, then run the
-ordinary ingest (3. below). A new version written under the same document id
-replaces the old file, and the next ingest stores the new revision; a new
-version under a new document id leaves the old one in the corpus until it
-is removed and retired (4. below).
+1. Copy the files into their folders on the corpus volume and run `sh scripts/tools/run-task.sh airgap:ingest`. Only new and
+   changed files are parsed and embedded. A site book in GitLab is pulled into its corpus folder first; a new version under
+   the same id replaces the old one, under a new id the old one stays until you retire it.
+2. **When a file is refused,** nothing is published. Remove or rename it and run again. If that run stops with `publish state
+   records staging … for different inputs`, [remove the unfinished build](#remove-an-unpublished-build), then run again. Remove
+   it only after that message: a run with unchanged files continues the build instead.
+3. **When a file cannot be read** (`UnreadableFile`), nothing was written. Make it readable, or remove it (and retire it if it was
+   published), and run again.
+4. **Check that the text is stored,** in the agent pod; no copy of the file stays there:
 
-**After ingest: is the document's text what is stored?** A read-only check,
-run in the agent pod (it has the serving Qdrant address and the read-only
-key). The file travels over the `oc exec` stream only and no copy is left in
-the pod:
+   ```bash
+   oc -n "$NAMESPACE" exec -i deploy/rag-agent -- \
+     python3 -m rosetta.tools.text_check stored - --name SITE-BACKUP-PROC-1.md \
+     < /work/corpus/site/procedures/2026/SITE-BACKUP-PROC-1.md
+   ```
 
-```bash
-oc -n "$NAMESPACE" exec -i deploy/rag-agent -- \
-  python3 -m rosetta.tools.text_check stored - --name SITE-BACKUP-PROC-1.md \
-  < /work/corpus/site/procedures/2026/SITE-BACKUP-PROC-1.md
-```
+   `pass`: the index holds this file, line for line. `not_stored`: the id is not in the index. `other_revision`: the file changed
+   since the last ingest. `fail`: passages or lines differ. For a Hebrew document `right_to_left_lines` and
+   `right_to_left_lines_stored` must be equal. Exit 0 only on `pass`.
+5. **Retire an older export.** When `SITE-MACLIB-SYSA-20261117` replaces `SITE-MACLIB-SYSA-20260501`, remove the old file from
+   the corpus volume, set `INGEST_RETIRE_DOCS=SITE-MACLIB-SYSA-20260501` in `airgap.env` for that one run, then clear it. A
+   missing file alone removes nothing: the run refuses. The procedure with its checks: [retire documents](#retire-and-delete).
 
-It prints one JSON line of ids, digests and counts. `result` is `pass` when
-the stored revision is this file (`source_rev_matching` equals
-`chunks_stored`), the stored chunks are the ones this release makes of it
-(`chunks_expected` = `chunks_stored` = `chunk_ids_matching` =
-`chunk_texts_equal`) and every line of the file is found in them
-(`source_lines_not_stored` is 0). For a Hebrew document read
-`right_to_left_lines` against `right_to_left_lines_stored`: equal numbers
-mean every Hebrew line is stored in typing order. `not_stored` means the doc
-id has no points in the collection the agent serves; `other_revision` means
-the corpus file changed since the last ingest; `fail` means the stored chunks or lines differ from this file. Exit 0 on `pass`, 1 on any
-other result, 2 on a refusal.
+`text_check stored FILE --questions QUESTIONS.txt` (one question per line) also counts how many words of your questions occur in
+the document. A Hebrew word with a prefix letter is another word than the bare one. Outside the agent pod, export
+`BM25_CACHE_DIR`, the folder of the pinned BM25 weights.
 
-Where the file and a questions file are both on the side that runs the
-command and the settings reach Qdrant with the read-only key, `stored FILE
---questions QUESTIONS.txt` (one question per line) adds lexical-leg counts.
-Outside the agent pod, also export `BM25_CACHE_DIR` naming the directory of
-the pinned BM25 weights; without it the sparse model is not found and the
-check refuses ("the sparse model could not be loaded"). The counts:
-how many of the questions' search terms occur in the document's chunks
-(`query_terms_in_document` of `query_terms`,
-`questions_with_no_term_in_document`). A Hebrew question shares no term with
-an English-only document and the reverse. On that leg a Hebrew word matches
-only the same spelling: a word with a prefix letter (`ה`, `ב`, `ל`, `ו`)
-is another term than the bare word, and a word with vowel points is cut at
-each point into pieces that share no term with the unpointed word.
-Identifiers inside Hebrew lines match as written. It makes no model call and
-says nothing about the dense leg; whether a question in one language finds a
-document in the other there is the embedding model's property and is
-measured with the evaluation tools ([eval.md](eval.md)).
+##### What the re-embed means
 
-**What the re-embed means.** The release that first takes text documents
-changes the extraction rules version, so every corpus written by an earlier
-release is stale as a whole, PDFs included, although no PDF's chunks, ids or
-stored fields change. The new release's agent refuses the earlier
-generation, so the new generation is built before that release is deployed:
-[upgrade across a rules change](#upgrade-across-a-rules-change)
-(`airgap:pipeline` with `INGEST_REINGEST=true`; the forced re-run of
-[ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)). The earlier
-release answers while the Job parses and embeds every document into a new
-generation; with `INGEST_HOLD_BEFORE_SWITCH=true` the build stops there and a
-later short run switches, so the switch happens with the operator at the
-console. Answers stop from the alias switch until the new agent is Ready
-(the deploy, minutes). Size the ingest window and the embedding endpoint for
-the whole corpus, once. Before that run, list the text
-files the walk will take, in any letter case and without the folders it
-skips (the `.txt` lines matter only with `INGEST_TEXT_TXT_ENABLED=true`):
+A release that changes the extraction rules makes the whole index stale, PDFs included, and its agent refuses the old one: follow
+[upgrade across a rules change](#upgrade-across-a-rules-change). Before that run, list the text files that ingest will take:
 
 ```bash
 find /work/corpus \( -name '.*' -o -name __MACOSX -o -name lost+found \) -prune \
   -o -type f \( -iname '*.md' -o -iname '*.txt' \) -print
 ```
 
-Move out every one that is not a document, and move out each Markdown source kept
-beside the PDF converted from it, or the run stops at `text_pdf_same_stem`.
-Replacing such a PDF by its text document is done after the upgrade, in two
-ordinary runs as above.
-
-**3. Place and ingest.** Copy the PDFs and text documents into their layout
-folders on the corpus volume, the same way as manuals, then run the ordinary
-ingest
-(`sh scripts/tools/run-task.sh airgap:ingest`, above). Only new or changed
-files are parsed and embedded.
-
-**4. Retire an older export.** When `SITE-MACLIB-SYSA-20261117` replaces
-`SITE-MACLIB-SYSA-20260501`, remove the old file from the corpus volume and set
-`INGEST_RETIRE_DOCS=SITE-MACLIB-SYSA-20260501` in `airgap.env` for that one
-ingest run, then clear it. A file missing from the walk is not a removal
-instruction: without the retirement the publication refuses
-([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)). When an
-ingest already ran without it, recover first; the whole procedure, with a
-check after each step, is [retire documents and delete vectors](#retire-and-delete).
+Move out every file that is not a document, and each Markdown source that lies beside the PDF made from it, or the run stops at
+`text_pdf_same_stem`.
 
 ### 4.6 Verification & Smoke Testing
 
