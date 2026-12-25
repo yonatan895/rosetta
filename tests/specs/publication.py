@@ -50,7 +50,8 @@ Abstractions (simplified or not modelled)
 - locks are per progress directory: 0 the alias's inventory, 1 a second one
   (unsupported), 2 an unrelated `--progress` file;
 - publish inputs are new, live's (steady rerun), recorded (resume) or others
-  (refused until the sidecar is removed); abandoning a recorded build is not modelled;
+  (refused until the sidecar is removed); abandoning a recorded build is not modelled, nor
+  `disposal.dispose_unpublished`, which removes one no alias ever named;
 - no operator data snapshot after a plan in the exhaustive configurations, so
   S4's E_NOT_CONVERGED refusal is not exercised there.
 """

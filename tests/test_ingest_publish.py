@@ -10255,10 +10255,12 @@ def test_a_revoked_reuse_build_drops_its_markers_and_embeds_every_document(tmp_p
 def test_a_held_reuse_candidate_ignores_the_key_until_abandoned_then_a_fresh_build_embeds_all(
         tmp_path, monkeypatch, capsys):
     """The key reaches a build not yet sealed only: a held reuse candidate rerun with the key at
-    fresh and the hold kept stays held, embeds nothing and keeps the vectors it took. Removing
-    the publish-state file on ingest-work abandons it; the next --reingest build with fresh then
-    embeds every chunk and publishes no reuse record."""
+    fresh and the hold kept stays held, embeds nothing and keeps the vectors it took. The generations
+    command gives it up whole: the next --reingest build with fresh takes its name again, embeds
+    every chunk and publishes no reuse record."""
+    from rosetta.ingest import generations
     from rosetta.ingest.publish import publish_state_path
+    from rosetta.ports import QdrantGenerationAdmin
 
     fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
     _use_embedder(monkeypatch)
@@ -10277,13 +10279,24 @@ def test_a_held_reuse_candidate_ignores_the_key_until_abandoned_then_a_fresh_bui
     assert "publish_held" in actions and embedder.sent == [] and fake.aliases[ALIAS] == gen_a
     assert _receipt(fake, held)["dense_reuse"] == taken
 
-    publish_state_path(progress, ALIAS).unlink()  # the guide's abandon step
+    # The guide's abandon step, over the fake as the one peer.
+    peer = SimpleNamespace(**{name: getattr(fake, name, pytest.fail)
+                              for name in QdrantGenerationAdmin.__protocol_attrs__})
+    peer.cluster_status = lambda: SimpleNamespace(status="disabled")
+    peer.list_snapshots = lambda collection: []
+    command = ["dispose-unpublished", "--progress", str(progress), "--collection", held]
+    plan: list[str] = []
+    assert generations.main(command, connect=lambda url: peer, out=plan.append) == 0
+    digest = next(line for line in plan if line.startswith("PLAN DIGEST")).split()[-1]
+    assert held in fake.collections and publish_state_path(progress, ALIAS).exists()
+    assert generations.main([*command, "--execute", "--plan-digest", digest], connect=lambda url: peer) == 0
+    assert not [name for name in fake.collections if name.startswith(held)]
     monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
     embedder = _use_embedder(monkeypatch)
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     serving = fake.aliases[ALIAS]
-    assert serving != gen_a and len(embedder.sent) == len(fake.collections[serving])
+    assert serving == held and len(embedder.sent) == len(fake.collections[serving])
     assert "dense_reuse" not in _receipt(fake, serving)
     assert not [line for line in _dense_reuse_lines(capsys) if line.get("result") == "reuse"]
 

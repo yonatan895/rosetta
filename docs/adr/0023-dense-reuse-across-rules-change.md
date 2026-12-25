@@ -97,7 +97,8 @@
   in Qdrant, which `generations.sh list` shows as `SEALED` (`NOT_RETAINED`) and
   `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a full collection's
   storage until it and its `__completions` companion are deleted directly in Qdrant with the
-  writer credentials) and then runs the `--reingest` build again with `fresh`, which embeds
+  writer credentials; *amendment, proposed 2026-12-24, pending the maintainer:* one command,
+  `generations.sh dispose-unpublished`, removes the held build, that file and both collections) and then runs the `--reingest` build again with `fresh`, which embeds
   every document. A published generation is not touched by the key. A published generation built with reuse is replaced by
   [a rebuild](../install_and_ops.md#distrusted-reuse-build), in one of two ways. In place: one
   ordinary run (which ends the spent `--reingest` request), then `--reingest` with `fresh`,

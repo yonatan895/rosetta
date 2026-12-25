@@ -1775,23 +1775,21 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     without the key); the next run, with the key on or unset, repeats the copy. While the
     cause lasts, every later publish of the alias therefore ends with the same message, the
     key on or removed, the mark on record and the staging's shards empty, until the cause is
-    gone or the build is abandoned by hand (below). The recover client waits the longer of
+    gone or the build is given up (below). The recover client waits the longer of
     `QDRANT_INGEST_TIMEOUT_S` and one hour for one call.
   - **Lines and fields.** `{"action": "server_copy", "result": "copied", "peers", "shards",
     "calls", "resumed"}` on success; `call_failed` (peer, shard, error type) and
     `proof_unreadable` (peer, error type) before a retry. Stage fields:
     [stage timing](#stage-timing).
-  - **Abandoning it by hand** is the [interrupted copy](#interrupted-copy) procedure: delete
-    the unfinished generation, its `__completions` collection when there is one, and the
-    publish state file, together, then run again. That run follows the key: with it on, it
+  - **Giving it up** is the [removal of an unpublished build](#unpublished-build); then run
+    again. That run follows the key: with it on, it
     takes the server-side copy again. So for a cause that does not go away (peers that cannot
     fetch their own URL as `QDRANT_PEER_URLS` writes it, the one condition the run cannot
-    read in advance) remove `INGEST_COPY_SERVER_SIDE` first, then delete; only then does
-    that run's copy go through the points API. With only the state file deleted the next
-    run refuses (`staging ... exists from an unrecorded unfinished build`). A recover call
-    outlives the run that sent it: before deleting by hand, wait until every peer's log shows
+    read in advance) remove `INGEST_COPY_SERVER_SIDE` first, then the build; only then does
+    that run's copy go through the points API. A recover call
+    outlives the run that sent it: before the removal, wait until every peer's log shows
     its last `snapshots/recover` request answered, so that none can land in a generation
-    created again under the same name.
+    created again under the same name (the plan says so while the mark is on record).
   Setting or unsetting the key never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
@@ -2118,8 +2116,7 @@ thread pool.
    crash landed between swap and cleanup, so the rerun finalizes through
    the read-only steady-state path instead of rebuilding). Changed inputs
    address a new build, and a record for different inputs fails closed
-   (remove it explicitly to abandon the recorded build; the abandoned staging
-   collection stays, listed as `NOT_MANAGED` by `generations.sh list`). A derived name
+   ([give the recorded build up](#unpublished-build) to go on with them). A derived name
    equal to the live physical means "already published"
   (read-only re-verify, no clone, no swap — plus the representation
   read-only check for record-only drift and for a pending same-contract
@@ -2436,7 +2433,7 @@ thread pool.
   - **Without the state file** a staging is never continued (an unrecorded
     unfinished staging is refused, or bypassed under a new name once it holds the serving
     generation's control records; [interrupted copy](#interrupted-copy)), so one left with its optimizers off stays unserved
-    until it is removed by hand; `generations.sh list` shows it under `not_managed`.
+    until it is [removed](#unpublished-build); `generations.sh list` shows it under `not_managed`.
   - **An earlier release** has no restore step: resuming a staging whose optimizers are off,
     it would seal and serve a generation that never indexes. It stops at the version 3
     record instead (`unrecognized publish state`). Finish a stopped build with this release,
@@ -2706,9 +2703,8 @@ thread pool.
     state`, with or without `--reingest`, before it writes anything or reads the staging (it
     has read the alias and whether the live collection exists), wherever the rebuild stopped
     or was refused; its generations listing shows the file as
-    `unreadable`. Finish the build with this release, or abandon it to go on with the
-    earlier one: remove the state file, then delete the staging and its `__completions`
-    companion in Qdrant with the writer credentials. The earlier release never writes into
+    `unreadable`. Finish the build with this release, or [remove it](#unpublished-build) with this
+    release to go on with the earlier one. The earlier release never writes into
     an abandoned staging: its `--reingest` refuses one stopped before its migration commit
     (`exists from an unrecorded unfinished build`) and builds its own generation by copy,
     under the next free name, beside one stopped after it; once the staging is gone it
@@ -2777,12 +2773,9 @@ thread pool.
     and the carry guard run after the completion.
   - **When the manual steps are still the answer.** The serving alias was re-pointed between
     the crash and the rerun: the run refuses (`live target no longer matches the recorded
-    build predecessor`) before any write. To abandon the recorded build, delete the unfinished
-    generation, its `__completions` control collection and the publish state file together
-    (the state file alone, with the collections kept, is refused as an unrecorded unfinished
-    build); the next run copies live afresh and carries. With the key off, deleting the
-    generation and its control collection is enough for the next run to carry; the state file
-    may stay.
+    build predecessor`) before any write. Then [remove the recorded build](#unpublished-build)
+    (with only the state file deleted, the next run refuses the staging as an unrecorded unfinished
+    build); the next run copies live afresh and carries.
 - <a id="dense-reuse"></a>**Dense reuse** (`ingest/dense_reuse.py`, site tunable
   `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, `report` or `reuse`;
   [ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). A change of the
@@ -2949,7 +2942,9 @@ thread pool.
   bytes on the build line and in the `TOTAL` line. Qdrant reports no collection disk bytes (v1.19.2
   telemetry returns `disk_usage_bytes` 0 for populated segments), so data
   size is printed as not reported. Collections with the alias prefix but no
-  build binding are listed as not managed. Without `--progress` the sidecar
+  build binding are listed as not managed. Of a build that no run published, with or without a
+  receipt, the text listing says whether the next ingest finishes it (the sidecar records it) or
+  [`dispose-unpublished`](#unpublished-build) removes it. Without `--progress` the sidecar
   is not read and nothing is reported disposable; with a single entry
   endpoint on a multi-peer cluster the snapshot view is marked incomplete.
   `dispose-snapshots --progress <inventory> --build-id <uuid>...` (the
@@ -2986,15 +2981,33 @@ thread pool.
   stop is needed; what is given up is the second on-cluster copy of that
   generation (on a distributed source the safety snapshot is node-local and
   was never a restore point, [deploy](deploy.md#distributed-recovery)); the
-  retained collection stays the rollback point. Still forbidden: deleting a
+  retained collection stays the rollback point. Forbidden to it: deleting a
   data or control collection or any alias, and selecting by name, pattern,
   count, size or age. Deleting a collection orphans its snapshot files on
   v1.19.2 (no longer listed, still on disk, listed again if the name is
   recreated), so later data disposal must delete snapshots first.
-  At the site both commands run through `sh scripts/airgap/generations.sh`
+  At the site every command of the module runs through `sh scripts/airgap/generations.sh`
   ([deploy](deploy.md#generations-job)), which fixes `--progress` to the
   ingest inventory on the ingest work volume. The Job is the ingest Job's
   shape, so `list` also runs with the writer key although it only reads.
+- <a id="unpublished-build"></a>**Removal of a build that was never published** (proposed 2026-12-24):
+  `python -m rosetta.ingest.generations dispose-unpublished --progress <inventory> --collection <name>`
+  removes what a refused, stopped or abandoned run left: the publish state file that records the build
+  (and its dense reuse counts), its data collection, its `__completions` collection and every snapshot of
+  both ([steps](install_and_ops.md#remove-an-unpublished-build)). Never published means that no alias names
+  either collection and the control collection holds no tombstone: a publication gives both their immutable
+  aliases in the call that moves the serving alias, and a disposal keeps the control alias and a tombstone.
+  - The name is the one the listing prints, one per run (`E_COLLECTION`). It refuses a pair that an alias or a
+    tombstone marks (`E_PUBLISHED`), a receipt this release cannot read (`E_RECEIPT`), an unreadable sidecar or
+    one that names the build as the predecessor (`E_SIDECAR`), and an incomplete peer view (`E_PEERS_INCOMPLETE`).
+  - A dry run prints the plan, whether the sidecar records the build, and `PLAN DIGEST` over the points and
+    snapshots it read; `--execute` needs that digest, holds the publish lock and recomputes the plan
+    (`E_PLAN_CHANGED`). Aliases, tombstone, receipt and sidecar are read again before each delete.
+  - Order: the state file (no run then resumes a build that is half deleted), the data, the control
+    collection, each after its snapshots and confirmed absent on every peer. So what a stopped removal leaves
+    still carries the build's name in the listing; a new dry run and its digest finish it.
+  - Nothing serves such a build: no reader stops. Two lines in the audit record of data disposal
+    (`unpublished-started`, `unpublished-removed`) say who and when.
 - <a id="data-disposal"></a>**Data disposal of a superseded build:**
   `python -m rosetta.ingest.generations dispose --progress <inventory>
   --build-id <uuid>` removes one build's data unit: its data collection, its

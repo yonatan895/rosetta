@@ -36,7 +36,7 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
   length-finished output fail.
 - The final banner differs: `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed`
   when ingestion ran, `PIPELINE STAGES COMPLETE: deployment passed; ingest NOT RUN; the smoke's report is above`
-  (proposed 2026-12-25) when it did not. Before the first publish `/v1/search` answers
+  (proposed 2026-12-24) when it did not. Before the first publish `/v1/search` answers
   `503 representation_unavailable`, so the smoke stage does not search: its report says
   `SKIPPED` and names the ingest command, and nothing is accepted yet.
 
@@ -1051,7 +1051,7 @@ Compatibility and lifecycle decisions:
   `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
   `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
   and Qdrant client timeout; the agent's embed timeout is not keyed.
-  The generations Job (list, dispose-snapshots) also takes
+  The generations Job also takes
   `QDRANT_INGEST_TIMEOUT_S`. It never embeds, so the `EMBED_*` ingest keys
   do not render there.
   These are operator bounds inside the unbounded Settings fields, enforced by
@@ -1757,13 +1757,9 @@ cannot schedule on one node — proven).
   the generation's name, so setting or unsetting it never starts a build. Set back to `fresh`,
   it reaches a build not yet sealed, whose next attempt embeds every document; a build already
   sealed and held keeps the vectors it was built with and switches as built when the hold key
-  is removed, whatever the key says. To drop such a build, abandon it by removing the
-  publish-state file on `ingest-work` ([install and ops](install_and_ops.md#upgrade-across-a-rules-change);
-  the abandoned build stays in Qdrant, which `generations.sh list` shows as `SEALED`
-  (`NOT_RETAINED`) and `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a
-  full collection's storage until it and its `__completions` companion are deleted directly in
-  Qdrant with the writer credentials), then run the `--reingest` build again with `fresh`,
-  which embeds every document.
+  is removed, whatever the key says. To drop such a build,
+  [remove it](install_and_ops.md#remove-an-unpublished-build), then run the `--reingest` build
+  again with `fresh`, which embeds every document.
 - <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
   `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
   a publish run reads each content seal and copies the staging data in the ingest process,
@@ -1971,6 +1967,10 @@ cannot schedule on one node — proven).
   dry-run plan unless `--execute`; control-collection snapshots are
   listed as retained and never deleted; rules in
   [retained generations](ingest.md#retained-generations));
+  `sh scripts/airgap/generations.sh dispose-unpublished --collection <name>
+  [--execute --plan-digest <digest> [--recovery-ref <ticket>]]` removes one build that was never
+  published, with its publish state (proposed 2026-12-24;
+  [rules](ingest.md#unpublished-build), [steps](install_and_ops.md#remove-an-unpublished-build));
   `sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N]
   [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]`
   disposes of one superseded build's data ([data disposal](ingest.md#data-disposal);
@@ -1983,7 +1983,7 @@ cannot schedule on one node — proven).
   `QDRANT_PEER_URLS` and collection policy, pod hardening, and the
   `ingest-work` volume with `--progress /work/inventory.jsonl` fixed; no
   corpus volume and `backoffLimit: 0`. The read-only `list` runs with the
-  writer key too: both commands are one Job shape, the ingest Job's, and
+  writer key too: every command is one Job shape, the ingest Job's, and
   there is no read-only variant of it. Each value is checked whole against
   a fixed character set before anything renders and reaches the Job as one
   argument; a value with a newline or any other character outside its set
@@ -2007,13 +2007,13 @@ cannot schedule on one node — proven).
   is the listing or plan, once at the end. With `--execute` it passes the
   bastion login name as `--operator` for the audit record; a login name
   with a control character refuses the run, any other unusable name is left
-  out with a warning and the record names the pod's uid. `list` and
-  `dispose-snapshots` need no reader stop: snapshots are never served.
+  out with a warning and the record names the pod's uid. Only `dispose` needs a
+  reader stop: snapshots and a build that was never published are never served.
   `AIRGAP_DRYRUN=1` only renders and prints the cluster calls; without it,
   the module's own dry run still runs as a Job. The Job requests the ingest
   Job's `INGEST_*` resources. There is no task entry for it; run the
-  script. The chart template and `map_values.py` accept only `list`,
-  `dispose-snapshots` or `dispose` as the first argument.
+  script. The chart template and `map_values.py` accept only these four
+  commands as the first argument.
   - <a id="data-disposal-launcher"></a>**Data disposal (`dispose --execute`)
     is the reader-stop path.** `dispose` takes exactly one `--build-id`;
     `--execute` needs `--plan-digest` (the dry run's `PLAN DIGEST`) and
