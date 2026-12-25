@@ -4490,3 +4490,5 @@ Nothing is removed from the extension surface.
 - removed `bundle_layout:member charts-image.tar`; retired by ADR-0009
 - removed `bundle_layout:manifest charts_digest`; retired by ADR-0009
 - removed `bundle_layout:manifest charts_config_digest`; retired by ADR-0009
+
+Nothing is removed from the extension surface.
