@@ -59,6 +59,8 @@
      So the system must write its own (decision 9).
    - If there are no codes all the same, or if the log is longer than 2 MiB or cannot be read, the run is "not known",
      and the texts name that. The same holds after an operator's cancel.
+   - If a row in the list of the job's files cannot be read or lacks its step, or the server cut the list, the run is "not
+     known" too: an output that is not found there would pass for an empty one.
    - A program that used up the time of the whole job ended abnormally.
    - If only the mark of the program's start is missing, the task ends with the words that there is no sign of that
      start.
@@ -223,8 +225,8 @@ program in JCL by `TIME` of the JOB statement alone; storage under the prefix, a
 The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
 file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
-writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the list of a job's statements and the
-messages on them, which the tests take from IBM's books; and the points that ADR-0027 names.
+writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the lists of a job's files and statements
+with their messages, which the tests take from IBM's books; and the points that ADR-0027 names.
 
 ## Rejected
 
