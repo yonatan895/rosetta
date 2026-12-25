@@ -26,7 +26,7 @@ from opentelemetry import trace
 from rosetta import call_parts, zos_lines
 from rosetta import tracing as tracing_mod
 from rosetta.mcp import bridge
-from rosetta.mcp.backend import ZosBackend, ZosBackendError
+from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
 
@@ -128,7 +128,7 @@ def _open_backend(config: bridge.FTPConfig, connect: ConnectFn) -> ZosBackend:
     when needed (so non-FTP backends never import ``ftplib``)."""
     try:
         handle = connect(config)
-    except ZosBackendError:
+    except (ZosBackendError, bridge._LogonBreakerOpen):
         raise
     except Exception as exc:
         if "ftplib" in sys.modules:
@@ -266,9 +266,10 @@ def _read_in_session(
 ) -> dict:
     """Open one session, run the tool in it and end it with QUIT."""
     # Only session setup (connect + logon) holds a breaker slot; the read
-    # below runs outside it, so concurrent reads stay concurrent.
+    # below runs outside it, so concurrent reads stay concurrent. Over z/OSMF most sessions log on to
+    # nothing, and one that does takes the slot itself: a slot without a logon would clear the count.
     try:
-        if breaker is None:
+        if breaker is None or config.backend == ZOSMF:
             with call_parts.during("session"):
                 backend = _open_backend(config, connect)
         else:
@@ -535,6 +536,7 @@ def handle_request(
                         session_call=session_call, deadline=deadline, caller=_caller(params),
                         system=_system(params),
                     )
+                    result = bridge.in_words_of(config, result)
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
             span.set_attributes(

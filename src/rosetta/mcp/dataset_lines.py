@@ -353,7 +353,7 @@ def dataset_lines(
         wanted = lines_wanted(find, from_line)
         if wanted is None:
             raise bridge._InvalidParamsError("no lines are asked for")
-        if not all(can_occur(text, config.encoding) for text in wanted.find):
+        if not all(can_occur(text, config.text_page) for text in wanted.find):
             return bridge._tool_error(NOT_IN_CODE_PAGE, bridge.NOT_IN_CODE_PAGE_MESSAGE)
         _, refused = bridge.entry_for_read(config, directory if directory is not None else backend, dsn)
         if refused is not None:

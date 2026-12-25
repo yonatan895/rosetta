@@ -60,6 +60,10 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
 }
 
 
+# The two of them that name FTP, for a bridge whose own words name no FTP: it reads over z/OSMF.
+_NOT_FTP = {"logon_failed": "z/OS authentication failed", "tls_error": "z/OS server verification failed"}
+
+
 class ZoweMCPError(Exception):
     """Client-visible tool-call failure: stable code and fixed message only."""
 
@@ -76,6 +80,8 @@ def _classify_tool_error(content: list) -> tuple[str, str]:
             prefix = item["text"].split(":", 1)[0].strip()
             mapped = _BRIDGE_ERROR_MAP.get(prefix)
             if mapped is not None:
+                if prefix in _NOT_FTP and item["text"].startswith(f"{prefix}: z/OS "):
+                    return prefix, _NOT_FTP[prefix]
                 return mapped
             break
     return "tool_error", "z/OS bridge tool call failed"

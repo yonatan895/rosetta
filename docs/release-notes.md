@@ -4260,3 +4260,15 @@ Nothing is removed from the extension surface.
 - To turn it off: `enabled: false` in the block, and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 z/OS can be read over z/OSMF, off by default
+
+- **New: `connection: zosmf`** in an entry of the systems file, with a `zosmf` block (host, address, port, certificate authority, code page). That system is then read over z/OSMF, z/OS's own HTTPS service,
+  instead of FTP: one port, always verified TLS, and one logon for many reads. Left out, the entry reads over FTP as before.
+- **You do nothing if you stay on FTP.** Rendered objects, messages, prompts and log lines are the same as before.
+- **Tested only with a stand-in, never with a real z/OSMF.** Begin with a test system and run the read-only site check first ([procedure](deploy.md#zosmf)).
+- **What may be read is still decided by the security product alone,** and one refused logon still stops the user, on both connections together.
+- **What users see:** the same answers. Error messages of such a system say "z/OS" and not "FTP".
+- To go back: take the line `connection: zosmf` out and deploy. Leave the `ftp` block and its firewall rule in place until you are sure.
+
+Nothing is removed from the extension surface.
