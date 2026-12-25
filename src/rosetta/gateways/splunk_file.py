@@ -265,12 +265,6 @@ class Template:
     # Set on a counting template: `search` is then only what follows the count.
     count: IndexedCount | None = None
 
-    def param(self, name: str) -> Param:
-        for param in self.params:
-            if param.name == name:
-                return param
-        raise KeyError(name)
-
 
 class SearchFault(GatewayConfigError):
     """A fault in a template's search, and the offset of the character it stands at. The message
