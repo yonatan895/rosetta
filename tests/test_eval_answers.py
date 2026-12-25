@@ -1951,12 +1951,15 @@ def test_repeats_run_whole_passes_and_report_spread_and_flips(tmp_path, monkeypa
     assert "## Spread over 3 repeats" in (tmp_path / "summary.md").read_text()
 
 
-@pytest.mark.parametrize("value", ["0", "11", "two"])
-def test_repeats_outside_the_declared_range_are_refused(value):
+@pytest.mark.parametrize(("flag", "value"), [
+    ("--repeats", "0"), ("--repeats", "11"), ("--repeats", "two"),
+    ("--concurrency", "0"), ("--concurrency", "17"), ("--concurrency", "two"),
+])
+def test_repeats_and_rows_in_flight_outside_the_declared_range_are_refused(flag, value):
     from rosetta.eval import answers
 
     with pytest.raises(SystemExit) as refused:
-        answers.main(["--agent-url", "http://deployed-agent:8087", "--repeats", value])
+        answers.main(["--agent-url", "http://deployed-agent:8087", flag, value])
     assert refused.value.code == 2
 
 
@@ -2290,15 +2293,6 @@ def test_an_interrupted_process_exits_without_waiting_for_rows_in_flight(tmp_pat
     assert returncode != 0
     assert not (tmp_path / "report.json").exists()
     assert not (tmp_path / "evals/runs/eval_answers_runs.jsonl").exists()
-
-
-@pytest.mark.parametrize("value", ["0", "17", "two"])
-def test_rows_in_flight_outside_the_declared_range_are_refused(value):
-    from rosetta.eval import answers
-
-    with pytest.raises(SystemExit) as refused:
-        answers.main(["--agent-url", "http://deployed-agent:8087", "--concurrency", value])
-    assert refused.value.code == 2
 
 
 # -------------------------------------------- neighbour expansion join
