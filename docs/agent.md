@@ -2412,8 +2412,8 @@ bound, so concurrent turns never share one.
   POST that recovers it are two entries, the first with outcome `fallback`. A stream is timed to
   its last frame; `ttft_ms` is its first token, apart.
 - Model `kind`: `answer`, `tool_planning`, `research_planning`, `candidate_selection`,
-  `image_read`, `state_of_play`, `chat_compact`, `prompt_count` (a remote `/tokenize` or a
-  one-token usage count), else `other`. The call site names the kind; `cap` and `effort` are
+  `image_read`, `state_of_play`, `chat_compact`, `program_tests`, `prompt_count` (a remote
+  `/tokenize` or a one-token usage count), else `other`. The call site names the kind; `cap` and `effort` are
   what the model adapter forwarded (each null when none was sent). A model entry has
   `type`, `kind`, `attempt`, `stream`, `cap`, `effort` and `outcome`; a reply adds `finish`, a
   closed word (`stop`, `length`, `content_filter`, `tool_calls`, else `other`), never the
@@ -4523,6 +4523,28 @@ lists the user's own systems only; a reply that is a system's name alone goes on
   "Regenerate", or two models side by side, are two orders. At a site with jobs a question that contains a word like "assemble" is not asked again after a lost connection either.
 - **Time.** An order waits up to 45 s for the job, less when the turn has less. After that it gives the id to ask with.
 - **Log.** `job_order` with `outcome`, `order`, `system`, `job`, `submitted`; a refusal is `tool_permission` with source `zos_jobs`.
+
+<a id="programs"></a>
+### Programs for a z/OS test system
+
+**Status:** built, off, proposed ([ADR-0028](adr/0028-coding-loop.md)). On only where the `jobs` block has `programs` ([first set-up](deploy.md#zos-programs)); elsewhere every
+byte is as before. **Decision owners:** `agent/program_orders.py` (what is an order, and the agent's texts), `src/rosetta/coding_loop/` (the work and the service's texts;
+`service.py` runs it in the connector). **Evidence:** [from the chat to the system](../tests/test_coding_loop_chat.py), [the loop](../tests/test_coding_loop.py).
+
+| A user writes | What happens |
+|---|---|
+| `new program on SYST`, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `agree CODE on SYST` | the work begins |
+| `status of my programs`, `status of program CODE` | what waits, is at work or has ended, and how far it is |
+| `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run |
+| `stop program` | no further job is sent |
+
+- **Only the line with the code starts anything.** The code is the beginning of the checksum of all that was shown. A bare "yes" is answered with the line to write. No model has a tool for any of this.
+- **The model's tests** come from one call of the kind `program_tests`, and from one more if code finds a fault in the first ones. The answer says that a model wrote them.
+- **As for [jobs](#zos-jobs):** the same groups, checked at every order; only the newest message of a streaming question from the docs Pipe; the answer is the service's own text and holds
+  the mark of a z/OS reading once it shows what was read there. **Other than for jobs:** a user sees their own programs only, an order may leave out the only permitted system, and every order can be sent twice and does nothing twice.
+- **The agent holds nothing.** Each order reads or writes the connector's store and is answered at once; the work goes on there, whatever happens to the chat. Nothing comes by itself: the user asks.
+  If the agent is lost during an order, the docs Pipe [asks once more](#asking-once-more), because its step is `planning` and not `job`.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key

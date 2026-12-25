@@ -6378,7 +6378,7 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **While a deploy runs** (proposed 2026-12-24) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
   Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
   pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
-- **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
+- **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs), and with `programs` in it have [programs written](#zos-programs) there.
 
 <a id="zos-jobs"></a>
 **Assemble and disassemble on a z/OS test system, on a user's order** (proposed 2026-12-24,
@@ -6438,6 +6438,42 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 - **An order is never sent twice by the service.** If a connection breaks after the submit, the answer says that it is not known whether the job ran, and how to look.
 - **Log lines.** The agent writes `"action":"job_order"` with outcome, system, id and audit tag; the connector writes `zos jobs: …` with system, id, job number and state. No source and no listing is logged.
 - **To turn it off,** set `enabled: false` or remove the block, and deploy. Data sets that are left are then deleted by nobody: delete the jobs in the chat first, or have them deleted under the path.
+
+<a id="zos-programs"></a>
+**Programs that a model writes, runs on that system and corrects** (proposed 2026-12-24, [ADR-0028](adr/0028-coding-loop.md)).
+Off without `programs` in the [`jobs` block](#zos-jobs). A user of the block's groups agrees to tests. Then a model writes a REXX program and corrects it until it passes
+them, or a limit ends the work. What users write and read is in [the agent's contract](agent.md#programs). It was tested with a stand-in, never with a real z/OS system.
+
+1. **Set up [jobs](#zos-jobs) first,** up to a self-test that passes.
+2. **Tell the z/OS team what changes.** So far the jobs' z/OS user ran two fixed jobs. Now it also runs programs that nobody has read, with every right it has.
+   Its profile is the only fence: [what to check](adr/0028-coding-loop.md#what-rests-on-the-sites-profile-alone).
+3. **Choose where their data sets go.** Without `prefix` that is the jobs' prefix and `.RUNS`, which needs no further right. A path of its own, with create, read,
+   write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
+4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
+   line for a comment: choose a job class there that is not restarted.
+5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
+6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
+7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
+   it also writes to their store and asks the model for one word.
+
+| Field of `programs` | Default | |
+|---|---|---|
+| `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
+| `key_secret` | none, must be set | the Secret of step 5 |
+| `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name. The connector may then reach this one address too, on the URL's port. A gateway that is a Service of the same cluster cannot be named: a rule sees its pods, whose addresses change |
+| `prefix` | the jobs' prefix and `.RUNS` | the path of step 3, at most 26 characters |
+| `tasks_a_day` | 10 | for each user. One task asks the model for a program 8 times at most |
+| `keep_days` | 30 | how long a task is kept with its programs and results |
+
+- **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
+  connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
+- **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
+- **Who sees what.** A user sees their own tasks only. The claim holds every request, input, program and output, for whoever may open the pod. While a run lasts, its data sets
+  can be read with the read tools of the same entry.
+- **A new audit key** (`ZOS_READ_AUDIT_SECRET`) hides earlier tasks from their users, who are known by a tag made with it.
+- **What a program leaves behind** under its own path is deleted. What cannot be deleted is named to its user and in the log; after 24 hours look at the job. What it makes elsewhere is not known here.
+- **Log lines** of the connector, `zos jobs: coding task=…` and `zos jobs: system=… programs: …`, hold ids, counts and states: no request, program, input or output.
+- **To turn it off,** set `enabled: false` and deploy. The claim `rag-mcp-ftp-NAME` stays and nothing in it is deleted while this is off: delete it by hand if it is not wanted any more.
 
 <a id="zosmf"></a>
 **Reading a system over z/OSMF instead of FTP** (proposed 2026-12-24,

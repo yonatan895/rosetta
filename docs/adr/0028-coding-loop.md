@@ -1,8 +1,9 @@
 # ADR-0028: A program is written, run and corrected against agreed tests
 
 - **Status:** proposed (2026-12-24). The maintainer approved a first stage: REXX, one test system, tests that the user
-  confirms, off by default, the site's model key with a limit for each user. This record, the prompt and every text a person reads await his
-  acceptance. What exists is `src/rosetta/coding_loop/` and its tests: no service, chart, tool, setting or image entry point uses it.
+  confirms, off by default, the site's model key with a limit for each user. This record, the prompts and every text a person reads await his
+  acceptance. Built and off: without `programs` in the `jobs` block of a system nothing loads `src/rosetta/coding_loop/` there, and every
+  rendered object, prompt and answer is as before. No real z/OS system has run it.
 - **Context:** An answer with a program says that nothing was run. A model corrects a program well from a precise finding, and
   only a run on z/OS gives one. [ADR-0027](0027-jobs-on-a-test-system.md) gives jobs on a test system for fixed templates.
 - **Decision:** A person agrees to tests. Then code, not the model, asks for a program, runs it once for each test, compares, returns the
@@ -14,11 +15,12 @@
 |---|---|
 | ADR-0027: "Console, TSO, job control and an arbitrary command stay out" | Reversed for this loop: a program that the model wrote runs in a batch job, also in batch TSO/E, with every right of the job's user. Still no console, no TSO session, and no tool with which the model reaches any of it |
 | ADR-0027, decision 2: "source text and module names stay in a data set" | Followed. The JCL also gets the agreed argument, whose form is checked |
+| [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems), D4: "each rule admits its own host only" | A connector with programs also reaches the model gateway's one address, and has a claim for their store |
 
 ## Decisions
 
-1. **The user's yes is bound to what was shown.** A task holds the request, the tests and the limits as one text. The yes names its
-   checksum. Triggers of the database refuse any later change of that text, of the owner, of a program, of what a run left and of the fact
+1. **The user's yes is bound to what was shown.** A task holds the request, the tests and the limits as one text. The yes names the
+   first 12 digits of its checksum, which stand under the text; another word is no yes. Triggers of the database refuse any later change of that text, of the owner, of a program, of what a run left and of the fact
    that it was sent; the worker compares the checksum again at each step. Other tests are another task.
    Tests that cannot tell a right program from one that does nothing or always writes the same are refused, by their content and before
    the model is asked: a shown test must expect an output; the tests must not all expect one result; the input of a held-back test must
@@ -49,9 +51,9 @@
 8. **`IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E.** Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
    gives no right, because both run as the same user.
-9. **The JOB statement is the site's text** as in ADR-0027. `COND` on it is refused: a return code would end the job before the
-   result is written down. For JES3 it must hold `//*MAIN FAILURE=CANCEL`, or the
-   configuration is refused. JES2 has no such statement here, so the class decides; decision 6 holds under both.
+9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
+   job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, or the configuration is refused. JES3 obeys that
+   line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.
 11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Once the run's evidence is stored they
@@ -69,8 +71,8 @@
       have read the input there. Its user and the model read instead: "What the program wrote is not shown, because input of a test
       that is held back may still be on the system." They are still told which test failed, how it failed and what was agreed. The
       model has less to correct the program with, so the task can end differently. This lasts until all data sets of that run are
-      deleted: about a minute after its job has ended, or, if one cannot be deleted, until an operator deletes it. An input without a line holds nothing back and has no such effect; one
-      blank line is a line.
+      deleted: about a minute after its job has ended, or, if one cannot be deleted, until an operator deletes it. An input without
+      a line holds nothing back and has no such effect; one blank line is a line.
     - The wait: there is one worker, so tasks run one after another. A run that may still go on and holds something keeps the place of its
       own ended task, so only its user waits for it.
     - What a program wrote is left out of the finding while an input that is held back in this task may still be on the system, from a run
@@ -81,8 +83,25 @@
 14. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
     blanked on both sides, and the test shows them. What is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8,
     12, 16 and 20.
-15. **Every task has an owner,** and no call returns one without the owner's name. One worker holds the store. Its clock never goes
-    back. Tasks are deleted 30 days after their last act, but not while something of theirs may be left on the system.
+15. **Every task has an owner,** and no call returns one without the owner's name: unlike a job (ADR-0027, decision 11), a task is seen
+    by its user only. While a run lasts its data sets stand on the system, and who may read there with the same connector can read them,
+    input that is held back too. One worker holds the store. Its clock never goes back. Tasks are deleted 30 days after their last act, but not while
+    something of theirs may be left on the system.
+16. **The loop runs in the job service of its test system,** the [connector](0027-jobs-on-a-test-system.md), as one thread beside that
+    service's own work.
+    - That process has the only password of the system's user, the count of its refused logons and its limit of sessions. A second process
+      would need the password too and would count apart.
+    - The store is one file on a claim of that pod. There is one replica, replaced and never doubled, and the lock of decision 15 as well.
+      A pod that is killed at any step goes on from the store.
+    - The model is the one that answers in the chat, called by the same settings through the same gateway, with a key of this work's own.
+      The connector may reach that one address more. What is sent there is the prompt of decision 3.
+    - A fault of the store, the model or the loop ends no read and no job. It is logged by its kind and place, and the work is tried again.
+    - Two costs stay. A run that is waited for keeps one session, so a system with one session cannot have this. A pod whose claim is not
+      there does not start, reads included.
+17. **The chat orders, and holds nothing.** Code reads five fixed orders from the user's newest message, as in ADR-0027: propose, agree,
+    status, result, stop. The connector answers each from its store at once, so each can be sent twice and does nothing twice. If a proposal
+    has no tests, the agent asks the chat's model for some, twice at most, and puts them to the same checks as a person's. The answer says
+    who wrote them. The user agrees to them as to their own.
 
 ## What is promised, and what is not
 
@@ -133,3 +152,5 @@ file of a data set that no step wrote; and the points that ADR-0027 names.
 - **The model's own tests as proof.** It would agree with itself. It may propose tests; a person confirms them.
 - **Sending a lost run again.** The first one may have run.
 - **Files on the system as the task's memory.** The program under test could change them.
+- **A service of its own for the loop.** It would hold the z/OS password a second time (decision 16). A site that wants the two apart gives
+  programs an entry with a z/OS user of its own.
