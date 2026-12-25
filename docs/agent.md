@@ -1687,30 +1687,27 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   | asks about a script that exists: why it fails, what it does, what is wrong, a fix or a review; or names an abend code or a message in a sentence that does not say what the script must do with it | nothing: the turn is the one of the key off |
 
   In doubt it is the last row. A follow-up that only changes the code already in the chat is searched as before.
-- *The language* is the target of a conversion ("Convert this exec to a job" is JCL), else the only one that the message names, in its
-  words or by its code. In the words a job, a step (`סטפ`, and `צעד` where a step is ordered) or a proc counts as JCL and
-  an exec as REXX; a job log and an EXEC statement count as neither.
-- *Left open.* (proposed 2026-12-24) When the message names two languages and no target of a conversion is read, the language is left
-  open, whichever is ordered, in English and in Hebrew alike: "Write a job that runs this exec" with an exec below, "Write a REXX exec
-  that submits this JCL", "Write a REXX exec that lists the jobs of a user", `תכתוב REXX שמגיש את הג'וב הזה`. So it is for code in two
-  languages and for a language without a folder (COBOL, PL/I, CLIST). Then there is no approved script and no example, and of the
-  guidance only what names no language.
-- *Negation.* The program does not work out what a negation rules out. A conversion is left open when the words name two languages and
-  hold a word of negation or contrast anywhere ("no", "not", "without", "instead", "but", `לא`, `אל`, `בלי`, `במקום` and the like):
-  "Convert this JCL to REXX, not to C". Where they name one, it is left open only if such a word stands directly before it ("not in
-  REXX"). So "I am not good at REXX. Write an exec" is REXX.
-- *Still read wrong* (proposed 2026-12-24), so that the places are those of a language nobody ordered: the only one named, ruled out in
-  other words ("REXX is no option. Write a script") or only mentioned ("Write a program that is called from REXX"); one beside a language
-  under another name ("Write an assembly routine that does the same as our REXX") or beside code whose language does not show ("Rewrite
-  this program so that it calls REXX" with COBOL in a fence without a label); a class as the target ("Change the class of this job to
-  C"); the first of two targets ("Convert this to REXX. Sorry, to C."); a target that is not known ("Make this exec a started task" is a
-  change of the exec). Left open without need: a letter C in a list ("the files A, B and C"), and code outside a fence that says "job".
-- *Code turned into something else* ("Convert this job into a program") is in the language of the target, which is left open when the
-  words do not say it, and never in that of the code.
-- *Code in the message* makes the request a new script or a change. "Write a REXX exec that submits this JCL" with a job below it asks
-  for a new exec. "Write this in REXX", "I need our job as a REXX exec" and "make this a REXX exec" are conversions: what is there, wanted in
-  another language, is a new script. An order in the language of the code itself is a change, and so is one for a part of that code
-  ("another step in this exec", "a proc in this REXX exec"). A part of other code ("a step in our job that runs this exec") is new.
+- *The language* is the only one that the message names, in its words or by the code in it. In the words a job, a step (`סטפ`, and `צעד`
+  where one step is ordered) or a proc counts as JCL and an exec as REXX; a job log and an EXEC statement count as neither.
+- *Left open.* (proposed 2026-12-24) When the message names two languages, in its words or by the code in it, the language is left open,
+  whichever is ordered, in English and in Hebrew alike: "Write a job that runs this exec", "Write a REXX exec that lists the jobs of a
+  user", `תכתוב REXX שמגיש את הג'וב הזה`. A conversion is no exception ("Convert this job to REXX"): the words do not show reliably which
+  of two names is the ordered one. The language is also open when it has no folder (COBOL, PL/I, CLIST, SQL), and for a new script in no
+  named language beside code ("Write a script that runs this"), because the code is what it works on. Then there is no approved script and
+  no example, and of the guidance only what names no language.
+- *Negation.* One language alone is left open too when a word such as "no", "not", "without", "instead", `לא`, `אל`, `בלי` or `במקום`
+  stands directly before it ("not in REXX"). No other negation is read: "I am not good at REXX. Write an exec" is REXX.
+- *Still read wrong* (proposed 2026-12-24). The program counts names and does not read what is said of them, so the places can be those of
+  a language that nobody ordered. The only one named is taken when it is ruled out in other words ("REXX is no option. Write a script") or
+  only mentioned ("Write a program that is called from REXX"); beside something that is not known as a language ("Write a CSECT that C
+  programs call", "Convert this exec to Ruby", "Make this exec a started task"); beside code whose language does not show ("Rewrite this
+  program so that it calls REXX" with COBOL in a fence without a label); and when the word means something else ("a cron job", "the files
+  A, B and C"). The language of the code is taken when a new script is not read as one: "Write the script that runs this",
+  `תכתוב משהו שמריץ את זה`, `תכתוב שני צעדים שמריצים את זה`. Left open without need: a request beside code outside a fence that says "job".
+- *Code in the message* makes the request a new script or a change of that code. New are a script in another language ("Write a REXX exec
+  that submits this JCL"), a conversion ("Write this in REXX", "Convert this job into a program") and a part of other code ("a step in our
+  job that runs this exec"). An order in the language of the code, for a part of it ("another step in this exec", "a proc in this REXX
+  exec") or in no named language is a change.
 
 - *The search.* An identifier in the message is a word of it and filters nothing
   ([retrieval](retrieval.md#script-requests)). A message that names an identifier still makes no selection call, and its
