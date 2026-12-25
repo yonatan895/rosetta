@@ -21,7 +21,7 @@ class Ran(StrEnum):
     ENDED = "ended"
     ABNORMAL = "abnormal"
     CHANGED = "changed"  # it ended, and the program or the test input on the system is not what was written there
-    REFUSED = "refused"  # the system refused the program or a part of it: `said` holds what it said
+    REFUSED = "refused"  # the system refused the program, or, where it has a return code, a part of it: `said` holds what it said
     NOT_SENT = "not_sent"  # the server took nothing of the job
     ELSEWHERE = "elsewhere"  # another system than the agreed one had the job, which therefore did not start the program
     NOT_STARTED = "not_started"  # the job ended, and there is no sign that the program started
@@ -65,8 +65,9 @@ class Evidence:
 
 @dataclass(frozen=True, slots=True)
 class Fault:
-    """Why a run does not pass. `reached` orders the faults of one test: -1 for a program that the system refused, 0 for an abnormal end,
-    1 for another return code, 2 for another output. `text` is what may be told; `outcome` is the whole of it, which only the loop compares and nobody reads."""
+    """Why a run does not pass. `reached` orders the faults of one test: -1 for a program that the system refused, whole or in part, 0 for an
+    abnormal end, 1 for another return code, 2 for another output. `text` is what may be told; `outcome` is the whole of it, which only the
+    loop compares and nobody reads."""
 
     text: str
     reached: int
@@ -96,7 +97,9 @@ def _fault(test: AgreedTest, evidence: Evidence, wrote: str, quiet: bool) -> tup
     if quiet:
         said = "\nWhat the program wrote is not shown, because input of a test that is held back may still be on the system."
     if evidence.ran is Ran.REFUSED:
-        return f"Test {test.name}: the system refused the program, so it did not run to its end.{said}", -1
+        how = ("the program, so it did not run to its end" if evidence.return_code is None else
+               "a part of the program, so the test does not pass, whatever the result")
+        return f"Test {test.name}: the system refused {how}.{said}", -1
     if evidence.ran is Ran.CHANGED:
         return (f"Test {test.name}: after the run the program or its input was not what it was before, or a data set of the run was "
                 f"missing. The program must change none of them but OUT.{said}"), 0

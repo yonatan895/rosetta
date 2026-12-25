@@ -4510,3 +4510,11 @@ Nothing is removed from the extension surface.
 - It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write CLIST programs too, off by default (proposed 2026-12-25)
+
+- With `clist` in `languages` a user writes "new clist program on SYST". It runs in batch TSO/E. A version with a statement or command that
+  TSO/E did not take does not pass, even if it ends with 0.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.

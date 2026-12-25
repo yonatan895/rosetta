@@ -4,9 +4,9 @@ its place in `KNOWN` here and in `LANGUAGES` of `zos_jobs/form.py`."""
 from __future__ import annotations
 
 from rosetta.coding_loop.language import Language
-from rosetta.coding_loop.languages import hlasm, jcl, rexx
+from rosetta.coding_loop.languages import clist, hlasm, jcl, rexx
 
-KNOWN = {one.name: one for one in (rexx.LANGUAGE, hlasm.LANGUAGE, jcl.LANGUAGE)}
+KNOWN = {one.name: one for one in (rexx.LANGUAGE, hlasm.LANGUAGE, jcl.LANGUAGE, clist.LANGUAGE)}
 
 
 def language(name: str) -> Language:
