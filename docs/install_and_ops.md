@@ -1874,7 +1874,7 @@ a generation. Steps 0 to 3 come before every upgrade. The release notes of B say
 - The snapshot volume of each peer has room for one more copy of the index ([arithmetic](deploy.md#collection-policy)).
 
 **1. Snapshot every peer and copy the files off the cluster.** A snapshot holds only the shards of its own peer and lies in the
-same cluster as the data. `G` is the data collection that `sh scripts/airgap/generations.sh list` shows as `live`. The key is the
+same cluster as the data. `G` is the data collection that `sh scripts/airgap/generations.sh list` shows as `LIVE` (`physical`). The key is the
 writer key: do not print it.
 
 ```sh
@@ -1999,7 +1999,7 @@ Afterwards, with B serving:
 
 1. No ingest Job runs.
 2. When B had brought a new version of Open WebUI, run its [restore](deploy.md#owui-restore).
-3. From B's workspace, with the name that the pipeline printed (else the newest `retained` build of `generations.sh list`):
+3. From B's workspace, with the name that the pipeline printed (else the newest `RETAINED` line of `generations.sh list`):
    `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`
 4. At once, from A's workspace: `sh scripts/tools/run-task.sh airgap:deploy`. From step 3 until A's first Ready pod nobody gets an
    answer.
@@ -2042,7 +2042,7 @@ deploy. A deploy never moves data back and never changes a volume. When B built 
 
 | What is lost | Do |
 |---|---|
-| The index that serves, while an older one is whole | Move the alias to a `retained` build of `generations.sh list` and deploy the release that built it, as in [going back](#going-back). Never to a `retiring` or `retired` one: its data is being deleted or gone |
+| The index that serves, while an older one is whole | Move the alias to a `RETAINED` index of `generations.sh list` and deploy the release that built it, as in [going back](#going-back). Never to a `RETIRING` or `RETIRED` one: its data is being deleted or gone |
 | The storage of a peer, or every index | Build again from the original documents: empty volumes, `airgap:pipeline` with `CORPUS_PVC`, then steps 0 and 6. Restoring all peers from snapshots is not proven here |
 | The `ingest-work` volume | Questions are still answered, but an ordinary ingest refuses (`fails verification … operator intervention required`). Run one with `INGEST_REINGEST=true`: it embeds the whole corpus again |
 
@@ -2089,47 +2089,30 @@ pod, before they change anything.
 |---|---|---|
 | `E_LEGACY_COLLECTION`, `E_ROLLED_BACK` | The index has the layout of release d53595e, without an alias. This release cannot move it | Run the migration of release 5bdf0ece from that release's workspace, by its runbook, then upgrade from there. From release 2cd8f67d on a direct upgrade works ([ADR-0021](adr/0021-retire-flat-collection-migration.md)) |
 | `E_LAYOUT_UNVERIFIED` | No running `rag-agent` pod could read Qdrant, or Qdrant's StatefulSet is gone | Bring one agent pod of the release that serves to Ready, or the StatefulSet back, and repeat |
-| `E_UNBOUND_PUBLICATION`, `E_NO_CONTRACT` | The alias names an index without its complete records | Move the alias to a `retained` build as in [going back](#going-back). With none left, [build again](#recover-data) |
+| `E_UNBOUND_PUBLICATION`, `E_NO_CONTRACT` | The alias names an index without its complete records | Move the alias to a `RETAINED` index as in [going back](#going-back). With none left, [build again](#recover-data) |
 
 <a id="retire-and-delete"></a>
 ### 5.5 Retire documents and delete vectors
 
-This is the operator procedure for taking documents out of search, and for
-removing their stored vectors. The rules behind it are owned elsewhere: the
-retirement rules in [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)
-("Corpus deletions are NOT swept"), the kept generations in
-[retained generations](ingest.md#retained-generations), the delete of one
-generation in [data disposal](ingest.md#data-disposal), and the site launcher
-in [deploy](deploy.md#generations-job).
+How to take a document out of search, and how to delete what is stored of it. Never just delete a file from the corpus volume
+and run an ingest: the run refuses. There are two different ends:
 
-Two outcomes are different, and each step says which one it reaches:
-
-- **Not served:** no search, answer or source listing returns the document.
-  Paths 1 to 3 reach this. There is no outage.
-- **Not stored:** no Qdrant file on the cluster holds the document's text.
-  Path 5 reaches this, and it takes more runs than Path 1.
-
-**Choose the path:**
+- **Not served:** no search, answer or list of sources returns the document. Paths 1 to 3, without an outage.
+- **Not stored:** no Qdrant file on the cluster holds its text. Path 5, which takes more runs.
 
 | You want to | Path |
 |---|---|
 | Stop serving a whole document | 1 |
-| Stop serving one revision; a newer revision of the same document id comes from another folder or other labels | 2 |
-| Replace a document by a changed file at the same path, or by a PDF reissued at the same path under a new form number | 3 (an ordinary run, no key) |
-| Free the storage of old generations and their snapshots | 4 |
-| The document must be gone from storage too | 1 or 2, then 5 |
-
-Never just delete a file from the corpus volume and run ingest: the run
-refuses (see refusals below) and you must recover first.
+| Stop serving one revision, because the new one comes from another folder or with other labels | 2 |
+| Replace a document by a changed file at the same path, or by a reissue with a new form number | 3 |
+| Free the storage of old indexes and their snapshots | 4 |
+| Remove the text from storage too | 1 or 2, then 5 |
 
 #### The checks
 
-Run these from the bastion. They use the agent's own API inside the agent pod,
-as `airgap:smoke` does; they read only.
+Three read-only checks from the bastion. After a switch wait five seconds first: the agent looks which index serves only that often.
 
-**Check S (sources).** Lists the documents of the serving build: id, revision
-and stored chunk count. Give a document id to list only that document, or
-nothing to list all.
+**Check S (sources)** lists the documents of the index that serves. Give one document id, or none for all.
 
 ```sh
 oc -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - SITE-DOC-ID <<'EOF'
@@ -2154,9 +2137,8 @@ print("TOTAL", n)
 EOF
 ```
 
-**Check Q (search).** Searches for a few words that only this document
-contains and counts the hits that come from it. Use words, not a whole
-paragraph, and keep them out of tickets.
+**Check Q (search)** counts the hits of one document. Search for a few words that only this document has, and keep them out of
+tickets.
 
 ```sh
 oc -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - "a few words" SITE-DOC-ID <<'EOF'
@@ -2171,404 +2153,138 @@ print("HITS", len(hits), "FROM", doc, sum(h["doc_id"] == doc for h in hits))
 EOF
 ```
 
-`airgap:smoke` is not a substitute: it prints only a hit count, and any
-query has hits in a non-empty corpus.
-
-**Check G (generations).** `sh scripts/airgap/generations.sh list` prints every
-build with its phase (`LIVE`, `RETAINED`, `RETIRED`, `SEALED`,
-`NOT_MANAGED`), point count and snapshots.
-
-A check right after a switch can still see the old build for up to
-`REPRESENTATION_CACHE_TTL_S` (5 s by default). Wait that long first.
-
-<a id="retire-index-build"></a>
-**The index build in every run that writes.** With `INGEST_DEFER_OPTIMIZERS` on
-(the default; [deferred optimizers](deploy.md#deferred-optimizers)), a run that
-writes a new generation turns that generation's Qdrant optimizers off before its
-first write and logs `"action":"optimizers"` with `"result":"deferred"`. After
-its writes it turns them back on and waits, in the stage `index_build`, until the
-indexes are built; nothing is held or switched before that. The wait ends with a
-line `"action":"index_build"` with `"ready":true` and `waited_s`. On a large corpus
-it can take up to two hours, with an `"action":"index_build"` line with
-`"result":"waiting"` once a minute: the run is not hung. A run that only finds its
-build already live (`already_live`) and the run that goes on after a hold write
-nothing and log neither line.
+**Check G (generations)** is `sh scripts/airgap/generations.sh list`: one line per index with its `build` id, its collection
+(`physical`), points and snapshots. `LIVE` serves, `RETAINED` served before, `SEALED` was built and never switched to, `RETIRED` has
+been deleted, `NOT_MANAGED` has no build record. The line ends with `disposable` or with why it is protected.
 
 #### Path 1: stop serving a whole document
 
-1. **Record the state before.** Run Check S with no id and keep the output.
-   Run Check Q for the document. Expected: a `SOURCE` line for it, and
-   `FROM <doc> N` with N above 0.
-2. **Move the file out of the corpus volume.** Do not run ingest yet.
-3. **Set the retirement for one run.** In `airgap.env`:
-   `INGEST_RETIRE_DOCS=<doc id>` (a comma or a newline between several).
-   Run `sh scripts/tools/run-task.sh airgap:ingest`. Expected in
-   `oc -n "$NAMESPACE" logs job/ingest`: a line with `"action":"publish_retire"`
-   and `"removed":{"<doc id>":1}`, then a line with `"action":"publish"` naming the
-   new `physical`, the `previous` one and a `safety_snapshot`. Before the
-   `publish` line come the `optimizers` and `index_build` lines
-   ([index build](#retire-index-build)). The Job
-   completes. When nothing else changed, no document is read or embedded again.
-4. **Remove `INGEST_RETIRE_DOCS` from `airgap.env`.** Left set, the next run
-   refuses with `has no approved history`.
-5. **Check.** Check S for the document: `TOTAL 0`. Check S with no id: every
-   other document has the same revision and chunk count as in step 1. Check Q:
-   `FROM <doc> 0`.
-6. **Run the next ordinary ingest** (`airgap:ingest` with no key). Expected: a
-   `"action":"publish"` line with `"result":"already_live"`; nothing is written.
+1. Run Check S without an id and keep the output. Run Check Q for the document.
+2. Move the file out of the corpus volume. Do not run an ingest yet.
+3. In `airgap.env` set `INGEST_RETIRE_DOCS=<doc id>` (several: with commas) and run
+   `sh scripts/tools/run-task.sh airgap:ingest`. The log, `oc -n "$NAMESPACE" logs job/ingest`, shows `"action":"publish_retire"`
+   with `"removed":{"<doc id>":1}` and then `"action":"publish"` with the new collection. Nothing is embedded when nothing else
+   changed.
+4. Remove `INGEST_RETIRE_DOCS`. If it stays, the next run refuses with `has no approved history`.
+5. Check S for the document ends with `TOTAL 0` and Check Q with `FROM <doc> 0`. Check S without an id shows every other document as
+   before.
+6. Run `airgap:ingest` once more: `"result":"already_live"`, and nothing is written.
 
-**Warning: a file put back comes back.** When the file of a retired document
-returns to the corpus folder (a restored backup, a folder copied again), the
-next ordinary ingest reads it and serves it again; nothing is refused. The run
-that makes that generation live logs one `WARNING` line with
-`"action":"retired_document_returned"` (fields `path`, `doc_id`, `alias` and
-`physical`) per such document, and its `"action":"publish"` line carries
-`retired_returned` with the count when it is not zero. A run that stops before
-the switch says nothing, and the done line does not carry the count. Limits
-(the publication rules of the [ingest guide](ingest.md) state them): a retired revision whose document still serves
-another revision is not a return, and without the progress log's retired records
-nothing is reported. Keep the file out of every copy of the corpus, search each
-ingest log for `retired_document_returned`, and run Check S for the document
-after any restore.
+**A file that comes back is served again,** and nothing refuses it: the log only has a line `retired_document_returned`. Keep the file
+out of every copy of the corpus, and run Check S after a restore.
 
-**Take-back.** Before the switch: add `INGEST_HOLD_BEFORE_SWITCH=true` in step 3.
-The run builds and verifies the new generation, logs `"action":"publish_held"` and
-does not switch; Check S still lists the document. To go on, remove the hold
-key (keep the retirement) and run again: the log then has one
-`"action":"publish"` line with `"staging_mode":"sealed"` and no `publish_retire`
-line (the removal ran in the held run); continue at step 4. To abandon, [remove the held
-build](#remove-an-unpublished-build), put the
-file back and run an ordinary ingest: nothing changes. While the held build exists (`SEALED`
-in Check G) it holds the text of every document it was built with (a copy of the serving
-generation; for a [rules-change rebuild](#retire-in-a-rules-change-rebuild), every
-document that run read), so Path 5 cannot finish for any of those documents. After the switch: put
-the file back and run an ordinary ingest with no key; the document is read and
-embedded again and served as before. Do not go back by re-pointing the alias
-with `retire_legacy.sh --rollback`: the document is served again, but every
-ordinary ingest then refuses it as residue, and a new retirement refuses with
-`has no approved history`; only re-pointing forward to the retiring generation
-clears it.
+**Take it back.** Before the switch: with `INGEST_HOLD_BEFORE_SWITCH=true` in step 3 the run ends with `publish_held` and the document
+is still served. To go on, remove only the hold key and run again. To give up, [remove the held build](#remove-an-unpublished-build),
+put the file back and run an ordinary ingest. After the switch: put the file back and run an ordinary ingest. Never use
+`retire_legacy.sh --rollback` for this: it serves the document again, and every later ingest refuses.
 
-**Not removed by this path:** the previous generation and its safety
-snapshot (both still hold the document, and both are rollback points), the
-build control records (the document id, title, revision and checksum, never its
-text), the inventory record (now `retired`), and the document's text inside
-the new generation's own Qdrant files (Path 5).
+**What stays stored:** the index before and its snapshot, the text in the files of the new index ([path 5](#path-5-gone-from-storage-too)),
+and the id, title and checksum of the document in the control records.
 
 #### Path 2: stop serving one revision
 
-Use this when a document id was published from one folder (or with one set of
-labels) and a newer revision of it now comes from another. Two revisions of one
-document id cannot be in the corpus at the same time: the run refuses with
-`revision collision` before any write.
+For a document id whose new revision comes from another folder or with other labels.
 
-1. Run Check S for the document. Copy the old revision exactly: the text after the
-   document id on its `SOURCE` line, for example `ibm|z/os|3.1|<sha256>`.
-2. Move the old file out and place the new file in its folder.
-3. Set `INGEST_RETIRE_DOCS=<doc id>@<old revision>` and run `airgap:ingest`.
-   Quote the value in `airgap.env` when the revision has spaces. Expected: as in
-   Path 1 step 3; the new revision is read and embedded.
-4. Remove the key. Check S for the document: one `SOURCE` line, the new revision.
-   (Check Q cannot tell two revisions of one id apart.) Then run the next
-   ordinary ingest as in Path 1 step 6.
+1. Run Check S for the document and copy the old revision: the text after the document id, for example `ibm|z/os|3.1|<sha256>`.
+2. Move the old file out and put the new one in its folder. Both at once refuse with `revision collision`.
+3. Set `INGEST_RETIRE_DOCS='<doc id>@<old revision>'`, in single quotes because of the `|`, and run `airgap:ingest`.
+4. Remove the key. Check S shows one line for the document, with the new revision. Then do step 6 of path 1.
 
-A wrong revision refuses with `names unapproved revision(s) [...]: approved
-revisions are [...]`; the message lists the right one. When the ingest inventory
-on `ingest-work` was lost, also set `INGEST_AUTHORIZE_FROM_CATALOG=true` for that run
-(the log then has `"action":"retire_authorized_from_catalog"`; rules in
-[ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
-
-**Take-back.** Swap the files back (the old file in its old folder, the new
-one out) and retire the new revision in one run: `INGEST_RETIRE_DOCS=<doc
-id>@<new revision>`, the revision copied from Check S. Check S then shows the
-old revision again. Putting both files in the corpus refuses with `revision
-collision`. What is not removed: as in Path 1.
+When the inventory on `ingest-work` was lost, set `INGEST_AUTHORIZE_FROM_CATALOG=true` too for that run. To take it back, swap the
+files back and retire the new revision in one run.
 
 #### Path 3: replace a document in place
 
-A changed file at the same path, or a PDF at the same path that now prints a
-new form number, needs no key: run an ordinary ingest. The old revision (or the
-old document id) is removed in the same run. Check S shows only the new one.
-What is not removed: as in Path 1.
+Run an ordinary ingest, without a key: it removes the old revision, or the old document id, in the same run. What stays stored is
+the same as in path 1.
 
-<a id="retire-in-a-rules-change-rebuild"></a>
 #### Retire in a rules-change rebuild
 
-After an upgrade across a rules change
-([upgrade across a rules change](#upgrade-across-a-rules-change)), every document is
-read and embedded again in one forced rebuild (`INGEST_REINGEST=true`). That
-rebuild copies no point of the serving generation
-([what the rebuild copies](ingest.md#rebuild-copy)). To retire a document at the
-same time, move its file out and set `INGEST_RETIRE_DOCS` in the same run.
-
-- **Before the upgrade**, run Check S and Check Q with the release still running:
-  after the upgrade the agent does not start until the rebuild has switched (it
-  refuses the old generation with `agent refuses a reembed_required collection`).
-- **Expected in the Job log:** `"action":"rebuild_copy"` with `"result":"skipped"`,
-  `"action":"publish_stage"` with `"mode":"uncopied"`, `"action":"publish_retire"`
-  with `"removed":{"<doc id>":1}`, and the `"action":"publish"` line with
-  `"staging_mode":"uncopied"`, with the `optimizers` line after `publish_stage` and
-  the `index_build` lines before `publish` ([index build](#retire-index-build)).
-  Then do Path 1 steps 4 to 6.
-- **The new generation never holds the retired text.** Path 5 needs one more
-  generation after it, not two.
-- **A file missing, moved or relabelled and not retired** refuses before the rebuild embeds or
-  writes anything ([refused before embedding](#refused-before-embedding)): correct it and run
-  again. The check at the end stays, and a build that an earlier release left refused by it is
-  still recorded: it refuses with
-  `representation migration incomplete: 1 completion marker(s) remain under another
-  contract (e.g. <doc id>@<revision>)`, not with `unmarked residue`. Search keeps
-  serving the old generation. The refused staging holds only the documents the run
-  read. The refusal comes before the index build: the staging is left with its
-  optimizers off and the state file holds `uncopied` and `deferred_optimizers`. Recover as below. To put the file
-  back, restore it and run the rebuild again. To retire the document instead,
-  [remove the refused build](#remove-an-unpublished-build) first, then run the rebuild with
-  the retirement: without that the rerun refuses again `for different retirements` (with only the state
-  file removed: `staging '<name>' exists from an unrecorded unfinished build:
-  refusing to reuse or overwrite it`).
-- **Hold and go on:** with `INGEST_HOLD_BEFORE_SWITCH=true` the rebuild logs
-  `"action":"publish_held"`. Run it again without the hold key (keep
-  `INGEST_REINGEST` and the retirement): one `"action":"publish"` line with
-  `"staging_mode":"sealed"`.
-- **Hold and abandon:** [remove the held build](#remove-an-unpublished-build), put the file back and run the
-  rebuild again with `INGEST_REINGEST=true` and no retirement. An ordinary run
-  refuses with `extraction-rules mismatch`. Until it is removed, the held build
-  holds the documents that run read, not the retired one.
-- **Going back to the earlier release** over a rebuild that stopped or was refused
-  before its seal: that release refuses the state file with `unrecognized publish
-  state`, and its Check G says `sidecar unreadable`. Finish the rebuild with this
-  release, or [remove it](#remove-an-unpublished-build) with this release first. A held rebuild is past its seal, so that refusal is over; the
-  earlier release, whose rules differ, then refuses its state file with `for
-  different inputs` (the table below), and [going back](#going-back) has the rest.
+To retire documents in an [upgrade across a rules change](#upgrade-across-a-rules-change), run Check S and Check Q before it, move the
+files out and set `INGEST_RETIRE_DOCS` beside `INGEST_REINGEST=true`; keep both until the switch, then do steps 4 to 6 of path 1. The new
+index never holds the retired text, so path 5 then needs one more index and not two. To give a held build up,
+[remove it](#remove-an-unpublished-build), put the files back and build again with `INGEST_REINGEST=true`.
 
 #### Refusals and recovery
 
-Each refusal fails the ingest Job. The last line of the Job log is the fixed
-message. Search keeps serving the same build.
+A refusal fails the ingest Job with one last log line; search keeps the index it has. These need more than the line says:
 
-| Last log line contains | Meaning | Do |
-|---|---|---|
-| `refused_before_embedding: this run could not be published, so nothing was embedded or written: ...` | The run could already tell at its start that its end would refuse | [Refused before embedding](#refused-before-embedding) |
-| `unmarked residue detected ... refusing cutover without an explicit approved removal ... alias untouched` | A published document is missing from the folder and no retirement names it | Recover (below), then either put the file back or retire it |
-| `publish state records staging '...' for different retirements` | An earlier run that did not finish is recorded, and this run names other documents to retire | Set `INGEST_RETIRE_DOCS` to the documents the message shows under `recorded` and run again: that finishes the build, a failed removal included. Recover (below) only to give that build up |
-| `publish state records staging '...' for different inputs` | An earlier run that did not finish is recorded, and this run's inputs differ | Recover (below) |
-| `--retire-doc '<doc>' has no approved history` | Unknown id, already retired, or the key was left set | Check the id with Check S; clear the key |
-| `retired document(s) [...] still present in the walked corpus` | The file is still in the folder, perhaps read under a new number by this release | Move the file out; if only its number changed, drop the flag: the rebuild replaces the document |
-| `names unapproved revision(s)` | Wrong revision | Use the revision the message lists |
-| `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS` (before the Job starts) | The catalog key without a retirement | Set both or neither |
-| `the new generation's indexes were not built in time; nothing was deleted and the alias did not move: run the ingest again` (after `"action":"index_build"` with `"ready":false`) | The index build passed its two-hour bound | Run the same ingest again, keys unchanged, state file in place: it waits again and reads or embeds nothing again |
-| `representation migration incomplete: N completion marker(s) remain under another contract (e.g. <doc>@<revision>)` | A [rules-change rebuild](#retire-in-a-rules-change-rebuild) found a served document that is missing from the folder and not retired | Recover (below), then put the file back, or retire it, and run the rebuild again |
-| `staging '...' exists from an unrecorded unfinished build` | A build whose publish state was removed by hand still has its collections | [Remove it](#remove-an-unpublished-build), then run again |
+| Last log line contains | Do |
+|---|---|
+| `refused_before_embedding` | See [below](#refused-before-embedding) |
+| `unmarked residue detected`, or `representation migration incomplete: N completion marker(s) remain` | A served document is missing from the folder and is not retired. [Remove the build](#remove-an-unpublished-build), then put the file back or retire it, and run again |
+| `publish state records staging …` | An earlier run did not finish. Give it the files and the `INGEST_RETIRE_DOCS` that it had, and it goes on. Or [remove the build](#remove-an-unpublished-build). Do not only delete the state file: the collections would stay |
+| `has no approved history` | The id is wrong or already retired, or the key was left in. Look with Check S and remove the key |
+| `still present in the walked corpus` | The file is still in the folder, perhaps under another name. Move it out |
+| `exists from an unrecorded unfinished build` | [Remove the build](#remove-an-unpublished-build) and run again |
 
-The residue, index-build and rebuild refusals write a staging generation and
-record it; the others refuse before anything is written. None changes the
-serving build.
-
-**A run that stopped while it wrote** (killed, or refused before its index build,
-such as the rebuild refusal above) leaves the staging with its optimizers off and
-the state file holding `deferred_optimizers` (the file is then version 3). Run
-the same ingest again with the state file in place: it logs
-`"action":"publish_resume"`, turns the optimizers back on in `index_build` and
-goes on; the value leaves the state file at the end of `index_build`. Until then an
-earlier release refuses the state file with `unrecognized publish state`; a held
-candidate is past its index build and does not block it.
+After a run that was killed, run the same ingest again: it goes on where it stopped.
 
 <a id="refused-before-embedding"></a>
-**Refused before embedding.** Before its first embedding request and before its first write the
-ingest looks for what would make its end refuse. It then stops with `refused_before_embedding`.
-Search keeps serving the same build. The Job log holds one `"action":"refused_before_embedding"`
-line per reason, above the last line; read them with `$KC -n "$NS" logs job/ingest`. Each names the
-document or file, and `do` says what to change. Correct all of them, then run the same ingest again.
+**Refused before embedding.** The ingest looks first for what would make its end refuse, and then stops with
+`refused_before_embedding` before it embeds or writes anything. Above the last line of the log
+(`$KC -n "$NS" logs job/ingest`) stands one line per reason; it names the document or file, and its `do` says what to change. Correct
+all of them, then run the same ingest again.
 
-| `reason` | Meaning | Do |
-|---|---|---|
-| `not_in_folder` | A served document (`doc_id`, `source_rev`, and `stored_from` where the inventory knows the file) has no file with its bytes in the folder | Put the file back, or retire the document in this run with the `INGEST_RETIRE_DOCS` line the text gives |
-| `other_labels` | The file is in the folder (`path`), but now reads as another revision (`source_rev_now`): it was moved to a folder that gives it another vendor, product or version, or these labels were changed | Move it back or give the old labels. To keep the new place, retire the stored revision in this run with the line the text gives: the run stores the document under its new labels |
-| `file_refused` | A file cannot be opened, has a name that cannot be a document id, or is over a bound (`error_type`, `error`) | A file that could not be read (no `error`): run the same ingest again first, a file share can fail for a moment. Otherwise correct or replace the file, change the bound, or take the file out of the folder |
-| `settings` | The collection distribution values do not fit together or name too few peers | [Collection policy](deploy.md#collection-policy) |
-
-**Check the folder first.** When ten or more served documents, or more than half of them, are not in the
-folder as stored, the last line and the `do` of each say `first check that the document folder is
-mounted and complete`. Do that before anything else, and retire nothing while files are missing by accident:
-a retired document is no longer found.
-
-The text gives `INGEST_RETIRE_DOCS='<document id>@<revision>'` as `airgap.env` takes it: keep the single
-quotes, the revision holds `|`. The value holds one entry per document, separated by commas: with several
-lines, join their entries inside one pair of quotes. For a revision with letters outside ASCII, copy the
-document id and the revision from Check S, since the log shows such letters as codes. A revision with a comma, a
-quote, a backslash (a label with `|` has one), `*` or `?` cannot be retired by itself: the text then gives the
-whole document, with every file of it out of the folder for that run. Where `do` also names
-`INGEST_AUTHORIZE_FROM_CATALOG=true`, the inventory does not know the revision and the run needs both keys.
-Clear both after the run.
-
-When `do` ends with `An unfinished build is recorded: abandon it first`, an earlier run had begun a
-build: remove it as described next.
-
-A run that passes can still be refused at its end, for what only the build shows: a document without
-text, a bound on passages, a copy of a shard that is not active.
-
-**Recover after a refused run.** [Remove the recorded build](#remove-an-unpublished-build), then run again
-with the files and keys you want. Until then the refused staging holds a full copy of the corpus, the
-missing document included (after a rules-change rebuild: only the documents
-that run read).
+- **Look at the folder first.** `not_in_folder` for many documents mostly means that the folder is not mounted or not complete. Retire
+  nothing while files are missing by accident.
+- **`other_labels`** means that the file moved to a folder with another vendor, product or version. Move it back, or retire the stored
+  revision in this run: the document is then stored with its new labels.
+- **`file_refused` without an `error`:** run the same ingest again first, because a file share can fail for a moment.
+- **`settings`** is about the copies and peers of Qdrant ([policy](deploy.md#collection-policy)).
+- **`INGEST_RETIRE_DOCS='<document id>@<revision>'`** stands in `do` as `airgap.env` takes it. Keep the single quotes; join several entries
+  with commas inside one pair. Copy an id or revision with letters outside ASCII from Check S. Remove the key after the run.
+- **`An unfinished build is recorded: abandon it first`** means: [remove that build](#remove-an-unpublished-build).
 
 <a id="remove-an-unpublished-build"></a>
-**Remove a build that was never published** (proposed 2026-12-24). An ingest that was refused, stopped, or held
-and then given up leaves a build that nothing serves and that holds up to a full generation's storage. Check G
-(`sh scripts/airgap/generations.sh list`) says of each one `dispose-unpublished removes it`, or
-`the publish state records it: the next ingest finishes it`. Such a recorded build can be given up the same way.
+**Remove a build that was never published** (proposed). An ingest that was refused, stopped, or held and given up leaves a build that
+nothing serves and that takes the room of an index. Check G says of it `dispose-unpublished removes it`, or
+`the publish state records it: the next ingest finishes it`; such a one can be given up in the same way.
 
-1. `sh scripts/airgap/generations.sh dispose-unpublished --collection <name>`, with the name from Check G, prints what
-   goes and `PLAN DIGEST <digest>`; it changes nothing.
-2. Run it again with `--execute --plan-digest <digest>` (and `--recovery-ref <ticket>`). **No outage:** the agent
-   stays up. The publish state goes first, then the build's data and its `__completions` companion with their
-   snapshots. Expected last line: `DONE <name> is removed; the serving build and every published one are as they were`.
-   After a run that stopped part-way, begin at step 1 again.
-3. Run the next ingest with the files and keys you want.
+1. `sh scripts/airgap/generations.sh dispose-unpublished --collection <name>`, with the name from Check G, prints what goes and
+   `PLAN DIGEST <digest>`. It changes nothing.
+2. Run it again with `--execute --plan-digest <digest>`. The agent stays up. The last line is
+   `DONE <name> is removed; the serving build and every published one are as they were`. After a run that stopped, begin again at 1.
+3. Run the next ingest with the files and keys that you want. The removed build cannot be brought back.
 
-It refuses and deletes nothing when an alias or a tombstone marks the build (`E_PUBLISHED`), when an ingest holds the
-publish lock or `job/ingest` has not finished, or when a Qdrant peer does not answer. `E_SIDECAR` for an unreadable
-publish state (Check G: `sidecar unreadable`; first ask whether another release wrote it): remove the file by hand,
-then begin at step 1. It is on the `ingest-work` claim, which is ReadWriteOnce: delete `job/ingest` (Complete or
-Failed, never a running one), start a pod that mounts the claim, delete `publish-<alias>.json` from it, delete the
-pod. There is no take-back: the build cannot be finished any more, only built again.
+`E_SIDECAR` means that the publish state cannot be read (Check G: `sidecar unreadable`). Ask first whether another release wrote it.
+Otherwise delete the finished `job/ingest`, start a pod that mounts the claim `ingest-work`, delete `publish-<alias>.json` there, delete
+the pod, and begin at 1.
 
 #### Path 4: free the storage of old generations
 
-Each publish keeps the generation it replaced and a safety snapshot of it.
-Disposal deletes one named old build at a time. It never waits for a running Job: while
-`job/ingest` or an earlier `job/generations` has not finished, `generations.sh`
-refuses before any change; run it again once that Job has ended.
+Every ingest that switches keeps the index before it and a snapshot of that index. Delete them one by one, when no ingest runs.
 
-1. Check G. Pick a `RETAINED` build that the line does not mark
-   `protected`. The newest retained build is always protected (`KEEP_N`,
-   keep at least 1).
-2. Snapshots only (no outage): `sh scripts/airgap/generations.sh dispose-snapshots
-   --build-id <uuid>` prints the plan; add `--execute` (and `--recovery-ref
-   <ticket>`). Expected: `DONE deleted N data snapshot(s) ... 0 data snapshots of the
-   named builds remain`. The build stays a rollback point.
-3. The whole build: `sh scripts/airgap/generations.sh dispose --build-id <uuid>`
-   prints the plan and `PLAN DIGEST <digest>`. Then run it again with
-   `--execute --plan-digest <digest> --recovery-ref <ticket>`. **Outage:** the
-   agent is held at 0 replicas while the Job runs and is restored after it
-   ([launcher](deploy.md#data-disposal-launcher)). Expected: lines `S1` to `S5`,
-   then `DONE build <uuid> is retired: <collection>, its data build alias and its
-   snapshots are gone; <collection>__completions, its control alias and the
-   tombstone are kept`. A rerun prints `ALREADY RETIRED ... nothing to do`.
-4. Check G: the build is `RETIRED` with a `TOMBSTONE retired` line, no points
-   and no snapshots. Check S and Check Q work as before: the agent is back.
-5. Run the next ordinary ingest: `already_live`, nothing written.
+1. In Check G choose a `RETAINED` line that ends with `disposable`. The newest `RETAINED` one is always protected (`KEEP_N`).
+2. Only its snapshots, without an outage: `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>` prints the plan; add
+   `--execute` to do it. The index stays as a way back.
+3. The whole index: `sh scripts/airgap/generations.sh dispose --build-id <uuid>` prints the plan and `PLAN DIGEST <digest>`. Run it
+   again with `--execute --plan-digest <digest> --recovery-ref <ticket>`. **Outage:** the agent is stopped while this runs and
+   started again after it ([how](deploy.md#data-disposal-launcher)). The last line begins with `DONE build <uuid> is retired`.
+4. Check G shows `RETIRED`, and Check S and Check Q work as before.
 
-Refusals (the Job log line starts `FAIL:` and ends `nothing changed`, or
-`nothing deleted` for `dispose-snapshots`):
-`E_NOT_DISPOSABLE: <uuid> (KEEP_N)` for the newest retained build, also with
-`--allow-below-keep`; `(LIVE)` for the serving build; `(NOT_RETAINED)` for a
-`SEALED` held build ([remove it](#remove-an-unpublished-build)). The other codes are in [data disposal](ingest.md#data-disposal).
-
-**Take-back.** Before `--execute`: nothing has changed. After it: none. The
-deleted build cannot come back from the cluster, and going back to it refuses
-with `E_REPOINT_TARGET: the build aliases of <collection> name another
-collection; nothing changed`. An interrupted disposal is finished by running
-the same `--execute` command again; after one that was killed outright, first remove its
-[change lock](deploy.md#change-lock) with the command that the refusal shows.
-
-**Not removed by this path:** the build's control collection (completion
-markers and the source catalog: document ids, titles, revisions, checksums,
-counts; never text), its control snapshots, the tombstone and the audit
-records beside the inventory.
+There is no way back after `--execute`. If it is interrupted, run the same command again; after a kill first remove its
+[change lock](deploy.md#change-lock). The control records stay: ids, titles and checksums, never text. Codes of a refusal:
+[data disposal](ingest.md#data-disposal).
 
 #### Path 5: gone from storage too
 
-A retirement builds the new generation as a copy of the serving one and then
-deletes the document's points from the copy. Qdrant keeps the deleted text in
-that generation's own files (its write-ahead log and payload pages), and in any
-snapshot taken of it, although no search reaches it. Every older generation
-still holds the document as points. So the text is gone from storage only when
-the retiring generation and every generation built before it are disposed of.
-With keep 1 the newest retained build cannot be disposed of, so two more
-generations must be built after the retirement. A retirement in a
-[rules-change rebuild](#retire-in-a-rules-change-rebuild) is the exception: that
-rebuild copies no point of the serving generation, so its new generation never
-holds the retired text and one more generation is enough.
+Paths 1 and 2 copy the index and delete the points of the document from the copy. Qdrant keeps deleted text in the files of that
+copy, and every older index still holds it. So the retiring index and every one before it must go, and because the newest
+`RETAINED` one is protected, two more indexes must be built first.
 
-The generations built in this path must be copied through the points API, which
-copies only the points that exist. A server-side copy (`INGEST_COPY_SERVER_SIDE=true`)
-copies each shard as Qdrant stores it, deleted text included
-([server-side copy](ingest.md#server-side-copy)), so it carries the retired text
-into the new generation.
+1. Finish path 1 or 2 and write down the `BUILD` line of Check S: the retiring build.
+2. Set `INGEST_COPY_SERVER_SIDE` to `false`, or remove it, for every run of this path: that kind of copy carries deleted text along
+   ([server-side copy](ingest.md#server-side-copy)).
+3. Build an index: an ordinary ingest with any other change of the corpus, or one with `INGEST_REINGEST=true`, which embeds
+   everything. An unchanged corpus builds nothing.
+4. Build one more in the same way. After an `INGEST_REINGEST` run, first run one ordinary ingest without the key. Not needed when the
+   document was retired in a [rules-change rebuild](#retire-in-a-rules-change-rebuild).
+5. Dispose of every `RETAINED` index that is `disposable`, as in step 3 of path 4.
+6. [Remove every build that was never published](#remove-an-unpublished-build), then run an ordinary ingest: `already_live`.
+7. **It is done only when** Check G shows the retiring build and every build before it as `RETIRED`, and no `SEALED` and no `NOT_MANAGED`
+   line. Only a retiring build from a rules-change rebuild may stay.
 
-1. Finish Path 1 or 2. Write down the `BUILD` line of Check S from Path 1
-   step 5: that is the retiring build.
-2. Remove `INGEST_COPY_SERVER_SIDE` from `airgap.env` (or set it to `false`) for
-   every run of this path. Put it back afterwards if the site uses it.
-3. Build a generation: an ordinary ingest with any other corpus change, or a run
-   with `INGEST_REINGEST=true` (a full re-embed; on unchanged rules it starts from
-   a copy of the serving generation like an ordinary run, `"staging_mode":"cloned"`).
-   An unchanged corpus builds nothing.
-4. If step 3 used `INGEST_REINGEST`, run one ordinary ingest without it
-   (`--reingest` builds again only after that). Then build one more generation as
-   in step 3. Remove the key afterwards.
-5. Check G. Dispose of every `RETAINED` build that is not protected (Path 4,
-   step 3), one at a time. Only the live build and the newest retained build stay;
-   both were built in steps 3 and 4.
-6. [Remove every build that was never published](#remove-an-unpublished-build): each line of Check G
-   that says `dispose-unpublished removes it`, a `SEALED` one included, and a recorded one unless
-   the next ingest should still finish it. Then run the next ordinary ingest: `already_live`.
-7. **Finish condition.** Check G must show the retiring build (step 1) and every
-   build that finished before it as `RETIRED`, and no `SEALED` and no
-   `NOT_MANAGED` line. A retiring build whose `"action":"publish"` line said
-   `"staging_mode":"uncopied"` (a rules-change rebuild) may stay; every build that
-   finished before it must be `RETIRED`. Anything else means the text is still stored: "not
-   stored" is not reached.
-
-Measured on a disposable two-peer Qdrant (two shards, two replicas) with
-generated documents: with `INGEST_COPY_SERVER_SIDE=true`, the generation built
-after the retirement held the retired text in its own files on both peers,
-with 0 points of the document. With the key removed in steps 3 and 4, after
-step 7 no data collection or snapshot on either peer held the retired text,
-and the next ordinary ingest was `already_live`. The same held on a single
-peer. Its id and title stay in the control collections (below).
-
-**Still holds the document after Path 5:** the control records (ids, titles,
-checksums); the ingest inventory; Open WebUI chat history and the answer
-feedback store (answers that quoted it,
-[ADR-0005](adr/0005-answer-feedback-data-boundary.md)); the contextual gist cache
-beside the inventory when `CONTEXTUAL_EMBED_ENABLED` was on (append-only,
-[ingest §6](ingest.md#6-contextual-prefixes-contextpy)); and any backup or copy of
-the corpus volume. Logs hold ids and counts, not text.
-
-#### Evidence
-
-Unit and real-Qdrant tests pin the steps:
-`tests/test_ingest_publish.py` (`test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone`,
-`test_retirement_only_build_carries_the_retained_documents`,
-`test_retire_refusals_mutate_nothing`,
-`test_retire_revision_a_while_retaining_and_walking_revision_b_succeeds`,
-`test_authorize_from_catalog_retires_a_published_revision_after_inventory_loss`),
-`tests/test_integration_sim.py` (`test_revision_scoped_retirement_on_real_server`,
-`test_data_disposal_lifecycle_on_real_server`, `test_retained_snapshot_disposal_on_real_server`),
-and the launcher against stub `oc` in `tests/test_airgap_generations_sh.py` and
-`tests/test_airgap_ingest_sh.py`. No CI lane runs the site launchers on a
-cluster.
-
-The steps above were first run through the module commands the site Jobs run,
-on a disposable Qdrant with generated documents, at commit `f4069c75`. At commit
-`67215718` (the forced rebuild across a rules change copies no point of the
-serving generation) these were run again, from a generation built by
-`f4069c75`: the rules-change rebuild with a retirement, with a file missing and
-not retired, with hold then go on and with hold then abandon; the refusals and
-recovery of a refused rebuild, the earlier release over its state file, the hand
-delete of its staging (`SAFE`, `STOP`, an unreachable Qdrant); a forced rebuild
-on unchanged rules; Path 5 after a rebuild retirement; a retired file put back
-(`retired_document_returned`); Check S and Check Q; and the next ordinary run
-after each. At commit `5fc9e2cc` (a writing run defers the new generation's
-optimizers and waits in `index_build`) these were run again: a first publish;
-Path 1 and its next ordinary run; hold then go on; the residue refusal and its
-recovery; a run killed with the optimizers off, resumed with its state file, and
-with the state file removed, its staging deleted by hand (`SAFE`; the serving
-build `STOP`); the index-build refusal, with a lab harness that shortened the
-two-hour bound and reported the collection never built, and its rerun, which
-embedded nothing; the earlier release over each state file; and the
-rules-change rebuild with a retirement and with a file missing. Path 1's other
-refusals, Paths 2 to 4, and Path 5 after an ordinary retirement rest on the
-`f4069c75` runs.
+**Other places still hold the document:** its id and title in the control records and the ingest inventory; Open WebUI chats and
+[rated answers](adr/0005-answer-feedback-data-boundary.md) that quoted it; the cache of context notes beside the inventory when
+`CONTEXTUAL_EMBED_ENABLED` was on; and every copy of the corpus volume.
