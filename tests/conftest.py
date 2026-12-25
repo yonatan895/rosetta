@@ -58,6 +58,10 @@ def _let_no_commit_wait_for_the_disk() -> None:
     import sqlite3
 
     class Connection(sqlite3.Connection):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            super().execute("PRAGMA synchronous=OFF")  # `journal_mode=WAL` of a new file waits too, and comes first
+
         def execute(self, sql, *parameters):
             return super().execute("PRAGMA synchronous=OFF" if sql.startswith("PRAGMA synchronous=") else sql, *parameters)
 
