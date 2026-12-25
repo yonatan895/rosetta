@@ -4357,3 +4357,19 @@ Nothing is removed from the extension surface.
 - You do nothing. The first run may name keys that you set long ago: switch their feature on, or take them out.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 One line for five measured search and reading settings, off by default (proposed 2026-12-24)
+
+- **New, optional: `SETTINGS_PRESET`** in `airgap.env`, `recommended` or `deep-reading`. It sets five existing keys to values that were
+  measured together. `deep-reading` reads up to twice as much further text ([keys, values and the shipped ones](deploy.md#settings-preset)).
+- **You do nothing if you do not want it.** Without the line every rendered object and every prompt is as before.
+- **What it brings:** on our test questions more of the facts that an answer needs reach the model. The answers themselves were not measured.
+  The prompt gets longer, so the first word can come later.
+- **To try it:** set `SETTINGS_PRESET=recommended`, run `airgap:validate` and `airgap:deploy`. No index is built.
+- **A key that you write yourself wins,** and `airgap:config -- show` says where each value comes from.
+- **To go back:** remove the line and deploy. An earlier release does not know the key: it says so, ignores the line and runs as shipped.
+- **A new notice in `airgap:validate`,** with or without a preset: when `ANSWER_HIT_LIMIT` is at or above `ANSWER_SELECT_CANDIDATES`, the
+  call that lets the model choose its passages never runs. That was so before; now it is said.
+- **What a preset sets** changes in a later release only with a line here.
+
+Nothing is removed from the extension surface.

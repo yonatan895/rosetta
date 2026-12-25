@@ -1395,7 +1395,7 @@ MODELS_ENV = "AIRGAP_MODELS"
 # Operator keys other than tunables that the Task bridge does not carry.
 FILE_ONLY_KEYS: tuple[str, ...] = (
     "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT",
-    "SITE_MAP_FILE", "LIMITS_FILE", "ZOS_SYSTEMS_FILE", LONG_ANSWER_KEY)
+    "SITE_MAP_FILE", "LIMITS_FILE", "ZOS_SYSTEMS_FILE", "SETTINGS_PRESET", LONG_ANSWER_KEY)
 
 
 def refuse_task_variables(names: str) -> None:

@@ -85,7 +85,7 @@ SIGNING_CLOSURE = (
     'scripts/airgap/image_manifest.py', 'scripts/airgap/legacy_layout.py', 'scripts/airgap/load.sh',
     'scripts/airgap/limits_file.py',
     'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py', 'scripts/airgap/models.schema.json',
-    'scripts/airgap/models_file.py', 'scripts/airgap/pack.sh',
+    'scripts/airgap/models_file.py', 'scripts/airgap/pack.sh', 'scripts/airgap/presets.py',
     'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/airgap/release_facts.py',
     'scripts/airgap/systems_file.py', 'scripts/airgap/tunables.py',
     'scripts/dependency_lock.py',
@@ -112,7 +112,7 @@ SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap', 'src/rosetta'
 SIGNING_IMPORT_NAMES = (
     'allowlist', 'charts_image', 'check_app_ownership', 'config_file', 'dependency_lock', 'devkit_key', 'form', 'image_inventory', 'image_layers',
     'image_manifest', 'jobstatement',
-    'levels', 'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'release_facts', 'scripts', 'sign_vault',
+    'levels', 'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'presets', 'release_facts', 'scripts', 'sign_vault',
     'splunk_catalogue', 'splunk_file', 'systems_file', 'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.

@@ -107,7 +107,8 @@ def copy_rule_modules(tree: Path) -> None:
 # model_config.py with every module it imports: the least a tree holds whose scripts read the operator's
 # settings. A checkout has all of them; a test that builds only a part of one takes them from here.
 MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
-                      "scripts/airgap/models_file.py", "scripts/airgap/systems_file.py", "src/rosetta/levels.py", "src/rosetta/limits.py",
+                      "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py",
+                      "src/rosetta/levels.py", "src/rosetta/limits.py",
                       "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py")
 
 

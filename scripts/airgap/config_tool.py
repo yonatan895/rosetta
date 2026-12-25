@@ -18,7 +18,7 @@ from pathlib import Path
 
 try:
     from scripts.airgap import env_file as settings_file
-    from scripts.airgap import limits_file, model_config, operator_keys, site_eval_arms, systems_file, tunables
+    from scripts.airgap import limits_file, model_config, operator_keys, presets, site_eval_arms, systems_file, tunables
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
@@ -26,6 +26,7 @@ except ModuleNotFoundError:
     import limits_file  # type: ignore[no-redef]
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
+    import presets  # type: ignore[no-redef]
     import site_eval_arms  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
@@ -175,7 +176,7 @@ def render_show(
             )
             is_file = entry.name in file_keys
 
-            # Precedence: env/CLI > file > default/preset. The models file's keys have no other
+            # Precedence: env/CLI > file > preset > default. The models file's keys have no other
             # source: models_file.py refuses them in the operator file and the environment.
             if entry.name in model_keys and raw != "":
                 source = f"set ({values.get('LLM_MODELS_FILE', '')})"
@@ -185,6 +186,9 @@ def render_show(
                 is_set = True
             elif is_file and raw != "":
                 source = "set (file)"
+                is_set = True
+            elif raw != "" and entry.name in presets.chosen(values):
+                source = f"set (preset {values[presets.SELECT_KEY]})"
                 is_set = True
             else:
                 source = "default"

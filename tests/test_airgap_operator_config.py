@@ -240,6 +240,7 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
     expected["AIRGAP_ENV"] = str(tmp_path / "airgap.env")
     expected["OPENWEBUI_OIDC_ALLOWED_ROLES"] = "users"
     expected["OPENWEBUI_OIDC_ADMIN_ROLES"] = "admins"
+    expected["SETTINGS_PRESET"] = "recommended"
     lines = [f"{k}='{v}'" for k, v in expected.items()]
     lines.append("CI_REHEARSAL=1")
     lines.append("AIRGAP_UNVERIFIED_CHECKOUT=1")
@@ -1748,3 +1749,53 @@ def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
                 and value != tunables.shown(OPERATOR_KEYS_BY_NAME[key].default)} == {
             "LLM_MODEL_REASONING": "model-name-in-the-gateway", "LLM_EXTRA_BODY": "{}"}
     assert list(yaml.safe_load(text)["models"]) == ["large", "small"] and levels is None
+
+
+# ------------------------------------------------------------------ Settings preset (SETTINGS_PRESET)
+
+
+@pytest.mark.parametrize(("operator", "models", "env", "shown"), [
+    # The shell and the operator's own line win, each for its own key; an empty line counts as no line.
+    ("SETTINGS_PRESET=recommended\nANSWER_NEAR_TOKENS=0\nRETRIEVE_SPLIT_MERGE=\n", None, {"ANSWER_SELECT_CANDIDATES": "60"},
+     ["ANSWER_NEAR_TOKENS = 0  [set (file)]", "ANSWER_SELECT_CANDIDATES = 60  [set (env)]",
+      "RETRIEVE_SPLIT_MERGE = by_evidence  [set (preset recommended)]",
+      "RETRIEVE_MAX_CHUNKS_PER_DOC = 10  [set (preset recommended)]", "ANSWER_HIT_LIMIT = 16  [default]"]),
+    ("SETTINGS_PRESET=deep-reading\nLLM_MODELS_FILE=models.yaml\n", MODEL_A + "    evidence: {per_manual: 4}\n", {},
+     ["RETRIEVE_MAX_CHUNKS_PER_DOC = 4  [set (models.yaml)]", "ANSWER_NEAR_TOKENS = 12000  [set (preset deep-reading)]",
+      "RETRIEVE_SPLIT_MERGE = by_evidence  [set (preset deep-reading)]"]),
+], ids=["operator file and shell", "models file"])
+def test_a_preset_fills_only_what_the_operator_left_out_and_config_show_names_it(tmp_path, operator, models, env, shown):
+    done = _models_show(tmp_path, operator, models, **env)
+    assert done.returncode == 0, done.stderr
+    assert [line for line in shown if f"  {line}\n" not in done.stdout] == []
+
+
+def test_a_misspelt_preset_stops_with_the_list_of_names(tmp_path):
+    done = _models_show(tmp_path, "SETTINGS_PRESET=recomended\n", None)
+    assert (done.returncode, done.stdout, done.stderr) == (
+        1, "", "FAIL: SETTINGS_PRESET must be one of recommended, deep-reading; remove the line for the shipped settings\n")
+
+
+@pytest.mark.parametrize(("operator", "models", "says"), [
+    ("", None, "none overridden"),
+    ("ANSWER_NEAR_TOKENS=0\nRETRIEVE_SPLIT_MERGE=by_document\n", None,
+     "2 overridden (RETRIEVE_SPLIT_MERGE, ANSWER_NEAR_TOKENS)"),
+    # A field that one model writes counts for that model only: the other gets the preset's value.
+    ("LLM_MODELS_FILE=models.yaml\n",
+     MODEL_A + "  small: {model: model-b, window: 262144, evidence: {near_tokens: 0}}\n",
+     "1 overridden (ANSWER_NEAR_TOKENS for models.small)"),
+], ids=["none", "two", "one model"])
+def test_a_stage_that_a_stage_started_holds_the_preset_and_says_what_is_overridden(tmp_path, operator, models, says):
+    """validate and deploy print the line through this function, by themselves and below pipeline or apply."""
+    make_bin_tree(tmp_path, ["common.sh"])
+    (tmp_path / "airgap.env").write_text(f"SETTINGS_PRESET=recommended\n{operator}", encoding="utf-8")
+    if models:
+        (tmp_path / "models.yaml").write_text(models, encoding="utf-8")
+    stage = tmp_path / "scripts" / "airgap" / "probe.sh"
+    stage.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nexport_operator_env\n'
+                     '[ -z "${OUTER:-}" ] || OUTER="" exec sh scripts/airgap/probe.sh\ndescribe_tunables "==> "\n',
+                     encoding="utf-8")
+    done = run_sh(stage, {"PATH": system_path(tmp_path / "bin"), "OUTER": "1"}, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "ANSWER_SELECT_CANDIDATES=80" in done.stdout
+    assert done.stdout.splitlines()[-1] == f"==> Preset recommended: 5 keys, {says}"

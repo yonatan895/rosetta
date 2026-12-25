@@ -23,7 +23,7 @@ import annotated_types
 import pytest
 import yaml
 from pydantic import ValidationError
-from scripts.airgap import config_tool, model_config, operator_keys, tunables
+from scripts.airgap import config_tool, model_config, operator_keys, presets, tunables
 
 from rosetta import limits
 from rosetta.config import Settings
@@ -693,6 +693,76 @@ def test_effective_gives_every_tunable_setting_as_the_pods_will_hold_it():
         **{name.lower(): value for name, value in moved.items()}}
     with pytest.raises(ValueError, match="must be"):
         tunables.effective({tunables.TUNABLES[0].name: SUPPLIED})
+
+
+# What no preset holds by decision, though the rules below would let it in: a behaviour without a measured gain, a
+# value whose right size depends on the window, or a fallback that can hide a fault at a deploy.
+KEPT_OUT_OF_PRESETS = {
+    "ANSWER_DOCUMENT_FRONT_CHUNKS", "ANSWER_HIT_LIMIT", "ANSWER_NOT_FILED_ENABLED", "ANSWER_SELECT_BY_NEED_ENABLED",
+    "ANSWER_WINDOW_ENABLED", "CHAT_COMPACT_AT_TOKENS", "CHAT_FOLLOWUP_TOPIC_ENABLED",
+    "RETRIEVE_HEADING_ENTRIES_ENABLED", "WORD_SEARCH_FALLBACK_ENABLED",
+}
+
+
+def documented_preset(column: str) -> dict[str, str]:
+    """One column of the table in docs/deploy.md#settings-preset, by key; an empty cell is a key it leaves alone."""
+    section = (REPO / "docs/deploy.md").read_text(encoding="utf-8").partition('<a id="settings-preset"></a>')[2]
+    rows = [[cell.strip(" `") for cell in line.strip("|").split("|")]
+            for line in section.partition("\n<a id=")[0].splitlines() if line.startswith("|")]
+    place = rows[0].index(column)
+    return {row[0]: row[place] for row in rows[2:] if row[place]}
+
+
+@pytest.mark.parametrize("name", presets.PRESETS)
+def test_a_preset_holds_only_what_may_stand_in_one(name):
+    """An operator takes a list without weighing each key. So it holds only what the agent alone reads and one
+    line undoes, and nothing that the site alone knows or decides."""
+    from rosetta.agent.answer import build_messages
+    from rosetta.retrieve.query import SearchHit
+
+    held = presets.PRESETS[name]
+    shipped = {}
+    for key, value in held.items():
+        entry = operator_keys.OPERATOR_KEYS_BY_NAME[key]
+        # The other classes: an address, a Secret, a group, a model's name; a guard; a whole subsystem.
+        assert entry.lifecycle in ("capacity", "rollout"), key
+        assert entry.key_type in ("bool", "int", "float", "enum") and not entry.sensitive, key
+        # The agent alone: no key of the ingest changes what is stored, so going back is one deploy.
+        assert (tunables.BY_NAME[key].pods == ("agent",) if key in tunables.BY_NAME
+                else (entry.helm_path or "").startswith("models.reasoning.")), key
+        shipped[key] = tunables.shown(entry.default)  # type: ignore[arg-type]
+        assert value != shipped[key], key
+    assert not KEPT_OUT_OF_PRESETS & set(held)
+    assert not [key for key in held if key.startswith(("QUERY_HEBREW_", "RERANK_"))]
+    # Accepted alone on a window of 262144 without a word, also with each key back at its shipped value.
+    alone = {**_MODEL, "LLM_MAX_MODEL_LEN": "262144", **held}
+    for values in (alone, *({**alone, key: text} for key, text in shipped.items())):
+        assert config_tool.check_config({**BASE, **values}) == ([], [])
+    checked = run_tool("model_config.py", env=alone)
+    assert (checked.returncode, checked.stdout, checked.stderr) == (0, "", "")
+    # What the model is told stays the release's own text.
+    hit = SearchHit(chunk_id="a", score=1.0, cite="Sample, p. 1", heading="", text="IEA500I: a message.", doc_id="d",
+                    title="Sample", page_label="1", chunk_type="message", message_ids=("IEA500I",))
+    said = [build_messages("What does IEA500I mean?", [hit], settings=Settings(
+        _env_file=None, **{key.lower(): value for key, value in values.items()})).messages for values in ({}, held)]
+    assert said[0] == said[1]
+    assert documented_preset(name) == held
+    assert shipped.items() <= documented_preset("as shipped").items()
+
+
+@pytest.mark.parametrize(("env", "said"), [
+    ({"ANSWER_HIT_LIMIT": "40"}, ""),
+    ({"ANSWER_HIT_LIMIT": "40", "ANSWER_SELECT_ENABLED": "false"}, None),
+    ({"ANSWER_HIT_LIMIT": "39", tunables.MODELS_ENV: json.dumps({"keys": ["ANSWER_HIT_LIMIT"], "models": [
+        {"id": "first", "settings": {"ANSWER_HIT_LIMIT": "39"}}, {"id": "b", "settings": {"ANSWER_HIT_LIMIT": "40"}}]})},
+     "models.b: "),
+], ids=["as many as offered", "selection off", "of two models one"])
+def test_a_hit_limit_that_leaves_the_selection_call_nothing_to_choose_is_told(env, said):
+    done = run_tool("model_config.py", env={**_MODEL, **env})
+    line = ("    Notice: {}ANSWER_HIT_LIMIT (40) is not below ANSWER_SELECT_CANDIDATES (40), so the selection call never runs: "
+            "the answer takes the passages in the order of the search. Lower ANSWER_HIT_LIMIT or raise "
+            "ANSWER_SELECT_CANDIDATES; ANSWER_SELECT_ENABLED=false says that it is meant and ends this notice\n")
+    assert (done.returncode, done.stdout) == (0, "" if said is None else line.format(said))
 
 
 def _stage(tmp_path: Path, script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:

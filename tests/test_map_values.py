@@ -5200,14 +5200,21 @@ def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_
     _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
 
 
-def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(monkeypatch, mapper_env):
-    """validate, the deploy mapper and the agent's own start, one rule."""
+@pytest.mark.parametrize("preset,added", [
+    ("", ""),
+    ("recommended", ". SETTINGS_PRESET=recommended sets ANSWER_NEAR_TOKENS=6000; a value that you write yourself wins"),
+    ("deep-reading", ""),  # its value is another one, so 6000 is the operator's own
+])
+def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(
+        monkeypatch, mapper_env, preset, added):
+    """validate, the deploy mapper and the agent's own start, one rule; the operator's side names a preset whose
+    value it is, because the operator never wrote that key."""
     from pydantic import ValidationError
     from scripts.airgap.config_tool import check_config
 
-    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true"}
+    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true", "SETTINGS_PRESET": preset}
     refusal = ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+               f"start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false{added}")
     assert [error for error in check_config(both)[0] if "ANSWER_NEAR" in error] == [refusal]
     with pytest.raises(ValidationError, match="cannot both be on"):
         _agent_settings(monkeypatch, both)

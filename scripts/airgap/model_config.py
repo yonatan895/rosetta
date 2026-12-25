@@ -18,11 +18,12 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import limits_file, systems_file, tunables
+    from scripts.airgap import limits_file, presets, systems_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
     import limits_file  # type: ignore[no-redef]
+    import presets  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
@@ -2143,7 +2144,8 @@ def require_one_text_around_hits(values: Mapping[str, str]) -> None:
     if held["answer_near_tokens"] and held["answer_window_enabled"]:
         raise ValueError(
             "ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false"
+            + presets.origin("ANSWER_NEAR_TOKENS", values))
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
@@ -2409,6 +2411,23 @@ def answer_window_notices(values: Mapping[str, str]) -> list[str]:
         elif min(simple, complex_) < ANSWER_ROOM_LOW:
             lines.append(f"{where}LLM_MAX_MODEL_LEN leaves {min(simple, complex_)} tokens for the question, the "
                          "chat and the passages: answers rest on few passages, and a long question is refused")
+    return lines
+
+
+def selection_notices(values: Mapping[str, str]) -> list[str]:
+    """One line for each model whose search offers no more passages than an answer takes: candidate
+    selection then has nothing to choose and makes no call (docs/agent.md#candidate-selection)."""
+    lines = []
+    for name, own in (("", values), *other_model_values(values)):
+        taken = int(own.get("ANSWER_HIT_LIMIT", "") or ANSWER_HIT_LIMIT_DEFAULT)
+        offered = int(tunables.effective(own)["answer_select_candidates"])
+        if (own.get("LLM_MODEL_REASONING") and taken >= offered
+                and parse_strict_bool(SELECT_KEY, own.get(SELECT_KEY, ""), True)):
+            where = f"models.{name}: " if name else ""
+            lines.append(f"{where}ANSWER_HIT_LIMIT ({taken}) is not below ANSWER_SELECT_CANDIDATES ({offered}), so the "
+                         "selection call never runs: the answer takes the passages in the order of the search. Lower "
+                         f"ANSWER_HIT_LIMIT or raise ANSWER_SELECT_CANDIDATES; {SELECT_KEY}=false says that it is meant "
+                         "and ends this notice")
     return lines
 
 
@@ -2758,6 +2777,8 @@ def main(argv: list[str] | None = None) -> int:
         if (said := unreached_models(os.environ)) is not None:
             print(f"    Notice: {said}")
         for said in answer_window_notices(os.environ):
+            print(f"    Notice: {said}")
+        for said in selection_notices(os.environ):
             print(f"    Notice: {said}")
         for said in disabled_window_warnings(os.environ):
             print(f"    WARNING: {said}")

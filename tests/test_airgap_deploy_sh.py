@@ -437,14 +437,21 @@ def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()
     return done, seen
 
 
-def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_former(tree):
-    done, seen = _models_run(tree, {"max_model_len": 262144})
+@pytest.mark.parametrize(("preset", "source", "given"), [
+    ("", "", {}),
+    # The values that a preset gives the model count, and are not passed off as the file's.
+    ("recommended", ", and from preset recommended what it leaves out",
+     {"RETRIEVE_MAX_CHUNKS_PER_DOC": "10", "ANSWER_SELECT_CANDIDATES": "80", "ANSWER_NEAR_TOKENS": "6000"}),
+], ids=["no preset", "preset"])
+def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_former(tree, preset, source, given):
+    done, seen = _models_run(tree, {"max_model_len": 262144}, ("SETTINGS_PRESET", preset))
     assert done.returncode == 0, done.stderr
+    assert ("==> Preset recommended: 5 keys, none overridden\n" in done.stdout) is bool(preset)
     digest = hashlib.sha256((tree[0] / "models.yaml").read_bytes()).hexdigest()
     start = done.stdout.index("==> Model settings of this release\n")
     shown = done.stdout[start:].split("\n==> ")[0].splitlines()
     assert shown[1:] == [
-        f"From models.yaml (sha256 {digest}); a model setting not listed keeps its default",
+        f"From models.yaml (sha256 {digest}){source}; a model setting not listed keeps its default",
         "Model b: Small",
         "    LLM_MODEL_REASONING = model-b",
         "    LLM_MAX_MODEL_LEN = 262144",
@@ -452,6 +459,7 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
         "    LLM_REASONING_EFFORT_COMPLEX = medium",
         "    LLM_EXTRA_BODY = fields top_k, user",
         "    ANSWER_HIT_LIMIT = 12",
+        *(f"    {key} = {value}" for key, value in given.items()),
         "    Against the running release:",
         "    LLM_MODEL_ID: a -> b",
         "    LLM_MODEL_REASONING: model-a -> model-b",
@@ -459,6 +467,7 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
         "    LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
         "    LLM_EXTRA_BODY: (default) -> fields top_k, user",
         "    ANSWER_HIT_LIMIT: (default) -> 12",
+        *(f"    {key}: (default) -> {value}" for key, value in given.items()),
         "    Levels that name no model, which a answered, are answered by b; a request that names a is refused",
         "    Served window: verified, 262144 tokens (configured 262144)",
     ]
