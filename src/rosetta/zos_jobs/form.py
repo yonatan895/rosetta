@@ -7,7 +7,7 @@ or a data set written is the security product's to say.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 # The names of rosetta/zos_names.py, written again for the deploy; a test pins them.
 MVS_QUALIFIER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
@@ -33,7 +33,10 @@ KEPT_MAX = 200
 # The languages of the programs that a model writes (ADR-0028), each with the `results` by which the end of such a program can be proven.
 # `rosetta/coding_loop/languages/` has a module for each.
 LANGUAGES = {"rexx": ("data_sets", "spool"), "hlasm": ("data_sets", "spool"), "jcl": ("spool",), "clist": ("data_sets", "spool"),
-             "cobol": ("data_sets", "spool")}
+             "cobol": ("data_sets", "spool"), "java": ("data_sets", "spool")}
+# The settings that one of them needs besides, with its name. Each is a path in z/OS UNIX, short enough for a line of a job.
+PATHS = {"java_sdk": "java", "java_directory": "java"}
+UNIX_PATH = r"/[A-Za-z0-9._/-]{1,59}"
 # Of these programs: for each user, and in days.
 TASKS_A_DAY_MAX = 1000
 KEEP_DAYS_MAX = 3650
@@ -61,8 +64,11 @@ def module_name(text: str) -> str | None:
     return name if re.fullmatch(MVS_MEMBER, name) else None
 
 
-def check_programs(*, prefix: str, sysname: str, languages: Sequence[str], results: str, tasks_a_day: int, keep_days: int) -> None:
-    """The same for the programs that a model writes and this system runs (ADR-0028). `results` is that of its jobs."""
+def check_programs(*, prefix: str, sysname: str, languages: Sequence[str], results: str, tasks_a_day: int, keep_days: int,
+                   paths: Mapping[str, str] | None = None) -> None:
+    """The same for the programs that a model writes and this system runs (ADR-0028). `results` is that of its jobs, and `paths` has those
+    of `PATHS` that are set."""
+    paths = paths or {}
     if not _DSN_RE.fullmatch(prefix) or len(prefix) > RUNS_PREFIX_MAX:
         raise FormError("prefix", f"must be a data set name of two or more qualifiers and at most {RUNS_PREFIX_MAX} characters")
     if not _SYSNAME_RE.fullmatch(sysname):
@@ -72,6 +78,10 @@ def check_programs(*, prefix: str, sysname: str, languages: Sequence[str], resul
     for name in languages:
         if results not in LANGUAGES[name]:
             raise FormError("languages", f"cannot hold {name} here: programs in it need results: {' or '.join(LANGUAGES[name])}")
+    for field, name in PATHS.items():
+        if (name in languages or field in paths) and not re.fullmatch(UNIX_PATH, paths.get(field, "")):
+            raise FormError(field, "must be a path in z/OS UNIX that begins with / and has at most 60 characters: letters, digits and . _ - /. "
+                                   f"Programs in {name} need it")
     for field, value, most in (("tasks_a_day", tasks_a_day, TASKS_A_DAY_MAX), ("keep_days", keep_days, KEEP_DAYS_MAX)):
         if not 1 <= value <= most:
             raise FormError(field, f"must be a number from 1 to {most}")

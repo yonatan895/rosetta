@@ -2716,7 +2716,8 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol` and `jcl`. `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl` and `java`. `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
@@ -2730,6 +2731,9 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
+- **Java** needs more of the jobs' user: a UID that is not 0, a default group with a GID, and `java_directory` for it alone, best a small file system. The 64-bit SDK needs a
+  MEMLIMIT of about 1200 MB. The self-test says whether access, directory or SDK is missing. Tried so far: the shell commands with a Java 8 for Linux (OpenJ9), and the REXX
+  with stand-ins under MVS 3.8; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
 - **Over [z/OSMF](#zosmf-jobs) too** (proposed 2026-12-25), and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program

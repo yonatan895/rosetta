@@ -53,6 +53,7 @@ _WHY: dict[Why, str] = {
                          "one any more, or what is stored of it was changed. Propose it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
+_LACKS = "Stopped: the job {run} ended before the program started. {lacks}."
 _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NO_END: "no end of it was seen",
     Unknown.NOT_REACHED: "there was then no working connection to look for its end",
@@ -93,10 +94,11 @@ def told_end(task: Task) -> str:
     else:
         assert task.why is not None
         count = len(task.versions)
-        text = _WHY[task.why].format(
+        lacks = "".join(last.evidence.said) if task.why is Why.NOT_STARTED and last and last.evidence else ""
+        text = (_LACKS if lacks else _WHY[task.why]).format(
             system=system, jobs=task.jobs, calls=task.calls, minutes=agreement.minutes, run=_named(last) if last else "",
             other=last.evidence.system if last and last.evidence else "",
-            versions=f"{count} version{'' if count == 1 else 's'}")
+            versions=f"{count} version{'' if count == 1 else 's'}", lacks=lacks)
     return text + _furthest(task) + _left(task)
 
 
@@ -226,6 +228,8 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, err
         return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}{why}"
     if left:
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
+    if seen.ran is Ran.NOT_STARTED and seen.said:
+        return f"its job {_named(run)} ended before its program started. {seen.said[0]}"
     if errs:
         return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
                 "pass its tests, so leave the language out of `languages`")

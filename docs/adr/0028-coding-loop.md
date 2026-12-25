@@ -75,12 +75,12 @@
    test runs in steps of its own only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
 8. **One loop for every language, and a record for each.** The record says what differs: the steps that make a program ready and start it,
-   what is wrong with a text for certain, what the system said against a program or a part of it, what a job left that says where and why a
-   program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and the texts name no language,
-   so what is corrected there is right for all.
+   what is wrong with a text for certain, what the system said against a program or a part of it, what it lacks for the language, what a job
+   left that says where and why a program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and
+   the texts name no language, so what is corrected there is right for all.
 
    Another language is one module, its steps and one row in a table, which says from which results its end can be
-   proven. Each takes the argument of a test, or it is refused at the start.
+   proven. Settings that it needs stand in a second one. Each takes the argument of a test, or it is refused at the start.
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
@@ -112,6 +112,12 @@
    own lines. While the program runs, those of Language Environment go to a data set of their own, apart from what it displays. After an
    abnormal end they give the reason and the line; the code U4038 alone gives neither. The compiler's release is not asked for: only what
    releases 4 and 6 share is used. The binder's library is a setting: the binder does not look in the link list.
+
+   In Java (proposed 2026-12-25) `javac` compiles a program in a z/OS UNIX directory of its run, and the next step starts it. A REXX exec
+   of ours gives both to the shell with `BPXWUNIX`. `BPXBATCH` returns an exit status times 256 and does not say that a user has no access
+   to z/OS UNIX; the JZOS launcher needs a load module of the SDK's level. Missing access, directory or SDK end the task and count against
+   no version. The exec puts the characters that differ between code pages where Java has them. The shell limits processor time and files,
+   and ends a program that waits. The run deletes its directory; a later run deletes what a cancelled job left.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
    configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
@@ -207,7 +213,7 @@ Promised, whatever a program does:
 - It can change its own source, input or output. Changed source or input is seen and fails the test. The input is written new for each run.
 - It can delete or change what other runs, and other services with the same prefix, keep there. The run it hits fails or ends as "not known". A
   prefix for this loop alone keeps the assembly service's sources out of its reach by accident, not by right.
-- It can submit jobs. They run on after the task, and this code neither counts nor ends them.
+- It can submit jobs, and in Java start processes. They run on after the task, and this code neither counts nor ends them.
 - It can copy the input of a held-back test to a place that this code does not know. A later program that prints it in a shown test would
   bring it to the model. The agreed output is not there to be copied.
 - Whoever has the random number can write a finished record. It stands in the job's own input, which a user may be able to read on the
@@ -222,7 +228,8 @@ the site a second user and a right to submit for it.
 
 Everything a program may read, write, delete, submit or command. ADR-0027 lists what to check. Added by this loop: the user's programs
 are not known beforehand, so the profile is the only fence. Processor time and output are limited for each step by the job, the time of a
-program in JCL by `TIME` of the JOB statement alone; storage under the prefix, and what further jobs use, by the site.
+program in JCL by `TIME` of the JOB statement alone; storage under the prefix and in the directory for Java, and what further jobs use,
+by the site.
 
 ## What only a z/OS system can show
 
@@ -234,6 +241,8 @@ messages on them, which the tests take from IBM's books; and the points that ADR
 
 Not shown either: that the messages of the COBOL compiler and of Language Environment have the form of the books and name the line in every
 release, and that what a program displayed just before an abnormal end is kept.
+
+For Java also: that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the shell of z/OS and IBM's SDK make of the texts that ran on Linux only.
 
 ## Rejected
 
