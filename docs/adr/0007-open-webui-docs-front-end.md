@@ -223,6 +223,22 @@ Built and off without `CHAT_COMPACT_AT_TOKENS`. A chat above the limits loses it
 agent's own (a second home for the text of chats); a summary before the answer (its time would come out of the
 answer's); Open WebUI's own summaries (they need a background model and do not know the rules for reads).
 
+## Orders as buttons under an answer (proposed)
+
+Under an answer about a job, a program or a goal, the Pipe shows the orders that the agent names there, to agree, to see
+the result or to stop, as buttons ([contract](../agent.md#task-buttons)).
+
+- They stand in Open WebUI's own row for follow-ups; its own suggestions stay off. So there is no second Function, no page,
+  no further path in the list of E1 and no setting.
+- **V3:** a press sends the order as the user's next message, and the agent checks it like a typed one. The Pipe shows
+  only whole orders of a closed form and decides nothing. It still keeps no state.
+- **V2:** the Pipe writes these orders into that answer in the user's chat, as Open WebUI does with its own follow-ups,
+  because a task can outlast the page. It writes nothing else there and asks for no further parameter.
+
+*Refused:* an Action (its button stands under every answer, whatever that says); a page inside the answer (each press asks
+for a confirmation, unless its scripts get the rights of Open WebUI's own page); a sign or a word in place of the order
+(the user would not see what a press sends).
+
 ## Refused
 
 - **The console alone:** no sign-in of the organisation and no groups.
