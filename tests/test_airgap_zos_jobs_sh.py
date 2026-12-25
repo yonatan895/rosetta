@@ -21,7 +21,8 @@ def _run(tree, **env):
 
 
 @pytest.mark.parametrize("env, ends", [
-    ({"CHECK": "jcl", "KIND": "disassemble"}, "jcl disassemble"), ({"CHECK": "self-test"}, "self-test")])
+    ({"CHECK": "jcl", "KIND": "disassemble"}, "jcl disassemble"), ({"CHECK": "jcl", "KIND": "program"}, "jcl program"),
+    ({"CHECK": "self-test"}, "self-test")])
 def test_a_check_runs_in_the_pod_of_the_named_connector_and_keeps_its_exit_code(tmp_path, env, ends):
     assert _run(tmp_path, CONNECTOR="test", **env)[:2] == (
         1, f"-n site-ns exec deploy/rag-mcp-ftp-test -- python3 -m rosetta.zos_jobs.operate {ends}\n")

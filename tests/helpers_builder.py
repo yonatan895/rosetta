@@ -2,14 +2,46 @@
 
 Keeps `main()`, `_dispatch` and `_run_publish` real and replaces only `_run_publish_locked`, so
 `_run_impl` builds the configured collection through a `_StagingBuild`; staging resolution,
-verification and cutover belong to test_ingest_publish.py.
+verification and cutover belong to test_ingest_publish.py. The fixtures also parse in this process.
 """
 
 from __future__ import annotations
 
+import pickle
+from concurrent.futures import Future
+
 import pytest
 
 from rosetta.ingest import run_ingest
+
+# What _parse_one keeps per worker process.
+WORKER_STATE = ("_worker_settings", "_worker_embedder", "_worker_context_client",
+                "_worker_context_cache", "_worker_context_cache_path")
+
+
+def parse_inline(monkeypatch) -> None:
+    """The parse pool in this process: a spawned worker costs over a second of imports. A task and its
+    result still cross as pickles and every pool starts with a fresh worker's module state. A test about
+    the worker process itself takes a real one (tests/helpers_ingest_crash_worker.py)."""
+
+    class InlinePool:
+        def __init__(self, max_workers, mp_context, initializer, initargs):
+            for name in WORKER_STATE:
+                monkeypatch.setattr(run_ingest, name, None)
+
+        def submit(self, fn, task):
+            future: Future = Future()
+            try:
+                fn, task = pickle.loads(pickle.dumps((fn, task)))
+                future.set_result(pickle.loads(pickle.dumps(fn(task))))
+            except Exception as error:  # noqa: BLE001 — a worker's error travels in its future
+                future.set_exception(error)
+            return future
+
+        def shutdown(self, wait=True):
+            pass
+
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", InlinePool)
 
 
 def use_staging_builder(monkeypatch) -> None:
@@ -37,5 +69,11 @@ def use_staging_builder(monkeypatch) -> None:
 
 
 @pytest.fixture
+def inline_parse(monkeypatch):
+    parse_inline(monkeypatch)
+
+
+@pytest.fixture
 def staging_builder(monkeypatch):
     use_staging_builder(monkeypatch)
+    parse_inline(monkeypatch)

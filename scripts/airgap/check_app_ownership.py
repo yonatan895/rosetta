@@ -81,6 +81,8 @@ ALLOWED = {
     ('v1', 'Service', 'rag-mcp-ftp'),
     ('v1', 'ConfigMap', 'rag-mcp-ftp'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-mcp-ftp'),
+    # Where a model writes programs (ADR-0028); kept (helm.sh/resource-policy: keep).
+    ('v1', 'PersistentVolumeClaim', 'rag-mcp-ftp'),
     # and rag-mcp-ftp-ID of each connector of a systems file (_CONNECTOR below).
     # Scheduled site evaluation, default off. Neither is a disabled-cleanup entry:
     # SITE_EVAL_ENABLED=false lets the release prune the CronJob, and the claim

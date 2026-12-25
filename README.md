@@ -2,156 +2,64 @@
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/yonatan895/rosetta)
 
-Citation-first expert mainframe agent: hybrid retrieval over ~100 GB of IBM-style manuals (IBM, Broadcom/CA, BMC, Precisely) on **air-gapped OpenShift**, answering operational questions with exact citations — document number, title, heading path, printed page label — plus optional JCL/REXX/operator steps from a reasoning model.
+Rosetta answers questions about a mainframe from its manuals and says where each statement stands: document, title, heading and printed
+page. It runs on an OpenShift cluster without internet. Switched on by the site, it also reads the present state from z/OS, Splunk and
+GitLab, and lets a small job run on a z/OS test system after a person has agreed to it.
 
-Models (reasoning, dense embed, reranker) are served by the **platform team's internal vLLM / LiteLLM gateway** on a separate cluster — in production this repo only consumes that tier over HTTP; locally `sh scripts/tools/run-task.sh local:stack` simulates the full topology (vLLM behind the real LiteLLM gateway + Qdrant + OpenObserve + agent, with tracing verified end to end). See [Model Gateway & Ownership Contract](#model-gateway--ownership-contract) below.
+- [Architecture](docs/architecture.md): the parts, their owners, and which document holds which contract
+- [Installation and operations](docs/install_and_ops.md): the steps, local and in the air gap
+- [Release notes](docs/release-notes.md), [decisions](docs/adr/)
 
-- **Design & Architecture:** [docs/architecture.md](docs/architecture.md) (source of truth)
-- **Installation & Operations Guide:** [docs/install_and_ops.md](docs/install_and_ops.md) (step-by-step local & air-gap runbook)
+## What it does
 
----
+| Part | State when installed | More |
+|---|---|---|
+| Search and cited answers from PDF, Word and text documents | on | [retrieval](docs/retrieval.md), [ingest](docs/ingest.md) |
+| Chat in Open WebUI, the only part that a user reaches from outside the cluster | on | [front end](docs/deploy.md#docs-front-end) |
+| Traces | on | [observability](docs/observability.md) |
+| Reads from z/OS (data sets, jobs, output) over FTP or z/OSMF | off | [source observations](docs/agent.md#source-observations-live-zos-state) |
+| Searches in Splunk by fixed templates, reads from GitLab | off | [team tools](docs/team-tools.md) |
+| Research in several steps over all sources | off | [tool research](docs/agent.md#tool-directed-research-adr-0017) |
+| Assemble and disassemble jobs on a z/OS test system | off | [jobs](docs/deploy.md#zos-jobs) |
+| Ratings of answers | off | [feedback](docs/evidence-contract.md) |
 
-## What This Repo Contains
+The models (reasoning, embedding, reranking) are not part of it. In production the platform team runs them behind its gateway, and
+Rosetta calls them over HTTP. On a developer's machine `local:stack` simulates that side with the same gateway.
+
+## Where things are
 
 | Path | What |
 |---|---|
-| `charts/qdrant-*.tgz` | Vendored Qdrant Helm chart (Apache-2.0); never `helm repo add` in the air-gap |
-| `charts/qdrant-openshift.values.yaml` | Qdrant OpenShift values: 3-replica StatefulSet, unprivileged, RWO block, ClusterIP only |
-| `charts/rosetta/` | 2-replica agent Deployment, one-shot ingest Job, OpenObserve (tracing on by default); no Route reaches the agent (ADR-0018) |
-| `src/rosetta/ingest/` | PDF walk, IBM-style parse, chrome strip, chunk, classify, embed, Qdrant IO |
-| `src/rosetta/retrieve/` | Hybrid search (dense + BM25 prefetch, batched query, weighted RRF), query-class screen, optional cross-encoder rerank (`RERANK_ENDPOINT_ORDER`), diversification, filters |
-| `src/rosetta/agent/` | Async FastAPI `/healthz` + `/livez`, `/v1/search`, `/v1/answer`, multi-turn `/v1/chat` + `/v1/chat/completions` (shared `answer_core`, optional SSE streaming), exact-evidence `GET /v1/evidence/{reference}` and `GET /v1/sources` (contract: `docs/evidence-contract.md`), opt-in `GET /metrics` |
-| `src/rosetta/feedback/` | Answer-feedback store, single-writer service and agent-side client (ADR-0005); default off; the service is an optional chart StatefulSet (`FEEDBACK_ENABLED`) |
-| `src/rosetta/mcp/` | Read-only Zowe live-state bridge (default off; mock backend for sim; serve via `python -m rosetta.mcp`) |
-| `src/rosetta/ops/` | Read-only operations CLI (`rosetta-ops health, search, answer`; HTTP consumer of `/healthz`, `/v1/search`, `/v1/answer` only; contract: `docs/agent.md` Operations CLI) |
-| `src/rosetta/serve/` | Local vLLM VRAM budget profiles (`LOCAL_RT_8GB`, …) + `resolve` CLI (`python -m rosetta.serve resolve …`) |
-| `scripts/` | Benchmark suite, golden set eval, report renderer, query demo, gateway readiness probe (`probe_gateway.py`), air-gap ops |
-| `images/` | UBI Containerfiles (non-root, locked wheels installed, BM25 weights baked in) |
-| `tests/` | Unit, hygiene, regression gates, and Docker simulation integration tests |
+| `src/rosetta/ingest`, `retrieve`, `agent` | documents to index; question to passages; passages to answer |
+| `src/rosetta/mcp`, `zos_jobs`, `gateways` | the connectors to z/OS, Splunk and GitLab |
+| `src/rosetta/eval`, `feedback`, `ops` | evaluation, rating store, read-only command line |
+| `charts/`, `images/` | Helm charts (Qdrant is a pinned copy; never `helm repo add` in the air gap), container files |
+| `scripts/airgap`, `scripts/gap` | bundle, deployment and operation; the fork inside the air gap |
+| `tests/` | unit, contract and simulation tests, with documents that they write themselves |
 
----
-
-## Model Gateway & Ownership Contract
-
-**Production (air-gap):** the platform team owns the reasoning, embed and rerank
-tier behind its LiteLLM gateway; this repo owns Qdrant + ingest + retrieval + the
-agent and consumes that tier **over HTTP only** — no vLLM/LiteLLM/GPU operator
-on a product path and no direct-to-vLLM leg. Tracing is on by default for this
-repo's components (`OTEL_EXPORTER_OTLP_ENDPOINT` selects a collector or `off`).
-
-**Local dev/test:** `local:stack` simulates the complete topology on one machine
-— this repo's components plus local vLLM backends behind the real, digest-pinned
-gateway — and a `v1.search` span must land in the local OpenObserve before the
-stack reports up. Details: [ownership contract](docs/architecture.md#ownership-contract),
-[local simulation](docs/install_and_ops.md#36-local-vllm-inference--gpu-acceleration-rtx-5060--8gb-vram),
-[wiring table](docs/install_and_ops.md#43-configure-environment--pre-flight-validation).
+## Start on a connected machine
 
 ```bash
-sh scripts/tools/run-task.sh local:llm
-sh scripts/tools/run-task.sh local:embed
-RERANK_ENABLED=false sh scripts/tools/run-task.sh local:stack   # optional ingest: CORPUS_DIR=<dir>
-```
-
-Fresh Kind: [clean Kind guide](docs/local-kind.md). Helm and the preserved
-corpus: [local real-corpus operations](docs/local-real-corpus.md). Reranking
-needs the separately selected compatible three-model pack; never add it beside
-the default reasoning/embedding pair.
-
-## Live State (Optional, Default Off)
-
-- **Splunk (system of record):** caller-supplied context — pass `splunk_context` with `/v1/answer` or `/v1/chat`; the agent never crawls Splunk itself.
-- **Zowe MCP (agent-fetched):** bridge/client code for read-only observations (`zowe_mcp_enabled=false` default, unwired from endpoints; only exact-target job status is approved by ADR-0003, and a read-only z/OS pilot — `dataset_read` default, opt-in `job_status` and DD-scoped `jes_spool_read` — is proposed in ADR-0012; mock backend in sim). Answer-context and Helm sidecar integration remain incomplete. See [docs/architecture.md](docs/architecture.md).
-
----
-
-## Legal & Repository Rules (Hard)
-
-- **No manuals in this repository.** No PDFs, HTML dumps, Redbooks, or "cleaned" markdown of IBM / Broadcom / BMC / Precisely content. The corpus stays on enterprise storage.
-- **Ingest inside the enterprise only.** Never ingest real manuals from a public runner or connected cluster; ingest runs after Qdrant is healthy in the air-gap.
-- **Never commit:** Qdrant snapshots/embeddings/chunk dumps, production JCL, credentials, TLS material, real storage class names. Placeholders only.
-- **Tests use synthetic content only;** product names appear nominatively.
-
----
-
-## Task command reference
-
-Use the repository-pinned entry from the checkout root. On a connected host,
-install once with `sh scripts/tools/install-task.sh`; offline bootstrap supplies
-the same tool without network access. Task `desc`/`summary` is the input and
-default catalog:
-
-```bash
-sh scripts/tools/run-task.sh --list                 # names and one-line goals
-sh scripts/tools/run-task.sh <name> --summary        # inputs, defaults, side effects
-```
-
-Setup, inputs, cwd, exit codes and older command names are owned by the
-[runner contract](docs/task-runner.md). Required verification tiers are owned by
-[docs/live-stack.md](docs/live-stack.md#verification-minimums).
-
----
-
-## Quickstart (Connected Host)
-
-```bash
-# 1. Install the pinned host runner, then prepare the environment
-sh scripts/tools/install-task.sh
+sh scripts/tools/install-task.sh                      # the pinned command runner, once
 sh scripts/tools/run-task.sh dev:setup PY=python3.14
-sh scripts/tools/run-task.sh artifacts:bm25
-
-# 2. Run quality checks
-sh scripts/tools/run-task.sh qa:check
-
-# 3. Run integration simulation
-sh scripts/tools/run-task.sh qa:sim
-
-# 4. Ingest a sample corpus in development mode (hash embedder, scratch collection)
-sh scripts/tools/run-task.sh local:qdrant:up   # local Qdrant on 127.0.0.1:6333 (or reuse QDRANT_SIM_URL)
-QDRANT_URL=http://127.0.0.1:6333 QDRANT_COLLECTION=dev-corpus \
-  EMBED_MODE=hash ALLOW_HASH_MODE=true \
-  .venv/bin/python -m rosetta.ingest.run_ingest \
-  --src <dir-with-pdfs> --progress /tmp/dev-corpus/inventory.jsonl --workers 2
+sh scripts/tools/run-task.sh artifacts:bm25           # weights of the word search
+sh scripts/tools/run-task.sh qa:check                 # lint, types, unit tests
+sh scripts/tools/run-task.sh --list                   # every command; <name> --summary explains one
 ```
 
----
+Next: [local work and simulation](docs/install_and_ops.md#3-local-development--simulation-workflow),
+[Kind](docs/local-kind.md), [which checks a change needs](docs/live-stack.md#verification-minimums).
 
-## Standard Deployment Architecture (Air-Gap & Local Cluster)
+## Into the air gap
 
-The hardened pipeline is `airgap:pack` (connected-host pre-step) then
-`airgap:validate` -> `airgap:load` -> `airgap:deploy` -> `airgap:ingest` ->
-`airgap:smoke` (or `airgap:pipeline`). The same scripts and Helm charts serve
-production air-gapped OpenShift and local testing, with adapted sizing and SCC
-locally. The air gap never builds images; connected `main` is the only image
-factory.
+Images are built only by GitHub from `main`, and signed. `airgap:pack` makes the bundle; inside the gap `airgap:validate`, `airgap:load`,
+`airgap:deploy`, `airgap:ingest` and `airgap:smoke` follow, or `airgap:pipeline` for all of them:
+[guide](docs/install_and_ops.md#4-standard-deployment-architecture-air-gap-production--local-cluster-testing),
+[policy, sizes and security](docs/deploy.md), [release check](docs/release-verification.md).
 
-- Production: [install and operations §4](docs/install_and_ops.md#4-standard-deployment-architecture-air-gap-production--local-cluster-testing)
-  and the [release gate](docs/release-verification.md).
-- Local Kind and registry: [docs/local-kind.md](docs/local-kind.md) and
-  [install and operations §4.7](docs/install_and_ops.md#47-local-cluster-testing-standard-kind--local-registry).
-- Packaging, signing, pins, sizing and security: [docs/deploy.md](docs/deploy.md).
+## Hard rules
 
----
-
-## Endpoints
-
-The agent listens on 8080 (ClusterIP `rag-agent:8080`; no Route reaches
-it). Local ports: Qdrant 6333, reasoning 8000, embed
-8001, rerank 8002, LiteLLM gateway 4000, OpenObserve on the `local:stack` port.
-Minimal readiness probe:
-
-```bash
-curl -s http://localhost:8080/healthz   # {"status":"ok",...}; degraded = HTTP 503
-```
-
-Endpoint shapes, the error envelope, SSE framing and metrics contracts
-live in [docs/agent.md](docs/agent.md) and
-[install and operations §5](docs/install_and_ops.md#5-day-2-operations--maintenance);
-that guide carries the copy-paste probes for `/v1/search`, `/v1/answer`,
-`/v1/chat` and `/v1/metrics`.
-
----
-
-## Library Scope
-
-- Core libraries: `pymupdf`, `qdrant-client`, `fastembed` (sparse only), `httpx2`, `fastapi`, `jinja2` (console templates), `python-multipart` (console forms), `pydantic-settings`.
-- No LangChain, LlamaIndex, or external vector databases.
+- No manuals in this repository: no PDFs, no text of IBM, Broadcom, BMC or Precisely, no index or snapshot made from them, no
+  customer's JCL, no credentials. Documents are ingested inside the enterprise only. Tests write their own.
+- Product names appear only to name the products.
+- [AGENTS.md](AGENTS.md) holds the rules for a change, [licences](docs/licensing.md) those for what is used.
