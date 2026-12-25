@@ -1375,9 +1375,9 @@ named in the question is read in any case, as in an ordinary turn.
 
 In research mode the agent searches the manuals again after the first search, with queries that the model writes, before the answer is written. It is off by default. [Deploy](deploy.md#owui-research-mode) owns `RESEARCH_MODE_ENABLED`, the limits and what the start-up check refuses; `agent/answer_research.py` runs it.
 
-A chat uses it at [level High](#answer-levels). An API client asks with `research_mode: true` on `/v1/chat*`. While the switch is off, both `true` and `false` are refused with `422 research_mode_disabled`. `/v1/answer` and the search interfaces never use it.
+A chat uses it at [level High](#answer-levels), on a turn that does not use live tools. An API client asks with `research_mode: true` on `/v1/chat*`. While the switch is off, both `true` and `false` are refused with `422 research_mode_disabled`. `/v1/answer` and the search interfaces never use it.
 
-**A round** is one planning call and at most one search with the request's product and version. The planning call sees the searched texts and the start of the excerpts held, never the chat, images or `splunk_context`. It replies with a query, or that it has enough. A query must pass the checks of a user's question; one that does not is dropped, not repaired, and ends the loop.
+**A round** is one planning call and at most one search with the request's product and version. The planning call sees the searched texts and the start of the excerpts held. Of the chat it sees only the earlier question that a follow-up is searched with, of an image only the text read from it, and never `splunk_context`. It replies with a query, or that it has enough. A query must pass the checks of a user's question; one that does not is dropped, not repaired, and ends the loop.
 
 **What the answer rests on.** The excerpts of the first search are never dropped or moved. New ones follow them, up to `RESEARCH_MAX_PACKED_EXCERPTS` in all, and are cited like them. While another search may follow, one search gets at most half of the free places, so that the first query cannot take them all. Places still free at the end go to the excerpts left out.
 
