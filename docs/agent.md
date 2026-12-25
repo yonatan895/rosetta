@@ -3687,58 +3687,24 @@ Each is off by default; the link leads to its key, cost and check.
 <a id="members-together"></a>
 ### A member with the members it uses
 
-ADR-0017 S31 to S38, accepted 2026-12-24. With `tool_research_follow_enabled` a planner may add
-`"with_members": true` to one `dataset_read` of a question, in a reply with that one read. The offer
-stands after the tools until it was used. `agent/follow.py` makes the call and owns the texts;
-`agent/member_references.py` says which names stand in a text.
+So that a question about a job or a system start needs no step for each member, one `dataset_read` of a question may bring a member together with the members it uses. The model adds `"with_members": true`, in a reply with this one read. It is off by default; [deploy](deploy.md#tool-research-follow) owns the key, the load on z/OS and a test. `agent/follow.py` makes the reads, `agent/member_references.py` finds the names by fixed rules.
 
-**Followed:** JCL and procedures: `EXEC proc`, `PROC=`, `INCLUDE MEMBER=` and `DD DSN=lib(member)`. A
-procedure or INCLUDE is looked for among the in-stream ones, then along `JCLLIB ORDER`, then in the site
-map's PROCLIB libraries. LOADxx: the IEASYSxx, IEASYMxx and NUCLSTxx members, along its `PARMLIB`
-statements and `SYS1.PARMLIB`. IEASYSxx: the members of the parameters in its table, along the libraries it was itself found
-through. REXX: `CALL name`, `%name` and `EXEC 'lib(member)'`, the first two only when the site map holds
-the library. Symbols come from `EXEC`, `PROC`, `SET` and, when one system is meant and the job can have set none of the
-name, the [site map](deploy.md#site-map), which is used only while guidance is on. A DD override, also one an INCLUDE after
-the EXEC brings, replaces the procedure's data set.
+| In | Followed | Looked for in |
+|---|---|---|
+| JCL and procedures | a procedure that `EXEC` names, `INCLUDE`, `DD DSN=lib(member)` | the job itself, `JCLLIB ORDER`, the PROCLIB libraries of the [site map](deploy.md#site-map) |
+| LOADxx | the IEASYSxx, IEASYMxx and NUCLSTxx members | its `PARMLIB` statements, then `SYS1.PARMLIB` |
+| IEASYSxx | the members of the parameters that the code knows | the libraries it was itself found through |
+| REXX | `CALL name`, `%name`, `EXEC 'lib(member)'` | the library named; without one, the site map's libraries of the same kind as the REXX's own |
 
-**Not followed, and said so:** every other name, with a reason of `NOT_FOLLOWED`: a symbol without a value, a
-library that is not known, a generation or temporary data set, a member the job writes, a load module, a DD that points back.
-Programs, data sets without a member and parameters outside the table get one line each. After an INCLUDE
-that was not read in full, no symbol set before it is trusted, nor a system symbol, nor a DD it may override. Symbols of one
-statement that depend on each other, a symbol inside apostrophes and a job with two JCLLIB statements end a name too. Each data set of a concatenation is taken by
-itself. Names in control members and after `DD *` are not looked for; the map says that too.
+Symbols get their values from `EXEC`, `PROC`, `SET` and, when one system is meant, the site map.
 
-**Bounds:** `READS_MAX` (12 with the first, member lists counted), `LEVELS_MAX` (4), no member twice, one read at a time,
-none once the stage's time is spent. It ends at the first refused logon, at `REFUSED_NAMES_MAX` (2) and at
-`NO_ANSWERS_MAX` (2). The call counts as one z/OS call, and its
-members count under `ZOS_READS_MAX` (20) and `LIVE_READS_MAX` (30) of one question (`answer_tools.py`). When its first member brings nothing it was an ordinary failed read, and
-the argument may be used again.
-A member already read is not read again; its text is followed.
-
-**Each member is an ordinary read** (`_read_one`, then the caller's `read`): group, bridge, audit line, ledger line and
-observation.
-
-**Missing or not permitted.** While the bridge has no list of data sets and the turn's catalogue has `member_list`, a library
-after which the search may go on is asked for its member list first. One that gave a list or a member can be read, so what
-it does not hold is `not found` and no refused name; one it lists and does not give is `not found, or may not be read`. A miss in
-a library not yet known to be readable counts as refused (`REFUSED_NAMES_MAX`) and stays counted; its list is asked for right
-after it, and every other unknown library is then listed before a member of it is asked for. After a miss in a readable library its list comes
-before the next name, and of a list that was cut the part with that name, so the bridge never sees `GOOD_REFUSALS_MAX` (3) misses in a row
-of one call. Without `member_list` the call ends instead of a third name after `MISSES_MAX` (2). The ledger and the prompt keep only the
-rows looked for. The member asked for is an ordinary read, and no list is asked for it.
-
-**An error in the following** (`_unfollowed`) never ends the turn: the member is an ordinary read, the reads made until then stay,
-the stop is `error`, and the log has the type of the error alone. An in-stream procedure keeps the level of the text that calls it.
-
-**What the model got.** `follow.fit` runs once the shares of the answer prompt are known and counts each member's lines in
-its finished block: `read in full`, `read in part (n of m lines)` (n whole lines; 0 when only a part of a line is there), or `read but left out for space` when fewer than
-`ROOM_MIN_CHARS` (240) would remain; that block is then dropped. The map of the prompt, the reader's line and the ledger line
-say the same. In a planning prompt the map counts the heads shown there.
-
-The planner and the answer model get the map (`Followed.statement`): per name the state, the
-reason and the member and line it stands in, and the values an EXEC gave in place of a procedure's own.
-After the ledger the answer has one line and the map in a `<details>` block (`Followed.paragraph`). The
-step's span gets `rag.tool_step_members` and `rag.tool_step_follow_stop`.
+- **Nothing is guessed.** A name with a symbol without a value, in a library that is not known, or of a member that the job writes itself is not read, and the answer says why. After an `INCLUDE` that was not read in full, no symbol set before it counts, because the `INCLUDE` may have changed it.
+- **Never followed:** programs, data sets without a member, names inside control members and names after `DD *`.
+- **Every member is an ordinary read,** with the same checks, audit line and entry in `observations`. A name found in a text permits nothing.
+- **Limits.** 12 reads, member lists counted, 4 levels, one read at a time. The following ends at a refused logon, at the second refused name or missing answer, and with the stage's time. It counts as one z/OS call; with its members a question makes at most 20 z/OS reads and 30 live reads.
+- **Missing or not permitted.** z/OS can give one reply for both. Where `member_list` is offered, the agent therefore reads a library's list before it goes on to the next library: what a listed library does not hold is `not found` and no refused name. Otherwise it says `not found, or may not be read`.
+- **What the model and the user get** is one line for each name, with its place and its state: `read in full`, `read in part (n of m lines)`, `read but left out for space`, `refused`, `not followed`, `not reached` or one of the two above. In the answer it is folded under a one-line summary. The model is told never to state what a name holds that it did not get.
+- **An error in the following** never ends the turn: the member stays an ordinary read, and the log has `tool research follow call failed`.
 
 <a id="investigation"></a>
 ### An investigation
