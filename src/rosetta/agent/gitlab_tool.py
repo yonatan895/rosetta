@@ -70,22 +70,6 @@ SYSTEM_PROMPT_GITLAB_EXTENSION: Final = (
     "conclude that something is absent from the file or log.\n"
 )
 
-TOOL_LINES: Final[Mapping[str, str]] = {
-    READ_FILE: (
-        "- read_file: reads one text file from a GitLab project by its exact path. Arguments: "
-        '{"project": "<exact project path, for example group/project>", "file_path": "<exact '
-        'path of the file in the repository, for example ci/build.yml>"}, optionally "ref": '
-        '"<branch, tag or commit SHA>" (the default branch when omitted). Use it for a file '
-        "named in the query, an excerpt or an observation. No wildcards, directory listings or "
-        "searches."
-    ),
-    READ_JOB_LOG: (
-        "- read_job_log: reads the end of one CI job's log from a GitLab project. Arguments: "
-        '{"project": "<exact project path, for example group/project>", "job_id": <job '
-        "number>}. Use it for a job named by its number in the query, an excerpt or an "
-        "observation."
-    ),
-}
 # The arguments the planner may give each tool: (required, optional). Nothing else is sent.
 _ARGUMENTS: Final[Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     READ_FILE: (("project", "file_path"), ("ref",)),

@@ -161,12 +161,6 @@ def offered(offers: Sequence[SplunkOffer]) -> ExploreOffer | None:
     return next((offer for offer in offers if isinstance(offer, ExploreOffer)), None)
 
 
-def explore_line(offers: Sequence[SplunkOffer]) -> str:
-    """What a planning prompt shows of the tool, "" where it is not offered."""
-    offer = offered(offers)
-    return "" if offer is None else offer.line()
-
-
 class ExploreLines:
     """One turn's forms of the tool's line (`tool_lines.ToolLines`), and which of them its prompts held."""
 

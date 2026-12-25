@@ -51,6 +51,7 @@ from rosetta.agent.images import ImageRead, TurnImages
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.splunk_explore import ExploreOffer
+from rosetta.agent.tools import TOOLS
 from rosetta.agent.user_message import conservative_tokens, derive_retrieval_query
 from rosetta.config import Settings
 from rosetta.gateways import gitlab as gitlab_gw
@@ -1237,6 +1238,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.splunk_tool", "rosetta.agent.splunk_explore", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
         "rosetta.agent.splunk_lines",   # which site templates a prompt shows whole
         "rosetta.agent.tool_lines",   # which form of a tool's lines fits a step's prompt
+        "rosetta.agent.tools",   # one record for each tool
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
         "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
         "rosetta.agent.plan_memory",   # what the planner sees and notes (no call of its own)
@@ -1246,6 +1248,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.zos_lines",   # the grammar of the search inside a data set (no call of its own)
         "rosetta.zos_names", "rosetta.zos_systems",   # a name with its system; the systems a turn may read (no call)
     }  # no bridge, gateway, HTTP client, importlib or entry-point loading
+    assert isinstance(TOOLS, MappingProxyType) and set(TOOLS) == set(answer_tools.SOURCE_TOOLS)
     loops = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.AsyncFor))]
     assert len(loops) == 1
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
@@ -4011,7 +4014,7 @@ def test_the_listing_tool_line_is_offered_only_while_listed_and_its_rows_stay_in
     assert "member_list" not in "".join(m.content for m in unlisted)
     listed = answer_tools.build_plan_messages(searched=["Q"], catalogue=_LIST_CATALOGUE,
                                               observations=[listing], hits=[_hit()])[1].content
-    assert answer_tools._TOOL_LINES["member_list"] in listed
+    assert TOOLS["member_list"].line in listed
     assert (f"Reads already made (do not repeat one):\n1. {listing.ledger_line()}") in listed
     framed = ("--- BEGIN UNTRUSTED Z/OS OBSERVATION (tool=member_list target=USER.JCL(IEA*)) ---\n"
               "Newest changed first; members without statistics follow, by name.\n"
@@ -4117,7 +4120,7 @@ async def test_a_pattern_is_listed_then_the_members_and_the_member_read_as_three
             tool_research_max_zos_calls=ceiling))
         assert reads.calls == calls[:ceiling]
     prompt = _prompts(model)[1]
-    assert "QQ1.A.PARMLIB  library, on disk" in prompt and answer_tools._TOOL_LINES["dataset_list"] in prompt
+    assert "QQ1.A.PARMLIB  library, on disk" in prompt and TOOLS["dataset_list"].line in prompt
     assert ledger.stop_reason == "source_call_limit"
 
 
@@ -4230,7 +4233,7 @@ async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_
                         searched=(searched,))
     assert (reads.calls, ledger.stop_reason) == (calls, stop)
     tools = model.calls[0]["messages"][1].content  # type: ignore[index]
-    assert all(answer_tools._TOOL_LINES[tool] in tools for tool in _JOB_CATALOGUE)
+    assert all(TOOLS[tool].line in tools for tool in _JOB_CATALOGUE)
 
 
 _NAMES_FROM_NOWHERE = {  # the question, what the model asks for, the read made when nothing refuses it

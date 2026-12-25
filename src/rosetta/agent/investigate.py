@@ -40,7 +40,6 @@ from rosetta.agent.answer_research import (
     screen_followup_query,
 )
 from rosetta.agent.answer_tools import (
-    _TOOL_LINES,
     LIVE_READS_MAX,
     PLAN_EXCERPT_CHARS,
     PLAN_LABEL_CHARS,
@@ -70,7 +69,6 @@ from rosetta.agent.answer_tools import (
 from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow_there, site_of, taken
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
@@ -92,6 +90,7 @@ from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TOOL
 from rosetta.agent.splunk_tool import SplunkOffer
 from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance
+from rosetta.agent.tools import TOOLS
 from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import Settings
 from rosetta.logs import error_type
@@ -626,7 +625,7 @@ class _Round:
         if tool == SPLUNK_EXPLORE and (explore := explore_offered(self.splunk_offers)) is not None:
             return explore.short_line() if short else explore.line()
         if tool != SPLUNK_TOOL:
-            return GITLAB_TOOL_LINES.get(tool) or _TOOL_LINES[tool]
+            return TOOLS[tool].line
         # The usual form of the templates, or the shortest that still names every one of them.
         forms = self.site_lines.forms(self.searched, self._observations())
         at = max(at for at, form in enumerate(forms) if len(form.offers) == len(forms[0].offers)) if short else 0

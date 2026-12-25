@@ -51,7 +51,6 @@ from rosetta.agent.follow import (
 )
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
 from rosetta.agent.gitlab_tool import validated_target as gitlab_target
@@ -82,7 +81,7 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.agent.source_result import Shortfall, shortfall
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
-from rosetta.agent.splunk_explore import ExploreLines, explore_line, explore_target
+from rosetta.agent.splunk_explore import ExploreLines, explore_target
 from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
@@ -90,12 +89,12 @@ from rosetta.agent.splunk_tool import (
     SplunkObservation,
     SplunkOffer,
     is_template,
-    tool_line,
 )
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
 from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
 from rosetta.agent.tool_lines import ToolLines
+from rosetta.agent.tools import TOOLS
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -313,69 +312,6 @@ def carries_source_observation(messages: Iterable[ChatMessage]) -> bool:
     markers = [marker for marker in observation_markers() if marker != observation_marker(ZOS)]
     return any(marker in (message.content or "") for message in messages for marker in markers)
 
-_TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
-    "dataset_read": (
-        '- dataset_read: reads one z/OS dataset or PDS member by its exact name. '
-        'Arguments: {"dataset": "<exact upper-case name, for example HLQ.NAME.DATA or '
-        'HLQ.NAME.PDS(MEMBER)>"}. No wildcards, quotes, generation references or member lists.'
-    ),
-    "member_list": (
-        "- member_list: lists the members of one z/OS library (partitioned dataset) by its exact "
-        "name, newest changed first, with each member's changed date and line count where the "
-        'library keeps them. Arguments: {"library": "<exact upper-case library name, for example '
-        'HLQ.NAME.PDS>"}, optionally "prefix": "<first 1 to 8 characters of the member names>". '
-        "Use it for a library named in the query, an excerpt or an observation when the exact "
-        "member name is not known. A list shows which members exist and when they changed, not "
-        "which one the system uses. No wildcards, quotes, members or names written with a symbol."
-    ),
-    # ADR-0017 D3, amendment accepted 2026-12-24. Approved bytes: sent
-    # only while TOOL_RESEARCH_TOOLS lists the tool.
-    "dataset_list": (
-        "- dataset_list: finds z/OS data set names by a pattern whose first qualifier is written "
-        'out. Arguments: {"pattern": "<upper-case pattern, for example HLQ.**.NAME>"}. After the '
-        "first qualifier, * stands for any characters of one qualifier, % for one character, and "
-        "** alone between dots for any number of qualifiers. Use it when the query, an excerpt or "
-        "an observation gives the first qualifier but not the whole name; then read one exact "
-        "name of the list. A list shows names, not content, and not which one the system uses."
-    ),
-    # ADR-0017 D3, amendment accepted 2026-12-24. Approved bytes: sent
-    # only while TOOL_RESEARCH_TOOLS lists the tool.
-    LINES_TOOL: (
-        "- dataset_lines: looks inside one z/OS dataset or PDS member for the lines that hold a text, "
-        "also far beyond what dataset_read returns, or reads it on from a line. Arguments: "
-        '{"dataset": "<exact upper-case name, as for dataset_read>", "find": ["<plain text>"]}, with 1 to '
-        "3 texts of 2 to 64 characters. A line that holds any of them comes with its number and the 3 "
-        "lines before and after it. Upper and lower case count as the same, and no character is a "
-        'wildcard. Optionally "from_line": <number>, the first line to look at; without "find" the lines '
-        "from there on are returned. Use it for a long listing, log or member when dataset_read was cut "
-        "or only some lines matter."
-    ),
-    # The job tools (ADR-0017 D3, proposed amendment of 2026-12-20). PROPOSED BYTES, PENDING THE
-    # MAINTAINER: sent only while TOOL_RESEARCH_TOOLS lists the tool.
-    "job_status": (
-        "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
-        'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
-        'digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
-        "jobs of that name and owner. Use it for a job named in the query, an excerpt or an "
-        "observation. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
-        "never shows that no other job exists."
-    ),
-    "jes_spool_read": (
-        "- jes_spool_read: reads one log file of one z/OS batch job by its exact job id: "
-        "JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the "
-        "system messages: allocations and step completion codes). Long logs come as their "
-        'first and last lines. Arguments: {"job_id": "<exact upper-case job id>", "ddname": '
-        '"JESMSGLG" or "JESYSMSG"}. Use it for a job id named in the query, an excerpt or an '
-        "observation. No other spool file, wildcards or job names."
-    ),
-    "manuals_search": (
-        "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
-        'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
-        "a message ID, parameter, control block or component named in an excerpt or an "
-        "observation and not covered by the excerpts. No filters, scope or other keys. It returns "
-        "the best matches, never every match."
-    ),
-})
 
 PLAN_SYSTEM_PROMPT: Final = (
     "You decide the next step of a bounded investigation before a question about IBM "
@@ -907,7 +843,6 @@ def build_plan_messages(
     observations: Sequence[Observation],
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
-    splunk_offers: Sequence[SplunkOffer] = (),
     tool_lines: Mapping[str, str] = MappingProxyType({}),
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
@@ -925,9 +860,9 @@ def build_plan_messages(
     observation text sits inside delimiters it cannot close or reopen. A search is listed
     among the calls made with its counts only, never its query. `catalogue` is what this
     step offers: the loop passes the request's catalogue less every tool that can no longer
-    be called, whose earlier calls stay among the calls made. `splunk_offers` are the
-    templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
-    line lists them all whole, unless `tool_lines` states a tool's line for this step. Every untrusted text is kept from opening or closing any frame, a Splunk
+    be called, whose earlier calls stay among the calls made. `tool_lines` states a tool's line for
+    this step in place of its record's (`tools.TOOLS`), as each Splunk search needs, which has none
+    there. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
     each with its stop reason, stated after the calls made (none: the prompt as before).
@@ -941,13 +876,7 @@ def build_plan_messages(
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     if site_map:
         sections.append(site_map)
-    sections.append("Tools:\n" + "\n".join(
-        tool_lines[name] if name in tool_lines
-        else tool_line(splunk_offers) if name == SPLUNK_TEMPLATES
-        else explore_line(splunk_offers) if name == SPLUNK_EXPLORE
-        else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
-        for name in catalogue
-    ))
+    sections.append("Tools:\n" + "\n".join(tool_lines.get(name) or TOOLS[name].line for name in catalogue))
     if site_names:
         sections.append(site_names)
     if earlier:
