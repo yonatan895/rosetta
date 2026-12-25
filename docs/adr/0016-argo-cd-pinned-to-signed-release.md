@@ -8,7 +8,8 @@
     `git show 8934baf5:scripts/airgap/argocd_application.py`. The way back to Helm is in `docs/deploy.md` of that
     release ("argo-cd").
   - **Reopen it when all three hold:** a site has made three deployments with `apply.sh` without a repair by hand, its
-    platform decides what an Application may deploy, for example by checking the signature of its source, and the Helm path can then be deleted everywhere.
+    platform controls what an Application may deploy, with an enforced check of its source (signature or integrity), and
+    the Helm path can then be deleted everywhere.
 - **Context:**
   - `airgap:deploy` installs two Helm releases in each namespace, the vendored Qdrant chart and our own, from the
     bastion (the pod from which an operator deploys). Nothing shows at one place which release and which settings each

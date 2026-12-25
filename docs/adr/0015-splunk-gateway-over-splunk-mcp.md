@@ -135,7 +135,8 @@ text. Logs hold ids, codes, counts and times.
 
 Teams write their searches with macros, so a template may call those that the operator lists.
 
-- At start-up the gateway reads their definitions, follows nested ones, and applies D3 to the result. So a macro cannot
+- At start-up the gateway reads their definitions, follows nested ones at most 5 deep, refuses a cycle, and applies D3 to
+  the result. So a macro cannot
   open another index, bring in a refused command, or turn a value into an operator. Where Splunk and the check could
   read a text differently, the check refuses.
 - A template may leave its index to a macro only when the check proves that the search stays inside the allowed indexes.

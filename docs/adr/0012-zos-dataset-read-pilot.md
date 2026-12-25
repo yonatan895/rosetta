@@ -1,6 +1,7 @@
 # ADR-0012: Read-only z/OS dataset reads (and opt-in JES reads) over FTP for the Docs chat (pilot)
 
 - **Status:** accepted 2026-12-09, last amended 2026-12-25. Reads are off until a site turns them on by the steps of D8.
+  On 2026-12-19 the maintainer confirmed how the build reads D3 (d) and (e), D6 and G2.
   A part marked (proposed) is built and waits for the maintainer. This shorter wording changes no decision (proposed).
 - **Owners:** what the agent does with a read: [agent.md](../agent.md#source-observations). Settings and the site's
   procedure: [deploy.md](../deploy.md#zos-read-deploy). Reads that a model chooses:
@@ -52,9 +53,11 @@ Which names reach z/OS (last changed 2026-12-25).
    nothing is sent to z/OS.
 2. **Form.** A wildcard, a relative generation, a quote or a symbol in a read is refused before the first command.
 3. **How a name is written** differs between FTP servers. With `auto` the bridge finds the form itself (2026-12-16); the
-   maintainer: "I want it. It's read only, so why not?", "With limited exploration of course". Each known form is tried
-   once, for the same permitted name and in the same session, until one has worked; a 53x reply (logon, account,
-   security), a timeout or a broken connection ends the attempts ([name forms](../deploy.md#zos-name-forms)).
+   maintainer: "I want it. It's read only, so why not?", "With limited exploration of course, tunable in the site (relevant to all tool calls
+   exploration)". Each known form is tried
+   once, for the same permitted name and in the same session, until one has worked ([name
+   forms](../deploy.md#zos-name-forms)). The next one is tried only after z/OS has refused the name itself for good; a 53x
+   reply (logon, account, security), a temporary refusal, a timeout or a broken connection ends the attempts.
 4. **Hebrew written onto a name** (proposed), as in `ב-PROD.X.JCL(ABC)`, is no part of the name, whether it touches the
    name or a hyphen or a maqaf stands between ([the rule](../retrieval.md#names-in-hebrew)). The name must still stand
    there whole: Hebrew inside it, or behind a path, a value's sign or a system's colon, is not cut, and that word is
@@ -234,9 +237,10 @@ stays recommended ([both side by side](../deploy.md#zos-source-address)).
 
 - **What it gives up:** the address no longer identifies the bridge. A captured password can be used from every workload
   on a permitted node, and each of them can try a logon at the z/OS FTP ports with any user. Where a range is permitted,
-  a node added later is admitted with it: the acceptance names the range and who reviews nodes that are added, and the
-  platform owner records the addresses again when a node is added, replaced or gets another address.
-- **Who accepts it:** the site's security owner, in writing and with the addresses, before the first live read.
+  a node added later is admitted without a record here and without a new acceptance.
+- **Who accepts it:** the site's security owner, in writing and with the addresses, before the first live read. For a
+  range the acceptance also names the range and who reviews nodes that are added. The platform owner confirms the
+  addresses, and records them again when a node is added, replaced or gets another address.
 
 *Refused:* one address for the namespace (it needs the same allocation); a pod on the host's network (a change of
 privilege).
@@ -320,8 +324,8 @@ What happens to a text of z/OS (last changed 2026-12-23).
 - **Framed** as data that nobody vouches for, with a mark of its own. It never supports a citation of a manual. Every
   outcome other than a complete read is stated in the answer.
 - **Where it may live:** in the prompt, and in the user's Open WebUI chat until that chat is purged, 30 days after
-  its last change unless the site has set another time (ADR-0007 S1 to S4). Never in Qdrant, logs, traces or the feedback store, and nothing is cached
-  across requests.
+  its last change (ADR-0007 S1 to S4; another time is only proposed there). Never in Qdrant, logs, traces or the feedback
+  store, and nothing is cached across requests.
 - **What people do with it.** The rule binds what product code writes. A person may take a [state-of-play
   draft](../agent.md#state-of-play) to the site's repository, and it may quote an earlier answer (2026-12-10). The mode
   refuses a chat that holds a read, unless `STATE_OF_PLAY_ZOS_STRIP_ENABLED` is on. Its condition: every reader of that

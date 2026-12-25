@@ -205,7 +205,7 @@ Each parameter has a lower-case name of up to 32 characters, not `earliest`, `la
 
 What stops a template at the start; the message names its position, and the [check command](#splunk-check-templates) says what to write instead:
 - `{name}` stands for a parameter, inside double quotes unless the parameter is an `integer`, and every parameter is used.
-- Quotes and parentheses balance. Outside quotes there is no backslash, `[` or `]`, and a backtick only calls a macro of `allowed_macros`: `` `name(a,b)` ``, each argument a `{param}`, a word of `A-Za-z0-9_.:*-` or a
+- Quotes and parentheses balance. Outside quotes there is no backslash, `[` or `]`, and a backtick only calls a macro of `allowed_macros`: `` `name(a,b)` ``, each argument a `{param}` (never an `mvs_name` or `mvs_dataset`), a word of `A-Za-z0-9_.:*-` or a
   quoted text without quote, backslash, comma, pipe, backtick or brace.
 - No word sets an index or a time, such as `index`, `earliest` or `savedsearch`.
 - After a pipe stands no command that writes, sends, runs something or reads elsewhere, such as `outputlookup`, `sendemail`, `map`, `inputlookup`, `tstats`, `join` or `append`.

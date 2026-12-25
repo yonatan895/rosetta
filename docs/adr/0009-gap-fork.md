@@ -259,7 +259,8 @@ approved issue" stays, and that issue is the gate.
    printed commit and the release's identity.
 2. **Build nothing** (D1, D2). The release takes the image layers of its upstream base byte for byte. Only the two
    layers with `src/` and `scripts/` may be replaced, from the tagged commit, after the tool has rebuilt the base's own
-   two and so proved itself. What changed since the base must stay inside an allow-list. A lock, a pin, a Containerfile
+   two and so proved itself. When neither layer changes, all layers are the base's and this proof is left out, because nothing new
+   is made (the maintainer, 2026-12-03). What changed since the base must stay inside an allow-list. A lock, a pin, a Containerfile
    or a licence input goes upstream.
 3. **Pack and sign.** Packing runs on the bastion, from the installed signed release, in a session without credentials
    for cluster or registry. The bundle has upstream's layout, the reference documents of its base (D7) and exactly the
@@ -302,11 +303,13 @@ Who approves in the gap, where GitHub's Verifier cannot run.
   - **Every path except `gap/`** needs an approval of the gap maintainer group. `gap/records/` needs a named approver
     instead, because a record is the proof that a release was rehearsed (proposed; in the code since 2026-12-08).
   - **The protected list** also needs a second, named approver. It holds what the Verifier protects upstream, the gap's
-    own gates, and every file that a script reads or runs when it packs, signs or verifies a release or a kit. An
+    own gates, and every file that a script reads or runs when it packs, signs or verifies a release or a kit (the
+    maintainer, 2026-11-02). An
     approver is a person, never a group; one person may give both approvals (2026-10-31). A reference that the derivation of
     the list cannot resolve fails, unless it was reviewed by name.
-  - **No shadow code** (the maintainer, 2026-11-14). A file that only the group approved must not slip into those scripts. So their Python runs
-    isolated (`python3 -I`), every place from which one of their modules could be loaded is on the list, and a compiled
+  - **No shadow code.** A file that only the group approved must not slip into those scripts. So their Python runs
+    isolated (`python3 -I`). Since the maintainer's decision of 2026-11-14 every place from which one of their modules
+    could be loaded is on the list, and a compiled
     Python file is refused anywhere.
   - **What the list cannot see:** a path that a script builds while it runs, files that it reads through a directory,
     text that `eval` runs, and code from outside the repository.
@@ -339,7 +342,8 @@ How the tools for development and operation reach a site (last changed 2026-12-0
   pinned. So work at the site installs no dependency and builds no image.
 - **It is built on the connected side only.** The gap verifies the kit and copies the image into its registry.
 - **RPMs** come from an image of their own, pinned by digest. The public repositories serve only the newest build of
-  each package, so a rebuild from an exact list soon fails. A security update of an RPM is a deliberate change of the
+  each package, so a rebuild from an exact list soon fails. A check on GitHub looks every week whether each pinned
+  package is still served. A security update of an RPM is a deliberate change of the
   list. That the pinned image came from its recipe rests on the factory, which never moves a tag; no check of the kit
   reads that tag yet. GPL-licensed RPMs are accepted.
 - **The kit's key** (Q3) is one SHA-256 over the pinned inputs, which `scripts/devkit_key.py` lists.
@@ -349,7 +353,8 @@ How the tools for development and operation reach a site (last changed 2026-12-0
 - **The kit** is a signed folder of plain files, apart from the release bundle: the image, its licences and SBOM, the
   tools and runbook for Windows, the installer, the scripts for the agents' machine and the copy of the issues. It has
   no archive at the top, because a site's transfer may forbid that, and no links, because they are unsafe. The dev
-  wheels are in it only as the installed environment (D-7).
+  wheels are in it only as the installed environment (D-7). A text in the copy of the issues that looks like a credential
+  stops the packing.
 - **Its signature** is made with the connected release key (Q4).
 - **When** (D-9). A release brings a new kit only when the key changes, and its MANIFEST names the key it needs. Under
   the same key a kit may be signed again for a newer copy of the issues.
