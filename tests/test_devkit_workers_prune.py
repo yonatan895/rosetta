@@ -849,21 +849,14 @@ def test_workers_refuse_a_time_limit_outside_its_range_before_any_start(workers_
     assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-one.md").exists()
 
 
-# The supervisor with a clock that runs twenty times faster: a second of its limit or grace takes 50 ms.
-FAST_CLOCK = ("import runpy, sys, time\n"
-              "clock = time.monotonic\n"
-              "time.monotonic = lambda: 20 * clock()\n"
-              "sys.argv = sys.argv[1:]\n"
-              "runpy.run_path(sys.argv[0], run_name='__main__')\n")
-
-
 def _supervise(tmp_path, script, *limit):
     worker = tmp_path / "worker.sh"
     worker.write_text("#!/bin/sh\n" + script)
     worker.chmod(0o755)
-    return subprocess.Popen([sys.executable, "-c", FAST_CLOCK, str(REPO / "images/devkit/bin/mfr-agent-workers"),
-                             "supervise", *limit, "--", str(worker)], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # A second of its limit or grace takes 50 ms.
+    return subprocess.Popen([sys.executable, "-c", kit.fast_clock(20), str(kit.WORKERS_BIN), "supervise", *limit, "--",
+                             str(worker)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
 
 
 @pytest.mark.parametrize("code", [0, 3])

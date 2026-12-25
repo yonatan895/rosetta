@@ -205,16 +205,19 @@ def agent_archives(tmp_path):
             "oc_licence": oc_licence, **_search_tool_fakes(pins, archives)}
 
 
+def _installer_args(ctx):
+    return ("--pins", str(ctx["pins"]), "--archives", str(ctx["archives"]), "--bin-dir", str(ctx["out"] / "bin"),
+            "--license-dir", str(ctx["out"] / "licenses"))
+
+
 def _install_tools(ctx):
-    return subprocess.run([sys.executable, "-I", str(INSTALLER), "--pins", str(ctx["pins"]), "--archives",
-                           str(ctx["archives"]), "--bin-dir", str(ctx["out"] / "bin"),
-                           "--license-dir", str(ctx["out"] / "licenses")],
-                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+    return kit.in_process(INSTALLER, *_installer_args(ctx), env=dict(os.environ))
 
 
 def test_agent_tools_install_only_verified_bytes_with_the_hc_link(agent_archives):
     ctx = agent_archives
-    done = _install_tools(ctx)
+    done = subprocess.run([sys.executable, "-I", str(INSTALLER), *_installer_args(ctx)], capture_output=True, text=True,
+                          check=False, stdin=subprocess.DEVNULL)  # as the image recipe runs it
     assert done.returncode == 0, done.stderr
     out = ctx["out"]
     assert (out / "bin/herdr-core").read_bytes() == ctx["herdr"]["herdr-core"]
@@ -873,31 +876,33 @@ def test_follower_records_a_reused_call_id_once_per_call(follower):
     assert _refusals(records) == [RECORDED_REFUSALS[0]] * 2 and records[-1]["refusals"] == 2
 
 
-@pytest.mark.parametrize(("rules", "resources", "pattern"), [
-    ([{"action": "shell", "resource": "git push*", "effect": "deny"}], ["git push"], "git push*"),
-    # Last match wins: a later allow overrides an earlier deny.
-    ([{"action": "shell", "resource": "rm *", "effect": "deny"},
-      {"action": "shell", "resource": "rm *", "effect": "allow"}], ["rm x"], None),
-    # A trailing " *" also matches the bare command; ? is one character.
-    ([{"action": "shell", "resource": "gh *", "effect": "deny"}], ["gh"], "gh *"),
-    ([{"action": "*", "resource": "c?rl*", "effect": "deny"}], ["curl x"], "c?rl*"),
-    # Compound commands: the first resource a deny matched.
-    ([{"action": "shell", "resource": "*", "effect": "allow"},
-      {"action": "shell", "resource": "git push*", "effect": "deny"}], ["echo a", "git push origin main"],
-     "git push*"),
-    ([{"action": "shell", "resource": "a.b(c)", "effect": "deny"}], ["aXb(c)"], None),
-], ids=["deny", "last-match", "bare-command", "any-action", "compound", "literal-regex-characters"])
-def test_follower_names_the_deny_rule_as_opencode_matches_it(follower, rules, resources, pattern):
-    steps = [{"hook": "tool.execute.before", "payload": {"tool": "shell", "sessionID": "ses_follower", "id": "c1",
-                                                          "input": {"command": " && ".join(resources)}}},
-             {"hook": "tool.execute.after", "payload": {
-                 "tool": "shell", "sessionID": "ses_follower", "id": "c1", "input": {"command": " && ".join(resources)},
-                 "status": "error", "error": {"_tag": "Tool.Error", "error": {
-                     "_tag": "Permission.BlockedError", "rules": rules, "permission": "shell", "resources": resources}}}},
-             {"event": {"type": "session.tool.failed", "data": {
-                 "sessionID": "ses_follower", "id": "c1", "error": {"type": "permission.rejected"}}}}]
+def test_follower_names_the_deny_rule_as_opencode_matches_it(follower):
+    calls = [  # rules, resources, the pattern named
+        ([{"action": "shell", "resource": "git push*", "effect": "deny"}], ["git push"], "git push*"),
+        # Last match wins: a later allow overrides an earlier deny.
+        ([{"action": "shell", "resource": "rm *", "effect": "deny"},
+          {"action": "shell", "resource": "rm *", "effect": "allow"}], ["rm x"], None),
+        # A trailing " *" also matches the bare command; ? is one character; any action.
+        ([{"action": "shell", "resource": "gh *", "effect": "deny"}], ["gh"], "gh *"),
+        ([{"action": "*", "resource": "c?rl*", "effect": "deny"}], ["curl x"], "c?rl*"),
+        # Compound commands: the first resource a deny matched.
+        ([{"action": "shell", "resource": "*", "effect": "allow"},
+          {"action": "shell", "resource": "git push*", "effect": "deny"}], ["echo a", "git push origin main"],
+         "git push*"),
+        ([{"action": "shell", "resource": "a.b(c)", "effect": "deny"}], ["aXb(c)"], None)]  # no regular expression
+    steps = []
+    for n, (rules, resources, _) in enumerate(calls):
+        call = {"tool": "shell", "sessionID": "ses_follower", "id": f"c{n}", "input": {"command": " && ".join(resources)}}
+        steps += [{"hook": "tool.execute.before", "payload": call},
+                  {"hook": "tool.execute.after", "payload": {
+                      **call, "status": "error", "error": {"_tag": "Tool.Error", "error": {
+                          "_tag": "Permission.BlockedError", "rules": rules, "permission": "shell",
+                          "resources": resources}}}},
+                  {"event": {"type": "session.tool.failed", "data": {
+                      "sessionID": "ses_follower", "id": f"c{n}", "error": {"type": "permission.rejected"}}}}]
     _, records, _ = follower["run"](steps)
-    assert [(r["kind"], r["pattern"]) for r in records if r["k"] == "refusal"] == [("deny", pattern)]
+    assert [(r["kind"], r["pattern"]) for r in records if r["k"] == "refusal"] == [
+        ("deny", pattern) for _, _, pattern in calls]
 
 
 def test_follower_never_records_contents_output_prompts_env_values_or_outside_paths(follower):
@@ -1047,13 +1052,27 @@ def test_the_end_record_counts_every_retry_of_its_execution_while_each_step_coun
         ("start", None, None), ("step", 2, None), ("step", 1, None), ("end", 1, 4), ("end", 1, 1)]
 
 
+MFR_TEST = REPO / "images/devkit/bin/mfr-test"
+FAST = kit.fast_clock(5)  # a time limit of one second ends a run after 0.2 s
+
+
 def _run_mfr_test(tmp_path, body, *args, **env):
     fake = tmp_path / "fake-python"  # stands in for `python3`; receives "-m pytest <args>"
     fake.write_text("#!/bin/sh\n" + body)
     fake.chmod(0o755)
     full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), **env}
-    return subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), *args], capture_output=True,
+    return subprocess.run([sys.executable, "-c", FAST, str(MFR_TEST), *args], capture_output=True,
                           text=True, env=full, check=False, stdin=subprocess.DEVNULL, timeout=60)
+
+
+def _mfr_test_starts_nothing(tmp_path, *args, **env):
+    """mfr-test in this process, for calls that end before it starts pytest; ran() tells whether it did."""
+    ran, fake = tmp_path / "ran", tmp_path / "fake-python"
+    fake.write_text(f"#!/bin/sh\n: > {ran}\n")
+    fake.chmod(0o755)
+    done = kit.in_process(MFR_TEST, *args, env={"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), **env})
+    assert not ran.exists(), done
+    return done
 
 
 def test_mfr_test_passes_pytest_arguments_and_its_exit_code_through(tmp_path):
@@ -1076,9 +1095,8 @@ def test_mfr_test_stops_a_run_that_never_returns_and_its_children(tmp_path):
 
 @pytest.mark.parametrize("value", ["0", "3601", "ten", "-5", ""])
 def test_mfr_test_refuses_a_limit_outside_its_range_before_running_anything(tmp_path, value):
-    ran = tmp_path / "ran"
-    done = _run_mfr_test(tmp_path, f": > {ran}\n", MFR_TEST_LIMIT_S=value)
-    assert done.returncode == 2 and not ran.exists()
+    done = _mfr_test_starts_nothing(tmp_path, MFR_TEST_LIMIT_S=value)
+    assert done.returncode == 2
     assert done.stderr == "mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600\n"
 
 
@@ -1111,11 +1129,9 @@ def test_mfr_test_accepts_limit_in_any_position_before_double_dash_separator(tmp
 
 @pytest.mark.parametrize("args", [["--help"], ["-h"], ["tests/test_x.py", "--help"]])
 def test_mfr_test_help_prints_concise_one_screen_usage_and_exits_zero(tmp_path, args):
-    ran = tmp_path / "ran"
-    done = _run_mfr_test(tmp_path, f": > {ran}\n", *args, MFR_WORKER="w-1",
-                         MFR_TEST_RUNS_DIR=str(tmp_path / "runs"))
+    done = _mfr_test_starts_nothing(tmp_path, *args, MFR_WORKER="w-1", MFR_TEST_RUNS_DIR=str(tmp_path / "runs"))
     assert (done.returncode, done.stderr) == (0, "")
-    assert not ran.exists() and not (tmp_path / "runs").exists()
+    assert not (tmp_path / "runs").exists()
     lines = done.stdout.splitlines()
     assert 5 <= len(lines) <= 24, lines
     for phrase in ("--limit", "--base", "--base-ref", "124", "130"):
@@ -1130,9 +1146,8 @@ def test_mfr_test_help_prints_concise_one_screen_usage_and_exits_zero(tmp_path, 
                                   ["--limit="], ["--limit"], ["tests/test_x.py", "--limit"],
                                   ["tests/test_x.py", "--limit", "0"], ["--limit", "--", "tests/test_x.py"]])
 def test_mfr_test_refuses_a_limit_flag_outside_the_same_range(tmp_path, flag):
-    ran = tmp_path / "ran"
-    done = _run_mfr_test(tmp_path, f": > {ran}\n", *flag, MFR_TEST_LIMIT_S="600")
-    assert done.returncode == 2 and not ran.exists()
+    done = _mfr_test_starts_nothing(tmp_path, *flag, MFR_TEST_LIMIT_S="600")
+    assert done.returncode == 2
     assert done.stderr == "mfr-test: --limit must be a whole number of seconds from 1 to 3600\n"
 
 
@@ -1168,10 +1183,13 @@ def test_mfr_test_counts_come_from_the_last_summary_line_and_are_null_without_on
 
 
 def test_mfr_test_records_a_time_limit_stop_as_124(tmp_path):
-    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD tests/test_hang.py", "sleep 300\n", MFR_TEST_LIMIT_S="1")
+    fast = tmp_path / "fast.py"
+    fast.write_text(FAST)
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD tests/test_hang.py", "sleep 300\n", MFR_TEST_LIMIT_S="1",
+                              MFR_TEST_CMD=f"{sys.executable} {fast} {MFR_TEST}")
     assert done.returncode == 124 and done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
     [run] = _runs(tmp_path / "runs/w-1.jsonl")
-    assert (run["exit"], run["failed"]) == (124, None) and run["ms"] >= 1000
+    assert (run["exit"], run["failed"]) == (124, None) and run["ms"] >= 200  # by the wall clock
 
 
 @pytest.mark.parametrize("env", [{"MFR_WORKER": ""}, {"MFR_WORKER": "../w"}, {"MFR_WORKER": "W-1"}])
@@ -1268,7 +1286,7 @@ def test_mfr_test_base_cleans_up_after_a_base_run_that_never_returns(tmp_path):
     (tmp_path / "tmp").mkdir()
     fake.write_text("#!/bin/sh\n" + fake_body)
     fake.chmod(0o755)
-    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "--base"], capture_output=True,
+    done = subprocess.run([sys.executable, "-c", FAST, str(MFR_TEST), "--base"], capture_output=True,
                           text=True, cwd=repo, check=False, stdin=subprocess.DEVNULL, timeout=60,
                           env={"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_TEST_LIMIT_S": "1",
                                "OPENCODE_CONFIG": str(briefs / "w-one.json"), "TMPDIR": str(tmp_path / "tmp")})
@@ -1297,7 +1315,7 @@ def _reviewer_repo(tmp_path):
     return repo, base, candidate, sibling, briefs
 
 
-def _run_mfr_test_in(tmp_path, repo, *args, **env):
+def _run_mfr_test_in(tmp_path, repo, *args, here=False, **env):
     fake = tmp_path / "fake-python"
     fake.write_text("#!/bin/sh\n" + kit.BASE_BODY)
     fake.chmod(0o755)
@@ -1306,9 +1324,10 @@ def _run_mfr_test_in(tmp_path, repo, *args, **env):
     full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "RUNS": str(tmp_path / "runs"),
             "MFR_WORKER": "w-rev", "MFR_LEDGER_DIR": str(tmp_path / "ledger"),
             "TMPDIR": str(tmp_path / "tmp"), **env}
-    return subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), *args],
-                          capture_output=True, text=True, env=full, cwd=repo, check=False,
-                          stdin=subprocess.DEVNULL, timeout=60)
+    if here:  # refused before any run
+        return kit.in_process(MFR_TEST, *args, env=full, cwd=repo)
+    return subprocess.run([sys.executable, str(MFR_TEST), *args], capture_output=True, text=True, env=full, cwd=repo,
+                          check=False, stdin=subprocess.DEVNULL, timeout=60)
 
 
 @pytest.mark.parametrize("style", ["separate", "equals-after-path"])
@@ -1342,12 +1361,12 @@ def test_mfr_test_base_ref_runs_tests_against_an_ancestor_revision_in_isolated_w
 ])
 def test_mfr_test_base_ref_refuses_non_ancestors_invalid_refs_and_conflicts(tmp_path, bad_args):
     repo, _, _, sibling, briefs = _reviewer_repo(tmp_path)
-    done = _run_mfr_test_in(tmp_path, repo, *bad_args, OPENCODE_CONFIG=str(briefs / "w-one.json"))
+    done = _run_mfr_test_in(tmp_path, repo, *bad_args, here=True, OPENCODE_CONFIG=str(briefs / "w-one.json"))
     assert done.returncode == 2 and done.stderr.startswith("mfr-test: ")
     assert not (tmp_path / "runs").exists() and not (tmp_path / "ledger/w-rev.jsonl").exists()
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     # Also refuse the non-ancestor sibling commit by full SHA.
-    by_sha = _run_mfr_test_in(tmp_path, repo, "--base-ref", sibling)
+    by_sha = _run_mfr_test_in(tmp_path, repo, "--base-ref", sibling, here=True)
     assert by_sha.returncode == 2 and not (tmp_path / "runs").exists()
 
 

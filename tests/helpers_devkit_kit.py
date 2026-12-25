@@ -65,6 +65,13 @@ def in_process(path: Path, *argv: str, env: dict[str, str], cwd: Path | None = N
     return subprocess.CompletedProcess([str(path), *argv], code or 0, *printed)
 
 
+def fast_clock(times: int) -> str:
+    """Python that runs the program named after it with a clock this many times faster, for its time limits."""
+    return ("import runpy, sys, time\nclock = time.monotonic\n"
+            f"time.monotonic = lambda: {times} * clock()\n"
+            "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
 def session(ctx, *, kubeconfig: bool = True) -> Path:
     root = ctx["tmp"] / "session"
     private = root / "private"
@@ -462,10 +469,27 @@ def _load_advisor():
 adv = _load_advisor()
 
 
+def read_tree(root: Path) -> list[tuple[str, int, bytes | None]]:
+    """The directories (without bytes) and files under root and their modes; where a file names root, it
+    says `@ROOT@`. A world of git repositories is made once per process and written for each test."""
+    here = os.path.realpath(root).encode()
+    return [(path.relative_to(root).as_posix(), path.stat().st_mode & 0o777,
+             None if path.is_dir() else path.read_bytes().replace(here, b"@ROOT@")) for path in sorted(root.rglob("*"))]
+
+
+def write_tree(root: Path, tree: list[tuple[str, int, bytes | None]]) -> None:
+    here = os.path.realpath(root).encode()
+    for name, mode, data in tree:
+        if data is None:
+            (root / name).mkdir()
+        else:
+            (root / name).write_bytes(data.replace(b"@ROOT@", here))
+        (root / name).chmod(mode)
+
+
 @functools.cache
-def _advisor_work() -> tuple[str, dict[str, bytes]]:
-    """(base commit, files): a repository and worker w-1's worktree, made by git once per process. The two
-    files that hold the absolute path of either say `@WORK@` for /work."""
+def _advisor_work() -> tuple[str, list[tuple[str, int, bytes | None]]]:
+    """(base commit, tree): a repository and worker w-1's worktree."""
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         repo = work / "repo"
@@ -478,10 +502,7 @@ def _advisor_work() -> tuple[str, dict[str, bytes]]:
                      ("config", "user.name", "T"), ("add", "-A"), ("commit", "-q", "-m", "base"),
                      ("worktree", "add", "-q", "-b", "agents/w-1", str(work / "agent-worktrees/w-1"), "HEAD")):
             _git(repo, *args)
-        here = os.path.realpath(folder).encode()
-        return _git(repo, "rev-parse", "HEAD"), {
-            path.relative_to(work).as_posix(): path.read_bytes().replace(here, b"@WORK@")
-            for path in work.rglob("*") if path.is_file()}
+        return _git(repo, "rev-parse", "HEAD"), read_tree(work)
 
 
 class AdvisorWorld:
@@ -493,11 +514,9 @@ class AdvisorWorld:
         self.work = tmp / "work"
         self.repo = self.work / "repo"
         self.wt = self.work / "agent-worktrees/w-1"
-        self.base, files = _advisor_work()
-        for name, data in files.items():
-            path = self.work / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data.replace(b"@WORK@", os.path.realpath(self.work).encode()))
+        self.base, tree = _advisor_work()
+        self.work.mkdir(parents=True)
+        write_tree(self.work, tree)
         briefs = self.work / "agent-worktrees/.briefs"
         briefs.mkdir()
         (briefs / "w-1.md").write_text("TASK BRIEF\n\n" + brief)
