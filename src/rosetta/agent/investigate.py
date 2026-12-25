@@ -88,8 +88,8 @@ from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TOOL
 from rosetta.agent.splunk_tool import SplunkOffer
-from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance
-from rosetta.agent.tools import TOOLS, Observation
+from rosetta.agent.tool_guidance import Guidance
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import Settings
 from rosetta.logs import error_type

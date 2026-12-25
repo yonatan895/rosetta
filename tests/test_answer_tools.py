@@ -5575,7 +5575,7 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
     (off, codes_off), (on, codes_on) = await sessions(False), await sessions(True)
     assert codes_off == codes_on == {code}
     assert on <= off <= 1
-    assert (on == 0) or code not in tool_guidance.UNSENT[tool]
+    assert (on == 0) or code not in TOOLS[tool].unsent
 
 
 async def test_a_name_in_a_text_of_the_agent_never_counts_as_named(monkeypatch: pytest.MonkeyPatch):

@@ -74,9 +74,9 @@ from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import SplunkOffer, template_named
-from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
+from rosetta.agent.tool_guidance import Guidance, SiteNote
 from rosetta.agent.tool_lines import ToolLines
-from rosetta.agent.tools import TOOLS, Observation
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
