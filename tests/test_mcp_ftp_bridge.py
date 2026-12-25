@@ -5879,7 +5879,7 @@ def test_auto_is_accepted_by_every_validator_and_never_rendered_as_a_name() -> N
         assert getattr(_config(**{field: "auto"}), field) == "auto"
         assert model_config.zos_name_form(site_key, "auto", member=member) == "auto"
     with pytest.raises(ValueError, match="must hold"):
-        _config(member_form="auto").wire_name("USER.JCL", "JOBCARD")
+        name_forms.render("auto", "USER.JCL", "JOBCARD")
 
 
 def test_site_probe_cli_refuses_a_library_or_prefix_it_cannot_list(monkeypatch, capsys) -> None:

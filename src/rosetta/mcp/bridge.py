@@ -75,7 +75,6 @@ from rosetta.mcp.name_forms import (
     MEMBER_FORM_ENV,
     NameForms,
     check_form,
-    render,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
 from rosetta.zos_names import (
@@ -570,11 +569,6 @@ class FTPConfig:
             return codecs.lookup(f"cp{int(number):03d}").name
         except LookupError:
             return "ascii"
-
-    def wire_name(self, dsn: str, member: str | None = None) -> str:
-        """A validated data set or member name in its configured fixed wire form (`auto` has no
-        single form: it raises; commands go through `name_forms`)."""
-        return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
 # One refused logon stops all further ones. A password that went out and whose answer was not recorded
