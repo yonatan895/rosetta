@@ -18,6 +18,8 @@ from collections.abc import Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from rosetta.zos_names import HEBREW_JOINERS
+
 if TYPE_CHECKING:
     from rosetta.config import Settings
 
@@ -39,7 +41,7 @@ DEFAULT_PREFIXES: tuple[str, ...] = (
     "וב", "ול", "ומ", "וש", "וכ", "שב", "של", "שמ", "כש", "מש",
 )
 # A prefix may also reach its word through a hyphen or a maqaf (ב-IEASYS00, ה־PTF).
-PREFIX_JOINERS = "-\u05be"
+PREFIX_JOINERS = HEBREW_JOINERS
 
 
 def parse_prefixes(text: str) -> tuple[str, ...]:

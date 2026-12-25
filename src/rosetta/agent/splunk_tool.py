@@ -39,8 +39,8 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
-    Read,
     Shortfall,
+    SourceRead,
     SourceResult,
     gateway_body,
     screened,
@@ -612,7 +612,7 @@ def template_named(name: object, offers: Sequence[SplunkOffer]) -> SmfOffer | Si
     return next((o for o in offers if isinstance(o, (SmfOffer, SiteOffer)) and o.name == name), None)
 
 
-def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> Read | None:
+def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> SourceRead | None:
     """The search of an offered template with exactly its parameters (`admits`), None for anything else.
     Nothing is trimmed, case-folded or repaired. Of a site template's search only the name and the window
     are shown, never a parameter value (ADR-0017 S13)."""
@@ -621,11 +621,11 @@ def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_:
         return None
     sent = {name: given[name] for name in offer.order if name in given}
     words = [offer.name, *(f"{name}={value}" for name, value in sent.items())]
-    return Read(TOOL, " ".join(words), {"template": offer.name, "parameters": sent},
+    return SourceRead(TOOL, " ".join(words), {"template": offer.name, "parameters": sent},
                 " ".join(words[:3] if isinstance(offer, SiteOffer) else words))
 
 
-def audit_name(read: Read) -> str:
+def audit_name(read: SourceRead) -> str:
     """The audit line's name of a search: an SMF template's name, a site template's name and
     window (ADR-0017 S13), what is shown of a general search."""
     smf = read.tool == TOOL and "earliest" not in read.sent["parameters"]
@@ -767,7 +767,7 @@ class SplunkObservation(SourceResult):
         }
 
 
-def _window(read: Read) -> tuple[int, str | None]:
+def _window(read: SourceRead) -> tuple[int, str | None]:
     """The window of a template's search, as an observation states it: an SMF template's days, or in words a
     site template's own."""
     given = read.sent["parameters"]
@@ -776,7 +776,7 @@ def _window(read: Read) -> tuple[int, str | None]:
     return given["days"], None
 
 
-def failed(read: Read, code: str, acquired_at: str | None = None) -> SplunkObservation:
+def failed(read: SourceRead, code: str, acquired_at: str | None = None) -> SplunkObservation:
     """The observation of a search that brought no rows: its fixed outcome for `code`."""
     outcome, known = stated(_OUTCOMES, code)
     days, window = _window(read)
@@ -788,7 +788,7 @@ def window_text(days: int) -> str:
     return "the last day" if days == 1 else f"the last {days} days"
 
 
-def cut_short(read: Read) -> SplunkObservation:
+def cut_short(read: SourceRead) -> SplunkObservation:
     """A search the stage stopped waiting for: `unavailable` (`timeout`), no rows."""
     from rosetta.agent import splunk_explore
 
@@ -810,7 +810,7 @@ def kept_rows(rows: Sequence[object]) -> list[str]:
 
 
 def observation_from_result(
-    read: Read, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
+    read: SourceRead, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
     """The observation of one gateway answer: its framed rows, capped at MAX_ROWS and MAX_BYTES,
     `truncated` when the gateway or the agent cut them or the search reached its row cap. Of a site

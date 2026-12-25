@@ -1,4 +1,4 @@
-"""Read-only site check of the z/OSMF connection (ADR-0012 as amended, proposed 2026-12-24).
+"""Read-only site check of the z/OSMF connection (ADR-0012 as amended, accepted 2026-12-25).
 
 It runs in the bridge pod with the bridge's configuration, client and count of logons: at most one logon,
 and none while logons are stopped. The receipt has booleans, counts, closed words and the numbers of an answer

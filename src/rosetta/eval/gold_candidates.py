@@ -776,7 +776,7 @@ def main(
         refuse_output(manifest_path(args.out))
         collection = args.collection
         if client is None or model is None or collection is None:
-            from rosetta.config import load_settings, qdrant_pool_limits
+            from rosetta.config import load_settings
 
             settings = load_settings()
             collection = collection or settings.qdrant_collection
@@ -785,14 +785,9 @@ def main(
         except DatasetError:
             raise Refused("venue") from None
         if client is None:
-            from qdrant_client import QdrantClient
+            from rosetta.qdrant_clients import new_qdrant_client
 
-            client = QdrantClient(
-                url=settings.qdrant_url,
-                api_key=settings.qdrant_api_key,
-                timeout=settings.qdrant_timeout_s,
-                limits=qdrant_pool_limits(settings.qdrant_url),
-            )
+            client = new_qdrant_client(settings)
         if model is None:
             from rosetta.agent.answer import HttpxLLMClient
 

@@ -192,7 +192,7 @@ from rosetta.agent.served_models import (
     require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
-from rosetta.agent.source_result import Read, utc_now
+from rosetta.agent.source_result import SourceRead, utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
@@ -271,6 +271,7 @@ from rosetta.ports import (
     ZoweMCP,
     maybe_await,
 )
+from rosetta.qdrant_clients import new_async_qdrant_client
 from rosetta.retrieve.name_sweep import scope_filter as sweep_scope
 from rosetta.retrieve.name_sweep import sweep as name_sweep
 from rosetta.retrieve.query import SearchHit, embedded_texts
@@ -1469,7 +1470,7 @@ async def _attach_tool_research(
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
 
-    async def read(asked: Read, step: int, timeout_s: float) -> Observation:
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         if (asked.tool not in catalogue or SOURCE_TOOLS.get(asked.tool) not in LIVE_SOURCES
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[asked.tool], tag)):
             raise RuntimeError("tool is not offered")
@@ -1479,7 +1480,7 @@ async def _attach_tool_research(
             listed(observation)
             return observation
 
-    async def _call(asked: Read, step: int, timeout_s: float) -> Observation:
+    async def _call(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         tool = asked.tool
         if SOURCE_TOOLS[tool] == "splunk":
             return await _splunk_search(request, asked, step, timeout_s, tag, investigation=start is not None)
@@ -1588,7 +1589,7 @@ async def _attach_tool_research(
 
 
 async def _splunk_search(
-    request: Request, asked: Read, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
+    request: Request, asked: SourceRead, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
 ) -> SplunkObservation:
     """One Splunk search of a tool-research turn (ADR-0017 D4): the checked template
     and parameters through the gateway as the agent's own caller, with the turn's audit tag.
@@ -1610,7 +1611,7 @@ async def _splunk_search(
 
 
 async def _gitlab_read(
-    request: Request, asked: Read, step: int, timeout_s: float, tag: str
+    request: Request, asked: SourceRead, step: int, timeout_s: float, tag: str
 ) -> GitLabObservation:
     """One GitLab read of a tool-research turn (ADR-0017 D4): the checked arguments
     through the gateway as the agent's own caller, with the turn's audit tag. The audit line
@@ -2069,20 +2070,16 @@ async def lifespan(_app: FastAPI):
             owned.push_async_callback(_stop_task, asyncio.create_task(_check_count_sources([*others.values()])))
 
         # No runtime class sniffing: a swapped test double is used as-is (sync via maybe_await).
-        import qdrant_client
-
         # Uncompressed: Qdrant sends a gzip response as a chunked body after headers (~40 ms
         # delayed-ACK stall). Own limits: idle connections expire before Qdrant closes them.
-        qdrant_client_inst = qdrant_client.AsyncQdrantClient(
-            url=settings.qdrant_url,
-            api_key=settings.qdrant_api_key,
-            timeout=settings.qdrant_timeout_s,
+        qdrant_client_inst = new_async_qdrant_client(
+            settings,
             limits=httpx2.Limits(
                 max_keepalive_connections=settings.http_max_keepalive_connections,
                 max_connections=settings.http_max_connections,
                 keepalive_expiry=QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
             ),
-            headers={"Accept-Encoding": "identity"},
+            uncompressed=True,
         )
         owned.push_async_callback(_close_client, qdrant_client_inst)
         qdrant = qdrant_client_inst

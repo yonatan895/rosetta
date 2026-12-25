@@ -1,7 +1,8 @@
 """The z/OS data set name grammar (ADR-0012 D1, D2), shared by the docs-path read target, the
 search's dotted-name phrase match (docs/retrieval.md#dotted-name-phrase) and the name sweep
-(docs/retrieval.md#name-sweep); and the batch job id grammar (ADR-0012 D2), shared by the bridge
-and the agent.
+(docs/retrieval.md#name-sweep); the batch job id grammar (ADR-0012 D2), shared by the bridge
+and the agent; and where Hebrew written onto a name ends (`names_apart`), for every reader of the
+names in a person's words.
 
 ASCII classes, no IGNORECASE, so a Unicode look-alike never folds into a name. Outside the
 extraction rules (ingest/rules_version.py): nothing stored is derived from it.
@@ -19,6 +20,48 @@ MVS_NAME_RE = re.compile(
     rf"({MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+)(\({MVS_MEMBER}\))?"
 )
 MVS_DSN_MAX = 44
+
+# Hebrew writes "in", "to", "from", "of", "the", "and" and "that" onto the next word, straight or with a
+# hyphen or a maqaf between, and an ending onto the word before it. A qualifier may hold a hyphen itself and
+# \b takes a Hebrew letter for a letter, so a reader of whole names would see another name there, or none.
+HEBREW_JOINERS = "-\N{HEBREW PUNCTUATION MAQAF}"
+_HEBREW = "[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]"
+_HEBREW_LETTER_RE = re.compile(_HEBREW)
+_HEBREW_RUN = rf"{_HEBREW}++(?:[{HEBREW_JOINERS}]++{_HEBREW}++)*+"
+_NAME_CHAR = "[A-Za-z0-9#$@]"
+# A quote around a name, also the two signs that a Hebrew keyboard has for ' and ".
+_QUOTE = "['\"`\N{HEBREW PUNCTUATION GERESH}\N{HEBREW PUNCTUATION GERSHAYIM}]"
+_PLAIN_QUOTES = str.maketrans("\N{HEBREW PUNCTUATION GERESH}\N{HEBREW PUNCTUATION GERSHAYIM}", "'\"")
+# Where the two touch: Hebrew that begins a word, up to the name, and a name, up to Hebrew that ends the word;
+# the group is what joins them. Hebrew inside a name, or behind a path, a value's sign or a system's colon,
+# belongs to what stands there: nothing is cut, and the word is no name, as before.
+_SEAM_RE = re.compile(
+    rf"(?<![{HEBREW_JOINERS}\w#$@.&%+)/\\=])(?<!{_NAME_CHAR}:){_HEBREW_RUN}([{HEBREW_JOINERS}]?)(?={_QUOTE}?{_NAME_CHAR})"
+    rf"|(?<=[A-Za-z0-9#$@)\]]){_QUOTE}?+([{HEBREW_JOINERS}]?+)"
+    rf"(?={_HEBREW_RUN}(?![{HEBREW_JOINERS}]*+(?:[\w#$@&(=/\\%*+]|[.:]{_NAME_CHAR})))"
+)
+
+
+def seam_parts(text: str) -> list[str]:
+    """The text cut where Hebrew and a name touch: the pieces at the even places, and at the odd ones what
+    joined them (a hyphen, a maqaf or nothing). Together they are the text."""
+    parts: list[str] = []
+    at = 0
+    for seam in _SEAM_RE.finditer(text):
+        start, end = seam.span(seam.lastindex or 0)
+        parts += [text[at:start], text[start:end]]
+        at = end
+    return [*parts, text[at:]]
+
+
+def names_apart(text: str) -> str:
+    """The text as a reader of names takes it: a blank wherever Hebrew touches a name, and ' and " for the
+    Hebrew signs of them. One without a Hebrew letter is returned as it is. For reading names only: never
+    shown, searched for or screened. It cuts and never joins, so a name in it stands in the text too."""
+    if text.isascii() or _HEBREW_LETTER_RE.search(text) is None:
+        return text
+    return " ".join(seam_parts(text)[::2]).translate(_PLAIN_QUOTES)
+
 
 # The name of a z/OS system, and what a site with several puts before each z/OS target it reads
 # (docs/agent.md#several-zos-systems): `SYSA:OPS.PROCLIB(PAYJOB)`. No data set name, pattern or job id

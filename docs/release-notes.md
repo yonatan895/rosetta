@@ -4281,7 +4281,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job (proposed 2026-12-24)
+## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job
 
 For sites with tool research or investigations on. No key is added.
 
@@ -4391,5 +4391,45 @@ No key is added and no default changes. You do nothing, but for the first point 
   "Differences between" and "vs." are read as a comparison, as "difference between" was.
 - **Dashboard.** A library read without a member counts as `empty`, no longer as `unavailable`.
 - **Tools for operators.** The Argo CD helpers run with Python 3.9. The rank sweep prints its comparison although one question always fails.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A tool makes the documents of approved scripts (proposed 2026-12-25)
+
+`python3 -m rosetta.tools.approved_scripts` makes the documents for the `scripts-` folders from your members; you write a title and a purpose
+for each ([steps](install_and_ops.md#approved-scripts)). It says `ready` or what to do, and points at lines that may show a user id or a
+password. It does not find every one: read each member first.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A name after a Hebrew prefix is read as a name (proposed 2026-12-25)
+
+- A Hebrew prefix may touch a data set, job, system, message or book number, or stand before it with a hyphen or a maqaf:
+  `ב-PROD.X.JCL(ABC)` reads `PROD.X.JCL(ABC)`. Such a read was refused. A name that stands in no text still is.
+- You do nothing. English is read as before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
+
+- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- A deletion can be answered with "was asked for": then ask again.
+- With FTP nothing changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 OpenObserve is open to its own namespace only (proposed 2026-12-25)
+
+Pods of other namespaces no longer reach OpenObserve on port 5080. Traces, metrics, the dashboard and the console through
+`port-forward` work as before, and no pod restarts. For a sender in another namespace, add a policy of your own: policies add
+up. `AGENT_NETWORK_POLICY=false` lifts the rule. [Going back](install_and_ops.md#going-back) as usual.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A command that cannot reach Qdrant keeps its own exit code (proposed 2026-12-25)
+
+When Qdrant is away, a short command such as the listing of generations could rarely end with exit code 134 instead of its own, or
+with a library's warning behind its message. It now keeps both. The library's version warnings no longer appear: a release brings
+client and server together, and deploy checks the image.
 
 Nothing is removed from the extension surface.
