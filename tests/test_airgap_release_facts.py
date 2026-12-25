@@ -14,15 +14,14 @@ import pytest
 from scripts.airgap import release_facts
 from scripts.gap import release
 
-from tests.helpers_airgap import REPO, gap_release_key, sign_sums
-from tests.helpers_task_artifact import task_manifest
-from tests.test_airgap_bootstrap_sh import (  # noqa: F401  (bundle_dir is a fixture)
+from tests.helpers_airgap import REPO, sign_sums
+from tests.test_airgap_bootstrap_sh import (  # noqa: F401  (bundle is a fixture)
     _anchors,
     _bootstrap,
     _offline_env,
     _repack,
     _resign,
-    bundle_dir,
+    bundle,
 )
 
 READER = REPO / "scripts" / "airgap" / "release_facts.py"
@@ -176,7 +175,10 @@ SUMS = [
     ("name-with-a-slash", lambda text: text.replace("  repo.bundle\n", "  ./repo.bundle\n"), "refuse", "sums-line"),
     ("member-missing", lambda text: re.sub(r"(?m)^.{64}  THIRD-PARTY-NOTICES\.txt\n", "", text), "refuse",
      "members"),
+    ("reference-docs-missing", lambda text: re.sub(r"(?m)^.{64}  reference-docs\.tar\.gz\n", "", text), "refuse",
+     "members"),
     ("member-not-of-a-bundle", lambda text: text + "0" * 64 + "  injected\n", "refuse", "members"),
+    ("retired-sidecar-member", lambda text: text + "0" * 64 + f"  {RETIRED}\n", "refuse", "members"),
     ("another-commit's-image", lambda text: text + "0" * 64 + "  app-agent-" + "f" * 40 + ".tar\n", "refuse",
      "members"),
     ("empty", lambda text: "", "refuse", "members"),
@@ -220,12 +222,12 @@ def test_reader_verdict_on_each_checksum_list_form(name, change, verdict, reason
 
 # --- bootstrap.sh, the one other reading -------------------------------------------------------
 
-def _both_verdicts(bundle, verdict, line):
+def _both_verdicts(bundle, verdict, line):  # noqa: F811
     """Run bootstrap.sh with both anchors set (it reads the origin only then) and ask the reader
     about the same two files."""
     manifest = (bundle / "MANIFEST.txt").read_bytes().decode("utf-8", "surrogateescape")
     sums = (bundle / "SHA256SUMS").read_bytes().decode("utf-8", "surrogateescape")
-    ran = _bootstrap(bundle, {**_offline_env(bundle), **_anchors(bundle)})
+    ran = _bootstrap(bundle, {**_offline_env(bundle), **_anchors()})
     workspace = bundle / "operator workspace"
     if verdict == "accept":
         assert ran.returncode == 0, ran.stdout + ran.stderr
@@ -239,23 +241,26 @@ def _both_verdicts(bundle, verdict, line):
 
 
 @pytest.mark.parametrize(("template", "signer", "verdict", "reason", "line"), MANIFEST_FORMS)
-def test_bootstrap_and_the_reader_agree_on_each_manifest_form(bundle_dir, template, signer, verdict, reason, line):  # noqa: F811
-    head = (bundle_dir / "MANIFEST.txt").read_text().split()[1]
-    _repack(bundle_dir, origin=signer, key=gap_release_key() if signer == "gap" else None)
-    (bundle_dir / "MANIFEST.txt").write_bytes(_manifest(template, head, task_manifest()).encode())
-    _resign(bundle_dir)
-    _both_verdicts(bundle_dir, verdict, line)
+def test_bootstrap_and_the_reader_agree_on_each_manifest_form(bundle, template, signer, verdict, reason, line):  # noqa: F811
+    lines = (bundle / "MANIFEST.txt").read_text().splitlines(keepends=True)
+    head, task = lines[0].split()[1], "".join(line for line in lines if line.startswith("task_"))
+    _repack(bundle, signer, signer)
+    (bundle / "MANIFEST.txt").write_bytes(_manifest(template, head, task).encode())
+    _resign(bundle)
+    _both_verdicts(bundle, verdict, line)
 
 
 @pytest.mark.parametrize(("name", "change", "verdict", "reason"), SUMS_FORMS)
-def test_bootstrap_and_the_reader_agree_on_each_checksum_list_form(bundle_dir, name, change, verdict, reason):  # noqa: F811
-    listed = bundle_dir / "SHA256SUMS"
+def test_bootstrap_and_the_reader_agree_on_each_checksum_list_form(bundle, name, change, verdict, reason):  # noqa: F811
+    listed = bundle / "SHA256SUMS"
     valid = listed.read_bytes().decode("latin-1")
     changed = change(valid)
     assert (changed == valid) == (name in UNCHANGED)
     listed.write_bytes(changed.encode("latin-1"))
-    sign_sums(bundle_dir)
-    _both_verdicts(bundle_dir, verdict, BAD_LIST)
+    if RETIRED in changed:  # as delivered: bootstrap.sh looks which optional images are there
+        (bundle / RETIRED).write_bytes(b"image")
+    sign_sums(bundle)
+    _both_verdicts(bundle, verdict, BAD_LIST)
 
 
 # --- the reader's answers ----------------------------------------------------------------------
@@ -478,19 +483,19 @@ def test_no_checksum_question_is_answered_when_the_list_holds_such_a_character()
         hashlib.sha256(b"repo.bundle").hexdigest())
 
 
-def test_bootstrap_refuses_each_such_character_in_a_manifest_line(bundle_dir):  # noqa: F811
+def test_bootstrap_refuses_each_such_character_in_a_manifest_line(bundle):  # noqa: F811
     """bootstrap.sh states the set on bytes. Each character in its UTF-8 form inside a value, and
     some inside a key, gets the refusal the reader gives; the neighbours of the set and bytes that
     are no UTF-8 are accepted by both."""
-    env = {**_offline_env(bundle_dir), **_anchors(bundle_dir)}
-    manifest, workspace = bundle_dir / "MANIFEST.txt", bundle_dir / "operator workspace"
+    env = {**_offline_env(bundle), **_anchors()}
+    manifest, workspace = bundle / "MANIFEST.txt", bundle / "operator workspace"
     valid = manifest.read_bytes()
-    sums = (bundle_dir / "SHA256SUMS").read_text()
+    sums = (bundle / "SHA256SUMS").read_text()
 
     def both(added):
         manifest.write_bytes(valid + added)
-        _resign(bundle_dir)
-        return (_bootstrap(bundle_dir, env),
+        _resign(bundle)
+        return (_bootstrap(bundle, env),
                 _first_refusal((valid + added).decode("utf-8", "surrogateescape"), sums))
 
     lines = [f"note: a{char}b\n" for char in NOT_IN_A_LINE]
