@@ -259,7 +259,7 @@ def applied_differences(document: object, namespace: str) -> tuple[list[str], li
         recorded = json.loads((meta.get("annotations") or {})["kubectl.kubernetes.io/last-applied-configuration"])
         found, counts = template_differences(_pod_spec(recorded), _pod_spec(item))
         paths += [f"{shown(str(meta.get('name')))}: {path}" for path in found]
-        totals = [a + b for a, b in zip(totals, (1, *counts), strict=True)]
+        totals = [a + b for a, b in zip(totals, (1, *counts))]  # noqa: B905  (Python 3.9 hosts)
     if not totals[0]:
         raise Unreadable(NOT_APPLIED)
     return paths, totals
