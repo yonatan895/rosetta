@@ -128,7 +128,7 @@ def _hlasm_comment(text: str, column: int) -> list[str]:
 def _shorter(line: str) -> list[str]:
     """A line of comment that ends before column 72: the border of a box moves to the left, words go to a
     line below."""
-    if not line[_LAST - 1:].strip(_BORDER):
+    if not line[_LAST - 1:].strip(_BORDER) or not line[_LAST - 2:].strip(" X"):  # or the mark of a statement that was put out
         return [line[:_LAST - 1] + line[-1]]
     mark = ".*" if line.startswith(".*") else "*"
     text = line[len(mark):].rstrip(_BORDER) if line.endswith(" *") else line[len(mark):]
