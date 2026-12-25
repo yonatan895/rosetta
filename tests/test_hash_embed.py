@@ -89,14 +89,15 @@ def bm25(monkeypatch):
     return model
 
 
-def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder(bm25):
+def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder(bm25, monkeypatch):
     """With the document encoder a term repeated in a question would be weighted like a document's."""
     embedder, text, prepared = VllmEmbedder(_settings()), "IEFBR14 abend IEFBR14 abend IF NOT", "IEFBR14 abend IEFBR14 abend IF_ NOT_"
     [(indices, weights)] = embedder.sparse([text])
     [query] = embedder.sparse_query([text])
     assert weights == [0.25] * 4 and query == (indices, [1.0] * 4) and all(type(v) is float for v in query[1])
     assert bm25.read == [("embed", prepared), ("query_embed", prepared)]  # one word rule on both sides
-    assert embedder.sparse_query([]) == [] and len(bm25.read) == 2
+    monkeypatch.setattr(embed_mod, "_bm25_model", None)  # nothing to encode asks for no encoder
+    assert embedder.sparse([]) == embedder.sparse_query([]) == []
 
 
 def test_a_headings_words_are_prepared_like_the_words_of_the_passage_that_carries_them(bm25, monkeypatch):

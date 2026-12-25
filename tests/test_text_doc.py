@@ -178,9 +178,10 @@ def test_the_title_is_the_leading_h1_or_else_the_document_id(tmp_path, source, t
     ("source", "headings"),
     [
         ("preamble line\n\n## A\n\nbody a\n", ["SITE-PRE-1", "A"]),
+        ("# T\n\npreamble line\n\n## A\n\nbody a\n", ["T", "A"]),
         ("preamble line\n\n# T\n\n## A\n\nbody a\n", ["T", "A"]),
     ],
-    ids=["no-title", "before-the-title"],
+    ids=["no-title", "after-the-title", "before-the-title"],
 )
 def test_text_before_the_first_section_is_kept(tmp_path, source, headings):
     chunks = _chunks(_write(tmp_path, "SITE-PRE-1.md", source))
@@ -198,12 +199,13 @@ def test_plain_text_has_no_structure_one_page_and_its_id_as_title(tmp_path):
     assert [(c.heading_path, c.page_start) for c in _chunks(path)] == [("SITE-ESTATE-DASD-1", 0)]
 
 
-def test_a_message_id_never_runs_on_past_its_own_chunk(tmp_path):
+@pytest.mark.parametrize("name", ["site-messages.txt", "site-messages.md"])
+def test_a_message_id_never_runs_on_past_its_own_chunk(tmp_path, name):
     """Nothing in a text document says where a list of entries ends, so a later chunk carries only
     the identifiers its own text or heading names."""
     lines = "\n".join(f"The invented widget checks step {i} of the start and records it." for i in range(90))
     entries = "".join(f"WID{n}I WIDGET FULL\nExplanation: {lines}\nOperator response: Reply {n}.\n\n" for n in (100, 200, 300))
-    chunks = _chunks(_write(tmp_path, "site-messages.md", f"# Site messages\n\n## Messages of the site\n\n{entries}"))
+    chunks = _chunks(_write(tmp_path, name, f"# Site messages\n\n## Messages of the site\n\n{entries}"))
     assert len(chunks) > 6
     assert all(chunk.message_ids == find_message_ids(chunk.text) for chunk in chunks)
 
@@ -412,9 +414,11 @@ def test_a_byte_order_mark_is_not_text(tmp_path):
     assert (text.parsed.title, text.page_texts) == (TITLE, (f"{TITLE}\n\nbody",))
 
 
-def test_bytes_that_are_not_utf8_are_refused_with_one_fixed_message(tmp_path):
+@pytest.mark.parametrize("raw", [TITLE.encode("cp1255"), TITLE.encode("utf-16"), TITLE.encode("utf-8")[:-1], b"ok \xff\xfe"],
+                         ids=["windows-1255", "utf-16", "cut-sequence", "stray-bytes"])
+def test_bytes_that_are_not_utf8_are_refused_with_one_fixed_message(tmp_path, raw):
     path = tmp_path / "SITE-ENC-1.md"
-    path.write_bytes(TITLE.encode("cp1255"))
+    path.write_bytes(raw)
     with pytest.raises(TextDocumentNotUtf8) as refused:
         read_text_document(path)
     assert str(refused.value) == "text_not_utf8: text document is not valid UTF-8; document refused"
@@ -657,7 +661,7 @@ def test_chrome_stripping_would_delete_source_lines_so_text_pages_skip_it(tmp_pa
     assert [str(n) for n in range(1, 10) if stored.count(str(n)) != 1] == []
 
 
-@pytest.mark.parametrize("name", ["Contents", "Appendix A. Notices"])  # a name of its own, and an ending
+@pytest.mark.parametrize("name", ["Contents", "Tables", "Figures", "Summary of changes", "Appendix A. Notices", "Index", "Copyright"])
 def test_a_heading_the_outline_rules_skip_by_name_is_refused_not_dropped(tmp_path, name):
     source = f"# Runbook\n\n## {name}\n\nKEEP-THIS-LINE-1\n\n## Restart\n\nstep\n\n### {name}\n\nKEEP-THIS-LINE-2\n"
     path = _write(tmp_path, "SITE-RUNBOOK-2.md", source)
@@ -774,9 +778,10 @@ def test_a_heading_without_text_lifts_the_first_passage_below_it_only_with_the_k
 @pytest.mark.parametrize(
     ("name", "refused"),
     [
-        ("site_notes.v2.txt", False), ("S" + "-A" * 49 + "B.md", False), ("S" + "-A" * 50 + ".md", True),
-        ("README.md", True), ("SITE-נוהל.md", True), ("SITE--NOHAL.md", True), ("SITE-1-.md", True),
-        ("SITE-SA22-7592.md", True),
+        ("SITE-NOHAL-1.md", False), ("site_notes.v2.txt", False), ("A-1.md", False), ("S" + "-A" * 49 + "B.md", False),
+        ("README.md", True), ("notes.txt", True), ("נוהל-גיבוי.md", True), ("SITE-נוהל.md", True), ("SITE-café.md", True),
+        ("SITE NOHAL.md", True), ("SITE--NOHAL.md", True), ("-SITE-1.md", True), ("SITE-1-.md", True),
+        ("SA22-7592-05.md", True), ("SITE-SA22-7592.md", True), ("S" + "-A" * 50 + ".md", True),
     ],
 )
 def test_a_text_document_whose_stem_cannot_be_cited_is_refused_before_it_is_read(tmp_path, monkeypatch, name, refused):

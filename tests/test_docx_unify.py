@@ -465,7 +465,7 @@ def test_every_header_field_value_comes_back_as_it_was_given(tmp_path: Path) -> 
     """Read back by the reader, or refused with a fixed message: never written differently."""
     doc = extracted(tmp_path, p(r("Tk Backup"), _TITLE) + p(r("Tk body")))
     names = ("area", "audience", "owner", "english_title", "english_summary")
-    for values in (_VALUES, ["Tk  ops"] * 5):
+    for values in (*(_VALUES[k:] + _VALUES[:k] for k in range(5)), ["Tk  ops"] * 5):
         for name, value in zip(names, values, strict=True):
             unified.check_field(name, value)
         fields = _header(rendered(doc, by_person(doc, "TITLE", "TEXT"), **dict(zip(names, values, strict=True)))[0])
@@ -598,8 +598,10 @@ def test_the_check_names_missing_and_extra_words_by_line_number_only(tmp_path: P
 @pytest.mark.parametrize(("source", "edited"), [
     ("Edit SYS1.PARMLIB(IEASYS00) first", "Edit SYS1.PARMLIB(IEASYS01) first"),
     ("Edit SYS1.PARMLIB(IEASYS00) first", "Edit SYS1.PARMLIB.IEASYS00 first"),
+    ("Expect RC=0 from the step", "Expect RC=4 from the step"),
     ("Expect RC=0 from the step", "Expect RC==0 from the step"),
     ("Run S HALDEN,PARM='X' now", "Run S HALDEN,PARM='Y' now"),
+    ("Run S HALDEN,PARM='X' now", "Run S HALDEN.PARM='X' now"),
 ])
 def test_a_changed_dataset_member_or_operand_fails_the_check(tmp_path: Path, source: str, edited: str) -> None:
     doc = extracted(tmp_path, p(r(source)))
@@ -736,9 +738,12 @@ _TAB = "<w:r><w:tab/></w:r>"
 _TYPINGS = {  # how an author types a sample, and the lines laid out
     "a paragraph per card": (ps(*_CARDS), _CARDS),
     "line breaks": (p(_BR.join(r(escape(c)) for c in _CARDS)), _CARDS),
+    "a table cell": (table([[ps(*_CARDS)]], borders=False), _CARDS),
     "a table cell beside a note": (table([[ps(*_CARDS), ps("Tk note")]], borders=False), _CARDS),
     "a text box": (p(r("Tk anchor") + textbox(ps(*_CARDS))), _CARDS),
     "tabs": ("".join(p(_TAB.join(r(escape(x)) for x in re.split(" {2,}", c))) for c in _CARDS), [re.sub(" {2,}", "\t", c) for c in _CARDS]),
+    "a font of equal widths": ("".join(p(r(escape(c), '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>')) for c in _CARDS), _CARDS),
+    "an indented card in prose": (ps("Tk then type the card", _CARDS[5], "Tk and save"), ["Tk then type the card", _CARDS[5]]),
 }
 
 
