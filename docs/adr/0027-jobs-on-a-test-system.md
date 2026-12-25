@@ -3,7 +3,7 @@
 - **Status:** accepted by the maintainer 2026-12-25, with every text that a person reads. The tests by hand
   on a z/OS system are still to come. Built and off: without a `jobs` block in the
   systems file nothing loads `src/rosetta/zos_jobs/`, and every rendered object, prompt and answer is as before.
-  [Jobs over z/OSMF](#amendment-proposed-2026-12-25-jobs-over-zosmf) are proposed, not accepted yet.
+  [Jobs over z/OSMF](#amendment-accepted-2026-12-25-jobs-over-zosmf) were accepted on the same day.
   Amended since the first draft: the JOB statement is the site's text, results can be read from the spool, a
   disassembled source needs a proof that it is whole (decisions 6 to 10); the order in the chat (decisions 11 to 15). Decided by the
   maintainer on 2026-12-25: whoever may order jobs on a system sees the results of everybody there.
@@ -143,7 +143,7 @@
     - Not built: any such client, or a switch for one.
     - Reads have the same seam in `mcp/backend.py`.
 
-    ([Amended](#amendment-proposed-2026-12-25-jobs-over-zosmf), proposed 2026-12-25: z/OSMF is the second one.)
+    ([Amended](#amendment-accepted-2026-12-25-jobs-over-zosmf), accepted 2026-12-25: z/OSMF is the second one.)
 
 ## What rests on the site's profile alone
 
@@ -198,9 +198,9 @@ exact form of the messages in the log. The self-test is there to find the first 
 - **Lists of permitted libraries here.** Two places that decide would conflict; decision 1.
 - **C as a third template.** It needs records of variable length and a rule for `#include`: more than a template.
 
-## Amendment (proposed 2026-12-25): jobs over z/OSMF
+## Amendment (accepted 2026-12-25): jobs over z/OSMF
 
-- **Status:** proposed, pending the maintainer. Built and off: it needs `connection: zosmf` and an enabled `jobs` block in one entry, which were refused together before. It has never run against a real z/OSMF, only
+- **Status:** accepted by the maintainer 2026-12-25. Built and off: it needs `connection: zosmf` and an enabled `jobs` block in one entry, which were refused together before. It has never run against a real z/OSMF, only
   against a stand-in written from IBM's books.
 - **Decision.**
   1. **A second implementation of the connection,** with the client, the token and the count of refused logons of the [reads](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf): one refused logon stops both.
