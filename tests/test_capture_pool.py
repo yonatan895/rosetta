@@ -2,8 +2,9 @@
 ``record_to_rows`` rows must carry the exact shapes ``replay_pool`` requires.
 """
 
+import hashlib
 import json
-from datetime import UTC
+import time
 
 import pytest
 from scripts.capture_pool import (
@@ -17,6 +18,7 @@ from scripts.capture_pool import (
 )
 
 from tests.conftest import FakeEmbedder, FakeQdrant, MockReranker
+from tests.helpers_eval_local import EvalRepo
 from tests.helpers_eval_local import eval_settings as _settings
 from tests.helpers_eval_local import point as _spoint
 
@@ -249,22 +251,31 @@ def test_capture_cli_refuses_out_of_range_depth(tmp_path, depth):
 
 
 @pytest.fixture
-def in_process_capture(tmp_path, monkeypatch):
-    """Run the real ``main`` with the shared Qdrant/embedder fakes, no Task or venv."""
-    import json
-
+def stores(monkeypatch):
+    """The stores that a run opened. Only the settings, the store and the embedder are fakes."""
     import qdrant_client
 
     from rosetta import config
     from rosetta.ingest import embed
 
+    opened = []
+    point = _spoint("synthetic-id", "original-doc", page_label="7", chunk_type="prose", text="PRIVATE-TEXT-SENTINEL")
+
+    def store(**kwargs):
+        opened.append(kwargs)
+        return FakeQdrant(dense=[point], sparse=[point])
+
+    monkeypatch.setattr(config, "load_settings", lambda: _settings(rerank_enabled=False))
+    monkeypatch.setattr(qdrant_client, "QdrantClient", store)
+    monkeypatch.setattr(embed, "build_embedder", lambda settings: FakeEmbedder())
+    return opened
+
+
+@pytest.fixture
+def in_process_capture(tmp_path, monkeypatch, stores):
+    """Run the real ``main`` with the shared Qdrant/embedder fakes, without Task."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("VENUE", "dev")
-    monkeypatch.setattr(config, "load_settings", lambda: _settings(_env_file=None, rerank_enabled=False))
-    monkeypatch.setattr(
-        qdrant_client, "QdrantClient",
-        lambda **kwargs: FakeQdrant(dense=[_cpoint("p1", "D1", "1", "prose")], sparse=[]))
-    monkeypatch.setattr(embed, "build_embedder", lambda settings: FakeEmbedder())
     golden = tmp_path / "golden.jsonl"
     golden.write_text("\n".join([
         json.dumps({"query": "first question"}), "  ",
@@ -274,8 +285,6 @@ def in_process_capture(tmp_path, monkeypatch):
 
 
 def test_capture_bundle_dir_defaults_golden_and_output_name_and_honors_max_queries(in_process_capture, monkeypatch, capsys):
-    import json
-
     from scripts import capture_pool
 
     root, golden = in_process_capture
@@ -291,8 +300,6 @@ def test_capture_bundle_dir_defaults_golden_and_output_name_and_honors_max_queri
 
 def test_capture_records_failed_query_as_error_row_exits_nonzero_and_next_run_succeeds(
         in_process_capture, monkeypatch, capsys):
-    import json
-
     from scripts import capture_pool
 
     root, golden = in_process_capture
@@ -317,61 +324,15 @@ def test_capture_records_failed_query_as_error_row_exits_nonzero_and_next_run_su
 
 
 @pytest.fixture
-def capture_workspace(tmp_path):
-    """Actual Task/CLI/capture serializer, with shared runtime client fakes."""
-    import json
-    import os
-    import subprocess
-    import sys
-
-    from tests.helpers_eval_local import REPO_ROOT as repo
-    from tests.helpers_eval_local import task_workspace
-
-    task = task_workspace(tmp_path, "capture_pool.py")
-    launcher = tmp_path / ".venv/bin/python"
-    launcher.write_text(f"#!{sys.executable}\n" + f"repo = {str(repo)!r}\n" + '''
-import importlib.util, json, sys
-from pathlib import Path
-sys.path[:0] = [str(Path(repo) / 'src'), repo]
-from rosetta import config
-from rosetta.ingest import embed
-from tests.fakes import QdrantFake, EmbedderFake, make_point
-import qdrant_client
-
-def settings():
-    return config.Settings(_env_file=None, qdrant_collection='synthetic', dense_dim=3, rerank_enabled=False)
-config.load_settings = settings
-point = make_point('synthetic-id').model_copy(update={'payload': {
-    'doc_id': 'original-doc', 'page_label': '7', 'chunk_type': 'prose',
-    'text': 'PRIVATE-TEXT-SENTINEL', 'heading_path': 'Example', 'message_ids': []}})
-def client(**kwargs):
-    Path('client-started').write_text('yes')
-    return QdrantFake(dense=[point], sparse=[point])
-qdrant_client.QdrantClient = client
-embed.build_embedder = lambda settings: EmbedderFake()
-spec = importlib.util.spec_from_file_location('actual_capture_cli', sys.argv[1])
-cli = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(cli)
-raise SystemExit(cli.main(sys.argv[2:]))
-''')
-    launcher.chmod(0o755)
+def capture_repo(tmp_path, stores):
+    """Actual Task, command line and serializer."""
     (tmp_path / "evals").mkdir()
     (tmp_path / "evals/golden.jsonl").write_text(json.dumps({"query": "Original default question"}) + "\n")
     (tmp_path / "custom אב;$(touch SENTINEL).jsonl").write_text(json.dumps({"query": "Original override question אב;$(touch SENTINEL)"}) + "\n")
-    def run(*args, direct=False, ambient=None):
-        command = ([str(launcher), "scripts/capture_pool.py"] if direct else
-                   [task, "--taskfile", str(tmp_path / "Taskfile.yml"), "eval:capture-pool"])
-        return subprocess.run([*command, *args], cwd=tmp_path,
-            env={"PATH": os.defpath, "HOME": str(tmp_path), "TZ": "UTC", **(ambient or {})},
-            capture_output=True, text=True, timeout=30, check=False)
-    return tmp_path, run
+    return EvalRepo(tmp_path, "capture_pool.py")
 
 
 def _assert_capture(path, query):
-    import json
-
-    from scripts.capture_pool import replay_pool
-
     content = path.read_text()
     records = [json.loads(line) for line in content.splitlines()]
     assert len(records) == 1
@@ -391,66 +352,61 @@ def _assert_capture(path, query):
     (["GOLDEN=custom אב;$(touch SENTINEL).jsonl", "OUT=chosen אב;$(touch SENTINEL).jsonl"],
      {"GOLDEN": "missing.jsonl", "OUT": "wrong.jsonl"}, True),
 ])
-def test_task_capture_defaults_and_overrides(capture_workspace, args, ambient, override):
-    from datetime import datetime
-
-    root, run = capture_workspace
-    before = datetime.now(UTC).strftime("%Y%m%d")
+def test_task_capture_defaults_and_overrides(capture_repo, args, ambient, override):
+    root, before = capture_repo.root, time.strftime("%Y%m%d")
     bundle = "bundle אב;$(touch SENTINEL)"
-    proc = run(*args, f"BUNDLE_DIR={bundle}", ambient=ambient)
+    proc = capture_repo.task("capture-pool", *args, f"BUNDLE_DIR={bundle}", ambient=ambient)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     if override:
         output = root / "chosen אב;$(touch SENTINEL).jsonl"
     else:
-        outputs = list((root / bundle).glob("pools-*.jsonl"))
-        assert len(outputs) == 1
-        output = outputs[0]
-        after = datetime.now(UTC).strftime("%Y%m%d")
-        assert output.name in {f"pools-{day}.jsonl" for day in (before, after)}
+        output, = (root / bundle).glob("pools-*.jsonl")
+        assert output.name in {f"pools-{day}.jsonl" for day in (before, time.strftime("%Y%m%d"))}
     _assert_capture(output, "Original override question אב;$(touch SENTINEL)" if override else "Original default question")
     assert not (root / "wrong.jsonl").exists()
     assert not (root / "SENTINEL").exists()
 
 
-def test_task_capture_holdout_refusal_and_recovery(capture_workspace):
-    import hashlib
-    import json
-
-    root, run = capture_workspace
+def test_task_capture_holdout_refusal_and_recovery(capture_repo, stores):
+    root = capture_repo.root
     holdout = root / "evals/holdout.jsonl"
     original = (json.dumps({"query": "Original protected question"}) + "\n").encode()
     holdout.write_bytes(original)
-    pin = holdout.with_suffix(".jsonl.sha256")
-    pin.write_text(hashlib.sha256(original).hexdigest() + "  holdout.jsonl\n")
-    args = ["GOLDEN=evals/holdout.jsonl", "OUT=capture.jsonl"]
-    good = run(*args, "VENUE=rc")
-    assert good.returncode == 0, good.stderr
+    holdout.with_suffix(".jsonl.sha256").write_text(hashlib.sha256(original).hexdigest() + "  holdout.jsonl\n")
     output = root / "capture.jsonl"
+
+    def run(venue):
+        stores.clear()
+        return capture_repo.task("capture-pool", "GOLDEN=evals/holdout.jsonl", "OUT=capture.jsonl", f"VENUE={venue}")
+
+    good = run("rc")
+    assert good.returncode == 0, good.stderr
+    assert stores
     _assert_capture(output, "Original protected question")
     good_bytes = output.read_bytes()
-    for venue, content in (("dev", original), ("rc", b"broken, not JSON")):
-        (root / "client-started").unlink()
+    for venue, content in (("dev", original), ("rc", original * 2)):  # rows that read well, but not the pinned ones
         holdout.write_bytes(content)
-        bad = run(*args, f"VENUE={venue}")
-        assert bad.returncode != 0
-        assert not (root / "client-started").exists()
+        assert run(venue).returncode != 0
+        assert not stores
         assert output.read_bytes() == good_bytes
         holdout.write_bytes(original)
-        recovered = run(*args, "VENUE=rc")
+        recovered = run("rc")
         assert recovered.returncode == 0, recovered.stderr
         _assert_capture(output, "Original protected question")
 
 
-def test_capture_explicit_cli_and_empty_inputs(capture_workspace):
-    root, run = capture_workspace
-    proc = run("--golden", "evals/golden.jsonl", "--out", "explicit.jsonl", direct=True)
+def test_capture_explicit_cli_and_empty_inputs(capture_repo):
+    def cli(*args):
+        return capture_repo.python("scripts/capture_pool.py", *args)
+
+    proc = cli("--golden", "evals/golden.jsonl", "--out", "explicit.jsonl")
     assert proc.returncode == 0, proc.stderr
-    _assert_capture(root / "explicit.jsonl", "Original default question")
+    _assert_capture(capture_repo.root / "explicit.jsonl", "Original default question")
     for args in ([], ["--golden", "evals/golden.jsonl"], ["--out", "explicit.jsonl"],
                  ["--golden", "", "--out", "explicit.jsonl"],
                  ["--golden", "evals/golden.jsonl", "--out", ""]):
-        assert run(*args, direct=True).returncode != 0
-    assert run("BUNDLE_DIR=").returncode != 0
+        assert cli(*args).returncode != 0
+    assert capture_repo.task("capture-pool", "BUNDLE_DIR=").returncode != 0
 
 
 def test_capture_retry_records_the_pool_search_prefetches():
@@ -545,17 +501,13 @@ def _generated_golden(path):
 
 
 def test_capture_of_a_generated_set_refuses_a_pool_path_inside_a_git_work_tree(
-        in_process_capture, monkeypatch, capsys):
+        in_process_capture, stores, monkeypatch, capsys):
     """Pools hold every query's text, so a generated set's pool is private:
     refused inside a work tree before any client starts, and never an overwrite."""
-    import qdrant_client
-
     from rosetta.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
 
     root, _ = in_process_capture
     golden = _generated_golden(root / "promoted.jsonl")
-    started: list[dict] = []
-    monkeypatch.setattr(qdrant_client, "QdrantClient", lambda **kw: started.append(kw))
     checkout = root / "checkout"
     (checkout / ".git").mkdir(parents=True)
     in_tree = checkout / "pools.jsonl"
@@ -577,7 +529,7 @@ def test_capture_of_a_generated_set_refuses_a_pool_path_inside_a_git_work_tree(
     assert "first question" not in captured.out + captured.err
     assert not in_tree.exists() and not (checkout / "bundle").exists()
     assert existing.read_text(encoding="utf-8") == "earlier\n"
-    assert started == []
+    assert stores == []
 
 
 def test_capture_of_a_generated_set_writes_a_new_private_pool_and_hand_written_sets_are_unchanged(

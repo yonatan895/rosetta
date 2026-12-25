@@ -1422,6 +1422,10 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `splunk_explore` | one general search over the site's Splunk catalogue | a request made of checked parts |
 | `read_file` | one file of a GitLab project | `project`, `file_path`, optionally `ref` |
 | `read_job_log` | the end of one GitLab job's log | `project`, `job_id` |
+| `search_code` (proposed) | the places in the files of one GitLab project that hold a text | `project`, `query`, optionally `ref`, `start` |
+| `list_repository_tree` (proposed) | the files and directories of one directory | `project`, optionally `path`, `ref`, `start` |
+| `list_pipelines` (proposed) | the CI pipelines of one project, newest first | `project`, optionally `ref`, `status`, `start` |
+| `list_pipeline_jobs` (proposed) | the jobs of one CI pipeline | `project`, `pipeline_id`, optionally `start` |
 | `manuals_search` | the manuals, as a user's search does | `query` |
 
 `TOOL_RESEARCH_TOOLS` lists the tools a site wants. It takes only tools that have scenarios in the [qualification command](eval.md#tool-research-qualification); with any other name the agent does not start. A new tool also needs its own decision record, because it widens what a model can cause. Its name goes into `rosetta/tool_names.py`, and `scripts/airgap/operator_keys.py --write` writes it from there into the chart and the operator's files.
@@ -1496,10 +1500,11 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 | `system_not_known` | it is not known which [z/OS system](#several-zos-systems) is meant |
 | `screen_unsearchable`, `screen_trap`, `screen_too_long`, `duplicate_query` | a query that is not permitted, or was already searched |
 | `no_new_hits`, `search_failed` | a search of the manuals found nothing new, or failed |
+| `code_search_refused` | the text of a GitLab code search would not be permitted as a query |
 
 ### Rules for names and read text
 
-- **No command.** The model picks a tool and values and never writes a command or SPL. Only its queries to the manuals and the texts that `dataset_lines` looks for are words of its own. The agent checks every value, and the bridge or the gateway checks again and decides.
+- **No command.** The model picks a tool and values and never writes a command or SPL. Only its queries to the manuals and the texts that `dataset_lines` and `search_code` look for are words of its own. The agent checks every value, and the bridge or the gateway checks again and decides.
 - **No name is corrected.** It is taken as written: a corrected name would read something nobody asked for. Only the [site map](#optional-parts-of-tool-research) replaces a data set name, and the answer says so.
 - **Only names the turn holds.** A z/OS job must stand in the question, in an excerpt the planner saw or in the text of a read. So must a data set, though not its member, while [the bridge has no list](deploy.md#zos-no-lists). Otherwise nothing is sent (`invalid_arguments`): a guess reads what nobody asked for, and the bridge counts each refused name of a user.
 - **A name in a read permits nothing.** It is read only when the model asks for it, after the same checks.
@@ -1532,6 +1537,7 @@ Each is off by default; the link leads to its key, cost and check.
 - **Site templates** (proposed; [how to offer them](team-tools.md#splunk-agent-templates)): the user and the logs see a template's name and window and no other value. The start-up line `tool_research_splunk_site_templates` counts those not offered and names the check each failed.
 - **General search** ([catalogue](team-tools.md#splunk-explore)): the answer shows the form, source, field names and times of the request, never its values. `request_refused` means that the gateway did not run it, `refused_after_count` that it refused after counting the matches.
 - **GitLab** ([gateway](team-tools.md#gitlab-gateway)): a file is read from its start, a job log at its end. The answer names project and path, or job number, of a read that brought text, but never its `ref`; any other read is named by its number and tool.
+- **GitLab search and lists** (proposed; [key](deploy.md#gitlab-search)): the agent keeps the whole rows that a planning prompt shows of one read, and tells the planner which `start` gives the next ones. A path or a number in a row counts as a name the turn holds. "Nothing found" speaks of that project and branch only. The text looked for stands in the read's own frame and in no log, list of reads or response field.
 
 ### What the user and a client get
 

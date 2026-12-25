@@ -123,7 +123,8 @@ def _publish_env(monkeypatch):
 
 @cache
 def _manual(doc_id: str, title: str) -> bytes:
-    """Three pages with an outline, each its own passage; the bytes are made once per process."""
+    """Three pages with an outline, each its own passage; the bytes are made once per process, and are the same in
+    each: the ids of the points follow from them, and with them the shard that a test expects a point in."""
     with pymupdf.open() as doc:
         for text in (f"{title}\nz/OS V9R9\n{doc_id}\n\nThis fixture was generated for tests.",
                      "Chapter 1 System parameters\n\nThe synthetic LFAREA parameter sizes the lookaside facility.",
@@ -131,7 +132,7 @@ def _manual(doc_id: str, title: str) -> bytes:
             doc.new_page().insert_textbox(pymupdf.Rect(72, 72, 523, 752), text, fontsize=11)
         doc.set_toc([[1, "Chapter 1 System parameters", 2], [1, "Chapter 2 Operator commands", 3]])
         doc.set_metadata({"title": title})
-        return doc.tobytes()
+        return doc.tobytes(no_new_id=True)
 
 
 def _make_manual(path: Path, doc_id: str = "SA22-0000-00", title: str = "Synthetic Reference") -> Path:

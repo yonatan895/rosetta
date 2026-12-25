@@ -49,7 +49,7 @@ python -m scripts.acceptance --repository OWNER/REPO --pr NUMBER
 | `github_list_window_exceeded` | GitHub cut a list at 1,000 runs | it is no fault of the verifier files |
 | `acceptance_evidence_unavailable_or_changed` | the evidence moved or could not be read | the next evaluation |
 
-It is evaluated after every push, at the start and end of each lane, after a push to `main` and every 15 minutes
+It is evaluated when a lane ends, after a decision, after a push to `main` and every 15 minutes
 (`.github/workflows/acceptance.yml`). It is no lock: something can still change between the last reading and a merge.
 
 <a id="verifier-update-decision"></a>

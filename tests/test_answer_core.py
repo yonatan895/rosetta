@@ -3829,15 +3829,9 @@ def _callables_reaching_the_deferred_pdf_imports(seen):
     return reaching, [(m, n) for m, outer, n in refs if outer is None and n in reaching]
 
 
-# The one import of a name put together at run time; the walk follows it to each module of its table.
-LANGUAGE_IMPORT = ("rosetta.coding_loop.languages", ("language", "import_module(f'{__name__}.{name}')"))
-
-
 def _serving_closure(entries=SERVING_ENTRY_MODULES):
     """Walk every import (module level and deferred) from the serving entries.
     Returns (closure modules, import-time PDF edges, deferred PDF edges)."""
-    from rosetta.zos_jobs.form import LANGUAGES
-
     memo = {}
     at_import, deferred = set(), set()
     pending, seen = list(entries), set()
@@ -3846,8 +3840,6 @@ def _serving_closure(entries=SERVING_ENTRY_MODULES):
         if module in seen:
             continue
         seen.add(module)
-        if module == LANGUAGE_IMPORT[0]:
-            pending += [f"{module}.{language}" for language in LANGUAGES]
         for scope, name in _module_facts(module)["imports"]:
             for dep in _with_packages(name):
                 if _loads_pdf_at_import(dep, memo):
@@ -3865,8 +3857,8 @@ def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entr
     assert deferred <= SERVING_REACHABLE_DEFERRED_PDF_IMPORTS
     assert "rosetta.eval.answers" in seen and "rosetta.eval.gold_candidates" in seen
     dynamic = {(module, site) for module in seen for site in _module_facts(module)["dynamic"]}
-    assert dynamic == {LANGUAGE_IMPORT, ("rosetta.eval.follow_up", (
-        "load_pipe", "importlib.util.spec_from_file_location('rosetta_eval_docs_pipe', path)"))}
+    assert dynamic == {("rosetta.eval.follow_up",
+                        ("load_pipe", "importlib.util.spec_from_file_location('rosetta_eval_docs_pipe', path)"))}
     pipe = (SRC.parent / "charts/rosetta/files/openwebui/docs_pipe.py").read_text(encoding="utf-8")
     assert not any(library in pipe.lower() for library in PDF_LIBRARIES)
     # The edges above exist for serving too: only the ingest writer's functions reach them, and the same must hold
@@ -3881,10 +3873,10 @@ def test_serving_import_graph_reaches_pymupdf_only_through_pinned_ingest_only_de
     imports, so no request path can load PyMuPDF behind an import-time check."""
     seen, at_import, deferred = _serving_closure()
     assert at_import == set()
-    assert {"rosetta.agent.serving", "rosetta.ingest.qdrant_io", "rosetta.coding_loop.languages.rexx"} <= seen
+    assert "rosetta.agent.serving" in seen and "rosetta.ingest.qdrant_io" in seen
     assert deferred == SERVING_REACHABLE_DEFERRED_PDF_IMPORTS
     dynamic = {(module, site) for module in seen for site in _module_facts(module)["dynamic"]}
-    assert dynamic == {LANGUAGE_IMPORT}  # any other import by string would bypass this walk
+    assert dynamic == set()  # an import by string would bypass this walk
 
 
 def test_only_ingest_only_callables_reach_the_deferred_pymupdf_imports():

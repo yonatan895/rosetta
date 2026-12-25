@@ -2429,23 +2429,6 @@ def answer_window_notices(values: Mapping[str, str]) -> list[str]:
     return lines
 
 
-def selection_notices(values: Mapping[str, str]) -> list[str]:
-    """One line for each model whose search offers no more passages than an answer takes: candidate
-    selection then has nothing to choose and makes no call (docs/agent.md#candidate-selection)."""
-    lines = []
-    for name, own in (("", values), *other_model_values(values)):
-        taken = int(own.get("ANSWER_HIT_LIMIT", "") or ANSWER_HIT_LIMIT_DEFAULT)
-        offered = int(tunables.effective(own)["answer_select_candidates"])
-        if (own.get("LLM_MODEL_REASONING") and taken >= offered
-                and parse_strict_bool(SELECT_KEY, own.get(SELECT_KEY, ""), True)):
-            where = f"models.{name}: " if name else ""
-            lines.append(f"{where}ANSWER_HIT_LIMIT ({taken}) is not below ANSWER_SELECT_CANDIDATES ({offered}), so the "
-                         "selection call never runs: the answer takes the passages in the order of the search. Lower "
-                         f"ANSWER_HIT_LIMIT or raise ANSWER_SELECT_CANDIDATES; {SELECT_KEY}=false says that it is meant "
-                         "and ends this notice")
-    return lines
-
-
 def require_callers_keys_encrypted(values: Mapping[str, str]) -> None:
     """The agent's start-up rule for CALLER_MODEL_KEYS_ENABLED (config.Settings), restated word for
     word: a caller's key reaches the model gateway over TLS only. One address serves every model of
@@ -2798,8 +2781,6 @@ def main(argv: list[str] | None = None) -> int:
         if (said := unreached_models(os.environ)) is not None:
             print(f"    Notice: {said}")
         for said in answer_window_notices(os.environ):
-            print(f"    Notice: {said}")
-        for said in selection_notices(os.environ):
             print(f"    Notice: {said}")
         for said in disabled_window_warnings(os.environ):
             print(f"    WARNING: {said}")

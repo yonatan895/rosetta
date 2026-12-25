@@ -4,88 +4,73 @@ The dependency-free runner suite proves transport. These prepared-owner tests
 prove the measured rows, repeats and verdict after parsing that transport.
 """
 import json
-import os
-import subprocess
-import sys
+from types import SimpleNamespace
 
+import fastapi.testclient
 import pytest
+import qdrant_client
 
+import rosetta.agent.app  # noqa: F401 (here, not in the environment of a run)
+from rosetta import config, manifest
+from rosetta.agent import answer
+from rosetta.agent.serving import ServingGeneration
+from rosetta.eval import answer_tier, answers, chat
 from rosetta.eval.judge_evidence import JUDGE_EVIDENCE_RULE
+from rosetta.ingest import embed
+from rosetta.retrieve import rerank
+from tests.helpers_eval_local import EvalRepo, hit
 
 
 @pytest.fixture
-def sampling_workspace(tmp_path):
-    from tests.helpers_eval_local import REPO_ROOT as repo
-    from tests.helpers_eval_local import task_workspace
+def sampling(tmp_path, monkeypatch):
+    """The repository of a run, and what the evaluators ask of the agent, the judge and the search."""
+    calls = []
 
-    task = task_workspace(tmp_path, "harness_l2.py", "harness_l4.py")
-    (tmp_path / "src").symlink_to(repo / "src", target_is_directory=True)
-    launcher = tmp_path / ".venv/bin/python"
-    launcher.write_text(f"#!{sys.executable}\n" + '''
-import importlib.util, json, os, sys
-from pathlib import Path
-from types import SimpleNamespace
-# Exercise the candidate tree even when the interpreter's editable install points elsewhere.
-sys.path.insert(0, str(Path('src').resolve()))
-from rosetta import config, manifest
-from rosetta.eval import answers, answer_tier, chat
-from rosetta.agent import answer
-from rosetta.ingest import embed
-from rosetta.retrieve import rerank
-from rosetta.retrieve.query import SearchHit
-import fastapi.testclient
-import qdrant_client
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
 
-def event(kind, value):
-    with Path('calls.jsonl').open('a') as out:
-        out.write(json.dumps([kind, value]) + '\\n')
-settings = lambda: config.Settings(_env_file=None, qdrant_collection='synthetic', llm_model_reasoning='fixture-model')
-config.load_settings = answers.load_settings = chat.load_settings = settings
-manifest.write_run_manifest = chat.write_run_manifest = lambda *a, **k: {'git_sha': 'synthetic'}
-hit = {'cite': 'Original p. 1', 'doc_id': 'A', 'text': 'Original evidence'}
-class Client:
-    def __init__(self, *a, **k): pass
-    def __enter__(self): return self
-    def __exit__(self, *a): pass
-    def close(self): pass
-    def post(self, path, json):
-        assert path == '/v1/search'
-        event('search', json['query'])
-        return SimpleNamespace(status_code=200, json=lambda: {'hits': [hit]})
-    def chat(self, messages, **kwargs):
-        label = 'entailed' if 'entailed' in messages[0].content else 'relevant'
-        event('judge', label)
-        return SimpleNamespace(content=json.dumps({'label': label}))
-fastapi.testclient.TestClient = Client
-answer.HttpxLLMClient = Client
-qdrant_client.QdrantClient = Client
-embed.build_embedder = lambda settings: object()
-from rosetta.agent.serving import ServingGeneration
-chat.serving_generation = lambda c, s: ServingGeneration(s.qdrant_collection, 'compatible')
-rerank.build_reranker = lambda settings: None
+        def __enter__(self):
+            return self
 
-def measured_answer(client, entry, *args, **kwargs):
-    event('answer', entry['id'])
-    return dict(entry, path='llm', verdict='pass', answer='Original evidence [1]',
-                citations=['[1] Original p. 1'], request_id=entry['id'], failures=[], warns=[])
-answers.run_query = answer_tier.run_query = measured_answer
-def retrieve(*args, **kwargs):
-    event('chat-search', args[3])
-    return [SearchHit(chunk_id='row', doc_id='A', text='Original evidence', score=1,
-        cite='Original p. 1', heading='Example', title='Original', page_label='1',
-        chunk_type='prose', message_ids=())], 'nl', {}
-chat.retrieve_search = retrieve
-if sys.argv[1] == '-m':
-    cli = importlib.import_module(sys.argv[2])
-    args = sys.argv[3:]
-else:
-    spec = importlib.util.spec_from_file_location('actual_cli', sys.argv[1])
-    cli = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cli)
-    args = sys.argv[2:]
-raise SystemExit(cli.main(args))
-''')
-    launcher.chmod(0o755)
+        def __exit__(self, *args):
+            pass
+
+        def close(self):
+            pass
+
+        def post(self, path, json):
+            assert path == "/v1/search"
+            found = {"hits": [{"cite": "Original p. 1", "doc_id": "A", "text": "Original evidence"}]}
+            return SimpleNamespace(status_code=200, json=lambda: found)
+
+        def chat(self, messages, **kwargs):
+            label = "entailed" if "entailed" in messages[0].content else "relevant"
+            calls.append(("judge", label))
+            return SimpleNamespace(content=json.dumps({"label": label}))
+
+    def settings():
+        return config.Settings(_env_file=None, qdrant_collection="synthetic", llm_model_reasoning="fixture-model")
+
+    def run_query(client, entry, *args, **kwargs):
+        calls.append(("answer", entry["id"]))
+        return dict(entry, path="llm", verdict="pass", answer="Original evidence [1]",
+                    citations=["[1] Original p. 1"], request_id=entry["id"], failures=[], warns=[])
+
+    def search(client, embedder, collection, query, **kwargs):
+        calls.append(("chat-search", query))
+        return [hit("row", "A", text="Original evidence")], "nl", {}
+
+    for owner, name, value in (
+            (config, "load_settings", settings), (answers, "load_settings", settings), (chat, "load_settings", settings),
+            (manifest, "write_run_manifest", lambda *a, **k: {"git_sha": "synthetic"}),
+            (chat, "write_run_manifest", lambda *a, **k: None),
+            (fastapi.testclient, "TestClient", Client), (answer, "HttpxLLMClient", Client),
+            (qdrant_client, "QdrantClient", Client), (embed, "build_embedder", lambda settings: None),
+            (rerank, "build_reranker", lambda settings: None), (chat, "retrieve_search", search),
+            (chat, "serving_generation", lambda c, s: ServingGeneration(s.qdrant_collection, "compatible")),
+            (answers, "run_query", run_query), (answer_tier, "run_query", run_query)):
+        monkeypatch.setattr(owner, name, value)
     evals = tmp_path / "evals"
     evals.mkdir()
     # Reverse input order distinguishes sampling from simply taking the file head.
@@ -102,13 +87,7 @@ raise SystemExit(cli.main(args))
         # Recorded under the run's evidence rule, so faithfulness is compared.
         "judge_evidence_rule": JUDGE_EVIDENCE_RULE},
         "metrics": metrics}))
-    def run(operation, *args, ambient=None):
-        log = tmp_path / "calls.jsonl"
-        log.unlink(missing_ok=True)
-        return subprocess.run([task, "--taskfile", str(tmp_path / "Taskfile.yml"), f"eval:{operation}", *args],
-            cwd=tmp_path, env={"PATH": os.defpath, "HOME": str(tmp_path), **(ambient or {})},
-            text=True, capture_output=True, timeout=30, check=False)
-    return tmp_path, run
+    return EvalRepo(tmp_path, "harness_l2.py", "harness_l4.py"), calls
 
 
 _DEFAULT = ([], {}, None, 3)
@@ -122,78 +101,70 @@ _AMBIENT = ([], {"N": "3", "REPEATS": "1"}, 3, 1)
     *[("harness:l4", *c) for c in (_DEFAULT, _EMPTY_ARGS, _ARGS_WIN, _AMBIENT)],
     *[(op, *_ARGS_WIN) for op in ("chat", "harness:l2", "harness:l4-record")],
 ])
-def test_task_sampling_and_repeat_counts(sampling_workspace, operation, args, ambient, count, repeats):
-    root, run = sampling_workspace
-    reference = root / "evals/harness-l4-thresholds.json"
+def test_task_sampling_and_repeat_counts(sampling, operation, args, ambient, count, repeats):
+    repo, calls = sampling
+    reference = repo.root / "evals/harness-l4-thresholds.json"
     before = reference.read_bytes()
     output = "reports אב;$(touch SENTINEL)"
-    proc = run(operation, *args, f"BUNDLE_DIR={output}", ambient=ambient)
+    proc = repo.task(operation, *args, f"BUNDLE_DIR={output}", ambient=ambient)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     count = count if count is not None else (12 if operation == "chat" else 24)
     selected = ([f"s{i:02d}" for i in range(15)] + [f"t{i:02d}" for i in range(15)] if operation == "chat"
                 else [f"{prefix}{i:02d}" for i in range(15) for prefix in ("s", "t")])[:count]
-    calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
-    name = {"answers": "eval-answers", "chat": "eval-chat", "harness:l2": "harness-l2",
-            "harness:l4": "harness-l4", "harness:l4-record": "harness-l4"}[operation]
-    report = json.loads((root / output / f"{name}-report.json").read_text())
+    asked = {kind: [value for name, value in calls if name == kind] for kind in ("answer", "judge", "chat-search")}
+    name = operation.replace(":", "-").removesuffix("-record")
+    report = json.loads((repo.root / output / f"{name if ':' in operation else 'eval-' + name}-report.json").read_text())
     if operation == "chat":
         assert [row["session"] for row in report["rows"]] == [identity for identity in selected for _ in range(2)]
-        assert len([c for c in calls if c[0] == "chat-search"]) == count * 2
+        assert len(asked["chat-search"]) == count * 2
     else:
         iterations = repeats if operation.startswith("harness:l4") else 1
-        assert [c[1] for c in calls if c[0] == "answer"] == selected * iterations
+        assert asked["answer"] == selected * iterations
         if operation.startswith("harness:l4"):
             assert [row["id"] for row in report["runs"][0]["rows"]] == selected
             assert report["summary"]["queries_per_run"] == count
             assert report["summary"]["repeats"] == repeats
             assert report["verdict"] == ("baseline" if operation.endswith("record") else "pass")
-            assert len([c for c in calls if c[0] == "judge"]) == count * repeats * 2
+            assert len(asked["judge"]) == count * repeats * 2
         else:
             assert [row["id"] for row in report["results"]] == selected
             assert report["metrics"]["queries"] == count
-            assert len([c for c in calls if c[0] == "judge"]) == (count if operation == "harness:l2" else 0)
+            assert len(asked["judge"]) == (count if operation == "harness:l2" else 0)
     if operation.endswith("record"):
         recorded = json.loads(reference.read_text())
         assert recorded["_meta"]["repeats"] == repeats
         assert recorded["_meta"]["queries_per_run"] == count
         recorded_bytes = reference.read_bytes()
-        proc = run("harness:l4", *args, ambient=ambient)
+        proc = repo.task("harness:l4", *args, ambient=ambient)
         assert proc.returncode == 0, proc.stderr
         assert reference.read_bytes() == recorded_bytes
     else:
         assert reference.read_bytes() == before
-    assert not (root / "SENTINEL").exists()
+    assert not (repo.root / "SENTINEL").exists()
 
 
 @pytest.mark.parametrize("operation", ["answers", "chat"])
-def test_zero_sample_is_not_replaced_with_default(sampling_workspace, operation):
-    root, run = sampling_workspace
-    reference = root / "evals/harness-l4-thresholds.json"
+def test_zero_sample_is_not_replaced_with_default(sampling, operation):
+    repo, calls = sampling
+    reference = repo.root / "evals/harness-l4-thresholds.json"
     before = reference.read_bytes()
-    proc = run(operation, "N=0", ambient={"N": "5"})
+    proc = repo.task(operation, "N=0", ambient={"N": "5"})
     # Preserve distinct existing exit contracts, including empty diagnostic
     # answer/L2 results. This is not a claim of semantic acceptance for N=0.
-    assert (proc.returncode == 0) == (operation in ("answers", "harness:l2")), proc.stderr
-    assert not (root / "calls.jsonl").exists()
+    assert (proc.returncode == 0) == (operation == "answers"), proc.stderr
+    assert not calls
     assert reference.read_bytes() == before
 
 
-@pytest.mark.parametrize("operation", ["answers", "harness:l4"])
-def test_invalid_sample_refuses_before_measurement(sampling_workspace, operation):
-    root, run = sampling_workspace
-    proc = run(operation, "N=bad אב;$(touch SENTINEL)")
-    assert proc.returncode != 0
-    assert "invalid int value" in proc.stderr
-    assert not (root / "calls.jsonl").exists()
-    assert not (root / "SENTINEL").exists()
-
-
-@pytest.mark.parametrize("operation,value", [
-    ("harness:l4", "0"), ("harness:l4-record", "bad אב;$(touch SENTINEL)"),
+@pytest.mark.parametrize("operation,args,said", [
+    *[(operation, ["N=bad אב;$(touch SENTINEL)"], "invalid int value") for operation in ("answers", "harness:l4")],
+    ("harness:l4", ["N=1", "REPEATS=0"], "--repeats must be >= 1"),
+    ("harness:l4-record", ["N=1", "REPEATS=bad אב;$(touch SENTINEL)"], "invalid int value"),
 ])
-def test_invalid_repeat_refuses_before_measurement(sampling_workspace, operation, value):
-    root, run = sampling_workspace
-    proc = run(operation, "N=1", f"REPEATS={value}")
+def test_an_invalid_sample_or_repeat_refuses_before_measurement(sampling, operation, args, said):
+    repo, calls = sampling
+    proc = repo.task(operation, *args)
     assert proc.returncode != 0
-    assert not (root / "calls.jsonl").exists()
-    assert not (root / "SENTINEL").exists()
+    assert said in proc.stderr
+    assert not calls
+    assert not (repo.root / "SENTINEL").exists()

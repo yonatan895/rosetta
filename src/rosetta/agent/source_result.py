@@ -233,6 +233,11 @@ class SourceResult:
         """Whether a cut keeps the end of the text and not its start."""
         return False
 
+    @property
+    def plain(self) -> str:
+        """The text as its source wrote it, for the names it holds."""
+        return self.body
+
     def number_at_source(self, line: str) -> int | None:
         """The number the source gives a line of the text, where the text states it."""
         return None

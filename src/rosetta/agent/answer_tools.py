@@ -51,7 +51,7 @@ from rosetta.agent.follow import (
 )
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.gitlab_tool import GitLabObservation
+from rosetta.agent.gitlab_tool import ROW_TOOLS, SEARCH_CODE, GitLabObservation
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
@@ -225,6 +225,7 @@ type ToolStopReason = Literal[
     "screen_trap",
     "screen_too_long",
     "duplicate_query",
+    "code_search_refused",
     "no_hits",
     "no_usable_excerpts",
     "trap_query",
@@ -258,13 +259,16 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "screen_trap": _QUERY_REFUSED,
     "screen_too_long": _QUERY_REFUSED,
     "duplicate_query": "the model asked for a manuals search that had already been made",
+    "code_search_refused": (  # proposed 2026-12-24
+        "the model asked for a GitLab code search with a text that is not permitted"
+    ),
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
 # With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
 # a step that made no call after which the loop plans once more instead of ending, and the one
-# section that states such steps to the planner. A screen's trap, a withdrawn search, a
-# second cut reply and every bound still end the loop. The section's lines are the ledger's own
-# sentences; nothing of the model's reply is repeated.
+# section that states such steps to the planner. A screen's trap (a code search's text too), a
+# withdrawn search, a second cut reply and every bound still end the loop. The section's lines are
+# the ledger's own sentences; nothing of the model's reply is repeated.
 REPLANNED: Final[frozenset[ToolStopReason]] = frozenset({
     "malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space", "repeated_action",
     "duplicate_query", "screen_unsearchable", "screen_too_long",
@@ -318,13 +322,23 @@ PLAN_BATCH_FORM: Final = (
 
 
 _PLAN_KEYS_RULE: Final = "Include no other keys and "
+# Only in a step that offers a GitLab search or list (ADR-0017 D3, proposed amendment of 2026-12-24;
+# PROPOSED BYTES, PENDING THE MAINTAINER): the usual sentence would forbid every one of them.
+_PLAN_NAMED_RULE: Final = "named in the query, an excerpt or an observation. "
+PLAN_PLACES_RULE: Final = (
+    "named in the query, an excerpt or an observation; a GitLab search or list needs only its project "
+    "to be named there, and a path, pipeline or job number it shows then counts as named. "
+)
 
 
-def plan_system_prompt(reads_per_step: int = 1, notes: bool = False) -> str:
+def plan_system_prompt(reads_per_step: int = 1, notes: bool = False, places: bool = False) -> str:
     """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
     same bytes with the batch form for that many reads. With `notes` the form of a note
-    (`plan_memory.NOTES_FORM`) stands before the sentence on other keys."""
+    (`plan_memory.NOTES_FORM`) stands before the sentence on other keys, and with `places` (a GitLab
+    search or list is offered) the sentence on named targets says what such a call needs."""
     prompt = PLAN_SYSTEM_PROMPT
+    if places:
+        prompt = prompt.replace(_PLAN_NAMED_RULE, PLAN_PLACES_RULE, 1)
     if notes:
         prompt = prompt.replace(_PLAN_KEYS_RULE, NOTES_FORM + _PLAN_KEYS_RULE, 1)
     if reads_per_step <= 1:
@@ -335,7 +349,8 @@ def plan_system_prompt(reads_per_step: int = 1, notes: bool = False) -> str:
 
 
 _PLAN_PROMPTS: Final = frozenset(
-    plan_system_prompt(most, notes) for most in range(1, MAX_READS_PER_STEP + 1) for notes in (False, True))
+    plan_system_prompt(most, notes, places) for most in range(1, MAX_READS_PER_STEP + 1)
+    for notes in (False, True) for places in (False, True))
 
 
 def is_planning_prompt(system: object) -> bool:
@@ -634,6 +649,12 @@ def validated_read(
     return "path_with_space" if isinstance(path, str) and " " in path else "invalid_arguments"
 
 
+def code_search_refused(read: SourceRead, settings: Settings) -> bool:
+    """Whether `read` is a GitLab code search for a text that the screens of a model-written manuals
+    search refuse (ADR-0013 D3): it is the model's own text as that query is, and leaves the agent too."""
+    return read.tool == SEARCH_CODE and screen_followup_query(read.sent["query"], set(), settings) is not None
+
+
 # Why the start-up catalogue is empty while the mode is on and a tool is listed: one value per
 # fail-closed condition of `start_catalogue_with_reason`, in the order it checks them. Only the
 # start-up line carries it (app._start_tool_catalogue); a fixed word, never a tool or value.
@@ -710,7 +731,7 @@ def held_text(
     return [
         *searched,
         *(f"{hit.cite}\n{hit.heading}\n{hit.text}" for hit in _usable_hits(hits)[:PLAN_MAX_EXCERPTS]),
-        *(obs.body for obs in observations),
+        *(obs.plain for obs in observations),
     ]
 
 
@@ -867,7 +888,8 @@ def build_plan_messages(
             sections.append(view.notes)
     sections.append("Reply with JSON only:")
     return [
-        ChatMessage(role="system", content=plan_system_prompt(reads_per_step, view is not None)),
+        ChatMessage(role="system", content=plan_system_prompt(
+            reads_per_step, view is not None, any(name in ROW_TOOLS for name in catalogue))),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
 
@@ -1573,7 +1595,7 @@ async def run_tool_research(
             return _bound("prompt_budget")
         messages = chosen.messages
         listed_earlier = listed_earlier or bool(earlier) and chosen.write == 0
-        if messages[0].content != plan_system_prompt(per_step, True):
+        if NOTES_FORM not in messages[0].content:
             view = None  # asked as with the key off: a note would be on what this prompt did not show
         if SPLUNK_EXPLORE in forms:
             explore_lines.sent(chosen.forms[SPLUNK_EXPLORE])
@@ -1641,7 +1663,7 @@ async def run_tool_research(
             # The site's own names are named; a name in one of the agent's texts is not.
             naming = [*holding, guide.given(observations) if guide is not None else "",
                       followed.names() if followed is not None else ""]
-            written = [*searched, *earlier, *(obs.body for obs in observations)]
+            written = [*searched, *earlier, *(obs.plain for obs in observations)]
             admitted: list[_Admitted] = []
             turned_down: list[ToolStopReason] = []
             brought_back = False
@@ -1687,6 +1709,8 @@ async def run_tool_research(
                                              if one.source == source} if admitted else searched_keys,
                             settings,
                         )
+                    elif code_search_refused(checked, settings):
+                        refusal = "code_search_refused"
                     elif checked in asked and not (with_members and any(
                         obs.target == checked.key and obs.has_content for obs in observations)) or any(
                         checked == one.read for one in admitted

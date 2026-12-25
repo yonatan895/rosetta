@@ -76,4 +76,6 @@ Rules:
   shrinking a configuration's bounds or alphabet, adding an expected violation
   or an adequacy exemption, or changing a double, unless that is the assigned
   change; if a turn cannot be made to agree, name the turn and say why.
+  A Broken flag may take a smaller bound (`Broken.max_builds`) if its shortest
+  trace stays the same step for step: the fixed model keeps its own bounds.
 """
