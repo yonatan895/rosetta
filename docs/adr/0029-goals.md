@@ -1,0 +1,62 @@
+# ADR-0029: A worker reaches a goal with tools, and ends in tested programs
+
+- **Status:** proposed (2026-12-26). Built and off: without a `goals` block in the systems file nothing of `src/rosetta/goals/` is deployed, and
+  every rendered object, prompt and answer is as before. Its texts, limits and defaults await the maintainer. **No real model and no real z/OS
+  system has run it;** scripted models show what the code holds, not what a model can do.
+- **Context:** A person of the team has a goal, such as a report from a log, and it takes several programs in several languages. To reach it one
+  reads manuals and the system, writes, tries and corrects. The [coding loop](0028-coding-loop.md) writes one program from a text and reads nothing;
+  [tool-directed research](0017-tool-directed-research.md) reads and ends in an answer.
+- **Decision:** One loop for all of it. The model chooses what to read, write and try. Code holds what may not depend on it: the user's yes, the runs, the
+  judgement, the limits and the last words. The work ends in programs that passed agreed tests. People take them into use themselves.
+
+## What changes of the earlier records
+
+| Sentence | For this worker |
+|---|---|
+| ADR-0017, D1: "The reply is one strict JSON object", and "Refused: native tool calling", because it depends on switches of the engine | Native calls: a hundred steps need several calls in one reply, each result bound to its call, and the model's thinking between them. That the engine gives them is not taken on trust: the worker first makes one call there and back, and takes no goal when that fails. The chat keeps its JSON |
+| ADR-0017, D8: a model is qualified before a tool is switched on | The operator's list of tools and the checks of each read hold here too. A qualification for this loop does not exist: until one does, or the maintainer accepts a measurement, it is a trial |
+| ADR-0028, decision 15: nobody is shown a held-back test after the yes, and a task is the group's | Its owner is shown one that failed twice (decision 4). A task is shown to fewer people (decision 8) |
+| ADR-0028, decision 16: the loop runs in the connector | It runs in a pod of its own (decision 9). The connector only runs files and says what came |
+
+The coding loop stays. It goes when this worker is not worse on the same tasks, with the same model and tests, at a stated price.
+
+## Decisions
+
+1. **One log is the only state.** An order, a call, a file, a run and its evidence are rows that are only added. What the model is sent is computed from them, so
+   a worker that was killed goes on by reading them, and an order that comes twice does nothing twice. A piece of work has a name of its own and one run. After a
+   lost answer the same run is asked for again under the same id; a new id is given once, when z/OS shows that a run had begun and no end of it can be found.
+2. **Nothing runs before the yes,** and the yes names the checksum of all that was shown: the goal in the model's words, the files, every test, what the programs may
+   change, the limits. Another proposal needs another yes. A bare "yes" is none.
+3. **The model does not judge itself.** Its own tests are shown to it. A second call of a model, which hears only the user's words, writes others, and at least one is held
+   back from the first; or the user brings them. *The price:* the second writer does not hear a question, only the answer, and its test can be wrong.
+4. **Only the last check says "passed".** When the model hands in, code runs every agreed test anew on exactly these files, each in an empty place, the held-back ones
+   once all others passed. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
+   test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which.
+5. **What is held back has one door.** No text of such a test, of its run or of the second writer is given to the model. Reads are the way around that, so data sets and jobs of
+   runs are refused, and a line is left out that names a held-back run or holds one of its records of four characters or more. *What the door cannot see:* what a program copied
+   elsewhere in another form, a shorter record, and what the user writes about it. Before a run starts, the data of the one before are deleted.
+6. **Work is counted, not time:** calls, runs, hand-ins and tokens, as agreed. Runs for the last check are kept from the start. The clock only ends what hangs. At a limit
+   the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends and are told as such.
+7. **A read is the chat's read:** the same tools, checks and audit line, with the groups that the user had at the newest order. After 24 hours without an order the task waits, because it
+   acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal, the manual's passage for the message of a failed run,
+   and the form that a language needs.
+8. **Who sees a task:** who may order programs on its system and may use every source that it read. All others see its state and the names of those sources. Only its owner
+   agrees, answers, stops and deletes.
+9. **A pod of its own.** The connector holds the z/OS password, and a model that chooses its reads does not belong beside it; the agent restarts with every release and has replicas.
+   The worker has one replica, one claim, its own key of the model, and takes orders from the agent alone. It has the bearers of the live sources and no z/OS user.
+10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own.
+
+## What is promised, and what is not
+
+"Passed" means: on that system, at that time, each agreed test gave the agreed output with exactly the files shown. It does not mean that a program is right, that it changed nothing else, or that a second
+run on the same data does the same; the page says so. The empty place is the run's own data sets: what a program left elsewhere stays, and a later test can meet it. The user of the jobs has all its rights, as [ADR-0028](0028-coding-loop.md#what-rests-on-the-sites-profile-alone) says.
+
+The store holds goals, programs, passages of manuals and what was read of the site, on the worker's claim. A task goes 30 days after its last order, or when its owner deletes it.
+
+## Rejected
+
+- **A shell in a closed box, with copies of the site's files.** Typed tools that can run a program do as well in the studies we know, names with `$` break in a shell, and a copy
+  of z/OS judges wrongly in both directions. It would be an image and a pod more.
+- **The loop in the agent,** or in the connector: decision 9.
+- **A list of names that may be read.** The security product decides. A refused logon ends the task and is never tried again.
+- **A tool that opens a whole section of a manual.** Useful, but it needs new code in the retrieval. The search gives passages whole, and other headings to ask for.

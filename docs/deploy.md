@@ -2650,6 +2650,7 @@ or stopped stops no other.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
   that one of their groups may use, and each name in an answer carries its system. A question that names no system is [decided or asked](agent.md#several-zos-systems).
 - **Long chats:** the summary of a long chat keeps the system that the user named last.
+- **`goals`,** beside `default_system`, turns on [the worker that reaches goals](#goals).
 - **One address for all connectors** uses the label `app: rag-mcp-ftp`; for an address of its own, use the label `zos-connector: NAME` as well.
 
 <a id="zos-jobs"></a>
@@ -2743,6 +2744,29 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 - **Log lines** of the connector, `zos jobs: coding task=…` and `zos jobs: system=… programs: …`, hold ids, counts and states: no request, program, input or output.
 - **To turn it off,** set `enabled: false` and deploy. The claim `rag-mcp-ftp-NAME` stays and nothing in it is deleted while this is off: delete it by hand if it is not wanted any more.
   Do this, or change `prefix`, only while no program is at work. Otherwise nobody deletes what its runs left on z/OS.
+
+<a id="goals"></a>
+**A worker that reaches a goal with programs of its own** (proposed 2026-12-26, [ADR-0029](adr/0029-goals.md)). Off without a `goals` block in the systems file. A user gives a goal; the worker reads,
+proposes programs and tests, and after the user's yes writes, runs and corrects them. What users write and read is in [the agent's contract](agent.md#goals). No real model and no real z/OS system has run it.
+
+1. **Set up [programs](#zos-programs) first,** up to a self-test that passes. The worker has its programs run by the connectors that have them, for the same groups.
+2. **Create a Secret with two keys:** `goals-token`, 32 random characters or more, with which only the agent gives orders, and `llm-api-key`, a key of the model gateway for this work alone. A goal may use millions
+   of tokens, so let the gateway limit that key.
+3. **End the systems file with the block:**
+
+   ```yaml
+   goals:
+     enabled: true
+     secret: rosetta-goals
+   ```
+4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB.
+5. **Look at its log.** `"action":"no_tool_calls"` means that the model server answers without tool calls: ask the platform team to turn them on for this model, then restart the pod. Until then no goal is taken.
+
+- **What it reads** is what the chat's [live tools](#live-tools) may read; without them it has the manuals alone. Where the namespace refuses all traffic by default, `rag-goals` needs the ways out that `rag-agent` has.
+- **One worker for each path.** It deletes runs under the `prefix` of a connector that its own log does not know. So no second namespace may use the same `prefix` for goals.
+- **What is kept:** goals, programs, passages of manuals and what was read of the site lie on the claim, for whoever may open the pod, until 30 days after the last order or until the owner deletes the task.
+- **Log lines** have `"request_id":"goals"`, and those of its reads the audit tag, as the agent's: codes, counts and states, no goal, program or text of a manual.
+- **To turn it off,** stop the tasks in the chat, then set `enabled: false` and deploy. The claim stays; delete it by hand if it is not wanted any more.
 
 <a id="zosmf"></a>
 ### Reading over z/OSMF instead of FTP

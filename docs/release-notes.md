@@ -4540,3 +4540,10 @@ Nothing is removed from the extension surface.
 - You do nothing. Stored text, search and citations stay as they are; no ingest is needed.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Rosetta can work on a goal until its programs are tested, off by default (proposed 2026-12-26)
+
+- With a `goals` block in the systems file a user writes "new task on SYST" and what they want to have. Rosetta reads, proposes programs and tests, and after the user's yes writes and runs them.
+- It needs [programs](deploy.md#zos-programs) on that system and a Secret of its own ([set-up](deploy.md#goals)). No real model and no real z/OS system has run this.
+
+Nothing is removed from the extension surface.

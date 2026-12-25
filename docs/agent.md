@@ -2143,6 +2143,28 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 - **The agent holds nothing.** Each order reads or writes the connector's store and is answered at once; the work goes on there, whatever happens to the chat. Nothing comes by itself: the user asks.
   If the agent is lost during an order, the docs Pipe [asks once more](#asking-once-more), because its step is `planning` and not `job`.
 
+<a id="goals"></a>
+### A goal that ends in tested programs
+
+**Status:** built, off, proposed ([ADR-0029](adr/0029-goals.md)); no real model and no real z/OS system has run it. On only where the systems file has a `goals` block ([set-up](deploy.md#goals)); elsewhere every
+byte is as before. **Decision owners:** `agent/goal_orders.py` (what is an order, and the agent's texts), `src/rosetta/goals/` (the work, its texts and its limits). **Evidence:** [from the chat to the
+worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/test_goals.py).
+
+| A user writes | What happens |
+|---|---|
+| `new task on SYST` and under it what they want to have in the end | Rosetta reads manuals and systems, asks what only the user can know, and proposes the programs, their tests and what they may change |
+| `answer task CODE: …` | the answer to a question, a wish to change something, or `go on` |
+| `agree CODE`, or `agree CODE without TEST` | the programs are written, run and corrected until every agreed test passes in one last check, or a limit ends the work |
+| `result of task CODE`, `tasks on SYST` | how far a task is, or its result, with what was not tested first |
+| `stop task CODE`, `delete task CODE` | no further run, and what the runs left is deleted; all that is kept of a task that has ended goes |
+
+- **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A bare "yes" is answered with the line to write.
+- **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order. 24 hours after it the task waits for the user. Data sets and jobs of test
+  runs are refused, since a held-back test could be read there.
+- **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the user sees it and says whether it or the programs are wrong.
+- **Who sees a task:** who may have programs written on its system and may use every source that it read. Others see its state and the names of the sources. Only its owner agrees, answers, stops and deletes.
+- **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
+
 <a id="caller-model-keys"></a>
 ## The caller's model key
 

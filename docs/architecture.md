@@ -61,6 +61,7 @@ Local runs always go through the gateway, never straight to vLLM, so that they u
 | `rag-feedback` | StatefulSet, 1, off by default | [ratings and rated answers](deploy.md#feedback-service) |
 | `rag-mcp-ftp` | Deployment, one for each z/OS connection, off by default | read-only z/OS bridge ([ADR-0012](adr/0012-zos-dataset-read-pilot.md)) |
 | `rag-splunk-gateway`, `rag-gitlab-gateway` | Deployment, off by default | read-only [team tools](team-tools.md) |
+| `rag-goals` | Deployment, 1, off by default | [works on goals](deploy.md#goals) until their programs passed the agreed tests |
 | `rag-site-eval` | CronJob, off by default | [scheduled evaluation](deploy.md#scheduled-site-evaluation) |
 
 - **Security:** everything runs unprivileged under `restricted-v2`.
@@ -160,6 +161,7 @@ The packages below `src/rosetta/`. Each module begins with a sentence about its 
 | `gateways/` | Splunk and GitLab gateways | [team tools](team-tools.md) |
 | `zos_jobs/` | assemble and disassemble on a test system, off by default | [ADR-0027](adr/0027-jobs-on-a-test-system.md) |
 | `coding_loop/` | a model writes a program and corrects it against agreed tests, in the jobs' connector, off by default | [ADR-0028](adr/0028-coding-loop.md) |
+| `goals/` | a model reaches a goal with reads, programs and agreed tests, in a pod of its own, off by default | [ADR-0029](adr/0029-goals.md) |
 | `eval/` | measurement | [eval](eval.md) |
 | `serve/`, `ops/`, `tools/` | local model sizes; a read-only command-line client; converters and checks for documents | [install and operations](install_and_ops.md) |
 
