@@ -844,7 +844,8 @@ search or read. The budget of the stage divided by the rounds is the time that e
 | research mode, 30 s | 2 (default) / 6 | 15 s / 5 s |
 | tool research, 20 s | 6 (default) / 12 | 3.3 s / 1.6 s |
 
-So more rounds need more budget. Set the keys in one deploy: `ROUTE_TIMEOUT_S`, the deadline below it, then the budget.
+So more rounds need more budget. Raise `ROUTE_TIMEOUT_S` first, pass the [long answer check](deploy.md#long-answer-check), and
+set the deadline below it and the budget with the next deploy. Research mode without live tools can do it in one.
 
 - *Research mode:* deadline = budget + 90 (95 with rerank) + time for the answer. For the answer count 232 seconds, the longest that a
   model needed at medium effort. A budget of 900 needs a deadline of 1222 and a route of 1223; with rerank 5 more each.
@@ -1720,7 +1721,8 @@ messages.
 ## HTTP/model fallback and lifecycle policy
 
 This section says which failed calls are made again, and how often. A new retry, fallback or time limit changes behaviour: it
-needs a bounded setting, a test and a line here.
+needs evidence for the failure that it answers, a bounded setting of its own, a test and a line here. Nothing is asked again once text
+of the answer was shown.
 
 | Operation | When it fails |
 |---|---|
@@ -1809,7 +1811,7 @@ The finished prompt is counted once in each round of cutting, normally one. `LLM
 | Value | Source |
 |---|---|
 | `tokenize` | `/tokenize` of the model server, with the template arguments of the answer |
-| `completion_usage` | the same request with `max_tokens: 1`; the count is `usage.prompt_tokens` of the reply. For a gateway without `/tokenize` |
+| `completion_usage` | the same request with `max_tokens: 1`; the count is `usage.prompt_tokens` of the reply. For a gateway without `/tokenize`. Both requests must reach the same replica of the model server, or it reads the prompt twice |
 | `auto` (default) | `/tokenize`; where that is not served, `completion_usage` |
 | `estimate` | the agent's own estimate; the server is never asked |
 

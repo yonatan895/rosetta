@@ -47,6 +47,11 @@ def shown(row):
 LISTING = [shown(row) for row in range(1, len(ROWS) + 1)]
 # The same with a statement that the assembler made of GET. It is written as a later one of the program.
 EXPANDED = [*LISTING[:8], f" {'':<8} {'':<32}{27:>7} {SOURCE[8]:<80}", f" 00000006 {'0700':<32}{28:>7}+{SOURCE[10]:<80}", *LISTING[9:]]
+# And with a warning behind the call, which then has no place, and one behind a statement in the middle of the macro.
+WARNED = [*LISTING[:8], EXPANDED[8], " ** ASMA057W A WARNING", f" 00000010 {'0700':<32}{29:>7}+{SOURCE[10]:<80}", *LISTING[9:]]
+# With an equate of a register, a call that takes two lines, and a warning of the call only.
+EQUATE = f" {'00000010':<8} {'':<32}{40:>7} {'R0       EQU   16':<80}"
+LONG = (*SOURCE[:8], f"{'NEXT     GET   IN,':<71}X", f"{'':<15}LINE", *SOURCE[9:])
 MNOTE = " ** ASMA254I *** MNOTE ***                     31+     12,*** IHB001 AREA NOT SPECIFIED                       02-IHBERMAC"
 
 
@@ -109,6 +114,12 @@ def dump(code="SYSTEM = 0C7", cause="ILC 6  INTC 0007", offset="0000001E", modul
     (left(LISTING=EXPANDED, DUMP=dump("USER = 0100", "ILC 2  INTC 000D", "00000014")), ["U0100, in line 9: NEXT     GET   IN,LINE"]),
     (left(LISTING=[line.replace(" 000000", " 000001", 1) for line in LISTING], DUMP=dump("SYSTEM = 322", "ILC 4  INTC 0013", "0000001E")),
      ["S322 (its time was over), in line 11: L     15,=V(SUBR)"]),
+    (left(LISTING=WARNED, DUMP=dump("USER = 0100", "ILC 2  INTC 000D", "0000000A")), ["U0100."]),
+    (left(LISTING=WARNED, DUMP=dump("USER = 0100", "ILC 2  INTC 000D", "00000014")), ["U0100, in line 9: NEXT     GET   IN,LINE"]),
+    (left(LISTING=[*LISTING[:9], EQUATE, *LISTING[9:]], DUMP=dump("USER = 0100", "ILC 2  INTC 000D", "00000014"),
+          program=(*SOURCE[:9], "R0       EQU   16", *SOURCE[9:])), ["U0100, in line 9: NEXT     GET   IN,LINE"]),
+    (left(LISTING=[*LISTING[:8], f" {'00000006':<8} {'0700':<32}{27:>7} {LONG[8]:<80}", f" {'':<8} {'':<32}{'':>7} {LONG[9]:<80}", *LISTING[9:]],
+          DUMP=dump("USER = 0100", "ILC 2  INTC 000D", "00000014"), program=LONG), ["U0100, in line 9: NEXT     GET   IN,"]),
     (left(LISTING=LISTING[:-1], DUMP=dump()), ["S0C7 (a field held no packed decimal number)."]),
     (left(LISTING=LISTING * 2, DUMP=dump(), program=SOURCE * 2), ["S0C7 (a field held no packed decimal number)."]),
     (left(LISTING=LISTING, DUMP=dump(module="ADDRESS = 00C40000  OFFSET = {}  NAME=IGG019AQ")),
@@ -120,7 +131,8 @@ def dump(code="SYSTEM = 0C7", cause="ILC 6  INTC 0007", offset="0000001E", modul
                "found), and SB37, SD37 and SE37 (a data set was full).")]),
     (left(DUMP=["ANOTHER REPORT"]), []),
     (left(DUMP=UpstreamError("550")), []),
-], ids=["behind the instruction", "at the instruction", "in a macro", "in a loop, with START 256", "a listing that was cut", "two modules, both from 0", "in another module", "nowhere",
+], ids=["behind the instruction", "at the instruction", "in a macro", "in a loop, with START 256", "in a macro with a warning", "behind that warning",
+        "an equate", "a call of two lines", "a listing that was cut", "two modules, both from 0", "in another module", "nowhere",
         "no dump, a log", "neither", "of another form", "not readable"])
 def test_an_abnormal_end_is_told_with_its_code_and_the_statement(job, told):
     assert list(hlasm.LANGUAGE.ended(job, None)) == told
