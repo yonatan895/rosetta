@@ -1117,7 +1117,7 @@ default (`ANSWER_EXPAND_ENABLED`; `agent/answer_expand.py`). `ANSWER_EXPAND_BUDG
 
 - *Which ones.* The nearest first, and the one after a hit before the one before it. When the budget is short, every hit gets its nearest
   neighbour before any gets a second, and the lowest hits go without.
-- *Same source.* A neighbour is from the same document, product and version, and within the filters of the request.
+- *Same source.* A neighbour is from the same document, product and version, at most two pages away, and within the filters of the request.
 - *Questions with an identifier.* When the question names a message, member or code, only neighbours that carry one of them are added, so
   the text of another message does not slip in. A question with nothing but a document number gets none. For the hits of a follow-up
   search in research, the identifiers of that search count.
@@ -1129,9 +1129,9 @@ default (`ANSWER_EXPAND_ENABLED`; `agent/answer_expand.py`). `ANSWER_EXPAND_BUDG
   `score` that hit's score. Passages of one section often have the same citation, so tell them apart by `[n]`.
 - *Cost.* At most one read in Qdrant for each page that has a hit, and one more.
 
-The root span has `rag.expand_mode` (`expanded`, `skipped`, `fallback`), `rag.expand_reason`, `rag.expand_added`, `rag.expand_hits`,
-`rag.expand_stopped` (sides without a certain order), `rag.expand_budget_cut` and `rag.expand_identifier_skipped`. `rag.hits` includes
-the neighbours.
+The root span has `rag.expand_mode` (`expanded`, `skipped`, `fallback`), `rag.expand_reason` (`no_hits`, `no_budget`, `no_reader`,
+`timeout`, `lookup_error`), `rag.expand_added`, `rag.expand_hits` (hits that got one), `rag.expand_stopped` (sides without a certain
+order), `rag.expand_budget_cut` and `rag.expand_identifier_skipped`. `rag.hits` includes the neighbours.
 
 <a id="reading-window"></a>
 ## Reading window
@@ -1157,20 +1157,20 @@ The response has `window_added`. The root span has `rag.expand_window_added`, `r
 ## Near passages
 
 With [`ANSWER_NEAR_TOKENS`](deploy.md#near-passages) above 0 (default 0) this stage adds, of the text around the hits, what is nearest to the
-question, up to that many tokens (`agent/answer_near.py`). The [reading window](#reading-window) adds everything around a hit; the two
-exclude each other.
+question, up to that many tokens (`agent/answer_near.py`). The [reading window](#reading-window) adds everything around a hit; the agent and
+`airgap:validate` refuse both together.
 
 - *Candidates.* The passages up to 8 places before or after a hit, in the same document, product and version and within the filters. The
   index must have [reading positions](ingest.md#reading-position). There is no rule about identifiers.
-- *Choice.* The stored vectors are compared with the vector of the question; nothing is embedded and no model is called. The best come
-  first until the tokens are used up; one that is too long is passed over. After a [word search](#word-search-only) there is no vector,
-  so nothing is added. The searches of research add none either.
+- *Choice.* The stored vectors are compared with those that the first search made from the question; nothing is embedded and no model is
+  called. The best come first until the tokens are used up; one that is too long is passed over. After a
+  [word search](#word-search-only) there is no vector of the question, so nothing is added.
 - *Place.* After the hits and neighbours, by document and in reading order. They are marked and cited like neighbours, never at the cost of
   a hit; the lowest score goes first.
 
-The response has `near_added`. The root span has `rag.near_mode` (`chosen`, `skipped`, `fallback`), `rag.near_reason`,
-`rag.near_candidates`, `rag.near_added`, `rag.near_tokens` and `rag.near_token_cut`. Without positions in the index the log has
-`near_passages_no_positions` once.
+The response has `near_added`. The root span has `rag.near_mode` (`chosen`, `skipped`, `fallback`), `rag.near_reason` (`no_hits`,
+`no_vector`, `no_positions`, `no_reader`, `timeout`, `lookup_error`), `rag.near_candidates`, `rag.near_added`, `rag.near_tokens` and
+`rag.near_token_cut` (no room in the prompt). Without positions in the index the log has `near_passages_no_positions` once.
 
 <a id="document-front"></a>
 ## Document front
@@ -1189,8 +1189,8 @@ The response has `near_added`. The root span has `rag.near_mode` (`chosen`, `ski
   give way to them.
 
 The response has `front_added` when the question named one document; 0 means that a rule stood against it. The root span has
-`rag.document_front_mode` (`read`, `skipped`, `fallback`), `rag.document_front_reason`, `rag.document_front_added` and
-`rag.document_front_token_cut`.
+`rag.document_front_mode` (`read`, `skipped`, `fallback`), `rag.document_front_reason` (`no_hit`, `several_documents`, `no_positions`,
+`incomplete`, `other_name`, `no_reader`, `timeout`, `lookup_error`), `rag.document_front_added` and `rag.document_front_token_cut`.
 
 <a id="read-whole"></a>
 ## Read whole
@@ -1318,7 +1318,7 @@ This section says what the three entries in the model list of Open WebUI do. The
 | Effort (as `reasoning_depth`) | quick | standard | thorough |
 | Planning calls for live sources, at most | 2 | `TOOL_RESEARCH_MAX_STEPS` | `TOOL_RESEARCH_MAX_STEPS` |
 | [Research mode](#research-mode-adr-0013), if the site has it on | no | no | yes, when no live source is used |
-| [An investigation](#investigation), if the site has it on | no | no | yes |
+| [An investigation](#investigation), if the site has it on | no | no | yes, by a message that begins with the word |
 
 - The site can change model, effort and planning calls of a level with the `levels` block of the models file
   ([deploy](deploy.md#answer-levels)). It can only lower the number of planning calls, not raise it over the site's limit. An invalid
@@ -1339,9 +1339,10 @@ manuals otherwise, without a word about it:
 | asks what the manuals say: a message number, "what is a", "how do I", syntax | does not | does not |
 | neither | only in a chat that already has a live reading | reads |
 
-"Reads" means that the model is asked which source to read; it may choose none. The words decide about time, never about permission: a user
-who gets an answer from the manuals can name the job, the system or the time and ask again. A data set that is named in the question is
-read in any case, as in an ordinary turn.
+"Reads" means that the model is asked which source to read; it may choose none. For a question of the last row
+[candidate selection](#candidate-selection) runs as well, so the first word comes one model call later. The words decide about time, never
+about permission: a user who gets an answer from the manuals can name the job, the system or the time and ask again. A data set that is
+named in the question is read in any case, as in an ordinary turn.
 
 **What was read decides what the turn is.** Without a live reading it is an ordinary answer: no list of reads, the ordinary deadline,
 [recorded](#answer-feedback) and ratable. With one, the rules of [tool research](#tool-directed-research) hold. The log line has
