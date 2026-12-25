@@ -1,0 +1,518 @@
+"""The z/OSMF connection of the z/OS bridge (rosetta.mcp.zosmf_backend): one set of cases that it and the FTP
+connection both answer, each difference named, and what only it has. The server is a stand-in written from
+IBM's books (tests/fake_zosmf.py); no real z/OSMF was ever asked."""
+
+from __future__ import annotations
+
+import ftplib
+import re
+import ssl
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rosetta.agent import zowe_mcp
+from rosetta.mcp import __main__ as mcp_main
+from rosetta.mcp import bridge, server
+from rosetta.mcp.backend import ZosBackend
+from rosetta.mcp.bridge import FTPConfig, LogonBreaker
+from rosetta.mcp.zosmf_backend import ZosmfService, ZosmfSession
+from rosetta.zos_names import matches_dataset_pattern, same_batch_job
+from tests.fake_zosmf import HEBREW, PASSWORD, USER, DataSet, Job, Zosmf, from_ebcdic, world
+from tests.test_mcp_ftp_bridge import FakeFTP, _FakeDataConn, _generate_tls_fixtures
+
+LOGON = "/zosmf/services/authenticate"
+TOOLS = ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read")
+type Answer = dict[str, Any]
+
+
+@pytest.fixture(scope="module")
+def pki(tmp_path_factory) -> dict[str, Path]:
+    return _generate_tls_fixtures(tmp_path_factory.mktemp("pki"))
+
+
+def _server_side(pki: dict[str, Path], name: str = "good") -> ssl.SSLContext:
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(pki[f"{name}_crt"], pki[f"{name}_key"])
+    return tls
+
+
+def _config(**given: Any) -> FTPConfig:
+    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS,
+                        "security_product_decides": ("datasets", "jobs"), **given})
+
+
+@pytest.fixture
+def up(pki) -> Iterator[Callable[..., tuple[Zosmf, ZosmfService]]]:
+    """Start a stand-in and a service that is set up for it."""
+    started = []
+
+    def start(style: str = "book", *, cert: str = "good", breaker: LogonBreaker | None = None, config: dict[str, Any] | None = None,
+              **behaviour: Any) -> tuple[Zosmf, ZosmfService]:
+        z = Zosmf(style, **behaviour)
+        port = z.start(_server_side(pki, cert))
+        started.append(z)
+        cfg = _config(**{"backend": "zosmf", "port": port, "ca_file": str(pki["ca_crt"]), **(config or {})})
+        return z, ZosmfService(cfg, breaker or LogonBreaker(backend="zosmf"))
+
+    yield start
+    for z in started:
+        z.stop()
+
+
+def _call(config: FTPConfig, connect: Callable[[FTPConfig], Any], name: str, breaker: LogonBreaker | None = None, **arguments: Any) -> Answer:
+    """One tool call as the agent makes it."""
+    reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": name, "arguments": arguments, "_meta": {server.CALLER_META: "a" * 64}}}, config, connect, breaker=breaker)
+    assert reply is not None
+    return reply["result"]
+
+
+def _ask(service: ZosmfService, name: str = "dataset_read", **arguments: Any) -> Answer:
+    return _call(service.config, service.open, name, **(arguments or {"dataset": "PROD.NEXT"}))
+
+
+def _words(answer: Answer) -> str:
+    """The text without the frame's own mark, which is new for each call."""
+    return re.sub(r"[0-9a-f]{12,}", "MARK", answer["content"][0]["text"])
+
+
+# --- both connections ---------------------------------------------------------------------------
+
+
+class _Ftp(FakeFTP):
+    """The FTP double, filled from the same data; layouts are those the bridge's parsers are tested with."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sets, self.jobs = world()
+
+    def _named(self, wire: str) -> tuple[DataSet | None, str | None]:
+        name, _, member = wire.strip("'").partition("(")
+        return self.sets.get(name), member.rstrip(")") or None
+
+    @staticmethod
+    def _row(ds: DataSet) -> str:
+        if ds.place == "migrated":
+            return f"MIGRAT                                                {ds.name}"
+        if ds.place == "tape":
+            return f"{ds.volume} Tape                                             {ds.name}"
+        if ds.place == "vsam":
+            return f"{ds.volume} 3390   VSAM                                       {ds.name}"
+        return f"{ds.volume} {ds.unit}   2026/12/20  1   15  {ds.recfm} {ds.lrecl} {ds.blksize}  {ds.dsorg}  {ds.name}"
+
+    def _members(self, wire: str) -> list[str]:
+        ds, pattern = self._named(wire)
+        if ds is None or not ds.readable:
+            raise ftplib.error_perm("550 LIST cmd failed : data set not found")
+        names = sorted(m for m in ds.members if m.startswith((pattern or "").rstrip("*")))
+        if not names:
+            raise ftplib.error_perm("550 No members found.")
+        if ds.recfm == "U":
+            return [" Name      Size     TTR   Alias-of AC --------- Attributes --------- Amode Rmode",
+                    *(f"{m:<8} 000008   000012          00 FO           RN RU            31    ANY" for m in names)]
+        rows = []
+        for m in names:
+            changed, size = ds.members[m].changed, len(ds.members[m].records)
+            rows.append(f"{m:<8}  01.03 2020/01/01 {changed[0]} {changed[1]} {size:5d} {size:5d}     0 USER1" if changed else m)
+        return [" Name     VV.MM   Created       Changed      Size  Init   Mod   Id", *rows]
+
+    def _listing(self, wire: str) -> list[str]:
+        if "(" in wire:
+            return self._members(wire)
+        name = wire.strip("'")
+        fits = (lambda n: matches_dataset_pattern(name, n)) if "*" in name or "%" in name else name.__eq__
+        if not (found := [ds for n, ds in sorted(self.sets.items()) if fits(n)]):
+            raise ftplib.error_perm("550 No data sets found.")
+        return ["Volume Unit    Referred Ext Used Recfm Lrecl BlkSz Dsorg Dsname", *map(self._row, found)]
+
+    def _job_list(self, wanted: str) -> list[str]:
+        jobs = [j for j in self.jobs if not wanted or same_batch_job(j.number, wanted)]
+        if not jobs:
+            raise ftplib.error_perm("550 No jobs found")
+        rows = ["JOBNAME  JOBID    OWNER    STATUS CLASS",
+                *(f"{j.name:<8} {j.number} {j.owner:<8} {j.status:<6} A        {j.listed}".rstrip() for j in jobs)]
+        if wanted and jobs[0].files:
+            rows += ["--------", "         ID  STEPNAME PROCSTEP C DDNAME   BYTE-COUNT",
+                     *(f"         {f.id:03d} JES2              A {f.ddname:<8} {sum(map(len, f.records))}" for f in jobs[0].files),
+                     f"{len(jobs[0].files)} spool files"]
+        return rows
+
+    def transfercmd(self, cmd: str, rest=None) -> _FakeDataConn:
+        self.commands.append(cmd)
+        verb, _, arg = cmd.partition(" ")
+        strip = False
+        if verb == "LIST":
+            return _FakeDataConn("".join(line + "\r\n" for line in self._listing(arg)).encode())
+        if arg.startswith("'"):
+            ds, member = self._named(arg)
+            if ds is None or not ds.readable or (member not in ds.members if member else ds.dsorg == "PO"):
+                raise ftplib.error_perm("550 Data set not found")
+            records, strip = ds.members[member].records if member else ds.records, ds.recfm.startswith("F")
+        else:
+            number, _, spool = arg.partition(".")
+            files = [f for j in self.jobs if j.number == number and j.readable for f in j.files if f.id == int(spool)]
+            if not files:
+                raise ftplib.error_perm("550 spool file not found")
+            records = files[0].records
+        lines = [from_ebcdic(r).rstrip(" ") if strip else from_ebcdic(r) for r in records]
+        return _FakeDataConn("".join(line + "\r\n" for line in lines).encode("latin-1"))
+
+    def retrlines(self, cmd: str, callback) -> str:
+        self.commands.append(cmd)
+        arg = cmd.partition(" ")[2]
+        for line in self._listing(arg) if arg.startswith("'") else self._job_list(arg):
+            callback(line)
+        return "250 List completed successfully."
+
+
+GONE = "not_readable: the target was not found, or the z/OS user may not read it"
+OFFLINE = "not_online: z/OS data set is not confirmed on disk"
+# case -> the call, and words the answer has on both connections
+CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
+    "names, last qualifier *": ({"pattern": "PROD.TEXT.*"}, ("PROD.TEXT.FIXED  sequential, on disk", "PROD.TEXT.VARY")),
+    "names, one character %": ({"pattern": "PROD.%EXT"}, ("PROD.TEXT  sequential", "PROD.NEXT")),
+    "names, everything": ({"pattern": "PROD.**"}, (
+        "PROD.MIGRATED  not on disk", "PROD.TAPE  not confirmed on disk", "PROD.VSAM  not confirmed on disk")),
+    "names, none fits": ({"pattern": "PROD.NOPE.*"}, (GONE,)),
+    "members": ({"library": "PROD.LIB"}, ("$GAMMA", "ALPHA", "2026/11/02 09:14", "BETA")),
+    "members by prefix": ({"library": "PROD.LIB", "prefix": "$G"}, ("$GAMMA",)),
+    "members, none fits": ({"library": "PROD.LIB", "prefix": "ZZ"}, ("No member matches.",)),
+    "members of an empty library": ({"library": "PROD.EMPTY.LIB"}, ("No member matches.",)),
+    "members of a load library": ({"library": "PROD.LOAD"}, ("PGM1",)),
+    "members of a library not there": ({"library": "PROD.NOPE"}, (GONE,)),
+    "members of a library not permitted": ({"library": "PROD.SECRET"}, (GONE,)),
+    "read fixed records": ({"dataset": "PROD.TEXT.FIXED"}, ("FIRST LINE\n\nTHIRD [LINE] ^ HERE\nLAST",)),
+    "read variable records": ({"dataset": "PROD.TEXT.VARY"}, ("SHORT\nWITH BLANKS AT END   \n\nEND",)),
+    "read a member": ({"dataset": "PROD.LIB", "member": "$GAMMA"}, ("GAMMA TEXT",)),
+    "read a member not there": ({"dataset": "PROD.LIB", "member": "NOPE"}, (GONE,)),
+    "read a library without a member": ({"dataset": "PROD.LIB"}, ()),
+    "read a data set not there": ({"dataset": "PROD.NOPE"}, (GONE,)),
+    "read a data set not permitted": ({"dataset": "PROD.SECRET"}, (GONE,)),
+    "read a migrated data set": ({"dataset": "PROD.MIGRATED"}, (OFFLINE,)),
+    "read a tape data set": ({"dataset": "PROD.TAPE"}, (OFFLINE,)),
+    "read a VSAM cluster": ({"dataset": "PROD.VSAM"}, (OFFLINE,)),
+    "read a load module": ({"dataset": "PROD.LOAD", "member": "PGM1"}, ("not_text: ",)),
+    "read past the byte limit": ({"dataset": "PROD.BIG"}, ("RECORD 00001", "truncated")),
+    "lines that hold a text": ({"dataset": "PROD.BIG", "find": ["record 02999"]}, ("2999: RECORD 02999 SOME TEXT", "end of the data set")),
+    "lines from a line on": ({"dataset": "PROD.BIG", "from_line": 2990}, ("RECORD 03000", "end of the data set")),
+    "job by number": ({"job_id": "JOB00123"}, ("PAYROLL JOB00123 OUTPUT RC=0000",)),
+    "job by its other number form": ({"job_id": "J0000123"}, ("PAYROLL JOB00123",)),
+    "job that abended": ({"job_id": "JOB00124"}, ("ABEND=0C4",)),
+    "job with a user abend": ({"job_id": "JOB00125"}, ("ABEND=U0099",)),
+    "job with a JCL error": ({"job_id": "JOB00126"}, ("JCL ERROR",)),
+    "job canceled": ({"job_id": "JOB00127"}, ("CANCELED",)),
+    "job that runs": ({"job_id": "JOB00129"}, ("PAYRUN JOB00129 ACTIVE",)),
+    "job that waits": ({"job_id": "JOB00130"}, ("PAYWAIT JOB00130 INPUT",)),
+    "jobs of one name": ({"job_name": "PAYROLL", "owner": USER}, ("JOB00123", "JOB00200 OUTPUT RC=0012")),
+    "a started task by name": ({"job_name": "PAYSTC", "owner": USER}, ("Started tasks, TSO sessions and job groups left out: 1.",)),
+    "job not there": ({"job_id": "JOB09999"}, ()),
+    "jobs, none fits": ({"job_name": "NOPE", "owner": USER}, ("No matching jobs.",)),
+    "log": ({"job_id": "JOB00123", "ddname": "JESMSGLG"}, ("MSG LINE 00001", "MSG LINE 00005")),
+    "log longer than the window": ({"job_id": "JOB00123", "ddname": "JESYSMSG"}, ("SYS LINE 00001", "SYS LINE 00900")),
+    "log by a number not there": ({"job_id": "JOB00123", "spool_id": "99"}, (GONE,)),
+    "log of a job not there": ({"job_id": "JOB09999", "ddname": "JESMSGLG"}, (GONE,)),
+    "log not permitted": ({"job_id": "JOB00300", "ddname": "JESMSGLG"}, (GONE,)),
+}
+# Every case that reads differently, with words that only its FTP and only its z/OSMF answer has. Written by
+# hand: a new difference fails, and so does one that went.
+DIFFERENT: dict[str, tuple[str, str]] = {
+    # The number z/OSMF gives for it is a guess, so it is no "not found".
+    "read a library without a member": (GONE, "upstream_error: z/OS request failed"),
+    # A documented word of z/OSMF; the FTP list has none.
+    "job canceled": ("completion as listed: CANCELED", "OUTPUT CANCELED"),
+    # FTP refuses the number, z/OSMF answers with an empty list.
+    "job not there": ("not_found: ", "No matching jobs."),
+    # Lines end in two bytes over FTP and in one over z/OSMF: more of a text fits, and counts differ.
+    "read past the byte limit": ("", "RECORD 00176"),
+    "log": ("", ""),
+    "log longer than the window": ("", ""),
+}
+
+
+def _tool_for(arguments: dict[str, Any]) -> str:
+    if "dataset" in arguments:
+        return "dataset_lines" if {"find", "from_line"} & set(arguments) else "dataset_read"
+    if "library" in arguments:
+        return "member_list"
+    if "pattern" in arguments:
+        return "dataset_list"
+    return "jes_spool_read" if {"ddname", "spool_id"} & set(arguments) else "job_status"
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_both_connections_answer_a_case_alike_or_differ_as_written_down(up, case: str) -> None:
+    arguments, words = CASES[case]
+    ftp = _call(_config(transport_mode="plain", plain_ftp_accepted=True), lambda _config: _Ftp(), _tool_for(arguments), **arguments)
+    answers = []
+    for style in ("book", "seen"):
+        z, service = up(style)
+        answers.append(_ask(service, _tool_for(arguments), **arguments))
+        assert z.recalled == []
+    for answer in (ftp, *answers):
+        assert all(word in _words(answer) for word in words), _words(answer)
+    assert _words(answers[0]) == _words(answers[1]), "how z/OSMF may answer never reaches the user"
+    zosmf = answers[0]
+    same = _words(ftp) == _words(zosmf) and ftp.get("structuredContent") == zosmf.get("structuredContent")
+    assert same is (case not in DIFFERENT)
+    if not same:
+        only_ftp, only_zosmf = DIFFERENT[case]
+        assert only_ftp in _words(ftp) and only_zosmf in _words(zosmf)
+        assert not only_zosmf or only_zosmf not in _words(ftp)
+
+
+# --- the logon ----------------------------------------------------------------------------------
+
+
+def test_one_logon_serves_every_call_and_the_password_goes_to_one_place(up) -> None:
+    z, service = up(faults={"logon_slow"})
+    assert isinstance(service.open(), ZosBackend)
+    with ThreadPoolExecutor(6) as pool:
+        assert all(entry.location == "online" for entry in pool.map(lambda _: service.open().describe_dataset("PROD.NEXT"), range(12)))
+    assert z.logons == 1
+    assert [path for _, path, headers in z.requests if "Authorization" in headers] == [LOGON]
+    assert {method for method, path, _ in z.requests if path != LOGON} == {"GET"}
+    z.tokens.clear()  # it lived its time
+    assert not _ask(service)["isError"] and z.logons == 2
+
+
+@pytest.mark.parametrize("status", [401, 200, 302, 403, 429, 500])
+def test_a_logon_without_a_token_is_sent_once_and_never_again(up, tmp_path, capsys, status: int) -> None:
+    """Whatever the server says, its security product may have counted the password. The count is the FTP connection's."""
+    state = tmp_path / "count"
+    z, service = up(logon=(status, 8, 28), breaker=LogonBreaker(state_file=state, backend="zosmf"))
+    assert _words(_ask(service)) == "logon_failed: z/OS logon failed"
+    assert _words(_ask(service)) == "logon_failed: z/OS logon paused by failure breaker"
+    assert z.logons == 1 and [path for _, path, _ in z.requests] == [LOGON]
+    said = capsys.readouterr().err
+    assert f"mcp bridge: the z/OSMF logon got no token: status={status} returnCode=8 reasonCode=28\n" in said
+    assert "mcp bridge: the z/OS logon was refused, so no further logon is sent" in said and "FTP" not in said
+    assert USER not in said and PASSWORD not in said
+    # The same user over FTP, in a new container: no command goes out.
+    ftp = _Ftp()
+    over_ftp = LogonBreaker(state_file=state)
+    answer = _call(_config(transport_mode="plain", plain_ftp_accepted=True), lambda _config: ftp, "dataset_read", over_ftp, dataset="PROD.NEXT")
+    assert _words(answer) == "logon_failed: FTP logon paused by failure breaker" and ftp.commands == []
+
+
+def test_a_password_that_changed_while_a_token_lived_is_refused_once(up) -> None:
+    z, service = up()
+    assert not _ask(service)["isError"]
+    z.tokens.clear()
+    z.password = "another"
+    for _ in range(3):
+        assert _words(_ask(service)).startswith("logon_failed: ")
+    assert z.logons == 2
+
+
+@pytest.mark.parametrize(("behaviour", "logons", "code"), [
+    ({"logon": (503, 0, 0)}, 3, "upstream_error"),  # nobody judged the password
+    ({"faults": {"logon_silent"}}, 2, "logon_failed"),  # two in a row without an answer stop it, as over FTP
+    ({"faults": {"token_refused"}}, 3, "upstream_error"),  # a token just made is not asked for again in the same call
+], ids=["not-available", "no-answer", "token-refused"])
+def test_a_logon_that_is_no_refusal_counts_as_over_ftp(up, behaviour: dict[str, Any], logons: int, code: str) -> None:
+    z, service = up(**behaviour)
+    answers = [_words(_ask(service)) for _ in range(3)]
+    assert z.logons == logons and answers[-1].startswith(f"{code}: ")
+
+
+@pytest.mark.parametrize(("cert", "ca", "host"), [("ss", "ca_crt", "localhost"), ("wrong", "ca_crt", "localhost"), ("good", None, "localhost")],
+                         ids=["another-authority", "another-name", "no-authority-given"])
+def test_a_server_that_is_not_the_one_named_never_sees_the_password(up, pki, cert: str, ca: str | None, host: str) -> None:
+    z, service = up(cert=cert, config={"ca_file": str(pki[ca]) if ca else None, "host": host})
+    assert _words(_ask(service)) == "tls_error: z/OS server verification failed"
+    assert (z.logons, z.requests) == (0, [])
+    assert service.why_stopped() is None  # no password went out, so nothing is counted
+
+
+# --- one answer ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("fault", "line"), [
+    ("no_space", "data set entry status=500 category=2 rc=16 reason=00000475 txid=tx0000000000000001"),
+    ("moved", "data set entry status=302"),
+    ("bare_404", "data set entry status=404"),
+    ("not_json", "data set entry status=200 field=body bytes=26"),
+    ("huge", "data set entry status=200 field=size bytes=69633"),
+    ("no_name", "data set entry field=dsname rows=1"),
+])
+def test_an_answer_that_is_not_understood_is_no_absence_and_is_said_by_numbers(up, capsys, fault: str, line: str) -> None:
+    z, service = up(faults={fault})
+    assert _words(_ask(service)) == "upstream_error: z/OS request failed"
+    said = capsys.readouterr().err
+    assert f"mcp bridge: z/OSMF answer not understood: {line}\n" in said
+    assert not any(word in said for word in ("PROD", "READER", PASSWORD, "token1", "FTP"))
+    assert len(z.requests) == 2, "nothing is followed and nothing asked twice"
+
+
+@pytest.mark.parametrize("fault", ["strange_dev", "no_migr"])
+def test_a_data_set_is_read_only_when_its_entry_says_that_it_is_on_disk(up, fault: str) -> None:
+    z, service = up(faults={fault})
+    assert _words(_ask(service)).startswith(OFFLINE)
+    assert not any("/ds/" in path for _, path, _ in z.requests)
+
+
+def test_a_job_whose_row_cannot_be_read_is_no_absence(up) -> None:
+    _, service = up(faults={"no_name"})
+    assert _ask(service, "job_status", job_id="JOB00123")["structuredContent"]["unread_lines"] == 1
+    assert _words(_ask(service, "jes_spool_read", job_id="JOB00123", ddname="JESMSGLG")).startswith("upstream_error: ")
+
+
+def test_nothing_is_recalled_where_no_entry_is_looked_at_first(up) -> None:
+    z, service = up(config={"security_product_decides": (), "dataset_allowlist": ("PROD.MIGRATED",), "enabled_tools": ("dataset_read",)})
+    assert _words(_ask(service, dataset="PROD.MIGRATED")).startswith("upstream_error: ")
+    assert z.recalled == [] and [path for _, path, _ in z.requests][1:] == ["/zosmf/restfiles/ds/PROD.MIGRATED"]
+
+
+@pytest.mark.parametrize(("fault", "read", "lines", "spool"), [
+    ("cut", "upstream_error: ", "upstream_error: ", "upstream_error: "),
+    ("no_end", "truncated", "upstream_error: ", "the end was not read"),
+    ("trickle", "timeout: z/OS operation timed out", "time was over", "the end was not read"),
+])
+def test_a_text_whose_end_is_not_proven_is_never_shown_as_whole(up, fault: str, read: str, lines: str, spool: str) -> None:
+    _, service = up(faults={fault}, config={"timeout_s": 0.6, "spool_stream_max_s": 0.6})
+    started = time.monotonic()
+    assert read in _words(_ask(service, dataset="PROD.TEXT.FIXED"))
+    assert lines in _words(_ask(service, "dataset_lines", dataset="PROD.TEXT.FIXED", find=["NOWHERE"]))
+    assert spool in _words(_ask(service, "jes_spool_read", job_id="JOB00123", ddname="JESMSGLG"))
+    assert time.monotonic() - started < 4
+
+
+def test_a_call_ends_with_its_own_time_but_the_answer_to_a_logon_is_waited_for(up) -> None:
+    z, service = up(faults={"logon_slow"}, password="another", config={"call_timeout_s": 0.4, "spool_stream_max_s": 0.2})
+    assert _words(_ask(service)) == "timeout: z/OS operation timed out"
+    assert service.why_stopped() is not None and z.logons == 1  # the refusal came after the call's time, and it counts
+    z, service = up(config={"call_timeout_s": 0.4, "spool_stream_max_s": 0.2})
+    service.open()
+    z.faults.add("slow")
+    assert _words(_ask(service)) == "timeout: z/OS operation timed out"
+    z.faults = {"tso_timeout"}
+    assert _words(_ask(service)) == "timeout: z/OS operation timed out"
+    z.faults = {"drop_once"}  # a busy server: asked once more
+    assert not _ask(service)["isError"] and z.logons == 1
+
+
+def test_a_list_that_may_be_cut_says_so(up) -> None:
+    for style in ("book", "seen"):
+        _, service = up(style, config={"listing_max_lines": 3})
+        assert _ask(service, "dataset_list", pattern="PROD.**")["structuredContent"]["truncation"] == "line_cap"
+        assert "stopped reading the directory after 3 lines" in _words(_ask(service, "member_list", library="PROD.LIB"))
+    z, service = up()
+    z.jobs = [Job("PAYROLL", f"JOB{n:05d}", USER, "OUTPUT", "CC 0000") for n in range(1, 1200)]
+    assert _ask(service, "job_status", job_name="PAYROLL", owner=USER)["structuredContent"]["server_limit"] is True
+
+
+def test_the_code_page_is_named_in_each_request_and_decides_what_can_be_looked_for(up) -> None:
+    z, service = up(config={"code_page": "IBM-424"})
+    assert HEBREW in _words(_ask(service, dataset="PROD.HEBREW"))
+    assert "MSG LINE 00005" in _words(_ask(service, "jes_spool_read", job_id="JOB00123", ddname="JESMSGLG"))
+    assert z.requests[-1][1].endswith("/files/2/records?mode=text&fileEncoding=IBM-424")
+    # A character the page lacks cannot be read, so a text is not said to be missing.
+    z.sets["PROD.NEXT"].records = [bytes([0x70]) + b"\xd5\xc5\xe7\xe3"]
+    assert "could not be read" in _words(_ask(service, "dataset_lines", dataset="PROD.NEXT", find=["OTHER"]))
+    _, plain = up()
+    assert _words(_ask(plain, "dataset_lines", dataset="PROD.HEBREW", find=[HEBREW])).startswith("not_in_code_page: ")
+    assert [_config(backend="zosmf", code_page=page).text_page for page in ("", "IBM-037", "IBM-924")] == ["latin-1", "cp037", "ascii"]
+    with pytest.raises(ValueError, match="must be written as IBM-1047 is"):
+        _config(backend="zosmf", code_page="IBM-1047\r\nX: y")
+
+
+# --- the bridge around it -----------------------------------------------------------------------
+
+
+def test_the_process_serves_four_calls_at_once_and_speaks_of_z_os(up, monkeypatch, capsys, tmp_path) -> None:
+    z, service = up()
+    for name, value in {"MCP_ZOS_BACKEND": "zosmf", "MCP_ZOSMF_HOST": "localhost", "MCP_ZOSMF_PORT": str(service.config.port),
+                        "MCP_ZOSMF_CA_FILE": str(service.config.ca_file), "MCP_FTP_USER": USER, "MCP_FTP_PASSWORD": PASSWORD,
+                        "MCP_BRIDGE_AUTH_TOKEN": "tok", "MCP_DATASET_ALLOWLIST": "PROD.NEXT", "MCP_FTP_HOST": "ftp.invalid"}.items():
+        monkeypatch.setenv(name, value)
+    apps = []
+    monkeypatch.setattr(mcp_main, "serve_http", lambda app, *_: apps.append(app))
+    assert mcp_main.main(["--transport", "http"]) == 0
+    z.faults.add("slow")
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "dataset_read", "arguments": {"dataset": "PROD.NEXT"}}}
+    with TestClient(apps[0]) as client, ThreadPoolExecutor(6) as pool:
+        replies = list(pool.map(lambda _: client.post("/mcp", json=body, headers={"Authorization": "Bearer tok"}).json(), range(6)))
+    assert all("NEXT" in reply["result"]["content"][0]["text"] for reply in replies)
+    assert z.most_open == 4 and z.logons == 1
+    said = capsys.readouterr().err
+    assert "mcp bridge: z/OS session wait limit=4 open=4 waiting=1\n" in said and "ftp" not in said.lower()
+
+    (tmp_path / "ca.pem").write_text("no certificate", encoding="utf-8")
+    for name, value, line in (("MCP_ZOSMF_CA_FILE", str(tmp_path / "ca.pem"), "MCP_ZOSMF_CA_FILE cannot be read as PEM certificates"),
+                              ("MCP_ZOSMF_HOST", "", "MCP_ZOSMF_HOST, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set")):
+        monkeypatch.setenv(name, value)
+        assert mcp_main.main(["--transport", "http"]) == 2 and line in capsys.readouterr().err
+
+
+def test_the_agent_words_a_refusal_as_the_bridge_does(up) -> None:
+    said = {}
+    for text in ("FTP logon failed", "FTPS server verification failed"):
+        for backend in ("ftp", "zosmf"):
+            code = "tls_error" if "FTPS" in text else "logon_failed"
+            said[backend, code] = zowe_mcp._classify_tool_error([{"type": "text", "text": f"{code}: {bridge.for_connection(backend, text)}"}])[1]
+    assert said == {("ftp", "logon_failed"): "z/OS FTP authentication failed", ("zosmf", "logon_failed"): "z/OS authentication failed",
+                    ("ftp", "tls_error"): "z/OS FTPS verification failed", ("zosmf", "tls_error"): "z/OS server verification failed"}
+
+
+# --- the site check -----------------------------------------------------------------------------
+
+_NAMED = ["--dataset", "PROD.LIB(ALPHA)", "--library", "PROD.LIB", "--job-id", "JOB00123", "--migrated", "PROD.MIGRATED"]
+
+
+def _site_check(monkeypatch, capsys, service: ZosmfService, state: Path, *named: str) -> tuple[int, dict[str, dict[str, Any]], str]:
+    import json
+
+    for name, value in {"MCP_ZOS_BACKEND": "zosmf", "MCP_ZOSMF_HOST": "localhost", "MCP_ZOSMF_PORT": str(service.config.port),
+                        "MCP_ZOSMF_CA_FILE": str(service.config.ca_file), "MCP_FTP_USER": USER, "MCP_FTP_PASSWORD": PASSWORD,
+                        "MCP_ENABLED_TOOLS": ",".join(TOOLS), "MCP_SECURITY_PRODUCT_DECIDES": "datasets,jobs",
+                        "MCP_FTP_LOGON_STATE_FILE": str(state)}.items():
+        monkeypatch.setenv(name, value)
+    code = mcp_main.main(["--site-probe", *named])
+    out = capsys.readouterr()
+    return code, {line["check"]: line for line in map(json.loads, out.out.splitlines())}, out.out + out.err
+
+
+@pytest.mark.parametrize("style", ["book", "seen"])
+def test_the_site_check_proves_the_connection_with_one_logon_and_no_name(up, monkeypatch, capsys, tmp_path, style: str) -> None:
+    z, service = up(style)
+    code, found, text = _site_check(monkeypatch, capsys, service, tmp_path / "count", *_NAMED)
+    assert code == 0 and [line["status"] for line in found.values()] == ["pass"] * 10, text
+    assert z.logons == 1 and z.recalled == [] and {method for method, path, _ in z.requests if path != LOGON} == {"GET"}
+    assert found["zosmf.recall_refused"]["reason_code"] == "0000020A" and found["zosmf.spool"]["header_shape"] == "job_log"
+    assert not any(word in text for word in ("PROD", "ALPHA", "PAYROLL", USER, PASSWORD, "token1", "localhost"))
+
+
+@pytest.mark.parametrize(("behaviour", "check", "status", "facts"), [
+    ({"password": "another"}, "token", "fail", {"reason": "logon_failed", "logon_attempts": 1, "breaker_open": True}),
+    ({"cert": "ss"}, "tls", "fail", {"reason": "tls_error"}),
+    ({"faults": {"no_space"}}, "entry", "inconclusive", {"http_status": 500, "category": 2, "rc": 16, "reason_code": "00000475"}),
+    ({"faults": {"cut"}}, "read", "inconclusive", {"reason": "upstream_error"}),
+    ({"faults": {"no_end"}}, "spool", "inconclusive", {"end_proven": False}),
+], ids=["refused", "certificate", "no-address-space", "cut", "no-end"])
+def test_the_site_check_says_by_numbers_what_failed(up, monkeypatch, capsys, tmp_path, behaviour, check: str, status: str, facts) -> None:
+    z, service = up(**behaviour)
+    for again in (False, True):
+        code, found, _ = _site_check(monkeypatch, capsys, service, tmp_path / "count", *_NAMED)
+        if check == "token" and again:  # it sends no password after a refused one
+            status, facts = "inconclusive", {"reason": "breaker_open", "logon_attempts": 0}
+        assert found[f"zosmf.{check}"].items() >= {"status": status, **facts}.items()
+        assert code == (1 if status == "fail" else 0)
+    assert z.logons == {"token": 1, "tls": 0}.get(check, 2)
+
+
+def test_the_site_check_fails_when_a_migrated_data_set_comes_back(up, monkeypatch, capsys, tmp_path) -> None:
+    _, service = up()
+    real = ZosmfSession.read_dataset
+
+    def recalled(self: ZosmfSession, dataset: str, member: str | None, *, max_bytes: int) -> Any:
+        return real(self, "PROD.NEXT" if dataset == "PROD.MIGRATED" else dataset, member, max_bytes=max_bytes)
+
+    monkeypatch.setattr(ZosmfSession, "read_dataset", recalled)
+    code, found, _ = _site_check(monkeypatch, capsys, service, tmp_path / "count", *_NAMED)
+    assert code == 1 and found["zosmf.recall_refused"]["reason"] == "content_came_back"

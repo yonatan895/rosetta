@@ -23,6 +23,10 @@ hand): no total deadline, since such a bridge cannot know its caller's wait. The
 one, or for none, is refused before a session. Unset: one unnamed system, and a call names none.
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
+`MCP_ZOS_BACKEND=zosmf` reads over z/OSMF instead of FTP (`zosmf_backend.py`; unset: `ftp`), at
+`MCP_ZOSMF_HOST` and `MCP_ZOSMF_PORT` (443), with `MCP_ZOSMF_CA_FILE` for the server's certificate and
+`MCP_ZOSMF_CODE_PAGE` (such as IBM-1047) for the texts; the user, the count of logons and the limits
+keep their names, and at most 4 calls are served at once. `--site-probe` then checks that connection.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -40,7 +44,7 @@ from typing import Literal, cast
 
 from rosetta import limits
 from rosetta import tracing as tracing_mod
-from rosetta.mcp.backend import ZOS_BACKEND_ENV, parse_zos_backend
+from rosetta.mcp.backend import DEFAULT_ZOS_BACKEND, ZOS_BACKEND_ENV, ZOSMF, parse_zos_backend
 from rosetta.mcp.bridge import (
     DEFAULT_ENABLED_TOOLS,
     FTPConfig,
@@ -62,8 +66,13 @@ from rosetta.mcp.name_forms import (
 )
 from rosetta.mcp.server import ConnectFn, create_app, sample_ratio_from_env, serve_stdio
 from rosetta.mcp.site_probe import name_form_lines, run_zos_probe, validate_targets
+from rosetta.mcp.zosmf_backend import ZosmfService
+from rosetta.mcp.zosmf_probe import parse_migrated, run_zosmf_probe
 from rosetta.probe_receipt import write_receipt
 from rosetta.zos_names import ZOS_SYSTEM
+
+# z/OSMF serves the data set requests of a user in TSO address spaces, of which z/OS admits few.
+ZOSMF_SESSIONS = 4
 
 
 def _env_bool(name: str) -> bool:
@@ -109,18 +118,19 @@ def _config_from_env() -> FTPConfig:
     enabled_tools = (
         parse_enabled_tools(raw_tools) if raw_tools else DEFAULT_ENABLED_TOOLS
     )
-    ca_file = os.environ.get("MCP_FTP_CA_FILE", "").strip() or None
     encoding = os.environ.get("MCP_FTP_ENCODING", "latin-1").strip() or "latin-1"
     backend = parse_zos_backend(os.environ.get(ZOS_BACKEND_ENV))
+    server = "MCP_ZOSMF" if backend == ZOSMF else "MCP_FTP"
+    ca_file = os.environ.get(f"{server}_CA_FILE", "").strip() or None
 
     call_timeout_s = _optional_float("MCP_FTP_CALL_TIMEOUT_S")
     ftp_wait_s, spool_stream_s = ftp_waits(call_timeout_s)
 
     return FTPConfig(
-        host=os.environ.get("MCP_FTP_HOST", "").strip(),
+        host=os.environ.get(f"{server}_HOST", "").strip(),
         user=os.environ.get("MCP_FTP_USER", ""),
         password=os.environ.get("MCP_FTP_PASSWORD", ""),
-        port=_int("MCP_FTP_PORT", 21),
+        port=_int(f"{server}_PORT", 443 if backend == ZOSMF else 21),
         timeout_s=_float("MCP_FTP_TIMEOUT_S", ftp_wait_s),
         max_bytes=_int("MCP_FTP_MAX_BYTES", 262144),
         transport_mode=transport_mode,
@@ -136,7 +146,7 @@ def _config_from_env() -> FTPConfig:
         systems=_systems(os.environ.get("MCP_SYSTEMS", "")),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", spool_stream_s),
-        max_sessions=_int("MCP_FTP_MAX_SESSIONS", 0),
+        max_sessions=_int("MCP_FTP_MAX_SESSIONS", ZOSMF_SESSIONS if backend == ZOSMF else 0),
         listing_max_lines=int(limits.read("zos.max_listing_lines", "zosBridge", os.environ)),
         call_timeout_s=call_timeout_s,
         dataset_attributes=_env_bool("MCP_DATASET_ATTRIBUTES"),
@@ -144,7 +154,19 @@ def _config_from_env() -> FTPConfig:
         dataset_form=os.environ.get(DATASET_FORM_ENV, "") or DEFAULT_DATASET_FORM,
         member_form=os.environ.get(MEMBER_FORM_ENV, "") or DEFAULT_MEMBER_FORM,
         backend=backend,
+        code_page=os.environ.get("MCP_ZOSMF_CODE_PAGE", "").strip(),
     )
+
+
+def _must_be_set(config: FTPConfig) -> str:
+    return f"{'MCP_ZOSMF_HOST' if config.backend == ZOSMF else 'MCP_FTP_HOST'}, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set"
+
+
+def _zosmf_service(config: FTPConfig, breaker: LogonBreaker) -> ZosmfService:
+    try:
+        return ZosmfService(config, breaker)
+    except OSError:  # an SSLError is one
+        raise ValueError("MCP_ZOSMF_CA_FILE cannot be read as PEM certificates") from None
 
 
 def _print_node_address(prefix: str) -> None:
@@ -164,10 +186,11 @@ def _print_node_address(prefix: str) -> None:
     )
 
 
-def _logon_breaker() -> LogonBreaker:
-    """The bridge's, and the site probe's beside it in the pod: one count in one file."""
+def _logon_breaker(backend: str = DEFAULT_ZOS_BACKEND) -> LogonBreaker:
+    """The bridge's, and the site probe's beside it in the pod: one count in one file, whichever
+    connection the user logs on over."""
     path = os.environ.get("MCP_FTP_LOGON_STATE_FILE", "").strip()
-    return LogonBreaker(state_file=Path(path) if path else None)
+    return LogonBreaker(state_file=Path(path) if path else None, backend=backend)
 
 
 def _site_probe(args: argparse.Namespace) -> int:
@@ -184,14 +207,14 @@ def _site_probe(args: argparse.Namespace) -> int:
             library=args.library,
             prefix=args.prefix,
         )
+        if args.migrated and config.backend != ZOSMF:
+            raise ValueError(f"--migrated needs {ZOS_BACKEND_ENV}=zosmf")
+        migrated = parse_migrated(config, args.migrated)
     except ValueError as exc:
         print(f"mcp bridge site probe: invalid configuration ({exc})", file=sys.stderr)
         return 2
     if not config.host or not config.user or not config.password:
-        print(
-            "mcp bridge site probe: MCP_FTP_HOST, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set",
-            file=sys.stderr,
-        )
+        print(f"mcp bridge site probe: {_must_be_set(config)}", file=sys.stderr)
         return 2
     if any(ch in value for value in (config.user, config.password) for ch in "\r\n"):
         # ftplib would send USER and then fail (exit 3); refuse before any
@@ -202,7 +225,16 @@ def _site_probe(args: argparse.Namespace) -> int:
         )
         return 2
     _print_node_address("mcp bridge site probe")
-    receipt = run_zos_probe(config, targets, breaker=_logon_breaker())
+    breaker = _logon_breaker(config.backend)
+    if config.backend == ZOSMF:
+        try:
+            service = _zosmf_service(config, breaker)
+        except ValueError as exc:
+            print(f"mcp bridge site probe: invalid configuration ({exc})", file=sys.stderr)
+            return 2
+        receipt = run_zosmf_probe(service, targets, migrated=migrated)
+    else:
+        receipt = run_zos_probe(config, targets, breaker=breaker)
     try:
         write_receipt(receipt, sys.stdout, args.receipt)
     except OSError:
@@ -257,6 +289,11 @@ def main(argv: list[str] | None = None) -> int:
         "--prefix", default=None, help="site probe: a member-name prefix for --library"
     )
     parser.add_argument(
+        "--migrated",
+        default=None,
+        help="site probe over z/OSMF: a migrated data set, to see that asking for it recalls nothing",
+    )
+    parser.add_argument(
         "--receipt", type=Path, default=None, help="site probe: also write the receipt here (0600)"
     )
     args = parser.parse_args(argv)
@@ -269,10 +306,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.library or args.prefix:
         print("mcp bridge: --library and --prefix need --site-probe", file=sys.stderr)
         return 2
+    if args.migrated:
+        print("mcp bridge: --migrated needs --site-probe", file=sys.stderr)
+        return 2
 
     if args.probe:
         try:
-            parse_zos_backend(os.environ.get(ZOS_BACKEND_ENV))
+            if parse_zos_backend(os.environ.get(ZOS_BACKEND_ENV)) == ZOSMF:
+                raise ValueError("--probe looks at an FTP server; over z/OSMF use --site-probe")
         except ValueError as exc:
             print(f"mcp bridge probe: invalid configuration ({exc})", file=sys.stderr)
             return 2
@@ -314,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_auth_token = os.environ.get("MCP_BRIDGE_AUTH_TOKEN", "").strip()
     auth_token: str | None = raw_auth_token or None
 
+    breaker = _logon_breaker(config.backend)
     connect_fn: ConnectFn
     if mock_dir:
         # Fixtures only, never the wire: the start-up FTP credential and HTTP token checks are
@@ -324,10 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         connect_fn = mock_session_factory(mock_dir)
     else:
         if not config.host or not config.user or not config.password:
-            print(
-                "mcp bridge: MCP_FTP_HOST, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set",
-                file=sys.stderr,
-            )
+            print(f"mcp bridge: {_must_be_set(config)}", file=sys.stderr)
             return 2
         if args.transport == "http" and auth_token is None:
             print(
@@ -336,8 +375,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         connect_fn = connect_backend
+        if config.backend == ZOSMF:
+            try:
+                connect_fn = _zosmf_service(config, breaker).open
+            except ValueError as exc:
+                print(f"mcp bridge: invalid configuration ({exc})", file=sys.stderr)
+                return 2
 
-    breaker = _logon_breaker()
     if why := breaker.why_stopped():
         print(why, file=sys.stderr, flush=True)
     if args.transport == "stdio":

@@ -20,7 +20,8 @@ from typing import Final, Literal, Protocol, runtime_checkable
 
 ZOS_BACKEND_ENV: Final = "MCP_ZOS_BACKEND"
 DEFAULT_ZOS_BACKEND: Final = "ftp"
-SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp",)
+ZOSMF: Final = "zosmf"
+SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp", ZOSMF)
 
 # Why a list was not read to its end, and every word a cut list can state: its reader (the agent's
 # `source_result`) knows each, and one word more fails there first (tests/test_cross_process_contracts.py).
@@ -273,12 +274,12 @@ class ZosBackend(Protocol):
         ...
 
 
-def parse_zos_backend(raw: str | None) -> Literal["ftp"]:
+def parse_zos_backend(raw: str | None) -> str:
     """Validate ``MCP_ZOS_BACKEND``; unset or blank defaults to ``'ftp'``, unknown values
     fail closed."""
     value = DEFAULT_ZOS_BACKEND if raw is None or not raw.strip() else raw.strip().lower()
-    if value != "ftp":
+    if value not in SUPPORTED_ZOS_BACKENDS:
         raise ValueError(
             f"{ZOS_BACKEND_ENV} must be one of: {', '.join(SUPPORTED_ZOS_BACKENDS)}"
         )
-    return "ftp"
+    return value

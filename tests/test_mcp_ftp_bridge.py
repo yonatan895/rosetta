@@ -5983,7 +5983,7 @@ def test_zos_backend_selector_defaults_to_ftp_and_fails_closed_on_unknown(
     monkeypatch.delenv(ZOS_BACKEND_ENV, raising=False)
     assert mcp_main._config_from_env().backend == "ftp"
 
-    for bad in ("zosmf", "ssh", "zowex", "mock"):
+    for bad in ("ssh", "zowex", "mock"):
         with pytest.raises(ValueError, match=ZOS_BACKEND_ENV):
             parse_zos_backend(bad)
         with pytest.raises(ValueError, match=ZOS_BACKEND_ENV):
@@ -5995,7 +5995,7 @@ def test_zos_backend_selector_defaults_to_ftp_and_fails_closed_on_unknown(
     monkeypatch.setenv("MCP_FTP_TRANSPORT_MODE", "plain")
     monkeypatch.setenv("MCP_FTP_PLAIN_ACCEPTED", "true")
     monkeypatch.setenv("MCP_BRIDGE_AUTH_TOKEN", "tok")
-    monkeypatch.setenv(ZOS_BACKEND_ENV, "zosmf")
+    monkeypatch.setenv(ZOS_BACKEND_ENV, "ssh")
     with pytest.raises(ValueError, match=ZOS_BACKEND_ENV):
         mcp_main._config_from_env()
     for argv in (
