@@ -6785,43 +6785,23 @@ production release. Complete the applicable live-stack acceptance separately.
 <a id="adfs-claims-check"></a>
 ## AD FS claims check (bastion, before any Open WebUI deploy)
 
-`scripts/openwebui/adfs_claims_check.py` proves, from the air-gapped bastion, that the AD FS
-client for Open WebUI issues the claims the chart reads. It is stdlib-only (`python3 -I`),
-talks only to the AD FS host, and checks `iss`, `aud`, `nonce`, `exp` and the claim
-expectations. It prints claim **names**, the roles claim's JSON type and value **count**, the ID
-token size in bytes, yes/no answers and, in role-list mode, the **configured** roles that
-matched. It never prints tokens, the secret, other claim values or identity, and
-every failure is one fixed line with a distinct exit code (2 usage, 3 TLS, 4 network, 5 callback, 6 token, 7 ID
-token, 8 claims, 10 access token). The ID token signature is **not** verified; this is a diagnostic only.
+This check shows whether AD FS issues what Open WebUI needs, before anything is deployed.
+`scripts/openwebui/adfs_claims_check.py` runs on the bastion with Python alone and talks only to AD FS. It
+prints claim names, counts, sizes and yes or no, never a token, the secret, an identity or a claim's value, and
+ends with the `OPENWEBUI_OIDC_*` lines for `airgap.env`. It does not verify the ID token's signature.
 
-Claim names are flags with the chart defaults: `--email-claim` (`email`), `--username-claim`
-(`name`), `--group-claim` (`groups`) and `--roles-claim` (`roles`). When a configured claim is
-absent, the script names the closest claim name the token carries (a rule form may emit its rule
-names or URIs as claim types). It always ends with the `OPENWEBUI_OIDC_*` lines for
-`airgap.env` that match what it found, with any value holding a backslash single-quoted.
+With the `signed-in` role of the [claim rules](#docs-front-end):
 
 ```sh
-python3 -I scripts/openwebui/adfs_claims_check.py \
+python3 -I scripts/openwebui/adfs_claims_check.py --paste \
+  --redirect-uri https://<openwebui-host>/oauth/oidc/callback \
   --issuer https://<adfs-host>/adfs --client-id <client-id> \
   --client-secret-file <file> --ca-bundle <ca.pem> \
   --roles-claim roles --email-claim upn --username-claim name \
   --baseline-role signed-in
 ```
 
-Flags also read `ADFS_ISSUER`, `ADFS_CLIENT_ID`, `ADFS_CLIENT_SECRET_FILE`, `ADFS_CA_BUNDLE`,
-`ADFS_ROLES_CLAIM`, `ADFS_GROUP_CLAIM`, `ADFS_EMAIL_CLAIM`, `ADFS_USERNAME_CLAIM`,
-`ADFS_BASELINE_ROLE`, `ADFS_ALLOWED_ROLES`, `ADFS_ADMIN_ROLES`,
-`ADFS_SCOPES` (default `openid profile email allatclaims`), `ADFS_CALLBACK_PORT` (8400), `ADFS_REDIRECT_URI` and `ADFS_TOTAL_TIMEOUT` (300).
-The secret is never an argument: without `--client-secret-file` it is prompted for. The
-script prints an authorize URL; open it in a browser that can reach AD FS and the bastion's
-loopback (for example through an SSH port forward of the callback port), sign in, and the
-script listens once on `http://127.0.0.1:<port>/callback` (180 s). Run it with a test account
-in a role group (expect exit 0), then with `--expect-baseline-only` and an account in no role
-group (the baseline must be the only value). `--decode-only <file>` analyses a saved ID token
-offline with the same output rules.
-
-**Role-list mode** ([LDAP-attribute-only rule form](#adfs-ldap-only-rule-form)). Pass the role
-lists as configured; they are checked like validate and the chart check them:
+With AD group names as roles ([the variant](#adfs-ldap-only-rule-form)):
 
 ```sh
 python3 -I scripts/openwebui/adfs_claims_check.py --paste \
@@ -6832,43 +6812,31 @@ python3 -I scripts/openwebui/adfs_claims_check.py --paste \
   --allowed-roles 'DOMAIN\docs-users' --admin-roles 'DOMAIN\docs-admins'
 ```
 
-It reports whether the claim is a list or a string (split on `,`), which configured roles
-matched, and the predicted Open WebUI v0.13.4 outcome: `admin`, `user` or refused (a redirect
-to `/auth?error=...` with no session cookie). Run it
-with a docs-group account (expect exit 0), then with `--expect-refused` and an account in
-neither docs group: it passes only if the claim is present and the prediction is a refusal.
-It fails when a configured role differs from a claim value only by letter case, a domain
-prefix or a removed backslash, or when the configured names are bare and the token's are
-domain-qualified (or the reverse); it names only the configured role. It warns on bare
-configured names, and when a bare name occurs in the token under more than one domain prefix
-(the count only). It warns when the ID token is above 8000 bytes (see "Token size" above).
+The script prints an address. Open it in a browser and sign in. AD FS then sends you to a page that does not
+exist yet, so an error page is expected: copy its whole address (with `?code=...&state=...`) and paste it at the
+hidden prompt at once, because the code expires within minutes and the run ends after 300 s (`--total-timeout`).
+Run it twice; exit 0 is a pass:
 
-**Paste mode (the default recommendation when the localhost redirect is not registered).**
-It needs only the real redirect URI and works before Open WebUI exists:
+| Test account | Add | What a pass shows |
+|---|---|---|
+| in an allowed or admin role | nothing | Every claim arrives. With group names it also says `admin` or `user` |
+| in no role group | `--expect-baseline-only`; with group names `--expect-refused` | The claim arrives and the sign-in would be refused |
 
-```sh
-python3 -I scripts/openwebui/adfs_claims_check.py --paste \
-  --redirect-uri https://<openwebui-host>/oauth/oidc/callback  # plus the flags above
-```
+For a missing claim or role it names the nearest one: another claim name, other letter case, a domain prefix, a
+lost backslash. It warns about bare group names and about a token above 8000 bytes ([token
+size](#docs-front-end)). Without `--client-secret-file` it asks for the secret. `--decode-only <file>` reads a
+saved token instead. `--help` lists the flags with their `ADFS_*` variables, except `ADFS_SCOPES`
+(`openid profile email allatclaims`), `ADFS_CALLBACK_PORT` (8400) and `ADFS_TOTAL_TIMEOUT` (300).
 
-It prints the authorize URL and starts no listener. Sign in; AD FS then redirects to the
-not-yet-deployed host and the router shows an error page. That is expected: copy the full
-address from the address bar (it holds `?code=...&state=...`) and paste it at the hidden
-prompt. Paste immediately: the code expires in minutes, and the whole run is bounded by
-`--total-timeout` (300 s). The script requires the scheme, host and path to equal
-`--redirect-uri`, checks the state, exchanges with the same URI, and never echoes the pasted
-URL or code.
+**Listener mode.** Without `--paste` it waits 180 s for the browser on `http://localhost:8400/callback`, which
+the browser must reach, for example through an SSH port forward. Register that address on the **test** client
+only and remove it afterwards.
 
-**Listener mode.** Without `--paste` the script sends `http://localhost:8400/callback`.
-Register that second redirect URI on the **test** client only, next to
-`https://<host>/oauth/oidc/callback`, and remove it when the check is done; the production
-client keeps only the HTTPS callback.
+**Exit codes:** 2 usage, 3 TLS, 4 network, 5 callback, 6 token, 7 ID token, 8 claims, 9 internal error, 10
+access token.
 
-**Access-token mode (team tools).** `--access-token` runs the same flow
-(or `--decode-only` on a saved access token) and reports on the **access token** in the token
-response: the token Open WebUI forwards to the team-tool gateways, never the ID token. AD FS
-issues it for `urn:microsoft:userinfo` when the client requests no other resource, and every
-gateway refuses that token. Run it before any gateway work at the site:
+**Access-token mode,** before any work on a team gateway at the site: a gateway checks the access token, and
+refuses the one that AD FS issues when the client asks for no resource.
 
 ```sh
 python3 -I scripts/openwebui/adfs_claims_check.py --paste --access-token \
@@ -6878,50 +6846,17 @@ python3 -I scripts/openwebui/adfs_claims_check.py --paste --access-token \
   --group-claim groups --team-group 'DOMAIN\team-group' [--gateway-audience <gateway-aud>]
 ```
 
-It prints claim names, the JWT `alg` and whether it has a key id, the `aud` count with yes/no
-for `urn:microsoft:userinfo` and for the client ID, which of the discovery `access_token_issuer`
-or `issuer` (or `--expect-iss`) the token's `iss` equals (set the gateway issuer to that one;
-AD FS access tokens usually carry `.../adfs/services/trust`), whether `sub` is present, the lifetime in seconds, whether
-a refresh token was issued, and the group claim's type, count and form. Token values (`aud`,
-`iss`, `sub`, groups) are never printed; only the **configured** team group and gateway
-audiences are named, with present/absent. It then prints one fixed line,
-`access token verdict: <code>`, most severe first, and exits 0 for `ok` and 10 otherwise:
+It shows which issuer the token names (set the gateway's issuer to that one; for AD FS usually
+`.../adfs/services/trust`), its lifetime, whether a refresh token came, and the form of the group claim. It
+warns below 600 s and without a refresh token. It ends with `access token verdict: <code>`: `ok` (exit 0) when a
+gateway with this issuer, audience and group can use the token, else (exit 10) a `FAIL` line with the reason.
+Record the code, never the token. Beyond the reason:
 
-| Verdict | Meaning |
-|---|---|
-| `absent` | the token response carries no access token |
-| `opaque` | not a JWT; no gateway can verify it |
-| `too_large` | above the gateways' 32 KiB token limit (many groups) |
-| `userinfo_audience` | issued for `urn:microsoft:userinfo`; every gateway refuses it |
-| `unsupported_alg` | not RS256 (the gateway default), or no key id |
-| `claims_missing` | no usable `sub`, `iss`, `aud` or `exp`, a non-string `aud` member, or a non-numeric `iat` or `nbf` |
-| `issuer_mismatch` | `iss` equals neither discovery issuer field (or `--expect-iss`) |
-| `expired` | `exp` is at least 30 s past (the gateways' clock leeway) |
-| `not_yet_valid` | `nbf` or `iat` is more than 30 s ahead: clock skew between AD FS and the cluster |
-| `no_groups` | the group claim (`--group-claim`, default `groups`) holds no non-empty string |
-| `team_group_missing` | `--team-group` is not among the groups (a case or domain near miss is hinted) |
-| `gateway_audience_missing` | `aud` names none of the `--gateway-audience` values |
-| `issuer_unchecked` | everything else passed, but `--decode-only` had no `--expect-iss` |
-| `team_group_unchecked` | everything else passed, but no `--team-group` was given |
-| `audience_unchecked` | everything else passed, but no `--gateway-audience` was given |
-| `ok` | a gateway configured with this issuer, audience and group can verify it |
-
-`ok` needs every gateway check to have run: a check without its input gives the matching
-`*_unchecked` code (exit 10), never `ok`. Time checks follow the gateways' verifier (PyJWT,
-the 30 s `leeway_s` default of `tool_auth.GatewayAuthConfig`), in the live flow and offline
-alike, with this host's clock standing in for the gateway's: a saved token that has expired
-since gives `expired`, so analyse a fresh one.
-
-`audience_unchecked` (exit 10) means the token can serve only as the subject token of a
-token exchange, for example when its `aud` is the client ID; extra audiences
-on the token need `--gateway-audience` and `ok`. It warns
-when the lifetime is under 600 s (Open WebUI refreshes 300 s before expiry) and when no
-refresh token is issued. `--team-group` also reads `ADFS_TEAM_GROUP` in this mode
-only. The ID-token role flags, `--expect-refused` and `--expect-baseline-only` are refused with
-`--access-token`; `--expect-iss` is taken with `--decode-only` only (the live flow compares the
-discovery issuer fields). Record the verdict code and counts in the site packet, never the token.
-
-Tests: `tests/test_adfs_claims_check.py` (a fake TLS AD FS, canary leak assertions).
+- `userinfo_audience`: the client asked for no other resource; no gateway takes such a token.
+- `expired`, `not_yet_valid`: judged by the bastion's clock. Take a fresh token, then compare the clocks of AD
+  FS, bastion and cluster.
+- `audience_unchecked`: give `--gateway-audience`. A token without an audience of the gateway serves only for a
+  token exchange.
 
 <a id="workspace-isolation-proof"></a>
 ## Workspace isolation proof (bastion, ADR-0009 §2)
