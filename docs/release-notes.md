@@ -4422,7 +4422,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
 
-- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- An entry with `connection: zosmf` may now have an enabled `jobs` block, with programs too. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
 - A deletion can be answered with "was asked for": then ask again.
 - With FTP nothing changes.
 
@@ -4494,5 +4494,27 @@ Nothing is removed from the extension surface.
 - Where a model writes programs on a test system, `languages: [rexx, hlasm]` adds HLASM: a user writes "new hlasm program on SYST".
   Each version is assembled, bound and run, and corrected by the messages or by the statement at which it failed.
 - Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this. Without `hlasm` in the list no such program runs.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A C or PL/I program that speaks of REXX is no example of REXX (proposed 2026-12-25)
+
+- With `ANSWER_SCRIPT_PLACES_ENABLED` on, such a program from a manual could stand in the prompt as an example of REXX. It is passed over now.
+- You do nothing. With the key off, as shipped, nothing changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write JCL programs too, off by default (proposed 2026-12-25)
+
+- With `jcl` in `languages` a user writes "new jcl program on SYST" for one step or more. It is corrected from JCL errors, missing data sets and return codes.
+- It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write CLIST programs too, off by default (proposed 2026-12-25)
+
+- With `clist` in `languages` a user writes "new clist program on SYST". It runs in batch TSO/E. A version with a statement or command that
+  TSO/E did not take does not pass, even if it ends with 0.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.

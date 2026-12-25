@@ -156,15 +156,13 @@ def _connect(config: FTPConfig, zosmf: ZosmfService | None) -> Callable[[JobSyst
     return functools.partial(ZosmfJobSession, service=zosmf)
 
 
-def _programs(system: JobSystem, held: Mapping[str, Any] | None, config: FTPConfig) -> Programs | None:
+def _programs(system: JobSystem, held: Mapping[str, Any] | None, connect: Callable[[JobSystem], JobConnection]) -> Programs | None:
     """The programs that a model writes for this system, where its jobs block has them; else their package is not loaded."""
     if held is None:
         return None
-    if config.backend == ZOSMF:
-        raise ValueError("programs run over FTP only")
     from rosetta.coding_loop.service import programs_of
     try:
-        programs = programs_of(system, held, JobSession.open)
+        programs = programs_of(system, held, connect)
     except (KeyError, TypeError) as exc:
         raise ValueError("MCP_JOBS holds no programs block that the deployment renders") from exc
     programs.start()
@@ -173,8 +171,8 @@ def _programs(system: JobSystem, held: Mapping[str, Any] | None, config: FTPConf
 
 def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: SessionCap | None, text: str,
           zosmf: ZosmfService | None = None) -> None:
-    system = job_system(text, config, breaker, sessions)
-    service, programs = JobService(system, _connect(config, zosmf)), _programs(system, json.loads(text).get("programs"), config)
+    system, connect = job_system(text, config, breaker, sessions), _connect(config, zosmf)
+    service, programs = JobService(system, connect), _programs(system, json.loads(text).get("programs"), connect)
     threading.Thread(target=_clean_by_age, args=(service, threading.Event().wait), daemon=True).start()
 
     @app.post(PATH)

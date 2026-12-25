@@ -73,8 +73,8 @@ NOT_ALONE: Final = (
 )
 SAY_THE_CODE: Final = "Nothing was started. To agree, write the whole line, because its code says to what: `{line}`"
 NO_REQUEST: Final = (
-    "Nothing was proposed. Write under the line `{line}` what the program is to do: what it reads from DD IN, what it "
-    "writes to DD OUT, and what it does with input that is empty or wrong. If you know the tests already, add them in this form. "
+    "Nothing was proposed. Write under the line `{line}` what the program is to do: what its input is, what output it "
+    "writes, and what it does with input that is empty or wrong. If you know the tests already, add them in this form. "
     "Otherwise a model proposes some."
 )
 NOT_PROPOSED: Final = "Nothing was proposed: {fault}."

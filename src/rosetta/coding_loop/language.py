@@ -33,13 +33,17 @@ class Left(Protocol):
         """The beginning of the names of the run's data sets."""
 
     @property
+    def job(self) -> str:
+        """The name of the run's job."""
+
+    @property
     def program(self) -> Sequence[str]: ...
 
     def data_set(self, kind: str) -> Sequence[str]:
         """The lines of the data set with this last part of its name; none when it is not there."""
 
     def log(self, ddname: str) -> Sequence[str]:
-        """The lines of a file of the job's own log, which no program can write; none where the way to the system shows no log."""
+        """The lines of a file of the job's own log, a program's among them (`joblog.py`); none where the way to the system shows no log."""
 
     @property
     def steps(self) -> Sequence[Step]:
@@ -70,3 +74,8 @@ class Language:
     # Asked when a program ended, with its return code, or None after an abnormal end: what the job left that says where and why. It stands in
     # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
     ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()
+    # Asked when a program ended with a return code: what the system said against a part of it. With any of it no test passes, whatever the code
+    # and the output are, because the system may have gone on without that part. Nothing in a language where it never does.
+    refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
+    errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
+    use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain

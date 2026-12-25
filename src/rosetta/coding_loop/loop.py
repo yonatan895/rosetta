@@ -19,7 +19,7 @@ from rosetta.coding_loop.answer import NoProgram, block_of, records
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
-from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
+from rosetta.coding_loop.runs import NotReady, NotShown, RunJobs, RunSession, Trial
 from rosetta.coding_loop.standing import standing
 from rosetta.coding_loop.store import LOST_S, Damaged, End, Run, Task, Version, Why, Work
 from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
@@ -113,11 +113,12 @@ class Loop:
             self._work.over(run.id)
             run = replace(run, over=True)
         names, whole = at.clear(run)
-        for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
-            log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
-        # The output of a job that the user is told to look for, or whose log can say why, stays.
+        # The output of a job that the user is told to look for, or whose log can say why, stays. Any other goes before the store says that
+        # nothing is there any more: nobody comes back for it then.
         if run.over and run.evidence and (run.evidence.ran not in (Ran.NOT_KNOWN, Ran.NOT_STARTED) or run.evidence.unknown is Unknown.STOPPED):
             at.drop(run)
+        for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
+            log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
 
     # One step
 
@@ -186,6 +187,8 @@ class Loop:
         trial = _trial(task, version, place)
         try:
             with self._runs.session(self._left(task)) as at:
+                if (fault := at.fault(trial)) is not None:
+                    return self._work.judge(task.id, version.n, fault, 0)
                 # Only what this task's own runs left is touched here: what others left costs it no time and cannot fail it. This program
                 # could read an input that is held back in this task and write it, so while one may be there, the model is told
                 # nothing that the program wrote.
@@ -225,11 +228,14 @@ class Loop:
         that, also when the worker comes back much later: what the job left may be there."""
         trial = _trial(task, task.version(run.version), run.test)
         evidence: Evidence | None = None
-        tries = 0
+        tries = hidden = 0
         while evidence is None:
             over = self._over(task)
             try:
                 with self._runs.session(max(self._left(task), _LOOK_S)) as at:
+                    if run.number is None and (number := at.find(run)) is not None:
+                        self._work.number(run.id, number)
+                        run = replace(run, number=number)
                     evidence = self._look(task, at, run, trial)
             except NotReady:
                 evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.LOGON)
@@ -237,8 +243,9 @@ class Loop:
                 log(f"coding task={task.id} run={run.id} not read yet: error={type(exc).__name__}")
                 self._failed += 1
                 tries += over is not None
-                if tries >= TRIES:
-                    evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NOT_REACHED)
+                hidden = hidden + 1 if isinstance(exc, NotShown) else 0  # in a row: no later look will see it either
+                if TRIES in (tries, hidden):
+                    evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT if hidden else Unknown.NOT_REACHED)
                 else:
                     self._pause()
         self._work.evidence(run.id, evidence)

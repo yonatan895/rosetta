@@ -7,6 +7,8 @@ went well (`@FAILED@`), so what is wrong with a step of the frame is corrected o
 
 A language's own file has both, with the line `@BEGUN@` between them. A program that is one step names `@GO@` and goes on with its own DD
 statements. The line `//*PROGRAM` stands for the lines of a program that is steps itself.
+
+A step before the program's needs the run's `SRC` or `IN`. So a job that still waits when both are deleted ends before it comes to the program.
 """
 
 from __future__ import annotations

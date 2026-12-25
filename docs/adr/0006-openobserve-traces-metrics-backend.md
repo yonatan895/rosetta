@@ -5,18 +5,19 @@
   metrics. Amended 2026-10-23: OpenObserve is the only trace backend,
   in dev, CI and the local stack too, pinned at v1.1.2; the v1.2.0 pin is the
   2026-12-22 amendment.
-- **Context:** ADR-0002 keeps single-replica, debug-grade Jaeger and requires a
-  new ADR to replace it. A trial qualified single-node OpenObserve OSS v1.0.4 (local
-  mode) against Jaeger + user-workload monitoring (UWM) + Splunk. Basis: the
-  [2026-10-23 record](../records/2026-10-23-openobserve-oss-qualification.md),
-  with criteria approved 2026-10-18.
-  All 7 gates passed (data boundary with 0 canary hits in the scanned `default` streams and container logs; `_meta` not scanned, security, air-gap
-  packaging, kill -9 durability, 13/13 trace-operation parity, 1 GiB cap with no
-  OOM, fail-open); scored S1, S4, S6 and S8 passed (peak 519 MiB sampled, about
-  90 bytes per span, about 42 MiB for 480,975 spans, exporter overhead within
-  noise); S7 disk-full failed on visibility; S3 (logs) not run by design;
-  Phase B (Kind admission) not run. The maintainer accepted the G2 and G3
-  readings below and the AGPL-3.0 licence.
+- **Context:** ADR-0002 keeps single-replica, debug-grade Jaeger and requires a new ADR to replace it. A trial qualified
+  single-node OpenObserve OSS v1.0.4 (local mode) against Jaeger + user-workload monitoring (UWM) + Splunk. Basis: the
+  [2026-10-23 record](../records/2026-10-23-openobserve-oss-qualification.md), with criteria approved 2026-10-18.
+  - All 7 gates passed (data boundary with 0 canary hits in the scanned `default` streams and container logs; `_meta`
+    not scanned, security, air-gap packaging, kill -9 durability, 13/13 trace-operation parity, 1 GiB cap with no OOM,
+    fail-open);
+  - scored S1, S4, S6 and S8 passed (peak 519 MiB sampled, about 90 bytes per span, about 42 MiB for 480,975 spans,
+    exporter overhead within noise);
+  - S7 disk-full failed on visibility;
+  - S3 (logs) not run by design;
+  - Phase B (Kind admission) not run.
+
+  The maintainer accepted the G2 and G3 readings below and the AGPL-3.0 licence.
 - **Decision:** the supported deployment uses single-node OpenObserve OSS as its
   traces and metrics backend, replacing Jaeger and the UWM metrics path.
   Logs stay in the platform's Splunk. The OpenTelemetry
@@ -48,23 +49,18 @@
   - **S7 is unchanged:** 400 acknowledged, 159 stored on v1.1.2 (161 on v1.0.4),
     still silent loss with HTTP 200. Mitigation: headroom plus a required
     site-side alert (finding below).
-  - **Disk-full signal finding (2026-10-23):** OpenObserve OSS has alerting
-    (`/api/{org}/{stream}/alerts`, SQL or PromQL over ingested streams) and its
-    `/metrics` exposes `zo_node_disk_total` and `zo_node_disk_usage`. Run
-    against the v1.1.2 binary with the data directory on a 128 MiB tmpfs and 60
-    MiB written there, both series stayed at the host root filesystem figures
-    and did not move: they do not measure the data volume. The built-in
-    `ZO_DISK_CIRCUIT_BREAKER_ENABLED=true` was also tested (same method;
-    threshold 50 with the tmpfs at 68%, and thresholds 30 and 0.3 with the root
-    filesystem near 41%): JSON ingest kept returning HTTP 200 and no request
-    was refused, so it gives no visible refusal on that path. OTLP refusal was not
-    tested: the OTLP probe returned a 206 partial-success on a stale timestamp,
-    not a refusal. Decision (maintainer, 2026-10-23): the disk-full criterion moves to a documented site check; no
-    PrometheusRule and no in-app signal. S7 stays silent loss at the
-    product level, mitigated by a retention budget at or below 30% of the
-    volume and a required site-side alert on the
-    platform's kubelet volume metrics for `openobserve-data`
-    ([deploy](../deploy.md#trace-backend)).
+  - **Disk-full signal finding (2026-10-23):** OpenObserve OSS has alerting (`/api/{org}/{stream}/alerts`, SQL or
+    PromQL over ingested streams) and its `/metrics` exposes `zo_node_disk_total` and `zo_node_disk_usage`.
+    - Run against the v1.1.2 binary with the data directory on a 128 MiB tmpfs and 60 MiB written there, both
+      series stayed at the host root filesystem figures and did not move: they do not measure the data volume.
+    - The built-in `ZO_DISK_CIRCUIT_BREAKER_ENABLED=true` was also tested (same method; threshold 50 with the
+      tmpfs at 68%, and thresholds 30 and 0.3 with the root filesystem near 41%): JSON ingest kept returning HTTP
+      200 and no request was refused, so it gives no visible refusal on that path. OTLP refusal was not tested:
+      the OTLP probe returned a 206 partial-success on a stale timestamp, not a refusal.
+    - Decision (maintainer, 2026-10-23): the disk-full criterion moves to a documented site check; no
+      PrometheusRule and no in-app signal. S7 stays silent loss at the product level, mitigated by a retention
+      budget at or below 30% of the volume and a required site-side alert on the platform's kubelet volume metrics
+      for `openobserve-data` ([deploy](../deploy.md#trace-backend)).
 - **Amendment, 2026-12-22: the pin moves to v1.2.0** (released 2026-11-24; manifest list
   `sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e`, in `images.txt`). Reason: a batch
   of published upstream security fixes. v1.2.0 is the latest stable release (later tags are pre-releases). The
@@ -101,19 +97,22 @@
     | 2,000 | v1.1.2 | 140 (128), 115 | 332 (290), 316 | 372 (294), 345 | at most 301 (212), 295 |
     | 2,000 | v1.2.0 | 237 (206), 217 | 764 (554), 811 | 807 (432), 933 | 659 (240), 669 |
 
-    Load: 14 days of spans in storage (209,940 and 839,880), one day of metrics before the run, then 1,259 series every
-    15 s through the pinned collector. **Assumption:** 30 spans per answer and a fifth of the day's answers in the busiest hour.
-    Recorded turns, with 6 spans added for each search, give 14 spans for a plain answer (15 when candidate selection asks the
-    model), about 28 for a tool-research turn of two reads and 41 for one of six. The kill came right after one such hour of answers
-    was written, and every span was there after the restart. All panel queries answered, the slowest in 1.9 s.
-    "At most": these samples include the last seconds of the container before the kill. In the repeat the two were kept apart:
-    the new container alone reached 295 MiB on v1.1.2 and 669 MiB on v1.2.0.
-  - **Amendment, 2026-12-23 (maintainer): the memory limit is 2 GiB** (was 1 GiB; the request stays 256 MiB). Reason: the 807 and
-    933 MiB above, and a separate run far above this load (hundreds of thousands of spans not yet merged, metrics about every
-    second) in which v1.2.0 was killed for memory at 1 GiB. At 2 GiB, 2,000 answers
-    a day, v1.2.0 does not grow into the new limit: peaks of 839, 974 and 927 MiB in three runs (the host stalled during the second). The last kept the 14-day view open
-    for 10 minutes, refreshed every 20 s, while spans arrived: 927 MiB in the first minute, then 685 to 777 in each later one. Its
-    own caches do scale with the limit (memory cache 256 to 512 MiB, query pool 384 to 768 MiB), so a much heavier use may take more.
+    - Load: 14 days of spans in storage (209,940 and 839,880), one day of metrics before the run, then 1,259 series
+      every 15 s through the pinned collector.
+    - **Assumption:** 30 spans per answer and a fifth of the day's answers in the busiest hour. Recorded turns, with 6
+      spans added for each search, give 14 spans for a plain answer (15 when candidate selection asks the model), about
+      28 for a tool-research turn of two reads and 41 for one of six.
+    - The kill came right after one such hour of answers was written, and every span was there after the restart. All
+      panel queries answered, the slowest in 1.9 s.
+    - "At most": these samples include the last seconds of the container before the kill. In the repeat the two were
+      kept apart: the new container alone reached 295 MiB on v1.1.2 and 669 MiB on v1.2.0.
+  - **Amendment, 2026-12-23 (maintainer): the memory limit is 2 GiB** (was 1 GiB; the request stays 256 MiB).
+    - Reason: the 807 and 933 MiB above, and a separate run far above this load (hundreds of thousands of spans not yet
+      merged, metrics about every second) in which v1.2.0 was killed for memory at 1 GiB.
+    - At 2 GiB, 2,000 answers a day, v1.2.0 does not grow into the new limit: peaks of 839, 974 and 927 MiB in three
+      runs (the host stalled during the second). The last kept the 14-day view open for 10 minutes, refreshed every 20
+      s, while spans arrived: 927 MiB in the first minute, then 685 to 777 in each later one. Its own caches do scale
+      with the limit (memory cache 256 to 512 MiB, query pool 384 to 768 MiB), so a much heavier use may take more.
   - v1.2.0 also writes a `usage` stream of its own (organisation `_meta`, on the same volume): query texts and the login's
     e-mail address, 550 to 870 rows in a run of about 15 minutes. It is left on, the product's default.
   - **Not run:** S7 disk-full (a site check since 2026-10-23), a cluster, a soak (no G6 run was longer than 20 minutes), and the

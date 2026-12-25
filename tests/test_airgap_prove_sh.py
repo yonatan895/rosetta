@@ -825,6 +825,17 @@ def test_no_agent_pod_is_asked_while_the_rollout_is_not_complete(site: Site) -> 
     assert _execs(site) == [] and site.calls("helm.log") == []
 
 
+def test_a_workload_held_at_zero_is_not_proved(site: Site) -> None:
+    """It runs no image that could be compared. For the agent alone, its pod check refuses this as well."""
+    items = rollout(qdrant=None)
+    qdrant = next(item for item in items if item["kind"] == "StatefulSet")
+    qdrant["spec"]["replicas"] = 0
+    qdrant["status"] = {"updateRevision": "current", "observedGeneration": 3}
+    site.listing(items)
+    _refused(site.run(), "check b (running images)",
+             f"FAIL: cannot establish current replicas of StatefulSet {qdrant['metadata']['name']}")
+
+
 def _scaled_to_zero(items: list[dict]) -> list[dict]:
     """An ingest holds the agent at 0: a complete rollout of no pod. The API omits the zero counts."""
     _agent(items)["spec"]["replicas"] = 0

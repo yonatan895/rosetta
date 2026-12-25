@@ -17,8 +17,8 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
-from rosetta.coding_loop.evidence import Evidence
-from rosetta.coding_loop.frame import OWN_STEPS, steps_of
+from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
+from rosetta.coding_loop.frame import OWN_STEPS
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
 from rosetta.coding_loop.store import Run, Why
@@ -27,6 +27,7 @@ from rosetta.mcp.bridge import CallDeadline, _LogonBreakerOpen
 from rosetta.zos_jobs.connection import (
     LINK_ERRORS,
     RECORD_CHARS,
+    DeletionAsked,
     End,
     JobConnection,
     NoSession,
@@ -37,10 +38,24 @@ from rosetta.zos_jobs.connection import (
     ReplyLost,
     SpoolJob,
 )
+from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.system import JobSystem
+from rosetta.zos_jobs.templates import TemplateError
 
 _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives OUT
 _CLEAR_PASSES = 20
+_FIND_S = 30.0  # a run whose job is not found ends the task, so it is worth a wait; a look at what it left follows in the same session
+_NO_SESSION = "no session of the jobs' user was free"
+_NOT_CARRIED = ("The program was not run. It stands in the text of its job, and that goes to this system in {text} only. {wrong} Leave such "
+                "characters out of comments. Write NE or \\= for \N{NOT SIGN}=, and hexadecimal constants in data.")
+
+
+class TooLong(UpstreamError):
+    """A file is longer than what is read of one, and another look would find the same."""
+
+
+class NotShown(UpstreamError):
+    """The system answers, and does not let a file of the job's output be read that it lists."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,9 +91,11 @@ class RunJobs:
         self.sysname = sysname
         self.languages = {one.name: one for one in languages}
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
-        system.job_statement.require_one_run()
-        for one in languages:  # a configured value that does not fit is an error now
-            self.jcl("J00A0000", "0" * 16, Trial(one, one.copies, one.start(one.copies), argument="X" * ARGUMENT_CHARS_MAX))
+        system.job_statement.require_one_run(spool=system.results == "spool")
+        for one in languages:  # a configured value that does not fit is an error now, and so is a language that would drop what was agreed
+            argument = "X" * ARGUMENT_CHARS_MAX
+            if not any(argument in line for line in self.jcl("J00A0000", "0" * 16, Trial(one, one.copies, one.start(one.copies), argument=argument))):
+                raise TemplateError(f"the job of {one.name} does not hold the argument of a test")
 
     def jcl(self, run_id: str, secret: str, trial: Trial) -> list[str]:
         """The finished job. Nothing is sent."""
@@ -86,18 +103,22 @@ class RunJobs:
         program, parameter = language.call(trial.start, trial.argument)
         steps = self.proof.frame.around(language).render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
-            "PARM": parameter, "FAILED": tuple(f"({most},LT,{step})" for step, most in language.makes.items()),
+            "PARM": parameter, "ARGUMENT": trial.argument, "FAILED": tuple(f"({most},LT,{step})" for step, most in language.makes.items()),
             "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries})
         return [*system.job_statement.render(system.job_name(run_id), run_id),
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
 
     @contextlib.contextmanager
     def session(self, within_s: float) -> Iterator[RunSession]:
-        """A session with the system for at most `within_s`. It logs on at its first use."""
+        """A session with the system for at most `within_s`. It logs on at its first use, and over z/OSMF again when its token has ended."""
         with CallDeadline(time.monotonic() + within_s).running():
             session = RunSession(self)
             try:
                 yield session
+            except Refused as exc:
+                if exc.reason is Reason.NO_SESSION:
+                    raise UpstreamError(_NO_SESSION) from exc
+                raise NotReady(Why.LOGON, final=True) from exc
             finally:
                 session.close()
 
@@ -123,13 +144,22 @@ class RunSession:
             except (LogonFailed, _LogonBreakerOpen) as exc:
                 raise NotReady(Why.LOGON, final=True) from exc
             except NoSession as exc:  # like a system that is not reached: it is tried again
-                raise UpstreamError("no session of the jobs' user was free") from exc
+                raise UpstreamError(_NO_SESSION) from exc
         return self._open
 
     def path(self, run_id: str) -> str:
         return f"{self._jobs.prefix}.{run_id}"
 
     # Before the job is sent
+
+    def fault(self, trial: Trial) -> str | None:
+        """What this connection cannot send of a program that stands in its job, in words for the model and the user."""
+        if OWN_STEPS not in trial.language.steps:
+            return None
+        text = self._at().job_text
+        wrong = [f"Line {number}: {char} (U+{ord(char):04X})." for number, line in enumerate(trial.program, 1)
+                 if (char := next((one for one in line if not one.encode(text, "ignore")), None))]
+        return _NOT_CARRIED.format(text=text, wrong=" ".join(wrong[:5])) if wrong else None
 
     def clear(self, run: Run) -> tuple[tuple[str, ...], bool]:
         """Delete what stands under the path of one run. What is still there, and whether that is all of it. The program and the input go
@@ -175,9 +205,16 @@ class RunSession:
 
     # Afterwards
 
+    def find(self, run: Run) -> str | None:
+        """The number of its job, where no confirmation came. None is "not known"."""
+        return self._at().find(self.job_name(run), run.id, _FIND_S)
+
     def look(self, run: Run, trial: Trial) -> Evidence | None:
         """What the run left, or None while no end of its job is seen."""
-        return self._jobs.proof.look(self, run, trial)
+        try:
+            return self._jobs.proof.look(self, run, trial)
+        except TooLong:
+            return Evidence(Ran.NOT_KNOWN, unknown=Unknown.TOO_LONG)
 
     def ended(self, run: Run) -> bool:
         return self._jobs.proof.ended(self, run)
@@ -195,10 +232,6 @@ class RunSession:
 
     def job_name(self, run: Run) -> str:
         return self._system.job_name(run.id)
-
-    def steps(self, run: Run, trial: Trial) -> frozenset[str]:
-        """The names of all steps of the run's job."""
-        return frozenset(steps_of("\n".join(self._jobs.jcl(run.id, run.secret, trial))))
 
     def kinds(self, run: Run) -> set[str]:
         """The last parts of the names of the data sets under the run's path."""
@@ -225,10 +258,23 @@ class RunSession:
     def job_file(self, job: SpoolJob, file: int, keep: int | None = None) -> list[str]:
         """The first `keep` lines of one output file, by its number, or all."""
         only = replace(job, files={"": file})
-        return _first(lambda on_line: self._at().each_spool_line(only, "", on_line, _READ_MAX_BYTES), keep)
+        try:
+            return _first(lambda on_line: self._at().each_spool_line(only, "", on_line, _READ_MAX_BYTES), keep)
+        except SourceNotFound as exc:
+            raise NotShown("a file of the job's output could not be read") from exc
+
+    def printed(self, job: SpoolJob, file: int, keep: int) -> list[str]:
+        """`job_file` of one that only adds to a finding. Where the system answers and this file still cannot be read, a line says so, and
+        the rest of the finding stands."""
+        try:
+            return self.job_file(job, file, keep)
+        except LINK_ERRORS:
+            self._at().under(self._jobs.prefix)  # an error here is the connection's: then all of it is looked at again
+            return ["(this file could not be read)"]
 
     def delete_output(self, job: SpoolJob) -> None:
-        self._at().delete_output(job)
+        with contextlib.suppress(DeletionAsked):  # nothing here waits for it
+            self._at().delete_output(job)
 
 
 def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> list[str]:
@@ -239,6 +285,8 @@ def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> li
         return keep is None or len(lines) < keep
 
     end = read(on_line)
-    if end is End.NOT_READ or (end is End.CUT and (keep is None or len(lines) < keep)):
+    if end is End.NOT_READ:
         raise UpstreamError("an output of the run was not read to its end")
+    if end is End.CUT and (keep is None or len(lines) < keep):
+        raise TooLong("an output of the run is too long")
     return lines

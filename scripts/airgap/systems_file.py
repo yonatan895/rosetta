@@ -236,7 +236,7 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str)
     try:
         statement = jobstatement.JobStatement.parse(held["job_card"])
         if programs is not None and held["programs"]["enabled"]:
-            statement.require_one_run()
+            statement.require_one_run(spool=held["results"] == "spool")
     except jobstatement.JobStatementError as exc:
         # The first line of a block text stands under its field.
         raise models_file.Refused(lines["job_card"] + exc.line, f"{where}.job_card: {exc}") from None
@@ -288,10 +288,7 @@ def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
     settings.update(DECIDED)
     if jobs is not None:
         found["jobs"] = _jobs(jobs, f"{where}.jobs", found["systems"], host)
-        if programs_of(found) and settings.get("connection") == "zosmf":
-            raise models_file.Refused(jobs.line, f"{where}.jobs.programs runs over FTP only: take connection: zosmf out, or set "
-                                                 "enabled: false in the programs block")
-        if programs_of(found) and settings.get(FIELDS["ftp.max_sessions"][0]) == "1":
+        if programs_of(found) and settings.get("connection") != "zosmf" and settings.get(FIELDS["ftp.max_sessions"][0]) == "1":
             raise models_file.Refused(jobs.line, f"{where}.jobs.programs needs ftp.max_sessions of 2 or more, or none: a program that "
                                                  "runs keeps one session until its end, up to 30 minutes")
     return found

@@ -21,6 +21,7 @@ _NEXT_RE = re.compile(r"// {1,13}(?=\S)")  # a continued field starts in column 
 # Only the JOB statement names the class of the job's own log: no JES3 statement has a parameter for it.
 _MSGCLASS_RE = re.compile(r"(?:^|,)MSGCLASS=[^,\s]")
 _COND_RE = re.compile(r"(?:^|,)COND=")
+_ALL_MESSAGES_RE = re.compile(r"(?:^|,)MSGLEVEL=\(1,1\)")
 # Not ANY, and not those that are left out: -NAME on the JOB statement, /NAME on //*MAIN.
 _SYSTEM_RE = re.compile(r"(?:^|,)(?:SYSTEM|SYSAFF|SCHENV)=(?!ANY\b|[-/])")
 
@@ -127,10 +128,11 @@ class _Jes3Statement:
 
 class JobStatement:
     """A checked JOB statement. `render` puts the job's name and id in. `has_cond`: a return code can end its jobs early.
-    `names_system`: it says which system its jobs run on, itself or with //*MAIN."""
+    `names_system`: it says which system its jobs run on, itself or with //*MAIN. `all_messages`: their log has the return code of each step."""
 
-    def __init__(self, lines: tuple[str, ...], operands: str) -> None:
+    def __init__(self, lines: tuple[str, ...], operands: str, *, all_messages: bool) -> None:
         self._lines = lines
+        self._all_messages = all_messages
         self.has_cond = _COND_RE.search(operands) is not None
         self.names_system = any(_SYSTEM_RE.search(text) for text in (operands, *(text for _, text in self._main())))
 
@@ -185,7 +187,7 @@ class JobStatement:
         names = re.sub(r"\((-?)[^()]*\)|'[^']*'", r"\1", field)  # of a list only the sign that leaves out what is in it
         if not _MSGCLASS_RE.search(names):
             raise JobStatementError(last, "MSGCLASS is missing; without it the system chooses the output class")
-        return cls(lines, names)
+        return cls(lines, names, all_messages=_ALL_MESSAGES_RE.search(field) is not None)
 
     @staticmethod
     def _continued(line: str, number: int) -> str:
@@ -210,13 +212,17 @@ class JobStatement:
             in_main = operands.endswith(",")
             yield number, operands
 
-    def require_one_run(self) -> None:
+    def require_one_run(self, *, spool: bool) -> None:
         """What the job of a program under test needs besides (ADR-0028): no return code ends it before its result is written down, and it
         is not started again after a system failure. JES3 starts a job again unless its //*MAIN statement or its class says otherwise (JCL
-        Reference, //*MAIN statement, FAILURE), and the class cannot be seen here. For JES2 the line is a comment, and the class decides."""
+        Reference, //*MAIN statement, FAILURE), and the class cannot be seen here. For JES2 the line is a comment, and the class decides.
+        On the spool the return codes are read from the job's log. The system writes them there after every end only when it is asked to:
+        without them the program's own lines would be all that stands there."""
         if self.has_cond:
-            at = next(number for number, line in enumerate(self._lines, 1) if "COND=" in line)
-            raise JobStatementError(at, "COND on the JOB statement would end a run before its result is written down")
+            raise JobStatementError(self._line_with("COND="), "COND on the JOB statement would end a run before its result is written down")
+        if spool and not self._all_messages:
+            raise JobStatementError(self._line_with("MSGLEVEL="), "the return code of a program under test is read from the job's log, and is there "
+                                                                 "for certain only with MSGLEVEL=(1,1)")
         found = [(number, value) for number, operands in self._main()
                  for value in re.findall(r"(?:^|,)FAILURE=([A-Z]+)", operands)]
         if [value for _, value in found] != ["CANCEL"]:
@@ -224,6 +230,9 @@ class JobStatement:
                                     "a program under test must not be started again after a system failure: put one line "
                                     "//*MAIN FAILURE=CANCEL behind the JOB statement. JES3 reads it; for JES2 it is a comment, and the "
                                     "job class must say it")
+
+    def _line_with(self, parameter: str) -> int:
+        return next((number for number, line in enumerate(self._lines, 1) if parameter in line and not line.startswith("//*")), 1)
 
     def render(self, job_name: str, job_id: str) -> list[str]:
         if not re.fullmatch(MVS_MEMBER, job_name) or not re.fullmatch(r"[A-Z0-9]{8}", job_id):

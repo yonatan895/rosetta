@@ -2705,16 +2705,18 @@ them, or a limit ends the work. What users write and read is in [the agent's con
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
 4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
    line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
-   With `results: spool` it must say `MSGLEVEL=(1,1)`: the return codes are read from the job's log.
+   With `results: spool` it must say `MSGLEVEL=(1,1)`, or the deployment refuses it: the return codes are read from the job's log.
+   With `jcl` in `languages` let it say `TIME` too: the steps of such a program have no limit of their own.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language.
+   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and a CLIST with
+   a fault, which must be seen.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`, `[hlasm]` or `[rexx, hlasm]`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written on this system: a list of `rexx`, `clist`, `hlasm` and `jcl`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
@@ -2726,7 +2728,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
-- **Over FTP only.** An entry with `connection: zosmf` is refused while its `programs` are enabled.
+- **Over [z/OSMF](#zosmf-jobs) too,** and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
   and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
@@ -2781,12 +2783,12 @@ first read after a pause can be slow. Messages and log lines say "z/OS" instead 
 To go back, write `connection: ftp` or take the line out, and deploy.
 
 <a id="zosmf-jobs"></a>
-**Jobs over z/OSMF (proposed).** With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs over z/OSMF too ([why so](adr/0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf)). **This has never run against a real z/OSMF.**
+**Jobs over z/OSMF.** With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs, and those of its [programs](#zos-programs), over z/OSMF too ([why so](adr/0027-jobs-on-a-test-system.md#amendment-accepted-2026-12-25-jobs-over-zosmf)). **This has never run against a real z/OSMF.**
 - Set `results: spool`: z/OSMF then says how each step ended, so a JCL error is told at once.
 - To delete output, the user also needs ALTER for `CANCEL.node.user.job` (class JESJOBS) and the CIM server with its jobs provider. Without them the output stays, and the person who asked is told.
 
 *In the first hour,* on a test system, after the site check. Where it goes otherwise, send the maintainer the log lines that begin with `mcp bridge:`; they hold no name.
-1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class.
+1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class, and with programs for each language.
 2. Assemble a source with `[ ] ^ # @ $` in a comment, and look on z/OS that the stored bytes are those of `code_page`: a wrong page reads back the same.
 3. The return codes in a report are those of the job's log.
 4. Cancel a job that waits and one that runs: neither is told as still running.
