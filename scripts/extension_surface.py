@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import json
 import os
 import re
@@ -45,8 +46,8 @@ INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Ta
           RELEASE_NOTES, SNAPSHOT,
           # validate's allow-list of keys a site evaluation arm may set, shared with the night.
           Path("src/rosetta/eval/site_arms.py"),
-          # The rule and the table that models_file.py and limits_file.py check their files against.
-          Path("src/rosetta/levels.py"), Path("src/rosetta/limits.py"),
+          # The rule and the tables that models_file.py, limits_file.py and tunables.py read.
+          Path("src/rosetta/levels.py"), Path("src/rosetta/limits.py"), Path("src/rosetta/tool_names.py"),
           # The job library's rules for a jobs block, which systems_file.py checks its file against.
           Path("src/rosetta/zos_jobs/form.py"), Path("src/rosetta/zos_jobs/jobstatement.py"),
           # The deploy mapper runs the Splunk gateway's own rules for its file, which read this data file.
@@ -171,8 +172,12 @@ ZOS_INPUT = {
 
 def retired_keys(root: Path) -> dict[str, str]:
     """RETIRED_KEYS of the tree at `root` ({key: migration text}), read without importing it."""
-    tree = ast.parse((root / MODEL_CONFIG).read_text(encoding="utf-8"))
-    for node in tree.body:
+    return _retired_keys((root / MODEL_CONFIG).read_text(encoding="utf-8"))
+
+
+@functools.lru_cache(maxsize=4)  # Every release note asks the same text again.
+def _retired_keys(text: str) -> dict[str, str]:
+    for node in ast.parse(text).body:
         if isinstance(node, ast.AnnAssign | ast.Assign):
             targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
             if any(isinstance(t, ast.Name) and t.id == "RETIRED_KEYS" for t in targets):
@@ -195,7 +200,8 @@ _STUB_COMMAND = re.compile(r"(?:echo|printf|die)\b[^|&<>]*(?:>&2)?|exit [1-9][0-
 
 def token(name: str, text: str) -> bool:
     """`name` occurs in `text` as a whole token: `-h` is not inside `--help`."""
-    return re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])", text) is not None
+    # The plain search first: most texts do not hold the name at all.
+    return name in text and re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])", text) is not None
 
 
 def _shell_lines(text: str) -> list[tuple[str, str]]:
@@ -231,6 +237,7 @@ def _stub(text: str) -> str | None:
     return None
 
 
+@functools.lru_cache(maxsize=32)
 def _refusals(path: str, text: str) -> list[str]:
     """The messages of each executable refusal in an owner file (Python raise/die/exit calls,
     shell lines that die or exit non-zero; `stop` in the import script)."""

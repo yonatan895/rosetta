@@ -24,9 +24,10 @@ one, or for none, is refused before a session. Unset: one unnamed system, and a 
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
 `MCP_JOBS` (HTTP transport): the jobs block of one system as JSON, which adds `POST /jobs` (ADR-0027,
-`rosetta/zos_jobs/endpoint.py`). Unset: the job library is not loaded, and no request reaches one.
+`rosetta/zos_jobs/endpoint.py`). Unset: the job library is not loaded, and no request reaches one. With
+`programs` in it a model writes programs for that system (ADR-0028), and the agent's LLM_* settings name it.
 
-`MCP_ZOS_BACKEND=zosmf` reads over z/OSMF instead of FTP (`zosmf_backend.py`; unset: `ftp`), at
+`MCP_ZOS_BACKEND=zosmf` reads, and runs jobs, over z/OSMF instead of FTP (`zosmf_backend.py`; unset: `ftp`), at
 `MCP_ZOSMF_HOST` and `MCP_ZOSMF_PORT` (443), with `MCP_ZOSMF_CA_FILE` for the server's certificate and
 `MCP_ZOSMF_CODE_PAGE` (such as IBM-1047) for the texts; the user, the count of logons and the limits
 keep their names, and at most 4 calls are served at once. `--site-probe` then checks that connection.
@@ -360,6 +361,7 @@ def main(argv: list[str] | None = None) -> int:
 
     breaker = _logon_breaker(config.backend)
     connect_fn: ConnectFn
+    zosmf: ZosmfService | None = None
     if mock_dir:
         # Fixtures only, never the wire: the start-up FTP credential and HTTP token checks are
         # live-only (the live branch below still refuses without them).
@@ -380,7 +382,8 @@ def main(argv: list[str] | None = None) -> int:
         connect_fn = connect_backend
         if config.backend == ZOSMF:
             try:
-                connect_fn = _zosmf_service(config, breaker).open
+                zosmf = _zosmf_service(config, breaker)
+                connect_fn = zosmf.open
             except ValueError as exc:
                 print(f"mcp bridge: invalid configuration ({exc})", file=sys.stderr)
                 return 2
@@ -399,11 +402,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # A jobs block is for the live wire: fixtures take no job.
     jobs = None if mock_dir else os.environ.get("MCP_JOBS", "").strip() or None
-    if jobs and config.backend == ZOSMF:
-        print("mcp bridge: invalid configuration (MCP_JOBS needs the FTP connection: jobs do not run over z/OSMF)", file=sys.stderr)
-        return 2
     try:
-        app = create_app(config, connect_fn, auth_token=auth_token, breaker=breaker, jobs=jobs)
+        app = create_app(config, connect_fn, auth_token=auth_token, breaker=breaker, jobs=jobs, zosmf=zosmf)
     except ValueError as exc:
         print(f"mcp bridge: invalid configuration ({exc})", file=sys.stderr)
         return 2

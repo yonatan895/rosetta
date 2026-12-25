@@ -12,7 +12,7 @@ import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, Literal, NewType, cast, get_args, get_origin
+from typing import Annotated, Literal, NewType, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -35,7 +35,7 @@ from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PA
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
-from rosetta.tool_names import SOURCES, ZOS_TOOLS, listed
+from rosetta.tool_names import SOURCES, ZOS_TOOLS, listed, of
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
@@ -52,14 +52,6 @@ QDRANT_CLIENT_KEEPALIVE_EXPIRY_S = 2.0
 # The agent's Qdrant client asks for uncompressed answers (agent/app.py); the ingest process's
 # clients do with INGEST_UNCOMPRESSED_READS (docs/ingest.md#uncompressed-reads).
 QDRANT_UNCOMPRESSED_HEADERS = {"Accept-Encoding": "identity"}
-
-
-def qdrant_ingest_headers(settings: Settings) -> dict[str, Any]:
-    """Keyword arguments for the ingest process's Qdrant clients: none with
-    INGEST_UNCOMPRESSED_READS off (the client as before, with its default Accept-Encoding, gzip),
-    else `headers` with the agent's header asking for identity-encoded answers, sent on every
-    request of that client."""
-    return {"headers": dict(QDRANT_UNCOMPRESSED_HEADERS)} if settings.ingest_uncompressed_reads else {}
 
 
 def qdrant_pool_limits(url: str) -> httpx2.Limits:
@@ -654,9 +646,9 @@ class Settings(BaseSettings):
     # (below 3600 s here; validate, deploy and the chart hold it below the route timeout), and
     # splunk_search also needs an operation deadline above 300 s (decided 2026-12-10).
     tool_research_splunk_paced_check: bool = False
-    # The GitLab tools read_file and read_job_log (ADR-0017 D3, D4): the agent is a second caller
-    # of the GitLab gateway, at this URL with its own secret (32+ of A-Za-z0-9_-, never Open
-    # WebUI's), and waits for one read at most this long. Required while either is listed.
+    # The GitLab tools (ADR-0017 D3, D4): the agent is a second caller of the GitLab gateway, at
+    # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one read
+    # at most this long. Required while one of them is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
     tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=12)
@@ -1120,7 +1112,7 @@ class Settings(BaseSettings):
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_gitlab_secret or "").strip())
         ):
             raise ValueError(
-                "the read_file and read_job_log tools require TOOL_RESEARCH_GITLAB_URL and "
+                f"the {listed(of('gitlab'))} tools require TOOL_RESEARCH_GITLAB_URL and "
                 "TOOL_RESEARCH_GITLAB_SECRET (32+ of A-Za-z0-9_-)"
             )
         operation_deadline = self.tool_research_deadline_s or self.request_deadline_s

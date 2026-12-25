@@ -4281,7 +4281,19 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job (proposed 2026-12-24)
+## 2026-12-25 A model writes a REXX program and tests it on a z/OS test system, off by default (proposed 2026-12-24)
+
+- **New, for a site that allows it.** A user writes "new rexx program on SYST" and under it what the program is to do. The answer shows the tests, and the user agrees to them or changes them.
+  Then a model writes the program, each version runs on the test system once for each test, and the model corrects it by what was found, until all tests pass or a limit ends the work.
+- **You do nothing if you do not want it.** Without `programs` in the `jobs` block of the systems file nothing changes, on z/OS or in any prompt, answer or object.
+- **To try it:** follow the [first set-up](deploy.md#zos-programs). It needs [jobs](deploy.md#zos-jobs) that work, a gateway key of its own and a claim of 1 GiB.
+- **What you should know first:** programs that nobody has read run with every right of the jobs' z/OS user, so its profile is the only fence. "Passes" speaks of the agreed tests and of nothing else.
+  It was tested with a stand-in, never with a real z/OS system.
+- To turn it off: `enabled: false` under `programs`, and deploy. The claim stays.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job
 
 For sites with tool research or investigations on. No key is added.
 
@@ -4391,5 +4403,78 @@ No key is added and no default changes. You do nothing, but for the first point 
   "Differences between" and "vs." are read as a comparison, as "difference between" was.
 - **Dashboard.** A library read without a member counts as `empty`, no longer as `unavailable`.
 - **Tools for operators.** The Argo CD helpers run with Python 3.9. The rank sweep prints its comparison although one question always fails.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A tool makes the documents of approved scripts (proposed 2026-12-25)
+
+`python3 -m rosetta.tools.approved_scripts` makes the documents for the `scripts-` folders from your members; you write a title and a purpose
+for each ([steps](install_and_ops.md#approved-scripts)). It says `ready` or what to do, and points at lines that may show a user id or a
+password. It does not find every one: read each member first.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A name after a Hebrew prefix is read as a name (proposed 2026-12-25)
+
+- A Hebrew prefix may touch a data set, job, system, message or book number, or stand before it with a hyphen or a maqaf:
+  `ב-PROD.X.JCL(ABC)` reads `PROD.X.JCL(ABC)`. Such a read was refused. A name that stands in no text still is.
+- You do nothing. English is read as before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
+
+- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- A deletion can be answered with "was asked for": then ask again.
+- With FTP nothing changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 OpenObserve is open to its own namespace only (proposed 2026-12-25)
+
+Pods of other namespaces no longer reach OpenObserve on port 5080. Traces, metrics, the dashboard and the console through
+`port-forward` work as before, and no pod restarts. For a sender in another namespace, add a policy of your own: policies add
+up. `AGENT_NETWORK_POLICY=false` lifts the rule. [Going back](install_and_ops.md#going-back) as usual.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A command that cannot reach Qdrant keeps its own exit code (proposed 2026-12-25)
+
+When Qdrant is away, a short command such as the listing of generations could rarely end with exit code 134 instead of its own, or
+with a library's warning behind its message. It now keeps both. The library's version warnings no longer appear: a release brings
+client and server together, and deploy checks the image.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 The names of the live tools stand in one file
+
+You do nothing: keys, defaults, refusals and rendered objects are as before. For the GitLab fork:
+`src/rosetta/tool_names.py` runs on the bastion, so it is on the protected list
+(`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+Nothing is removed from the extension surface.
+
+<<<<<<< b1d8e0244
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Searching GitLab from a question, off by default (proposed 2026-12-24)
+
+Four more names for `TOOL_RESEARCH_TOOLS` find the GitLab file or job that a question does not name exactly:
+`search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` ([how to try them](deploy.md#gitlab-search)).
+Without them nothing changes but two texts: refusals about the GitLab tools' settings name all six, and the gateway's
+start-up line counts six tools for the agent.
+=======
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Pasted JCL and dumps are read right; a password in a model address is refused (proposed 2026-12-24)
+
+- **Chat.** A step named `S010` in pasted JCL is no completion code; the codes of a pasted dump are read.
+- **Check first:** a model address in `airgap.env` that holds a user name or password is refused.
+- An ingest no longer logs each request to the store.
+
+No key, default or index changes.
+>>>>>>> ab1ca9c2cad56193365a27a5dbdfbae3820734c3
 
 Nothing is removed from the extension surface.

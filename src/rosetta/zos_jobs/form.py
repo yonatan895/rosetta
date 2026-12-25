@@ -16,6 +16,8 @@ MVS_DSN_MAX = 44
 # What stands behind the prefix: a day, a job id and a kind, or the job's number, .D26357.J7KAQHMN.JOB04711.
 _NAME_TAIL = len(".D26357.J7KAQHMN.JOB04711")
 PREFIX_MAX = MVS_DSN_MAX - _NAME_TAIL
+# Of the runs of programs that a model wrote (ADR-0028): a run's id, and a name of the program's own choice.
+RUNS_PREFIX_MAX = MVS_DSN_MAX - len(".J7K2QHMN.A2345678")
 _DSN_RE = re.compile(rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+")
 _VOLUME_RE = re.compile(r"[A-Z0-9#$@]{1,6}")
 # The rest of a job's name is the end of its id, so that no two jobs have one name and wait for each other.
@@ -28,6 +30,13 @@ RESULTS = ("data_sets", "spool")
 # for its day, 20 jobs about 75 cylinders. On the spool it holds 7 tracks there, and its output is what LINES= lets it be.
 KEPT_DEFAULT = {"data_sets": 20, "spool": 60}
 KEPT_MAX = 200
+# The languages of the programs that a model writes (ADR-0028), each with the `results` by which the end of such a program can be proven.
+# `rosetta/coding_loop/languages/` has a module for each.
+LANGUAGES = {"rexx": ("data_sets", "spool")}
+# Of these programs: for each user, and in days.
+TASKS_A_DAY_MAX = 1000
+KEEP_DAYS_MAX = 3650
+_SYSNAME_RE = re.compile(r"[A-Z0-9#$@]{1,8}")
 
 
 class FormError(ValueError):
@@ -49,6 +58,22 @@ def library_name(text: str) -> str | None:
 def module_name(text: str) -> str | None:
     name = text.strip(" ").upper() if text.isascii() else ""
     return name if re.fullmatch(MVS_MEMBER, name) else None
+
+
+def check_programs(*, prefix: str, sysname: str, languages: Sequence[str], results: str, tasks_a_day: int, keep_days: int) -> None:
+    """The same for the programs that a model writes and this system runs (ADR-0028). `results` is that of its jobs."""
+    if not _DSN_RE.fullmatch(prefix) or len(prefix) > RUNS_PREFIX_MAX:
+        raise FormError("prefix", f"must be a data set name of two or more qualifiers and at most {RUNS_PREFIX_MAX} characters")
+    if not _SYSNAME_RE.fullmatch(sysname):
+        raise FormError("sysname", "must be the system's own name, 1 to 8 characters in upper case")
+    if not languages or len(set(languages)) != len(languages) or not LANGUAGES.keys() >= set(languages):
+        raise FormError("languages", f"must be a list with one or more of: {', '.join(LANGUAGES)}")
+    for name in languages:
+        if results not in LANGUAGES[name]:
+            raise FormError("languages", f"cannot hold {name} here: programs in it need results: {' or '.join(LANGUAGES[name])}")
+    for field, value, most in (("tasks_a_day", tasks_a_day, TASKS_A_DAY_MAX), ("keep_days", keep_days, KEEP_DAYS_MAX)):
+        if not 1 <= value <= most:
+            raise FormError(field, f"must be a number from 1 to {most}")
 
 
 def check(*, prefix: str, volume: str, job_prefix: str, code_page: str, results: str, macro_libraries: Sequence[str],

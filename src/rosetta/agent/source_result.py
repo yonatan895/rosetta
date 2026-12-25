@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""One call to a source (ADR-0003 decision 6; ADR-0017 D4, D7): what is asked (`Read`), and what came
+"""One call to a source (ADR-0003 decision 6; ADR-0017 D4, D7): what is asked (`SourceRead`), and what came
 of it: the closed outcome words, whether the result is the whole of what was asked, and what the z/OS,
 Splunk and GitLab observations have in common. Each source module keeps its own checks, texts and
 ledger line."""
@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self
 
 from rosetta.agent.prompt_frames import (
     neutralize_frames,
@@ -24,7 +24,7 @@ from rosetta.zos_names import on_system
 
 
 @dataclass(frozen=True, slots=True)
-class Read:
+class SourceRead:
     """What a tool is asked for once its check let the arguments pass; only a check makes one, and nothing
     takes it apart again. `key` is the request as one text, by which a repeated one is known, `sent` the
     arguments its source gets, in this order, and `shown` what a log, a ledger or a prompt may call it, ""
@@ -36,7 +36,7 @@ class Read:
     shown: str = field(default="", compare=False)
     system: str = field(default="", compare=False)
 
-    def on(self, system: str) -> Read:
+    def on(self, system: str) -> SourceRead:
         """This request of a z/OS tool on a system, which its key and its name then carry."""
         return replace(self, key=on_system(system, self.key), shown=on_system(system, self.shown), system=system)
 
@@ -158,6 +158,7 @@ class SourceResult:
     _TEXTS: ClassVar[Mapping[str, OutcomeText]]
 
     if TYPE_CHECKING:  # the fields every source's dataclass declares
+        def __init__(self, **fields: Any) -> None: ...
         @property
         def target(self) -> str: ...
         @property
@@ -173,6 +174,17 @@ class SourceResult:
 
     def __post_init__(self) -> None:
         shortfall(self.outcome, self.code)
+
+    @classmethod
+    def failed(cls, read: SourceRead, code: str, acquired_at: str | None = None) -> Self:
+        """The result of a call that brought no text: its fixed outcome for `code`."""
+        outcome, known = stated(cls._TEXTS, code)
+        return cls(outcome=outcome, code=known, acquired_at=acquired_at, **cls._asked(read))
+
+    @staticmethod
+    def _asked(read: SourceRead) -> dict[str, Any]:
+        """What a result states of its request."""
+        return {"target": read.shown}
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         """Why this result, with `omitted_chars` cut to fit a prompt, does not support "none",
@@ -220,6 +232,11 @@ class SourceResult:
     def keeps_end(self) -> bool:
         """Whether a cut keeps the end of the text and not its start."""
         return False
+
+    @property
+    def plain(self) -> str:
+        """The text as its source wrote it, for the names it holds."""
+        return self.body
 
     def number_at_source(self, line: str) -> int | None:
         """The number the source gives a line of the text, where the text states it."""

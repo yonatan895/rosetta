@@ -1,11 +1,8 @@
 name: candidate-acceptance
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
-    branches: [main]
   workflow_run:
     workflows: [agent-context, ci, e2e, load, ha, agent-probes, Verifier update decision]
-    types: [requested, completed]
+    types: [completed]
   push:
     branches: [main]
   schedule:
@@ -13,18 +10,23 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A comment that is no /verifier command needs no evaluation: the jobs are skipped, and the run has a group of its own,
+# because a run cancels the one that waits in its group.
 concurrency:
   # Evidence for one head SHA is evaluated in order; unrelated candidates,
   # main pushes and the periodic sweep do not queue behind each other.
   group: >-
     current-candidate-acceptance${{
-    (github.event_name == 'pull_request_target' && format('-{0}', github.event.pull_request.head.sha))
+    (github.event.workflow_run.event == 'issue_comment' && github.event.workflow_run.conclusion == 'skipped'
+    && format('-none-{0}', github.run_id))
     || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
     && format('-{0}', github.event.workflow_run.head_sha)) || '' }}
   cancel-in-progress: false
 jobs:
   advisory:
-    if: github.ref == 'refs/heads/main' && (vars.ACCEPTANCE_APP_ENABLED != 'true')
+    if: >-
+      github.ref == 'refs/heads/main' && (vars.ACCEPTANCE_APP_ENABLED != 'true')
+      && !(github.event.workflow_run.event == 'issue_comment' && github.event.workflow_run.conclusion == 'skipped')
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -47,7 +49,7 @@ jobs:
           ACCEPTANCE_REPOSITORY: ${{ github.repository }}
           # Candidate events name only a commit; the script re-reads everything
           # else from the API. Other triggers reconcile all open candidates.
-          ACCEPTANCE_HEAD_SHA: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.sha) || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha) || '' }}
+          ACCEPTANCE_HEAD_SHA: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha) || '' }}
         run: |
           if [ -n "$ACCEPTANCE_HEAD_SHA" ]; then selection="--head-sha $ACCEPTANCE_HEAD_SHA"; else selection=--all-open; fi
           python -m scripts.acceptance --repository "$ACCEPTANCE_REPOSITORY" $selection --publish > "$RUNNER_TEMP/acceptance.json"
@@ -59,7 +61,9 @@ jobs:
           path: ${{ runner.temp }}/acceptance.json
           if-no-files-found: error
   trusted-app:
-    if: github.ref == 'refs/heads/main' && (vars.ACCEPTANCE_APP_ENABLED == 'true')
+    if: >-
+      github.ref == 'refs/heads/main' && (vars.ACCEPTANCE_APP_ENABLED == 'true')
+      && !(github.event.workflow_run.event == 'issue_comment' && github.event.workflow_run.conclusion == 'skipped')
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     environment: acceptance-publisher
@@ -92,7 +96,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACCEPTANCE_REPOSITORY: ${{ github.repository }}
           # Same selection as the job above.
-          ACCEPTANCE_HEAD_SHA: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.sha) || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha) || '' }}
+          ACCEPTANCE_HEAD_SHA: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha) || '' }}
         run: |
           if [ -n "$ACCEPTANCE_HEAD_SHA" ]; then selection="--head-sha $ACCEPTANCE_HEAD_SHA"; else selection=--all-open; fi
           python -m scripts.acceptance --repository "$ACCEPTANCE_REPOSITORY" $selection --publish > "$RUNNER_TEMP/acceptance.json"

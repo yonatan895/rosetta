@@ -44,9 +44,17 @@ _TEXTS = [
     "The manual SA97-xxxx and the manual SA9n-4321 are synthetic.",
 ]
 _MESSAGE, _CODE, _BOOK = "message_id", "system_code", "doc_number"
+_BUILT: list[AsyncQdrantClient] = []
 
 
 async def _index() -> AsyncQdrantClient:
+    """The collection of _TEXTS, built once: no test changes it but the one that adds to a new one."""
+    if not _BUILT:
+        _BUILT.append(await _new_index())
+    return _BUILT[0]
+
+
+async def _new_index() -> AsyncQdrantClient:
     client = AsyncQdrantClient(":memory:")
     await client.create_collection("c", vectors_config={}, sparse_vectors_config={
         "bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)})
@@ -63,60 +71,47 @@ async def _index() -> AsyncQdrantClient:
     return client
 
 
-@pytest.mark.parametrize(("name", "verdict"), [
-    (NamedIdentifier(_MESSAGE, "ZZQ711I"), "absent"),
-    (NamedIdentifier(_MESSAGE, "ZZQ799I"), "filed"),
-    (NamedIdentifier(_MESSAGE, "ZZQ0701I"), "filed"),
-    (NamedIdentifier(_MESSAGE, "ZZQ701W"), "filed"),
-    (NamedIdentifier(_MESSAGE, "ZZQ455I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "ZZQ655I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "ZZQ725I"), "absent"),
-    (NamedIdentifier(_MESSAGE, "ZZQ777I"), "filed"),
-    (NamedIdentifier(_MESSAGE, "QQX123I"), "unknown"),
-    (NamedIdentifier(_MESSAGE, "QQX123I", cued=True), "absent"),
-    (NamedIdentifier(_MESSAGE, "QZQC311I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QZQC312I", cued=True), "absent"),
-    (NamedIdentifier(_MESSAGE, "QZW317I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QZR3452E", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QZT123I", cued=True), "absent"),
-    (NamedIdentifier(_MESSAGE, "QYA464I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QYA504I", cued=True), "absent"),
-    (NamedIdentifier(_MESSAGE, "QYB655I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QYC2457I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QYC8412E", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QYD180I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QYE1060E", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QYF300I", cued=True), "absent"),
-    (NamedIdentifier(_MESSAGE, "QZVA124I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QZUC311I", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QZY1234I", cued=True), "absent"),
-    (NamedIdentifier(_CODE, "U5129", cued=True), "filed"),
-    (NamedIdentifier(_CODE, "77A", cued=True), "filed"),
-    (NamedIdentifier(_BOOK, "SA95-1374", cued=True), "filed"),
-    (NamedIdentifier(_BOOK, "SA95-1376", cued=True), "absent"),
-    (NamedIdentifier(_BOOK, "SA94-6250", cued=True), "filed"),
-    (NamedIdentifier(_BOOK, "SA97-4321", cued=True), "filed"),
-    (NamedIdentifier(_BOOK, "SA98-4321", cued=True), "filed"),
-    (NamedIdentifier(_CODE, "0C4", cued=True), "filed"),
-    (NamedIdentifier(_CODE, "D37", cued=True), "filed"),
-    (NamedIdentifier(_CODE, "U4091", cued=True), "filed"),
-    (NamedIdentifier(_CODE, "B62", cued=True), "absent"),
-    (NamedIdentifier(_BOOK, "SA88-0001-07"), "filed"),
-    (NamedIdentifier(_BOOK, "SA99-1234"), "filed"),
-    (NamedIdentifier(_BOOK, "SA99-9999-00", cued=True), "absent"),
-], ids=["gap-between-filed", "payload-only", "leading-zero", "other-severity", "family", "range",
-        "a-list-is-no-range", "written-apart", "unknown-prefix", "called-a-message",
-        "prefix-letter-varies", "prefix-form-of-another-number", "digit-varies", "digits-and-type-vary",
-        "a-form-without-a-digit", "range-with-odd-ends", "past-its-end", "whole-volume",
-        "prefix-in-another-cell", "in-a-list-beside-the-prefix", "hex-range", "second-end-bare", "list-of-new-ones",
-        "capital-n", "capital-x", "small-first-letter-is-no-form", "code-digit-varies",
-        "hebrew-code-word", "book-range", "past-a-book-range", "book-range-with-a-bare-end", "book-number-varies", "book-series-varies", "with-its-S",
-        "x37", "bare-user-code", "same-digits-no-code", "other-edition", "named-in-text", "no-book"])
-def test_absent_means_no_spelling_in_the_whole_index(name, verdict):
-    async def ask():
-        return await read_filed(await _index(), HashEmbedder(), "c", [name])
+# Why the verdict is what it is: the family, the name and whether the question calls it one.
+_NAMES = {
+    "filed": {
+        "payload-only": (_MESSAGE, "ZZQ799I"), "leading-zero": (_MESSAGE, "ZZQ0701I"),
+        "other-severity": (_MESSAGE, "ZZQ701W"), "family": (_MESSAGE, "ZZQ455I", True),
+        "range": (_MESSAGE, "ZZQ655I", True), "written-apart": (_MESSAGE, "ZZQ777I"),
+        "prefix-letter-varies": (_MESSAGE, "QZQC311I", True), "digit-varies": (_MESSAGE, "QZW317I", True),
+        "digits-and-type-vary": (_MESSAGE, "QZR3452E", True), "range-with-odd-ends": (_MESSAGE, "QYA464I", True),
+        "whole-volume": (_MESSAGE, "QYB655I", True), "prefix-in-another-cell": (_MESSAGE, "QYC2457I", True),
+        "in-a-list-beside-the-prefix": (_MESSAGE, "QYC8412E", True), "hex-range": (_MESSAGE, "QYD180I", True),
+        "second-end-bare": (_MESSAGE, "QYE1060E", True), "capital-n": (_MESSAGE, "QZVA124I", True),
+        "capital-x": (_MESSAGE, "QZUC311I", True), "code-digit-varies": (_CODE, "U5129", True),
+        "hebrew-code-word": (_CODE, "77A", True), "book-range": (_BOOK, "SA95-1374", True),
+        "book-range-with-a-bare-end": (_BOOK, "SA94-6250", True), "book-number-varies": (_BOOK, "SA97-4321", True),
+        "book-series-varies": (_BOOK, "SA98-4321", True), "with-its-S": (_CODE, "0C4", True),
+        "x37": (_CODE, "D37", True), "bare-user-code": (_CODE, "U4091", True),
+        "other-edition": (_BOOK, "SA88-0001-07"), "named-in-text": (_BOOK, "SA99-1234"),
+    },
+    "absent": {
+        "gap-between-filed": (_MESSAGE, "ZZQ711I"), "a-list-is-no-range": (_MESSAGE, "ZZQ725I"),
+        "called-a-message": (_MESSAGE, "QQX123I", True),
+        "prefix-form-of-another-number": (_MESSAGE, "QZQC312I", True),
+        "a-form-without-a-digit": (_MESSAGE, "QZT123I", True), "past-its-end": (_MESSAGE, "QYA504I", True),
+        "list-of-new-ones": (_MESSAGE, "QYF300I", True),
+        "small-first-letter-is-no-form": (_MESSAGE, "QZY1234I", True),
+        "past-a-book-range": (_BOOK, "SA95-1376", True), "same-digits-no-code": (_CODE, "B62", True),
+        "no-book": (_BOOK, "SA99-9999-00", True),
+    },
+    "unknown": {"unknown-prefix": (_MESSAGE, "QQX123I")},
+}
 
-    assert asyncio.run(ask()) == [verdict]
+
+def test_absent_means_no_spelling_in_the_whole_index():
+    """One read of all of them, in the order of their names, so a verdict given to a neighbour shows too."""
+    rows = sorted((name, why, verdict) for verdict, names in _NAMES.items() for why, name in names.items())
+
+    async def ask():
+        return await read_filed(await _index(), HashEmbedder(), "c", [NamedIdentifier(*name) for name, _, _ in rows])
+
+    found = asyncio.run(ask())
+    assert {why: verdict for (_, why, _), verdict in zip(rows, found, strict=True)} == {why: verdict for _, why, verdict in rows}
 
 
 @pytest.mark.parametrize("value", ["ZZQ705I", "QZY1234I"], ids=["texts-of-a-range", "texts-of-a-form"])
@@ -133,7 +128,7 @@ def test_more_texts_of_a_manuals_form_letters_than_one_read_holds_prove_nothing(
     monkeypatch.setattr(filed, "BESIDE_LIMIT", 1)
 
     async def ask():
-        client = await _index()
+        client = await _new_index()
         await client.upsert("c", [models.PointStruct(
             id=at, vector={"bm25": models.SparseVector(**dict(zip(
                 ("indices", "values"), HashEmbedder().sparse(["GC96 original text"])[0], strict=True)))},
@@ -146,10 +141,10 @@ def test_more_texts_of_a_manuals_form_letters_than_one_read_holds_prove_nothing(
 @pytest.mark.parametrize(("text", "named"), [
     ("What does ief999x mean?", [(_MESSAGE, "IEF999X", True)]),
     ("12.01.07 JOB01234  $HASP999 ZZQ711I STEP DONE", [(_MESSAGE, "HASP999", False), (_MESSAGE, "ZZQ711I", False)]),
-    ("מה המשמעות של ההודעה ZZQ711I?", [(_MESSAGE, "ZZQ711I", True)]),
+    ("מה המשמעות של ההודעה ZZQ711I ושל ההודעה ה-ZZQ71I?", [(_MESSAGE, "ZZQ711I", True), (_MESSAGE, "ZZQ71I", True)]),
     ("Job ZZQ711I read USER.ZZQ712I and MSG=ZZQ713I", []),
     ("00000010 FFFF001A ZZQ711I 0000001A FFFF001B", []),
-    ("abend S0C4, then ABEND=S000 U0000, model S9F9", [(_CODE, "0C4", True)]),
+    ("abend S0C4, then ABEND=S000 U0000, model S9F9, S020 abends\n//S020 EXEC PGM=SORT", [(_CODE, "0C4", True)]),
     ("the manual SA99-9999-07, not SA99-1234-05-03", [(_BOOK, "SA99-9999-07", True)]),
 ], ids=["folded-case", "console-line", "hebrew", "names-of-other-things", "hex-dump", "codes", "books"])
 def test_only_what_is_certainly_an_identifier_is_looked_up(text, named):
@@ -190,7 +185,7 @@ _LINE = "Not in the indexed manuals: ZZQ711I."
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("question", ["What does message ZZQ711I mean?", "מה המשמעות של ההודעה ZZQ711I?", "zzq711i",
+@pytest.mark.parametrize("question", ["What does message ZZQ711I mean?", "מה המשמעות של ההודעה ה-ZZQ711I?", "zzq711i",
                                       "Message ZZQ711I: how do I fix?"])
 async def test_a_question_about_an_absent_identifier_gets_a_refusal_and_titles(question):
     output, prompt, _ = await _turn(question, _Index("ZZQ711I"))

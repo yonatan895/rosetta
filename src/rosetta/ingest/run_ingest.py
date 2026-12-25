@@ -50,8 +50,6 @@ from rosetta.config import (
     Settings,
     StagingSettings,
     load_settings,
-    qdrant_ingest_headers,
-    qdrant_pool_limits,
 )
 from rosetta.ingest import access_labels, dense_reuse, early_refusal, server_copy, stage_timing
 from rosetta.ingest.access_labels import AccessLabels
@@ -227,6 +225,7 @@ from rosetta.ingest.text_doc import TextDocument, read_header, read_text_documen
 from rosetta.ingest.walk import is_text_document
 from rosetta.logs import configure_logging, error_type
 from rosetta.ports import Embedder, QdrantPoints, QdrantReader, SparseVector
+from rosetta.qdrant_clients import new_qdrant_client
 from rosetta.regexes import DOCNO_RE, FRONT_MATTER_RE, SKIP_ALWAYS_RE
 from rosetta.tracing import setup_tracing, shutdown_tracing, start_as_current_span, start_span
 
@@ -949,9 +948,15 @@ def resolve_workers(requested: int | None, settings: Settings) -> int:
     return max(1, min(int(base), cap))
 
 
-# One INFO line per HTTP request: contextual ingest sends a request per chunk, so these stay
-# out of the worker's output; the embed diagnostics report requests by count and failure.
-_WORKER_QUIET_LOGGERS = ("httpx2",)
+# One INFO line per HTTP request: contextual ingest sends one per chunk, and the store's client
+# (httpx) several per document, so these stay out of the output of an ingest; the embed
+# diagnostics report requests by count and failure.
+_CLIENT_LOGGERS = ("httpx", "httpx2")
+
+
+def _quiet_request_lines(level: int) -> None:
+    for name in _CLIENT_LOGGERS:
+        logging.getLogger(name).setLevel(max(level, logging.WARNING))
 
 
 def _init_worker_logging(level: int) -> None:
@@ -961,8 +966,7 @@ def _init_worker_logging(level: int) -> None:
     (docs/ingest.md section 9, logs)."""
     configure_logging()
     logging.getLogger().setLevel(level)
-    for name in _WORKER_QUIET_LOGGERS:
-        logging.getLogger(name).setLevel(max(level, logging.WARNING))
+    _quiet_request_lines(level)
 
 
 def _load_worker_settings() -> Settings:
@@ -1013,16 +1017,10 @@ def _get_context_cache(cache_path: str) -> dict[str, str]:
 
 
 def _get_qdrant(settings: Settings) -> QdrantPoints:
-    from qdrant_client import QdrantClient
-
     global _worker_qdrant
     if _worker_qdrant is None:
-        _worker_qdrant = QdrantClient(
-            url=settings.qdrant_url,
-            api_key=settings.qdrant_api_key,
-            timeout=settings.qdrant_ingest_timeout_s,
-            limits=qdrant_pool_limits(settings.qdrant_url),
-            **qdrant_ingest_headers(settings),
+        _worker_qdrant = new_qdrant_client(
+            settings, timeout=settings.qdrant_ingest_timeout_s, uncompressed=settings.ingest_uncompressed_reads
         )
     return _worker_qdrant
 
@@ -1089,16 +1087,8 @@ def _placement_clients(
         # The explicit 1/1/1 profile: its single copy is judged through the entry endpoint.
         yield {settings.qdrant_url: main_client}
         return
-    from qdrant_client import QdrantClient
-
     mapping: dict[str, QdrantReader] = {
-        endpoint: QdrantClient(
-            url=endpoint,
-            api_key=settings.qdrant_api_key,
-            timeout=settings.qdrant_ingest_timeout_s,
-            prefer_grpc=False,
-            limits=qdrant_pool_limits(endpoint),
-        )
+        endpoint: new_qdrant_client(settings, url=endpoint, timeout=settings.qdrant_ingest_timeout_s)
         for endpoint in endpoints
     }
     try:
@@ -3097,7 +3087,10 @@ def _resolve_publication(
         if state is not None and state.staging == live:
             expected = BuildBinding(state.build_id, alias, live, gen_fp, corp_fp)
             if live_binding != expected:
-                raise RuntimeError("published build does not match its recorded identity; refusing finalization")
+                raise RuntimeError(
+                    "published build does not match its recorded identity; refusing finalization. If documents "
+                    "or settings changed after the ingest stopped, put them back as they were and run it again: "
+                    "that finishes it, and the change can follow")
         # The rules decision comes first, before any write: an ordinary run over a live
         # generation of other extraction rules is refused here, so it leaves no publish state,
         # no copy of live and no record (the preflight gate would refuse the same build only
@@ -4067,6 +4060,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     configure_logging(args.log_level)
+    _quiet_request_lines(logging.getLogger().level)
     if changed := limits.startup_line("ingest", os.environ):
         log.info(changed)
     return run(

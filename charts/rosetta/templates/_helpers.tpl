@@ -166,7 +166,7 @@ service:
 {{/*
 Off while z/OS reads are on (ADR-0012 D3(c)): the agent port also serves
 /v1/chat and /v1/answer, which plan reads. In-namespace /metrics stays. Off too while
-tool research lists splunk_search, read_file or read_job_log, whose caller paths are closed the
+tool research lists a Splunk or a GitLab tool, whose caller paths are closed the
 same way (ADR-0017 D4).
 */}}
 {{- define "rosetta.agentPlatformScrape" -}}
@@ -540,8 +540,7 @@ true
 {{- if not ($s.gitlabEgress | default dict).cidrs }}{{ $missing = append $missing "teamTools.gitlab.gitlabEgress.cidrs" }}{{ end -}}
 {{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).cidrs) }}{{ $missing = append $missing "teamTools.gitlab.idpEgress.cidrs" }}{{ end -}}
 {{- /* The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none. */ -}}
-{{- $listed := (.Values.toolResearch | default dict).tools | default list -}}
-{{- if not (or ($model.egress | default dict).cidrs (has "read_file" $listed) (has "read_job_log" $listed)) }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
+{{- if not (or ($model.egress | default dict).cidrs (fromJson (include "rosetta.toolsBySource" .)).gitlab) }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
 {{- if not .Values.models.reasoning.baseUrl }}{{ $missing = append $missing "models.reasoning.baseUrl" }}{{ end -}}
 {{- if not .Values.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
 {{- if not .Values.gateway.apiKeySecretName }}{{ $missing = append $missing "gateway.apiKeySecretName" }}{{ end -}}
@@ -833,9 +832,10 @@ operator said so, never through an empty list, and never beside a list of the sa
 {{- if not $tools -}}
 {{- fail "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)" -}}
 {{- end -}}
+{{- $names := fromJson (include "rosetta.toolNames" .) -}}
 {{- range $tools -}}
-{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read" "member_list" "dataset_list" "dataset_lines")) -}}
-{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list, dataset_list and dataset_lines (ADR-0012 D2 as amended)" -}}
+{{- if ne (get $names.source (toString .)) "zos" -}}
+{{- fail (printf "zosRead.enabledTools must be a subset of %s" $names.admitted) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) (not (has "jobs" $open)) -}}
@@ -874,6 +874,21 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* The tools of tool research: each one's source, and the names as the refusals list them. Written by
+scripts/airgap/operator_keys.py --write from src/rosetta/tool_names.py, the agent's own list. */}}
+{{- define "rosetta.toolNames" -}}{"source": {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk", "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos", "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos", "search_code": "gitlab", "list_repository_tree": "gitlab", "list_pipelines": "gitlab", "list_pipeline_jobs": "gitlab"}, "all": "dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs", "or": {"zos": "dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read", "gitlab": "read_file, read_job_log, search_code, list_repository_tree, list_pipelines or list_pipeline_jobs"}, "and": {"zos": "dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read", "gitlab": "read_file, read_job_log, search_code, list_repository_tree, list_pipelines and list_pipeline_jobs"}, "admitted": "dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list, dataset_list and dataset_lines (ADR-0012 D2 as amended)"}{{- end -}}
+
+{{/* The listed tools by source, "" for a name that is none. A guard asks for its source, so it holds for every tool of it. */}}
+{{- define "rosetta.toolsBySource" -}}
+{{- $source := (fromJson (include "rosetta.toolNames" .)).source -}}
+{{- $listed := dict -}}
+{{- range (.Values.toolResearch | default dict).tools | default list -}}
+{{- $of := get $source (toString .) -}}
+{{- $_ := set $listed $of (append (get $listed $of | default list) (toString .)) -}}
+{{- end -}}
+{{- toJson $listed -}}
+{{- end -}}
+
 {{/*
 The one owner of the chart's tool-research render refusals (ADR-0017 D4, D10); messages name
 keys, never values. A tool switch is refused without the mode switch, without the entry's own
@@ -883,7 +898,7 @@ bridge's library list as well) and job_status's and jes_spool_read's (the bridge
 lists as well), so this helper asks that owner
 instead of repeating them, and they are all a read in the mode needs beyond the mode's own
 secret; the manuals search is the agent's own retrieval and has none; splunk_search's are the
-gateway's caller rules (toolResearchSplunkGuards), and read_file's and read_job_log's the
+gateway's caller rules (toolResearchSplunkGuards), and the GitLab reads' the
 GitLab gateway's (toolResearchGitlabGuards). The entry's audit tag
 is keyed by the z/OS read's key while that read is on, so a user has one tag, and by the
 entry's own key otherwise.
@@ -891,35 +906,24 @@ entry's own key otherwise.
 {{- define "rosetta.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" "dataset_lines" -}}
-{{- range $tools -}}
-{{- if not (has (toString .) $catalogue) -}}
-{{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
-{{- end -}}
+{{- $names := fromJson (include "rosetta.toolNames" .) -}}
+{{- $listed := fromJson (include "rosetta.toolsBySource" .) -}}
+{{- if hasKey $listed "" -}}
+{{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" $names.all) -}}
 {{- end -}}
 {{- if and $tools (not $t.enabled) -}}
 {{- fail "toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true in airgap.env, or clear TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
-{{- /* $bridged is the catalogue's z/OS names (a test pins it to the agent's table); a tool added to
-     the catalogue with a bridge source adds its name there. Each guard below is the source's, so
-     it holds for every one of them. */ -}}
-{{- $bridged := list "dataset_read" "member_list" "job_status" "jes_spool_read" "dataset_list" "dataset_lines" -}}
-{{- $zosListed := list -}}
-{{- range $tools -}}
-{{- if has (toString .) $bridged -}}
-{{- $zosListed = append $zosListed (toString .) -}}
-{{- end -}}
-{{- end -}}
-{{- if and $zosListed (not (include "rosetta.zosReadEnabled" .)) -}}
-{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS" -}}
+{{- if and $listed.zos (not (include "rosetta.zosReadEnabled" .)) -}}
+{{- fail (printf "toolResearch.tools names %s without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove %s from TOOL_RESEARCH_TOOLS" $names.or.zos $names.and.zos) -}}
 {{- end -}}
 {{- /* The agent offers the operator's whole list when the bridge registers every z/OS tool on it,
      else nothing (D3, answer_tools.start_catalogue), and with nothing to offer it refuses every
-     turn; so every listed tool of $bridged must be among the bridge's tools. */ -}}
+     turn; so every listed z/OS tool must be among the bridge's tools. */ -}}
 {{- $registered := (.Values.zosRead | default dict).enabledTools | default list -}}
-{{- range $zosListed -}}
+{{- range $listed.zos -}}
 {{- if not (has . $registered) -}}
-{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools does not name: the agent offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools (ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS" -}}
+{{- fail (printf "toolResearch.tools names %s that zosRead.enabledTools does not name: the agent offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools (ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS" $names.or.zos) -}}
 {{- end -}}
 {{- end -}}
 {{- if and $t.enabled $tools -}}
@@ -946,7 +950,7 @@ entry's own key otherwise.
 {{- fail "toolResearch.auditKey.key must not be empty" -}}
 {{- end -}}
 {{- end -}}
-{{- if or (has "splunk_search" $tools) (has "splunk_explore" $tools) -}}
+{{- if $listed.splunk -}}
 {{- include "rosetta.toolResearchSplunkGuards" . -}}
 {{- end -}}
 {{- if and (has "splunk_explore" $tools) (not (has "splunk_search" $tools)) -}}
@@ -955,7 +959,7 @@ entry's own key otherwise.
 {{- if and (has "splunk_explore" $tools) (not (kindIs "map" (get (fromJson (toString .Values.teamTools.splunk.config)).backend "catalogue"))) -}}
 {{- fail "toolResearch.tools names splunk_explore without a catalogue: the general search may read only what backend.catalogue of teamTools.splunk.config names. Write one (docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
-{{- if or (has "read_file" $tools) (has "read_job_log" $tools) -}}
+{{- if $listed.gitlab -}}
 {{- include "rosetta.toolResearchGitlabGuards" . -}}
 {{- end -}}
 {{- end -}}
@@ -1090,7 +1094,7 @@ true
 {{- end -}}
 
 {{/*
-read_file's and read_job_log's render guards (ADR-0017 D4), the mapper's in
+The GitLab reads' render guards (ADR-0017 D4), the mapper's in
 model_config._tool_research_gitlab in the same order; messages name keys, never values. The
 agent is the GitLab gateway's second caller (ADR-0014 D4 as amended): the gateway is deployed,
 the agent's callers are closed to this namespace, the agent has a bearer Secret of its own
@@ -1102,19 +1106,22 @@ Who may use the tools is GITLAB_TOOL_GROUPS, which the gateway's own guard requi
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $team := (.Values.teamTools | default dict).gitlab | default dict -}}
 {{- $z := .Values.zosRead | default dict -}}
+{{- $names := fromJson (include "rosetta.toolNames" .) -}}
+{{- $named := printf "toolResearch.tools names %s" $names.or.gitlab -}}
+{{- $remove := printf "or remove %s from TOOL_RESEARCH_TOOLS" $names.and.gitlab -}}
 {{- if not (include "rosetta.gitlabGatewayEnabled" .) -}}
-{{- fail "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true: the tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Deploy the gateway (GITLAB_GATEWAY_ENABLED=true in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- fail (printf "%s without teamTools.gitlab.enabled=true: the tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Deploy the gateway (GITLAB_GATEWAY_ENABLED=true in airgap.env), %s" $named $remove) -}}
 {{- end -}}
-{{- $paths := "the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 guard (c)); change it, or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- $paths := printf "the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 guard (c)); change it, %s" $remove -}}
 {{- if not .Values.networkPolicy.enabled -}}
-{{- fail (printf "toolResearch.tools names read_file or read_job_log with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): %s" $paths) -}}
+{{- fail (printf "%s with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): %s" $named $paths) -}}
 {{- end -}}
 {{- if .Values.networkPolicy.allowedNamespaces -}}
-{{- fail (printf "toolResearch.tools names read_file or read_job_log with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): %s" $paths) -}}
+{{- fail (printf "%s with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): %s" $named $paths) -}}
 {{- end -}}
 {{- $secret := toString (($t.gitlab | default dict).secretName | default "") -}}
 {{- if not $secret -}}
-{{- fail "toolResearch.tools names read_file or read_job_log without toolResearch.gitlab.secretName: the agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- fail (printf "%s without toolResearch.gitlab.secretName: the agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), %s" $named $remove) -}}
 {{- end -}}
 {{- $others := list (toString ($team.secretName | default "")) (toString (($t.splunk | default dict).secretName | default "")) (toString (($t.pipeSecret | default dict).secretName | default "")) (toString (($t.auditKey | default dict).secretName | default "")) (toString ($z.secretName | default "")) (toString (($z.bridgeToken | default dict).secretName | default "")) (toString (($z.pipeSecret | default dict).secretName | default "")) (toString (($z.auditKey | default dict).secretName | default "")) -}}
 {{- if has $secret (compact $others) -}}
@@ -1123,21 +1130,20 @@ Who may use the tools is GITLAB_TOOL_GROUPS, which the gateway's own guard requi
 {{- $oidc := .Values.openwebui.oidc | default dict -}}
 {{- /* Open WebUI's own guard and the schema already refuse an empty or blank list while it is on. */ -}}
 {{- if not ($oidc.allowedRoles | default "" | trim) -}}
-{{- fail "toolResearch.tools names read_file or read_job_log without openwebui.oidc.allowedRoles: no listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in roles (OPENWEBUI_OIDC_ALLOWED_ROLES in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- fail (printf "%s without openwebui.oidc.allowedRoles: no listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in roles (OPENWEBUI_OIDC_ALLOWED_ROLES in airgap.env), %s" $named $remove) -}}
 {{- end -}}
 {{- end -}}
 
-{{/* Whether read_file or read_job_log renders: the mode is on (its guards passed) and either is listed. */}}
+{{/* Whether the agent reads GitLab: the mode is on (its guards passed) and a tool of GitLab is listed. */}}
 {{- define "rosetta.toolResearchGitlab" -}}
-{{- $tools := (.Values.toolResearch | default dict).tools | default list -}}
-{{- if and (include "rosetta.toolResearchEnabled" .) (or (has "read_file" $tools) (has "read_job_log" $tools)) -}}
+{{- if and (include "rosetta.toolResearchEnabled" .) (fromJson (include "rosetta.toolsBySource" .)).gitlab -}}
 true
 {{- end -}}
 {{- end -}}
 
-{{/* Whether splunk_search renders: the mode is on (its guards passed) and the tool is listed. */}}
+{{/* Whether the agent searches Splunk: the mode is on (its guards passed) and a tool of Splunk is listed. */}}
 {{- define "rosetta.toolResearchSplunk" -}}
-{{- if and (include "rosetta.toolResearchEnabled" .) (has "splunk_search" ((.Values.toolResearch | default dict).tools | default list)) -}}
+{{- if and (include "rosetta.toolResearchEnabled" .) (fromJson (include "rosetta.toolsBySource" .)).splunk -}}
 true
 {{- end -}}
 {{- end -}}

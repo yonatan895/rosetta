@@ -27,6 +27,7 @@ from rosetta.logs import error_type
 from rosetta.regexes import DOCNO_RE
 from rosetta.retrieve.filters import build_scope_filter, parse_query
 from rosetta.retrieve.query import NeighbourHit, SearchHit, hit_from_payload
+from rosetta.zos_names import names_apart
 
 if TYPE_CHECKING:
     from qdrant_client import models
@@ -75,9 +76,7 @@ def named_document(texts: Iterable[str | None]) -> NamedDocument | None:
     doc_ids: set[str] = set()
     numbers: set[str] = set()
     names: set[str] = set()
-    for text in texts:
-        if not text:
-            continue
+    for text in map(names_apart, filter(None, texts)):
         rest = _NUMBER_RE.sub(" ", text)
         if names_subject(rest):
             return None

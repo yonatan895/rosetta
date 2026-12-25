@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from rosetta.eval.performance import gate_verdict_l3
+from tests.helpers_eval_local import EvalRepo
 
 
 def _sample_report() -> dict:
@@ -183,111 +186,71 @@ def test_main_resolves_mode_baseline_per_invocation(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def l3_task_workspace(tmp_path):
+def l3_repo(tmp_path, monkeypatch):
     """Actual Task and L3 CLI; only HTTP load, GPU and manifest effects are replaced."""
-    import json
-    import os
-    import subprocess
-    import sys
+    from rosetta import manifest
 
-    from tests.helpers_eval_local import REPO_ROOT as repo
-    from tests.helpers_eval_local import task_workspace
+    def prepare(cli):
+        cli.query_vram_mb = cli.query_gpu_name = lambda: None
+        cli.run_load = lambda url, endpoint, *a, **k: _sample_report()[endpoint]
 
-    task = task_workspace(tmp_path, "harness_l3.py", "loadtest.py")
-    launcher = tmp_path / ".venv/bin/python"
-    launcher.write_text(
-        f"#!{sys.executable}\n"
-        "import importlib.util, sys\n"
-        "from pathlib import Path\n"
-        f"sys.path.insert(0, {str(repo / 'src')!r})\n"
-        "spec = importlib.util.spec_from_file_location('actual_l3_cli', sys.argv[1])\n"
-        "cli = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(cli)\n"
-        "from rosetta import manifest\n"
-        "manifest.write_run_manifest = lambda *a: {'git_sha': 'synthetic'}\n"
-        "cli.query_vram_mb = lambda: None\n"
-        "cli.query_gpu_name = lambda: None\n"
-        f"reports = {_sample_report()!r}\n"
-        "cli.run_load = lambda url, endpoint, *a, **k: reports[endpoint]\n"
-        "raise SystemExit(cli.main(sys.argv[2:]))\n"
-    )
-    launcher.chmod(0o755)
+    monkeypatch.setattr(manifest, "write_run_manifest", lambda *a: {"git_sha": "synthetic"})
+    repo = EvalRepo(tmp_path, "harness_l3.py", "loadtest.py", prepare=prepare)
     benchmarks = tmp_path / "benchmarks"
     benchmarks.mkdir()
-    hash_path = benchmarks / "harness-l3.json"
-    real_path = benchmarks / "harness-l3-vllm.json"
-    hash_path.write_text(json.dumps(_sample_baseline()))
+    (benchmarks / "harness-l3.json").write_text(json.dumps(_sample_baseline()))
     low = _sample_baseline()
-    low["agent"]["search"]["latency_ms"]["p95"] = 1.0
-    real_path.write_text(json.dumps(low))
+    low["agent"]["search"]["latency_ms"]["p95"] = low["agent"]["answer"]["latency_ms"]["p95"] = 1.0
+    (benchmarks / "harness-l3-vllm.json").write_text(json.dumps(low))
     custom = tmp_path / "custom אב;$(touch SENTINEL).json"
     custom.write_text(json.dumps(_sample_baseline()))
-    before = {p: p.read_bytes() for p in (hash_path, real_path, custom)}
-    base_env = {"PATH": os.defpath, "HOME": str(tmp_path), "QDRANT_COLLECTION": "synthetic", "VENUE": "dev"}
-    def run(mode, override=None, ambient=None, record=False, direct=False):
-        env = dict(base_env, EMBED_MODE="hash")
-        if ambient is not None:
-            env["HARNESS_L3_BASELINE"] = ambient
+    before = {p: p.read_bytes() for p in (*benchmarks.iterdir(), custom)}
+    ambient = {"QDRANT_COLLECTION": "synthetic", "VENUE": "dev"}
+
+    def run(mode, override=None, record=False, direct=False):
         if direct:
-            env["EMBED_MODE"] = mode
-            command = [str(launcher), "scripts/harness_l3.py", "--update-baseline" if record else "--gate"]
-            selected = override if override is not None else ambient
-            if selected is not None:
-                command += ["--baseline", selected]
-        else:
-            command = [task, "--taskfile", str(tmp_path / "Taskfile.yml"),
-                       "eval:harness:l3-baseline" if record else "eval:harness:l3", f"EMBED_MODE={mode}"]
-            if override is not None:
-                command += [f"HARNESS_L3_BASELINE={override}"]
-        return subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30, check=False)
-    return run, hash_path, real_path, custom, before
+            return repo.python("scripts/harness_l3.py", "--gate", *(["--baseline", override] if override else []),
+                               ambient=ambient | {"EMBED_MODE": mode})
+        return repo.task("harness:l3-baseline" if record else "harness:l3", f"EMBED_MODE={mode}",
+                         *([] if override is None else [f"HARNESS_L3_BASELINE={override}"]),
+                         ambient=ambient | {"EMBED_MODE": "hash"})
+    return run, custom, before
 
 
-@pytest.mark.parametrize("mode,override,ambient,expected", [
-    ("hash", None, None, 0),
-    ("VLLM", None, None, 1),
-    ("vllm", "custom", None, 0),
-    ("hash", "missing.json", None, 1),
+@pytest.mark.parametrize("mode,override,expected", [
+    ("hash", None, 0),
+    ("VLLM", None, 1),
+    ("vllm", "custom", 0),
+    ("hash", "missing.json", 1),
 ])
-def test_task_l3_matches_actual_cli_baseline_decision(l3_task_workspace, mode, override, ambient, expected):
-    run, _, _, custom, before = l3_task_workspace
+def test_task_l3_matches_actual_cli_baseline_decision(l3_repo, mode, override, expected):
+    run, custom, before = l3_repo
     override = str(custom) if override == "custom" else override
-    ambient = str(custom) if ambient == "custom" else ambient
-    direct = run(mode, override, ambient, direct=True)
-    task = run(mode, override, ambient)
+    direct = run(mode, override, direct=True)
+    task = run(mode, override)
     assert direct.returncode == expected, direct.stdout + direct.stderr
     assert (task.returncode == 0) == (expected == 0), task.stdout + task.stderr
-    verdict = "pass" if expected == 0 else "baseline" if override in ("", "missing.json") or ambient == "" else "hold"
+    verdict = "pass" if expected == 0 else "baseline" if override == "missing.json" else "hold"
     assert f"L3 VERDICT: {verdict}" in task.stderr
     assert {p: p.read_bytes() for p in before} == before
     assert not (custom.parent / "SENTINEL").exists()
 
 
-@pytest.mark.parametrize("mode,override,target", [
-    ("VLLM", None, "vllm"),
-    ("vllm", "", None),
-])
-def test_task_l3_recording_only_updates_selected_synthetic_baseline(l3_task_workspace, mode, override, target):
-    import json
-
-    run, hash_path, real_path, custom, before = l3_task_workspace
-    override = str(custom) if override == "custom" else override
-    task = run(mode, override, record=True)
-    if target is None:
-        assert task.returncode != 0
-        assert {p: p.read_bytes() for p in before} == before
-        return
+def test_task_l3_recording_updates_only_the_baseline_of_its_mode(l3_repo):
+    run, custom, before = l3_repo
+    refused = run("vllm", "", record=True)
+    assert refused.returncode != 0
+    assert {p: p.read_bytes() for p in before} == before
+    task = run("VLLM", record=True)
     assert task.returncode == 0, task.stdout + task.stderr
-    selected = {"hash": hash_path, "vllm": real_path, "custom": custom}[target]
-    recorded = json.loads(selected.read_text())
+    selected = custom.parent / "benchmarks/harness-l3-vllm.json"
+    stored = {p: p.read_bytes() for p in before}
+    recorded = json.loads(stored[selected])
     assert recorded["agent"]["search"]["latency_ms"]["p95"] == 20.0
     assert recorded["agent"]["answer"]["latency_ms"]["p95"] == 50.0
-    assert recorded["_meta"]["env"]["embed_mode"] == mode.lower()
-    for path, original in before.items():
-        if path != selected:
-            assert path.read_bytes() == original
+    assert recorded["_meta"]["env"]["embed_mode"] == "vllm"
+    assert stored == before | {selected: stored[selected]}
     # Next ordinary gate uses the newly recorded baseline, without recording again.
-    stored = selected.read_bytes()
-    gate = run(mode, override)
+    gate = run("VLLM")
     assert gate.returncode == 0, gate.stdout + gate.stderr
-    assert selected.read_bytes() == stored
+    assert {p: p.read_bytes() for p in before} == stored

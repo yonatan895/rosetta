@@ -15,6 +15,7 @@ import pytest
 from rosetta.agent import gitlab_tool, live_state
 from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
 from rosetta.agent.read_list import ReadList
+from rosetta.agent.tools import TOOLS
 from rosetta.agent.zowe_mcp import (
     JOB_REPLY_S,
     HttpZoweMCP,
@@ -23,6 +24,7 @@ from rosetta.agent.zowe_mcp import (
     probe_zowe_mcp,
 )
 from rosetta.config import Settings
+from tests.helpers_agent_local import set_agent_env
 
 
 def _settings(**overrides) -> Settings:
@@ -164,7 +166,7 @@ def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limi
     from rosetta.mcp import ftp_backend, server
     from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 
-    limit_s, held = 0.3, []
+    limit_s, held = 0.2, []
     with socket.create_server(("127.0.0.1", 0)) as host:
         def silent() -> None:
             with contextlib.suppress(OSError):
@@ -188,8 +190,8 @@ def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limi
         client = HttpZoweMCP(settings)
 
         def read() -> tuple[str | None, str]:
-            seen = live_state.read_named_dataset(
-                settings, client, "req-1", live_state.dataset_request({"dataset": "A.B"}), "a" * 64, step=1)
+            seen = live_state.read_named(
+                settings, client, "req-1", live_state.ZosObservation, live_state.dataset_request({"dataset": "A.B"}), "a" * 64, step=1)
             return seen.code, seen.outcome
 
         try:
@@ -526,9 +528,9 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     # chat stream alone, and the live call it makes is the one audited read.
     assert app_source.count("_attach_tool_research(") == 2  # its definition and the chat stream
     assert stream.count("await _attach_tool_research(") == 1
-    assert referencing("read_named_dataset") == ["agent/app.py", "agent/live_state.py"]
-    assert app_source.count("read_named_dataset") == 2  # its import and the stage's read
-    assert "read_named_dataset" in inspect.getsource(app_mod._attach_tool_research)
+    assert referencing("read_named") == ["agent/app.py", "agent/live_state.py", "agent/site_map_check.py"]
+    assert app_source.count("read_named") == 2  # its import and the stage's read
+    assert "read_named" in inspect.getsource(app_mod._attach_tool_research)
     assert app_source.count("observe_docs_question") == 3  # its import and `_attach_zos_observation`
     assert inspect.getsource(app_mod._attach_zos_observation).count("observe_docs_question") == 2
     # The chat preparation (the local checks and all the remote work before the answer)
@@ -554,21 +556,15 @@ def test_mock_mode_never_reaches_prod_manifests() -> None:
     assert hits == []
 
 
+DEAD_BRIDGE = {"ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://127.0.0.1:9"}  # discard port: connection refused
+
+
 def test_dead_bridge_is_warn_only_and_never_blocks_agent_startup(monkeypatch, capsys) -> None:
     from fastapi.testclient import TestClient
 
     from rosetta.agent import app as app_mod
 
-    for key, value in {
-        "QDRANT_URL": "http://localhost:6333",
-        "EMBED_MODE": "hash",
-        "ALLOW_HASH_MODE": "true",
-        "LLM_BASE_URL": "http://llm.internal/v1",
-        "LLM_MODEL_REASONING": "test-reasoning-model",
-        "ZOWE_MCP_ENABLED": "true",
-        "ZOWE_MCP_BASE_URL": "http://127.0.0.1:9",  # discard port: connection refused
-    }.items():
-        monkeypatch.setenv(key, value)
+    set_agent_env(monkeypatch, **DEAD_BRIDGE)
     with TestClient(app_mod.app) as client:
         # Listening and answering: 503 here is only the (absent) Qdrant, never the bridge.
         assert client.get("/healthz").status_code == 503
@@ -598,16 +594,8 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
         return ["dataset_read"]
 
     monkeypatch.setattr(zowe_mod.HttpZoweMCP, "list_tools", list_tools)
-    env = {
-        "QDRANT_URL": "http://localhost:6333", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
-        "LLM_BASE_URL": "http://llm.internal/v1", "LLM_MODEL_REASONING": "test-reasoning-model",
-        "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://127.0.0.1:9",
-    }
-    if mode == "on":
-        env |= {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
-                "REQUEST_DEADLINE_S": "270"}
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
+    research = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read", "REQUEST_DEADLINE_S": "270"}
+    set_agent_env(monkeypatch, **DEAD_BRIDGE, **(research if mode == "on" else {}))
     monkeypatch.setattr(app_mod, "tool_catalogue", ("stale",))
     with TestClient(app_mod.app) as client:
         assert client.get("/healthz").status_code == 503  # listening; only Qdrant is absent
@@ -644,13 +632,7 @@ def test_the_agent_starts_against_a_bridge_with_or_without_the_listing(
     from rosetta.agent import zowe_mcp as zowe_mod
 
     monkeypatch.setattr(zowe_mod.HttpZoweMCP, "list_tools", lambda self: list(registered))
-    for key, value in {
-        "QDRANT_URL": "http://localhost:6333", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
-        "LLM_BASE_URL": "http://llm.internal/v1", "LLM_MODEL_REASONING": "test-reasoning-model",
-        "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://127.0.0.1:9",
-        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": listed, "REQUEST_DEADLINE_S": "270",
-    }.items():
-        monkeypatch.setenv(key, value)
+    set_agent_env(monkeypatch, **DEAD_BRIDGE, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS=listed, REQUEST_DEADLINE_S="270")
     monkeypatch.setattr(app_mod, "tool_catalogue", ("stale",))
     with TestClient(app_mod.app) as client:
         assert client.get("/healthz").status_code == 503  # listening; only Qdrant is absent
@@ -863,17 +845,15 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
     obs = live_state.observe_docs_question(settings, client, "req-1", "Read USER.TEST.DATA", tag)
     assert obs is not None and obs.outcome == "complete"
     # Every other way to the bridge, with and without a shorter timeout.
-    live_state.read_named_dataset(
-        settings, client, "req-1", live_state.dataset_request({"dataset": "USER.TEST.DATA"}), tag, step=1, timeout_s=5.0)
-    for job in (live_state.job_request({"job_id": "JOB00123"}),
-                live_state.spool_request({"job_id": "JOB00123", "ddname": "JESMSGLG"})):
-        live_state.read_named_job(settings, client, "req-1", job, tag, step=1)
-    for timeout_s in (None, 5.0):
-        for listed in (live_state.library_request({"library": "USER.LIB"}), live_state.pattern_request({"pattern": "USER.**"})):
-            live_state.list_named(settings, client, "req-1", listed, tag, step=1, max_rows=5,
-                                  max_chars=500, timeout_s=timeout_s)
-    live_state.read_named_lines(
-        settings, client, "req-1", live_state.lines_request({"dataset": "USER.TEST.DATA", "find": ["AB"]}), tag, step=1)
+    for tool, args, timeout_s in (
+        ("dataset_read", {"dataset": "USER.TEST.DATA"}, 5.0), ("job_status", {"job_id": "JOB00123"}, None),
+        ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}, None),
+        ("member_list", {"library": "USER.LIB"}, None), ("dataset_list", {"pattern": "USER.**"}, None),
+        ("member_list", {"library": "USER.LIB"}, 5.0), ("dataset_list", {"pattern": "USER.**"}, 5.0),
+        ("dataset_lines", {"dataset": "USER.TEST.DATA", "find": ["AB"]}, None),
+    ):
+        live_state.read_named(settings, client, "req-1", TOOLS[tool].kind, TOOLS[tool].check(args, (), {}), tag, step=1,
+                              timeout_s=timeout_s)
     client.close()
     meta = b',"_meta":{"rosetta/audit-tag":"' + b"ab" * 32 + b'"}' if carried else b""
     assert sent[0] == (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dataset_read",'
@@ -1085,7 +1065,7 @@ def test_any_accepted_token_reaches_the_bridge_the_citation_and_the_audit_line_u
     import logging
     import random
 
-    rng = random.Random(1294)
+    settings, rng = _settings(), random.Random(1294)
     first, rest = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#$@", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$@"
 
     def part(extra: str = "") -> str:
@@ -1102,8 +1082,7 @@ def test_any_accepted_token_reaches_the_bridge_the_citation_and_the_audit_line_u
         fake = FakeZoweMCP({"dataset_read": "X"})
         caplog.clear()
         with caplog.at_level(logging.INFO):
-            obs = live_state.observe_docs_question(
-                _settings(), fake, "req-1", f"Please explain {lead}{typed}{tail} today")
+            obs = live_state.observe_docs_question(settings, fake, "req-1", f"Please explain {lead}{typed}{tail} today")
         assert fake.calls == [("dataset_read", {"dataset": name})], typed + tail
         assert obs is not None and obs.target == name and obs.fields()["target"] == name
         assert obs.notice().startswith(f"[z/OS observation] {name}: read from z/OS")
@@ -1112,8 +1091,7 @@ def test_any_accepted_token_reaches_the_bridge_the_citation_and_the_audit_line_u
         suffix = rng.choice(["*", ".*", "(+1)", "(0)", "%", "(*)"])
         if not (suffix.startswith("(") and "(" in name):
             refused = FakeZoweMCP({"dataset_read": "X"})
-            obs = live_state.observe_docs_question(
-                _settings(), refused, "req-1", f"Please explain {name}{suffix} today")
+            obs = live_state.observe_docs_question(settings, refused, "req-1", f"Please explain {name}{suffix} today")
             assert refused.calls == [] and obs is not None and obs.outcome == "denied", name + suffix
 
 
@@ -1456,6 +1434,7 @@ def test_a_read_brings_text_only_of_its_own_wherever_the_agents_cap_falls(bridge
     from rosetta.mcp import bridge
 
     cap, question = 1000, "Read USER.TEST.DATA"
+    settings = _settings(zowe_mcp_max_bytes=cap)
     opening = len(bridge.frame_untrusted_observation("", tool="dataset_read", target="USER.TEST.DATA"))
     opening -= len(live_state.OBS_END_MARKER)
     for size in range(cap - opening - 160, cap - opening + 20):
@@ -1463,7 +1442,7 @@ def test_a_read_brings_text_only_of_its_own_wherever_the_agents_cap_falls(bridge
                              (" " * size + "X", opening + size + 1 <= cap)):
             framed = bridge._tool_result(text, bridge_cut, frame_tool="dataset_read", frame_target="USER.TEST.DATA")
             fake = FakeZoweMCP({"dataset_read": framed["content"][0]["text"]})
-            obs = live_state.observe_docs_question(_settings(zowe_mcp_max_bytes=cap), fake, "req-1", question)
+            obs = live_state.observe_docs_question(settings, fake, "req-1", question)
             assert obs is not None and obs.has_content
             assert obs.brought_text() is brings, (size, text[0], text[-1], obs.body[-80:])
 

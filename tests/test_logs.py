@@ -1,11 +1,19 @@
 """One logging config: single-line JSON objects."""
 
+import importlib
 import json
 import logging
+import socket
+from concurrent.futures import ThreadPoolExecutor
 
+import httpx2
 import pytest
+import uvicorn
 
+from rosetta.agent import app as app_mod
+from rosetta.feedback import service as feedback_service
 from rosetta.logs import JsonFormatter, configure_logging
+from tests.helpers_agent_local import set_agent_env
 
 
 def _record(msg: str, exc_info=None) -> logging.LogRecord:
@@ -123,8 +131,6 @@ def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(
     # config installed after ours, or none adopted, prints the rendered traceback.
     import traceback
 
-    import uvicorn
-
     from rosetta.mcp import __main__ as ftp_main
     from rosetta.mcp import knowledge as knowledge_main
 
@@ -199,236 +205,89 @@ def test_trace_ids_follow_the_active_span_and_caller_values_win():
 
 
 # Uvicorn's default LOGGING_CONFIG gives its loggers plain-text handlers and Starlette
-# re-raises after the 500, so each service runs as its image does, with a canary fault.
+# re-raises after the 500, so each service is run by uvicorn as in its image, with a canary fault.
 _CANARY = "SECRET-CANARY-989 manual excerpt text"
 
-_AGENT_PROBE = f"""
-from rosetta.agent import app as app_mod
+
+def _fault(*_args, **_kwargs):
+    raise RuntimeError(_CANARY)
 
 
-def _fault(*_a, **_k):
-    raise RuntimeError({_CANARY!r})
+def _served(monkeypatch, capfd, app, ask=None, **config):
+    """`uvicorn.run(app)` with uvicorn's own log config until `ask(client)` has its response:
+    (exit code, response, the service's JSON lines). No canary may be in its output, and nothing
+    but JSON from the first such line on."""
+    servers, responses, code = [], [], 0
 
+    class Server(uvicorn.Server):
+        def run(self, sockets=None):
+            servers.append(self)
+            super().run(sockets=[listening])
 
-app_mod._require_message = _fault  # first call on /v1/answer
-app = app_mod.app
-"""
+    def client(port):
+        try:
+            with httpx2.Client(base_url=f"http://127.0.0.1:{port}", timeout=30) as http:
+                responses.append(ask(http))
+        finally:
+            servers[0].should_exit = True
 
-_FEEDBACK_PROBE = f"""
-from rosetta.feedback import service
-
-
-def _fault(*_a, **_k):
-    raise RuntimeError({_CANARY!r})
-
-
-def app():
-    service.generate_latest = _fault  # /metrics renders through it
-    return service.app_from_env()
-"""
-
-
-_LIFESPAN_PROBE = f"""
-from rosetta.agent import app as app_mod
-
-_configure = app_mod.configure_logging
-
-
-def _configure_then_fail(level):
-    _configure(level)
-    raise RuntimeError({_CANARY!r})  # first startup step after logging
-
-
-app_mod.configure_logging = _configure_then_fail
-app = app_mod.app
-"""
-
-_AGENT_ENV = {
-    "QDRANT_URL": "http://127.0.0.1:1", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
-    "LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL_REASONING": "probe-model",
-}
-
-
-def _free_port(attempts: int = 20) -> int:
-    """A loopback port; the close->child-bind race is retried by `_launch_ready`."""
-    import socket
-
-    for _ in range(attempts):
-        with socket.socket() as sock:
-            try:
-                sock.bind(("127.0.0.1", 0))
-            except OSError:
-                continue
-            return sock.getsockname()[1]
-    raise AssertionError("could not reserve a loopback port")
-
-
-def _launch(tmp_path, probe: str, extra: list[str], env: dict[str, str]):
-    """`python -m uvicorn probe_app:app` with uvicorn's default log config, as the images
-    launch it. The child ignores Python warnings: not the logging path, nondeterministic."""
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    import rosetta
-
-    (tmp_path / "probe_app.py").write_text(probe)
-    port = _free_port()
-    src = str(Path(rosetta.__file__).resolve().parents[1])
-    child_env = {**os.environ, **env, "PYTHONPATH": src, "PYTHONWARNINGS": "ignore"}
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "probe_app:app", *extra, "--app-dir", str(tmp_path),
-         "--host", "127.0.0.1", "--port", str(port)],
-        env=child_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    return proc, port
-
-
-def _assert_json_only_without_canary(output: str) -> list[dict]:
-    """No canary anywhere; every line from the first JSON line on is JSON."""
+    # By name, "uvicorn.main" is the command of that name in the package, not the module.
+    monkeypatch.setattr(importlib.import_module("uvicorn.main"), "Server", Server)
+    capfd.readouterr()
+    with socket.create_server(("127.0.0.1", 0)) as listening, ThreadPoolExecutor(1) as beside:
+        if ask is not None:
+            beside.submit(client, listening.getsockname()[1])
+        try:
+            uvicorn.run(app, **config)
+        except SystemExit as ended:
+            code = ended.code
+    output = "".join(capfd.readouterr())
     assert _CANARY not in output, "exception text reached the service output"
     lines = [line for line in output.splitlines() if line.strip()]
-    parsed = []
-    for line in lines:
-        try:
-            parsed.append(json.loads(line))
-        except ValueError:
-            parsed.append(None)
-    first = next(i for i, payload in enumerate(parsed) if payload is not None)
-    plain_after = [lines[i] for i in range(first, len(lines)) if parsed[i] is None]
-    assert plain_after == [], plain_after
-    return [payload for payload in parsed if payload is not None]
+    first = next(n for n, line in enumerate(lines) if line.startswith("{"))
+    return code, *(responses or [None]), [json.loads(line) for line in lines[first:]]
 
 
-def _stop_and_collect(proc, timeout: float = 20) -> str:
-    # Kill on timeout so a wedged server fails the assertion, not cleanup.
-    import subprocess
-
-    proc.terminate()
-    try:
-        return proc.communicate(timeout=timeout)[0]
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        return proc.communicate()[0]
-
-
-_BIND_FAILURES = ("address already in use", "error while attempting to bind")
-
-
-def _is_bind_failure(output: str) -> bool:
-    text = output.casefold()
-    return any(marker in text for marker in _BIND_FAILURES)
-
-
-def _wait_until_ready(proc, base: str, ready: str) -> None:
-    import time
-
-    import httpx2
-
-    deadline = time.monotonic() + 60
-    with httpx2.Client(base_url=base, timeout=10) as client:
-        while True:
-            try:
-                if client.get(ready).status_code == 200:
-                    return
-            except httpx2.TransportError:
-                pass
-            assert proc.poll() is None, "service exited before it was ready"
-            assert time.monotonic() < deadline, "service never became ready"
-            time.sleep(0.2)
-
-
-def _launch_ready(
-    tmp_path, probe: str, extra: list[str], env: dict[str, str], ready: str, attempts: int = 3,
-):
-    # _free_port releases the port before the child binds it, so another process can take
-    # it: retry only a child bind failure, on a fresh port.
-    for attempt in range(1, attempts + 1):
-        proc, port = _launch(tmp_path, probe, extra, env)
-        try:
-            _wait_until_ready(proc, f"http://127.0.0.1:{port}", ready)
-        except AssertionError:
-            output = _stop_and_collect(proc)
-            if attempt < attempts and _is_bind_failure(output):
-                continue
-            raise AssertionError(
-                f"service not ready (attempt {attempt}/{attempts}); "
-                f"child output:\n{output}"
-            ) from None
-        return proc, port
-    raise AssertionError("unreachable")  # pragma: no cover
-
-
-def _serve_and_fault(tmp_path, probe: str, extra: list[str], env: dict[str, str], ready: str, fault):
-    """Run `fault(client)` once `ready` answers; return (response, all output)."""
-    import httpx2
-
-    proc, port = _launch_ready(tmp_path, probe, extra, env, ready)
-    try:
-        with httpx2.Client(base_url=f"http://127.0.0.1:{port}", timeout=10) as client:
-            response = fault(client)
-    finally:
-        output = _stop_and_collect(proc)
-    return response, output
+def _crashes(lines):
+    return [line for line in lines if line.get("logger") == "uvicorn.error" and "error_type" in line]
 
 
 @pytest.mark.parametrize("service", ["agent", "feedback"])
 def test_unhandled_fault_under_uvicorn_defaults_logs_json_without_exception_text(
-    tmp_path, service
+    monkeypatch, capfd, tmp_path, service
 ):
     if service == "agent":
-        response, output = _serve_and_fault(
-            tmp_path, _AGENT_PROBE, [], _AGENT_ENV, "/livez",
-            lambda c: c.post("/v1/answer", json={"query": "IEA500I"}),
-        )
+        set_agent_env(monkeypatch)
+        monkeypatch.setattr(app_mod, "_require_message", _fault)  # first call on /v1/answer
+        code, response, lines = _served(monkeypatch, capfd, app_mod.app,
+                                        lambda http: http.post("/v1/answer", json={"query": "IEA500I"}))
         assert response.json() == {"code": "internal", "message": "internal error"}
     else:
-        token = "probe-token"
-        response, output = _serve_and_fault(
-            tmp_path, _FEEDBACK_PROBE, ["--factory"],
-            {
-                "FEEDBACK_STORE_PATH": str(tmp_path / "feedback.sqlite3"),
-                "FEEDBACK_SERVICE_TOKEN": token, "METRICS_ENABLED": "true",
-            },
-            "/healthz",
-            lambda c: c.get("/metrics", headers={"Authorization": f"Bearer {token}"}),
-        )
+        for name, value in {"FEEDBACK_STORE_PATH": str(tmp_path / "feedback.sqlite3"),
+                            "FEEDBACK_SERVICE_TOKEN": "probe-token", "METRICS_ENABLED": "true"}.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(feedback_service, "generate_latest", _fault)  # /metrics renders through it
+        code, response, lines = _served(
+            monkeypatch, capfd, feedback_service.app_from_env,
+            lambda http: http.get("/metrics", headers={"Authorization": "Bearer probe-token"}), factory=True)
         assert response.json()["code"] == "internal_error"
-    assert response.status_code == 500
-    parsed = _assert_json_only_without_canary(output)
-    crashes = [p for p in parsed if p.get("logger") == "uvicorn.error" and "error_type" in p]
-    assert [p["error_type"] for p in crashes] == ["RuntimeError"]
-    assert crashes[0]["trace"], "frame locations stay for triage"
+    assert (code, response.status_code) == (0, 500)
+    (crash,) = _crashes(lines)
+    assert crash["error_type"] == "RuntimeError" and crash["trace"], "frame locations stay for triage"
 
 
-def test_lifespan_failure_after_logging_is_configured_withholds_the_traceback(tmp_path):
-    # Starlette hands uvicorn rendered traceback text; the process still exits non-zero.
-    proc, _port = _launch(tmp_path, _LIFESPAN_PROBE, [], _AGENT_ENV)
-    output, _ = proc.communicate(timeout=60)
-    assert proc.returncode != 0, "a failed startup must not keep serving"
-    parsed = _assert_json_only_without_canary(output)
-    failed = [p for p in parsed if p.get("logger") == "uvicorn.error" and "error_type" in p]
-    assert [p["error_type"] for p in failed] == ["RuntimeError"]
-    assert "_configure_then_fail" in failed[0]["trace"]
-    assert any(p.get("message") == "Application startup failed. Exiting." for p in parsed)
+def test_lifespan_failure_after_logging_is_configured_withholds_the_traceback(monkeypatch, capfd):
+    """Starlette hands uvicorn rendered traceback text; the process still exits non-zero."""
+    configure = app_mod.configure_logging
 
+    def configure_then_fail(level):
+        configure(level)
+        _fault()  # the first start-up step after logging
 
-def test_non_bind_startup_failure_fails_once_with_child_output(tmp_path, monkeypatch):
-    import sys
-
-    calls = []
-    real_launch = _launch
-
-    def counted_launch(*args, **kwargs):
-        calls.append(1)
-        return real_launch(*args, **kwargs)
-
-    monkeypatch.setattr(sys.modules[__name__], "_launch", counted_launch)
-    with pytest.raises(AssertionError) as excinfo:
-        _serve_and_fault(
-            tmp_path, _LIFESPAN_PROBE, [], _AGENT_ENV, "/livez", lambda client: client.get("/livez"),
-        )
-    assert len(calls) == 1
-    assert "service not ready (attempt 1/3)" in str(excinfo.value)
-    assert "Application startup failed" in str(excinfo.value)
+    set_agent_env(monkeypatch)
+    monkeypatch.setattr(app_mod, "configure_logging", configure_then_fail)
+    code, _, lines = _served(monkeypatch, capfd, app_mod.app)
+    assert code not in (0, None), "a failed startup must not keep serving"
+    (crash,) = _crashes(lines)
+    assert crash["error_type"] == "RuntimeError" and "configure_then_fail" in crash["trace"]
+    assert any(line.get("message") == "Application startup failed. Exiting." for line in lines)

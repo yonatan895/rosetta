@@ -22,7 +22,9 @@ from rosetta.zos_names import (
     MVS_NAME_RE,
     MVS_QUALIFIER,
     ZOS_SYSTEM,
+    names_apart,
     on_system,
+    seam_parts,
     split_system,
 )
 
@@ -84,10 +86,12 @@ class Hint:
 
 @dataclass(frozen=True)
 class Jobs:
-    """The one system of a connector that may run jobs, and the groups whose users may order them and read what they left (ADR-0027)."""
+    """The one system of a connector that may run jobs, and the groups whose users may order them and read what they left (ADR-0027).
+    `programs`: the languages in which these users may also have programs written and tested there (ADR-0028); none: in no language."""
 
     system: str
     groups: frozenset[str]
+    programs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -121,6 +125,11 @@ class ZosSystems:
         """The systems on which a user in `groups` may run jobs. No other permission counts, and there is no default among them."""
         return tuple(one.jobs.system for one in self.connectors if one.jobs and one.jobs.groups.intersection(groups))
 
+    @property
+    def programs(self) -> Mapping[str, tuple[str, ...]]:
+        """The systems on which programs are written, for whomever, each with the languages there."""
+        return {one.jobs.system: one.jobs.programs for one in self.connectors if one.jobs and one.jobs.programs}
+
 
 def load(text: str) -> ZosSystems:
     """The systems as the deployment renders them, or ValueError."""
@@ -129,7 +138,8 @@ def load(text: str) -> ZosSystems:
         found = ZosSystems(tuple(
             Connector(one["id"], one["url"], tuple(one["systems"]), frozenset(one["groups"]),
                       tuple(Hint(hint["name"], hint["says"]) for hint in one["hints"]),
-                      Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"])) if "jobs" in one else None)
+                      Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"]), tuple(one["jobs"].get("programs", ())))
+                      if "jobs" in one else None)
             for one in given["connectors"]), given["default"])
         systems = [system for one in found.connectors for system in one.systems]
         fits = (0 < len(found.connectors) <= CONNECTORS_MAX
@@ -302,7 +312,7 @@ def _named(site: SiteMap, text: str | None) -> Sequence[System] | None:
     if text is None:
         return None
     # "SYSA.Then" is a sentence's end and the next one's begin, no name.
-    spoken = _IN_NAME.sub(lambda match: " " if match[0].isupper() or match[0].islower() else match[0], text)
+    spoken = _IN_NAME.sub(lambda match: " " if match[0].isupper() or match[0].islower() else match[0], names_apart(text))
     return site.named_systems((spoken,)) or (None if site.seems_unknown((text,)) else ())
 
 
@@ -323,7 +333,7 @@ def _system(site: SiteMap, word: str) -> System | None:
 
 def _holding(site: SiteMap, text: str) -> list[System]:
     """The systems whose list in the site map holds a library that a text names in full."""
-    libraries = {match[1] for match in MVS_NAME_RE.finditer(text.upper())}
+    libraries = {match[1] for match in MVS_NAME_RE.finditer(names_apart(text).upper())}
     return [one for one in site.systems
             if any(libraries.intersection(site.libraries(role, one)) for role in site.roles)]
 
@@ -349,4 +359,6 @@ def read_question(config: ZosSystems, site: SiteMap | None, said: Sequence[str])
             after = ""
         return around + name.upper() + after
 
-    return _TYPED.sub(alone, text)
+    parts = seam_parts(text)  # what stands around a name stays as the user wrote it: the trap screen reads it
+    parts[::2] = [_TYPED.sub(alone, part) for part in parts[::2]]
+    return "".join(parts)

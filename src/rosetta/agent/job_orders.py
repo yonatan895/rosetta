@@ -49,13 +49,16 @@ _FORMS: Final[Mapping[Action, tuple[str, ...]]] = {
 _ORDERS: Final = tuple((action, re.compile(form)) for action, forms in _FORMS.items() for form in forms)
 _BEFORE: Final = re.compile(r"(?:PLEASE,? |(?:CAN|COULD) YOU (?:PLEASE )?|SHOW (?:ME )?|GIVE ME |GET (?:ME )?|THE )*")
 _AFTER: Final = re.compile(r"(?:,? PLEASE)?[ .!?]*\Z")
-_NEARLY: Final = re.compile(r"(?:RE-?)?(?:DIS)?ASSEMBLE\b")
+_NEARLY: Final = re.compile(  # also behind a greeting
+    r"(?:(?:HI|HELLO|HEY|DEAR|GOOD (?:MORNING|AFTERNOON|EVENING)|THANKS|OK|NOW|שלום|היי)\b(?: (?!(?:I|WE)\b)\w+){0,2}[,.!:]? )?"
+    rf"{_BEFORE.pattern}(?:RE-?)?(?:DIS)?ASSEMBLE\b")
 # What stands before a fence on its line: blanks, and the marks of the list items that hold it.
 _ITEM: Final = re.compile(r" *(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})*")
 _RUN: Final = re.compile(r"`{3,}|~{3,}")
-_JOB_ANSWER: Final = re.compile(rf"{re.escape(ZOS_OBSERVATION_MARKER)} (?P<system>{ZOS_SYSTEM}):(?P<what>{ID}|jobs): ")
+# What an answer about jobs, or about programs (`program_orders.py`), begins with.
+_JOB_ANSWER: Final = re.compile(rf"{re.escape(ZOS_OBSERVATION_MARKER)} (?P<system>{ZOS_SYSTEM}):(?P<what>{ID}|jobs|programs): ")
 
-# proposed 2026-12-24, as every text below
+# accepted 2026-12-25, as every text below
 HOW: Final = (
     "Outside a code block the message must be the order alone, for example:\n\n"
     "- assemble this on {system} (with the source in a code block, a line of three backticks before it and one after it)\n"
@@ -110,13 +113,35 @@ class Call:
     request: Mapping[str, Any]
     ordered: str = ""
 
+    @property
+    def about_program(self) -> bool:
+        """An order of `program_orders`, which does nothing twice when it is sent twice."""
+        return str(self.request["action"]).startswith("program-")
+
+
+def plain(line: str) -> str:
+    """A line as an order is read from it: in upper case, without quotes, politeness and its full stop."""
+    text = " ".join(re.sub("['\"`*]", "", line).upper().split())
+    lead = _BEFORE.match(text)
+    return _AFTER.sub("", text[lead.end():] if lead else text)
+
+
+def said(lines: Sequence[str]) -> list[str]:
+    """The lines that hold something. Marks of the writing direction are not seen, and no part of an order."""
+    return [seen for line in lines if (seen := "".join(char for char in line if unicodedata.category(char) != "Cf")).strip()]
+
+
+def fenced(lines: Sequence[str], language: str = "text") -> str:
+    """A code block that none of its lines can end."""
+    runs = [len(run) for line in lines for run in re.findall("`+", line)]
+    fence = "`" * max(3, 1 + max(runs, default=0))
+    return "\n".join([f"{fence}{language}", *lines, fence])
+
 
 def _read_line(line: str) -> tuple[Action, dict[str, str]] | None:
     if len(line) > ORDER_CHARS:
         return None
-    text = " ".join(re.sub("['\"`*]", "", line).upper().split())
-    lead = _BEFORE.match(text)
-    text = _AFTER.sub("", text[lead.end():] if lead else text)
+    text = plain(line)
     for action, form in _ORDERS:
         if found := form.fullmatch(text):
             named = [(name.removesuffix("_after"), value) for name, value in found.groupdict().items() if value]
@@ -125,7 +150,7 @@ def _read_line(line: str) -> tuple[Action, dict[str, str]] | None:
     return None
 
 
-def _blocks(text: str) -> tuple[list[str], list[str]] | None:
+def code_blocks(text: str) -> tuple[list[str], list[str]] | None:
     """The code blocks of a text, byte for byte, and its other lines. None where a run of backticks or tildes is not for certain
     the first or last line of a complete block: read wrongly once, the text between two blocks would pass for one. What a
     fence line is says the answers' own reader; that one may take a doubtful line either way, this one may not."""
@@ -171,19 +196,18 @@ def _blocks(text: str) -> tuple[list[str], list[str]] | None:
 
 def read(message: str, systems: Collection[str]) -> Order | str | None:
     """The order of the newest message; how to write one where it almost is one; None for every other message."""
-    # Marks of the writing direction are not seen, and no part of an order.
-    found = _blocks(message)
+    found = code_blocks(message)
     blocks, outside = found or ([], message.split("\n"))
-    said = [plain for line in outside if (plain := "".join(char for char in line if unicodedata.category(char) != "Cf")).strip()]
-    if not said:
+    lines = said(outside)
+    if not lines:
         return None
-    first, last = _read_line(said[0]), _read_line(said[-1])
-    if found and len(said) == 1 and first:
+    first, last = _read_line(lines[0]), _read_line(lines[-1])
+    if found and len(lines) == 1 and first:
         return Order(*first, tuple(blocks))
-    named_here = [name for name in systems if any(re.search(rf"\bON {re.escape(name)}(?![\w#$@])", line.upper()) for line in said)]
+    named_here = [name for name in systems
+                  if any(re.search(rf"\bON (?:THE )?(?:SYSTEM )?{re.escape(name)}(?![\w#$@])", line.upper()) for line in lines)]
     orders = any(one and (one[0] in ("assemble", "disassemble") or (systems and "id" in one[1])) for one in (first, last))
-    lead = _BEFORE.match(said[0].upper())
-    nearly = _NEARLY.match(said[0].upper(), lead.end() if lead else 0) and named_here
+    nearly = _NEARLY.match(lines[0].upper()) and named_here
     if not (orders or nearly):
         return None
     return NOT_AN_ORDER.format(system=next(iter(named_here or systems), "SYST")) if found else UNSURE_CODE.format(where=MESSAGE)
@@ -192,7 +216,7 @@ def read(message: str, systems: Collection[str]) -> Order | str | None:
 def last_job(answers: Sequence[str]) -> tuple[str, str] | None:
     """The system and the id of the last job that this chat speaks of."""
     for answer in reversed(answers):
-        if (found := _JOB_ANSWER.match(answer)) and found["what"] != "jobs":
+        if (found := _JOB_ANSWER.match(answer)) and found["what"] not in ("jobs", "programs"):
             return found["system"], found["what"]
     return None
 
@@ -205,7 +229,7 @@ def _source(order: Order, answers: Sequence[str]) -> tuple[str, str] | str:
             return NO_CODE
         if _JOB_ANSWER.match(answers[-1]):
             return READ_CODE
-        if (found := _blocks(answers[-1])) is None:
+        if (found := code_blocks(answers[-1])) is None:
             return UNSURE_CODE.format(where=ANSWER)
         blocks, where = found[0], ANSWER
     if not blocks:
@@ -279,7 +303,7 @@ NO_ANSWER_READ: Final = "The connector of {system} gave no answer. Ask again."
 NOT_REACHED: Final = "The connector of {system} could not be reached or did not take the order. No job was sent."
 NO_TIME: Final = "Too little time of this request was left, so nothing was sent. Try again."
 DRY_RUN: Final = "This service is set to a dry run for z/OS, so nothing was sent."
-_READ: Final = "{marker} {system}:{what}: read from z/OS, acquired_at {at}, outcome: complete."
+READ_MARK: Final = "{marker} {system}:{what}: read from z/OS, acquired_at {at}, outcome: complete."
 
 
 def final_fields() -> dict[str, Any]:
@@ -291,13 +315,11 @@ def answer(call: Call, reply: Mapping[str, Any], at: str) -> str:
     """The whole answer: that it is a read of z/OS, what was ordered, the service's own sentences, and what the system holds as data."""
     job, lines = reply.get("id") or "", [neutralize_observation_lines(line) for line in reply["lines"]]
     read_there = lines or reply.get("submitted", "no") != "no"
-    parts = [_READ.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what=job or "jobs", at=at)] if read_there else []
+    parts = [READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what=job or "jobs", at=at)] if read_there else []
     if call.ordered:
         sent = SENT_AS.format(id=job) if job and reply.get("submitted") != "no" else NOT_SENT
         parts.append(ORDERED.format(ordered=call.ordered, system=call.system, sent=sent))
     parts.append(reply["text"])
     if lines:
-        runs = [len(run) for line in lines for run in re.findall("`+", line)]
-        fence = "`" * max(3, 1 + max(runs, default=0))
-        parts += [DATA.format(system=call.system), "\n".join([f"{fence}text", *lines, fence])]
+        parts += [DATA.format(system=call.system), fenced(lines)]
     return "\n\n".join(parts)

@@ -28,7 +28,12 @@ from rosetta.agent import caller_key, turn_record
 from rosetta.agent.chat_turn import prepare_chat_turn
 from rosetta.agent.excerpt_numbers import without_numbers
 from rosetta.agent.follow import Followed, fit, longest
-from rosetta.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
+from rosetta.agent.gitlab_tool import (
+    SYSTEM_PROMPT_GITLAB_EXTENSION,
+    SYSTEM_PROMPT_GITLAB_LISTS,
+    GitLabObservation,
+    GitLabRows,
+)
 from rosetta.agent.images import (
     SYSTEM_PROMPT_IMAGE_EXTENSION,
     ImageChatMessage,
@@ -78,8 +83,8 @@ from rosetta.ports import (
     Tokenizer,
     TokenUsage,
 )
-from rosetta.regexes import find_message_ids, find_system_codes
-from rosetta.retrieve.filters import parse_query
+from rosetta.regexes import find_system_codes
+from rosetta.retrieve.filters import names_a_message, parse_query, without_step_names
 from rosetta.retrieve.hebrew import (
     COMPARE_WORDS,
     DIFFERENCE_WORDS,
@@ -90,7 +95,7 @@ from rosetta.retrieve.hebrew import (
     marker_prefixes,
 )
 from rosetta.retrieve.query import ScriptPlace, SearchHit, window_slot
-from rosetta.zos_names import split_system
+from rosetta.zos_names import names_apart, split_system
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
 type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
@@ -530,11 +535,10 @@ def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ())
     hebrew = bool(hebrew_prefixes) and has_hebrew(query)
 
     # A message-ID query stays simple unless a complex root is present.
-    msg_ids = find_message_ids(query)
     has_complex_root = any(r in q_lower for r in COMPLEX_ROOTS) or (
         hebrew and _hebrew_complex_root(query, hebrew_prefixes)
     )
-    if msg_ids and not has_complex_root:
+    if names_a_message(query) and not has_complex_root:
         return "simple"
 
     if has_complex_root:
@@ -705,7 +709,7 @@ def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool
     if not marker and all(pattern.search(text) is None
                           for pattern in (_CODING_MARKER_RE, _CODING_OBJECT_RE, _FENCE_RE_MARKER)):
         return False
-    return produce or not find_message_ids(query)
+    return produce or not names_a_message(query)
 
 
 def coding_mode_applies(message: str, settings: Settings) -> bool:
@@ -870,7 +874,7 @@ def is_spl_request(query: str) -> bool:
         return False
     if _SPL_MARKER_RE.search(text) is None:
         return False
-    return produce or not find_message_ids(query)
+    return produce or not names_a_message(query)
 
 
 def spl_mode_applies(message: str, settings: Settings) -> bool:
@@ -1995,15 +1999,17 @@ def _split_history_turns(history: list[ChatMessage]) -> list[list[ChatMessage]]:
 def resolved_code_note(query: str) -> str:
     """Question-frame line naming each system code whose retrieval form differs from the query
     token (`SAFB` as `AFB`); empty when none. Never contains chunk text."""
+    query = without_step_names(query)
     pairs: list[str] = []
     seen: set[str] = set()
+    typed = names_apart(query)
     for code in find_system_codes(query):
         forms = re.compile(rf"\bS{re.escape(code)}\b|\bX'{re.escape(code)}'", re.IGNORECASE)
         # Only when these literal tokens are what retrieval resolved: blanked, the code must be gone
         # (S370 is a model number; a separate `abend 370` is another source).
-        if code in find_system_codes(forms.sub(" ", query)):
+        if code in find_system_codes(forms.sub(" ", typed)):
             continue
-        for m in forms.finditer(query):
+        for m in forms.finditer(typed):
             if m.group(0).casefold() not in seen:
                 seen.add(m.group(0).casefold())
                 pairs.append(f"{m.group(0)} = {code}")
@@ -2223,6 +2229,8 @@ def _build_prompt(
             system_content += splunk_protocol(zos_blocks)
         if any(observation.source == "gitlab" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_GITLAB_EXTENSION
+            if any(isinstance(observation, GitLabRows) for observation in zos_blocks):
+                system_content += SYSTEM_PROMPT_GITLAB_LISTS
         # After the source protocols; priced below wherever the system prompt is.
         if evidence:
             system_content += SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
@@ -3512,7 +3520,7 @@ def names_subject(text: str) -> bool:
     retrieval filters on none of the latter."""
     from rosetta.retrieve.filters import names_a_number
 
-    return names_identifier(text) or bool(_ABEND_RE.search(text)) or names_a_number(text)
+    return names_identifier(text) or bool(_ABEND_RE.search(names_apart(text))) or names_a_number(text)
 
 
 @_refuses_no_shared_read

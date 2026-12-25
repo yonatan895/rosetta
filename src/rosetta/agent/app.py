@@ -60,6 +60,7 @@ from rosetta.agent import (
     caller_key,
     chat_compact,
     job_orders,
+    program_orders,
     state_of_play,
     turn_record,
     where_used,
@@ -102,7 +103,6 @@ from rosetta.agent.answer_tools import (
     PLAN_OBSERVATION_CHARS,
     SOURCE_TOOLS,
     InFlight,
-    Observation,
     carries_source_observation,
     read_bound,
     run_tool_research,
@@ -136,7 +136,6 @@ from rosetta.agent.evidence import (
 from rosetta.agent.excerpt_numbers import numbers_text
 from rosetta.agent.gitlab_gateway import GitLabGateway, GitLabToolError
 from rosetta.agent.gitlab_gateway import read as gitlab_read
-from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.images import (
     IMAGE_ONLY_QUESTION,
     IMAGE_READ_FAILED_MESSAGE,
@@ -151,21 +150,15 @@ from rosetta.agent.images import (
 from rosetta.agent.investigate import Start, run_investigation, start_of
 from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
-    JOB_TOOLS,
-    LIST_TOOLS,
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
-    audit_gitlab_read,
-    audit_manuals_search,
-    audit_splunk_search,
+    ZosObservation,
+    audit_call,
     cut_short_read,
     docs_question_target,
     entry_tag,
-    list_named,
     observe_docs_question,
-    read_named_dataset,
-    read_named_job,
-    read_named_lines,
+    read_named,
 )
 from rosetta.agent.metrics import (
     endpoint_for_path,
@@ -192,14 +185,13 @@ from rosetta.agent.served_models import (
     require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
-from rosetta.agent.source_result import Read, utc_now
+from rosetta.agent.source_result import SourceRead, utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
     MAX_ROWS,
     SITE_FULL_LINES,
     SiteOffer,
-    SplunkObservation,
     SplunkOffer,
     audit_name,
     read_listing,
@@ -222,6 +214,7 @@ from rosetta.agent.sse import (
 )
 from rosetta.agent.tokenizer import build_tokenizer, check_count_source
 from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusal
+from rosetta.agent.tools import TOOLS, Observation
 from rosetta.agent.user_groups import GroupStatements, UserGroups
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
@@ -271,6 +264,7 @@ from rosetta.ports import (
     ZoweMCP,
     maybe_await,
 )
+from rosetta.qdrant_clients import new_async_qdrant_client
 from rosetta.retrieve.name_sweep import scope_filter as sweep_scope
 from rosetta.retrieve.name_sweep import sweep as name_sweep
 from rosetta.retrieve.query import SearchHit, embedded_texts
@@ -285,7 +279,6 @@ from rosetta.tracing import (
     start_span,
     use_span,
 )
-from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_names import on_system
 from rosetta.zos_systems import TurnSystems, from_summary, named_last, read_question
 from rosetta.zos_systems import choose as choose_systems
@@ -1469,7 +1462,7 @@ async def _attach_tool_research(
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
 
-    async def read(asked: Read, step: int, timeout_s: float) -> Observation:
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         if (asked.tool not in catalogue or SOURCE_TOOLS.get(asked.tool) not in LIVE_SOURCES
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[asked.tool], tag)):
             raise RuntimeError("tool is not offered")
@@ -1479,33 +1472,36 @@ async def _attach_tool_research(
             listed(observation)
             return observation
 
-    async def _call(asked: Read, step: int, timeout_s: float) -> Observation:
-        tool = asked.tool
-        if SOURCE_TOOLS[tool] == "splunk":
-            return await _splunk_search(request, asked, step, timeout_s, tag, investigation=start is not None)
-        if SOURCE_TOOLS[tool] == "gitlab":
-            return await _gitlab_read(request, asked, step, timeout_s, tag)
-        # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
-        # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
-        # `asyncio.to_thread`).
-        if tool in JOB_TOOLS or tool == LINES_TOOL:
+    async def _call(asked: SourceRead, step: int, timeout_s: float) -> Observation:
+        kind, source = TOOLS[asked.tool].kind, SOURCE_TOOLS[asked.tool]
+        if kind is not None and issubclass(kind, ZosObservation):
+            # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
+            # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
+            # `asyncio.to_thread`).
             with use_span(owner.span, end_on_exit=False):
                 return await to_its_end(
-                    partial(read_named_lines if tool == LINES_TOOL else read_named_job, step=step, timeout_s=timeout_s),
-                    settings, zowe_mcp, request.state.request_id, asked, tag,
-                )
-        if tool in LIST_TOOLS:
-            with use_span(owner.span, end_on_exit=False):
-                return await to_its_end(
-                    partial(list_named, step=step, timeout_s=timeout_s,
-                            max_rows=settings.tool_research_listing_rows,
+                    partial(read_named, step=step, timeout_s=timeout_s, max_rows=settings.tool_research_listing_rows,
                             max_chars=PLAN_OBSERVATION_CHARS),
-                    settings, zowe_mcp, request.state.request_id, asked, tag,
+                    settings, zowe_mcp, request.state.request_id, kind, asked, tag,
                 )
-        with use_span(owner.span, end_on_exit=False):
-            return await to_its_end(
-                partial(read_named_dataset, step=step, timeout_s=timeout_s),
-                settings, zowe_mcp, request.state.request_id, asked, tag,
+        # Through the source's gateway as the agent's own caller (ADR-0017 D4), with the turn's audit tag.
+        observation: Observation | None = None
+        try:
+            if source == "splunk":
+                observation = await splunk_search(splunk_gateway, splunk_offers, asked, tag, timeout_s,
+                                                  investigation=start is not None)
+            else:
+                observation = await gitlab_read(gitlab_gateway, asked, tag, timeout_s, gitlab_schemas or {},
+                                                max_chars=PLAN_OBSERVATION_CHARS)
+            return observation
+        finally:
+            # A call the stage stopped waiting for is audited as the timeout it is stated as.
+            audit_call(
+                request.state.request_id, tag, source, asked.tool, step=step,
+                names=(audit_name(asked),) if source == "splunk" else (),
+                byte_count=0 if observation is None else observation.byte_count,
+                degraded="timeout" if observation is None
+                else None if observation.has_content else observation.code,
             )
 
     async def search(query: str, step: int) -> RetrievalResult:
@@ -1529,7 +1525,7 @@ async def _attach_tool_research(
                                      error=error_type(exc)))
             raise
         finally:
-            audit_manuals_search(request.state.request_id, tag, step=step, degraded=degraded)
+            audit_call(request.state.request_id, tag, "manuals", "manuals_search", step=step, degraded=degraded)
 
     said = tuple(message.content for message in core_input.messages or [] if message.role == "user")
     if start is not None:
@@ -1585,48 +1581,6 @@ async def _attach_tool_research(
         core_input.timings = timings
     if ledger.observations or ledger.site is not None:
         owner.live_read = True
-
-
-async def _splunk_search(
-    request: Request, asked: Read, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
-) -> SplunkObservation:
-    """One Splunk search of a tool-research turn (ADR-0017 D4): the checked template
-    and parameters through the gateway as the agent's own caller, with the turn's audit tag.
-    The audit line names the template (of a general search its form, source, fields and times) and the
-    outcome only; rows are never logged or kept."""
-    observation: SplunkObservation | None = None
-    try:
-        observation = await splunk_search(splunk_gateway, splunk_offers, asked, tag, timeout_s,
-                                          investigation=investigation)
-        return observation
-    finally:
-        # A search the stage stopped waiting for is audited as the timeout it is stated as.
-        audit_splunk_search(
-            request.state.request_id, tag, step=step, template=audit_name(asked), tool=asked.tool,
-            byte_count=0 if observation is None else observation.byte_count,
-            degraded="timeout" if observation is None
-            else None if observation.has_content else observation.code,
-        )
-
-
-async def _gitlab_read(
-    request: Request, asked: Read, step: int, timeout_s: float, tag: str
-) -> GitLabObservation:
-    """One GitLab read of a tool-research turn (ADR-0017 D4): the checked arguments
-    through the gateway as the agent's own caller, with the turn's audit tag. The audit line
-    names the tool and outcome only; the text is never logged or kept."""
-    observation: GitLabObservation | None = None
-    try:
-        observation = await gitlab_read(gitlab_gateway, asked, tag, timeout_s)
-        return observation
-    finally:
-        # A read the stage stopped waiting for is audited as the timeout it is stated as.
-        audit_gitlab_read(
-            request.state.request_id, tag, step=step, tool=asked.tool,
-            byte_count=0 if observation is None else observation.byte_count,
-            degraded="timeout" if observation is None
-            else None if observation.has_content else observation.code,
-        )
 
 
 def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput) -> dict:
@@ -2069,20 +2023,16 @@ async def lifespan(_app: FastAPI):
             owned.push_async_callback(_stop_task, asyncio.create_task(_check_count_sources([*others.values()])))
 
         # No runtime class sniffing: a swapped test double is used as-is (sync via maybe_await).
-        import qdrant_client
-
         # Uncompressed: Qdrant sends a gzip response as a chunked body after headers (~40 ms
         # delayed-ACK stall). Own limits: idle connections expire before Qdrant closes them.
-        qdrant_client_inst = qdrant_client.AsyncQdrantClient(
-            url=settings.qdrant_url,
-            api_key=settings.qdrant_api_key,
-            timeout=settings.qdrant_timeout_s,
+        qdrant_client_inst = new_async_qdrant_client(
+            settings,
             limits=httpx2.Limits(
                 max_keepalive_connections=settings.http_max_keepalive_connections,
                 max_connections=settings.http_max_connections,
                 keepalive_expiry=QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
             ),
-            headers={"Accept-Encoding": "identity"},
+            uncompressed=True,
         )
         owned.push_async_callback(_close_client, qdrant_client_inst)
         qdrant = qdrant_client_inst
@@ -4623,7 +4573,9 @@ async def _chat_response(
     if require_state_of_play(req):
         return _state_of_play_response(req, owner, model, groups, effort)
     if (ordered := _job_order(req, owner, groups, settings)) is not None:
-        return owner.stream(_job_stream(owner, ordered, settings.require_reasoning_model()), keepalive=True, media_type="text/event-stream")
+        drafts = isinstance(ordered, program_orders.Draft)
+        own = resources(model, _require_reasoning_model(request_id, model, groups, owner.endpoint)) if drafts else None
+        return owner.stream(_job_stream(owner, ordered, settings.require_reasoning_model(), own), keepalive=True, media_type="text/event-stream")
     require_research_mode(req.research_mode, settings)
     observed = _observed_before(req.messages, req.history.summary)
     owner.said_before = req.said_before()
@@ -4758,36 +4710,64 @@ JOB_WITHIN_MIN_S = 10.0
 
 def _job_order(
     req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], settings: Settings
-) -> job_orders.Call | str | None:
-    """The order for a job that the newest message is, or the text that answers it; None for every other turn, which goes on as
-    before. This is the only way to a job: no tool, plan, investigation, replay or earlier message leads here. The user's groups
-    are asked at each order and each reading of a result, by the jobs permission alone."""
+) -> job_orders.Call | program_orders.Draft | str | None:
+    """The order for a job, or about a program where a system has them, that the newest message is, or the text that answers it; None for
+    every other turn, which goes on as before. This is the only way to a job: no tool, plan, investigation, replay or earlier message
+    leads here. The user's groups are asked at each order and each reading of a result, by the jobs permission alone."""
     systems = settings.several_systems()
     if systems is None or not any(one.jobs for one in systems.connectors) or not req.stream or req.images:
         return None
     tag = entry_tag("zos_read", settings, headers := owner.request.scope.get("headers") or ()) or entry_tag(
         "tool_research", settings, headers)
     permitted = systems.job_systems(groups) if tag is not None else ()
-    found = job_orders.read(req.messages[-1].content, permitted) if req.messages[-1].role == "user" else None
-    order = job_orders.prepare(found, req.messages[:-1], permitted) if isinstance(found, job_orders.Order) else found
-    if order is None or permitted:
+    *before, newest = req.messages
+    if newest.role != "user":
+        return None
+    order: job_orders.Call | program_orders.Draft | str | None = None
+    allowed, refusal = permitted, program_orders.NOT_OPEN
+    if programs := systems.programs:
+        allowed = tuple(one for one in permitted if one in programs)
+        order = program_orders.order(newest.content, before, {one: programs[one] for one in allowed}, tag or "")
+    if order is None:
+        allowed, refusal = permitted, job_orders.NOT_OPEN
+        found = job_orders.read(newest.content, permitted)
+        order = job_orders.prepare(found, before, permitted) if isinstance(found, job_orders.Order) else found
+    if order is None or allowed:
         return order
     log.info(json_log(owner.request.state.request_id, "tool_permission", outcome="refused", source="zos_jobs",
                       reason="not_from_the_pipe" if tag is None else "not_in_group" if groups else "no_groups", audit_tag=tag))
-    return job_orders.NOT_OPEN
+    return refusal
 
 
-async def _job_stream(owner: _RequestSpan, order: job_orders.Call | str, llm_model: str) -> AsyncIterator[str]:
-    """The answer to an order for a job: fixed text and what the system holds, with no search and no model call. The step is
-    stated before the connector is called, so the docs Pipe never asks this turn again (docs/agent.md#asking-once-more), and
-    the connector is called once whatever comes back. Nothing of the turn is recorded."""
+async def _job_stream(
+    owner: _RequestSpan, order: job_orders.Call | program_orders.Draft | str, llm_model: str, own: AgentResources | None,
+) -> AsyncIterator[str]:
+    """The answer to an order for a job or about a program: fixed text and what the system holds, with no search. A model is asked only
+    for the tests of a proposal that has none (`own`). The connector is called once whatever comes back. The step of a job is stated
+    before that call, so the docs Pipe never asks this turn again (docs/agent.md#asking-once-more). An order about a program does nothing
+    twice, so its step is one that the Pipe repeats. Nothing of the turn is recorded."""
     request_id = owner.request.state.request_id
     chat_id = f"chatcmpl-{request_id}"
     owner.before_answer = True
+    step = 1
+    if isinstance(order, program_orders.Draft):
+        assert own is not None
+        yield format_openai_progress(chat_id, llm_model, step, "planning", "started")
+        try:
+            order = await _draft_tests(owner, own, order)
+        except Exception as exc:  # noqa: BLE001 - the stream's fixed-text boundary
+            owner.stream_terminal = True
+            _record_stream_failure(owner, "chat", "program_tests", "unknown", 0, exc)
+            yield format_openai_error(*stream_error_fields(exc))
+            yield format_openai_done()
+            return
+        yield format_openai_progress(chat_id, llm_model, step, "planning", "done")
+        step += 1
     if isinstance(order, job_orders.Call):
-        yield format_openai_progress(chat_id, llm_model, 1, "job", "started")
+        kind = "planning" if order.about_program else "job"
+        yield format_openai_progress(chat_id, llm_model, step, kind, "started")
         text = await _order_job(owner, order)
-        yield format_openai_progress(chat_id, llm_model, 1, "job", "done")
+        yield format_openai_progress(chat_id, llm_model, step, kind, "done")
     else:
         text = order
         log.info(json_log(request_id, "job_order", outcome="answered"))
@@ -4797,6 +4777,26 @@ async def _job_stream(owner: _RequestSpan, order: job_orders.Call | str, llm_mod
     _record_endpoint(owner.request, "chat", "ok", owner.started, hits=0)
     yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=job_orders.final_fields())
     yield format_openai_done()
+
+
+async def _draft_tests(
+    owner: _RequestSpan, own: AgentResources, draft: program_orders.Draft,
+) -> job_orders.Call | str:
+    """The proposal with tests that the model of the chat wrote from the request alone, or the answer where none can be used. Code reads
+    and checks them; the user sees them all and agrees to them, or not."""
+    settings, last = own.settings, ""
+    fault: Exception | None = None
+    for _ in range(program_orders.DRAFTS_MAX):
+        prompt = draft.prompt(last, fault)
+        last, _ended = await _whole_text(
+            owner, own, "program_tests", [ChatMessage(role="system", content=prompt.system), ChatMessage(role="user", content=prompt.user)],
+            settings.llm_reasoning_effort_complex, settings.llm_temperature,
+            program_orders.DRAFT_TOKENS + settings.llm_thinking_reserve_tokens_complex)
+        try:
+            return draft.with_tests(last)
+        except program_orders.NOT_USABLE as exc:
+            fault = exc
+    return program_orders.no_tests(fault)
 
 
 async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
@@ -4813,11 +4813,15 @@ async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
     else:
         try:
             reply = await asyncio.to_thread(client.order_job, call.system, call.request, within_s)
-            outcome, text = "answered", job_orders.answer(call, reply, utc_now())
+            outcome = "answered"
+            text = program_orders.answer(call, reply) if call.about_program else job_orders.answer(call, reply, utc_now())
         except ZoweMCPError as exc:
             outcome = exc.code
-            text = (job_orders.NOT_REACHED if outcome == "not_sent" else job_orders.NO_ANSWER if sends
-                    else job_orders.NO_ANSWER_READ).format(system=call.system)
+            if call.about_program:
+                text = program_orders.NOT_REACHED if outcome == "not_sent" else program_orders.NO_ANSWER
+            else:
+                text = job_orders.NOT_REACHED if outcome == "not_sent" else job_orders.NO_ANSWER if sends else job_orders.NO_ANSWER_READ
+            text = text.format(system=call.system)
     headers = owner.request.scope.get("headers") or ()
     log.info(json_log(
         owner.request.state.request_id, "job_order", outcome=outcome, order=action, system=call.system,
@@ -4885,6 +4889,28 @@ def _state_of_play_response(
     )
 
 
+async def _whole_text(
+    owner: _RequestSpan, own: AgentResources, kind: str, messages: list[ChatMessage], effort: str, temperature: float, cap: int,
+) -> tuple[str, ModelDone]:
+    """One streamed model call read to its end within the request's deadline: its text, and how it ended. Raises for one without an end."""
+    parts: list[str] = []
+    done: ModelDone | None = None
+    events = turn_record.named_stream(kind, core_deps(own).llm.stream)(messages, effort, temperature, cap)
+    bounded = _deadline_iter(owner, events)
+    try:
+        async for item in bounded:
+            if isinstance(item, ModelDone):
+                done = item
+            else:
+                parts.append(item.delta)
+    finally:
+        await bounded.aclose()
+        await events.aclose()
+    if done is None:
+        raise TruncatedStreamError(len(parts), REASON_MISSING_FINISH)
+    return "".join(parts), done
+
+
 async def _state_of_play_stream(
     owner: _RequestSpan, own: AgentResources, draft: state_of_play.Draft, effort: str,
     temperature: float, cap: int, llm_model: str,
@@ -4897,32 +4923,17 @@ async def _state_of_play_stream(
     chat_id = f"chatcmpl-{request_id}"
     yield format_openai_chunk(chat_id, llm_model, delta_content=f"{state_of_play.LABEL}\n\n")
     owner.answer_begins()
-    parts: list[str] = []
-    finish: str | None = None
-    ttft_ms: int | None = None
-    events = turn_record.named_stream(
-        "state_of_play", core_deps(own).llm.stream)(
-        draft.messages, effort, temperature, cap)
-    bounded = _deadline_iter(owner, events)
     try:
-        async for item in bounded:
-            if isinstance(item, ModelDone):
-                finish, ttft_ms = item.finish_reason, item.ttft_ms
-            else:
-                parts.append(item.delta)
-        if finish is None:
-            raise TruncatedStreamError(len(parts), REASON_MISSING_FINISH)
+        text, done = await _whole_text(owner, own, "state_of_play", draft.messages, effort, temperature, cap)
     except Exception as exc:  # noqa: BLE001 - the stream's fixed-text boundary
         owner.stream_terminal = True
         _record_stream_failure(owner, "chat", "state_of_play", "unknown", 0, exc)
         yield format_openai_error(*stream_error_fields(exc))
         yield format_openai_done()
         return
-    finally:
-        await bounded.aclose()
-        await events.aclose()
+    finish, ttft_ms = done.finish_reason, done.ttft_ms
     owner.stream_terminal = True
-    body = state_of_play.draft_body("".join(parts))
+    body = state_of_play.draft_body(text)
     # A draft the model did not finish, or left empty, is marked as an ordinary answer cut the
     # same way is; an empty one gets no coverage or citations, so it never reads as a draft.
     state = ("unverified_draft" if finish == "stop" and body.strip()

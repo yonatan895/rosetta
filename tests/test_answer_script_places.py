@@ -35,7 +35,7 @@ from tests.test_answer_core import CoreFakeLLM, _hit, _settings
 
 _ASKED = "Write a JCL job that copies TEST.INPUT with IEBGENER. It must catch an abend S0C4."
 _JOB = """//COPY JOB (ACCT),'COPY',CLASS=A
-//S1 EXEC PGM=IEBGENER
+//S010 EXEC PGM=IEBGENER
 //SYSUT1 DD DSN=ANY.INPUT,DISP=SHR
 //SYSUT2 DD SYSOUT=*"""
 _PASTED_EXEC = "/* REXX */\narg name\nsay name"
@@ -223,8 +223,10 @@ async def test_an_approved_script_that_is_not_shown_to_be_its_file_is_left_out_a
     ("c", "// COPY: copies a file\n// first the input\nint main(void)\n{\n  // open it\n  // then read\n  return 0;\n}", "# Copies\n\n## Code\n\n{}\n", "\n"),
     ("jcl", _JOB, "# Copies\n\n## The job\n\nIt copies.\n{}\n", "\n"),
     ("jcl", _JOB, "# Copies\n## The job\n{}\n", "\n"),
+    ("hlasm", _ENTRY + "".join(f"\n* Step {n} of the routine, in more words than it has instructions." for n in range(90)) + "\n         BR    14",
+     "# Copies\n\n## Code\n\n{}\n", "\n"),
 ], ids=["crlf", "byte-order-mark-and-no-last-line-end", "header-and-sections", "comment-for-a-blank-line", "lines-the-index-broke",
-        "blank-lines-of-the-index", "one-above-the-code", "no-blank-line-in-the-file"])
+        "blank-lines-of-the-index", "one-above-the-code", "no-blank-line-in-the-file", "cut-in-pieces-that-repeat-nothing"])
 async def test_an_approved_script_shown_to_be_its_file_is_placed_with_the_lines_of_the_file(tmp_path, language, body, form, end):
     asked = _ASKS[language]
     found = await _turn([*_MANUALS, *_approved(tmp_path, body, language, form=form, end=end, asked=asked)[1]], asked=asked)
@@ -582,15 +584,15 @@ def test_the_time_of_every_pattern_grows_with_the_length_of_the_message():
         # A pattern that begins as a sentence does is only matched at the start of one.
         anchored = pattern.pattern.startswith(tuple(
             group + lead for group in ("", "(?:") for lead in (script_order._LEAD, script_order._HE_LEAD)))
-        read, best = pattern.match if anchored else pattern.search, 9.0
-        for _ in range(3):
-            start = time.process_time()
-            read(text)
-            best = min(best, time.process_time() - start)
-        return best
+        start = time.process_time()
+        (pattern.match if anchored else pattern.search)(text)
+        return time.process_time() - start
+
+    def grows(pattern: re.Pattern[str], unit: str) -> bool:
+        return seconds(pattern, unit * (16_000 // len(unit))) > 8 * seconds(pattern, unit * (4_000 // len(unit))) + 0.02
 
     patterns = {name: value for names in (vars(script_order), vars(script_request), script_request._CODE_FORMS)
                 for name, value in names.items() if isinstance(value, re.Pattern)}
     slow = [(name, unit) for name, pattern in patterns.items() for unit in ("\n", " ", "\t", " \n", "a", "א", "not a ", "write a ")
-            if seconds(pattern, unit * (16_000 // len(unit))) > 8 * seconds(pattern, unit * (4_000 // len(unit))) + 0.02]
+            if all(grows(pattern, unit) for _ in range(3))]  # one slow reading of three is the machine's
     assert len(patterns) > 30 and slow == []

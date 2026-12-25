@@ -2,8 +2,9 @@
 
 `service.py` and `results.py` talk to this protocol and to nothing below it. The rules that hold with every connection are theirs:
 one submit for an order, the kind and the id proven before output is shown or deleted, nothing told as finished without a proof,
-the counts and times, the site's own JOB statement. FTP (`session.py`) is the one connection there is. What it needs and another
-may not is marked "FTP" here; the service passes over it where a connection has nothing to do.
+the counts and times, the site's own JOB statement. There are two connections: FTP (`session.py`) and z/OSMF (`zosmf_session.py`,
+proposed 2026-12-25). What one of them needs and the other may not is marked with its name here; the service passes over it where a
+connection has nothing to do. One that is refused a logon or a place in the middle of a call raises `reports.Refused` itself.
 """
 
 from __future__ import annotations
@@ -11,11 +12,12 @@ from __future__ import annotations
 import contextlib
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
 from rosetta.mcp.backend import DatasetRow, UpstreamError, ZosBackendError
+from rosetta.zos_jobs.joblog import JobLog
 
 RECORD_CHARS = 80
 SOURCE_LINES_MAX = 3400
@@ -80,15 +82,23 @@ class InUse(UpstreamError):
     """The server answers for the moment only, as while a job holds the data set, and the session goes on."""
 
 
+class DeletionAsked(Exception):
+    """z/OSMF: the system took the order to delete a job's output and does it later. Only a look at the job shows that it did."""
+
+
 @dataclass(frozen=True, slots=True)
 class SpoolJob:
     """A job as JES lists it by its number: its status, how it ended as far as the connection knows, and its visible output files by
-    DD name. FTP states a return code for the job at most and none for a step, so `results.py` reads those in the job's log."""
+    DD name. FTP states a return code for the job at most and none for a step, so `results.py` reads those in the job's log.
+    z/OSMF can state them: `told` holds what it said, and the log proves the rest."""
 
     number: str
     status: str
     completion: str | None
     files: Mapping[str, int]
+    told: JobLog | None = None
+    # The same files by the step that wrote them and the DD name: a program cannot write a file of another step.
+    by_step: Mapping[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def ended(self) -> bool:
@@ -111,10 +121,16 @@ class JobConnection(Protocol):
     def kept(self) -> Sequence[DatasetRow]:
         """Every data set under the prefix, or an error: never a part of them."""
 
+    def under(self, path: str) -> tuple[Sequence[str], bool]:
+        """The data sets under a path, and whether these are all. After a part of them the session is over."""
+
     def delete(self, name: str) -> bool: ...
 
     def submit(self, lines: list[str]) -> str:
         """Send one job, once, and return its number. `NotSent`: nothing of it is there. `ReplyLost`: it may be."""
+
+    def find(self, name: str, job_id: str) -> str | None:
+        """z/OSMF: the number of the user's own job of this name whose own JCL names the id. None is "not known", never "not sent"."""
 
     def spool_job(self, number: str, name: str) -> SpoolJob | None:
         """The user's own job under a number, or None where it is not visible. `NotOurs` when it has another name."""
@@ -122,7 +138,7 @@ class JobConnection(Protocol):
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End: ...
 
     def delete_output(self, job: SpoolJob) -> bool:
-        """Never for a job that has not ended."""
+        """Never for a job that has not ended. True: it is gone. `DeletionAsked`: that is not known yet."""
 
     def back_to_data_sets(self) -> None:
         """FTP: leave the mode in which every read of a data set would submit it."""

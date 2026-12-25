@@ -9,16 +9,21 @@ count of refused logons and its limit of sessions. Who may order is the agent's 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import threading
+import time
 from collections.abc import Callable, Mapping
-from typing import Any, cast
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from rosetta.mcp.backend import ZOSMF
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker, SessionCap
-from rosetta.zos_jobs.connection import log
+from rosetta.mcp.zosmf_backend import ZosmfService
+from rosetta.zos_jobs.connection import JobConnection, log
 from rosetta.zos_jobs.jobstatement import JobStatement
 from rosetta.zos_jobs.reports import JobReport, Kind, Part
 from rosetta.zos_jobs.service import JobService
@@ -33,6 +38,10 @@ from rosetta.zos_jobs.texts import (
     told_part,
     told_test,
 )
+from rosetta.zos_jobs.zosmf_session import ZosmfJobSession
+
+if TYPE_CHECKING:
+    from rosetta.coding_loop.service import Programs
 
 PATH = "/jobs"
 WITHIN_S_MAX = 120.0
@@ -62,9 +71,11 @@ def _reported(report: JobReport) -> dict[str, Any]:
             "submitted": report.submitted}
 
 
-def order(service: JobService, asked: Mapping[str, Any]) -> Callable[[], dict[str, Any]]:
+def order(service: JobService, asked: Mapping[str, Any], programs: Programs | None = None) -> Callable[[], dict[str, Any]]:
     """What a request asks for, ready to run: `text`, the fixed sentences, and `lines`, what the system holds. `KeyError`, `TypeError`
     or `ValueError` for a request that is none, here and never while it runs: the agent takes a refused request as one that sent nothing."""
+    if programs is not None and str(asked["action"]).startswith("program-"):
+        return programs.order(asked)
     within_s = min(WITHIN_S_MAX, max(1.0, float(asked.get("within_s", 30))))
 
     def named(key: str) -> str:
@@ -107,13 +118,24 @@ def order(service: JobService, asked: Mapping[str, Any]) -> Callable[[], dict[st
             job_id = named("id")
             return lambda: {"text": told_delete(service.delete(job_id, within_s=within_s)), "lines": [], "id": job_id}
         case "jcl":
-            wanted = kind()
+            made = programs.jcl if programs is not None and asked["kind"] == "program" else functools.partial(service.jcl, kind())
             return lambda: {"text": f"The job as {service.name} would get it now, with an example id. Nothing was sent.",
-                            "lines": service.jcl(wanted), "id": None}
+                            "lines": made(), "id": None}
         case "self-test":
             def tested() -> dict[str, Any]:
-                test = service.self_test(within_s=within_s)
-                return {"text": "\n".join(told_test(test)), "lines": [], "id": test.job_id, "ok": test.failed is None}
+                until = time.monotonic() + within_s
+                with ThreadPoolExecutor(1) as beside:  # a model can think for a while
+                    checked = beside.submit(programs.check, within_s) if programs is not None else None
+                    test = service.self_test(within_s=within_s)
+                    more: list[str] = []
+                    good = test.failed is None
+                    if programs is not None:  # its runs come after the job, because a second session may not be free
+                        more, ran = programs.try_runs(until - time.monotonic() if good else 0)
+                        good = good and ran
+                if checked is not None:
+                    lines, fine = checked.result()
+                    more, good = lines + more, good and fine
+                return {"text": "\n".join(told_test(test) + more), "lines": [], "id": test.job_id, "ok": good}
             return tested
     raise ValueError("action")
 
@@ -125,8 +147,34 @@ def _clean_by_age(service: JobService, wait: Callable[[float], object]) -> None:
         log(f"system={service.name} cleaning deleted={gone}")
 
 
-def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: SessionCap | None, text: str) -> None:
-    service = JobService(job_system(text, config, breaker, sessions), JobSession.open)
+def _connect(config: FTPConfig, zosmf: ZosmfService | None) -> Callable[[JobSystem], JobConnection]:
+    """The jobs go the way the reads go, and over z/OSMF with what the reads keep: one token, one count of refused logons."""
+    if config.backend != ZOSMF:
+        return JobSession.open
+    if zosmf is None:
+        raise ValueError("jobs over z/OSMF need the connection of the reads")
+    return functools.partial(ZosmfJobSession, service=zosmf)
+
+
+def _programs(system: JobSystem, held: Mapping[str, Any] | None, config: FTPConfig) -> Programs | None:
+    """The programs that a model writes for this system, where its jobs block has them; else their package is not loaded."""
+    if held is None:
+        return None
+    if config.backend == ZOSMF:
+        raise ValueError("programs run over FTP only")
+    from rosetta.coding_loop.service import programs_of
+    try:
+        programs = programs_of(system, held, JobSession.open)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("MCP_JOBS holds no programs block that the deployment renders") from exc
+    programs.start()
+    return programs
+
+
+def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: SessionCap | None, text: str,
+          zosmf: ZosmfService | None = None) -> None:
+    system = job_system(text, config, breaker, sessions)
+    service, programs = JobService(system, _connect(config, zosmf)), _programs(system, json.loads(text).get("programs"), config)
     threading.Thread(target=_clean_by_age, args=(service, threading.Event().wait), daemon=True).start()
 
     @app.post(PATH)
@@ -135,7 +183,7 @@ def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: Sess
             asked = await request.json()
             if asked["system"] != service.name:
                 return JSONResponse({"code": "wrong_system", "message": "this connector runs no jobs on that system"}, status_code=409)
-            ordered = order(service, asked)
+            ordered = order(service, asked, programs)
         except (KeyError, TypeError, ValueError):
             return JSONResponse({"code": "invalid_request", "message": "the request is no order for a job"}, status_code=400)
         # A caller that goes away stops nothing: a job that is being sent is sent once and has its id on the system.
