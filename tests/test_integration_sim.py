@@ -2102,6 +2102,22 @@ def _reuse_lines(err: str) -> list[dict]:
     return rows
 
 
+def _watch_vector_reads(monkeypatch, seen) -> None:
+    """Calls seen(collection) for each retrieve that asks for stored vectors, by the request sent:
+    the client's own and the content seal's, which takes the answer as text."""
+    import httpx
+
+    real_send = httpx.Client.send
+
+    def send(self, request, **kwargs):
+        path = request.url.path.split("/")
+        if request.method == "POST" and path[-1] == "points" and json.loads(request.content).get("with_vector"):
+            seen(path[-2])
+        return real_send(self, request, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+
+
 def test_dense_reuse_report_stores_what_fresh_stores_on_the_pinned_server(qdrant_url, tmp_path, monkeypatch, capsys):
     """On the pinned server, across an extraction-rules change: a --reingest build with
     INGEST_DENSE_REUSE=report stores the same points (ids, payloads, dense and sparse vectors)
@@ -2125,14 +2141,7 @@ def test_dense_reuse_report_stores_what_fresh_stores_on_the_pinned_server(qdrant
             monkeypatch.setattr(module, "extraction_rules_version", current if version is None else (lambda: version))
 
     vector_reads: list[str] = []
-    real_retrieve = QdrantClient.retrieve
-
-    def retrieve(self, collection_name, ids, *args, **kwargs):
-        if kwargs.get("with_vectors"):
-            vector_reads.append(collection_name)
-        return real_retrieve(self, collection_name, ids, *args, **kwargs)
-
-    monkeypatch.setattr(QdrantClient, "retrieve", retrieve)
+    _watch_vector_reads(monkeypatch, vector_reads.append)
     client = QdrantClient(url=qdrant_url, timeout=30)
     stored, lives, evidence = {}, {}, {}
     try:
@@ -2230,14 +2239,7 @@ def test_dense_reuse_takes_live_vectors_and_stores_what_fresh_stores_on_the_pinn
     monkeypatch.setattr(run_ingest, "build_embedder", lambda settings: Counting())
     vector_reads: dict[str, set[str]] = {}
     arm = {"key": ""}
-    real_retrieve = QdrantClient.retrieve
-
-    def retrieve(self, collection_name, ids, *args, **kwargs):
-        if kwargs.get("with_vectors"):
-            vector_reads.setdefault(arm["key"], set()).add(collection_name)
-        return real_retrieve(self, collection_name, ids, *args, **kwargs)
-
-    monkeypatch.setattr(QdrantClient, "retrieve", retrieve)
+    _watch_vector_reads(monkeypatch, lambda collection: vector_reads.setdefault(arm["key"], set()).add(collection))
     client = QdrantClient(url=qdrant_url, timeout=30)
     stored, lives, builts, sent = {}, {}, {}, {}
     try:
@@ -2263,8 +2265,10 @@ def test_dense_reuse_takes_live_vectors_and_stores_what_fresh_stores_on_the_pinn
             builts[key] = next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == alias)
             arm["key"] = ""
             stored[key], sent[key] = _stored(qdrant_url, builts[key]), len(sent_texts)
+            said = capsys.readouterr().err
+            assert "seal_text" not in said, "the seal could not take the pinned server's answer as text"
             if key == "reuse":
-                lines = _reuse_lines(capsys.readouterr().err)
+                lines = _reuse_lines(said)
             monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
         live, built = _stored(qdrant_url, lives["reuse"]), stored["reuse"]
         digest = {pid: json.loads(payload)["dense_input_sha256"] for pid, (payload, _) in live.items()}
