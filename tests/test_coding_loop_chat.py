@@ -570,8 +570,10 @@ class Pod:
     """The connector as its pod runs it: a process of its own, which is started again when it is gone."""
 
     def __init__(self, system, tmp_path):
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            self.port = free.getsockname()[1]
+        self.held = socket.socket()  # bound and never listening: the port stays the pod's while no pod is there
+        self.held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.held.bind(("127.0.0.1", 0))
+        self.port = self.held.getsockname()[1]
         self.process, self.starts, self.log = None, 0, tmp_path / "log"
         self.env = {
             "PYTHONPATH": str(Path(app_mod.__file__).parents[2]), "MCP_BRIDGE_AUTH_TOKEN": "t" * 32, "MCP_SYSTEMS": "SYSA",
@@ -621,5 +623,6 @@ def test_a_task_goes_on_after_each_end_of_its_pod_and_no_job_is_sent_twice(chat,
         text = chat.until("passes the 2 agreed tests")
     finally:
         pod.kill()
+        pod.held.close()
     assert (pod.starts, len(gateway.calls), len(system.jobs), len(set(system.ours))) == (6, 2, 2, 2)
     assert text.count("as agreed") >= 2 and set(system.data) == {OTHERS}
