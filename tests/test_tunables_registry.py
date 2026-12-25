@@ -28,7 +28,14 @@ from scripts.airgap import config_tool, model_config, operator_keys, presets, tu
 from rosetta import limits
 from rosetta.config import Settings
 from tests import helpers_helm
-from tests.helpers_airgap import make_bin_tree, run_main, system_path, write_stub
+from tests.helpers_airgap import (
+    CHECKED_FILES,
+    copy_repo_files,
+    make_bin_tree,
+    run_main,
+    system_path,
+    write_stub,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 CHART = REPO / "charts" / "rosetta"
@@ -842,13 +849,12 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
     for command in ("show", "check"):
         done = _stage(tmp_path, "config.sh", command, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
         assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), command
-    # Every stage, the ones that read no tunable included: none runs without the key.
+    # Every stage, the ones that read no tunable included: none runs without the key. A stage is a script
+    # that sources common.sh, so one that loses the check is still run here.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
-                    if any(call in path.read_text(encoding="utf-8")
-                           for call in ("refuse_retired_keys", "enforce_product_rules", "resolve_deploy_inputs")))
-    # Sourced files, and the automatic deploy, which stops at its missing mark before any setting is read.
-    for name in ("common.sh", "preflight.sh", "compare.sh", "auto_deploy.sh"):
-        stages.remove(name)
+                    if re.search(r'^\. .*/common\.sh"$', path.read_text(encoding="utf-8"), re.MULTILINE))
+    stages.remove("config.sh")  # asked above
+    stages.remove("auto_deploy.sh")  # it stops at its missing mark before any setting is read
     assert {"validate.sh", "deploy.sh", "ingest.sh", "generations.sh", "pipeline.sh", "smoke.sh", "pack.sh",
             "load.sh"} <= set(stages)
     for stage in stages:
@@ -902,12 +908,7 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
 
 
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):
-    for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/rosetta/values.schema.json",
-                     "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json",
-                     "scripts/airgap/models.schema.json", "models.yaml.example",
-                     "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md"):
-        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / relative, tmp_path / relative)
+    copy_repo_files(tmp_path, *CHECKED_FILES)
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     assert operator_keys.check_sync(tmp_path) == []
     operator_keys.write_generated(tmp_path)

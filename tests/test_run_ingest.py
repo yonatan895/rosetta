@@ -90,7 +90,6 @@ def test_zero_chunk_document_fails_identically_in_dry_and_real_runs(tmp_path, mo
 
 
 def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
-    import httpx2
     import qdrant_client
 
     from rosetta.config import Settings
@@ -103,11 +102,8 @@ def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
                         qdrant_ingest_timeout_s=42)
     first = run_ingest._get_qdrant(settings)
     assert run_ingest._get_qdrant(settings) is first
-    # Idle connections expire before Qdrant closes them.
-    limits = httpx2.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
-    assert built == [
-        {"url": "http://writer:6333", "api_key": "writer-key", "timeout": 42, "limits": limits}
-    ]
+    assert [(made["url"], made["api_key"], made["timeout"]) for made in built] == [
+        ("http://writer:6333", "writer-key", 42)]
 
 
 def test_resolve_workers_is_a_cap(tmp_path):

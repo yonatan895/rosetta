@@ -50,8 +50,6 @@ from rosetta.config import (
     Settings,
     StagingSettings,
     load_settings,
-    qdrant_ingest_headers,
-    qdrant_pool_limits,
 )
 from rosetta.ingest import access_labels, dense_reuse, early_refusal, server_copy, stage_timing
 from rosetta.ingest.access_labels import AccessLabels
@@ -227,6 +225,7 @@ from rosetta.ingest.text_doc import TextDocument, read_header, read_text_documen
 from rosetta.ingest.walk import is_text_document
 from rosetta.logs import configure_logging, error_type
 from rosetta.ports import Embedder, QdrantPoints, QdrantReader, SparseVector
+from rosetta.qdrant_clients import new_qdrant_client
 from rosetta.regexes import DOCNO_RE, FRONT_MATTER_RE, SKIP_ALWAYS_RE
 from rosetta.tracing import setup_tracing, shutdown_tracing, start_as_current_span, start_span
 
@@ -1018,16 +1017,10 @@ def _get_context_cache(cache_path: str) -> dict[str, str]:
 
 
 def _get_qdrant(settings: Settings) -> QdrantPoints:
-    from qdrant_client import QdrantClient
-
     global _worker_qdrant
     if _worker_qdrant is None:
-        _worker_qdrant = QdrantClient(
-            url=settings.qdrant_url,
-            api_key=settings.qdrant_api_key,
-            timeout=settings.qdrant_ingest_timeout_s,
-            limits=qdrant_pool_limits(settings.qdrant_url),
-            **qdrant_ingest_headers(settings),
+        _worker_qdrant = new_qdrant_client(
+            settings, timeout=settings.qdrant_ingest_timeout_s, uncompressed=settings.ingest_uncompressed_reads
         )
     return _worker_qdrant
 
@@ -1094,16 +1087,8 @@ def _placement_clients(
         # The explicit 1/1/1 profile: its single copy is judged through the entry endpoint.
         yield {settings.qdrant_url: main_client}
         return
-    from qdrant_client import QdrantClient
-
     mapping: dict[str, QdrantReader] = {
-        endpoint: QdrantClient(
-            url=endpoint,
-            api_key=settings.qdrant_api_key,
-            timeout=settings.qdrant_ingest_timeout_s,
-            prefer_grpc=False,
-            limits=qdrant_pool_limits(endpoint),
-        )
+        endpoint: new_qdrant_client(settings, url=endpoint, timeout=settings.qdrant_ingest_timeout_s)
         for endpoint in endpoints
     }
     try:

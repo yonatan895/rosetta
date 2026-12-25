@@ -27,7 +27,9 @@ from rosetta.logs import error_type
 from rosetta.regexes import DOCNO_RE, MSG_RE
 from rosetta.retrieve.filed import NamedIdentifier
 from rosetta.retrieve.filters import find_query_system_codes, without_step_names
+from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 from rosetta.retrieve.query import SearchHit
+from rosetta.zos_names import names_apart
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +86,8 @@ _THING_BEFORE = _words(
     "label macro exit class group profile started task stc "
     "ג'וב עבודה צעד שלב תוכנית תכנית תוכנה מודול משתמש כרך קובץ ספרייה ספריה איבר טבלה שדה מסוף תקלה קריאה"
 )
+# What `names_apart` leaves standing alone of "in-IEF999I" in Hebrew: it says nothing about the name.
+_PREFIXES = frozenset(DEFAULT_PREFIXES)
 # Words beside it that say it is a message, or a manual's number.
 _MESSAGE_BEFORE = _words("message messages msg msgs msgid error הודעה הודעת הודעות ההודעה שגיאה שגיאת השגיאה")
 _MESSAGE_AFTER = _words("message messages msg mean means אומר אומרת")
@@ -91,7 +95,7 @@ _BOOK_BESIDE = _words(
     "book manual publication document documents number form edition guide reference "
     "ספר הספר מדריך המדריך מסמך המסמך חוברת פרסום")
 # Passed over on the way to the word that says it: "message id IEF999I", "meaning of IEF999I".
-_BETWEEN = _words("id ids identifier number no code the a an of is called named מספר של עם את")
+_BETWEEN = _PREFIXES | _words("id ids identifier number no code the a an of is called named מספר של עם את")
 _MEANING_BEFORE = _words("meaning explain משמעות המשמעות הסבר")
 # The only words a question wholly about an identifier may hold beside it. Any other word, a number
 # included, may state something about it: then the model is not asked to decline.
@@ -102,7 +106,7 @@ _CODE_LABELS = _words("system user סיום מערכת משתמש")
 _ASKS = _words(
     "what what's whats how why explain describe meaning summarize "
     "מה מהי מהו למה מדוע איך כיצד הסבר הסבירו תסביר להסביר משמעות המשמעות סכם")
-_PLAIN = _words(
+_PLAIN = _PREFIXES | _words(
     "does do did is are mean means say says about of the a an in on for to me i we you can could should please "
     "tell and or cause causes respond response handle fix resolve look up find manual manuals mvs ibm zos z os "
     "של את על עם אומר אומרת אומרים אפשר בבקשה לי אני לעשות עושים לטפל מטפלים לתקן פותרים")
@@ -180,7 +184,7 @@ def named_identifiers(text: str) -> tuple[list[NamedIdentifier], str]:
     a message once is one everywhere."""
     names: dict[tuple[str, str], NamedIdentifier] = {}
     rest: list[str] = []
-    for line in without_step_names(text).splitlines():
+    for line in without_step_names(names_apart(text)).splitlines():
         kept = line
         for one in [] if is_hex_line(line) else sorted(_named_in(line), key=lambda n: -n.start):
             kept = f"{kept[:one.start]} {kept[one.end:]}"

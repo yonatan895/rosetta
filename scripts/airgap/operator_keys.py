@@ -13,7 +13,8 @@ Owns the canonical key metadata for every operator key and generates/checks:
 This file stays the one registry of operator keys; scripts/airgap/tunables.py is where a
 new tunable is declared, and each declaration becomes an entry of this one registry
 (OPERATOR_KEYS below). `--write` rewrites what a tunable entry generates: the key list in
-common.sh, the airgap.env.example block and the chart schema subtree. The Task bridge
+common.sh, the airgap.env.example block and the chart schema subtree; and the names of the
+tools of tool research wherever a file outside Python holds them. The Task bridge
 does not carry tunables, so `--write` never touches taskfiles/.
 """
 
@@ -813,7 +814,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "AGENT_NETWORK_POLICY", _SEC_NETPOL, "bool", True,
         "Render the rag-agent-ingress (agent HTTP 8080 from approved namespaces) and rag-qdrant-ingress "
-        "(Qdrant ports from their clients and peers) NetworkPolicies.",
+        "(Qdrant ports from their clients and peers) NetworkPolicies, and admit to OpenObserve only this namespace.",
         _EX_MAP, helm_path="networkPolicy.enabled",
         lifecycle="interlock",
     ),
@@ -1219,13 +1220,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_READ_JES_JOBNAME_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES jobname prefixes for the opt-in JES tools, or the word security-product: no list, the site's security product alone decides.",
         _EX_MAP, helm_path="zosRead.jesJobnamePrefixes",
-        acts_with="ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS=job_status/jes_spool_read", lifecycle="site-fact",
+        acts_with=f"ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS={'/'.join(_tunables.tool_names.JOB_TOOLS)}", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_JES_OWNER_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES owner prefixes for the opt-in JES tools.",
         _EX_MAP, helm_path="zosRead.jesOwnerPrefixes",
-        acts_with="ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS=job_status/jes_spool_read", lifecycle="site-fact",
+        acts_with=f"ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS={'/'.join(_tunables.tool_names.JOB_TOOLS)}", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
@@ -1340,8 +1341,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
-        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search, read_file, "
-        "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D10).",
+        f"Comma-separated tool switches for the mode, a subset of {', '.join(_tunables.QUALIFIED_TOOLS)} (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
         lifecycle="switch",
     ),
@@ -1424,7 +1424,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "least 32 characters; required with read_file or read_job_log listed), read by the agent and the gateway; "
         "never GITLAB_GATEWAY_SECRET.",
         _EX_MAP, helm_path="toolResearch.gitlab.secretName",
-        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=read_file/read_job_log", lifecycle="site-fact",
+        acts_with=f"TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS={'/'.join(_tunables.tool_names.of('gitlab'))}", lifecycle="site-fact",
     ),
 
     # --- Scheduled site evaluation (default OFF) ---
@@ -2219,7 +2219,29 @@ def check_sync(root: Path) -> list[str]:
 
     # 10. The same for limits.yaml, whose table is src/rosetta/limits.py.
     findings.extend(limits_findings(root))
+
+    # 11. The tools' names, whose table is src/rosetta/tool_names.py.
+    findings.extend(f"{name}: the tools' names differ from src/rosetta/tool_names.py{regenerate}"
+                    for name, _pattern, text in tool_name_regions()
+                    if (root / name).is_file() and text not in (root / name).read_text(encoding="utf-8"))
     return findings
+
+
+def tool_name_regions() -> list[tuple[str, str, str]]:
+    """The copies of the tools' names outside Python: of each its file, the pattern that finds it and its text."""
+    table, names = _tunables.tool_names, list(_tunables.tool_names.SOURCES)
+    listed = {word: {source: table.listed(table.of(source), word) for source in ("zos", "gitlab")} for word in ("or", "and")}
+    chart = json.dumps({"source": dict(table.SOURCES), "all": ", ".join(names), **listed, "admitted": _model_config.ZOS_ADMITTED})
+    example = textwrap.fill(f"{', '.join(names[2:])})", 100, initial_indent="# ", subsequent_indent="# ")
+    return [
+        ("scripts/airgap/common.sh", r'^TOOL_NAMES="[^"]*"', f'TOOL_NAMES="{", ".join(names)}"'),
+        ("charts/rosetta/templates/_helpers.tpl", r'^\{\{- define "rosetta\.toolNames" -\}\}[^\n]*',
+         f'{{{{- define "rosetta.toolNames" -}}}}{chart}{{{{- end -}}}}'),
+        ("charts/rosetta/values.schema.json", r'"enum": \["dataset_read"[^\]]*\]',
+         f'"enum": {json.dumps([*_model_config.ZOS_APPROVED_TOOLS, *_model_config.ZOS_LISTING_TOOLS])}'),
+        ("airgap.env.example", r"\(catalogue: [^)]*\)", f"(catalogue: {', '.join(names[:2])},\n{example}"),
+        ("airgap.env.example", r"The z/OS tools \([^)]*\)", f"The z/OS tools ({', '.join(table.ZOS_TOOLS)})"),
+    ]
 
 
 # --- limits.yaml: the schema, the example, the documentation table, the chart's values schema and
@@ -2313,8 +2335,8 @@ def limits_findings(root: Path) -> list[str]:
 
 
 def write_generated(root: Path) -> None:
-    """Rewrite every generated region: the ones a tunable entry owns and the keys-every-site-sets
-    list. The Task bridge is not one."""
+    """Rewrite every generated region: the ones a tunable entry owns, the keys-every-site-sets
+    list and the tools' names. The Task bridge is not one."""
     def replace(path: Path, pattern: str, text: str) -> None:
         old = path.read_text(encoding="utf-8")
         new, count = re.subn(pattern, lambda _match: text, old, count=1, flags=re.MULTILINE | re.DOTALL)
@@ -2335,6 +2357,8 @@ def write_generated(root: Path) -> None:
     replace(root / "scripts" / "airgap" / "common.sh", r'^LIMIT_ENV_NAMES="[^"]*"', _limit_env_line())
     replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "limits": [^\n]*$',
             f'    "limits": {json.dumps(limits_chart_schema(), separators=(", ", ": "))},')
+    for name, pattern, text in tool_name_regions():
+        replace(root / name, pattern, text)
     (root / LIMITS_SCHEMA).write_text(limits_schema(), encoding="utf-8")
     (root / LIMITS_EXAMPLE).write_text(limits_example(), encoding="utf-8")
     (root / MODELS_SCHEMA).write_text(models_schema(), encoding="utf-8")

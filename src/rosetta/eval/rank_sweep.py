@@ -751,11 +751,11 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(args: argparse.Namespace, held: ExitStack) -> int:
     from pydantic import ValidationError
-    from qdrant_client import QdrantClient
 
-    from rosetta.config import Settings, new_http_client, qdrant_pool_limits
+    from rosetta.config import Settings, new_http_client
     from rosetta.eval.site_night import SiteIdentity
     from rosetta.ingest.embed import build_embedder
+    from rosetta.qdrant_clients import new_qdrant_client
     from rosetta.retrieve.rerank import build_reranker
 
     stdin = split_input(sys.stdin.read()) if args.stdin else None
@@ -783,8 +783,7 @@ def _main(args: argparse.Namespace, held: ExitStack) -> int:
             refused.append(setting.id)
     if not any(s.depth for s in settings):
         raise Refused("settings")
-    client = QdrantClient(url=serving.qdrant_url, api_key=serving.qdrant_api_key, timeout=serving.qdrant_timeout_s,
-                          limits=qdrant_pool_limits(serving.qdrant_url), headers={"Accept-Encoding": "identity"})
+    client = new_qdrant_client(serving, uncompressed=True)
     name = identity(serving, build, release)
     write: Callable[[str], None]
     if stdin is not None:
