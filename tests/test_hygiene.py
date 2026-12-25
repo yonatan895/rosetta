@@ -34,8 +34,8 @@ def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:
     """Root-relative paths of files importing litellm (strings/URLs do not count)."""
     bad = []
     for p in paths:
-        tree = ast.parse(p.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        text = p.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(text)) if "litellm" in text else ():
             imported = (
                 [a.name for a in node.names]
                 if isinstance(node, ast.Import)
