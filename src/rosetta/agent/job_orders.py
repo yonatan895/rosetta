@@ -49,7 +49,9 @@ _FORMS: Final[Mapping[Action, tuple[str, ...]]] = {
 _ORDERS: Final = tuple((action, re.compile(form)) for action, forms in _FORMS.items() for form in forms)
 _BEFORE: Final = re.compile(r"(?:PLEASE,? |(?:CAN|COULD) YOU (?:PLEASE )?|SHOW (?:ME )?|GIVE ME |GET (?:ME )?|THE )*")
 _AFTER: Final = re.compile(r"(?:,? PLEASE)?[ .!?]*\Z")
-_NEARLY: Final = re.compile(r"(?:RE-?)?(?:DIS)?ASSEMBLE\b")
+_NEARLY: Final = re.compile(  # also behind a greeting
+    r"(?:(?:HI|HELLO|HEY|DEAR|GOOD (?:MORNING|AFTERNOON|EVENING)|THANKS|OK|NOW|שלום|היי)\b(?: (?!(?:I|WE)\b)\w+){0,2}[,.!:]? )?"
+    rf"{_BEFORE.pattern}(?:RE-?)?(?:DIS)?ASSEMBLE\b")
 # What stands before a fence on its line: blanks, and the marks of the list items that hold it.
 _ITEM: Final = re.compile(r" *(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})*")
 _RUN: Final = re.compile(r"`{3,}|~{3,}")
@@ -180,10 +182,10 @@ def read(message: str, systems: Collection[str]) -> Order | str | None:
     first, last = _read_line(said[0]), _read_line(said[-1])
     if found and len(said) == 1 and first:
         return Order(*first, tuple(blocks))
-    named_here = [name for name in systems if any(re.search(rf"\bON {re.escape(name)}(?![\w#$@])", line.upper()) for line in said)]
+    named_here = [name for name in systems
+                  if any(re.search(rf"\bON (?:THE )?(?:SYSTEM )?{re.escape(name)}(?![\w#$@])", line.upper()) for line in said)]
     orders = any(one and (one[0] in ("assemble", "disassemble") or (systems and "id" in one[1])) for one in (first, last))
-    lead = _BEFORE.match(said[0].upper())
-    nearly = _NEARLY.match(said[0].upper(), lead.end() if lead else 0) and named_here
+    nearly = _NEARLY.match(said[0].upper()) and named_here
     if not (orders or nearly):
         return None
     return NOT_AN_ORDER.format(system=next(iter(named_here or systems), "SYST")) if found else UNSURE_CODE.format(where=MESSAGE)

@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self
 
 from rosetta.agent.prompt_frames import (
     neutralize_frames,
@@ -158,6 +158,7 @@ class SourceResult:
     _TEXTS: ClassVar[Mapping[str, OutcomeText]]
 
     if TYPE_CHECKING:  # the fields every source's dataclass declares
+        def __init__(self, **fields: Any) -> None: ...
         @property
         def target(self) -> str: ...
         @property
@@ -173,6 +174,17 @@ class SourceResult:
 
     def __post_init__(self) -> None:
         shortfall(self.outcome, self.code)
+
+    @classmethod
+    def failed(cls, read: SourceRead, code: str, acquired_at: str | None = None) -> Self:
+        """The result of a call that brought no text: its fixed outcome for `code`."""
+        outcome, known = stated(cls._TEXTS, code)
+        return cls(outcome=outcome, code=known, acquired_at=acquired_at, **cls._asked(read))
+
+    @staticmethod
+    def _asked(read: SourceRead) -> dict[str, Any]:
+        """What a result states of its request."""
+        return {"target": read.shown}
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         """Why this result, with `omitted_chars` cut to fit a prompt, does not support "none",

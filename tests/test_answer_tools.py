@@ -1252,7 +1252,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
         "rosetta.agent.plan_memory",   # what the planner sees and notes (no call of its own)
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
-        "rosetta.config", "rosetta.logs", "rosetta.ports",
+        "rosetta.config", "rosetta.logs", "rosetta.ports", "rosetta.tool_names",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
         "rosetta.zos_lines",   # the grammar of the search inside a data set (no call of its own)
         "rosetta.zos_names", "rosetta.zos_systems",   # a name with its system; the systems a turn may read (no call)
@@ -2359,6 +2359,21 @@ def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_pack
     assert f"\n1. {_SEARCH_PLANNED.format(5, 3)}\n" in blob and "in the answer" not in blob
 
 
+# The first 16 digits of the SHA-256 of what a prompt says of each tool: its line, and the text after a refused request.
+_TOOL_TEXTS_SHA256 = {
+    "dataset_read": "349c28e36cc10b67", "member_list": "2d2a13ed1d3645d6", "dataset_list": "90eed3cea58a7a5e",
+    "dataset_lines": "a738796b735cc686", "job_status": "52801f0e671546a7", "jes_spool_read": "3fe6a46b42a53756",
+    "splunk_search": "85982de699ed6596", "splunk_explore": "7bdebc23f5be7fe7", "read_file": "a88b560eac463ada",
+    "read_job_log": "bd56b759db8fe0d1", "manuals_search": "5ccfe1ed296e5ddb"}
+
+
+def test_every_tool_keeps_its_prompt_bytes_and_has_its_name_in_the_turn_record():
+    """A changed byte is a changed prompt, and a tool that the turn record cannot name is recorded as another."""
+    texts = {name: f"{tool.line}\0{tool.usage}" for name, tool in TOOLS.items()}
+    assert {name: hashlib.sha256(text.encode()).hexdigest()[:16] for name, text in texts.items()} == _TOOL_TEXTS_SHA256
+    assert set(TOOLS) <= turn_record.TOOL_NAMES
+
+
 async def test_the_planning_prompt_offers_the_search_and_shows_what_it_brought():
     first = answer_tools.build_plan_messages(
         searched=("What is LFAREA?",), catalogue=_BOTH, observations=[], hits=[_hit()])
@@ -2742,7 +2757,7 @@ async def test_the_record_marks_each_read_a_skip_of_a_dead_source_would_have_los
 
     async def read(code: str | None, later_s: float = 1.0) -> tuple[str, bool]:
         now[0] += later_s
-        found = (splunk_tool.failed(asked, code) if code else
+        found = (splunk_tool.SplunkObservation.failed(asked, code) if code else
                  splunk_tool.SplunkObservation("failed-steps days=1", 1, "complete", body="{}", rows=1))
         model = ScriptedModel(_splunk_ask("failed-steps", days=1), '{"done": true}')
         with turn_record.bound("rid", now[0]) as record:
@@ -3376,7 +3391,7 @@ async def test_a_site_search_is_stated_by_its_name_and_window_and_its_lag_only_i
         "(tool=splunk_search template=cics_abends) ---\n")
     assert obs.fields()["target"] == shown and obs.fields()["window_days"] is None
     assert obs.shortfall() == ("late_data" if lagged else None)
-    failed = splunk_tool.cut_short(asked)
+    failed = TOOLS["splunk_search"].kind.failed(asked, "timeout")
     assert (failed.target, failed.ledger_line()) == (shown, (
         f"Splunk search {shown}: the search gave no answer, outcome: unavailable (timeout): "
         "the Splunk search timed out."))
@@ -3534,7 +3549,7 @@ _SPELLED = st.lists(st.sampled_from(["BEGIN", "END", "UNTRUSTED", "GITLAB", "Z",
 
 def _shown(target: str) -> str:
     obs = gitlab_tool.GitLabObservation("read_file", target, "complete", None, _NOW, "x\n", 2)
-    failed = gitlab_tool.failed(SourceRead("read_file", target), "not_found", _NOW)
+    failed = gitlab_tool.GitLabObservation.failed(SourceRead("read_file", target), "not_found", _NOW)
     return "\n".join([obs.ledger_line(), obs.prompt_block(1000)[0].split("\n")[0], failed.ledger_line()])
 
 
@@ -3761,7 +3776,7 @@ async def test_the_gitlab_ceiling_is_two_and_a_failed_read_counts():
                for name in gitlab_tool.TOOLS}
     first = "project=team/app file=f1.yml"
     second = "project=team/app file=f2.yml"
-    reads = Reads({target: gitlab_tool.failed(SourceRead("read_file", target), "not_found")  # type: ignore[misc]
+    reads = Reads({target: gitlab_tool.GitLabObservation.failed(SourceRead("read_file", target), "not_found")  # type: ignore[misc]
                    for target in (first, second)})
     ledger = await _run(model, reads, catalogue=("read_file",), gitlab_schemas=schemas,
                         settings=_gitlab_settings(tool_research_tools="read_file"))
@@ -3949,14 +3964,20 @@ def _listing_result(rows: list[str], **counts: object) -> dict:
     return {"content": [{"type": "text", "text": text}], "structuredContent": counts, "isError": False}
 
 
+def _listed(target: str, result: dict, *, kind: type = live_state.ZosListing, **bounds: int) -> live_state.ZosRows:
+    """What the agent holds of one bridge answer to a list call."""
+    texts, facts = tuple(item["text"] for item in result["content"]), result["structuredContent"]
+    return kind.of(SourceRead(kind.tool, target, shown=target), live_state.LiveResult(
+        "live", texts, acquired_at=_NOW, held_back=bool(facts.get("truncated")), facts=facts), **bounds)
+
+
 _ROWS = [f"IEASYS{n:02d}  changed 2026/12/{30 - n:02d} 10:00  lines {n}" for n in range(1, 31)]
 
 
 @pytest.mark.parametrize(("max_rows", "max_chars", "kept"), [(50, 4000, 30), (12, 4000, 12), (100, 600, 10)])
 def test_a_listing_keeps_the_newest_rows_that_fit_and_says_how_many_it_left_out(max_rows, max_chars, kept):
-    listing = live_state.listing_from_result(
-        "USER.JCL(*)", _listing_result(_ROWS, members=30, with_changed=30, shown=30, truncation=None),
-        _NOW, max_bytes=262144, max_rows=max_rows, max_chars=max_chars)
+    listing = _listed("USER.JCL(*)", _listing_result(_ROWS, members=30, with_changed=30, shown=30, truncation=None),
+                      max_bytes=262144, max_rows=max_rows, max_chars=max_chars)
     left = 30 - kept
     assert listing.body == "\n".join([
         "Newest changed first; members without statistics follow, by name.", *_ROWS[:kept],
@@ -3967,31 +3988,27 @@ def test_a_listing_keeps_the_newest_rows_that_fit_and_says_how_many_it_left_out(
 
 
 def test_a_listing_the_bridge_cut_keeps_its_count_and_code_and_unreadable_counts_are_recounted():
-    cut = live_state.listing_from_result(
-        "USER.JCL(*)", _listing_result([*_ROWS[:3], "Members not shown: 7. A longer prefix narrows the list."],
-                                       members=10, with_changed=10, shown=3, truncation="byte_cap"),
-        _NOW, max_bytes=262144, max_rows=50, max_chars=4000)
+    cut = _listed("USER.JCL(*)", _listing_result(
+        [*_ROWS[:3], "Members not shown: 7. A longer prefix narrows the list."],
+        members=10, with_changed=10, shown=3, truncation="byte_cap"), max_bytes=262144, max_rows=50, max_chars=4000)
     assert cut.body.endswith(f"{_ROWS[2]}\nMembers not shown: 7. A longer prefix narrows the list.")
     assert (cut.outcome, cut.code, cut.members, cut.shown_rows()) == ("truncated", "byte_cap", 10, 3)
     for counts in ({}, {"members": "30", "with_changed": 1}, {"members": True, "with_changed": 0},
                    {"members": 1, "with_changed": 0}, {"members": 3, "with_changed": 4}):
-        recounted = live_state.listing_from_result(
-            "USER.JCL(*)", _listing_result([*_ROWS[:2], "IEASYS9   no statistics"], **counts),
-            _NOW, max_bytes=262144, max_rows=50, max_chars=4000)
+        recounted = _listed("USER.JCL(*)", _listing_result([*_ROWS[:2], "IEASYS9   no statistics"], **counts),
+                            max_bytes=262144, max_rows=50, max_chars=4000)
         assert (recounted.outcome, recounted.members, recounted.dated) == ("complete", 3, 2), counts
 
 
 @pytest.mark.parametrize("cut", [{"truncated": True, "truncation": "member_cap"}, {"truncation": ["byte_cap"]}])
 def test_a_listing_cut_in_unknown_words_is_cut(cut: dict):
-    listing = live_state.listing_from_result("USER.JCL(*)", _listing_result(_ROWS[:2], **cut), _NOW,
-                                             max_bytes=262144, max_rows=50, max_chars=4000)
+    listing = _listed("USER.JCL(*)", _listing_result(_ROWS[:2], **cut), max_bytes=262144, max_rows=50, max_chars=4000)
     assert (listing.outcome, listing.code, listing.shortfall()) == ("truncated", "byte_cap", "byte_limit")
 
 
 def test_a_listings_ledger_line_states_its_counts_and_one_that_brought_no_text_its_fixed_outcome():
-    complete = live_state.listing_from_result(
-        "USER.JCL(IEA*)", _listing_result([_ROWS[0], "IEASYS9   no statistics"], members=2, with_changed=1),
-        _NOW, max_bytes=262144, max_rows=50, max_chars=4000)
+    complete = _listed("USER.JCL(IEA*)", _listing_result([_ROWS[0], "IEASYS9   no statistics"], members=2, with_changed=1),
+                       max_bytes=262144, max_rows=50, max_chars=4000)
     assert complete.ledger_line() == (
         f"[z/OS observation] USER.JCL(IEA*): member list read from z/OS, acquired_at {_NOW}, outcome: "
         "complete (members: 2, with a changed date: 1).")
@@ -4005,14 +4022,14 @@ def test_a_listings_ledger_line_states_its_counts_and_one_that_brought_no_text_i
     assert denied.ledger_line() == (
         f"z/OS read of USER.SECRET(*) not used, acquired_at {_NOW}, outcome: denied (denied): the target "
         "is not on the approved list.")
-    assert live_state.cut_short(live_state.library_request({"library": "USER.JCL"})).ledger_line() == (
+    late = TOOLS["member_list"].kind.failed(live_state.library_request({"library": "USER.JCL"}), "timeout")
+    assert late.ledger_line() == (
         "z/OS read of USER.JCL(*) not used, outcome: unavailable (timeout): the z/OS bridge timed out.")
 
 
 def test_the_listing_tool_line_is_offered_only_while_listed_and_its_rows_stay_in_the_frame():
-    listing = live_state.listing_from_result(
-        "USER.JCL(IEA*)", _listing_result(_ROWS[:2], members=2, with_changed=2), _NOW,
-        max_bytes=262144, max_rows=50, max_chars=4000)
+    listing = _listed("USER.JCL(IEA*)", _listing_result(_ROWS[:2], members=2, with_changed=2),
+                      max_bytes=262144, max_rows=50, max_chars=4000)
     unlisted = answer_tools.build_plan_messages(searched=["Q"], catalogue=_CATALOGUE, observations=[],
                                                 hits=[_hit()])
     assert "member_list" not in "".join(m.content for m in unlisted)
@@ -4057,8 +4074,7 @@ def _names_from_bridge(pattern: str, rows: list[str], *, max_rows: int = 50, **c
     assert (asked.tool, asked.key) == ("dataset_list", pattern)
     result, fakes = _dl_call(asked.sent["pattern"], [DS_HEADER, *rows], **config)
     assert f"LIST '{pattern}'" in fakes[0].commands
-    listing = live_state.listing_from_result(pattern, result, _NOW, max_bytes=262144, max_rows=max_rows, max_chars=4000,
-                                             kind=live_state.ZosDatasetList)
+    listing = _listed(pattern, result, kind=live_state.ZosDatasetList, max_bytes=262144, max_rows=max_rows, max_chars=4000)
     assert isinstance(listing, live_state.ZosDatasetList)
     return listing
 
@@ -4098,8 +4114,7 @@ def test_a_data_set_list_keeps_the_bridges_rows_and_states_its_counts():
     for held in ((), (DatasetRow("QQ1.A.PARMLIB", UNKNOWN_ENTRY),)):
         stopped = bridge._render_dataset_list(DatasetListing(held, 9, 0, "time_cap"), _config(
             library_allowlist=("QQ1.A.PARMLIB",)), "QQ1.**")
-        late = live_state.listing_from_result("QQ1.**", stopped, _NOW, max_bytes=4096, max_rows=9, max_chars=4000,
-                                              kind=live_state.ZosDatasetList)
+        late = _listed("QQ1.**", stopped, kind=live_state.ZosDatasetList, max_bytes=4096, max_rows=9, max_chars=4000)
         assert (late.shown_rows(), late.code, late.shortfall()) == (len(held), "time_cap", "time_limit")
         assert "when its time was over, after 9 lines" in late.body and "Only part of the list" in late.ledger_line()
     none = _names_from_bridge("QQ1.*.PARMLIB", [])
@@ -4173,8 +4188,8 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
     assert reply["result"]["isError"] is False
     assert [c for f in fakes for c in f.commands if c.startswith(("LIST", "RETR"))] == commands
     # A log the bridge cut to its first and last lines is a part of the log.
-    obs = live_state.read_named_job(_settings(), SimpleNamespace(call_tool=lambda *a, **k: reply["result"]),
-                                    "r", asked, "t", step=1)
+    obs = live_state.read_named(_settings(), SimpleNamespace(call_tool=lambda *a, **k: reply["result"]),
+                                "r", TOOLS[tool].kind, asked, "t", step=1)
     assert (obs.outcome, obs.shortfall()) == (
         ("truncated", "byte_limit") if "spool" in tool else ("complete", None))
 
@@ -4555,8 +4570,7 @@ def _listing_from_bridge(rows: tuple, **listing: object) -> live_state.ZosListin
 
     fields = {"form": "statistics", "rows": rows, "left_out": 0, "stopped": False, "lines_read": len(rows)}
     rendered = bridge._render_member_list(MemberListing(**{**fields, **listing}), _LIB, None, 4096)  # type: ignore[arg-type]
-    return live_state.listing_from_result(f"{_LIB}(*)", rendered, _NOW, max_bytes=262144, max_rows=50,
-                                          max_chars=4000)
+    return _listed(f"{_LIB}(*)", rendered, max_bytes=262144, max_rows=50, max_chars=4000)
 
 
 def test_a_listing_brings_text_only_with_a_member_row():
@@ -5563,11 +5577,7 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
         mcp = HttpZoweMCP(settings, client=TestClient(app, base_url="http://bridge"))
 
         async def read(asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
-            if asked.tool in _JOB_CATALOGUE:
-                return live_state.read_named_job(settings, mcp, "r", asked, tag, step=step)
-            if asked.tool == "member_list":
-                return live_state.list_named(settings, mcp, "r", asked, tag, step=step, max_rows=9, max_chars=999)
-            return live_state.read_named_dataset(settings, mcp, "r", asked, tag, step=step)
+            return live_state.read_named(settings, mcp, "r", TOOLS[asked.tool].kind, asked, tag, step=step, max_rows=9, max_chars=999)
 
         for n in range(before):
             await read(live_state.dataset_request({"dataset": f"SYS2.DATA.N{n}"}), 0, 1.0)
@@ -5580,7 +5590,8 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
     (off, codes_off), (on, codes_on) = await sessions(False), await sessions(True)
     assert codes_off == codes_on == {code}
     assert on <= off <= 1
-    assert (on == 0) or code not in tool_guidance.UNSENT[tool]
+    # By its number a job is refused after a logon with the same code, so that code is not in the table.
+    assert (on == 0) == (code in TOOLS[tool].unsent) or case == "a job by its name"
 
 
 async def test_a_name_in_a_text_of_the_agent_never_counts_as_named(monkeypatch: pytest.MonkeyPatch):

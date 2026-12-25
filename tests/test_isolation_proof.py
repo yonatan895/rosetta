@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.helpers_eval_local import free_port
 from tests.test_workspace_manifests import load_template, render
 
 REPO = Path(__file__).resolve().parents[1]
@@ -1029,12 +1031,7 @@ def test_controller_label_keys_are_dropped_and_others_kept(key: str) -> None:
 
 
 def test_probe_program_classifies_real_sockets(tmp_path: Path) -> None:
-    import socket
-
-    free = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]
-    *open_ports, closed_port = (s.getsockname()[1] for s in free)
-    for s in free:
-        s.close()
+    *open_ports, closed_port = (free_port() for _ in range(3))
     # The proof's own listener answers on every port, and again after a connection.
     listener = subprocess.Popen([sys.executable, "-I", "-c", proof.LISTENER_PROGRAM, *map(str, open_ports)])
     for _ in range(200):

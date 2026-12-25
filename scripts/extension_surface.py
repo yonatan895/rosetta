@@ -46,8 +46,8 @@ INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Ta
           RELEASE_NOTES, SNAPSHOT,
           # validate's allow-list of keys a site evaluation arm may set, shared with the night.
           Path("src/rosetta/eval/site_arms.py"),
-          # The rule and the table that models_file.py and limits_file.py check their files against.
-          Path("src/rosetta/levels.py"), Path("src/rosetta/limits.py"),
+          # The rule and the tables that models_file.py, limits_file.py and tunables.py read.
+          Path("src/rosetta/levels.py"), Path("src/rosetta/limits.py"), Path("src/rosetta/tool_names.py"),
           # The job library's rules for a jobs block, which systems_file.py checks its file against.
           Path("src/rosetta/zos_jobs/form.py"), Path("src/rosetta/zos_jobs/jobstatement.py"),
           # The deploy mapper runs the Splunk gateway's own rules for its file, which read this data file.

@@ -725,7 +725,7 @@ def _fetch_verified_passages(
     client: QdrantReader | None,
 ) -> dict[str, str]:
     if client is None or collection is None:
-        from rosetta.config import load_settings, qdrant_pool_limits
+        from rosetta.config import load_settings
 
         settings = load_settings()
         collection = collection or settings.qdrant_collection
@@ -734,14 +734,9 @@ def _fetch_verified_passages(
         except DatasetError:
             raise Refused("venue") from None
         if client is None:
-            from qdrant_client import QdrantClient
+            from rosetta.qdrant_clients import new_qdrant_client
 
-            client = QdrantClient(
-                url=settings.qdrant_url,
-                api_key=settings.qdrant_api_key,
-                timeout=settings.qdrant_timeout_s,
-                limits=qdrant_pool_limits(settings.qdrant_url),
-            )
+            client = new_qdrant_client(settings)
     else:
         try:
             require_rc_for_collection(collection)

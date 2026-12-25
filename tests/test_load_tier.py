@@ -11,7 +11,6 @@ import http.client
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -25,6 +24,8 @@ from urllib.parse import urlsplit
 
 import httpx2
 import pytest
+
+from tests.helpers_eval_local import free_port as _free_port
 
 pytestmark = pytest.mark.integration
 
@@ -73,12 +74,6 @@ def _env_float(name: str, default: float) -> float:
         return max(0.5, float(os.environ.get(name, str(default))))
     except ValueError:
         return default
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 # -- The chat stream reader of this tier and of tests/live_agent_probes.py ---------------------

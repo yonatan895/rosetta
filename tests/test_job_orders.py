@@ -16,6 +16,7 @@ from rosetta.agent import job_orders, reading_age
 from rosetta.agent.zowe_mcp import ALLOWLIST, ZoweMCPError, build_zowe_mcp
 from rosetta.config import new_http_client
 from rosetta.ports import ChatMessage
+from tests.helpers_eval_local import silent_port
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
@@ -91,7 +92,7 @@ def test_an_order_is_read_with_its_source_byte_for_byte(message, before, request
     (f"assemble this on SYST\n{TICKS}\n{CODE}\n{TICKS}\nThanks, Dana", (), ["SYST"], "looks like an order"),
     ("delete J1AA0001 on SYST\n\nThanks", (), ["SYST"], "looks like an order"),
     *[(text, [("assistant", PROGRAM)], ["SYST"], "looks like an order") for text in (
-        "assemble that on SYST\n\n  Thanks, Dana",
+        "Hi, assemble that now on system SYST",
         "assemble that on SYST\n\n - with the payroll macros\n - and show the listing",
         "What does Dana want here?\n\n    Hi, when the change is approved, please send:\n\nassemble this on SYST",
         "Do not send this before the review is done:\n\n    it is only an example\n\nassemble that on SYST")],
@@ -106,7 +107,7 @@ def test_what_an_order_lacks_is_asked_for_and_nothing_is_sent(message, before, s
 
 # None of these is an order of its writer in the newest message.
 NO_ORDERS = [
-    "How do I assemble this on a z/OS system?",
+    "Now I assemble this on SYSA and it fails. How do I assemble this on a z/OS system?",
     "> assemble this on SYSA",
     f"What does this mail mean?\n{TICKS}\nassemble that on SYSA\n{TICKS}",
     "My colleague wrote:\ndisassemble PAY01 of PAY.LOAD on SYSA\nWhat did they want?",
@@ -296,10 +297,11 @@ def test_a_connector_that_dies_with_an_order_gets_it_once(tools, site, monkeypat
     assert len(dying.requests) == 1
     dying.listener.shutdown(socket.SHUT_RDWR)
     dying.listener.close()
-    # Now nobody listens: that is known to have sent nothing.
-    with pytest.raises(ZoweMCPError) as gone:
-        app_mod.zowe_mcp.order_job("SYSA", {"action": "jobs"}, 5.0)
-    assert gone.value.code == "not_sent" and len(dying.requests) == 1
+    # Where nobody listens, it is known that nothing was sent.
+    with silent_port() as port, pytest.raises(ZoweMCPError) as gone:
+        site.config["connectors"][0]["url"] = f"http://127.0.0.1:{port}"
+        site.client(new_http_client(5.0, 3)).order_job("SYSA", {"action": "jobs"}, 5.0)
+    assert gone.value.code == "not_sent"
 
 
 @pytest.mark.parametrize("setting, value, says", [

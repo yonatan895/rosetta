@@ -28,7 +28,14 @@ from scripts.airgap import config_tool, model_config, operator_keys, presets, tu
 from rosetta import limits
 from rosetta.config import Settings
 from tests import helpers_helm
-from tests.helpers_airgap import make_bin_tree, run_main, system_path, write_stub
+from tests.helpers_airgap import (
+    CHECKED_FILES,
+    copy_repo_files,
+    make_bin_tree,
+    run_main,
+    system_path,
+    write_stub,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 CHART = REPO / "charts" / "rosetta"
@@ -901,12 +908,7 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
 
 
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):
-    for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/rosetta/values.schema.json",
-                     "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json",
-                     "scripts/airgap/models.schema.json", "models.yaml.example",
-                     "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md"):
-        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / relative, tmp_path / relative)
+    copy_repo_files(tmp_path, *CHECKED_FILES)
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     assert operator_keys.check_sync(tmp_path) == []
     operator_keys.write_generated(tmp_path)

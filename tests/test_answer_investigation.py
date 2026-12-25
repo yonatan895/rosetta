@@ -28,7 +28,7 @@ from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_read
 from rosetta.agent.answer_whole import WholeOutcome
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.earlier_reads import earlier_reads
-from rosetta.agent.gitlab_tool import GitLabObservation, failed
+from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.identifier_lookups import LookupOutcome
 from rosetta.agent.investigate import MODEL_CALLS_MAX, Report, run_investigation, start_of
 from rosetta.agent.investigation import (
@@ -425,7 +425,7 @@ def test_a_read_is_named_as_the_ledger_names_it_and_a_gitlab_read_only_once_text
         "earliest": "-24h", "latest": "now", "user": "SECRET1"}}, (logons,))
     for asked, observation in (
         (named, GitLabObservation("read_file", named.key, "complete", None, _AT, "x\ny")),
-        (other, failed(other, "not_found", _AT)),
+        (other, GitLabObservation.failed(other, "not_found", _AT)),
         (search, SplunkObservation(target=search.shown, outcome="complete", acquired_at=_AT, body="x", byte_count=1, days=0)),
     ):
         state.add_read(Planned(asked), observation, named_in=(1, Place(2)))
@@ -860,7 +860,8 @@ async def test_a_general_search_shows_no_value_and_its_refusal_reaches_the_next_
     name = asked.shown
     ran = await _investigate(
         _reply(causes=_CAUSES, reads=[{"tool": "splunk_explore", "args": ask}]), offers=offers,
-        texts={name: splunk_explore.failed(asked, "request_refused", _AT, "A range up to 1 hour may pass.")},
+        texts={name: replace(splunk_explore.ExploreObservation.failed(asked, "request_refused", _AT),
+                             note="A range up to 1 hour may pass.")},
         catalogue=("splunk_explore",), tool_research_splunk_url="http://gw", tool_research_splunk_secret="s" * 32,
         tool_research_splunk_paced_check=True, tool_research_deadline_s=600)
     assert "jobs: job ends." in ran.prompts[0] and "A range up to 1 hour may pass." in ran.prompts[1]

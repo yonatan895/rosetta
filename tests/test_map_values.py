@@ -3608,23 +3608,15 @@ def test_tool_research_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_
 
 
 def test_tool_research_mapper_catalogue_is_the_agents():
-    """The mapper's table, tools and their sources, is the agent's closed tool table."""
+    """The mapper's table, tools and their sources, is the agent's closed tool table, and its qualified list too."""
     from scripts.airgap import model_config
 
-    from rosetta.config import TOOL_RESEARCH_TOOL_NAMES, TOOL_RESEARCH_TOOL_SOURCES
+    from rosetta import config
 
-    assert dict(TOOL_RESEARCH_TOOL_SOURCES) == model_config.TOOL_RESEARCH_TOOL_SOURCES
-    assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
-    assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
-
-
-def test_tool_research_mapper_qualified_list_is_the_agents():
-    """The mapper's qualified list is the agent's (config.TOOL_RESEARCH_QUALIFIED_TOOLS)."""
-    from scripts.airgap import model_config
-
-    from rosetta.config import TOOL_RESEARCH_QUALIFIED_TOOLS
-
-    assert model_config.TOOL_RESEARCH_QUALIFIED_TOOLS == TOOL_RESEARCH_QUALIFIED_TOOLS
+    assert dict(config.TOOL_RESEARCH_TOOL_SOURCES) == model_config.TOOL_RESEARCH_TOOL_SOURCES
+    assert model_config.TOOL_RESEARCH_TOOLS == config.TOOL_RESEARCH_TOOL_NAMES
+    assert model_config.TOOL_RESEARCH_QUALIFIED_TOOLS == config.TOOL_RESEARCH_QUALIFIED_TOOLS
+    assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(config.TOOL_RESEARCH_TOOL_NAMES)} ")
 
 
 def test_tool_research_refuses_a_tool_without_qualification_scenarios(monkeypatch, tmp_path):

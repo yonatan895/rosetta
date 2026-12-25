@@ -1,91 +1,48 @@
 # Release verification
 
-Owner: this file owns the pre-transfer release gate. Deployment commands and
-signing contracts remain in [deploy.md](deploy.md) and
-[install_and_ops.md](install_and_ops.md#4-standard-deployment-architecture-air-gap-production--local-cluster-testing).
-Run shell blocks in order, stop on any nonzero exit, use a separate terminal for
-each foreground service and set `umask 077` in operator shells. Keep private
-state outside Git and the extracted candidate; save only sanitized evidence.
-Local addresses, certificates, model choices and resource overrides below belong
-to the rehearsal. Production receives its model endpoints and identities from the
-platform team.
+How to accept a published release before it may go to a site. Two lanes test the **same signed bundle**: the GitHub jobs, and
+this procedure on one workstation with a graphics card, a throwaway Kind cluster and two real models. For how to install, see
+[the operations guide](install_and_ops.md#4-standard-deployment-architecture-air-gap-production--local-cluster-testing).
+
+Sent here by a message about a `release trust anchor`? It is the public key that you received apart from the bundle: [where it
+goes](install_and_ops.md#42-transfer--automated-bootstrap).
 
 ## Gate
 
-Every published-main release must pass both lanes below against the **same
-original signed bundle** before its transfer into production. A
-missing, skipped or failed required check blocks transfer. The pipeline's
-`OPERATIONAL & ACCEPTED` banner alone does not pass this gate. Copy
-[the record template](release-record.md) outside Git for each candidate and
-initialize every result as `NOT RUN`.
+A missing, skipped or failed required check blocks the transfer. Copy [the record](release-record.md) to a place outside Git
+for each candidate, with every result `NOT RUN`. The line `OPERATIONAL & ACCEPTED` of the pipeline alone does not pass the
+gate.
 
-| Lane | Required real components and coverage |
-|---|---|
-| Required GitHub jobs | Fresh bootstrap of the published bundle, real application containers, registry, gateway/database and Kubernetes; deterministic computation and the gateway fault contracts (upstream, malformed, dimension, timeout, truncated stream, credentials); Open WebUI on through the operator `airgap:pipeline` with OpenShift and IdP stand-ins (`kind-openwebui-operator`): the 20 checks, the two-pass Pipe install, the K1 rollback, the [copy-out and restore](deploy.md#owui-copy-restore), and a [slow-model stand-in](openwebui-dev.md#slow-model) answering with its citation on the browser, API-chat and API-stream paths |
-| Disposable local Kind | The same product images and pipeline, both real GPU models behind the authenticated TLS gateway, Qdrant, ingest, OpenObserve, and Open WebUI on through the same operator stand-ins and scripts as `kind-openwebui-operator` (its 20 checks, two-pass Pipe, K1 rollback and copy-out/restore, [below](#openwebui-pass)) answered by the real models; citations, follow-up chat, all streams, lifecycle and recovery |
+| Lane | What it proves | What it does not prove |
+|---|---|---|
+| GitHub jobs | A fresh installation of the bundle with the real images, registry, gateway and Kubernetes; how the gateway's faults are handled; Open WebUI on, off and restored; answers of a slow model up to 240 seconds | Anything about real models: they are stand-ins |
+| This procedure | The same images and steps with both real models: citations, follow-up questions, streams, recovery, Open WebUI | Answer quality in general, capacity, more than one node |
+| [At the site, before go-live](install_and_ops.md#site-openshift-acceptance) | OpenShift: assigned identities, Routes, certificates, network policy, image pulls, the real sign-in | |
 
-**What each lane proves for Open WebUI.** The GitHub lane proves the wiring and the
-time limits of the user-facing path (router stand-in, allow-list proxy, Open WebUI,
-docs Pipe, agent, gateway) with stand-in models. Its paced stand-in sends a first
-token 150 s after the request and ends the stream at 240 s. No idle or total limit
-on that path cuts such an answer; the agent's 270 s request deadline is the binding
-limit ([inventory](openwebui-dev.md#slow-model)). It proves nothing about real
-model behavior or answer quality. The Kind lane runs the same scripts and checks
-with the real models answering. Each answer verdict records its measured seconds
-(`end_s`, `done_s`). An answer that ends later than 240 s is outside what CI
-proved, and its row fails. Neither lane exercises the browser's socket transport
-(the checks read the saved message), OpenShift's HAProxy router (the stand-in is
-nginx with the stored Route's timeout) or the site IdP. Site OpenShift acceptance
-covers those.
-
-**Not checked before transfer.** OpenShift-specific behavior (`restricted-v2`
-SCC admission and assigned identities, Route exposure, Service CA and
-reencrypt certificates, agent ingress and namespace egress NetworkPolicy and node image-pull
-isolation) has no local lane. It is verified on the site, after transfer and
-before go-live, by [site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance).
-A failure there blocks go-live and requires a new candidate. Kind evidence never
-stands in for those checks.
-
-Mock citations prove interfaces, not answer quality; the Kind lane uses real
-models. Site-specific production storage, identity, network policy and capacity
-acceptance remain separate. No laptop runner or new deployment framework is
-needed. A changed image or configuration requires a new candidate and new
-acceptance; never edit a signed bundle or repack separately per lane.
-[Extension-surface](adr/0009-gap-fork.md#9-extension-surface-open-question-2-decided)
-removals and renames need a [release note](release-notes.md).
+- **One bundle for all lanes.** Never edit or repack it. Another image or configuration is a new candidate and starts from
+  `NOT RUN`.
+- **Removing or renaming something that a [site may
+  extend](adr/0009-gap-fork.md#9-extension-surface-open-question-2-decided)** needs a [release note](release-notes.md).
+- **While you work:** run the blocks in order, stop at any nonzero exit code, keep each foreground service in its own
+  terminal, and set `umask 077`. Keep private files outside Git and outside the unpacked candidate. Addresses, certificates,
+  models and sizes below are for this rehearsal only, never for a site.
 
 ## 1. Host and pinned models
 
-| Component | Rehearsal configuration |
-|---|---|
-| Host | Linux or Windows plus Ubuntu 24.04 WSL, Docker with NVIDIA GPU support |
-| Python | CPython 3.14 GIL; repository lockfile |
-| Models | Gemma reasoning and Qwen embeddings; 4096-token windows, dimension 1024 |
-| Local serving | `LOCAL_RT_8GB` budget profile, reasoning first |
-| Reranking | Explicitly disabled for this rehearsal |
-| Registry / HTTPS gateway | Loopback listeners on 5443 / 8444; backend gateway on 4000 |
-| Tools | Repository-pinned Kind, kubectl and Helm clients |
-
-Verify `docker info` and `nvidia-smi`. Install Git, OpenSSL, a supported Python
-3.14 interpreter, Apache `htpasswd` and the repository's pinned deployment tools.
-On the connected clone run `sh scripts/tools/install-task.sh`, then
-`sh scripts/tools/run-task.sh dev:setup PY=python3.14` and
-`sh scripts/tools/run-task.sh artifacts:bm25`. Save model access tokens outside
-Git; gated model access must already be approved by the model publisher.
-Inventory existing clusters, volumes, corpus, collections and verified snapshot
-backups first; this lane creates a new cluster and must not reuse, delete or
-prune them.
+You need Linux, or Windows with Ubuntu 24.04 in WSL; Docker with access to an NVIDIA graphics card of 8 GB (`docker info` and
+`nvidia-smi` answer); Git, OpenSSL, Apache `htpasswd` and CPython 3.14. In the connected clone run
+`sh scripts/tools/install-task.sh`, then `sh scripts/tools/run-task.sh dev:setup PY=python3.14` and
+`sh scripts/tools/run-task.sh artifacts:bm25`. List the clusters, volumes and snapshots that are already there: this procedure
+makes a new cluster and must not touch them.
 
 <a id="pinned-models"></a>
-The measured model revisions are:
+**The models.** Get access to them from their publisher first, and keep the access token outside Git. Download exactly these
+revisions:
 
 | Served model ID | Revision |
 |---|---|
 | `google/gemma-4-E4B-it-qat-mobile-ct` | `3624117cf04528e099519f93839f0f0b7a18913d` |
 | `Qwen/Qwen3-Embedding-0.6B` | `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` |
-
-Download these exact revisions into the normal model cache on the connected
-host, after authenticating through the approved Hugging Face credential store:
 
 ```sh
 .venv/bin/python - <<'PY_MODELS'
@@ -98,10 +55,8 @@ for model, revision in (
 PY_MODELS
 ```
 
-Use immutable revision directories. A Hugging Face cache snapshot contains
-symlinks into its blob directory; mounting only that snapshot can leave broken
-links inside the container. On the same filesystem, create a separate view whose
-files are hardlinks to the resolved cached files:
+A snapshot in the model cache consists of links, which break inside a container. Make a folder of real files for each model on
+the same file system, and never edit them:
 
 ```sh
 # Set these to the already downloaded, verified revision and a new view directory.
@@ -121,11 +76,8 @@ for item in source.rglob('*'):
 PY
 ```
 
-Do not edit hardlinked files. Record hashes of weights, configuration and tokenizer
-files, the model revision, and the actual image digest. Use one view per model;
-set `REASONING_VIEW` and `EMBED_VIEW` to those absolute paths. In retained
-terminals, start reasoning first, wait for `http://127.0.0.1:8000/health`, then
-start embedding:
+Set `REASONING_VIEW` and `EMBED_VIEW` to the two folders. Start the reasoning model, wait until `http://127.0.0.1:8000/health`
+answers, then start the embedding model:
 
 ```sh
 sh scripts/tools/run-task.sh local:llm CONTAINER_NAME=rag-kind-reasoning \
@@ -139,19 +91,14 @@ sh scripts/tools/run-task.sh local:embed CONTAINER_NAME=rag-kind-embed \
   VLLM_IMAGE=vllm/vllm-openai@sha256:61fc8a896b0a4fbbbdc063bc4b0dbc25ce98e02b5050c24aeb7830ac02039b14
 ```
 
-Record actual startup flags and RAM/VRAM; budget estimates do not establish fit.
-Do not shorten either context window or change model IDs to make the test fit.
-Direct backend `/health` and `/tokenize` calls are serving diagnostics only.
-Agent and ingest requests always go through the real gateway.
+Record the hashes of the model files, the image digest, the start options and the memory used. When a model does not fit, do
+not shorten its window or exchange it: the check would test something else.
 
 <a id="gateway"></a>
 ## 2. Gateway
 
-Use [run_local_gateway.sh](../scripts/run_local_gateway.sh), which owns the pinned
-LiteLLM/PostgreSQL containers, database volume and generated configuration. Keep
-its handoff and startup log in a private directory: the startup output can contain
-credentials. Use a private PostgreSQL password on initial provisioning and reuse
-it with the same database volume.
+[`run_local_gateway.sh`](../scripts/run_local_gateway.sh) starts the pinned LiteLLM with its database. The keys are made once
+and used again at each restart; the log can contain them, so it stays in the private folder:
 
 ```sh
 umask 077
@@ -177,12 +124,8 @@ set +a
 sh scripts/tools/run-task.sh local:gateway:up > "$LOCAL_STATE/gateway.log" 2>&1
 ```
 
-The default backend URLs route through Docker's `host.docker.internal` to 8000
-and 8001. Specify `GATEWAY_REASONING_URL` / `GATEWAY_EMBED_URL` when that route
-differs. Preserve the same gateway name, PostgreSQL volume and keys across
-restarts; never set `GATEWAY_RESET_KEYS=1` during release verification.
-The gateway handoff enables reranking. Source it and then apply the rehearsal's
-explicit override in every consumer/probe shell:
+It expects the models on ports 8000 and 8001 of this host; otherwise set `GATEWAY_REASONING_URL` and `GATEWAY_EMBED_URL`.
+Never set `GATEWAY_RESET_KEYS=1` here. In every shell that calls a model:
 
 ```sh
 . "$GATEWAY_ENV_FILE"
@@ -190,25 +133,14 @@ export RERANK_ENABLED=false
 export DENSE_DIM=1024
 ```
 
-The local/CI reasoning provider uses the narrowly scoped
-[strict-finish adapter](../scripts/gateway/strict_finish.py). It rejects an
-inferred successful finish when the underlying provider never supplied a finish
-reason. It does not add an application dependency or install anything on the
-production model tier. The platform gateway needs equivalent failure behavior;
-its raw stream must still satisfy the application finish and `[DONE]` checks.
+This gateway reports an answer that ends without a finish reason as an error ([adapter](../scripts/gateway/strict_finish.py)).
+The platform's gateway must do that too, or a cut answer looks complete.
 
 <a id="tls-services"></a>
 ## 3. TLS registry and gateway front
 
-Create local TLS material in a protected directory. The CA must have critical
-`CA:TRUE` basic constraints and certificate-signing key usage. The server leaf
-covers `rag-kind.test`, `localhost` and `127.0.0.1`. Mount only the leaf
-certificate/key into the servers; never mount the CA private key. The complete
-gateway `ca-bundle.crt` includes the ordinary trust roots plus the local CA and
-is mounted through `GATEWAY_CA_CONFIGMAP` (key `ca-bundle.crt`); the deployment
-sets `SSL_CERT_FILE` for agent and ingest. Keep an independent wrong CA and a
-hostname absent from the leaf SAN for the negative checks. For a new local PKI
-(never overwrite an existing rehearsal identity):
+Make a certificate authority and one server certificate for this rehearsal. Never overwrite an existing one, and never give
+the authority's key to a container:
 
 ```sh
 umask 077
@@ -236,7 +168,7 @@ cat /etc/ssl/certs/ca-certificates.crt "$LOCAL_STATE/pki/ca.crt" \
 openssl verify -CAfile "$LOCAL_STATE/pki/ca.crt" "$LOCAL_STATE/pki/server.crt"
 ```
 
-Prompt for the registry password; do not put it in a shell argument or Git:
+Start the registry. `htpasswd` asks for a password; keep it out of the command line and of Git:
 
 ```sh
 export LOCAL_REGISTRY_USER=kind-loader
@@ -262,9 +194,8 @@ docker run -d --name rag-kind-registry --memory 256m \
   registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
 ```
 
-Create the gateway TLS front without shell expansion of Nginx variables. It joins
-the gateway's Docker network and resolves the gateway dynamically through Docker
-DNS, so recreating the gateway does not leave a stale upstream address:
+Put a TLS server in front of the gateway. The user id 1000 is the owner of these files on the host; change it in all places if
+yours differs:
 
 ```sh
 cat > "$LOCAL_STATE/nginx.conf" <<'EOF'
@@ -308,10 +239,7 @@ docker run -d --name rag-kind-gateway-tls --entrypoint nginx \
 docker exec rag-kind-gateway-tls nginx -t
 ```
 
-Here 1000 is the host owner's ID, not a pod identity; adjust ownership and tmpfs
-IDs together on a different installation. The proxy's long I/O ceiling does not
-extend the application's request deadlines. In the consumer shell, after
-sourcing the gateway handoff:
+Check it in a shell that has read the gateway file:
 
 ```sh
 export RERANK_ENABLED=false DENSE_DIM=1024
@@ -321,22 +249,17 @@ export SSL_CERT_FILE="$LOCAL_STATE/pki/ca-bundle.crt"
 .venv/bin/python scripts/probe_gateway.py --require-reasoning --stream
 ```
 
-Require anonymous `https://localhost:5443/v2/` to return 401 with the correct CA.
-Write the protected loader auth file `$LOCAL_STATE/registry-auth.json` (mode 0600)
-with `auths["rag-kind.test:5000"]` and `auths["rag-kind.test:5443"]`, each holding
-the base64-encoded `kind-loader:password` credential.
+`https://localhost:5443/v2/` must answer 401 without a login. Then write the login file `$LOCAL_STATE/registry-auth.json`
+(mode 0600) with `auths["rag-kind.test:5000"]` and `auths["rag-kind.test:5443"]`, each with the base64 text of
+`kind-loader:<password>`.
 
 <a id="kind-cluster"></a>
 ## 4. Disposable Kind cluster
 
-Use the checksum-pinned Kind, kubectl and Helm versions of the
-`kind-live-rehearsal` job in [the passing workflow](../.github/workflows/e2e.yml):
-Kind 0.32.0, kubectl 1.33.12, Helm 4.3.0 and node image
-`kindest/node:v1.33.12@sha256:3f5c8443c620245e4d355cfe09e96a91ead32ceaa569d3f1ca9edf0cb2fe2ff4`.
-The Open WebUI pass needs this node: its UID stand-in is a Kubernetes 1.33 alpha
-API (`kind-openwebui-operator` enables the same feature gate). Install them in a
-task-local `KIND_BIN`, leaving existing developer binaries alone, and verify
-their in-repository SHA256 values before invoking them:
+Use the versions of the `kind-live-rehearsal` job in [`e2e.yml`](../.github/workflows/e2e.yml), with its checksums: Kind
+0.32.0, kubectl 1.33.12, Helm 4.3.0 and the node image
+`kindest/node:v1.33.12@sha256:3f5c8443c620245e4d355cfe09e96a91ead32ceaa569d3f1ca9edf0cb2fe2ff4`. Another node version may lack
+the interface that the Open WebUI check needs. Put the programs into a folder of their own, `KIND_BIN`:
 
 ```sh
 umask 077
@@ -350,10 +273,7 @@ export PATH="$KIND_BIN:$PATH"
 export KC=kubectl
 ```
 
-Every Kind command uses this private kubeconfig; do not switch the user's default
-context. Attach the two TLS services to Kind's standard Docker network, preserving
-their existing connections. Create the `kind` network with Docker's bridge driver
-only if it does not already exist:
+Connect the two TLS services to Docker's network `kind`; create it with the bridge driver if it is not there:
 
 ```sh
 docker network inspect kind
@@ -362,12 +282,8 @@ docker network connect kind rag-kind-gateway-tls
 export KIND_GATEWAY_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' rag-kind-gateway-tls)"
 ```
 
-Use `INTERNAL_REGISTRY=rag-kind.test:5000`. The loader runs on Docker's `kind`
-network and reaches the registry's internal TLS port. The node resolves
-`rag-kind.test` through Docker DNS to the registry alias; application pods resolve
-the same hostname through CoreDNS to the **gateway** address on 8444. Test both
-DNS paths; sharing a hostname does not prove them. Set `KIND_ARTIFACT_ROOT` to the
-fresh extracted candidate directory and create a pinned Skopeo adapter:
+The name `rag-kind.test` means the registry for the node (port 5000), and the gateway for the pods (port 8444). Set
+`KIND_ARTIFACT_ROOT` to the freshly unpacked candidate, and make a `skopeo` that runs in a pinned image:
 
 ```sh
 export KIND_ARTIFACT_ROOT=/absolute/path/to/fresh-kind-candidate
@@ -393,11 +309,7 @@ chmod 700 "$KIND_BIN/skopeo"
 export REGISTRY_AUTH_FILE="$KIND_STATE/registry-auth.json"
 ```
 
-Keep `INSECURE_REGISTRY=false` and `SKOPEO_ARGS='--dest-cert-dir /certs'`. When a
-host path contains a colon, use Docker's `--mount type=bind,src=...,dst=...,readonly`
-instead of the colon-delimited `-v` form. Create the cluster with node trust for
-the registry and, as `kind-openwebui-operator` does, the alpha
-`MutatingAdmissionPolicy` API for the restricted-v2 UID stand-in:
+Create the cluster. Its node trusts the registry:
 
 ```sh
 mkdir -p "$KIND_STATE/node-trust/rag-kind.test:5000"
@@ -428,9 +340,8 @@ kubectl get nodes
 kubectl get storageclass standard
 ```
 
-Save CoreDNS's original configuration, then map the gateway hostname in this
-cluster only. The script refuses an existing hosts block for operator review
-instead of overwriting it:
+Let the pods find the gateway. The original DNS configuration is saved first, and the script stops when it already has a hosts
+block:
 
 ```sh
 kubectl -n kube-system get configmap coredns -o json > "$KIND_STATE/coredns-before.json"
@@ -452,17 +363,11 @@ kubectl -n kube-system rollout status deployment/coredns --timeout=180s
 <a id="deploy-candidate"></a>
 ## 5. Deploy the candidate
 
-Start from a green published-main bundle, its outer checksum and the
-independently trusted public signing key. Use the
-[trusted bootstrap](install_and_ops.md#42-transfer--automated-bootstrap) in a fresh
-directory and run deployment commands from its bootstrapped checkout; never
-repack from it. Record the original tar SHA256, full commit, archive/registry
-image identities, model revisions, configuration hashes and both lanes'
-evidence locations.
+Take the bundle of a green commit on `main`, its `.sha256` and the public key from another source. Unpack it with
+[`bootstrap.sh`](install_and_ops.md#42-transfer--automated-bootstrap) into a new folder, and run everything below from there.
+Record the bundle's sha256, the commit and the digests of the images.
 
-Create the namespace and file-based inputs from the gateway handoff without
-printing keys or passing them as command arguments. All four referenced key
-names must exist:
+Create the namespace and its Secrets from files, so that no key is printed or stands in a command:
 
 ```sh
 export IMAGE_SHA="$(git rev-parse HEAD)"
@@ -493,8 +398,7 @@ kubectl -n "$KIND_NAMESPACE" create secret generic rag-kind-gateway-keys \
 ```
 
 Tracing is on by default with the bundled OpenObserve, so create its
-credentials Secret too (`deploy.sh` checks its four keys and the password
-rule before any change). Values go through files in a private directory:
+credentials Secret too. Its values go through files in a private folder:
 
 ```sh
 OO="$KIND_STATE/openobserve-inputs"
@@ -513,13 +417,9 @@ kubectl -n "$KIND_NAMESPACE" create secret generic openobserve-credentials \
 ```
 
 <a id="openwebui-stand-ins"></a>
-Open WebUI runs with the same stand-ins and script as `kind-openwebui-operator`,
-from the bootstrapped checkout, with private state in `$OWUI_STATE`. The script
-touches only the named cluster. The chart renders `https://owui.localhost` with
-no port, so the router stand-in is forwarded on loopback port 443; ports 443 and
-5556 on 127.0.0.1 must be free. Record the current unprivileged-port floor, allow
-443 for the rehearsal, and copy the test IdP and router images into the node. The
-Open WebUI and proxy images arrive later from the bundle through `airgap:load`:
+Open WebUI gets a stand-in for the site's sign-in and router, from the script that the GitHub lane uses. Ports 443 and 5556 on
+127.0.0.1 must be free. This block saves the lowest port that an ordinary user may open, allows 443, and copies the test
+images into the node:
 
 ```sh
 export APP_NS="$KIND_NAMESPACE" OWUI_STATE="$KIND_STATE/owui-acceptance"
@@ -530,12 +430,8 @@ docker pull "$(sed -n 's/^SKOPEO_IMAGE=//p' scripts/openwebui/pins.txt)"
 SKOPEO_NATIVE=0 $OWUI images
 ```
 
-`SKOPEO_NATIVE=0` makes the script use its pinned Skopeo image with its own
-state mount, not the registry adapter above.
-
-No Route reaches the agent, in Kind or OpenShift (ADR-0018). Save the sizing files:
-Qdrant `$KIND_STATE/qdrant-sizing.yaml` (the volume group is a Kind-only override;
-OpenShift keeps project-assigned identities and must not receive this fixed ID):
+Write two files with small sizes. Both are only for Kind; OpenShift assigns its own ids. Qdrant,
+`$KIND_STATE/qdrant-sizing.yaml`:
 
 ```yaml
 replicaCount: 1
@@ -545,21 +441,14 @@ resources:
   limits: {cpu: "2", memory: 2Gi}
 ```
 
-and the ingest Job strategic merge patch `$KIND_STATE/ingest-sizing.json`:
+The ingest Job, `$KIND_STATE/ingest-sizing.json`:
 
 ```json
 {"spec":{"template":{"spec":{"containers":[{"name":"ingest","resources":{"requests":{"cpu":"500m","memory":"1Gi"},"limits":{"cpu":"2","memory":"2Gi"}}}]}}}}
 ```
 
-Create the env file. No key values go in it. It selects the one-node 1/1/1
-collection policy and pins a non-root id for the bundled OpenObserve (OpenShift
-assigns one). It also declares the 4096-token window the local reasoning model
-serves, with the `scripts/local_lane_budget.sh` pins the operator path carries (7
-of its 12): the application defaults assume a 262144 window, so without these keys every
-answer requests more output tokens than the server accepts and fails as 502. Its
-prompt-size pins have no operator path and are not needed, because serving packs
-prompts by token budget. Open WebUI stays on, its default; the next block adds
-its site keys for the test IdP:
+Write the settings. They hold no keys. One node means one shard and one copy, and the `LLM_` lines fit the small model's
+window of 4,096 tokens: without them every answer fails with 502:
 
 ```sh
 cat > "$KIND_STATE/airgap.env" <<EOF
@@ -602,35 +491,26 @@ export AIRGAP_ENV="$KIND_STATE/airgap.env"
 export SNEAKERNET_TRUSTED_PUB=/absolute/path/to/independently-trusted/signing.pub
 ```
 
-Every live stage below needs that anchor: outside dry-run, validate, load,
-deploy, ingest and retire-legacy refuse a checkout that is not a verified signed release
-([deploy §4](deploy.md#4-signing-and-provenance)). Never set the connected
-opt-out `AIRGAP_UNVERIFIED_CHECKOUT` for this gate, and never set the gap anchor
-`SNEAKERNET_GAP_TRUSTED_PUB`: this gate verifies an upstream release
-(`origin: upstream`), which only the upstream anchor may vouch for.
+Every stage needs the public key of the last line, and refuses a checkout that is not a verified release. For this gate never
+set `AIRGAP_UNVERIFIED_CHECKOUT` or `SNEAKERNET_GAP_TRUSTED_PUB`.
 
-Append the `OPENWEBUI_*` site keys the script prints for its test IdP (the
-`airgap.env.example` keys, as `kind-openwebui-operator` writes them):
+Append the `OPENWEBUI_*` site keys of the test sign-in:
 
 ```sh
 $OWUI site-env >> "$KIND_STATE/airgap.env"
 grep -qx 'OPENWEBUI_ENABLED=true' "$KIND_STATE/airgap.env"
 ```
 
-Then apply the OpenShift stand-ins (Route API, namespace service CA, serving
-certificate, restricted-v2 UID), the test IdP and the operator Secret, as site
-procedure step 2 ([deploy.md](deploy.md#docs-front-end)) does on OpenShift:
+Apply the stand-ins for OpenShift's Route, certificates and user ids, the test sign-in and its Secret ([what a site does
+here](deploy.md#docs-front-end)):
 
 ```sh
 export OWUI_WORKSPACE="$PWD"
 $OWUI prepare
 ```
 
-Run pipeline commands in a clean operator shell: environment values override
-`AIRGAP_ENV`, and the host gateway handoff sets localhost URLs and plaintext keys
-that must not override the pod URLs and Secret references. The two sizing
-overrides above are CI-rehearsal inputs, accepted only with `CI_REHEARSAL=1` in
-the process environment (this disposable lab only, never the air gap):
+Load the images in a clean operator shell. Values left from the gateway file would replace the addresses in the settings.
+`CI_REHEARSAL=1` allows the two size files; it is never for a site:
 
 ```sh
 unset LLM_BASE_URL EMBED_BASE_URL RERANK_BASE_URL CONTEXT_LLM_BASE_URL
@@ -641,7 +521,7 @@ sh scripts/tools/run-task.sh airgap:load
 ```
 
 <a id="synthetic-corpus"></a>
-Create the synthetic corpus with the **loaded candidate ingest image**:
+Make the test documents with the **loaded ingest image**. To run it again, delete only the Job and keep the volume:
 
 ```sh
 kubectl -n "$KIND_NAMESPACE" apply -f - <<EOF
@@ -689,9 +569,7 @@ kubectl -n "$KIND_NAMESPACE" wait --for=condition=complete job/rag-kind-corpus-g
 kubectl -n "$KIND_NAMESPACE" logs job/rag-kind-corpus-generator
 ```
 
-For a rerun delete only the generator Job, retaining the PVC. Before deploying
-the application, prove the gateway settings from a temporary pod using the
-loaded agent image and the same key/trust references:
+Before the deploy, test the gateway from a pod with the loaded agent image:
 
 ```sh
 kubectl -n "$KIND_NAMESPACE" apply -f - <<EOF
@@ -736,12 +614,9 @@ kubectl -n "$KIND_NAMESPACE" logs rag-kind-gateway-probe
 kubectl -n "$KIND_NAMESPACE" delete pod rag-kind-gateway-probe
 ```
 
-Then run the full pipeline and the application contracts. Run the gateway probe
-to completion before starting the contract client: with one active reasoning
-sequence an overlapping diagnostic can queue behind a long answer and hit its
-unchanged timeout. Retain such failures and rerun under single-user conditions;
-do not increase deadlines. The first pass verifies the Open WebUI Route and
-installs no Pipe yet (site step 3):
+Run the pipeline and the contract checks one after the other: the small model answers one request at a time, and a second one
+can time out. If that happens, run it again alone and keep the failed log; do not raise a time limit. This first pass installs
+no Docs entry in Open WebUI yet:
 
 ```sh
 set -o pipefail
@@ -755,19 +630,14 @@ kubectl -n "$KIND_NAMESPACE" exec -i deploy/rag-agent -- python3 - \
   < scripts/ci/application_contracts.py
 ```
 
-Save stage exit statuses. Empty search or skipped ingest/tracing is a failed
-release check even if the script exits successfully. Do not run the
-fault-injection helper against the real model deployment; CI supplies that
-coverage against the same bundle.
+An empty search, or a skipped ingest or tracing step, is a failed check even when the exit code is 0. Do not run the fault
+tests against the real models; GitHub runs them.
 
 <a id="openwebui-pass"></a>
 ### Open WebUI with the real models
 
-The steps and checks of `kind-openwebui-operator`, in its order, with the real
-models answering. `admin` serves the stored Route from the router stand-in, proves
-no Pipe exists yet, signs in as the IdP admin and adds its API key to the Secret
-as `admin-api-key` (site step 4). The second deploy installs the Pipe. `run`
-grants the model to the groups (site step 5) and runs the 20 checks:
+`admin` signs in as the administrator and stores its API key in the Secret. The second deploy then installs the Docs entry,
+and `run` gives the groups access and runs the checks:
 
 ```sh
 $OWUI admin
@@ -776,7 +646,7 @@ sh scripts/tools/run-task.sh airgap:deploy 2>&1 | tee "$OWUI_STATE/logs/deploy-s
 $OWUI run
 ```
 
-Rollback K1 by one flag, then the next ordinary use on the kept claim:
+Switch Open WebUI off with one setting, then on again; the chats must still be there:
 
 ```sh
 $OWUI record
@@ -791,9 +661,7 @@ $OWUI on
 ```
 
 <a id="openwebui-copy-restore-pass"></a>
-[Copy-out and restore](deploy.md#owui-copy-restore) as the operator runs them, with a deploy of
-the same release standing in for B; a chat written after the copy-out must be gone after the
-restore:
+[Copy out and restore](deploy.md#owui-copy-restore). A chat written after the copy must be gone after the restore:
 
 ```sh
 $OWUI record
@@ -807,48 +675,34 @@ sh scripts/tools/run-task.sh airgap:deploy 2>&1 | tee "$OWUI_STATE/logs/deploy-r
 $OWUI restored
 ```
 
-The copy holds the rehearsal's chat text: delete `$OWUI_STATE/owui-copy` once the results are
-recorded, and never attach it to the record.
-
-Each step prints its verdicts and keeps them in `$OWUI_STATE/logs/*.json` (ids,
-counts and seconds, never text, passwords or keys). Every verdict must be
-`"ok": true`. The CI-only `paced` phase is not run here: it needs the mock model's
-pacing. Nor are the CI lane's closing steps (`tools-prepare`, `tools-env`, `paced-tools`,
-[tool research under the slow model](openwebui-dev.md#slow-model-tools)): they need the mock
-model's scripted planning and the z/OS bridge's mock mode. The real models' timing is read
-from the answer verdicts instead (see [the gate](#gate)).
+Every verdict in `$OWUI_STATE/logs/*.json` must say `"ok": true`. `$OWUI_STATE/owui-copy` holds chat text: delete it when the
+results are recorded, and never attach it.
 
 <a id="kind-acceptance"></a>
 ## 6. Acceptance
 
 | Check | Required evidence |
 |---|---|
-| Images | Requested image refs and each running container's `imageID` match loaded release artifacts. Account for manifest-list/platform and archive/registry compression differences using [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). |
-| Storage writes | Bound PVCs, successful ingest scratch/data writes, Qdrant snapshot creation and OpenObserve span persistence. |
-| Pod replacement | Replace one Qdrant pod and one agent pod, recording old/new UIDs. PVC identity, exact point count, representative hit IDs/citations and health survive. Restart OpenObserve and verify an earlier trace remains queryable. |
-| Repeat deployment | Repeat `sh scripts/tools/run-task.sh airgap:pipeline` on the same bundle/env; require rollout, new ingest Job completion, unchanged synthetic point count/IDs, healthy search and tracing. |
-| Snapshot recovery | Snapshot only the synthetic collection, export and checksum it outside Git, restore into an isolated empty collection with the same Qdrant version and vector config, and verify exact count, sampled payload/point IDs and equivalent queries. Never commit snapshot bytes. |
-| Cited answer | Ask `What does IEA500I mean?`; verify the answer and non-inferred citation against the generated PDF, with no error/degraded response. A transport-only success is insufficient. |
-| Follow-up | A contextual follow-up completes coherently with a valid synthetic citation. Record the anchoring setting (`CHAT_FOLLOWUP_ANCHOR_ENABLED`); do not flip its default. |
-| Streams | `/v1/answer`: exactly one successful terminal `final`, no `error`. `/v1/chat` and `/v1/chat/completions`: successful finish chunk plus `[DONE]`, no error frame. |
-| Tracing | Search and answer/chat traces appear in OpenObserve with retrieval and reasoning children where applicable. |
-| TLS, credentials, long input | The controls below pass from both the agent and ingest images. |
-| Open WebUI (real models) | [The pass above](#openwebui-pass): `first-pass`, `checks` (20 verdicts), `record`, `rollback-off`, `rollback-on`, `copy-later` and `restored` all `ok`, and `copy-out` and `restore` exit 0. No answer verdict has `end_s` or `done_s` above 240 s, the end of the CI envelope. |
+| Images | The `imageID` of each running container is that of the bundle ([how to compare](deploy.md#image-identity-across-archive-and-registry-formats)) |
+| Storage writes | Bound volumes; ingest writes; a Qdrant snapshot; traces kept by OpenObserve |
+| Pod replacement | After one Qdrant pod and one agent pod are replaced: same volumes, same number of points, same hits and citations. After a restart of OpenObserve an earlier trace is still found |
+| Repeated deploy | `airgap:pipeline` again with the same bundle and settings: rollout, a new ingest Job, the same points, search and tracing work |
+| Snapshot recovery | A snapshot of the test collection only, with its checksum, restored into an empty collection: same count, ids and answers to the same searches. Never commit it |
+| Cited answer | `What does IEA500I mean?` gives an answer whose citation is in the test document, with no error and not degraded |
+| Follow-up | A question that needs the previous one gets a fitting answer with a valid citation. Record `CHAT_FOLLOWUP_ANCHOR_ENABLED`; do not change it |
+| Streams | `/v1/answer`: exactly one `final`, no `error`. `/v1/chat` and `/v1/chat/completions`: a finish chunk, then `[DONE]` |
+| Tracing | Search, answer and chat appear in OpenObserve, with the steps for retrieval and reasoning |
+| TLS, keys, long input | [The controls below](#tls-and-long-input-controls) pass in the agent image and the ingest image |
+| Open WebUI | `first-pass`, `checks`, `record`, `rollback-off`, `rollback-on`, `copy-later` and `restored` are all `ok`; `copy-out` and `restore` exit 0. No answer has `end_s` or `done_s` above 240 seconds: GitHub proved the path only up to there |
 
-For persistence and redeployment run
-`sh scripts/ci/check_lifecycle.sh "$KIND_NAMESPACE"` and then the pipeline again,
-comparing point IDs/counts, credential fingerprints, PVC identities and old-trace
-recovery. Access the agent privately with
+For the replaced pods run `sh scripts/ci/check_lifecycle.sh "$KIND_NAMESPACE"`, then the pipeline again. Reach the agent with
 `kubectl -n "$KIND_NAMESPACE" port-forward svc/rag-agent 8080:8080`.
 
 <a id="tls-and-long-input-controls"></a>
 ### TLS, credential and long-input controls
 
-This check uses the actual application's Settings, Secret-backed key and CA mount.
-It launches a fresh client process per CA choice so trust cannot be retained from
-the positive case. The wrong-CA case uses the image's system trust bundle, which
-does not contain the lane CA; the agent and ingest containers do not mount a service-account CA. The diagnostic timeout is 10 seconds; it does not change
-application request deadlines. Run it while the interactive client is idle:
+This runs with the agent's own settings, key and certificate. The right key gives 200, no key or a wrong one 401, and a wrong
+authority or host name no connection:
 
 ```sh
 export TEST_NAMESPACE="$KIND_NAMESPACE"
@@ -887,16 +741,11 @@ print(json.dumps({'cases':rows,'passed':True}))
 PY_TLS
 ```
 
-Require correct CA/key to return 200, missing/wrong key 401, and both certificate
-controls to fail TLS. For ingest, clone the rendered ingest Job into a uniquely
-named diagnostic Job, preserving its image, environment, CA/Secret references and
-volume/security settings, and replace only its command with the same Python
-diagnostic. Remove server-generated metadata/selectors, set `backoffLimit: 0`,
-wait for completion, retain logs and imageID, then delete only that Job.
+For the ingest image, copy the rendered ingest Job under another name, with its image, settings, Secrets and volumes, and
+exchange only the command for the same Python text. Remove the fields that the server adds, set `backoffLimit: 0`, keep the
+log and the `imageID`, and delete that Job.
 
-For the pinned Qwen tokenizer, the following original input measured 3994 tokens.
-Check the actual count at the backend's diagnostic `/tokenize` route before
-posting the embedding through the application pod's authenticated gateway:
+An input just under the window of 4,096 tokens must be embedded:
 
 ```sh
 python3 - <<'PY_LONG'
@@ -928,17 +777,11 @@ print('token_count=', tokens)
 PY_LONG
 ```
 
-This input is synthetic. Representative RAG prompts and explicit citations are
-checked separately by `application_contracts.py`. The
-production gateway uses its owner's model/tokenizer and dimension; do not
-copy these local constants into production settings.
-
 <a id="promotion"></a>
 ## 7. Cleanup and promotion
 
-After recording results, stop the private port-forward and export only the
-synthetic recovery evidence the record needs. Remove only the disposable
-cluster and its two added network connections:
+Stop the port-forward, and keep only the evidence that the record needs. Remove this cluster and its two network connections.
+The registry, the models, the certificates and the gateway's keys stay for the next rehearsal:
 
 ```sh
 "$KIND_BIN/kind" delete cluster --name "$KIND_NAME" --kubeconfig "$KUBECONFIG"
@@ -947,26 +790,11 @@ docker network disconnect kind rag-kind-gateway-tls
 sudo sysctl -w net.ipv4.ip_unprivileged_port_start="$(cat "$KIND_STATE/unprivileged-port-start.before")"
 ```
 
-The TLS services keep their original connections and loopback ports, and the
-registry, model files, TLS material and gateway key store remain for the next
-rehearsal. Never delete another cluster or prune its volumes.
+The release may be transferred when every required row of [the record](release-record.md) is `PASS`, the evidence belongs to
+this bundle, and a named operator has signed. No script reads the record: this gate is kept by people. Transfer **exactly the
+tested tarball and its checksum**, with the record. If a [dev kit](release-record.md#sign-off-and-handoff) goes along, publish
+its line of the record first.
 
-Promotion requires every required row in [the release record](release-record.md)
-to be `PASS`, evidence attributable to this bundle, and named operator sign-off.
-`NOT RUN`, `BLOCKED`, `FAIL`, missing artifacts or stale results prohibit
-transfer. This is an operator-enforced gate; the pack/load scripts do not read the
-record. Transfer **the identical tested tarball and checksum**, plus its record,
-through the approved channel. Do not rebuild, repack, edit or substitute an image.
-A release that ships a dev kit publishes the record's dev-kit line with the
-record before the kit is transferred
-([record template](release-record.md#sign-off-and-handoff)).
-Recheck the checksum on arrival, then use the bootstrap, validation,
-deployment pipeline, [site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance)
-and production acceptance commands. A bundle or security/configuration fix
-requires a new candidate and a fresh gate.
-
-Before claiming production compatibility, obtain the OpenShift
-version, storage driver/topology, SCC/RBAC policy, identity integration, registry
-trust and network restrictions, and record each difference with its acceptance
-owner. Local success establishes neither production capacity nor multi-node
-resilience, enterprise identity behavior or general answer quality.
+After arrival check the checksum again, then follow [the
+installation](install_and_ops.md#4-standard-deployment-architecture-air-gap-production--local-cluster-testing) up to the
+[acceptance at the site](install_and_ops.md#site-openshift-acceptance).

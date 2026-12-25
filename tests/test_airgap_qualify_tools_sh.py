@@ -66,7 +66,7 @@ def test_it_passes_every_qualified_tool_through_once_and_its_usage_names_each(tr
 
 @pytest.mark.parametrize("args", [["--tools", "dataset_read;id"], ["--tools", "read_file,read_file"],
                                   ["--tools", "splunk_search,splunk_search"], ["--tools", "read_file,"],
-                                  ["--tools", "zos_read"], ["--repeats", "0"], ["--rows"]])
+                                  ["--tools", "job_log"], ["--repeats", "0"], ["--rows"]])
 def test_an_argument_outside_its_grammar_is_refused_before_any_cluster_call(tree, args):
     result = _run(tree, *args)
     assert result.returncode == 2 and result.stderr.startswith("FAIL: ")
