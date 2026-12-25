@@ -101,11 +101,11 @@
    What the system says against a statement, before the job or at a step, is a finding with the program's own line. A data set that is
    not there is such a case.
 
-   In CLIST (proposed 2026-12-25) `IKJEFT01` runs a program, because the other forms of batch TSO/E do not give its return code. TSO/E goes on
-   behind most of what it does not take, and a faulty program can end with 0. So its messages are read, by their numbers, and no test passes
-   with one on an unknown command or a fault in a statement. The finding has the program's line. What a program hides or catches itself is not
-   seen: then only its results count. The job asks for the numbers, which a new user does not get, and the self-test tries a fault. Refused
-   before a job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`.
+   In CLIST (proposed 2026-12-25) `IKJEFT01` runs a program: other forms of batch TSO/E hide its return code. TSO/E goes on behind most of
+   what it does not take, and a faulty program can end with 0. So its messages are read, by their numbers: no test passes with one on an
+   unknown command or a faulty statement. The job asks for the numbers, and the self-test tries a fault. What a program hides is not
+   seen. A line of its own that begins with such a number looks like a message and fails the test too: the finding says so. Refused before a
+   job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`, such a `WRITE`.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
    configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
@@ -225,6 +225,8 @@ made earlier in the same job; the return code of `IKJEFT1B` after a syntax error
 file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
 writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the list of a job's statements and the
 messages on them, which the tests take from IBM's books; and the points that ADR-0027 names.
+
+Nor do they show whether `STMT n` in a message of TSO/E counts the lines of a CLIST, as a finding takes it, or its statements.
 
 ## Rejected
 
