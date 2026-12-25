@@ -92,7 +92,8 @@
     when neither is left or the job is known to have ended. Only paths of ids in the store are deleted. A task at work touches only what
     its own runs left. What ended tasks left is looked after between tasks, each minute while a job may still go on, and by the daily
     cleaning. On the spool the job's output is deleted too, but not that of a run that is "not known" or whose program was not started:
-    its log can say why.
+    its log can say why. That is tried once: an output whose deletion is refused, or during which the connection breaks, stays until JES
+    deletes it by its own rules.
 12. **Nothing that one task leaves or does changes another one:** not what is told of it, not how it goes on, not whether it may start.
     There are two exceptions and one wait.
     - The first exception: data sets whose deletion was tried after their run had ended, and failed. When 5 tasks have left such, no new one
@@ -201,5 +202,5 @@ books; and the points that ADR-0027 names.
 - **Decision.** Programs go over the connection of the entry's [jobs](0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf). The loop, the store and both proofs stay as they are. z/OSMF
   states return codes too, but the proof reads the job's log anyway, so it has none of its own. A run whose job number did not come is looked for by name and id, and a lost answer then ends no program.
 - **What this changes.** Decision 16, "a system with one session cannot have this": over z/OSMF a run that is waited for holds no session.
-- **Never tried,** because only a real z/OSMF can show it: that each file is listed under the step that wrote it, also after a restart; how soon a new job is listed (it is looked for during 30 seconds);
+- **Never tried,** because only a real z/OSMF can show it: that each file is listed under the step that wrote it and the step of its procedure, also after a restart; how soon a new job is listed (it is looked for during 30 seconds);
   that a logon renewed during a run goes unnoticed; and what a look every 2 seconds for up to 30 minutes costs that server. Where one is otherwise, a run ends as "not known" and never as passed.
