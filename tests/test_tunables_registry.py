@@ -845,7 +845,7 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
     # Every stage, the ones that read no tunable included: none runs without the key. A stage is a script
     # that sources common.sh, so one that loses the check is still run here.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
-                    if re.search(r'^\. .*/common\.sh"$', path.read_text(encoding="utf-8"), re.M))
+                    if re.search(r'^\. .*/common\.sh"$', path.read_text(encoding="utf-8"), re.MULTILINE))
     stages.remove("config.sh")  # asked above
     stages.remove("auto_deploy.sh")  # it stops at its missing mark before any setting is read
     assert {"validate.sh", "deploy.sh", "ingest.sh", "generations.sh", "pipeline.sh", "smoke.sh", "pack.sh",
