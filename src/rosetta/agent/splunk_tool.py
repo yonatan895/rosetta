@@ -39,12 +39,11 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
-    Read,
     Shortfall,
+    SourceRead,
     SourceResult,
     gateway_body,
     screened,
-    stated,
     utc_now,
 )
 
@@ -612,7 +611,7 @@ def template_named(name: object, offers: Sequence[SplunkOffer]) -> SmfOffer | Si
     return next((o for o in offers if isinstance(o, (SmfOffer, SiteOffer)) and o.name == name), None)
 
 
-def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> Read | None:
+def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> SourceRead | None:
     """The search of an offered template with exactly its parameters (`admits`), None for anything else.
     Nothing is trimmed, case-folded or repaired. Of a site template's search only the name and the window
     are shown, never a parameter value (ADR-0017 S13)."""
@@ -621,11 +620,11 @@ def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_:
         return None
     sent = {name: given[name] for name in offer.order if name in given}
     words = [offer.name, *(f"{name}={value}" for name, value in sent.items())]
-    return Read(TOOL, " ".join(words), {"template": offer.name, "parameters": sent},
+    return SourceRead(TOOL, " ".join(words), {"template": offer.name, "parameters": sent},
                 " ".join(words[:3] if isinstance(offer, SiteOffer) else words))
 
 
-def audit_name(read: Read) -> str:
+def audit_name(read: SourceRead) -> str:
     """The audit line's name of a search: an SMF template's name, a site template's name and
     window (ADR-0017 S13), what is shown of a general search."""
     smf = read.tool == TOOL and "earliest" not in read.sent["parameters"]
@@ -660,6 +659,14 @@ class SplunkObservation(SourceResult):
     counted: bool = False
     # An SMF search whose rows carry a job number.
     numbered: bool = False
+
+    @staticmethod
+    def _asked(read: SourceRead) -> dict[str, Any]:
+        """Its name and its window: an SMF template's days, or in words a site template's own."""
+        given = read.sent["parameters"]
+        if "earliest" in given:
+            return {"target": read.shown, "days": 0, "window": f"the window from {given['earliest']} to {given['latest']}"}
+        return {"target": read.shown, "days": given["days"]}
 
     @property
     def stated_window(self) -> str:
@@ -767,32 +774,9 @@ class SplunkObservation(SourceResult):
         }
 
 
-def _window(read: Read) -> tuple[int, str | None]:
-    """The window of a template's search, as an observation states it: an SMF template's days, or in words a
-    site template's own."""
-    given = read.sent["parameters"]
-    if "earliest" in given:
-        return 0, f"the window from {given['earliest']} to {given['latest']}"
-    return given["days"], None
-
-
-def failed(read: Read, code: str, acquired_at: str | None = None) -> SplunkObservation:
-    """The observation of a search that brought no rows: its fixed outcome for `code`."""
-    outcome, known = stated(_OUTCOMES, code)
-    days, window = _window(read)
-    return SplunkObservation(read.shown, days, outcome, known, acquired_at, window=window)
-
-
 def window_text(days: int) -> str:
     """The stated window of a search: the last N days, or the last day."""
     return "the last day" if days == 1 else f"the last {days} days"
-
-
-def cut_short(read: Read) -> SplunkObservation:
-    """A search the stage stopped waiting for: `unavailable` (`timeout`), no rows."""
-    from rosetta.agent import splunk_explore
-
-    return (failed if read.tool == TOOL else splunk_explore.failed)(read, "timeout")
 
 
 def kept_rows(rows: Sequence[object]) -> list[str]:
@@ -810,31 +794,30 @@ def kept_rows(rows: Sequence[object]) -> list[str]:
 
 
 def observation_from_result(
-    read: Read, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
+    read: SourceRead, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
     """The observation of one gateway answer: its framed rows, capped at MAX_ROWS and MAX_BYTES,
     `truncated` when the gateway or the agent cut them or the search reached its row cap. Of a site
     template's search `lag_s` is its operator's declared lag when its window can end inside it, and
     `counted` whether it is a counting template's."""
-    acquired = utc_now()
-    days, window = _window(read)
+    acquired, asked = utc_now(), SplunkObservation._asked(read)
     body, after = gateway_body(result) or ({}, "")
-    rows = body.get("rows")
+    rows, window = body.get("rows"), asked.get("window")
     if not isinstance(rows, list):
-        return failed(read, "upstream_error", acquired)
+        return SplunkObservation.failed(read, "upstream_error", acquired)
     capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
     step_ends = None if rows else next((code for code, line in STEP_ENDS_LINES.items() if after.endswith(line)), None)
     lines = kept_rows(rows)
     cut = capped or len(lines) < len(rows)
     if not rows:
-        shown = f"No rows: not seen in the window ({window or window_text(days)})."
+        shown = f"No rows: not seen in the window ({window or window_text(asked['days'])})."
         shown += f" {STEP_ENDS_LINES[step_ends]}" if step_ends else ""
     else:
         shown = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])])
     return SplunkObservation(
-        target=read.shown, days=days, outcome="truncated" if cut else "complete",
+        **asked, outcome="truncated" if cut else "complete",
         code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
-        window=window, lag_s=lag_s, counted=counted,
+        lag_s=lag_s, counted=counted,
         numbered=window is None and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )

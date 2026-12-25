@@ -815,18 +815,12 @@ def serving_generation(client, settings):
 
 def evaluate(golden: list[GoldenEntry], settings) -> dict:
     import httpx2
-    from qdrant_client import QdrantClient
 
-    from rosetta.config import qdrant_pool_limits
     from rosetta.ingest.embed import build_embedder
+    from rosetta.qdrant_clients import new_qdrant_client
     from rosetta.retrieve.query import search as retrieve_search
 
-    client = QdrantClient(
-        url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key,
-        timeout=settings.qdrant_timeout_s,
-        limits=qdrant_pool_limits(settings.qdrant_url),
-    )
+    client = new_qdrant_client(settings)
     embedder = build_embedder(settings)
     # A servable generation is measured through its validated physical name, as serving
     # binds; any other outcome yields trend numbers a gate or baseline never accepts.

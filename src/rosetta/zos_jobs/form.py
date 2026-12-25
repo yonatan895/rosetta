@@ -13,8 +13,8 @@ from collections.abc import Sequence
 MVS_QUALIFIER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
 MVS_MEMBER = r"[A-Z#$@][A-Z0-9#$@]{0,7}"
 MVS_DSN_MAX = 44
-# What stands behind the prefix: a day, a job id and a kind, or the job's number, .D26357.J7K2QHMN.JOB04711.
-_NAME_TAIL = len(".D26357.J7K2QHMN.JOB04711")
+# What stands behind the prefix: a day, a job id and a kind, or the job's number, .D26357.J7KAQHMN.JOB04711.
+_NAME_TAIL = len(".D26357.J7KAQHMN.JOB04711")
 PREFIX_MAX = MVS_DSN_MAX - _NAME_TAIL
 _DSN_RE = re.compile(rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+")
 _VOLUME_RE = re.compile(r"[A-Z0-9#$@]{1,6}")

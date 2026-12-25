@@ -3,6 +3,7 @@ The agent, the connector and its FTP session run for real against the stand-in s
 
 from __future__ import annotations
 
+import contextlib
 import json
 import socket
 import threading
@@ -15,6 +16,7 @@ from rosetta.agent import job_orders, reading_age
 from rosetta.agent.zowe_mcp import ALLOWLIST, ZoweMCPError, build_zowe_mcp
 from rosetta.config import new_http_client
 from rosetta.ports import ChatMessage
+from tests.helpers_eval_local import silent_port
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
@@ -117,14 +119,14 @@ NO_ORDERS = [
 
 
 class Site:
-    """An agent with two connectors that run jobs, SYSA for the group builders and SYSB for others. The one of SYSA is real."""
+    """An agent with two connectors. SYSA runs jobs for the group builders and SYSB for others, if `runs` names them. The one of SYSA is real."""
 
-    def __init__(self, monkeypatch, tmp_path, jobs=True):
+    def __init__(self, monkeypatch, tmp_path, runs=("SYSA", "SYSB")):
         self.system, self.sent = Zos(), []
         self.bridge, _ = connector(self.system, tmp_path)
         self.config = {"default": "SYSA", "connectors": [
             {"id": name[-1].lower(), "url": f"http://{name.lower()}", "systems": [name], "groups": ["readers"], "hints": []}
-            | ({"jobs": {"system": name, "groups": [group]}} if jobs else {}) for name, group in (("SYSA", "builders"), ("SYSB", "others"))]}
+            | ({"jobs": {"system": name, "groups": [group]}} if name in runs else {}) for name, group in (("SYSA", "builders"), ("SYSB", "others"))]}
         for one in "AB":
             monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{one}", "t" * 32)
         monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(self.config))
@@ -151,6 +153,15 @@ def site(tools, monkeypatch, tmp_path):  # noqa: F811
 
 def frames_of(response):
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+
+
+def turn(tools, groups, payload):  # noqa: F811
+    """The answer and every prompt of a turn whose planner asks for a job, then for a data set."""
+    tools.plan(*[json.dumps({"tool": "jobs", "args": {"action": "assemble", "source": " END", "system": "SYSA"}}), _tool_ask("A.B"),
+                 '{"done": true}'] * 9)
+    response, prompts = _post_as(tools, groups, payload)
+    tools.unplanned.clear()
+    return _shown(response, True)[0], prompts
 
 
 def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(tools, site, monkeypatch):  # noqa: F811
@@ -193,15 +204,18 @@ def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(t
     (["others"], "SYSA is not a system on which you may run jobs", None), (["builders"], job_orders.NOT_OPEN, "another-secret_" + "5" * 30),
 ], ids=["may-read-only", "no-statement", "of-another-system", "not-from-the-pipe"])
 def test_only_the_jobs_permission_of_that_system_orders_reads_or_deletes(tools, site, monkeypatch, caplog, groups, says, secret):  # noqa: F811
+    """Without the permission on any system a message with an id is a question like any other."""
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", secret or app_mod.settings.zowe_mcp_pipe_secret)
-    for message in ("disassemble M of A.LOAD on SYSA", "result of J1AA0001 on SYSA", "delete J1AA0001 on SYSA"):
+    somewhere = groups == ["others"]
+    for message, reads in (("disassemble M of A.LOAD on SYSA", says), ("result of J1AA0001 on SYSA", says if somewhere else None),
+                           ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None)):
         with caplog.at_level("INFO"):
             response, prompts = _post_as(tools, groups, _chat_payload(message))
-        assert says in _shown(response, True)[0] and prompts == []
+        assert (reads in _shown(response, True)[0] and prompts == []) if reads else prompts
     assert site.sent == [] and site.system.logons == 0
     refused = [json.loads(r.getMessage()) for r in caplog.records if '"zos_jobs"' in r.getMessage()]
     assert [(one["outcome"], one["reason"]) for one in refused] == [
-        ("refused", "not_from_the_pipe" if secret else "no_groups" if groups is None else "not_in_group")] * (0 if groups == ["others"] else 3)
+        ("refused", "not_from_the_pipe" if secret else "no_groups" if groups is None else "not_in_group")] * (not somewhere)
 
 
 @pytest.mark.parametrize("message", NO_ORDERS)
@@ -209,22 +223,36 @@ def test_only_the_users_newest_message_orders_a_job_and_every_other_turn_is_as_w
     """An order stands in an earlier message, in the answer before, and in what the planner writes: none of them is one."""
     order = "disassemble PAY01 of PAY.LOAD on SYSA"
     payload = _chat_payload(message, history=[{"role": "user", "content": order}, {"role": "assistant", "content": order}], level="medium")
-
-    def turn():
-        plans = [json.dumps({"tool": "jobs", "args": {"action": "assemble", "source": " END", "system": "SYSA"}}), _tool_ask("A.B"),
-                 '{"done": true}'] * 9
-        tools.plan(*plans)
-        response, prompts = _post_as(tools, ["builders", "readers"], payload)
-        tools.unplanned.clear()
-        return _shown(response, True)[0], prompts
-
-    with_jobs = turn()
+    with_jobs = turn(tools, ["builders", "readers"], payload)
     assert site.sent == [] and site.system.jobs == [] and "jobs" not in ALLOWLIST
-    plain = Site(monkeypatch, tmp_path / "plain", jobs=False)
+    plain = Site(monkeypatch, tmp_path / "plain", runs=())
     try:
-        assert with_jobs == turn()
+        assert with_jobs == turn(tools, ["builders", "readers"], payload)
     finally:
         plain.system.close()
+
+
+@pytest.mark.parametrize("groups", [["readers"], ["readers", "builders", "others"]], ids=["may-read-only", "may-run-jobs"])
+@pytest.mark.parametrize("message, here, elsewhere", [
+    *[(name, None, None) for name in ("log of JOBTEST1 on SYSA", "messages for JOBDAILY on SYSA", "source of JCLTEST1", "results of JOBDAILY",
+                                      "delete JOBTEST1")],
+    ("log of J1AA0001 on SYSA", "Nothing is kept on SYSA under this id.", "SYSA is not a system on which you may run jobs"),
+])
+def test_the_name_of_a_job_is_no_id_and_an_id_is_one_only_for_who_may_run_jobs(
+        tools, monkeypatch, tmp_path, message, here, elsewhere, groups):  # noqa: F811
+    """The turn where SYSA runs jobs, and where only another system does, against the turn where none does."""
+    def where(*runs):
+        made = Site(monkeypatch, tmp_path, runs)
+        with contextlib.closing(made.system):
+            return *turn(tools, groups, _chat_payload(message, level="medium")), made.sent
+
+    nowhere = where()
+    for runs, says in (("SYSA", here), ("SYSB", elsewhere)):
+        text, prompts, sent = where(runs)
+        if says and "builders" in groups:
+            assert says in text and prompts == [] and len(sent) == ("kept" in says)
+        else:
+            assert (text, prompts, sent) == nowhere
 
 
 # --- Sent once -------------------------------------------------------------------------------------
@@ -269,10 +297,11 @@ def test_a_connector_that_dies_with_an_order_gets_it_once(tools, site, monkeypat
     assert len(dying.requests) == 1
     dying.listener.shutdown(socket.SHUT_RDWR)
     dying.listener.close()
-    # Now nobody listens: that is known to have sent nothing.
-    with pytest.raises(ZoweMCPError) as gone:
-        app_mod.zowe_mcp.order_job("SYSA", {"action": "jobs"}, 5.0)
-    assert gone.value.code == "not_sent" and len(dying.requests) == 1
+    # Where nobody listens, it is known that nothing was sent.
+    with silent_port() as port, pytest.raises(ZoweMCPError) as gone:
+        site.config["connectors"][0]["url"] = f"http://127.0.0.1:{port}"
+        site.client(new_http_client(5.0, 3)).order_job("SYSA", {"action": "jobs"}, 5.0)
+    assert gone.value.code == "not_sent"
 
 
 @pytest.mark.parametrize("setting, value, says", [

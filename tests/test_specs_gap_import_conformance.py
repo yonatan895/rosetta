@@ -7,6 +7,7 @@ each, in a copy of the script, and must fail on a named event."""
 
 from __future__ import annotations
 
+import copy
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,58 +15,48 @@ from pathlib import Path
 import pytest
 
 import tests.test_gap_import_release as harness
-from tests.helpers_airgap import gen_sign_keypair
+from tests.helpers_airgap import copy_repo_files
 from tests.specs.gap_import import APPLIES, CONFLICTS, EMPTY, ON_RELEASE, OWN_CONFLICT, Config
-from tests.specs.gap_import_conformance import Conformance, Disagreement, Patch, Projector, Recorder
+from tests.specs.gap_import_conformance import (
+    Conformance,
+    Disagreement,
+    Patch,
+    Projector,
+    Recorder,
+    parse,
+)
 from tests.test_gap_import_release import World, with_line
 
 PATCHES = (Patch(41, "README.md", "gap 41"), Patch(42, "src/app.py", "gap 42"), Patch(43, "lib/data.txt", "gap 43"))
 LINES = {"README.md": 2, "src/app.py": 9, "lib/data.txt": 4}
 STRAY = ("README.md", "stray 5")
 EDIT = "docs/release-notes.md"  # the file the operator edits
-# Writes of a full rebuild that the snapshots see. Step 6 reads each pick's
-# changed paths (git diff-tree) right after its `reapplied` append, so that
-# append is seen on its own.
-CRASH_POINTS = 23
+# Writes of a rebuild that the snapshots see: those of the reset, then those from the first mkdir on. Step 6
+# reads each pick's changed paths (git diff-tree) right after its `reapplied` append, so that append is seen
+# on its own.
+RESET, REBUILD = 3, 20
 STASH = "R: stash the unfinished import's changes"
 ABORT = "R: abort the pick"
-# Partition the 23 crash points by script phase so unit shards execute them in
-# parallel: (first_n, last_n, ((crash_label, first_rerun_step, forbidden_step), ...)).
-CRASH_SLICES: dict[str, tuple[int, int, tuple[tuple[str, str, str | None], ...]]] = {
-    "reset-and-branch": (1, 5, ()),
-    "set-aside": (6, 9, (("R: stage the ledger cut to its title", STASH, None),)),
-    "merge": (10, 12, ()),
-    "pick-conflict-and-apply": (13, 16, (("R: cherry-pick patch 0 stops (conflicts)", STASH, ABORT),)),
-    "pick-empty-and-ledger": (
-        17,
-        20,
-        (("R: cherry-pick patch 2 stops (empty)", ABORT, None),
-         ("R: stage the re-applied sections", STASH, None)),
-    ),
-    "proof-and-marker": (21, CRASH_POINTS, ()),
+# The crash points by script phase, so that unit shards share them out: (reset points, first and last rebuild
+# point, ((crash label, first step of the rerun, forbidden step), ...)).
+CRASHES: dict[str, tuple[int, int, int, tuple[tuple[str, str, str | None], ...]]] = {
+    "reset-branch-and-set-aside": (RESET, 1, 6, (("R: stage the ledger cut to its title", STASH, None),)),
+    "merge-and-picks": (0, 7, 13, (("R: cherry-pick patch 0 stops (conflicts)", STASH, ABORT),)),
+    "ledger-proof-and-marker": (0, 14, REBUILD, (("R: cherry-pick patch 2 stops (empty)", ABORT, None),
+                                                 ("R: stage the re-applied sections", STASH, None))),
 }
-assert [n for start, stop, _ in CRASH_SLICES.values() for n in range(start, stop + 1)] == list(range(1, CRASH_POINTS + 1))
+assert [n for _, first, end, _ in CRASHES.values() for n in range(first, end + 1)] == list(range(1, REBUILD + 1))
 
 
 @pytest.fixture(scope="module")
-def keys(tmp_path_factory):
-    root = tmp_path_factory.mktemp("keys")
-    key = gen_sign_keypair(root)
-    anchor = root / "anchor.pub"
-    subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(anchor)], check=True,
-                   capture_output=True)
-    return key, anchor
-
-
-@pytest.fixture(scope="module")
-def base_world(tmp_path_factory, keys):
-    return Recorded(tmp_path_factory.mktemp("base"), keys)
+def base_world(tmp_path_factory):
+    return Recorded(tmp_path_factory.mktemp("base") / "w")
 
 
 @pytest.fixture(scope="module")
 def ready_world(tmp_path_factory, base_world):
     """One IMPORT READY world with `$R` removed, cloned by each crash slice."""
-    r = base_world.clone(tmp_path_factory.mktemp("ready"))
+    r = base_world.clone(tmp_path_factory.mktemp("ready") / "w")
     assert last(r.run()) == f"IMPORT READY {r.sha}"
     assert r.c.converged()
     shutil.rmtree(r.w.releases / r.sha)
@@ -78,8 +69,8 @@ class Recorded:
     leaves GL#42 to apply and makes GL#43's change itself; or (stray) GL#42
     alone and an unledgered line that the release changes too."""
 
-    def __init__(self, root: Path, keys, *, stray: bool = False):
-        self.w = w = World(root, keys)
+    def __init__(self, root: Path, *, stray: bool = False):
+        self.w = w = World(root)
         w.create_fork(w.r1)
         patches = PATCHES[1:2] if stray else PATCHES
         for patch in patches:
@@ -98,33 +89,10 @@ class Recorded:
         self.rec.start(((APPLIES,),) if stray else ((CONFLICTS, APPLIES, EMPTY),))
 
     def clone(self, root: Path) -> Recorded:
-        """Isolated copy of this world and conformance state; shares only the
-        read-only upstream repo and signed bundles directory."""
-        root.mkdir(parents=True, exist_ok=True)
-        w = object.__new__(World)
-        w.root = root
-        w.key = self.w.key
-        w.anchor = root / "trust" / "anchor.pub"
-        w.anchor.parent.mkdir(parents=True)
-        shutil.copy(self.w.anchor, w.anchor)
-        w.clock = self.w.clock
-        (root / "home").mkdir()
-        (root / "home" / ".gitconfig").write_text("")
-        (root / "tmp").mkdir()
-        w.up = self.w.up
-        w.bare = root / "gitlab.git"
-        w.fork = root / "fork clone"
-        w.bundles = self.w.bundles
-        w.releases = root / "releases dir"
-        w.releases.mkdir()
-        w.r1 = self.w.r1
-        shutil.copytree(self.w.bare, w.bare)
-        shutil.copytree(self.w.fork, w.fork)
-        w.git(w.fork, "remote", "set-url", "origin", str(w.bare))
-
-        out = object.__new__(Recorded)
-        out.w = w
-        out.sha = self.sha
+        """An isolated copy of this world and of its conformance state."""
+        out = copy.copy(self)
+        out.w = w = self.w.copy(root)
+        shutil.rmtree(w.root / "conformance")
         p = self.c.proj
         projector = Projector(w.fork, p.sha, p.releases, p.patches, p.stray, p.edit, list(p.mains))
         out.c = Conformance(self.c.cfg, projector, dict(self.c.candidates), self.c.last, self.c.actor)
@@ -147,7 +115,7 @@ def last(result: subprocess.CompletedProcess[str]) -> str:
 
 
 def test_an_import_with_every_fate_conforms(tmp_path, base_world):
-    r = base_world.clone(tmp_path)
+    r = base_world.clone(tmp_path / "w")
 
     assert last(r.run()) == f"IMPORT READY {r.sha}"
     assert r.c.converged()
@@ -169,34 +137,29 @@ def test_an_import_with_every_fate_conforms(tmp_path, base_world):
     assert r.c.converged()
 
 
-@pytest.mark.parametrize("phase", CRASH_SLICES)
+@pytest.mark.parametrize("phase", CRASHES)
 def test_a_crash_after_every_write_then_an_ordinary_rerun_conforms(tmp_path, ready_world, phase):
-    """From IMPORT READY with `$R` removed (a full rebuild), each write in this
-    phase is killed right after it lands, then an ordinary rerun must reach
-    IMPORT READY; the final phase also confirms no write follows CRASH_POINTS.
-    Each slice exceeds 5 s on CI because every crash point runs the real import
-    script and signed bundle bootstrap twice (killed run plus ordinary rerun)."""
-    start, stop, checks = CRASH_SLICES[phase]
-    r = ready_world.clone(tmp_path)
-    for n in range(start, stop + 1):
-        if n > start:
-            shutil.rmtree(r.w.releases / r.sha)
-            r.rec.environment("the operator removes $R")
-        assert r.run(crash_at=n).returncode < 0, r.labels()
+    """From IMPORT READY with `$R` removed (a full rebuild), a run is killed right after one of its writes. The
+    next starts from what that one left, resets it and is killed one write later. The last is an ordinary rerun:
+    it writes nothing more than the points below, and ends with the very commits of the uninterrupted import."""
+    reset, first, end, checks = CRASHES[phase]
+    r = ready_world.clone(tmp_path / "w")
+    for at, on in [(1, "")] * reset + [(n, "from mkdir") for n in range(first, end + 1)]:
+        assert r.run(crash_at=at, crash_on=on).returncode < 0, r.labels()
         assert r.c.trace[-1] == "R crash"
-        assert last(r.run()) == f"IMPORT READY {r.sha}"
-        assert r.c.converged(), r.labels()
-    if stop == CRASH_POINTS:
-        shutil.rmtree(r.w.releases / r.sha)
-        r.rec.environment("the operator removes $R")
-        done = r.run(crash_at=CRASH_POINTS + 1)
-        assert done.returncode == 0 and last(done) == f"IMPORT READY {r.sha}" and r.c.converged(), r.labels()
+    done = r.run(crash_at=REBUILD + 1, crash_on="from mkdir")
+    assert done.returncode == 0 and last(done) == f"IMPORT READY {r.sha}" and r.c.converged(), r.labels()
+    assert r.w.refs(r.w.fork, stash=False) == ready_world.w.refs(ready_world.w.fork)
+    assert r.w.git(r.w.fork, "status", "--porcelain") == ""
+    # Every rerun rebuilds from one stored state, whatever the killed run left: only the stash may differ.
+    assert len({tuple(line for line in raw.lines if "stash" not in line) for raw in parse(r.rec.log.read_text())
+                if raw.what == "mkdir"}) == 1
     # The script's own state left by a crash: a conflicted pick and a staged
     # ledger are stashed on the rerun (the stash also ends the pick); an empty
     # pick leaves nothing to stash and is aborted.
-    for label, first, forbidden in checks:
+    for label, answer, forbidden in checks:
         steps = next_run(r.c.trace, label)
-        assert steps[0] == first
+        assert steps[0] == answer
         if forbidden is not None:
             assert forbidden not in steps
 
@@ -212,8 +175,8 @@ def next_run(trace: list[str], label: str) -> list[str]:
     raise AssertionError(f"no crash right after {label!r}")
 
 
-def test_the_scripts_own_conflict_is_stashed_on_every_rerun(tmp_path, keys):
-    r = Recorded(tmp_path, keys, stray=True)
+def test_the_scripts_own_conflict_is_stashed_on_every_rerun(tmp_path):
+    r = Recorded(tmp_path / "w", stray=True)
     for _ in range(3):
         assert last(r.run()).startswith("STOP: conflict in: README.md")
     assert all(OWN_CONFLICT in s.stash for s in r.c.candidates)
@@ -222,7 +185,7 @@ def test_the_scripts_own_conflict_is_stashed_on_every_rerun(tmp_path, keys):
 
 
 def test_operator_work_on_an_unfinished_import_conforms(tmp_path, base_world):
-    r = base_world.clone(tmp_path)
+    r = base_world.clone(tmp_path / "w")
     assert r.run(crash_at=3, crash_on="git cherry-pick").returncode < 0  # right after GL#42's pick
     r.w.commit(r.w.fork, {"docs/operator.md": "operator\n"}, "Operator commit")
     r.rec.environment("operator commits")
@@ -237,7 +200,7 @@ def test_operator_work_on_an_unfinished_import_conforms(tmp_path, base_world):
 
 
 def test_a_crash_inside_the_reset_then_an_ordinary_rerun_conforms(tmp_path, base_world):
-    r = base_world.clone(tmp_path)
+    r = base_world.clone(tmp_path / "w")
     assert r.run(crash_at=1, crash_on="git cherry-pick").returncode < 0  # GL#41's conflict
     assert r.run(crash_at=1, crash_on="git stash").returncode < 0  # right after step 0's stash
     assert last(r.run()) == f"IMPORT READY {r.sha}"
@@ -246,7 +209,7 @@ def test_a_crash_inside_the_reset_then_an_ordinary_rerun_conforms(tmp_path, base
 
 
 def test_an_operator_edit_on_an_empty_pick_is_stashed_and_the_stash_ends_the_pick(tmp_path, base_world):
-    r = base_world.clone(tmp_path)
+    r = base_world.clone(tmp_path / "w")
     assert r.run(crash_at=4, crash_on="git cherry-pick").returncode < 0  # GL#43's empty pick
     assert any(s.inprog == "pick-empty" for s in r.c.candidates)
     (r.w.fork / EDIT).write_text("operator edit\n")
@@ -278,17 +241,15 @@ MUTANTS = {
 
 
 @pytest.mark.parametrize("name", MUTANTS)
-def test_a_changed_step_fails_on_its_event(tmp_path, keys, request, monkeypatch, name):
+def test_a_changed_step_fails_on_its_event(tmp_path, request, monkeypatch, name):
     stray, old, new, event = MUTANTS[name]
     text = (harness.REPO / harness.SCRIPT).read_text()
     assert text.count(old) == 1
-    copy = tmp_path / "mutant"
-    for relative in harness.SHIPPED:
-        (copy / relative).parent.mkdir(parents=True, exist_ok=True)
-        (copy / relative).write_text((harness.REPO / relative).read_text())
-    (copy / harness.SCRIPT).write_text(text.replace(old, new))
-    monkeypatch.setattr(harness, "SCRIPT", str(copy / harness.SCRIPT))  # World.run: fork / absolute path
-    r = (Recorded(tmp_path / "world", keys, stray=True) if stray
+    mutant = tmp_path / "mutant"
+    copy_repo_files(mutant, *harness.SHIPPED)
+    (mutant / harness.SCRIPT).write_text(text.replace(old, new))
+    monkeypatch.setattr(harness, "SCRIPT", str(mutant / harness.SCRIPT))  # World.run: fork / absolute path
+    r = (Recorded(tmp_path / "world", stray=True) if stray
          else request.getfixturevalue("base_world").clone(tmp_path / "world"))
 
     with pytest.raises(Disagreement, match=f"^{event}: "):

@@ -235,7 +235,7 @@ test:
     - sh scripts/gitlab_setup.sh pytest-options
     - export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
     - python -m pytest -q -p anyio.pytest_plugin -p tests.ci_shard --unit-shard="$CI_NODE_INDEX" --unit-shards="$CI_NODE_TOTAL" --unit-durations=tests/unit-durations.json --junitxml=unit-junit.xml
-    # One of the four jobs checks the suite's size against tests/suite-ceiling.json (its own collection run).
+    # One of the four jobs checks what the suite costs against tests/suite-ceiling.json.
     - if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi
     # The agents VM's process models: chosen by changed files on a merge request, always run elsewhere.
     - if [ "$CI_NODE_INDEX" = 3 ]; then python scripts/agent_models.py run --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"; fi

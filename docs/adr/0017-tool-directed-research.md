@@ -179,11 +179,11 @@ happened.
 While `TOOL_RESEARCH_GUIDANCE_ENABLED` is on, S21 and S22 stand in the place of what R2, R3 and R5 tell the planner, and
 this key has no effect. When that key becomes the default, this one goes.
 
-#### A template's name in the tool's place (proposed)
+#### A template's name in the tool's place
 
-`{"tool": "<template>", "args": {…}}` is read as `splunk_search` with that template, when both are offered to the user.
-The name says which search is meant and no argument is changed, so this repairs nothing. A tool's name is always the
-tool's.
+`{"tool": "<template>", "args": {…}}` is read as `splunk_search` with that template, when both are offered to the user
+(2026-12-25). The name says which search is meant and no argument is changed, so this repairs nothing. A tool's name is
+always the tool's.
 
 *Refused:* a sentence in the prompt instead (the model may still write the form); accepting a wrapper around the
 parameters too (not seen, and each further form is a grammar of its own).

@@ -12,13 +12,16 @@ import asyncio
 import json
 import threading
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from rosetta.mcp.backend import ZOSMF
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker, SessionCap
-from rosetta.zos_jobs.connection import log
+from rosetta.mcp.zosmf_backend import ZosmfService
+from rosetta.zos_jobs.connection import JobConnection, log
 from rosetta.zos_jobs.jobstatement import JobStatement
 from rosetta.zos_jobs.reports import JobReport, Kind, Part
 from rosetta.zos_jobs.service import JobService
@@ -33,6 +36,7 @@ from rosetta.zos_jobs.texts import (
     told_part,
     told_test,
 )
+from rosetta.zos_jobs.zosmf_session import ZosmfJobSession
 
 PATH = "/jobs"
 WITHIN_S_MAX = 120.0
@@ -125,8 +129,18 @@ def _clean_by_age(service: JobService, wait: Callable[[float], object]) -> None:
         log(f"system={service.name} cleaning deleted={gone}")
 
 
-def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: SessionCap | None, text: str) -> None:
-    service = JobService(job_system(text, config, breaker, sessions), JobSession.open)
+def _connect(config: FTPConfig, zosmf: ZosmfService | None) -> Callable[[JobSystem], JobConnection]:
+    """The jobs go the way the reads go, and over z/OSMF with what the reads keep: one token, one count of refused logons."""
+    if config.backend != ZOSMF:
+        return JobSession.open
+    if zosmf is None:
+        raise ValueError("jobs over z/OSMF need the connection of the reads")
+    return partial(ZosmfJobSession, service=zosmf)
+
+
+def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: SessionCap | None, text: str,
+          zosmf: ZosmfService | None = None) -> None:
+    service = JobService(job_system(text, config, breaker, sessions), _connect(config, zosmf))
     threading.Thread(target=_clean_by_age, args=(service, threading.Event().wait), daemon=True).start()
 
     @app.post(PATH)

@@ -4,6 +4,7 @@ the gates that keep trap and identifier queries away from the cross-encoder."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import json
@@ -11,6 +12,7 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -712,38 +714,27 @@ def test_build_reranker_dispatch():
 
 
 def test_reranker_config_key_covers_every_build_field():
-    """A key that misses a field build_reranker()/HttpReranker consume would silently reuse a
-    reranker built for the old value."""
+    """A field that rerank.py reads and the key leaves out would bring a reranker of the old value."""
+    from rosetta.retrieve import rerank
     from rosetta.retrieve.query import _reranker_config_key
 
-    base = Settings(
-        rerank_enabled=True,
-        embed_mode="vllm",
-        rerank_base_url="http://rerank:8000/v1",
-        embed_base_url="http://embed:8001/v1",
-        rerank_model="m",
-        rerank_batch_size=16,
-        rerank_timeout_s=5.0,
-        allow_hash_mode=True,
-        http_connect_retries=2,
-        _env_file=None,
-    )
-    baseline = _reranker_config_key(base)
-    flips: dict[str, dict[str, object]] = {
-        "embed_mode": {"embed_mode": "hash"},
-        "rerank_base_url": {"rerank_base_url": "http://other:8000/v1"},
-        "embed_base_url": {"embed_base_url": "http://other:8001/v1"},
-        "rerank_model": {"rerank_model": "other"},
-        "rerank_batch_size": {"rerank_batch_size": 32},
-        "rerank_timeout_s": {"rerank_timeout_s": 9.0},
-        "allow_hash_mode": {"allow_hash_mode": False},
-        "http_connect_retries": {"http_connect_retries": 4},
-        "rerank_concurrency": {"rerank_concurrency": 2},
-        "rerank_prompt": {"rerank_prompt": "zerank2"},
+    base = Settings(rerank_enabled=True, rerank_base_url="http://rerank:8000/v1", _env_file=None)
+    in_key: list[str] = []
+
+    class Reads:
+        def __getattr__(self, name: str) -> object:
+            in_key.append(name)
+            return getattr(base, name)
+
+    assert _reranker_config_key(Reads()) == tuple(getattr(base, name) for name in in_key)  # type: ignore[arg-type]
+    read = {
+        node.attr
+        for node in ast.walk(ast.parse(Path(rerank.__file__).read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute) and ast.unparse(node.value) in {"settings", "self._settings"}
     }
-    for field, override in flips.items():
-        changed = base.model_copy(update=override)  # type: ignore[arg-type]
-        assert _reranker_config_key(changed) != baseline, f"key missed {field}"
+    assert {"rerank_api_key", "rerank_endpoint_order", "rerank_model"} <= read
+    # rerank_enabled decides whether there is a reranker at all, before the key is asked for.
+    assert read - {"rerank_enabled"} == set(in_key)
 
 
 def test_reranker_memo_reuses_equal_values_across_instances():

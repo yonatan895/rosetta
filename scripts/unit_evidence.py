@@ -5,8 +5,10 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -116,6 +118,23 @@ def one_report(reports: list[Path], junit: Path) -> None:
     junit.write_bytes(ET.tostring(report, encoding='utf-8', xml_declaration=True))
 
 
+# All processes of a shard together. GitHub keeps no log of a job that runs into the job's own limit.
+SHARD_LIMIT_S = 900
+
+
+def ended(process: subprocess.Popen, seconds: float) -> int:
+    """Its exit code. One that still runs then hangs outside a test: it writes its stacks into its log and ends."""
+    try:
+        return process.wait(max(0, seconds))
+    except subprocess.TimeoutExpired:
+        process.send_signal(signal.SIGABRT)  # pytest has faulthandler on
+    try:
+        return process.wait(10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return process.wait()
+
+
 def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
               *, shards: int = 2, durations: Path | None = None, processes: int = 1) -> tuple[int, dict]:
     """An independent full collection and the execution, in fresh pytest processes side by side.
@@ -149,8 +168,9 @@ def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
                 command.append('--unit-durations=' + str(durations))
             with (output / (name + '.log')).open('wb') as log:
                 started[name] = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+        limit = time.monotonic() + SHARD_LIMIT_S
         for name, process in started.items():
-            code = process.wait() or code
+            code = ended(process, limit - time.monotonic()) or code
             print(f'== unit shard {shard} of {shards}: {name}, exit {process.returncode} ==', flush=True)
             print((output / (name + '.log')).read_text(encoding='utf-8', errors='replace'), flush=True)
             now = output / (name + '.now')

@@ -12,7 +12,7 @@ import re
 from typing import Final, Literal
 
 from rosetta.agent.live_state import names_job_or_dataset
-from rosetta.zos_names import BATCH_JOB_ID
+from rosetta.zos_names import BATCH_JOB_ID, names_apart
 
 # live: it names a thing of the site, or a time; manuals: it asks what documentation says, and
 # names nothing of the site; open: neither is clear.
@@ -56,7 +56,7 @@ _END_CHARS: Final = 4000
 
 def asks(message: str) -> Asks:
     """What the question is about, by its words: nothing of it reaches a source or a prompt."""
-    question = message if len(message) <= 2 * _END_CHARS else f"{message[:_END_CHARS]}\n{message[-_END_CHARS:]}"
+    question = names_apart(message if len(message) <= 2 * _END_CHARS else f"{message[:_END_CHARS]}\n{message[-_END_CHARS:]}")
     if (_LIVE_WORDS.search(question) or _NAMED.search(question) or _LIVE_HEBREW.search(question)
             or names_job_or_dataset(question)):
         return "live"

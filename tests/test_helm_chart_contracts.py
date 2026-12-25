@@ -1003,6 +1003,10 @@ def test_networkpolicy_disabled_renders_nothing_and_leaves_the_rest_unchanged():
     off = run_new_template(_policy_values(metrics={'enabled': True}, networkPolicy={'enabled': False}))
     policies = {POLICY_KEY, QDRANT_POLICY_KEY}
     assert policies <= set(on) and not policies & set(off)
+    # OpenObserve's policy keeps its egress half.
+    backend = on["NetworkPolicy", "openobserve-egress-deny"]["spec"]
+    del backend["ingress"]
+    backend["policyTypes"].remove("Ingress")
     assert {k: v for k, v in on.items() if k not in policies} == off
 
 
@@ -2942,10 +2946,12 @@ def test_openobserve_backend_contract():
 
 
 def test_openobserve_egress_policy_denies_all():
-    spec = run_new_template({})["NetworkPolicy", "openobserve-egress-deny"]["spec"]
+    policy = run_new_template({})["NetworkPolicy", "openobserve-egress-deny"]
+    spec = policy["spec"]
     assert spec["podSelector"] == {"matchLabels": {"app": "openobserve"}}
-    assert spec["policyTypes"] == ["Egress"]
-    assert "egress" not in spec and "ingress" not in spec
+    assert spec["policyTypes"] == ["Egress", "Ingress"] and "egress" not in spec
+    assert policy_allows(policy, "ns", {}, 5080, {"app": "ingest"})
+    assert not policy_allows(policy, "other", {}, 5080, {"app": "ingest"})
 
 
 def test_external_endpoint_is_the_generic_otlp_escape_hatch():
@@ -5055,21 +5061,15 @@ def test_tool_research_keeps_the_monitoring_namespace_out_of_the_agent(zos_chart
 
 def test_tool_research_chart_catalogue_is_the_agents():
     """The chart's refusal names the catalogue; it is the agent's closed tool table, so a tool
-    the agent gains fails here until the chart accepts it."""
+    the agent gains fails here until the chart accepts it. Its source is what the guards ask for."""
     from rosetta.agent.answer_tools import SOURCE_TOOLS
     from rosetta.config import TOOL_RESEARCH_TOOL_NAMES
 
     helpers = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
-    (listed,) = re.findall(r'\$catalogue := list((?: "[a-z_]+")+) -', helpers)
-    assert tuple(re.findall(r'"([a-z_]+)"', listed)) == TOOL_RESEARCH_TOOL_NAMES == tuple(SOURCE_TOOLS)
+    (table,) = re.findall(r'define "rosetta.toolNames" -\}\}(.+)\{\{- end -\}\}\n', helpers)
+    assert list(json.loads(table)["source"].items()) == list(SOURCE_TOOLS.items())
     assert TOOLS_CATALOGUE.startswith(
         f"toolResearch.tools must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
-    # The names whose source is the bridge, which must register a tool before the agent
-    # offers it (answer_tools.start_catalogue); the manuals search and the Splunk search
-    # need no registration.
-    (bridged,) = re.findall(r'\$bridged := list((?: "[a-z_]+")+) -', helpers)
-    assert tuple(re.findall(r'"([a-z_]+)"', bridged)) == tuple(
-        name for name, source in SOURCE_TOOLS.items() if source == "zos")
     # The listing rule names no tool: a listed z/OS tool the bridge does not register is
     # refused before it, by the rule that follows that list.
     entry = helpers.split('define "rosetta.toolResearchEntry"')[1].split("{{- end -}}\n{{- end -}}")[0]
@@ -5078,8 +5078,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
 
 # Each source's render decisions (ADR-0017 D4, D6, D10): the refusals its tools get with a need
 # taken away, and whether listing one closes the agent's caller paths (no agent ServiceMonitor, no
-# monitoring ingress). The chart cannot read the agent's table, so its guards name tools; a source
-# added to the table needs an entry here, which is its decision. A z/OS tool is refused without
+# monitoring ingress). A source added to the table needs an entry here, which is its decision. A z/OS tool is refused without
 # zosRead.enabled, whose own rule closes the paths; the manuals search is the agent's own retrieval.
 _METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
 _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
@@ -5137,23 +5136,22 @@ def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monit
     assert _render_misses(owui_chart, {"read_memo": "memo"}) == ["chart: no render decision for source memo (read_memo)"]
 
 
-def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_chart(owui_chart, tmp_path):
-    """A Splunk tool added to the chart's catalogue only (what the catalogue test forces) is not
-    covered by guards that name splunk_search: the check above names each guard it misses."""
+def test_a_second_tool_of_a_source_gets_its_guards_from_the_charts_table_alone(owui_chart, tmp_path):
+    """A Splunk tool added to the chart's generated table, and to nothing else of the chart, gets its
+    source's refusals and closes the monitoring path; outside the table the check above names each miss."""
     import shutil
 
+    stub = {"splunk_stub": "splunk"}
+    assert _render_misses(owui_chart, stub) == [
+        "chart: splunk_stub is refused otherwise (toolResearch.tools names splunk_search without t)",
+        "chart: splunk_stub is refused otherwise (toolResearch.tools names splunk_search before AD)",
+        "chart: splunk_stub listed leaves the agent's monitoring path open"]
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" "dataset_lines" -}}'
-    before = helpers.read_text(encoding="utf-8")
-    helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
-    assert helpers.read_text(encoding="utf-8") != before
-    assert _render_misses(chart, {"splunk_stub": "splunk"}) == [
-        "chart: splunk_stub is not refused (toolResearch.tools names splunk_search without t)",
-        "chart: splunk_stub is not refused (toolResearch.tools names splunk_search before AD)",
-        "chart: splunk_stub listed leaves the agent's monitoring path open"]
-
+    helpers.write_text(helpers.read_text(encoding="utf-8").replace(
+        '{"source": {', '{"source": {"splunk_stub": "splunk", ', 1), encoding="utf-8")
+    assert _render_misses(chart, stub) == []
 
 
 # --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D4) ---

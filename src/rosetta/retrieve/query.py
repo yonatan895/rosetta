@@ -756,11 +756,8 @@ _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
 
 
 def _reranker_config_key(settings: Settings) -> tuple[object, ...]:
-    """Value key over every Settings field build_reranker()/HttpReranker
-    consume (issue #156). The memo used id(settings): ids can be recycled
-    by the allocator after a garbage-collected Settings, silently reusing
-    a reranker built for a previous configuration. Equal values are safe
-    to reuse by construction, so the key is the values themselves."""
+    """The values of every Settings field that retrieve/rerank.py reads. Not id(settings): an id can come
+    back after its object is gone, and would then bring a reranker of an earlier configuration."""
     return (
         settings.embed_mode,
         settings.rerank_base_url,
@@ -772,6 +769,8 @@ def _reranker_config_key(settings: Settings) -> tuple[object, ...]:
         settings.http_connect_retries,
         settings.rerank_concurrency,
         settings.rerank_prompt,
+        settings.rerank_endpoint_order,
+        settings.rerank_api_key,
     )
 
 

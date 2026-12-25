@@ -55,6 +55,12 @@ Which names reach z/OS (last changed 2026-12-25).
    maintainer: "I want it. It's read only, so why not?", "With limited exploration of course". Each known form is tried
    once, for the same permitted name and in the same session, until one has worked ([name
    forms](../deploy.md#zos-name-forms)).
+4. **Hebrew written onto a name** (proposed), as in `ב-PROD.X.JCL(ABC)`, is no part of the name, whether it touches the
+   name or a hyphen or a maqaf stands between ([the rule](../retrieval.md#names-in-hebrew)). The name must still stand
+   there whole: Hebrew inside it, or behind a path, a value's sign or a system's colon, is not cut, and that word is
+   refused.
+
+*Refused for 4:* dropping every character that no name can hold; it would read a name out of a word that means another.
 
 <a id="amendment-proposed-2026-12-22-tool-groups-and-no-name-lists"></a>
 #### The security product may decide alone
@@ -159,12 +165,12 @@ read could reach it. `dataset_lines` (2026-12-24) can.
 that searches (the bridge submits nothing); keeping the data set in the bridge between searches (it would hold content
 beyond the call and could show an old state).
 
-#### A library without a member, and a job that is not listed (proposed)
+#### A library without a member, and a job that is not listed
 
 One text, "not found, or may not be read", stood for cases that z/OS had told apart. The model then asked for other
-names, and an investigation ended early. Now a library that was named without a member, and a job that is not in JES's
-list, each get an answer of their own. The second says no more than "most likely", because JES may leave out a job that
-the user may not see. A missing and an unreadable data set stay one answer.
+names, and an investigation ended early. Now (2026-12-25) a library that was named without a member, and a job that is
+not in JES's list, each get an answer of their own. The second says no more than "most likely", because JES may leave
+out a job that the user may not see. A missing and an unreadable data set stay one answer.
 
 ### D3. One read-only z/OS user, for people who may read the same themselves
 
@@ -276,13 +282,14 @@ How a password and a text cross the network (last changed 2026-12-24).
   plain FTP that looks like FTPS.
 
 <a id="amendment-proposed-2026-12-24-reading-over-zosmf"></a>
-#### Reading over z/OSMF (proposed)
+#### Reading over z/OSMF
 
 FTP gives listings that must be parsed, needs a range of ports, and logs on for every call. z/OSMF, a part of z/OS,
-answers the same questions over HTTPS on one port. An entry of the systems file chooses it with `connection: zosmf`; the
-default is `ftp`.
+answers the same questions over HTTPS on one port. An entry of the systems file chooses it with `connection: zosmf`
+(2026-12-25); the default is `ftp`.
 
-1. Only the connection changes. Policy, limits, screening, frames and audit stay one code above both. It only reads.
+1. Only the connection changes. Policy, limits, screening, frames and audit stay one code above both. It only reads;
+   jobs over the same connection are an amendment of [ADR-0027](0027-jobs-on-a-test-system.md) (proposed).
 2. TLS always, with authority and name checked. There is no plain mode and no switch for one, and a redirect is not
    followed.
 3. One logon serves all calls of the process. The password goes to the logon address and into no other request, log or
@@ -409,7 +416,7 @@ What holds, what it rests on, and who can change that.
 |---|---|---|
 | ADR-0003 decision 2 | only `job_status` approved | the operations of D1, for this pilot |
 | ADR-0003 decision 3, and what it requires of the way to an answer | the agent checks each caller's right to a target | the lists or the security product (D2), and E3 |
-| ADR-0003 decision 6 | the outcomes and their codes | adds a refused logon (D9); proposed: a data set that is not on disk or not text (D2), and `no_target` for a library without a member |
+| ADR-0003 decision 6 | the outcomes and their codes | adds a refused logon (D9), `no_target` for a library without a member, and (proposed) a data set that is not on disk or not text (D2) |
 | ADR-0003 decision 8 | plain FTP is a recorded risk | D5 |
 | ADR-0003, security boundary | an audit line without a user; the agent's list of tools is the bridge's | adds the audit tag and the target's name; the bridge registers what D7 selects |
 | ADR-0003, reactivation gate | | D8 states it for this pilot |

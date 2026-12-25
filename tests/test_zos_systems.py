@@ -151,7 +151,8 @@ def test_a_name_copied_from_an_answer_is_the_name_it_shows(typed):
 
 
 def test_any_other_text_with_a_colon_stays_as_it_is():
-    for text in ("see https://a.example.com/x.y", "at 10:30.45 on C:temp.file.txt", "ftp foo:a.b.c", "SYST: PAY.PROD.JCL"):
+    for text in ("see https://a.example.com/x.y", "at 10:30.45 on C:temp.file.txt", "ftp foo:a.b.c", "SYST: PAY.PROD.JCL",
+                 "הקובץ: ב-PAY.PROD.JCL"):
         assert zos_systems.read_question(_CONFIG, _SITE, (text,)) == text
 
 
@@ -340,8 +341,8 @@ def _client(sides, config=_SYSTEMS) -> SystemsZoweMCP:
 
 
 def _read(client, system, name="PAY.JCL(NIGHT1)"):
-    return live_state.read_named_dataset(_settings(zos_systems=json.dumps(_SYSTEMS)), client, "r",
-                                         live_state.dataset_request({"dataset": name}).on(system), "c" * 64, step=1)
+    return live_state.read_named(_settings(zos_systems=json.dumps(_SYSTEMS)), client, "r", live_state.ZosObservation,
+                                 live_state.dataset_request({"dataset": name}).on(system), "c" * 64, step=1)
 
 
 def test_a_read_reaches_the_connector_of_its_system_with_that_connectors_token(sides, caplog):
@@ -750,9 +751,9 @@ def test_refused_names_and_an_incomplete_job_list_are_each_connectors_own(sides)
             side.config = _jes_config(host="127.0.0.1", port=host.port, timeout_s=1.0, call_timeout_s=1.0,
                                       spool_stream_max_s=0.1, systems=side.config.systems)
             side.connect = ftp_backend.connect_backend
-            listed[system] = live_state.read_named_job(
-                settings, client, "r", live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}).on(system),
-                "c" * 64, step=1)
+            listed[system] = live_state.read_named(
+                settings, client, "r", live_state.ZosJobStatus,
+                live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}).on(system), "c" * 64, step=1)
     line = "This list may be incomplete, because z/OS did not confirm the filter: JESSTATUS."
     assert {system: (one.target.partition(":")[0], one.outcome, line in one.body) for system, one in listed.items()} == {
         "SYST": ("SYST", "truncated", True), "SYSA": ("SYSA", "complete", False)}

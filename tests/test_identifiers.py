@@ -5,15 +5,33 @@ The classic 3-letter form missed DFH cards without severity, bare DFS codes and
 U4038 and "wait state 064" carry their own context, so hex-looking prose words do not route as identifiers.
 """
 
+import itertools
+import json
 import random
 import re
+import string
 import time
 
 import pytest
 
+from rosetta import site_map, zos_names, zos_systems
+from rosetta.agent import (
+    answer,
+    answer_front,
+    answer_tools,
+    chat_compact,
+    live_question,
+    live_state,
+    not_filed,
+    read_parts,
+    tool_guidance,
+    user_message,
+)
 from rosetta.regexes import find_members, find_message_ids, find_system_codes
+from rosetta.retrieve import name_phrase
 from rosetta.retrieve.filters import parse_query, query_kind
 from tests.fakes import iter_golden_queries
+from tests.test_site_map import EXAMPLE, _settings
 
 CLASSIC = re.compile(r"\b([A-Z]{3}\d{2,5}[A-Z])\b")
 _WITHOUT_SEVERITY = re.compile(r"(?:IAT|CCN)\d{4}|HASP\d{3,4}")
@@ -368,3 +386,123 @@ def test_through_the_chunker_only_the_identifiers_written_after_a_hebrew_letter_
                     assert new - old <= set(stored)
                     new_only.setdefault((kind, chunk.heading_path, chunk.ordinal), set()).update(new - old)
     assert new_only == {("markdown", "הכנות", 0): set(HEBREW_GLUED)}
+
+
+# --- Names in a Hebrew sentence --------------------------------------------------------------
+# Hebrew writes "in", "to", "from" and the like onto the next word, straight or with a hyphen or a maqaf, and an
+# ending onto the word before. Where the name begins and ends has one owner, zos_names.names_apart; every reader
+# of a name in a person's words is here, with one name and what it reads when the name stands between blanks.
+_ONTO = ("ב", "ל", "מ", "ה", "ו", "ש", "כ", "של", "שב", "וב", "מה")
+_ENDINGS = ("", ".", ",", "?", "-של", "־ים", "ים")
+_QUOTES = ("{}", "'{}'", '"{}"', "`{}`", "׳{}׳", "״{}״")
+_PLACES = ("{} לפי הנוהל", "בדקו {} לפי הנוהל", "בדקו זאת\n{} לפי הנוהל", "בדקו ({}) לפי הנוהל")
+
+
+def _in_hebrew(name: str) -> list[str]:
+    """Each word written onto the name in each way, before each ending; the quotes around the name and its
+    places in the sentence take turns."""
+    turns = itertools.cycle(itertools.product(_PLACES, _QUOTES))
+    leads = ["", *(word + sign for word in _ONTO for sign in ("", "-", "־"))]
+    return [place.format(lead + quote.format(name) + ending)
+            for (lead, ending), (place, quote) in zip(itertools.product(leads, _ENDINGS), turns, strict=False)]
+
+
+_SITE, _MAPPED = site_map.load(EXAMPLE), _settings()
+_SYSTEMS = zos_systems.load(json.dumps({"default": "", "connectors": [
+    {"id": "all", "url": "http://z", "systems": ["SYSA", "SYSB", "SYST"], "groups": ["all"], "hints": []}]}))
+
+
+def _system(text: str) -> tuple[tuple[str, ...], str]:
+    turn = zos_systems.choose(_SYSTEMS, _SITE, ("all",), (text,))
+    return turn.systems, turn.why
+
+
+def _guide(text: str) -> tool_guidance.Guidance:
+    return tool_guidance.Guidance(_MAPPED, ("dataset_read",), (text,), said=(text,))
+
+
+_LISTED = (tool_guidance.SiteName("OPS.PAYLIB", True), tool_guidance.SiteName("OPS.OTHER", True))
+_READERS = {
+    "a data set counts as named": ("PROD.X-1.JCL(ABC)", True, lambda t: answer_tools.dataset_named("PROD.X-1.JCL(ABC)", [t])),
+    "the first read": ("PROD.X-1.JCL(ABC)", "PROD.X-1.JCL(ABC)", live_state.docs_question_target),
+    "a job or data set in a question": ("JOB01234", True, live_state.names_job_or_dataset),
+    "the route of a live question": ("JOB01234", "live", live_state.classify_live_need),
+    "the plan of a live question": ("PROD.PAY.MASTER", [("dataset_read", "PROD.PAY.MASTER")],
+                                    lambda t: [(read.tool, read.key) for read in live_state._plan_calls(t)]),
+    "whether a live source is asked for": ("PAYJB01", "live", live_question.asks),
+    "the names kept of a shortened chat": ("PROD.PAY.MASTER", {"PROD.PAY.MASTER"}, lambda t: chat_compact._names(t)[0]),
+    "a library named in full": ("SYS1.PARMLIB(PROG00)", [("SYS1.PARMLIB", "PROG00")], lambda t: _guide(t)._full),
+    "a library by its last qualifier": ("PAYLIB", _LISTED[:1], lambda t: tool_guidance.fitting(_LISTED, [t], [])[0]),
+    "a stored command reply": ("IPLINFO", True, lambda t: "IPLINFO" in _guide(t).map_section([])),
+    "a data set, not the system of its first qualifier": ("SYST.PARMLIB(X)", (("SYSA",), "default"), _system),
+    "the system that holds a library": ("BATCH.TEST.JCLLIB", (("SYST",), "library"), _system),
+    "a name behind its system": ("syst:pay.prod.jcl", "PAY.PROD.JCL", lambda t: live_state.docs_question_target(
+        zos_systems.read_question(_SYSTEMS, _SITE, (t,)))),
+    "an identifier that is not in the manuals": ("IEF999I", ["IEF999I"], lambda t: [
+        one.value for one in not_filed.named_identifiers(t)[0]]),
+    "a book number to search": ("SC23-6858-01", ["SC23-6858-01"], lambda t: parse_query(t).doc_ids),
+    "a book number of a long message": ("SC23-6858", ["SC23-6858"], lambda t: [
+        one.value for one in user_message.pasted_identifiers(t)]),
+    "a book number of a long message's search": ("SC23-6858", ["SC23-6858"], lambda t: user_message._identifier_terms(t, "")),
+    "the one document of a question": ("SC23-6858-01", answer_front.NamedDocument(("SC23-6858-01",), frozenset()),
+                                       lambda t: answer_front.named_document([t])),
+    "a data set to search as a phrase": ("PROD.PAY.MASTER", ["PROD.PAY.MASTER"], name_phrase.dataset_names),
+    "a name to find in a read": ("PAYJOB", 6.0, lambda t: read_parts.looked_for([t]).get("payjob")),
+    "the note on a completion code": ("S0C4", "Resolved system code: S0C4 = 0C4", answer.resolved_code_note),
+    "a code a follow-up stands on": ("abend 4038", True, answer.names_subject),
+}
+
+
+def test_every_reader_takes_a_name_in_a_hebrew_sentence_as_between_blanks() -> None:
+    missed, played = {}, 0
+    for reader, (name, expected, read) in _READERS.items():
+        for text in _in_hebrew(name):
+            played += 1
+            if read(text) != expected:
+                missed.setdefault(reader, text)
+    assert (missed, played) == ({}, 22 * 238)
+
+
+def _stands_whole(text: str, name: str) -> bool:
+    """Character by character, outward from the name: it stands somewhere in the text, and ends on each side at
+    what no name holds, or at a hyphen that only Hebrew hangs on, up to a blank or a sign that ends the word."""
+    held = frozenset(string.ascii_letters + string.digits + "#$@")
+    joined = held | {"-"}
+
+    def only_hebrew(beside: str, signs: str) -> bool:
+        rest = beside[1:].lstrip("".join(map(chr, range(ord("א"), ord("ת") + 1))) + "-־")
+        ended = rest[:1] in signs or rest[:1] in ".:" and rest[1:2] not in held
+        return beside[:1] == "-" and _is_hebrew_letter(beside[1:2]) and ended
+
+    at = text.find(name)
+    while at >= 0:
+        before, after = text[:at][::-1], text[at + len(name):]
+        if ((before[:1] not in joined | {"."} or only_hebrew(before, " \n'״(*"))
+                and (after[:1] not in joined and not (after[:1] == "." and after[1:2] in joined) or only_hebrew(after, " \n'״)"))):
+            return True
+        at = text.find(name, at + 1)
+    return False
+
+
+def test_no_name_is_taken_that_the_text_does_not_hold_whole() -> None:
+    """Generated: names, parts of them, Hebrew, joiners, quotes and other signs in any order. Reading Hebrew apart
+    lets no name be read that a person did not write: not for the check of a name the model asks for, nor as the
+    first read. The parts cut are the text itself, and a text without a Hebrew letter is not touched."""
+    rng = random.Random(20261225)
+    pieces = (("ABC.DEF.GHI",) * 4 + ("ABC.DEF", "DEF.GHI", "X", "1", "é") + ("ב-", "ול-", "-של", "-ש") * 2
+              + ("ש", "-", "־", ".", ".", " ", " ", "\n", *"()'״/=::&%+*#$@\\"))
+    played = named = taken = 0
+    for _ in range(20_000):
+        text = "".join(rng.choices(pieces, k=rng.randint(1, 8)))
+        assert "".join(zos_names.seam_parts(text)) == text
+        if not any(map(_is_hebrew_letter, text)):
+            assert zos_names.names_apart(text) == text
+        for name in ("ABC.DEF.GHI", "ABC.DEF", "DEF.GHI", "X.ABC.DEF"):
+            played += 1
+            if answer_tools.dataset_named(name, [text]):
+                named += 1
+                assert _stands_whole(text, name), (name, text)
+        if target := live_state._docs_target(text)[0]:
+            taken += 1
+            assert _stands_whole(text, target), (target, text)
+    assert (played, named > 5_000, taken > 1_000) == (80_000, True, True)
