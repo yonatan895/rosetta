@@ -31,6 +31,7 @@ from rosetta.agent import (
     user_message,
 )
 from rosetta.agent import app as app_mod
+from rosetta.agent.source_result import Read
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.config import Settings
 from rosetta.gateways import common as gateways_common
@@ -328,9 +329,10 @@ def test_each_limit_of_the_agent_moves_what_it_limits(monkeypatch: pytest.Monkey
         (answer, "ZOS_WINDOW_SHARE", of_the_window, {0.25: 6, 0.6: 14}),
         (user_message, "MAX_DERIVED_IDENTIFIERS",
          lambda: len(set(re.findall(r"IEF\d{3}I", user_message.derive_retrieval_query(pasted, settings)))), {12: 12, 100: 100}),
-        (splunk_tool, "MAX_BYTES", lambda: splunk_tool.observation_from_result("t", 1, _framed("t", rows)).rows,
+        (splunk_tool, "MAX_BYTES", lambda: splunk_tool.observation_from_result(
+            Read("splunk_search", "t", {"parameters": {"days": 1}}), _framed("t", rows)).rows,
          {65536: 66, 262144: 200}),
-        (gitlab_tool, "MAX_BYTES", lambda: gitlab_tool.observation_from_result("read_file", "f", _framed("t", long)).byte_count
+        (gitlab_tool, "MAX_BYTES", lambda: gitlab_tool.observation_from_result(Read("read_file", "f"), _framed("t", long)).byte_count
          // 1024, {65536: 63, 1048576: 1023}),
         (chat_compact, "MAX_NAMES_CHARS", lambda: sum(len(one) + 2 for one in chat_compact._carried_names(
             (), [f"I use the library {one} now" for one in names])) // 100, {2000: 20, 20000: 200}),

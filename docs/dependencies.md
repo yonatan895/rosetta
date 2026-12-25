@@ -133,13 +133,22 @@ wheelhouse fails the step at its first command. They record that observed
 inventory under `/opt/rag-locks/installed-inventory.json`. Dev/build tools are
 not installed in runtime images. The final process still runs unprivileged.
 
+That step is the first one on the base image and the same text in both recipes,
+and the locks alone decide its layer: it mounts the lock files it reads, and all
+it writes gets one fixed time (2026-12-10), the source time that bytecode records
+included. So the two app images, and all releases with the same locks and base,
+hold one package layer that a registry and a node store and move once. A copied
+file or a `RUN` before that step, or a file it leaves with the time of the
+build, gives every build a layer of its own again.
+
 `python3 -I tests/helpers_image_tree.py BASELINE CANDIDATE [--removed PATH]
 [--skip PATH]` compares the installed file trees of two image archives without
 running either: names, types, modes, owners, link targets, extended attributes
 and bytes, whatever the layer count. It exits 1 on any difference other than a
-bytecode file's recorded source time, which differs between any two builds, and
-the day field of `/etc/shadow`, which can differ when either image was built before
-the user step wrote a fixed day there.
+bytecode file's recorded source time and the day field of `/etc/shadow`, which can
+differ when either image was built before the recipes wrote fixed values there. An
+image from before the package step wrote fixed times also differs in the packages'
+`RECORD` files and in some bytecode: `compileall` writes it now, no longer `pip`.
 
 `pack.sh` reads each actual shipped OCI archive through
 `scripts/image_inventory.py`; it never executes an image to inspect it. The

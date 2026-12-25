@@ -1618,6 +1618,20 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `--reingest` were all run and work. Retained generations sealed in schema 2 stay
   unmanaged for the earlier release: dispose of them with the newer release first, or
   leave them until it is back; they are not rollback points for the earlier release.
+- <a id="seal-text"></a>Seal text (`ingest/seal.py`; no key). A schema 1 leaf is made from the
+  text of the server's answer: the page is read by the request the client's retrieve sends,
+  its body is cut into points as in the [copy passthrough](#copy-passthrough), the id, the
+  payload and the sparse vectors are read and printed by the JSON codec, and the numbers of a
+  dense vector go into the digest as the server wrote them, without being read into objects and
+  printed again. The digest is the one the client's points give. A number of one digit, a point
+  and up to 14 more digits, without a closing zero, is the only decimal of its length or shorter
+  that reads as its double, so the codec prints it as it stands from 0.0001 up; every other
+  number is read and printed by itself. An answer that is not exactly as proven (another
+  envelope, another key on a point, a multi-vector, an integer among a vector's values) makes
+  the reader log `{"action": "seal_text", "result": "decoded", "reason": <class>}` once
+  (`client`, `envelope`, `point` or `vector`; per [seal reader](#page-workers) with readers) and
+  read that page again, and every later one, as the client's points. Seals, receipts, checks and
+  refusals are the same either way. A schema 2 pass always reads the client's points.
 - <a id="copy-passthrough"></a>Copy passthrough (site key `INGEST_COPY_PASSTHROUGH`,
   `true`/`false`, default `false`; `ingest/copy_passthrough.py`). Off, every copy reads
   points into client objects and encodes them again to write them, as above. On, the staging
@@ -1775,23 +1789,21 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     without the key); the next run, with the key on or unset, repeats the copy. While the
     cause lasts, every later publish of the alias therefore ends with the same message, the
     key on or removed, the mark on record and the staging's shards empty, until the cause is
-    gone or the build is abandoned by hand (below). The recover client waits the longer of
+    gone or the build is given up (below). The recover client waits the longer of
     `QDRANT_INGEST_TIMEOUT_S` and one hour for one call.
   - **Lines and fields.** `{"action": "server_copy", "result": "copied", "peers", "shards",
     "calls", "resumed"}` on success; `call_failed` (peer, shard, error type) and
     `proof_unreadable` (peer, error type) before a retry. Stage fields:
     [stage timing](#stage-timing).
-  - **Abandoning it by hand** is the [interrupted copy](#interrupted-copy) procedure: delete
-    the unfinished generation, its `__completions` collection when there is one, and the
-    publish state file, together, then run again. That run follows the key: with it on, it
+  - **Giving it up** is the [removal of an unpublished build](#unpublished-build); then run
+    again. That run follows the key: with it on, it
     takes the server-side copy again. So for a cause that does not go away (peers that cannot
     fetch their own URL as `QDRANT_PEER_URLS` writes it, the one condition the run cannot
-    read in advance) remove `INGEST_COPY_SERVER_SIDE` first, then delete; only then does
-    that run's copy go through the points API. With only the state file deleted the next
-    run refuses (`staging ... exists from an unrecorded unfinished build`). A recover call
-    outlives the run that sent it: before deleting by hand, wait until every peer's log shows
+    read in advance) remove `INGEST_COPY_SERVER_SIDE` first, then the build; only then does
+    that run's copy go through the points API. A recover call
+    outlives the run that sent it: before the removal, wait until every peer's log shows
     its last `snapshots/recover` request answered, so that none can land in a generation
-    created again under the same name.
+    created again under the same name (the plan says so while the mark is on record).
   Setting or unsetting the key never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
@@ -2118,8 +2130,7 @@ thread pool.
    crash landed between swap and cleanup, so the rerun finalizes through
    the read-only steady-state path instead of rebuilding). Changed inputs
    address a new build, and a record for different inputs fails closed
-   (remove it explicitly to abandon the recorded build; the abandoned staging
-   collection stays, listed as `NOT_MANAGED` by `generations.sh list`). A derived name
+   ([give the recorded build up](#unpublished-build) to go on with them). A derived name
    equal to the live physical means "already published"
   (read-only re-verify, no clone, no swap — plus the representation
   read-only check for record-only drift and for a pending same-contract
@@ -2436,7 +2447,7 @@ thread pool.
   - **Without the state file** a staging is never continued (an unrecorded
     unfinished staging is refused, or bypassed under a new name once it holds the serving
     generation's control records; [interrupted copy](#interrupted-copy)), so one left with its optimizers off stays unserved
-    until it is removed by hand; `generations.sh list` shows it under `not_managed`.
+    until it is [removed](#unpublished-build); `generations.sh list` shows it under `not_managed`.
   - **An earlier release** has no restore step: resuming a staging whose optimizers are off,
     it would seal and serve a generation that never indexes. It stops at the version 3
     record instead (`unrecognized publish state`). Finish a stopped build with this release,
@@ -2706,9 +2717,8 @@ thread pool.
     state`, with or without `--reingest`, before it writes anything or reads the staging (it
     has read the alias and whether the live collection exists), wherever the rebuild stopped
     or was refused; its generations listing shows the file as
-    `unreadable`. Finish the build with this release, or abandon it to go on with the
-    earlier one: remove the state file, then delete the staging and its `__completions`
-    companion in Qdrant with the writer credentials. The earlier release never writes into
+    `unreadable`. Finish the build with this release, or [remove it](#unpublished-build) with this
+    release to go on with the earlier one. The earlier release never writes into
     an abandoned staging: its `--reingest` refuses one stopped before its migration commit
     (`exists from an unrecorded unfinished build`) and builds its own generation by copy,
     under the next free name, beside one stopped after it; once the staging is gone it
@@ -2777,12 +2787,9 @@ thread pool.
     and the carry guard run after the completion.
   - **When the manual steps are still the answer.** The serving alias was re-pointed between
     the crash and the rerun: the run refuses (`live target no longer matches the recorded
-    build predecessor`) before any write. To abandon the recorded build, delete the unfinished
-    generation, its `__completions` control collection and the publish state file together
-    (the state file alone, with the collections kept, is refused as an unrecorded unfinished
-    build); the next run copies live afresh and carries. With the key off, deleting the
-    generation and its control collection is enough for the next run to carry; the state file
-    may stay.
+    build predecessor`) before any write. Then [remove the recorded build](#unpublished-build)
+    (with only the state file deleted, the next run refuses the staging as an unrecorded unfinished
+    build); the next run copies live afresh and carries.
 - <a id="dense-reuse"></a>**Dense reuse** (`ingest/dense_reuse.py`, site tunable
   `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, `report` or `reuse`;
   [ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). A change of the
@@ -2856,11 +2863,18 @@ thread pool.
       and from live and compared component for component. A difference raises: the document
       fails with no marker, the record becomes `revoking` and the run stops after it.
     - A resumed attempt of a build recorded `on` takes vectors again only if the key is
-      still `reuse`, the attempt is forced, and eligibility and the guard pass again;
-      otherwise the record becomes `revoking`. A `revoking` record makes the attempt
+      still `reuse` and eligibility and the guard pass again; otherwise the record becomes
+      `revoking`. A `revoking` record makes the attempt
       delete every completion marker bound to the staging, then record `off`, so every
       document is embedded. `off` never turns back on for that build; a new build decides
       afresh. A sealed (held) candidate switches as built whatever the key says.
+    - A resumed attempt that decides nothing drops nothing (proposed 2026-12-24). When the
+      check could not run (no answer from the endpoint, a failed read), the attempt stops
+      before any document with `the sample check of dense reuse could not run (<error type>);
+      nothing was dropped and nothing embedded: run the same ingest again, or set
+      INGEST_DENSE_REUSE=fresh to embed every document`. An attempt without `--reingest` is
+      refused as any unfinished rebuild is, and the record and the markers stay for the next
+      one with it.
     - Counts: before each document's upsert, one line (`doc_id`, `source_rev`, `reused`,
       `embedded`) is appended to `publish-<alias>.dense-reuse.jsonl` beside the publish
       state; the last line per revision counts, so a resumed attempt counts each document
@@ -2874,23 +2888,24 @@ thread pool.
       receipt read named keys only; the content seal, the build binding and the serving gate
       do not read the object. `generations.sh list --format json` shows it as `dense_reuse`
       for a generation that has one.
-    - **Logs** (fixed codes, never text). At each attempt's start one `action: dense_reuse`
-      line with `mode: reuse`, `live`, `result` (`reuse` or `fresh`), `reason` (null when
+    - **Logs** (fixed codes, never text). At each attempt's start (not when it stops because
+      the check could not run) one `action: dense_reuse` line with `mode: reuse`, `live`, `result` (`reuse` or `fresh`), `reason` (null when
       it reuses; an eligibility code, `guard_failed`, `guard_unusable`, `no_digest`, `error`
       with `error_type`, or `recorded_off` for a build already recorded `off`) and `guard`;
       INFO when it reuses, WARNING otherwise. Per document `action: dense_reuse_doc` with
       `doc_id`, `chunks`, `reused`, `embedded`, or, when live could not be read for it,
       WARNING `result: fresh`, `reason: lookup_error`, `error_type` (that document embeds
       whole and the run goes on). A revocation logs WARNING `action: dense_reuse_revoked`
-      with `staging` and `reason` (`key`, `not_forced`, a decision reason, or
+      with `staging` and `reason` (`key`, a decision reason, or
       `written_differs`), and the next attempt's drop logs `action:
       dense_reuse_markers_dropped` with `staging` and `markers`. After the attempt's
       documents, `action: dense_reuse_done` with `mode: reuse`, `documents`, `chunks`,
       `reused`, `embedded` and `errors` (per attempt; the receipt has the build's totals). An
       attempt that fell back logs only the start line and this summary, with `reused` 0 and
       no document lines.
-    - **Failure table.** Per run (embeds everything): not eligible, guard failed, unusable or
-      not run, any error before the verdict, a resumed attempt whose key or flag changed.
+    - **Failure table.** Per run (embeds everything): not eligible, guard failed or unusable,
+      any error before a new build's verdict, a resumed attempt whose key changed.
+      Per attempt (stops, keeps what is done): any error before a resumed build's verdict.
       Per document (embeds that document): live unreadable for it. Per chunk (embeds that
       chunk): no point with that id in live, no digest, a different digest. Per build
       (revoked, every document embedded at the next attempt): a taken vector that does not
@@ -2941,7 +2956,9 @@ thread pool.
   bytes on the build line and in the `TOTAL` line. Qdrant reports no collection disk bytes (v1.19.2
   telemetry returns `disk_usage_bytes` 0 for populated segments), so data
   size is printed as not reported. Collections with the alias prefix but no
-  build binding are listed as not managed. Without `--progress` the sidecar
+  build binding are listed as not managed. Of a build that no run published, with or without a
+  receipt, the text listing says whether the next ingest finishes it (the sidecar records it) or
+  [`dispose-unpublished`](#unpublished-build) removes it. Without `--progress` the sidecar
   is not read and nothing is reported disposable; with a single entry
   endpoint on a multi-peer cluster the snapshot view is marked incomplete.
   `dispose-snapshots --progress <inventory> --build-id <uuid>...` (the
@@ -2978,15 +2995,33 @@ thread pool.
   stop is needed; what is given up is the second on-cluster copy of that
   generation (on a distributed source the safety snapshot is node-local and
   was never a restore point, [deploy](deploy.md#distributed-recovery)); the
-  retained collection stays the rollback point. Still forbidden: deleting a
+  retained collection stays the rollback point. Forbidden to it: deleting a
   data or control collection or any alias, and selecting by name, pattern,
   count, size or age. Deleting a collection orphans its snapshot files on
   v1.19.2 (no longer listed, still on disk, listed again if the name is
   recreated), so later data disposal must delete snapshots first.
-  At the site both commands run through `sh scripts/airgap/generations.sh`
+  At the site every command of the module runs through `sh scripts/airgap/generations.sh`
   ([deploy](deploy.md#generations-job)), which fixes `--progress` to the
   ingest inventory on the ingest work volume. The Job is the ingest Job's
   shape, so `list` also runs with the writer key although it only reads.
+- <a id="unpublished-build"></a>**Removal of a build that was never published** (proposed 2026-12-24):
+  `python -m rosetta.ingest.generations dispose-unpublished --progress <inventory> --collection <name>`
+  removes what a refused, stopped or abandoned run left: the publish state file that records the build
+  (and its dense reuse counts), its data collection, its `__completions` collection and every snapshot of
+  both ([steps](install_and_ops.md#remove-an-unpublished-build)). Never published means that no alias names
+  either collection and the control collection holds no tombstone: a publication gives both their immutable
+  aliases in the call that moves the serving alias, and a disposal keeps the control alias and a tombstone.
+  - The name is the one the listing prints, one per run (`E_COLLECTION`). It refuses a pair that an alias or a
+    tombstone marks (`E_PUBLISHED`), a receipt this release cannot read (`E_RECEIPT`), an unreadable sidecar or
+    one that names the build as the predecessor (`E_SIDECAR`), and an incomplete peer view (`E_PEERS_INCOMPLETE`).
+  - A dry run prints the plan, whether the sidecar records the build, and `PLAN DIGEST` over the points and
+    snapshots it read; `--execute` needs that digest, holds the publish lock and recomputes the plan
+    (`E_PLAN_CHANGED`). Aliases, tombstone, receipt and sidecar are read again before each delete.
+  - Order: the state file (no run then resumes a build that is half deleted), the data, the control
+    collection, each after its snapshots and confirmed absent on every peer. So what a stopped removal leaves
+    still carries the build's name in the listing; a new dry run and its digest finish it.
+  - Nothing serves such a build: no reader stops. Two lines in the audit record of data disposal
+    (`unpublished-started`, `unpublished-removed`) say who and when.
 - <a id="data-disposal"></a>**Data disposal of a superseded build:**
   `python -m rosetta.ingest.generations dispose --progress <inventory>
   --build-id <uuid>` removes one build's data unit: its data collection, its

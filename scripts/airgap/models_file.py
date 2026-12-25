@@ -31,6 +31,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+try:
+    from scripts.airgap import presets
+except ModuleNotFoundError:
+    # Run as a file (python3 -I): the sibling, searched after the standard library.
+    sys.path.append(str(Path(__file__).resolve().parent))
+    import presets  # type: ignore[no-redef]
+
 # The agent's rule for the levels, as a plain module: the bastion has the file and not the package's
 # dependencies. Searched after the standard library.
 _RULE = Path(__file__).resolve().parents[2] / "src" / "rosetta" / "levels.py"
@@ -329,6 +336,13 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
             raise ValueError(f"{name}: models.{labels[model.label]} and models.{key} have the same label: nobody "
                              "could tell them apart")
     default = next(iter(served.values())).settings
+    written = list(default)
+    # The preset (SETTINGS_PRESET) gives each model what the file leaves out for it; before the check below,
+    # because a stage started by a stage inherits these values too.
+    for model in models.values():
+        for key, value in presets.chosen(values).items():
+            if key in model_keys(schema):
+                model.settings.setdefault(key, value)
     refuse_other_sources(model_keys(schema), default, name, values, cli_keys)
     # A disabled model stays out of `models`, which every reader takes for the served ones.
     listed = {on: [{"id": key, "label": model.label, "settings": model.settings}
@@ -338,7 +352,7 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
                 "levels": levels, "unreached": unreached,
                 "descriptions": {key: model.description for key, model in models.items() if model.description}}
     lines = [f"{key}={shlex.quote(value)}" for key, value in default.items()]
-    lines += [f"_AIRGAP_ENV_MODEL_KEYS={shlex.quote(' '.join(default))}",
+    lines += [f"_AIRGAP_ENV_MODEL_KEYS={shlex.quote(' '.join(written))}",
               f"AIRGAP_MODELS={shlex.quote(json.dumps(resolved, separators=(',', ':')))}", "export AIRGAP_MODELS"]
     return "\n".join(lines)
 

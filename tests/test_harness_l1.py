@@ -27,7 +27,7 @@ from scripts.harness import (
 from rosetta.eval.datasets import GoldenEntry
 from rosetta.eval.promotion import DEFAULT_CLASS_FLOOR, gate_verdict
 from rosetta.eval.retrieval import aggregate, collect_rows, score_row
-from rosetta.eval.statistics import ci95, ci95_paired, ci_excludes_zero
+from rosetta.eval.statistics import ci95_paired, ci_excludes_zero
 
 
 def test_collect_rows_uses_exact_order_depth_and_propagates_errors(monkeypatch):
@@ -76,7 +76,7 @@ def test_ci95_regression_pinned_seeded_values():
     # random.Random(0) is stable, so these are cross-machine constants. A
     # change here means the resampling behavior changed — update deliberately.
     values = [0.42, 0.51, 0.38, 0.60, 0.45, 0.49, 0.52, 0.40]
-    assert ci95(values, resamples=1000, seed=0) == (0.42625, 0.52125)
+    assert ci95_paired([(v, 0.0) for v in values], resamples=1000, seed=0) == (0.42625, 0.52125)
 
 
 # ------------------------------------------------------------------- L1 rows
@@ -664,7 +664,6 @@ def test_harness_task_refuses_invalid_inputs_before_external_effects(harness_inp
 
 
 def test_empty_classes_get_no_confidence_interval():
-    assert ci95([]) is None
     assert ci95_paired([]) is None
 
 

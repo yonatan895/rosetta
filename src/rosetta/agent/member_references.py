@@ -729,11 +729,3 @@ def read(text: str, what: What, found_in: str, site: Site, scope: Scope | None =
         yield from _ieasys(text, found_in, site, libraries or site.order_with(own) or (own,))
     elif what == "rexx":
         yield from _rexx(text, found_in, site)
-
-
-def references(text: str, what: What, found_in: str = "", site: Site | None = None) -> list[Reference]:
-    """The references of one text alone, with nothing read: what an INCLUDE would set is not known."""
-    try:
-        return list(read(text, what, found_in, site or Site()))
-    except TooMuch:
-        return []

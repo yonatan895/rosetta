@@ -25,7 +25,7 @@ from rosetta.agent.prompt_frames import (
     data_close,
     data_open,
     neutralize_frames,
-    neutralized_cut,
+    one_line_head,
 )
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.config import Settings
@@ -153,13 +153,6 @@ def pinned_hits(
     return [head[chunk_id] for chunk_id in in_leg_order][: limit // 2]
 
 
-def _clip(text: str, limit: int) -> str:
-    """White space collapsed, every frame's delimiters neutralised, never longer than the
-    collapsed text's first `limit` characters (`prompt_frames.neutralized_cut`)."""
-    collapsed = " ".join(text.split())
-    return neutralized_cut(lambda size: collapsed[:size], limit)
-
-
 def build_select_messages(
     query: str, anchor: str | None, candidates: list[SearchHit], limit: int,
     text_chars: int = CANDIDATE_TEXT_CHARS, by_need: bool = False,
@@ -170,9 +163,9 @@ def build_select_messages(
     (`prompt_frames.neutralize_frames`: each searched text, each field, and once more over the
     joined list). `by_need` changes the instructions and the last line, never the list."""
     listed = "\n\n".join(
-        f"[{number}] {_clip(hit.cite, CANDIDATE_LABEL_CHARS)}\n"
-        f"{_clip(hit.heading, CANDIDATE_LABEL_CHARS)}\n"
-        f"{_clip(hit.text, text_chars)}"
+        f"[{number}] {one_line_head(hit.cite, CANDIDATE_LABEL_CHARS)}\n"
+        f"{one_line_head(hit.heading, CANDIDATE_LABEL_CHARS)}\n"
+        f"{one_line_head(hit.text, text_chars)}"
         for number, hit in enumerate(candidates, start=1)
     )
     # Once more over the joined list: a delimiter split between a field and the next.

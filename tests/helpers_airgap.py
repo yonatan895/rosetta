@@ -8,8 +8,11 @@ mechanical tree/run/sign/stub plumbing lives here.
 from __future__ import annotations
 
 import base64
+import contextlib
+import functools
 import gzip
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -17,7 +20,10 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -37,6 +43,20 @@ def system_path(*front: str | os.PathLike[str], system_dirs: tuple[str, ...] = S
         if interpreter is not None:
             dirs.append(os.path.dirname(interpreter))
     return os.pathsep.join(dirs)
+
+
+def run_main(script: str, *args: str, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+    """What `python3 scripts/airgap/SCRIPT ARGS` gives under this environment, without its process: for the
+    scripts whose `main` reads only its arguments and the environment. The stage tests start them for real."""
+    main = importlib.import_module(f"scripts.airgap.{script.removesuffix('.py')}").main
+    out, err = io.StringIO(), io.StringIO()
+    with (mock.patch.dict(os.environ, env, clear=True), contextlib.chdir(REPO),
+          contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+        try:
+            code = main(list(args))
+        except SystemExit as stop:
+            code = stop.code
+    return subprocess.CompletedProcess([script, *args], code, out.getvalue(), err.getvalue())
 
 
 def set_openwebui_pin(tree: Path, digest: str) -> None:
@@ -107,7 +127,8 @@ def copy_rule_modules(tree: Path) -> None:
 # model_config.py with every module it imports: the least a tree holds whose scripts read the operator's
 # settings. A checkout has all of them; a test that builds only a part of one takes them from here.
 MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
-                      "scripts/airgap/models_file.py", "scripts/airgap/systems_file.py", "src/rosetta/levels.py", "src/rosetta/limits.py",
+                      "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py",
+                      "src/rosetta/levels.py", "src/rosetta/limits.py",
                       "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py")
 
 
@@ -118,8 +139,34 @@ def copy_repo_files(tree: Path, *paths: str) -> None:
         shutil.copy(REPO / path, tree / path)
 
 
-def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
-    """Create bin/ + scripts/airgap/ and copy the named scripts from the repo."""
+@functools.cache
+def _bytecode() -> tempfile.TemporaryDirectory[str]:
+    """scripts/airgap and the package modules it loads, compiled once by the interpreter the scripts run under.
+
+    Without it every start of a script in a tree compiles each module it imports. This bytecode is bound to the
+    hash of its source, so a module that a test edits is compiled again."""
+    cache = tempfile.TemporaryDirectory()
+    root = Path(cache.name)
+    copy_repo_files(root, *(path.relative_to(REPO).as_posix() for path in REPO.glob("scripts/airgap/*.py")),
+                    *(path for path in MODEL_CONFIG_FILES if path.startswith("src/")))
+    subprocess.run(["python3", "-m", "compileall", "-q", "--invalidation-mode", "checked-hash", "."], cwd=root,
+                   env={"PATH": system_path()}, check=True)
+    return cache
+
+
+def _copy_bytecode(tree: Path) -> None:
+    root = Path(_bytecode().name)
+    for source in root.rglob("*.py"):
+        directory = tree / source.relative_to(root).parent
+        if (directory / source.name).is_file():
+            (directory / "__pycache__").mkdir(exist_ok=True)
+            for compiled in source.parent.glob(f"__pycache__/{source.stem}.*.pyc"):
+                shutil.copy(compiled, directory / "__pycache__")
+
+
+def make_bin_tree(tmp_path: Path, scripts: list[str], *, bytecode: bool = True) -> Path:
+    """Create bin/ + scripts/airgap/ and copy the named scripts from the repo. A test that a script writes
+    nothing beside itself asks for no bytecode, or a start that writes its own would not show."""
     (tmp_path / "bin").mkdir(exist_ok=True)
     (tmp_path / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "validate.sh", "generations.sh")):
@@ -162,6 +209,8 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         scripts = [*scripts, "one_shot_job.sh", "change_lock.sh"]
     for f in scripts:
         shutil.copy(REPO / "scripts" / "airgap" / f, tmp_path / "scripts" / "airgap" / f)
+    if bytecode:
+        _copy_bytecode(tmp_path)
     return tmp_path
 
 
@@ -666,13 +715,6 @@ class FakeQdrant:
         self.server.close()
 
     # -- fixtures --------------------------------------------------------
-    def add_snapshot(self, name, *, points, label="stale"):
-        """A snapshot file already listed for `name` (an older backup, or one
-        left by an earlier incarnation): valid size and checksum."""
-        entry = {"name": f"{name}-{label}-2026-10-01.snapshot", "creation_time": "2026-10-01T00:00:00",
-                 "size": 4096 + points, "checksum": hashlib.sha256(f"{name}{label}".encode()).hexdigest()}
-        self.collections[name]["snapshots"].append(entry)
-        return entry
 
     def add_collection(self, name, points, *, size=4, schema=None):
         self.collections[name] = {

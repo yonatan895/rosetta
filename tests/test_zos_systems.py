@@ -185,9 +185,10 @@ def _research(query, *asks, there=(), groups=("admins",), before=(), earlier=(),
 
     settings = _settings(zos_systems=json.dumps(_SYSTEMS), **{"tool_research_replan_enabled": True, **over})
 
-    async def read(tool, target, step, timeout_s):
+    async def read(asked, step, timeout_s):
+        target = asked.key
         sent.append(target)
-        kind = live_state.ZosListing if tool == "member_list" else live_state.ZosObservation
+        kind = live_state.ZosListing if asked.tool == "member_list" else live_state.ZosObservation
         return kind(target=target, outcome="complete" if target in there else "not_found",
                     code=None if target in there else "not_found", acquired_at="2026-12-23T10:00:00Z", body=there.get(target, ""))
 
@@ -339,7 +340,8 @@ def _client(sides, config=_SYSTEMS) -> SystemsZoweMCP:
 
 
 def _read(client, system, name="PAY.JCL(NIGHT1)"):
-    return live_state.read_named_dataset(_settings(zos_systems=json.dumps(_SYSTEMS)), client, "r", f"{system}:{name}", "c" * 64, step=1)
+    return live_state.read_named_dataset(_settings(zos_systems=json.dumps(_SYSTEMS)), client, "r",
+                                         live_state.dataset_request({"dataset": name}).on(system), "c" * 64, step=1)
 
 
 def test_a_read_reaches_the_connector_of_its_system_with_that_connectors_token(sides, caplog):
@@ -429,7 +431,8 @@ async def test_a_round_goes_on_with_the_other_system_when_one_refuses_the_logon(
         async def chat(self, messages, **_):
             return ChatResult(content=json.dumps(replies.pop(0) if len(replies) > 1 else replies[0]), finish_reason="stop")
 
-    async def read(tool, target, step, timeout_s):
+    async def read(asked, step, timeout_s):
+        target = asked.key
         sent.append(target)
         good = target.startswith("SYST")
         return live_state.ZosObservation(target=target, outcome="complete" if good else "unavailable", code=None if good else "logon_failed",
@@ -748,7 +751,8 @@ def test_refused_names_and_an_incomplete_job_list_are_each_connectors_own(sides)
                                       spool_stream_max_s=0.1, systems=side.config.systems)
             side.connect = ftp_backend.connect_backend
             listed[system] = live_state.read_named_job(
-                settings, client, "r", "job_status", f"{system}:PAYROLL/READER", "c" * 64, step=1)
+                settings, client, "r", live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}).on(system),
+                "c" * 64, step=1)
     line = "This list may be incomplete, because z/OS did not confirm the filter: JESSTATUS."
     assert {system: (one.target.partition(":")[0], one.outcome, line in one.body) for system, one in listed.items()} == {
         "SYST": ("SYST", "truncated", True), "SYSA": ("SYSA", "complete", False)}

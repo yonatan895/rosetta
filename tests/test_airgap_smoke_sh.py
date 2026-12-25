@@ -306,8 +306,8 @@ def test_smoke_refuses_a_retired_key_before_any_cluster_call(smoke_tree):
 
 # The health step's in-pod script, run for real against one loopback address per Qdrant pod.
 IN_POD = """
-import socket, sys, types
-health = types.SimpleNamespace(status_code=200, json=lambda: {"status": "ok"})
+import os, socket, sys, types
+health = types.SimpleNamespace(status_code=200, json=lambda: {"status": "ok", "representation": os.environ["SERVED"]})
 sys.modules["httpx2"] = types.SimpleNamespace(get=lambda *a, **k: health)
 def getaddrinfo(host, port, *args, real=socket.getaddrinfo, **kwargs):
     if host != "qdrant-headless":
@@ -317,12 +317,14 @@ socket.getaddrinfo = getaddrinfo
 """
 
 
-@pytest.mark.parametrize(("answers", "code"), [
-    ({"127.0.0.2": 401, "127.0.0.3": 401}, 0),
-    ({"127.0.0.2": 401, "127.0.0.3": 200}, 1),  # the Service could have picked the other pod
-    ({}, 1),  # nobody answered: nothing is proved
-], ids=["all-refuse", "one-open", "none-answers"])
-def test_smoke_asks_every_qdrant_pod_without_a_key(smoke_tree, answers, code):
+@pytest.mark.parametrize(("answers", "served", "code"), [
+    ({"127.0.0.2": 401, "127.0.0.3": 401}, "compatible", 0),
+    ({"127.0.0.2": 401, "127.0.0.3": 200}, "compatible", 1),  # the Service could have picked the other pod
+    ({}, "empty", 1),  # nobody answered: nothing is proved
+    # Before the first publish the agent is ready and refuses every search: a skip that names the next step.
+    ({"127.0.0.2": 401, "127.0.0.3": 401}, "empty", 0),
+], ids=["all-refuse", "one-open", "none-answers", "nothing-published"])
+def test_smoke_asks_every_qdrant_pod_without_a_key(smoke_tree, answers, served, code):
     port, servers = 0, []
     for address, status in answers.items():
         class Handler(BaseHTTPRequestHandler):
@@ -344,7 +346,8 @@ def test_smoke_asks_every_qdrant_pod_without_a_key(smoke_tree, answers, code):
 content=$(cat)
 case "$content" in
     *healthz*) {{ cat {smoke_tree}/in_pod.py; printf '%s\\n' "$content"; }} |
-        QDRANT_URL=http://qdrant:{port or 9} exec {sys.executable} - ;;
+        SERVED={served} QDRANT_URL=http://qdrant:{port or 9} exec {sys.executable} - ;;
+    *) exit {int(served == "empty")} ;;
 esac
 """)
     try:
@@ -356,3 +359,5 @@ esac
     assert r.returncode == code, r.stderr
     assert ("FAIL: E_QDRANT_OPEN: " in r.stderr) == (code == 1)
     assert ("refused by 2 of 2 pods" in r.stdout) == (code == 0)
+    assert ("SKIP: nothing ingested yet" in r.stdout) == (served == "empty" and code == 0)
+    assert ("ACCEPTANCE CRITERIA PASSED" in r.stdout) == (served != "empty" and code == 0)

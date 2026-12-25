@@ -40,7 +40,9 @@ def _source(path: str, digest: str, helm: dict) -> dict:
 
 def _qdrant_helm(flags: list[str]) -> dict:
     parameters, files, texts = [], [], []
-    for flag, value in zip(flags[::2], flags[1::2], strict=True):
+    if len(flags) % 2:
+        raise ValueError("a Helm flag has no value")
+    for flag, value in zip(flags[::2], flags[1::2]):  # noqa: B905  (Python 3.9 hosts)
         if flag == "-n":
             continue
         if flag == "-f" and value.startswith("charts/"):

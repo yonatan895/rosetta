@@ -35,10 +35,10 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
   (with `--stream`) a successful terminal SSE event; reasoning-only and
   length-finished output fail.
 - The final banner differs: `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed`
-  when ingestion ran, `PIPELINE STAGES COMPLETE: deployment and smoke passed; ingest NOT RUN`
-  when it did not. The second needs a published generation: before the first publish,
-  `/v1/search` answers `503 representation_unavailable` and the smoke stage fails, so a
-  first install runs the pipeline with `CORPUS_PVC`.
+  when ingestion ran, `PIPELINE STAGES COMPLETE: deployment passed; ingest NOT RUN; the smoke's report is above`
+  (proposed 2026-12-24) when it did not. Before the first publish `/v1/search` answers
+  `503 representation_unavailable`, so the smoke stage does not search: its report says
+  `SKIPPED` and names the ingest command, and nothing is accepted yet.
 
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
 `/healthz` check covers Qdrant and embedding connectivity and the served
@@ -278,7 +278,8 @@ block go-live under [site OpenShift acceptance](install_and_ops.md#site-openshif
 **explicit non-empty environment wins over the env file.** It snapshots all
 documented operator keys (`OPERATOR_ENV_KEYS`) before it reads the file, then
 restores the snapshot over whatever the file set; empty stays unset
-(matching the `${VAR:-default}` idiom everywhere).
+(matching the `${VAR:-default}` idiom everywhere). `SETTINGS_PRESET` comes last: it fills
+only what both leave unset ([settings preset](#settings-preset)).
 
 <a id="settings-file"></a>**The settings file is data.** `airgap.env` (or the file `AIRGAP_ENV` names) holds one `KEY=value` on a
 line, comments and blank lines. Nothing in it is run. One reader (`scripts/airgap/env_file.py`) serves every stage. A line
@@ -512,10 +513,12 @@ use this: an `airgap.env` in the workspace works as before.
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
   <a id="window-reserves"></a>**A window its reserves fill.** A question's prompt gets `LLM_MAX_MODEL_LEN` less
-  `LLM_RESERVED_OUTPUT_TOKENS`, its own thinking reserve and 128 tokens. When that leaves nothing for a
-  simple question and nothing for a complex one, the model refuses every question. Validate, the
+  `LLM_RESERVED_OUTPUT_TOKENS`, its own thinking reserve and 128 tokens. When that leaves fewer than 400 tokens
+  for a simple question and for a complex one, the model refuses every question: the instructions of the
+  shortest prompt take more. Validate, the
   values step of a deploy, `airgap:config check` and the agent's start then stop with the numbers, for every
-  model of the [models file](#models-file). A window that still answers is never refused; validate
+  model of the [models file](#models-file). A window that may still answer is never refused: how many tokens
+  a prompt takes depends on the model, so one with little more than 400 answers few questions or none. Validate
   gives a notice when one of the two kinds has no room, or fewer than 7,000 tokens are left. A
   disabled model without room is a warning of validate and deploy, and stops nothing.
   <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
@@ -574,7 +577,7 @@ use this: an `airgap.env` in the workspace works as before.
 - **Maintenance rule:** `scripts/airgap/operator_keys.py` (stdlib-only,
   `python3 -I`-safe) is the single key registry for all operator keys. Every
   key entry declares its name, section, type, default, bounds/allowed values,
-  one-line description, and surfaces. `OPERATOR_ENV_KEYS` in
+  one-line description, what it acts with ([no effect](#no-effect)), and surfaces. `OPERATOR_ENV_KEYS` in
   `scripts/airgap/common.sh`, the `TASK_OP_KEYS`/`TASK_*` bridge in
   `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
   `tests/fixtures/extension-surface.json` are sync-tested against the registry
@@ -605,11 +608,21 @@ use this: an `airgap.env` in the workspace works as before.
     generations, load, prove, smoke and the rest, as validate and deploy), before any
     change: the line would leave its key at the default without a word. The message has the name and the
     nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
-    and nothing can use it. So every other
-    unknown name is a notice of validate and deploy, and the command goes on: a name like no key, one without a value or not in capitals,
+    and nothing can use it. So all other
+    unknown names are one notice of validate and deploy, and the command goes on: a name like no key, one without a value or not in capitals,
     one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file exports, and one that these
     scripts use (`ROUTE_DESTINATION_CA_FILE`). Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
     (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
+  - <a id="no-effect"></a>**A key that is set and changes nothing** gets one line of validate, deploy and `airgap:config -- check` with the
+    reason: another key switches its feature off, its number is not above the one it has to exceed, or a list does not name
+    the tool it belongs to. For example: `RERANK_CANDIDATES has no effect on the service: RERANK_ENABLED is off`.
+    Nothing is refused for it and no exit code changes.
+    - The line speaks of the service that users reach. A check that a person starts for a feature that is still off
+      (`airgap:qualify-tools`, `airgap:read-whole-probe`, the rank sweep) and an arm of the site evaluation switch the feature on for
+      themselves and use its keys.
+    - A key of one model is judged for that model; a key of the site is named only when no model uses it.
+    - What an ingest run left in the index is not known here, so no line says that a key waits for it
+      (`NAME_SWEEP_ENABLED`, `RETRIEVE_NAME_PHRASE_ENABLED`): the log of the ingest run says it.
   - **Another release's file.** A retired key left empty passes. With a value it is refused with its
     migration by every stage, as before. Every key that a former release had is known, retired or a
     notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
@@ -1051,7 +1064,7 @@ Compatibility and lifecycle decisions:
   `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
   `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
   and Qdrant client timeout; the agent's embed timeout is not keyed.
-  The generations Job (list, dispose-snapshots) also takes
+  The generations Job also takes
   `QDRANT_INGEST_TIMEOUT_S`. It never embeds, so the `EMBED_*` ingest keys
   do not render there.
   These are operator bounds inside the unbounded Settings fields, enforced by
@@ -1252,7 +1265,8 @@ checksums **after**.
   checked-out SHA and fails closed on missing tags — pack only works on a
   green `main` SHA whose CI images exist. The owner is inferred lowercase
   from the git remote (GHCR 404s on uppercase). The git bundle pins HEAD
-  explicitly so the air-gap clone lands on the packed SHA.
+  explicitly so the air-gap clone lands on the packed SHA, and holds the history
+  of that commit alone (HEAD and its branch), no other branch and no tag.
 - `MANIFEST *_digest` lines are the archives' platform manifest digests (the
   manifest *list* pin resolves to one arch manifest when written, by
   construction) — the ref line carries the requested pin, the digest line
@@ -1549,11 +1563,12 @@ checksums **after**.
   Pack reads each archive from `AIRGAP_REFDOCS_CACHE` (a directory of archives
   named by their sha256; when set, pack never downloads, like
   `AIRGAP_TASK_ARCHIVE`) or `.tools/cache/reference-docs`, else downloads it from
-  the pinned URL (about 1.4 GB in all, deleted after use), and fails closed on a
-  sha256 mismatch. Archives are untrusted: an absolute member name, an empty, `.`
-  or `..` component, a second top-level directory or a duplicate refuses the
-  archive, kept or not; a kept path (licence files included) outside the bundle
-  name rule (printable ASCII without backslash, what bootstrap step 5 accepts), a
+  the pinned URL (about 1.4 GB in all, eight archives at a time, each deleted
+  after use), and fails closed on a sha256 mismatch. Archives are untrusted: an
+  absolute member name, an empty, `.` or `..` component, a second top-level
+  directory or a duplicate refuses the archive, kept or not; a kept path
+  (licence files included) outside the bundle name
+  rule (printable ASCII without backslash, what bootstrap step 5 accepts), a
   link or special file inside the kept subset, a missing licence file or an
   include that matches nothing refuses the set. A member that is not kept is
   never written, so its characters do not matter. Only regular files of
@@ -1757,13 +1772,9 @@ cannot schedule on one node — proven).
   the generation's name, so setting or unsetting it never starts a build. Set back to `fresh`,
   it reaches a build not yet sealed, whose next attempt embeds every document; a build already
   sealed and held keeps the vectors it was built with and switches as built when the hold key
-  is removed, whatever the key says. To drop such a build, abandon it by removing the
-  publish-state file on `ingest-work` ([install and ops](install_and_ops.md#upgrade-across-a-rules-change);
-  the abandoned build stays in Qdrant, which `generations.sh list` shows as `SEALED`
-  (`NOT_RETAINED`) and `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a
-  full collection's storage until it and its `__completions` companion are deleted directly in
-  Qdrant with the writer credentials), then run the `--reingest` build again with `fresh`,
-  which embeds every document.
+  is removed, whatever the key says. To drop such a build,
+  [remove it](install_and_ops.md#remove-an-unpublished-build), then run the `--reingest` build
+  again with `fresh`, which embeds every document.
 - <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
   `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
   a publish run reads each content seal and copies the staging data in the ingest process,
@@ -1971,6 +1982,10 @@ cannot schedule on one node — proven).
   dry-run plan unless `--execute`; control-collection snapshots are
   listed as retained and never deleted; rules in
   [retained generations](ingest.md#retained-generations));
+  `sh scripts/airgap/generations.sh dispose-unpublished --collection <name>
+  [--execute --plan-digest <digest> [--recovery-ref <ticket>]]` removes one build that was never
+  published, with its publish state (proposed 2026-12-24;
+  [rules](ingest.md#unpublished-build), [steps](install_and_ops.md#remove-an-unpublished-build));
   `sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N]
   [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]`
   disposes of one superseded build's data ([data disposal](ingest.md#data-disposal);
@@ -1983,7 +1998,7 @@ cannot schedule on one node — proven).
   `QDRANT_PEER_URLS` and collection policy, pod hardening, and the
   `ingest-work` volume with `--progress /work/inventory.jsonl` fixed; no
   corpus volume and `backoffLimit: 0`. The read-only `list` runs with the
-  writer key too: both commands are one Job shape, the ingest Job's, and
+  writer key too: every command is one Job shape, the ingest Job's, and
   there is no read-only variant of it. Each value is checked whole against
   a fixed character set before anything renders and reaches the Job as one
   argument; a value with a newline or any other character outside its set
@@ -2007,13 +2022,13 @@ cannot schedule on one node — proven).
   is the listing or plan, once at the end. With `--execute` it passes the
   bastion login name as `--operator` for the audit record; a login name
   with a control character refuses the run, any other unusable name is left
-  out with a warning and the record names the pod's uid. `list` and
-  `dispose-snapshots` need no reader stop: snapshots are never served.
+  out with a warning and the record names the pod's uid. Only `dispose` needs a
+  reader stop: snapshots and a build that was never published are never served.
   `AIRGAP_DRYRUN=1` only renders and prints the cluster calls; without it,
   the module's own dry run still runs as a Job. The Job requests the ingest
   Job's `INGEST_*` resources. There is no task entry for it; run the
-  script. The chart template and `map_values.py` accept only `list`,
-  `dispose-snapshots` or `dispose` as the first argument.
+  script. The chart template and `map_values.py` accept only these four
+  commands as the first argument.
   - <a id="data-disposal-launcher"></a>**Data disposal (`dispose --execute`)
     is the reader-stop path.** `dispose` takes exactly one `--build-id`;
     `--execute` needs `--plan-digest` (the dry run's `PLAN DIGEST`) and
@@ -4026,7 +4041,7 @@ line is only as good as the header: run the book check before ingest
 remove the line and re-run `airgap:deploy`.
 
 <a id="script-places"></a>
-**The first places of a request for a script** (proposed 2026-12-24). Off by default. One optional `airgap.env` key, a
+**The first places of a request for a script** (accepted 2026-12-25). Off by default. One optional `airgap.env` key, a
 [site tunable](#site-tunables) of the agent: `ANSWER_SCRIPT_PLACES_ENABLED` (`true`/`false`, default `false`). Unset renders no
 variable: manifests, release values, the output of validate and deploy, and every answer are unchanged.
 - **What it does.** Only for a message that asks for a new script, such as "Write a JCL job that ...". A name in the message (a step, a
@@ -4037,18 +4052,19 @@ variable: manifests, release values, the output of validate and deploy, and ever
   ([agent contract](agent.md#script-places)).
 - **What it leaves alone.** A question about a script that exists ("Why does my JCL end with S0C4?", "Fix this job") is answered as
   with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
-  without a folder, such as COBOL or CLIST, gets only the guidance that names no language. With
+  without a folder, such as COBOL, PL/I, CLIST or SQL, gets only the guidance that names no language. With
   `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
-- **Known limits.** A request that names two languages, in English or in Hebrew, gets no approved script, no example and no guidance
-  for a language, only the guidance that names none: the program does not work out which of the two you want. A job or a step counts as
-  JCL and an exec as REXX, also when it is only mentioned, and the language of code in the message counts too. Such requests are "Write
-  a job that runs this exec" with the exec below, "Write a REXX exec that submits this job", "Write a REXX exec that lists the jobs of a
-  user" and `תכתוב ג'וב שמריץ את ה-exec הזה`. The exception is a conversion with a named target: "Convert this job to REXX" gets the
-  places for REXX, unless a word such as "not" or "without" is in it too. Name only the language you want, and put code between lines of
-  three backticks: outside them a word in the code, such as "job", can count as a language. The wrong language is still possible when
-  the only one named is not the one you want: "REXX is no option. Write a script", "Write a program that is called from REXX", "Change the
-  class of this job to C". Its guidance and an approved script in it may then be shown to the model. The request itself always reaches
-  the model unchanged.
+- **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
+  guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
+  this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
+  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25). A
+  new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
+  in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
+  code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
+  and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
+  called from REXX" and "Write a CSECT that C programs call", and that of the code in `תכתוב שני צעדים שמריצים את זה`. Guidance and an
+  approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
 - **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
   scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
@@ -4575,7 +4591,7 @@ release value or script output changes, whatever the keys below hold.
   server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
   take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
-  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; proposed 2026-12-24), the read-only id may not
+  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; accepted 2026-12-25), the read-only id may not
   change the filters in `settings`: a question by name and owner then shows only the jobs that z/OS still lists, as a list that
   may be incomplete, or reads `unavailable`; ask by the job id. The security product decides that (RACF: READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX`
   and `ISFCMD.DSP.*` in class `SDSF`). `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
@@ -4795,7 +4811,7 @@ ceilings and each source's allowlist decide every read as before
 ([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
 GitLab projects this request offers are listed. Where the security product alone decides which
 data sets are read, a listed data set counts as named by the user, so the planner may ask for it,
-or for another member of that library, again (proposed 2026-12-24). The cost is a longer planning prompt on
+or for another member of that library, again (accepted 2026-12-25). The cost is a longer planning prompt on
 follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
 per planning step: when the prompt with the list does not fit, the prompt without it is counted
 and sent, and that count is never started once the stage budget is spent. With
@@ -5588,10 +5604,11 @@ is the site procedure for the service-account role.
    ```
 
    5. [Check it](team-tools.md#splunk-check-templates), before any deploy or restart. The first command needs no
-      cluster; the second runs the example in the gateway pod, once the gateway runs:
+      cluster, but the project's Python packages (the development environment), which a bastion does not have; the second
+      checks it in the gateway pod, once the gateway runs, and with `--run` also runs the example:
 
    ```sh
-   PYTHONPATH=src python3 -m rosetta.gateways.splunk --check-templates abends_by_feed.json
+   PYTHONPATH=src .venv/bin/python -m rosetta.gateways.splunk --check-templates abends_by_feed.json
    oc exec -i deploy/rag-splunk-gateway -- \
      python3 -m rosetta.gateways.splunk --check-templates - --run < abends_by_feed.json
    ```
@@ -6291,7 +6308,7 @@ With a [systems file](#systems-file) each connector has its own user, count and 
 is replaced, never run beside its successor (`Recreate`, 1 replica). Only while an entry gets another name, or a site moves between the
 single keys and the file, do an old and a new pod hold one password for a moment.
 
-*The check before a deploy* (proposed 2026-12-24). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
+*The check before a deploy* (accepted 2026-12-25). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
 whatever settings made it: from file to file, from the file to the single keys and back, with an older operator file or release that has this check. They refuse (`E_ZOS_LOGON_STOPPED`) when
 one has stopped its logons, its Secret was not written since that pod started, and a new pod would hold that password, also under another Secret's name.
 - *A pod that goes away* (reads off, `enabled: false`, an entry taken out): the deploy keeps the Secret's name and the time in the ConfigMap `rag-zos-logon-stops`,
@@ -6382,7 +6399,7 @@ After the security team corrects a permission, clear the 10-minute memory with
 `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`.
 
 <a id="systems-file"></a>
-**Several z/OS systems: one connector for each z/OS user** (proposed 2026-12-24,
+**Several z/OS systems: one connector for each z/OS user** (accepted 2026-12-25,
 [ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems)).
 Off without the file; a site that sets only the `ZOS_*` keys above renders and answers as before.
 
@@ -6422,7 +6439,7 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **Moving between the single keys and the file,** in either direction, starts new pods. The [check](#zos-logon-stop) refuses it while a logon is stopped.
 - **Long chats.** The summary of a long chat, and the docs Pipe when it leaves old messages out (`RAG_ZOS_SYSTEMS=true` on the Open WebUI pod, set by the chart), carry the system that the user named last.
   A summary from before this release, or from before the file, does not: the next question that names no system is asked back once.
-- **While a deploy runs** (proposed 2026-12-24) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
+- **While a deploy runs** (accepted 2026-12-25) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
   Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
   pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
 - **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
@@ -6544,7 +6561,7 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - At most 4 calls are served at once by each connector, because z/OSMF reads data sets in TSO address spaces, of which z/OS admits few. Further calls wait as under [the session limit](#zos-session-cap).
   The first read after a pause may be slow: the address space starts.
 - Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
-- A read of a library without a member ends as a failed request, not as "not found". A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
+- A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
 - Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
 - [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
   runs jobs stays on FTP for its reads too.
@@ -6659,8 +6676,8 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    `ZOS_BRIDGE_NODES` to pin the bridge to those nodes, or permit every
    schedulable worker. Either way the site opens the firewall from the
    permitted addresses to the LPAR on TCP 21 and `PASSIVEDATAPORTS`.
-2. Create the Secrets (never in `airgap.env` or git):
-   `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
+2. Create the Secrets (never in `airgap.env` or git). The password is typed after `read`, so it is in no shell history:
+   `read -rs PW; printf %s "$PW" | oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-file=ftp-password=/dev/stdin; unset PW`;
    the bridge bearer in its own Secret:
    `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-bridge --from-file=bridge-token=/dev/stdin`;
    and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
@@ -6862,9 +6879,41 @@ the top of `airgap.env.example` (generated by `--write`, names only) and first i
 `airgap:config show`. A live (uncommented) example line must belong to such a key, so the list
 and the example's filled lines cannot drift apart; every other key may stay unset.
 
+<a id="settings-preset"></a>
+**Settings preset: five measured settings in one line.** Off by default. `SETTINGS_PRESET` in `airgap.env` names a
+list of search and reading settings that were measured together. Unset, the release runs as shipped.
+
+| Key | What it decides | as shipped | `recommended` | `deep-reading` |
+|---|---|---|---|---|
+| `RETRIEVE_IDENTIFIER_FILL_ENABLED` | for a question that names an identifier: whether places that its exact hits leave free are filled | `false` | `true` | `true` |
+| `RETRIEVE_MAX_CHUNKS_PER_DOC` | how many hits one manual may hold | `5` | `10` | `10` |
+| `RETRIEVE_SPLIT_MERGE` | how the two sides of a comparison become one list | `by_document` | `by_evidence` | `by_evidence` |
+| `ANSWER_SELECT_CANDIDATES` | how many passages the model chooses from | `40` | `80` | `80` |
+| `ANSWER_NEAR_TOKENS` | how much further text around the hits an answer reads, in tokens | `0` | `6000` | `12000` |
+
+- **What it brings.** On our test questions more of the facts that an answer needs reach the model. The answers
+  themselves were not measured, and more text is not always a better answer. To compare them at your site, let one
+  [evaluation arm](#scheduled-site-evaluation) go back:
+  `SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:0+ANSWER_SELECT_CANDIDATES:40+RETRIEVE_IDENTIFIER_FILL_ENABLED:false+RETRIEVE_MAX_CHUNKS_PER_DOC:5`.
+  An arm cannot hold `RETRIEVE_SPLIT_MERGE`, and one that repeats a value of the preset is refused.
+- **What it costs.** The prompt gets longer: the answer call reads up to the last row's tokens of further text, the selection
+  call 40 more passages. So the first word can come later.
+- **Use it.** Set `SETTINGS_PRESET=recommended` and run `airgap:validate` and `airgap:deploy`. Both print one line,
+  `Preset recommended: 5 keys, none overridden`, and `airgap:config -- show` marks each value `[set (preset recommended)]`.
+- **Override one key.** Write the key as usual, in `airgap.env` or in `models.yaml` for that model alone. Your value wins, and the
+  line says so: `1 overridden (ANSWER_NEAR_TOKENS)`. To have the shipped value of one key, write it
+  (`ANSWER_NEAR_TOKENS=0`); an empty `KEY=` counts as not set.
+- **Go back.** Remove the line and run `airgap:deploy`. No index is built and nothing stored changes.
+- **Where it is resolved.** The scripts turn the name into ordinary keys before anything reads one: the shell wins, then `airgap.env` or
+  `models.yaml`, then the preset, then the shipped value. Pods, chart, drift check and answers never see the name.
+- **What it needs.** Near reading needs a generation that stores the [reading position](ingest.md#reading-position); on an older one it adds
+  nothing, and the other four keys work. Beside `ANSWER_WINDOW_ENABLED=true` a preset is refused until you write `ANSWER_NEAR_TOKENS=0`.
+- **After an upgrade.** A later release changes what a preset sets only with a line in the [release notes](release-notes.md).
+
 <a id="evidence-supply"></a>
 **Sending the answer model more of what retrieval found.** Every key here is off or at its
-release default when unset. Change one step at a time and compare it on the site's own model,
+release default when unset. [`SETTINGS_PRESET`](#settings-preset) sets steps 2, 4 and 7 together. Otherwise change one
+step at a time and compare it on the site's own model,
 for example as a [`SITE_EVAL_ARMS`](#scheduled-site-evaluation) arm (the document front takes
 none); more text is not always a better answer. A token is about four characters of English prose, and tables, dumps and
 Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,000 tokens each.
@@ -6882,6 +6931,7 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
 
 - **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
   unset): nothing is left to choose. To keep it at 60 hits, set the candidates above 60 as well.
+  `airgap:validate` prints a notice; `ANSWER_SELECT_ENABLED=false` says that it is meant.
 - **Depth alone spreads out.** A deeper pool or a higher hit limit under the same per-manual cap gives
   the new places to further manuals. Raise `RETRIEVE_MAX_CHUNKS_PER_DOC` with it when the answers lie in
   one manual. `RETRIEVE_MAX_CHUNKS_PER_PAGE` still holds each page to its own cap.
@@ -6965,11 +7015,12 @@ else follows from the entry.
   second line follows:
   `Measured site tunables away from their default: KEY, ... (not the configuration the release was evaluated with)`.
   With none set, nothing is printed. A set key is listed whether or not the current
-  configuration reads it (a research-mode key while the mode is off, for one).
+  configuration reads it (a research-mode key while the mode is off, for one); a line of its own then says that it
+  [has no effect](#no-effect), and why.
 - **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, with its
-  [birth fields](#key-birth-rule), then run
+  [birth fields](#key-birth-rule) and, when it waits for another key, `acts_with`, read from the code that uses it. Then run
   `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
-  `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
+  `OPERATOR_ENV_KEYS` list, the example block and the chart schema's `tunables` subtree
   (`--check` fails when any of them drifts; the generated regions are never edited by hand),
   and `.venv/bin/python scripts/extension_surface.py --write` (a `--check` drift line names
   the generator to run). `tests/test_tunables_registry.py` proves every entry from the
@@ -7239,7 +7290,8 @@ Without the key nothing here applies.
 - **Resolved once.** `common.sh` turns the file into the ordinary keys before anything reads
   one, so validation, the values mapper, the deploy, the probes, the gateways and
   `airgap:config` see one configuration, and every rule between keys holds as before.
-  `airgap:config show` marks such a key `[set (models.yaml)]`.
+  `airgap:config show` marks such a key `[set (models.yaml)]`. A [settings preset](#settings-preset)
+  fills a field that a model leaves out.
 - **PyYAML.** Every stage that loads the operator configuration then needs the host's Python to
   have PyYAML installed, also the stages that did without it: config, validate, pack, load,
   ingest, generations, smoke, the evaluations and the retirement job. A per-user install does not count.

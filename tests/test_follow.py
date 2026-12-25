@@ -24,8 +24,9 @@ def _run(there, root=JOB, *, site=None, site_of=None, **kwargs):
     is not found. A library's list is there as "LIB(*)" with its members, or a code."""
     sent, open_reads = [], []
 
-    async def read_one(tool, target):
-        assert (tool == "member_list") == target.endswith("*)") and not open_reads  # one at a time
+    async def read_one(asked):
+        target = asked.key
+        assert (asked.tool == "member_list") == target.endswith("*)") and not open_reads  # one at a time
         open_reads.append(target)
         await asyncio.sleep(0)
         open_reads.pop()

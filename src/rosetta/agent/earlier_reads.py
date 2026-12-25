@@ -28,7 +28,7 @@ import logging
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from rosetta.agent import follow, gitlab_tool, live_state, splunk_tool
 from rosetta.agent.answer_tools import (
@@ -190,16 +190,12 @@ def _zos_tool(target: str) -> str | None:
     a pattern, else None."""
     if not (target.isascii() and target.isprintable()):
         return None
-    target = split_system(target)[1]
-    if live_state.exact_dataset_name(target):
-        return live_state.ZosObservation.tool
-    library, paren, rest = target.partition("(")
-    if paren and rest.endswith("*)"):
-        prefix = rest[:-2] or None
-        if live_state.listing_target(library, prefix) == target:
-            return live_state.ZosListing.tool
-    named = live_state.list_target(live_state.ZosDatasetList.tool, {"pattern": target})
-    return live_state.ZosDatasetList.tool if named else None
+    name = split_system(target)[1]
+    library, _, members = name.partition("(")
+    asked = (live_state.dataset_request({"dataset": name})
+             or live_state.library_request({"library": library, "prefix": members.removesuffix(")")})
+             or live_state.pattern_request({"pattern": name}))
+    return asked.tool if asked is not None and asked.key == name else None
 
 
 def _zos_named(name: str) -> tuple[str | None, str]:
@@ -220,7 +216,7 @@ def _splunk_ok(
 ) -> bool:
     """A target one of the request's offered templates accepts unchanged, with the window and
     lag, counting and limits lines its writer states for it (`window` None: a search that gave no
-    answer states none). An SMF target re-validates as a canonical target (splunk_tool.parse_target); a
+    answer states none). An SMF target is checked again as the search it names (splunk_tool.template_request); a
     site template's shown target names an offered site template and a window it admits."""
     if not (target.isascii() and target.isprintable()):
         return False
@@ -237,18 +233,20 @@ def _splunk_ok(
                                   and counted == offer.counts_indexed)
     if offer is None or lag is not None or counted:
         return False
-    days_key, _, days = parts[-1].partition("=")
-    if days_key != "days" or _DAYS.fullmatch(days) is None:
+    given: dict[str, Any] = dict(part.partition("=")[::2] for part in parts[1:])
+    if _DAYS.fullmatch(given.get("days", "")) is None:
         return False
-    if splunk_tool.parse_target(target, offers) is None:
+    given["days"] = int(given["days"])
+    asked = splunk_tool.template_request({"template": offer.name, "parameters": given}, offers)
+    if asked is None or asked.key != target:
         return False
-    return window is None or (window == splunk_tool.window_text(int(days))
+    return window is None or (window == splunk_tool.window_text(given["days"])
                               and limits == splunk_tool.limits_text(offer.name))
 
 
 def _gitlab_ok(match: re.Match[str], schemas: Mapping[str, Mapping[str, object]] | None) -> bool:
     """A project and a file path or job id that pass the gateway's listed schema and the agent's
-    grammar exactly as a planner's own arguments do (gitlab_tool.validated_target); a shown path
+    grammar exactly as a planner's own arguments do (gitlab_tool.gitlab_request); a shown path
     cut after SHOWN_VALUE_MAX characters is checked as its kept part, so a schema pattern the kept
     part does not meet drops the line."""
     if schemas is None:
@@ -269,8 +267,8 @@ def _gitlab_ok(match: re.Match[str], schemas: Mapping[str, Mapping[str, object]]
             return False
         cut = False
         args = {"project": project, "job_id": int(job)}
-    canonical = gitlab_tool.validated_target(tool, args, schemas)
-    return canonical is not None and (cut or canonical == match.group("target"))
+    asked = gitlab_tool.gitlab_request(tool, args, (), schemas)
+    return asked is not None and (cut or asked.key == match.group("target"))
 
 
 def _shown(read: EarlierRead) -> EarlierRead | None:

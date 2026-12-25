@@ -96,7 +96,6 @@ def make_evidence(cites: list[str] | set[str]) -> PromptEvidence:
                 truncated=False,
                 included_chars=0,
                 source_chars=0,
-                est_tokens=0,
             )
             for i, cite in enumerate(ordered, 1)
         )
@@ -285,25 +284,11 @@ class HttpxStreamFake:
         return PostResp(self.payload)
 
 
-class SlowOpenAIUpstream:
-    """Real-socket OpenAI-compatible chat upstream on 127.0.0.1, scripted per request kind
-    (`stream`/`post`): length_reasoning_only, stall, token_then_stall, answer or trickle. Records
-    every body (`raw` = socket bytes) and notices a client disconnect while a script runs."""
+class _LoopServer:
+    """A real-socket server on 127.0.0.1, up inside `with`, on an event loop of its own thread;
+    a subclass answers one connection in `_handle`."""
 
-    ANSWER = (
-        "Reissue the command.\n\nCitations:\n"
-        "- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
-    )
-
-    def __init__(self, stream: str = "answer", post: str = "answer", step_s: float = 0.02):
-        import threading
-
-        self.scripts = {True: stream, False: post}
-        self.step_s = step_s
-        self.requests: list[dict] = []
-        self.disconnects = 0
-        self.finished = 0
-        self._changed = threading.Condition()
+    def __init__(self):
         self._loop = None
         self._server = None
         self._thread = None
@@ -347,6 +332,28 @@ class SlowOpenAIUpstream:
 
         asyncio.run_coroutine_threadsafe(stop(), self._loop)
         self._thread.join(5)
+
+
+class SlowOpenAIUpstream(_LoopServer):
+    """Real-socket OpenAI-compatible chat upstream on 127.0.0.1, scripted per request kind
+    (`stream`/`post`): length_reasoning_only, stall, token_then_stall, answer or trickle. Records
+    every body (`raw` = socket bytes) and notices a client disconnect while a script runs."""
+
+    ANSWER = (
+        "Reissue the command.\n\nCitations:\n"
+        "- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
+    )
+
+    def __init__(self, stream: str = "answer", post: str = "answer", step_s: float = 0.02):
+        import threading
+
+        super().__init__()
+        self.scripts = {True: stream, False: post}
+        self.step_s = step_s
+        self.requests: list[dict] = []
+        self.disconnects = 0
+        self.finished = 0
+        self._changed = threading.Condition()
 
     def wait_for(self, predicate, timeout: float = 5.0) -> bool:
         with self._changed:
@@ -436,57 +443,14 @@ class SlowOpenAIUpstream:
                    f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n{payload}")
 
 
-class NonPropagatingGateway:
+class NonPropagatingGateway(_LoopServer):
     """Real-socket gateway stand-in forwarding one request to `upstream`: when the caller leaves,
     a streamed request is cancelled upstream but a buffered one keeps waiting for the engine, as
     the pinned LiteLLM does."""
 
     def __init__(self, upstream):
-        import threading
-
+        super().__init__()
         self.upstream = upstream
-        self._loop = None
-        self._server = None
-        self._thread = None
-        self._ready = threading.Event()
-        self.port = 0
-
-    @property
-    def base_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/v1"
-
-    def __enter__(self):
-        import asyncio
-        import threading
-
-        async def main():
-            self._loop = asyncio.get_running_loop()
-            self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
-            self.port = self._server.sockets[0].getsockname()[1]
-            self._ready.set()
-            async with self._server:
-                await self._server.serve_forever()
-
-        def run():
-            with contextlib.suppress(asyncio.CancelledError):
-                asyncio.run(main())
-
-        self._thread = threading.Thread(target=run, daemon=True)
-        self._thread.start()
-        assert self._ready.wait(5)
-        return self
-
-    def __exit__(self, *exc):
-        import asyncio
-
-        async def stop():
-            self._server.close()
-            for task in asyncio.all_tasks():
-                if task is not asyncio.current_task():
-                    task.cancel()
-
-        asyncio.run_coroutine_threadsafe(stop(), self._loop)
-        self._thread.join(5)
 
     async def _handle(self, reader, writer) -> None:
         import asyncio

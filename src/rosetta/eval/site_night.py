@@ -424,12 +424,6 @@ class AgentLauncher(Protocol):
     def start(self, run: str) -> AgentProcess | None: ...
 
 
-class WindowedLauncher(AgentLauncher, Protocol):
-    # A launcher that kills every agent process it starts at end (by now), so that none of its
-    # model calls starts after the window: an answer it cut comes back as {"cut": True}.
-    def stop_at(self, end: float, now: Callable[[], float]) -> None: ...
-
-
 @dataclass(frozen=True)
 class ArmPlan:
     """One arm as this site can run it, computed at start from the pod's environment: the
@@ -648,10 +642,6 @@ class Night:
         self.gate = CallGate(self.plan.pause_s, self.sleep, self.now,
                              self.plan.stop_after_failures, limit=self.plan.max_calls,
                              run=self.batch)
-
-    @property
-    def spent(self) -> int:
-        return self.gate.spent
 
     @property
     def by_hand(self) -> bool:
@@ -2329,6 +2319,8 @@ class SiteAgents:
         self._now: Callable[[], float] = time.time
 
     def stop_at(self, end: float, now: Callable[[], float]) -> None:
+        """Every agent process started here is killed at end (by now), so that none of its model
+        calls starts after the window: an answer it cut comes back as {"cut": True}."""
         self._end, self._now = end, now
 
     def start(self, run: str, arm: site_arms.Arm = (), route: str = "answer") -> SiteAgent | None:

@@ -11,33 +11,15 @@ import traceback
 
 import pytest
 
-from rosetta.config import Settings
 from rosetta.ingest.representation import (
     read_manifest_record_async,
     resolve_serving_generation,
 )
 from rosetta.ingest.rules_version import extraction_rules_version
 from tests.fakes import AliasQdrant, manifest_envelope
+from tests.helpers_ingest_local import hash_settings as _settings
 
 RULES = extraction_rules_version()
-
-
-def _settings(**overrides):
-    base = {
-        "_env_file": None,
-        "embed_mode": "hash",
-        "embed_model": None,
-        "embed_model_revision": "",
-        "dense_dim": None,
-        "contextual_embed_enabled": False,
-        "context_llm_model": None,
-        "context_max_chars": 500,
-        "bm25_model": "Qdrant/bm25",
-        "bm25_weights_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",
-        "dense_query_prefix": "Q:",
-    }
-    base.update(overrides)
-    return Settings(**base)
 
 
 @pytest.mark.anyio

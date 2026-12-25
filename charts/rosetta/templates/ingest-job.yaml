@@ -12,8 +12,8 @@
 # rest of the deployment. Writer lock, publication modes and maintenance
 # authorization stay outside Helm.
 {{- /* Generations mode: the same Job shape runs the
-retained-generation listing, snapshot-only disposal or data disposal
-instead of an ingest, as Job "generations", with no corpus volume and no
+retained-generation listing, snapshot-only disposal, the removal of a
+build that was never published or data disposal instead of an ingest, as Job "generations", with no corpus volume and no
 retry (a refusal is a final answer). It shares the image, writer key, work
 volume (sidecar and publish lock), peer URLs and security context. Launched
 only by scripts/airgap/generations.sh, which for data disposal proves the
@@ -25,8 +25,8 @@ exclusive with ingest.enabled. */}}
 {{- end }}
 {{- /* The first argument is one of the module's subcommands; anything
 else (a flag first, another word) refuses the render. */}}
-{{- if and $generations (not (has (first $generations) (list "list" "dispose-snapshots" "dispose"))) }}
-{{- fail "ingest.generations.args must start with list, dispose-snapshots or dispose" }}
+{{- if and $generations (not (has (first $generations) (list "list" "dispose-snapshots" "dispose-unpublished" "dispose"))) }}
+{{- fail "ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose" }}
 {{- end }}
 {{- if or .Values.ingest.enabled $generations }}
 {{- $jobName := ternary "generations" "ingest" (not (empty $generations)) }}
