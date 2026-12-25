@@ -3102,7 +3102,10 @@ def _resolve_publication(
         if state is not None and state.staging == live:
             expected = BuildBinding(state.build_id, alias, live, gen_fp, corp_fp)
             if live_binding != expected:
-                raise RuntimeError("published build does not match its recorded identity; refusing finalization")
+                raise RuntimeError(
+                    "published build does not match its recorded identity; refusing finalization. If documents "
+                    "or settings changed after the ingest stopped, put them back as they were and run it again: "
+                    "that finishes it, and the change can follow")
         # The rules decision comes first, before any write: an ordinary run over a live
         # generation of other extraction rules is refused here, so it leaves no publish state,
         # no copy of live and no record (the preflight gate would refuse the same build only
