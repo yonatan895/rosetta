@@ -4510,3 +4510,11 @@ Nothing is removed from the extension surface.
 - It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 The foot of a page no longer stands in a program that the model reads (proposed 2026-12-25)
+
+- Where a program in a manual runs over a page break, the model read the chapter's title as a line of it and could copy it. This
+  title, and the topic's beside it, is now [left out](agent.md#listing-titles) for the model.
+- You do nothing. Stored text, search and citations stay as they are; no ingest is needed.
+
+Nothing is removed from the extension surface.
