@@ -1451,15 +1451,6 @@ resolve_tool_research() {
     check_secret_name "${TOOL_RESEARCH_SPLUNK_SECRET:-}" TOOL_RESEARCH_SPLUNK_SECRET
 }
 
-# Whether TOOL_RESEARCH_TOOLS lists tool $1 (the mapper's reading: comma or newline
-# separated, blanks ignored).
-tool_research_lists() {
-    case ",$(printf '%s' "${TOOL_RESEARCH_TOOLS:-}" | tr '\n' ',' | tr -d ' \t\r')," in
-        *,"$1",*) return 0 ;;
-    esac
-    return 1
-}
-
 describe_tool_research() {
     printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"
 }
