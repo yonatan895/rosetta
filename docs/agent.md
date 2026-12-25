@@ -73,7 +73,8 @@ ordinary question.
 | `supplied_evidence`, `evidence_omitted` | the [excerpts](#supplied-excerpts) that the model had |
 | `message_omitted_chars` | characters missing from a [long message](#long-messages) |
 | `word_search_only`, `rerank_failed` | only when true: [word search](#word-search-only), [rerank](#rerank-failed) |
-| `usage`, `hits`, `model`, `finish_reason` | chat and streams only; `model` is the model that answered |
+| `hits`, `finish_reason`, `usage` | in chats and in the last event of a stream; a chat stream has no `usage` |
+| `model` | chats only: the model that answered |
 
 **Counts of the stages.** The final response of an answer or chat has a count for each optional stage that ran, never text. The
 [site evaluation](eval.md#scheduled-evaluation-at-a-site) reads them to see that a setting took effect:
@@ -239,274 +240,99 @@ key. Nothing is recorded and no live source is read.
 
 ## 2. Error contract
 
-Every JSON error body is `ErrorEnvelope{code, message}` with a fixed
-message — no exception text, no upstream bodies, no internals, on any
-status:
+This section lists the error codes of the agent. An error is JSON, `{"code", "message"}`, with a fixed message. Programs should read the
+code: the same fault has the same code on every route, and a failed model call is never reported as a failed search. In a stream
+that has begun, the HTTP status is already 200, and the [error frame](#3-streaming-sse) has the same code and message.
 
-A streaming `/v1/chat*` request has started its response before its first
-retrieval ([stream first](#3-streaming-sse)): a row below that it reaches
-after its response started is carried as the stream's one error frame with
-the row's code and message, under status 200, and is recorded as the row's
-HTTP error is. The statuses below are those of every buffered and non-chat
-request and of a chat stream refused before its response starts.
+No text of an exception or of another service ever reaches a client, because it may hold manual text or secrets. The log and the trace
+have only the class name of the exception; for `internal` the log also has the call stack.
 
-| Code | Status | Trigger |
+| Code | HTTP | When |
 |---|---|---|
-| `upstream_error` / `retrieval failed` | 502 | Any retrieval or condensation fault, identical on search, answer and chat |
-| `upstream_error` / `answer failed` | 502 | LLM call or response-parse fault |
-| `upstream_error` / `image read failed` | 502 | `/v1/chat*` image-only turn whose every image read failed (refusal, parse fault or empty reply); the exception type, or `empty_read`, is logged as `image_read_error` only. A read that timed out gives `model_timeout` instead, after `chat_image_read_timeout_s` or half of what the request deadline had left ([chat images](#chat-images)) |
-| `model_timeout` / `model response timed out` | 504 | The reasoning leg spent its `answer_timeout_s` wait (connect, write, read or pool) on `/v1/answer` or `/v1/chat`; on an already-open stream it is the terminal `error` event (no `final`, `generation_incomplete`) with this code and message instead of `upstream_error` / `stream failed`. A model that *finished* with `length` is never this error: it is a `generation_incomplete` answer |
-| `internal` / `internal error` | 500 | Prompt-build failure and any unhandled exception |
-| `not_configured` / `reasoning model…` | 503 | `/v1/answer` or `/v1/chat` without `LLM_BASE_URL` + reasoning model (pre-retrieval) |
-| `qdrant_unready` / `qdrant…` | 503 | `/healthz` Qdrant exception |
-| `health_timeout` / `the readiness check took too long` | 503 | `/healthz` has not ended after 11 s ([readiness time](#readiness-time)) |
-| `representation_unavailable` / `the retrieval generation is not available` | 503 | Serving gate: resolved generation is `empty` or not validated compatible (drift/legacy/pending/unknown) |
-| `invalid_evidence_reference` / `the evidence reference is not valid` | 400 | `GET /v1/evidence/{reference}`: malformed, non-canonical or unsupported-version reference (no storage contact) |
-| `authentication_required` / `authentication is required` | 401 | Evidence read: the access authority reports no usable identity (unreachable with the default shared-corpus access) |
-| `evidence_unavailable` / `the requested evidence is not available` | 404 / 503 | 404: denied, unknown build, a build that [data disposal](ingest.md#data-disposal) has tombstoned (`retiring`, also while both its immutable aliases still resolve, or `retired`; no distinct retired code), or product/version assertion mismatch (one envelope, no disclosure); 503: a point at the build's tombstone id that is not its valid tombstone, retained controls or point missing/redirected, stored data changed under the pinned build, or malformed stored fields |
-| `access_unavailable` / `access policy is not available` | 503 | Evidence read: the access authority cannot decide (fail closed) |
-| `evidence_budget_exceeded` / `the evidence exceeds the requested size budget` | 413 | Whole chunk larger than `max_bytes` or `EVIDENCE_MAX_BYTES` |
-| `evidence_timeout` / `the evidence read timed out` | 504 | Evidence read exceeded `EVIDENCE_TIMEOUT_S` |
-| `upstream_error` / `evidence read failed` | 502 | Storage fault during an evidence read (type logged only) |
-| `invalid_sources_cursor` / `the sources cursor is not valid` | 400 | `GET /v1/sources`: malformed or non-canonical `ls1.` cursor (no storage contact) |
-| `sources_unavailable` / `the requested sources are not available` | 404 / 503 | 404: the cursor's build is unknown, tombstoned by data disposal, or no longer retained (never a successor's entries); 503: the build has no catalog, missing/redirected controls, or a malformed catalog entry the caller may see |
-| `sources_timeout` / `the sources listing timed out` | 504 | Listing exceeded `EVIDENCE_TIMEOUT_S` |
-| `upstream_error` / `sources listing failed` | 502 | Storage fault during a listing (type logged only); `authentication_required` / `access_unavailable` apply to listings as to reads |
-| `invalid_request` / `request exceeds the <N>-character limit` | 422 | Request-size guard, the only length refusal on `/v1/answer` and `/v1/chat*`: the query or chat messages plus `splunk_context` (on `/v1/answer` at most `splunk_context_max_chars` of it), `product` and `version` exceed `chat_max_body_chars`. `<N>` is the configured limit; the message never carries input text. Refused before retrieval or any model call |
-| `model_not_served` / `the model is not served by this deployment` | 422 | `model_id` is not in the operator's [list of models](#served-models) (pre-retrieval) |
-| `invalid_request` / `request body failed validation` | 422 | Pydantic failure, the shared query guard (a `/v1/search` query over `query_max_chars`; on every path a query that is empty after `str.strip()` or contains NUL/C0 controls other than `\t\n\r`; or, when `embed_max_input_chars` is set, a query whose dense text — prefix plus query — exceeds it: refused before any model call, never truncated; an effective query that only grows past the bound after expansion/condensation is refused by the embedder with the same envelope), and a chat active `user` turn that is missing, blank or control-character; `product`/`version` longer than `query_max_chars`, any text field holding an unpaired surrogate (refused at the request model, before retrieval or any model call), and any body Starlette cannot parse, e.g. invalid UTF-8 (never the framework `detail` shape) |
-| `overloaded` / `the service is at capacity; retry later` | 503 + `Retry-After: 1` | Request admission refused: all `request_max_concurrent` slots busy and the bounded wait queue full or its wait expired; only when a limit is selected. Also the request-body budget refused: `request_body_budget_bytes` held by other bodies for the whole `request_queue_wait_s`, before any body byte is read. Raised before the serving gate and any retrieval/model work; on `/v1/chat*` before the body is read or validated, on other routes after framework validation |
-| `invalid_request` / `request body exceeds the <REQUEST_MAX_BODY_BYTES>-byte limit` | 413 | Request body over `request_max_body_bytes`: by `Content-Length` before anything reads it, or by the streaming count once a chunked or understated body passes it. Every route with a body. The connection stays open: the server discards the rest of the body without buffering it, so a client still uploading receives the envelope (a close would reset the socket and lose it) |
-| `deadline_exceeded` / `request deadline exceeded` | 504 | Total request deadline (`request_deadline_s`; on a tool-research turn its operation deadline `tool_research_deadline_s` when set, §6a) expired before the response began, or on a streaming `/v1/chat*` turn before its answer call, where it is the chat error frame with this code and message (also a non-chat body still being read when the deadline, counted from arrival, expires; `/v1/chat*` reads its body inside the handler deadline); on an already-open stream it is an `error` event (no `final`, `generation_incomplete`) instead. Only when a deadline is selected |
-| `name_sweep_index_missing` / `the name sweep needs the full-text phrase index as ingest builds it: publish an ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED=true` | 422 | `POST /v1/where-used` (key on): the served generation's payload schema shows no text index on `text`, one of other parameters (tokenizer, case, stemmer, stop words, token lengths or no phrase matching), or no schema as ingest writes it ([retrieval §7d](retrieval.md#name-sweep)); refused before any scroll, never a scan. A storage fault during the sweep is `upstream_error` / `retrieval failed` (502, no fallback) and a name outside the grammar is `invalid_request` / `request body failed validation` |
-| `name_sweep_index_unreadable` / `the name sweep could not read the index state; retry later` | 503 | `POST /v1/where-used` (key on): reading the served generation's config failed; refused before any scroll |
-| `unknown_answer` / `this answer is not recorded, or not yet; it cannot be rated now` | 404 | Rating (`/v1/feedback`) for a `request_id` the feedback store does not hold: still queued, or dropped, failed or purged |
-| `feedback_disabled` / `feedback is not enabled on this deployment` | 404 | `/v1/feedback` while `FEEDBACK_ENABLED` is false |
-| `feedback_unavailable` / `feedback is temporarily unavailable` | 503 | `/v1/feedback`: the feedback service is unreachable, times out or answers an unexpected status (type logged only) |
-| `invalid_request` / `the rating is invalid` | 422 | `/v1/feedback`: the feedback service refused the rating shape |
-| `prompt_budget_exceeded` / `prompt exceeds the model token budget` | 422 | Irreducible token-budget overflow: fixed content alone exceeds the window with nothing left to trim, or hits were retrieved but final packing supplied no usable excerpt (atomic-unit omission, verification trimming, whitespace-only text); the second case is the `EvidenceBudgetExceeded` subtype, logged/spanned under that type but identical on the wire; raised before any model call on JSON/chat, as an `error` event (no `final`) on already-open streams |
-| `unsupported_reasoning_effort` / `the reasoning effort is not offered by this deployment` | 422 | `/v1/chat*`: the requested effort is outside `LLM_REASONING_EFFORTS`; refused before retrieval or any model call |
-| `research_mode_disabled` / `research mode is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `research_mode` while `RESEARCH_MODE_ENABLED` is off ([research mode](#research-mode), ADR-0013 D5); refused before retrieval or any model call, never a silent ordinary answer |
-| `tool_research_disabled` / `tool research is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `tool_research` while `TOOL_RESEARCH_ENABLED` is off, the request lacks exactly one `X-Zos-Pipe-Secret` equal to the mode's secret and one well-formed `X-Zos-Audit-Tag`, or the deployment has no tool to use: the start-up catalogue is empty, or it holds only z/OS tools while z/OS reads are off ([tool-directed research](#tool-directed-research), ADR-0017 D4). The mode's secret is `TOOL_RESEARCH_ENTRY_SECRET`, read whether z/OS reads are on or off, and it is the only secret such a request is compared with: the z/OS read's secret on it is refused as a wrong one is (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). With none set, or an unusable one, every such request is refused. One refusal for every case, checked before the two below and before retrieval or any model call, so a caller without the credentials cannot tell the cases apart |
-| `research_modes_exclusive` / `research_mode and tool_research are exclusive` | 422 | `/v1/chat*` asking for both modes (ADR-0017 D1); only after the refusal above has passed |
-| `tool_research_stream_only` / `tool research needs a streaming request` | 422 | `/v1/chat*` with `tool_research: true` and `stream` not true (ADR-0017 D6); only after the first refusal above has passed |
-| `state_of_play_disabled` / `state of play is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `state_of_play` while `STATE_OF_PLAY_ENABLED` is off ([state of play](#state-of-play)); before any model or search call, never a silent ordinary answer |
-| `state_of_play_stream_only` / `state of play needs a streaming request` | 422 | `/v1/chat*` with `state_of_play: true` and `stream` not true; only after the refusal above has passed |
-| `state_of_play_observation_chat` / `state of play is not available for a chat that holds a z/OS observation` | 422 | `/v1/chat*` with `state_of_play: true` whose supplied messages hold the z/OS observation marker while `STATE_OF_PLAY_ZOS_STRIP_ENABLED` is off, or, with it on, hold the marker where the strip does not take it out, or hold the Splunk or GitLab observation marker, key on or off (the message is unchanged and names z/OS) ([state of play](#state-of-play)); before any model call |
-| `unsupported_image` / one fixed text per reason: `images must be PNG, JPEG or WebP data URLs` (the configured types), `each image must be at most <CHAT_IMAGE_MAX_BYTES> bytes`, `each image must be at most <CHAT_IMAGE_MAX_PIXELS> pixels`, `at most <CHAT_IMAGE_MAX_COUNT> images per message`, `images are accepted only in the latest user message` | 422 | `/v1/chat*` with `CHAT_IMAGES_ENABLED` on: a refused pasted image, before the serving gate or any model call; states only the configured limit, never input ([chat images](#chat-images)). With images off a content list is today's `invalid_request` |
-| `metrics_unavailable` / `metrics are not available` | 503 | `/metrics` scrape failure while enabled |
-| `not_found` / `not found` | 404 | Unknown route |
-| `method_not_allowed` / `method not allowed` | 405 | Wrong method |
-| `http_error` / `request failed` | framework's | Framework-raised `HTTPException` (nothing in `src/` raises it; `detail` is stripped) |
+| `invalid_request`, `request body failed validation` | 422 | a field is wrong or unknown; the question is blank, has control characters or is too long for the embedding endpoint (`EMBED_MAX_INPUT_CHARS`, if set); the query of a search, `product` or `version` is longer than `QUERY_MAX_CHARS` (2,000) |
+| `invalid_request`, `request exceeds the <N>-character limit` | 422 | the question or chat is over [`CHAT_MAX_BODY_CHARS`](#long-messages), counted with `splunk_context`, `product` and `version` |
+| `invalid_request`, `request body exceeds the <N>-byte limit` | 413 | the body is over `REQUEST_MAX_BODY_BYTES` |
+| `overloaded` | 503 | no place is free ([admission](#6a-request-admission-total-deadline-and-embed-input-bound)); `Retry-After: 1` |
+| `deadline_exceeded` | 504 | the request took longer than `REQUEST_DEADLINE_S`, or a tool research turn longer than its own deadline |
+| `representation_unavailable` | 503 | the served index is empty or does not fit the agent's settings |
+| `upstream_error`, `retrieval failed` | 502 | the search failed: Qdrant or the embedding endpoint |
+| `upstream_error`, `answer failed` or, in a stream, `stream failed` | 502 | the model call failed, or its response could not be read |
+| `model_timeout` | 504 | the model did not answer within `ANSWER_TIMEOUT_S`. An answer cut at its length limit is no error but an [answer state](#answer-contract) |
+| `prompt_budget_exceeded` | 422 | the question does not fit the model's window even without all that may be left out, or no excerpt that was found fits |
+| `not_configured` | 503 | no reasoning model is configured |
+| `model_not_served` | 422 | `model_id` is not in the [models file](#served-models) |
+| `unsupported_reasoning_effort` | 422 | the effort is not in `LLM_REASONING_EFFORTS` |
+| `unsupported_image` | 422 | type, bytes, pixels or number of the [images](#chat-images), or an image in an earlier message; the message names the limit |
+| `upstream_error`, `image read failed` | 502 | a question of images alone, and none could be read; `model_timeout` when the reading took too long |
+| `research_mode_disabled`, `research_modes_exclusive` | 422 | [research mode](#research-mode) is off; both modes were asked for |
+| `tool_research_disabled`, `tool_research_stream_only` | 422 | [tool research](#tool-directed-research) is off or has no tool, or the caller did not prove to be the Pipe. One code for all of this, so that a stranger cannot tell which |
+| `state_of_play_disabled`, `state_of_play_stream_only`, `state_of_play_observation_chat` | 422 | [state of play](#state-of-play) is off; needs a stream; the chat holds a live reading |
+| `invalid_evidence_reference`, `invalid_sources_cursor` | 400 | the address of a passage, or the cursor, is malformed |
+| `evidence_unavailable`, `sources_unavailable` | 404 | unknown, no longer kept, [disposed of](ingest.md#data-disposal) or not allowed; the answer does not say which |
+| the same two | 503 | the stored data is damaged or incomplete, or the index has no catalog |
+| `evidence_budget_exceeded` | 413 | the passage is larger than `max_bytes` or `EVIDENCE_MAX_BYTES` |
+| `evidence_timeout`, `sources_timeout` | 504 | the read took longer than `EVIDENCE_TIMEOUT_S` |
+| `upstream_error`, `evidence read failed` or `sources listing failed` | 502 | Qdrant failed during the read |
+| `authentication_required`, `access_unavailable` | 401, 503 | reserved for access rights on evidence; does not occur while every user may read all manuals |
+| `name_sweep_index_missing` | 422 | `/v1/where-used` needs a phrase index; the message says how to get it |
+| `name_sweep_index_unreadable` | 503 | the state of that index could not be read; try again later |
+| `qdrant_unready`, `health_timeout`, `metrics_unavailable` | 503 | `/healthz` and `/metrics` only |
+| `internal` | 500 | a fault of the agent; look for the `request_id` in the log |
+| `not_found`, `method_not_allowed`, `http_error` | 404, 405, other | unknown route, wrong method, any other refusal by the web framework |
 
-<a id="model-key-refusals"></a>With `CALLER_MODEL_KEYS_ENABLED=true` ([the caller's model key](#caller-model-keys)), on
-`/v1/chat*` and `/v1/answer`; a refusal by the gateway after a stream has begun is an error frame with
-the same code and message:
+The codes of `/v1/feedback` stand in [answer feedback](#answer-feedback).
 
-| Code / message | Status | When |
+<a id="model-key-refusals"></a>
+**Codes about the caller's model key.** With [`CALLER_MODEL_KEYS_ENABLED`](#caller-model-keys) `/v1/answer` and `/v1/chat*` can also answer:
+
+| Code | HTTP | When |
 |---|---|---|
-| `model_key_missing` / `a model key is required on this deployment` | 401 | no key was sent and no group of the user has a department key |
-| `model_key_insecure` / `a model key is accepted over TLS only` | 400 | a key, or a group with a department key, on the plain port |
-| `model_key_rejected` / `the model key was not accepted` | 401 | the user's own key is malformed, sent twice, or unknown, expired or blocked at the gateway |
-| `model_key_not_allowed` / `the model key may not use this model` | 403 | the gateway does not allow this model to the key |
-| `model_key_budget_exceeded` / `the model key's budget is used up` | 402 | the gateway's budget error, whatever its status |
-| `model_key_rate_limited` / `the model key's rate limit was reached` | 429 | the gateway's rate limit for the key |
-| `department_key_unavailable` / `the department model key is not available` | 403 | the mapped entry is absent, empty or malformed, or the gateway does not know its key |
-
-Server side keeps error types (`error_type`, the exception class name) in
-logs and span events/status — never exception bodies.
-The 502/500 split is deliberate:
-same fault → same code on every endpoint, and a model/parse fault is never
-mislabeled as retrieval.
+| `model_key_missing` | 401 | no key was sent, and no group of the user has a department key |
+| `model_key_insecure` | 400 | a key, or a group with a department key, came over the port without TLS |
+| `model_key_rejected` | 401 | the key is malformed or was sent twice, or the gateway does not know it, or it is expired or blocked |
+| `model_key_not_allowed` | 403 | the key may not use this model |
+| `model_key_budget_exceeded` | 402 | the budget of the key is used up |
+| `model_key_rate_limited` | 429 | the rate limit of the key was reached |
+| `department_key_unavailable` | 403 | the department key is not there, is malformed, or the gateway does not know it |
 
 ## 3. Streaming (SSE)
 
-`POST /v1/answer?stream=true` yields zero or more `event: token` deltas,
-then exactly one terminal `event: final` carrying the full answer, validated
-citations, the `citations_inferred` provenance flag, the `inferred_indices`
-list, the `verification_state` label, optional script plus its review flag,
-retrieval hits, the `supplied_evidence` projection with `evidence_omitted`,
-`message_omitted_chars`, query kind, `ttft_ms`, and token usage. A mid-stream failure
-emits `event: error` and ends **without** a `final` — clients must treat
-stream-end-without-final as a failed request.
+This section describes both streams for whoever writes a client. The frames are built in `agent/sse.py`.
 
-`/v1/chat` + `/v1/chat/completions` with `stream=true` instead stream OpenAI
-`chat.completion.chunk` frames (`data: {...}` content deltas), then one
-terminal chunk with `finish_reason` carrying `citations`,
-`citations_inferred`, `inferred_indices`, `hits`, `supplied_evidence`,
-`evidence_omitted` and `message_omitted_chars` (chat chunks carry no
-`usage`), then `data: [DONE]`. A mid-stream failure emits one
-`data: {"error": {"code": "upstream_error", "message": "stream failed"}, "verification_state": "generation_incomplete"}`
-frame (the strict `error` object plus the additive sibling state;
-the code and message are `model_timeout` / `model response timed out` when the
-model wait expired)
-**followed by** `data: [DONE]` — never a fake `finish_reason`; clients
-must treat an error frame as failure even though `[DONE]` still arrives. The
-strict stream-end rule above is the upstream reasoning wire and the
-`/v1/answer` contract, not the OpenAI-compatible chat contract.
+**`/v1/answer`** sends `event: token` with `delta`, any number of times, then one `event: final` with all fields of the answer and
+`query_kind`, `hits`, `finish_reason`, `ttft_ms` and `usage`. After a failure it sends `event: error` with `code`, `message` and
+`verification_state`. A stream that ends without `final` has failed. The search is done before the stream begins, so its errors still
+have their HTTP status.
 
-<a id="passages-of-a-failed-answer"></a>**Passages of a failed answer.** When the model call of a chat
-stream fails, times out or is cut by the deadline, the same error frame also carries
-`supplied_evidence`: the manual excerpts of the prompt the model was given, in the shape and under
-the size limit of the terminal chunk's field. The code, the message and the state are unchanged, and
-a client that does not know the field reads the frame as before. The field is absent when no excerpt
-reached the model: the search failed, the question was refused before the call, or the answer
-rested on live readings alone. It is also absent when the model gateway refused the caller's key, after
-the terminal chunk (which lists the answer's own), and on every buffered route and `/v1/answer`.
-Live readings are never in it. An excerpt here is what the search found, not a source of an answer.
+**A chat** sends the frames of the OpenAI API:
 
-- The `final` schema is identical on the empty-hits path: zero citations,
-  `citations_inferred: false`, empty `inferred_indices`, `ttft_ms: null`, zeroed usage. The empty-hits
-  short-circuit happens before prompt build and any LLM call, on both JSON
-  and SSE. A pre-generation budget failure likewise precedes
-  any model call. Retrieved hits with zero usable supplied excerpts
-  take the same path, never a model call and never the no-hits
-  answer (which would claim the corpus lacks support): JSON/chat answer it with `422 prompt_budget_exceeded`,
-  while an already-open stream carries `event: error` and ends without
-  a `final`.
-- `Server-Timing` on `/v1/answer` SSE responses carries the retrieval legs only
-  (chat SSE sends no `Server-Timing`); `ttft` rides the `final` event
-  (`ttft_ms` only — `llm_ms` lives in `Server-Timing`/logs/spans, never in
-  `final`). JSON responses carry all of them as headers.
-- A stream is complete only with `[DONE]` **and** an explicit non-null
-  terminal `finish_reason`: `[DONE]` alone, an upstream `error` frame
-  (even when followed by `[DONE]`), and a malformed frame are all
-  `TruncatedStreamError`, never a fabricated successful finish.
-  The non-streaming payload parser requires identical validation
-  parity: a top-level `error`, non-string content, or a missing/null
-  `finish_reason` is rejected and never synthesizes `stop` or coerces objects.
-  Recovery differs between buffered and client-visible calls: see the
-  HTTP/model fallback contract below. An explicitly classified `length`
-  or `content_filter` finish *with* `[DONE]` is complete transport, not
-  truncated — the verification state below owns the incomplete label.
-- Supported protocol variants stay supported: `:` comment keepalives,
-  blank/non-data lines, OpenAI `include_usage` frames (`choices: []` with
-  a usage block), and finish-only or content-null delta frames. Failure
-  reasons are fixed labels (`missing [DONE]`, `upstream error frame`,
-  `malformed frame`, `missing finish reason`) — upstream error bodies are
-  never copied into client responses, logs, or exception text.
-- **Stream first (ADR-0017 D6).** Every streaming `/v1/chat*` turn starts
-  its response as soon as the request is validated and admitted: after body
-  validation, the mode refusals, the reasoning-model check, admission, the
-  serving gate and, on a turn without images, the embed-input bound of
-  every search text the turn
-  knows without a model call (a follow-up's anchor, and each text as the
-  search embeds it, split by path:
-  `app._require_embed_legs`, the embedder's own check and its `422`), and
-  before the first retrieval, a follow-up's
-  condensation call, an image read, a research-mode stage and a
-  tool-research stage. Those refusals stay ordinary HTTP errors: what the
-  agent decides alone is refused before the headers. The hash embedder
-  (dev and CI only) makes no bound check of its own, so in hash mode a
-  streaming turn with one of those texts over the bound (a follow-up's
-  anchor) is refused while the
-  buffered request is served; with the remote embedder both refuse alike.
-  Everything
-  after them runs inside the stream (owner: `app._chat_stream`), which
-  changes three things; `/v1/answer`, `/v1/search` and buffered chat
-  are unchanged by a byte. There is no request field and no
-  switch for the stream-first path itself.
-  (1) **Keepalive:** from the response
-  headers until the first answer token, the agent sends the SSE comment frame
-  `: keepalive` (`sse.KEEPALIVE_FRAME`) after every `KEEPALIVE_INTERVAL_S`
-  (15 s, below the smallest idle limit a hop falls back to) without a frame,
-  so idle-limited hops between the agent and its client see traffic while
-  the turn searches, reads, plans and the model thinks. A notice token (a
-  tool turn's ledger included) does not close the window; the first model
-  token, the terminal frames and a producer deadline do. It is a whole frame
-  between events and goes through the same deadline-bounded send as every
-  frame, so it never extends the deadline. Owner: `app._KeepaliveSend`.
-  The ticker runs on the event loop: a leg that blocks the loop itself
-  delays it, a leg in a worker thread does not.
-  (2) **Progress:** frames with empty `choices` and
-  one `progress` object `{"step", "kind", "state"}` from closed vocabularies
-  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`, `read`, `compacting`,
-  and `job`, an order on a [z/OS test system](#zos-jobs);
-  `sse.PROGRESS_STATES`: `started`, `done`). Each step emits a frame when
-  it starts and, unless it ends the turn, a frame when it ends, with one
-  `step` number on both frames; numbers count the steps of one stream from
-  1. The answer call emits its start only (`answering started`): the
-  terminal frame is its end. A step that fails the turn (a failed first retrieval,
-  the deadline) has no end frame; the error frame follows its start. No
-  frame is written after the fact.
-  A [tool-research](#tool-directed-research) turn always states its steps
-  (`TOOL_RESEARCH_ENABLED` is its switch): the first retrieval, step 0's
-  read when one is made, each planning call and the read or search it asked
-  for (a refused, failed or cut-short call included), then the answer call.
-  Every other chat stream states its steps only while
-  `CHAT_STREAM_PROGRESS_ENABLED` is on: an ordinary turn its search, its
-  [Docs-path read](#source-observations) when one is made and the answer
-  call; a [research-mode](#research-mode) turn also each planning call and
-  follow-up search. With the switch off those streams carry no progress
-  frame, and with it on they differ from the switch-off stream by the
-  progress frames alone (owner: `app._StepFrames`).
-  Progress never carries a name, query, argument, outcome or
-  model text and never enters message content.
-  (3) **Failures after the response started:** a failure that used to be an
-  HTTP error after admission (a retrieval or condensation fault, an embed
-  input over the bound that only a model call produces: a condensed
-  follow-up query or an image turn's search text, a failed research-mode
-  search or first retrieval of a tool-research turn,
-  an image-only turn's failed or timed-out read, the deadline, an unhandled
-  fault) is one chat error frame with the same stable code and fixed message
-  as that HTTP error ([error contract](#2-error-contract)), then `[DONE]`;
-  the status is 200. The turn is recorded as the HTTP error is: the same RED
-  outcome and labels, span status, warning or error log line, no answer
-  record and no `answer_alert`. No retry is made. A leg that raises a
-  cancellation nobody asked for is the unhandled fault (the `internal`
-  frame and its `unhandled` log line), not a disconnect. A client that leaves
-  before the answer call is recorded as a disconnect before the response
-  (`client_disconnect`, no `rag.stream_aborted`, no `answer_alert`); the
-  call in flight is cancelled and no further search, planning call, read or
-  answer call starts. The answer begins where the shared answer core calls
-  the model, or sends the fixed text of a turn with no excerpts
-  (`execute_answer_core_stream`, `on_answer`): a client that leaves while
-  the prompt is built left before it. A `/v1/answer` stream is an answer
-  from its first byte, as before.
-  The work before the answer is cancelled once and waited for once, up to
-  1 s. A leg that fails within that wait when the deadline stopped it is the
-  turn's one failure, in the frame and in the record, as it is the buffered
-  request's HTTP error (its `upstream_error`, not `deadline_exceeded`).
-  Work that takes longer to unwind is left to end on its own: its
-  exception is retrieved, and a failure it meets after its request ended
-  adds nothing to that request: no log line for the failure, no write to
-  the ended span and no RED record.
-  A client that stops reading holds its own turn: a write it holds past the start of the answer's reserved time delays the answer call by as long, out of that turn's own answer time.
-  A write held across the deadline ends the stream at the deadline without
-  an error frame when that frame was not yet written (and without
-  `[DONE]`); the slot is released. With no deadline selected nothing bounds
-  a held write.
-  Consumers: the SSE grammar
-  drops comment lines, and the docs Pipe skips non-`data:` lines and frames
-  with empty `choices` (as it does usage frames). The Pipe
-  renders a progress frame as a fixed status
-  ([Pipe table](#openwebui-docs-pipe)). `eval/measurement.read_chat_stream` and the CI contract
-  checker (`scripts/ci/application_contracts.py`) read past comment lines and
-  progress frames inside the vocabulary, hold any other frame without a
-  choice malformed, and report an error frame by its code (the eval row is
-  `stream error (<code>)`); the z/OS acceptance client and the live probes
-  report it by its code too. The deadline of the request
-  (for a tool turn its operation deadline) bounds these streams too. One
-  case changes: with the request deadline off (`REQUEST_DEADLINE_S=0`) and
-  the mode's own deadline set (`tool_research_deadline_s`), a tool turn's
-  first retrieval is now bounded by the mode's deadline; before, it was not
-  bounded. With a request deadline selected, as the chart ships, nothing
-  changes.
-- `LLM_STREAM` (default off) opts the server-side reasoning calls into TTFT
-  measurement on the first content token and the streaming recovery policy in
-  the HTTP/model contract; the JSON paths still return one answer. The
-  upstream wire is a stream either way: a buffered caller reads the stream
-  and assembles the same `ChatResult` (its `served_model` is the model name the
-  upstream reported in its first frame or payload naming one, a label nothing
-  routes or retries on), because a gateway forwards a client
-  disconnect to the engine for a stream but not for a buffered POST (live check
-  2026-10-23: the buffered engine kept generating >112 s after `model_timeout`). `sh scripts/tools/run-task.sh local:agent` and `sh scripts/tools/run-task.sh local:stack` set
-  it; client-visible SSE is requested per call (`stream=true`). The SSE
-  generator ends the root span in a `finally` so disconnects stay in the
-  same trace.
-- The empty-hits answer echoes up to 5 parsed identifier terms (`, +N more`
-  beyond that) for identifier queries, a generic line otherwise — and
-  deliberately never falls back to unfiltered serving.
+- `data: {…}` of type `chat.completion.chunk` with `delta.content`. The last piece of text is the `**Citations:**` list.
+- One chunk with `finish_reason` and the fields of the answer, without `usage`, then `data: [DONE]`.
+- After a failure `data: {"error": {"code", "message"}, "verification_state": "generation_incomplete"}`, then `data: [DONE]`. So
+  `[DONE]` proves nothing: an error frame, or an end without `finish_reason`, is a failure.
+
+<a id="passages-of-a-failed-answer"></a>
+**Passages of a failed answer.** When the model call of a chat stream fails, times out or meets the deadline, the error frame also has
+`supplied_evidence`: the excerpts that the model had. They are what the search found, not the sources of an answer. The field is missing
+when no excerpt reached the model or when the gateway refused the caller's key. A live reading never stands in it.
+
+**A chat stream begins before the search.** What can be refused without a search or a model call is refused first, as an ordinary HTTP
+error: a wrong field, a mode that is off, no free place, an index that does not fit, a question that is too long. Whatever fails later
+comes as an error frame, with the code that a buffered request would get. In between the client sees:
+
+- *Keepalive.* After 15 seconds without a frame the agent sends the comment `: keepalive`, until the first word of the model. Routers on
+  the way close a silent connection, some after 30 seconds. A client must skip lines that begin with `:`.
+- *Progress.* Frames with empty `choices` and `progress: {"step", "kind", "state"}`. `kind` is `search`, `planning`, `answering`,
+  `read`, `compacting` or `job`; `state` is `started` or `done`; both frames of a step have the same number. `answering` has no
+  `done`, nor has a step that fails the turn. A frame never holds a name, a query or an argument.
+- Tool research always sends progress. Other chats send it with `CHAT_STREAM_PROGRESS_ENABLED` (default `false`).
+
+**When the client leaves,** the running call is cancelled and nothing further is started. A client that reads slowly uses up the time of
+its own turn. If it does not read at all until the deadline, the stream just ends, without an error frame.
+
+**Rule for new code:** nothing may block the event loop. It would hold back the keepalive and every other stream.
+
+The header `Server-Timing` has the times of the search, on a buffered answer also those of the model. A chat stream has none.
 
 ## 4. Prompt assembly and budgets
 
