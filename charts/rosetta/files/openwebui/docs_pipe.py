@@ -140,6 +140,11 @@ _JOB_LIKE = re.compile(r"assembl|\bjobs? on\b|\b(?:of|for|delete|remove)\s+(?:(?
 JOB_LOST = ("The connection was lost while an order for a job on z/OS was being handled. It is not known whether a job was sent, and "
             "nothing was sent again. Before you order it once more, look: write \"jobs on\" and the name of the system.")
 JOB_ANSWERED = "Answered by the job service of z/OS, without the manuals"
+# The buttons under an answer about a task (docs/agent.md#task-buttons): the orders that the agent says fit next, in the row that Open
+# WebUI has for follow-ups. A press sends the text as its user's next message, so only a whole order of these forms is one.
+ORDERS_MAX = 5
+_ORDER = re.compile(r"(?:(?:agree|(?:result of|stop) task) [0-9a-f]{8}|(?:agree|(?:result of|stop) program) [0-9a-f]{12}"
+                    r"|result of J[0-9][0-9A-Z][ADT][0-9A-Z]{4})(?: on [A-Z0-9#$@]{1,8})?")
 # Whatever the agent could read as an exact data set name in a question holds this.
 _NAME_LIKE = re.compile(r"[A-Za-z0-9#$@-]\.[A-Za-z#$@]")
 NO_TEXT_TURN = "Ask a question in plain text; attachments and images are not supported."
@@ -1125,6 +1130,27 @@ def _observation_note(final: dict[str, Any]) -> str | None:
     return note.format(observations=listed)
 
 
+def _offered(final: dict[str, Any]) -> list[str]:
+    """The orders for the buttons, a stop last: Open WebUI writes the first one into the empty field when somebody presses Tab."""
+    orders = final.get("orders")
+    found = [one for one in orders if isinstance(one, str) and _ORDER.fullmatch(one)] if isinstance(orders, list) else []
+    return sorted(found[:ORDERS_MAX], key=lambda one: one.startswith("stop"))
+
+
+async def _store_offered(orders: list[str], metadata: object) -> None:
+    """Store the orders in the saved answer, as Open WebUI stores follow-ups of its own. The event reaches open pages only, and a task can
+    outlast them all."""
+    chat, message = (metadata.get("chat_id"), metadata.get("message_id")) if isinstance(metadata, dict) else (None, None)
+    if not (isinstance(chat, str) and chat and ":" not in chat and message):
+        return
+    try:
+        from open_webui.models.chats import Chats  # type: ignore[import-not-found]
+
+        await Chats.upsert_message_to_chat_by_id_and_message_id(chat, message, {"followUps": orders}, touch=False)
+    except Exception:  # noqa: BLE001 - Open WebUI's database or a changed interface: no buttons after a reload
+        return
+
+
 def _validated_list(final: dict[str, Any]) -> str | None:
     """The validated-list delta as agent/app.py _chat_final_frames spells it; None without citations."""
     citations = final.get("citations")
@@ -1512,7 +1538,7 @@ class Pipe:
             audit = {CHAT_HEADER: ORDINARY_CHAT, **audit}
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
-                              draft=draft, user=__user__,
+                              draft=draft, user=__user__, metadata=__metadata__,
                               compact=limits.at > 0 and not draft, rateable=temporary is False)
         if body.get("stream") is True:
             return _chunks(answer)
@@ -1556,7 +1582,7 @@ class Pipe:
                       trimmed: bool = False, *, earlier_dropped: bool = False,
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
-                      draft: bool = False, user: object = None,
+                      draft: bool = False, user: object = None, metadata: object = None,
                       compact: bool = False, rateable: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
@@ -1653,6 +1679,9 @@ class Pipe:
                 yield text
             for source in _source_events(final):
                 await event(source)
+            if orders := _offered(final):
+                await event({"type": "chat:message:follow_ups", "data": {"follow_ups": orders}})
+                await _store_offered(orders, metadata)
             await status(self._verdict(final, images_on, earlier_dropped, trimmed), True)
         except _Failure as failure:
             if verdict is not None:
