@@ -256,11 +256,10 @@ def test_a_run_that_did_not_end_with_a_proof_is_named_by_the_next_one(site: Site
     (["--confirm", "HEAD"], {"uncommitted": "1"}, "E_SETTINGS_UNCOMMITTED: the folder"),
     (["--confirm", "0" * 40], {}, "E_CONFIRM: --confirm names another revision"),
     ([], {}, "E_APPLY_NOBODY: there is no terminal to ask on"),
-    (["--confirm", "HEAD"], {"ARGOCD_PROJECT": "p"}, "E_APPLY_ARGOCD"),
     (["--confirm", "HEAD"], {"LAYOUT": "LIVE gen1 0123456789abcdef\nLAYOUT rules_changed"}, "E_RULES_CHANGED"),
     (["--confirm", "HEAD"], {"LOCK_HELD": "airgap:deploy|ann|elsewhere|7|2026-01-02T03:04:05Z"}, "E_CHANGE_RUNNING"),
     (["--confirm", "HEAD"], {"STAGE_FAILS": "validate"}, ""),
-], ids=["uncommitted", "another-revision", "nobody", "argocd", "index", "lock", "validate"])
+], ids=["uncommitted", "another-revision", "nobody", "index", "lock", "validate"])
 def test_apply_refuses_before_the_deploy(site: Site, args, env, said) -> None:
     args = [site.revision if arg == "HEAD" else arg for arg in args]
     if env.get("uncommitted"):

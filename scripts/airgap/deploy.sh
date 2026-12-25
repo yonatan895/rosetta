@@ -94,48 +94,19 @@ if [ "${OPENWEBUI_ROUTE_INCOMPATIBLE:-0}" = "1" ]; then
 fi
 
 keep_stopped_logons
-[ -n "${ARGOCD_PROJECT:-}" ] || echo "==> Helm: Qdrant from the vendored chart with PROD values"
+echo "==> Helm: Qdrant from the vendored chart with PROD values"
 # "$@" is the chart overrides (with_qdrant_overrides, preflight.sh). Whatever the values
 # files and flags produced, the Qdrant render must be private and hardened
 # (check_qdrant_render.py) before any apply.
 deploy_qdrant_release() {
     render_qdrant_release dist "$@"
-    [ -n "${ARGOCD_PROJECT:-}" ] || run helm upgrade -i "$QDRANT_RELEASE" "$CHART" "$@"
+    run helm upgrade -i "$QDRANT_RELEASE" "$CHART" "$@"
 }
 with_qdrant_overrides release deploy_qdrant_release
 
-# Both releases as one Application, and one sync that ends before the waits below (ADR-0016). It takes
-# the inputs of the two Helm commands; the charts are the artifact whose registry digest was verified.
-argocd_sync() {
-    _as_charts=${IMAGE_DIGEST_CHARTS:-digest-verified-by-a-real-deploy}
-    export INTERNAL_REGISTRY NAMESPACE QDRANT_RELEASE
-    with_qdrant_overrides release python3 -I scripts/airgap/argocd_application.py build \
-        dist/rosetta-release-values.yaml "$_as_charts" "$IMAGE_SHA-$(date -u +%s)" > dist/argocd-application.json ||
-        die "cannot write the Argo CD Application"
-    run $KC apply -f dist/argocd-application.json
-    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
-    _as_wait=$(at_least_rollout_wait 600)
-    _as_end=$(($(date +%s) + _as_wait))
-    while :; do
-        _as_rc=0
-        _as_said=$(argocd_live | python3 -I scripts/airgap/argocd_application.py synced dist/argocd-application.json) || _as_rc=$?
-        [ "$_as_rc" != 0 ] || break
-        [ "$_as_rc" = 3 ] || die "E_ARGOCD_SYNC: Argo CD did not apply this release: $_as_said"
-        [ "$(date +%s)" -lt "$_as_end" ] ||
-            die "E_ARGOCD_TIMEOUT: Argo CD did not finish applying this release within ${_as_wait}s: $_as_said"
-        sleep 3
-    done
-    echo "==> Argo CD applied both charts at $_as_charts"
-}
-
-if [ -n "${ARGOCD_PROJECT:-}" ]; then
-    echo "==> Argo CD: Application rosetta, project $ARGOCD_PROJECT"
-    argocd_sync
-else
-    echo "==> Helm: mainframe-rag application release"
-    run helm upgrade --install mainframe-rag charts/rosetta \
-        --namespace "$NAMESPACE" -f dist/rosetta-release-values.yaml --take-ownership --server-side=false
-fi
+echo "==> Helm: mainframe-rag application release"
+run helm upgrade --install mainframe-rag charts/rosetta \
+    --namespace "$NAMESPACE" -f dist/rosetta-release-values.yaml --take-ownership --server-side=false
 [ "$OPENWEBUI_ENABLED" != "true" ] || verify_openwebui_route "${ROUTE_DESTINATION_CA_FILE:-}"
 [ "${METRICS_ENABLED:-false}" = "true" ] || echo "==> Metrics off: ServiceMonitor not deployed"
 [ "$OTEL_BUNDLED" = "1" ] || echo "==> OpenObserve not deployed (tracing off or external OTLP endpoint)"

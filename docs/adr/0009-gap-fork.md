@@ -1,6 +1,6 @@
 # ADR-0009: The air-gapped GitLab is a downstream fork; one pinned dev workspace image
 
-- **Status:** accepted 2026-11-13, last amended 2026-12-24. This shorter wording changes no decision (proposed).
+- **Status:** accepted 2026-11-13, last amended 2026-12-25. This shorter wording changes no decision (proposed).
 - **Labels:** Q1, Q2 and Q5 are the maintainer's answers of 2026-10-27, Q3, Q4 and Q6 to Q9 the coordinator's defaults
   of that day; D2, D3 and D4 are decisions of the same day; D-1 to D-10 those on isolation and the dev kit (2026-10-28
   to 31). "§5 D1" to "§5 D12" belong to the design of the gap release (2026-11-21); §5 itself writes them without "§5".
@@ -57,7 +57,9 @@ effect with the change that builds it, and until then the text of §1, §5 and �
 6. When an upstream release must be rehearsed: §5.
 7. The release driver does not become permanent.
 8. [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (Argo CD) and a separate deployer stay off this path;
-   `airgap:deploy` is the way to deploy.
+   `airgap:deploy` is the way to deploy. The mode that handed its apply to Argo CD was removed on 2026-12-25, and with
+   it the key `ARGOCD_PROJECT`, the bundle member `charts-image.tar` and the MANIFEST fields `charts_digest` and
+   `charts_config_digest`.
 9. The dev kit becomes a runtime image under the same statement.
 10. No prompt or rule data is loaded outside a release, and there is no signed channel for evidence out of the gap. A
     change of a prompt or a rule is a release.
@@ -191,9 +193,9 @@ work, and its `--help` lists the inputs. Agents never push `main`.
    `SNEAKERNET_TRUSTED_PUB` set. There is no fork yet, so this is the bundle's own code; every later import verifies
    with the fork's code first.
 2. Push its history to the empty GitLab project.
-3. Commit `gap/README.md`, a `gap/patches.md` with only its title line, and the `.gitlab/CODEOWNERS` that `python3 -I
-   scripts/gap_codeowners.py write --group @<group> --approver @<user>` writes, with the trailer `Upstream-Release:
-   <SHA>`.
+3. Commit `gap/README.md`, a `gap/patches.md` with only its title line, and the `.gitlab/CODEOWNERS` that
+   `python3 -I scripts/gap_codeowners.py write --group @<group> --approver @<user>` writes, with the trailer
+   `Upstream-Release: <SHA>`.
 4. Then protect `main` (§6).
 
 **Every later import** runs from the fork clone:
