@@ -1,16 +1,16 @@
-"""What a person is told of the end of a coding task, one fixed sentence for each (ADR-0028; every text proposed 2026-12-24).
+"""What a person is told of a coding task, one fixed sentence for each case (ADR-0028; every text proposed 2026-12-24).
 
 A sentence says what was seen. "Passes" always names the agreed tests, never says that a program is right, and a run whose end was
-not seen is never told as one that did not take place.
+not seen is never told as one that did not take place. What a program or the system wrote is in none of these texts but `finding`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from rosetta.coding_loop.evidence import Unknown
+from rosetta.coding_loop.evidence import ANOTHER_CODE, Ran, Unknown, compare
 from rosetta.coding_loop.standing import furthest
-from rosetta.coding_loop.store import LOST_S, End, Leftover, Run, Task, Why
+from rosetta.coding_loop.store import LOST_S, End, Leftover, Run, Task, Version, Why
 
 NAMES_TOLD = 10
 _LOST_H = f"{LOST_S / 3600:.0f}"
@@ -32,6 +32,7 @@ _WHY: dict[Why, str] = {
     Why.NOT_STARTED: "Stopped: the job {run} ended on {system}, and there is no sign that the program started. The job's own log may "
                      "say why.",
     Why.OTHER_AGREEMENT: "Stopped: what is stored of this task is not what was agreed to for this system. Start it again.",
+    Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
 _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NO_END: "no end of it was seen",
@@ -41,6 +42,10 @@ _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NO_NUMBER: "the system did not confirm it",
     Unknown.LOGON: "the system then took no logon of this service any more",
 }
+
+
+MEANS = ("\"Passes\" means that for each agreed test an output with the agreed content was read from the data set or the spool file of that "
+         "test's own run. It does not say that the program is right, or that it did nothing else.")
 
 
 def told_end(task: Task) -> str:
@@ -100,8 +105,35 @@ def _furthest(task: Task) -> str:
     version, found = best
     text = f" No version passes all agreed tests. Version {version.n} came furthest."
     if found.finding is None:
-        return text + f" It passed {found.passed} of the {len(task.agreement.tests)} agreed tests, and the rest have no result."
-    return text + f" What was found of it: {found.finding}"
+        text += f" It passed {found.passed} of the {len(task.agreement.tests)} agreed tests, and the rest have no result."
+    return text
+
+
+def finding(task: Task) -> str:
+    """What was found of the version that came furthest, empty when it passes or nothing is known. It can quote what the program or the
+    system wrote."""
+    best = furthest(task)
+    return (best[1].finding or "") if best else ""
+
+
+def evidence(task: Task, version: Version) -> list[str]:
+    """One line for each agreed test: the job that ran it, and what was read of it."""
+    runs = {run.test: run for run in task.runs if run.version == version.n}
+    lines = []
+    for place, test in task.agreement.in_order():
+        run = runs.get(place)
+        if run is None or run.sent is None:
+            told = "not run"
+        elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.NOT_STARTED):
+            told = "no result"
+        elif seen.ran is Ran.ABNORMAL:
+            told = f"ended abnormally{f', code {seen.code}' if seen.code else ''}"
+        else:
+            count = f"{len(seen.output)} line{'' if len(seen.output) == 1 else 's'}"
+            told = (f"return code {'other than agreed' if seen.return_code == ANOTHER_CODE else seen.return_code}, {count} in OUT, "
+                    f"{'as agreed' if compare(test, seen) is None else 'not as agreed'}")
+        lines.append(f"{test.name}{'' if test.shown else ', held back'}: {told}{'' if run is None else f' ({_named(run).rstrip(chr(44))})'}")
+    return lines
 
 
 def _left(task: Task) -> str:

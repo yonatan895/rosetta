@@ -3,6 +3,8 @@
 Every act is a row before it is done, so a process that is killed anywhere finds out what it may have begun. The rules that
 must hold whatever the code does are rules of the database: an agreement, a program, a sent job and its evidence never
 change, a task goes one way, and one run at a time is open. A user's calls name the owner; only the one worker sees all tasks.
+
+A user names a task by its code, the first digits of the checksum of what was shown, so a yes can start nothing else.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from rosetta.coding_loop.agreement import Agreement, checksum
+from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, checksum
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
@@ -31,6 +33,7 @@ _DAY_S = 86400.0
 # After this time what is still there of a run is an operator's to look at, and only the daily cleaning looks for a job that starts late.
 LOST_S = _DAY_S
 LOOK_AGAIN_S = 60.0  # between two looks after a run whose task has ended
+_CODE = f"substr(checksum, 1, {CODE_CHARS})"
 
 
 class StoreSchemaError(RuntimeError):
@@ -50,12 +53,11 @@ class Yes(StrEnum):
 
     STARTED = "started"
     ALREADY = "already"  # a second yes starts nothing
-    OTHER_TESTS = "other_tests"  # the yes names another checksum than the one of this task
     TOO_MANY_NOW = "too_many_now"
     TOO_MANY_TODAY = "too_many_today"
     RUN_GOES_ON = "run_goes_on"  # a run of an ended task of this owner may still go on: `TaskStore.going` names it
     TOO_MANY_LEFT = "too_many_left"  # tasks with data sets that could not be deleted: `TaskStore.leftovers` names them
-    UNKNOWN = "unknown"  # this owner has no such task
+    UNKNOWN = "unknown"  # nothing with this code was proposed to this owner, or it is not kept any more
 
 
 class End(StrEnum):
@@ -83,6 +85,7 @@ class Why(StrEnum):
     NOT_SENT = "not_sent"
     NOT_STARTED = "not_started"
     OTHER_AGREEMENT = "other_agreement"
+    FAULT = "fault"  # of this service: an error that no other reason covers
 
 
 _SCHEMA = """
@@ -90,8 +93,6 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task (
     id TEXT PRIMARY KEY,
     owner TEXT NOT NULL CHECK (owner <> ''),
-    chat TEXT NOT NULL,
-    key TEXT NOT NULL,
     agreement TEXT NOT NULL,
     checksum TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'proposed' CHECK (state IN ('proposed', 'working', 'ended')),
@@ -102,7 +103,6 @@ CREATE TABLE IF NOT EXISTS task (
     ended REAL,
     result TEXT,
     why TEXT,
-    UNIQUE (owner, key),
     CHECK ((state = 'proposed') = (agreed IS NULL)),
     CHECK ((state = 'ended') = (result IS NOT NULL))
 );
@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS leftover (
 CREATE INDEX IF NOT EXISTS task_of_owner ON task(owner, agreed);
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_run ON run((1)) WHERE sent IS NOT NULL AND evidence IS NULL;
 CREATE TRIGGER IF NOT EXISTS agreement_fixed
-    BEFORE UPDATE OF id, owner, chat, key, agreement, checksum, created ON task
+    BEFORE UPDATE OF id, owner, agreement, checksum, created ON task
     BEGIN SELECT RAISE(ABORT, 'an agreement cannot change'); END;
 CREATE TRIGGER IF NOT EXISTS task_one_way BEFORE UPDATE ON task
     WHEN OLD.state = 'ended' OR (OLD.state <> NEW.state
@@ -208,15 +208,26 @@ class Leftover:
 
 
 @dataclass(frozen=True, slots=True)
+class Listed:
+    """One line of a user's list."""
+
+    code: str
+    created: float
+    state: str
+    end: End | None
+    request: str
+
+
+@dataclass(frozen=True, slots=True)
 class Task:
     """All that is known of one task. The owner's view and the worker's are the same."""
 
     id: str
     owner: str
-    chat: str
     agreement: Agreement
     checksum: str
     state: str
+    created: float
     started: float | None
     stop: bool
     end: End | None
@@ -304,28 +315,25 @@ class TaskStore:
 
     # What a user does. Every call names the owner.
 
-    def propose(self, owner: str, chat: str, key: str, agreement: Agreement) -> Task:
-        """Store what will be shown. `NotUsable` when its tests cannot tell a right program from an idle one. The same `key` again, as
-        after a lost reply, gives the task that is there."""
+    def propose(self, owner: str, agreement: Agreement) -> None:
+        """Store what will be shown. `NotUsable` when its tests cannot tell a right program from an idle one. It takes the place of the
+        same proposal that still waits, so that a request which is sent twice does nothing twice; of the others the newest ones wait."""
         agreement.check()
         with self._writing() as db:
-            db.execute("INSERT INTO task (id, owner, chat, key, agreement, checksum, created) VALUES (?, ?, ?, ?, ?, ?, ?)"
-                       " ON CONFLICT (owner, key) DO NOTHING",
-                       (secrets.token_hex(16), owner, chat, key, agreement.text, agreement.checksum, self.now()))
-            row = db.execute("SELECT id FROM task WHERE owner = ? AND key = ?", (owner, key)).fetchone()
-        found = self.task(owner, row["id"])
-        assert found is not None
-        return found
+            db.execute("DELETE FROM task WHERE owner = ? AND checksum = ? AND state = 'proposed'", (owner, agreement.checksum))
+            db.execute("INSERT INTO task (id, owner, agreement, checksum, created) VALUES (?, ?, ?, ?, ?)",
+                       (secrets.token_hex(16), owner, agreement.text, agreement.checksum, self.now()))
+            db.execute("DELETE FROM task WHERE owner = ?1 AND state = 'proposed' AND id NOT IN (SELECT id FROM task WHERE owner = ?1"
+                       " AND state = 'proposed' ORDER BY rowid DESC LIMIT ?2)", (owner, self.limits.proposals))
 
-    def agree(self, owner: str, task_id: str, seen: str) -> Yes:
-        """The user's yes to the agreement whose checksum is `seen`."""
+    def agree(self, owner: str, code: str) -> Yes:
+        """The user's yes to the agreement with this code, the newest one where the same was proposed again."""
         now = self.now()
         with self._writing() as db:
-            row = db.execute("SELECT state, checksum FROM task WHERE id = ? AND owner = ?", (task_id, owner)).fetchone()
+            row = db.execute(f"SELECT id, state FROM task WHERE owner = ? AND {_CODE} = ? ORDER BY rowid DESC LIMIT 1",
+                             (owner, code)).fetchone()
             if row is None:
                 return Yes.UNKNOWN
-            if row["checksum"] != seen:
-                return Yes.OTHER_TESTS
             if row["state"] != "proposed":
                 return Yes.ALREADY
             working, today = db.execute(
@@ -339,20 +347,35 @@ class TaskStore:
                 return Yes.TOO_MANY_TODAY
             if len({one.task for one in self.leftovers() if one.tried}) >= self.limits.tasks_left_over:
                 return Yes.TOO_MANY_LEFT
-            db.execute("UPDATE task SET state = 'working', agreed = ? WHERE id = ?", (now, task_id))
+            db.execute("UPDATE task SET state = 'working', agreed = ? WHERE id = ?", (now, row["id"]))
         return Yes.STARTED
 
-    def stop(self, owner: str, task_id: str) -> bool:
-        """The user's stop. Once this returned True, no job is sent for the task but one whose sending is stored already."""
+    def stop(self, owner: str, code: str | None = None) -> bool:
+        """The user's stop of the task at work, or of the one with this code. Once this returned True, no job is sent for it but one
+        whose sending is stored already. False when no such task is at work."""
         with self._writing() as db:
-            return db.execute("UPDATE task SET stop = 1 WHERE id = ? AND owner = ? AND state = 'working'",
-                              (task_id, owner)).rowcount == 1
+            return db.execute(f"UPDATE task SET stop = 1 WHERE owner = ?1 AND state = 'working' AND (?2 IS NULL OR {_CODE} = ?2)",
+                              (owner, code)).rowcount > 0
 
-    def task(self, owner: str, task_id: str) -> Task | None:
-        return self._read("id = ? AND owner = ?", (task_id, owner))
+    def find(self, owner: str, code: str | None = None) -> Task | None:
+        """This user's task with this code, or any: the one at work, else the one that was agreed to last, else the newest proposal.
+        Raises `Damaged`."""
+        return self._read(f"owner = ?1 AND (?2 IS NULL OR {_CODE} = ?2) ORDER BY state = 'working' DESC, agreed DESC, rowid DESC LIMIT 1",
+                          (owner, code))
 
-    def latest(self, owner: str, chat: str) -> Task | None:
-        return self._read("owner = ? AND chat = ? ORDER BY rowid DESC LIMIT 1", (owner, chat))
+    def newest(self, owner: str, most: int) -> tuple[Listed, ...]:
+        """This user's tasks and proposals, the newest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT agreement, checksum, state, created, result FROM task WHERE owner = ?"
+                                    " ORDER BY coalesce(agreed, created) DESC, rowid DESC LIMIT ?", (owner, most)).fetchall()
+        return tuple(Listed(row["checksum"][:CODE_CHARS], row["created"], row["state"], End(row["result"]) if row["result"] else None,
+                            Agreement.from_text(row["agreement"]).request) for row in rows)
+
+    def before(self, task_id: str) -> int:
+        """How many tasks at work, of whomever, have their turn before this one."""
+        with self._lock:
+            return int(self._db.execute("SELECT count(*) FROM task AS one, task AS other WHERE one.id = ? AND other.state = 'working'"
+                                        " AND (other.agreed, other.rowid) < (one.agreed, one.rowid)", (task_id,)).fetchone()[0])
 
     # What needs no owner, because it shows nothing
 
@@ -409,8 +432,8 @@ class TaskStore:
         since = max((version["call"] for version in versions), default=0)
         faults = [call["fault"] for call in calls if call["n"] > since and call["fault"]]
         return Task(
-            id=row["id"], owner=row["owner"], chat=row["chat"], agreement=Agreement.from_text(row["agreement"]),
-            checksum=row["checksum"], state=row["state"], started=row["started"], stop=bool(row["stop"]),
+            id=row["id"], owner=row["owner"], agreement=Agreement.from_text(row["agreement"]),
+            checksum=row["checksum"], state=row["state"], created=row["created"], started=row["started"], stop=bool(row["stop"]),
             end=End(row["result"]) if row["result"] else None, why=Why(row["why"]) if row["why"] else None,
             calls=len(calls), fault=faults[-1] if faults else None, faults=len(faults),
             versions=tuple(Version(v["n"], v["program"], v["runner"], v["finding"], v["score"]) for v in versions),
@@ -499,13 +522,13 @@ class Work:
         self._write("UPDATE task SET state = 'ended', ended = ?1, result = iif(stop AND ?2 = 'stopped', 'by_user', ?2),"
                     " why = iif(stop, NULL, ?3) WHERE id = ?4", self.now(), end.value, why.value if why else None, task_id)
 
-    def abandon(self, task_id: str) -> None:
-        """End a task whose agreement cannot be read any more; nothing is known of a run that is open."""
+    def abandon(self, task_id: str, why: Why) -> None:
+        """End a task that cannot be worked on any more. Of a run that is open nothing is known then."""
         with self._store._writing() as db:
-            db.execute("UPDATE run SET evidence = ? WHERE task = ? AND sent IS NOT NULL AND evidence IS NULL",
-                       (Evidence(Ran.NOT_KNOWN, unknown=Unknown.RECORDS).text, task_id))
+            is_open = db.execute("UPDATE run SET evidence = ? WHERE task = ? AND sent IS NOT NULL AND evidence IS NULL",
+                                 (Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_END).text, task_id)).rowcount
             db.execute("UPDATE task SET state = 'ended', ended = ?, result = ?, why = ? WHERE id = ?",
-                       (self.now(), End.STOPPED.value, Why.OTHER_AGREEMENT.value, task_id))
+                       (self.now(), (End.NOT_KNOWN if is_open else End.STOPPED).value, why.value, task_id))
 
     def own_runs_left(self, task_id: str) -> tuple[Run, ...]:
         """The runs of a task that may have something on the system, but not the one whose end is still looked for."""

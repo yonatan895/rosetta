@@ -16,15 +16,16 @@ from dataclasses import replace
 import pytest
 
 from rosetta.coding_loop import loop as loops
+from rosetta.coding_loop import proposal
 from rosetta.coding_loop.agreement import AgreedTest, Agreement, NotCompared, NotUsable
 from rosetta.coding_loop.evidence import OUTPUT_LINES_KEPT, Evidence, Ran, Unknown, compare
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import Loop
-from rosetta.coding_loop.marks import TEMPLATE_DIR, DataSetMarks, SpoolMarks
+from rosetta.coding_loop.marks import DataSetMarks, SpoolMarks
 from rosetta.coding_loop.rexx import runner_of
 from rosetta.coding_loop.runs import RunJobs
 from rosetta.coding_loop.store import End, Run, StoreSchemaError, TaskStore, Why, WorkerHeld, Yes
-from rosetta.coding_loop.texts import told_end, told_left_over, told_run_goes_on
+from rosetta.coding_loop.texts import evidence, finding, told_end, told_left_over, told_run_goes_on
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import LogonBreaker
 from rosetta.zos_jobs.connection import End as Read
@@ -281,30 +282,37 @@ class World:
         return TaskStore(self.tmp_path / "tasks.sqlite3", self.limits, wall=lambda: self.clock.wall,
                          monotonic=lambda: self.clock.ticks)
 
-    def task(self, owner="ana", tests=(SHOWN, HELD), key="1"):
-        agreement = Agreement.propose("SYSA", "Add the numbers in IN.", tests, self.limits)
-        task = self.store.propose(owner, "chat", key, agreement)
-        assert self.store.agree(owner, task.id, task.checksum) is Yes.STARTED
-        return task.id
+    def propose(self, owner="ana", tests=(SHOWN, HELD), request="Add the numbers in IN."):
+        agreement = Agreement.propose("SYSA", request, tests, self.limits)
+        self.store.propose(owner, agreement)
+        return agreement.code
+
+    def task(self, owner="ana", tests=(SHOWN, HELD)):
+        assert self.store.agree(owner, self.propose(owner, tests)) is Yes.STARTED
+        return self.store.find(owner).id
+
+    def read(self, task_id):
+        with self.store.work() as work:
+            return work.task(task_id)
 
     @contextlib.contextmanager
     def loop(self, model, store=None):
         with (store or self.store).work() as work:
             yield Loop(work, self.runs(), model, sleep=self.clock.sleep)
 
-    def runs(self, jes="JES3", statement=STATEMENT):
+    def runs(self, statement=STATEMENT):
         user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=self.tmp_path / "logons"))
         return RunJobs(JobSystem(
             name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=PREFIX, volume="WORK01", job_prefix="DEMO",
             job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
-            results=self.route), JobSession.open, jes)
+            results=self.route), JobSession.open)
 
     def play(self, *answers, owner="ana", **task):
         task_id = self.task(owner, **task)
         model = Scripted(*answers)
         with self.loop(model) as loop:
             assert loop.work_once()
-        return self.store.task(owner, task_id), model
+        return self.read(task_id), model
 
 
 @pytest.fixture
@@ -335,6 +343,9 @@ def test_a_program_is_corrected_from_its_findings_until_it_passes(world, zos):
     assert not any("REXX" in line for job in zos.jobs for line in job)
     assert set(zos.data) == {OTHERS} and (world.route == "data_sets" or not zos.spool)
     assert told_end(done) == "Version 3 passes the 2 agreed tests on SYSA. What it does with other input was not tested."
+    first, last = ([re.sub(r"\(J\w{7}, JOB(\d+)\)", r"\1", line) for line in evidence(done, version)] for version in (done.versions[0], done.versions[2]))
+    assert first == ["A: return code 8, 0 lines in OUT, not as agreed 00001", "B, held back: not run"]
+    assert last == ["A: return code 0, 1 line in OUT, as agreed 00003", "B, held back: return code 0, 1 line in OUT, as agreed 00004"]
 
 
 @program("SNOOPS")
@@ -493,7 +504,7 @@ def test_a_bad_program_never_passes_loses_a_test_or_runs_twice(world, zos, name)
         assert (done.end, first.ran, len(zos.ours)) == (End.NOT_KNOWN, Ran.NOT_KNOWN, 1)
         assert "It is not known whether the program ran" in told_end(done)
     # The next task on the same system works, whatever that program left.
-    again, _ = world.play("SUM", key="2")
+    again, _ = world.play("SUM")
     assert again.end is End.PASSES
 
 
@@ -567,11 +578,10 @@ def test_only_what_could_not_be_deleted_counts_and_only_a_full_limit_stops_other
     ends = [world.play("SUM", owner=owner)[0] for owner in ("ana", "dan", "bob")]
     names = [f"{PREFIX}.{zos.ours[place]}.IN" for place in (0, 1, 4)]
     assert [done.end for done in ends] == [End.PASSES, End.NOT_KNOWN, End.PASSES] and names[0] in capfd.readouterr().err
-    assert re.sub(r"J\w{7}\.IN, .*?IN\.", "X.", told_end(world.store.task("ana", ends[0].id))).endswith(
+    assert re.sub(r"J\w{7}\.IN, .*?IN\.", "X.", told_end(world.read(ends[0].id))).endswith(
         "was not tested. Data sets of this task could not be deleted from SYSA after the job had ended: DEMO.WORK.X. The daily "
         "cleaning tries again. If they are still there after 24 hours, an operator should look at them.")
-    eve = world.store.propose("eve", "chat", "1", ends[0].agreement)
-    assert world.store.agree("eve", eve.id, eve.checksum) is Yes.TOO_MANY_LEFT
+    assert world.store.agree("eve", world.propose("eve")) is Yes.TOO_MANY_LEFT
     told = told_left_over(world.store.leftovers(), "SYSA")
     assert told.startswith("Not started: 2 earlier tasks left data sets on SYSA that could not be deleted after their jobs had ended")
     assert all(name in told for name in names) and zos.ours[2] not in told  # that job goes on and only keeps its place
@@ -591,30 +601,29 @@ def test_a_stopped_run_is_cleaned_when_it_ends_and_holds_only_its_users_place(wo
     task_id, sleep = world.task("ana"), world.clock.sleep
 
     def stopping(seconds):
-        world.store.stop("ana", task_id)
+        world.store.stop("ana")
         sleep(seconds)
     world.clock.sleep = stopping
     with world.loop(Scripted("SUM")) as loop:
         assert loop.work_once()
         world.clock.sleep, zos.execute, (run,) = sleep, execute, zos.ours
-        done = world.store.task("ana", task_id)
-        assert "The job may still run and hold them. They are deleted as soon as that is possible." in told_end(done)
-        again = world.store.propose("ana", "chat", "2", done.agreement)
+        assert "The job may still run and hold them. They are deleted as soon as that is possible." in told_end(world.store.find("ana"))
+        again = world.propose()
         world.clock.ticks += 120
-        assert not loop.work_once() and world.store.agree("ana", again.id, again.checksum) is Yes.RUN_GOES_ON
+        assert not loop.work_once() and world.store.agree("ana", again) is Yes.RUN_GOES_ON
         told = told_run_goes_on(world.store.going("ana"), "SYSA")
         assert f"may still run and hold its data sets: {run}, JOB00001. The task keeps its place" in told
-        bob = world.task("bob")
-        assert loop.work_once() and world.store.task("bob", bob).end is End.PASSES
+        world.task("bob")
+        assert loop.work_once() and world.store.find("bob").end is End.PASSES
         assert not [line for line in zos.commands if line.startswith(f"DELE '{PREFIX}.{run}.LIB")]  # while it holds its input
         world.clock.ticks += 61
         assert not loop.work_once()
         zos.finish(run)
         assert not loop.work_once() and zos.data.keys() > {OTHERS}  # not again within a minute
         world.clock.ticks += 61
-        assert not loop.work_once() and world.store.agree("ana", again.id, again.checksum) is Yes.STARTED
+        assert not loop.work_once() and world.store.agree("ana", again) is Yes.STARTED
     assert set(zos.data) == {OTHERS} and (world.route == "data_sets" or not zos.spool)
-    assert told_end(world.store.task("ana", task_id)) == (
+    assert told_end(world.read(task_id)) == (
         "Stopped, as you asked. No further job is sent. No version was tested to a finding.")
 
 
@@ -721,11 +730,11 @@ def test_after_a_stop_no_job_is_sent(world, zos, monkeypatch):
 
     def stopped(self, *args):
         write(self, *args)
-        assert world.store.stop("ana", task_id) and not world.store.stop("bob", task_id)
+        assert world.store.stop("ana") and not world.store.stop("bob")
     monkeypatch.setattr(loops.RunSession, "write", stopped)
     with world.loop(model) as loop:
         assert loop.work_once()
-    done = world.store.task("ana", task_id)
+    done = world.read(task_id)
     assert (done.end, zos.ours) == (End.BY_USER, [])
     assert told_end(done) == "Stopped, as you asked. No further job is sent. No version was tested to a finding."
 
@@ -781,11 +790,11 @@ def test_a_worker_killed_after_any_step_never_sends_a_run_twice(tmp_path, zos, m
     while not codes or codes[-1]:
         zos.reset()
         now = World(tmp_path / f"{len(codes)}", zos, world.route)
-        task_id = now.task()
+        now.task()
         codes.append(work_in_child(now, monkeypatch, Killed(len(codes) + 1)))
         with now.loop(Scripted("SUM")) as loop:
-            assert loop.work_once() == bool(codes[-1]) or now.store.task("ana", task_id).end
-        ends.append(now.store.task("ana", task_id).end)
+            assert loop.work_once() == bool(codes[-1]) or now.store.find("ana").end
+        ends.append(now.store.find("ana").end)
         assert once(zos) and ends[-1] in (End.PASSES, End.NOT_KNOWN)
         now.store.close()
     assert set(codes[:-1]) == {-signal.SIGKILL} and len(codes) > 12
@@ -821,21 +830,46 @@ def test_a_full_disk_stops_the_work_and_nothing_is_done_that_is_not_stored(world
                 break
             except sqlite3.OperationalError as exc:
                 assert "full" in str(exc)
-    done = world.store.task("ana", task_id)
+    done = world.read(task_id)
     assert done.end in (End.PASSES, End.NOT_KNOWN) and once(zos) and full > 3
 
 
+@pytest.mark.parametrize("at, end, words, sent", [("clear", End.STOPPED, "an error of this service ended the task", 0),
+                                                  ("look", End.NOT_KNOWN, "no end of it was seen", 1)],
+                         ids=["before a job", "while a job runs"])
+def test_an_error_that_nothing_expects_ends_its_own_task_only(tmp_path, zos, monkeypatch, capfd, at, end, words, sent):
+    world, real = World(tmp_path / "w", zos), getattr(loops.RunSession, at)
+    task_id = world.task()
+    world.task("bob")
+
+    def broken(session, run, *rest):
+        if run.id in {row[0] for row in world.store._db.execute("SELECT id FROM run WHERE task = ?", (task_id,))}:
+            raise KeyError("a line of the program")
+        return real(session, run, *rest)
+    monkeypatch.setattr(loops.RunSession, at, broken)
+    with world.loop(Scripted("SUM")) as loop:
+        assert [loop.work_once(), loop.work_once(), loop.work_once()] == [True, True, False]
+    ended = world.store.find("ana")
+    assert (ended.end, ended.why, ended.jobs) == (end, Why.FAULT, sent) and words in told_end(ended)
+    assert world.store.find("bob").end is End.PASSES
+    log = capfd.readouterr().err
+    assert "ended by an unexpected error=KeyError at test_coding_loop.py:" in log and "a line of the program" not in log
+
+
 def test_two_tasks_of_two_users_do_not_mix_and_a_store_has_one_worker(world, zos):
-    first, second = world.task("ana"), world.task("bob", tests=(replace(SHOWN, input=("7",), output=("7",)), HELD))
+    world.task("ana")
+    world.task("bob", tests=(replace(SHOWN, input=("7",), output=("7",)), HELD))
+    assert [world.store.before(world.store.find(owner).id) for owner in ("ana", "bob")] == [0, 1]
     with world.loop(Scripted("SUM")) as loop:
         with pytest.raises(WorkerHeld), world.open().work():
             pass
         assert [loop.work_once(), loop.work_once(), loop.work_once()] == [True, True, False]
-    for owner, task_id, output in (("ana", first, "6"), ("bob", second, "7")):
-        done = world.store.task(owner, task_id)
-        assert (done.end, done.runs[0].evidence.output) == (End.PASSES, (output,))
-    assert world.store.task("bob", first) is None and world.store.latest("bob", "chat").id == second
-    assert world.store.agree("bob", first, "x") is Yes.UNKNOWN
+    first, second = (world.store.find(owner) for owner in ("ana", "bob"))
+    assert [(done.end, done.runs[0].evidence.output) for done in (first, second)] == [(End.PASSES, ("6",)), (End.PASSES, ("7",))]
+    # Bob knows the code of ana's task, and reaches nothing with it.
+    code = first.agreement.code
+    assert (world.store.find("bob", code), world.store.agree("bob", code), world.store.stop("bob", code)) == (None, Yes.UNKNOWN, False)
+    assert [one.code for one in world.store.newest("bob", 9)] == [second.agreement.code]
     assert once(zos) and len(zos.ours) == 4
 
 
@@ -845,22 +879,28 @@ def store(tmp_path, zos):
 
 
 def test_a_yes_counts_once_and_only_for_what_was_shown(store):
-    def proposed(key, owner="ana"):
-        return store.store.propose(owner, "chat", key, Agreement.propose("SYSA", f"r{key}", (SHOWN, HELD), store.limits))
-    one, two, three = proposed("1"), proposed("2"), proposed("3")
+    one, two, three = (store.propose(request=request) for request in ("one", "two", "three"))
     yes = store.store.agree
-    assert proposed("1").id == one.id
-    assert yes("ana", one.id, two.checksum) is Yes.OTHER_TESTS
-    assert yes("ana", one.id, one.checksum) is Yes.STARTED
-    assert yes("ana", one.id, one.checksum) is Yes.ALREADY
-    assert yes("ana", two.id, two.checksum) is Yes.TOO_MANY_NOW
+    assert yes("ana", Agreement.propose("SYSA", "one", (SHOWN, replace(HELD, return_code=4)), store.limits).code) is Yes.UNKNOWN
+    assert (yes("ana", one), yes("ana", one), yes("ana", two)) == (Yes.STARTED, Yes.ALREADY, Yes.TOO_MANY_NOW)
     with store.store.work() as work:
-        work.end(one.id, End.BY_USER)
-        assert yes("ana", two.id, two.checksum) is Yes.STARTED
-        work.end(two.id, End.BY_USER)
-    assert yes("ana", three.id, three.checksum) is Yes.TOO_MANY_TODAY
+        work.end(work.next(), End.BY_USER)
+        assert yes("ana", two) is Yes.STARTED
+        work.end(work.next(), End.BY_USER)
+    assert yes("ana", three) is Yes.TOO_MANY_TODAY
     store.clock.ticks += 86401
-    assert yes("ana", three.id, three.checksum) is Yes.STARTED
+    assert yes("ana", three) is Yes.STARTED
+
+
+def test_the_same_proposal_waits_once_and_only_the_newest_ones_wait(store):
+    codes = [store.propose(request=f"r{n}") for n in (0, 1, 2, 3, 4, 1, 5)]
+    waiting = [one.code for one in store.store.newest("ana", 99)]
+    assert waiting == [codes[-1], codes[1], codes[4], codes[3], codes[2]] and store.store.agree("ana", codes[0]) is Yes.UNKNOWN
+    # One that was agreed to before is proposed anew, and needs a yes of its own.
+    assert store.store.agree("ana", codes[1]) is Yes.STARTED
+    store.propose(request="r1")
+    assert [one.state for one in store.store.newest("ana", 99) if one.code == codes[1]] == ["proposed", "working"]
+    assert store.store.find("ana", codes[1]).state == "working" and store.store.agree("ana", codes[1]) is Yes.TOO_MANY_NOW
 
 
 @pytest.mark.parametrize("sql", [
@@ -871,7 +911,7 @@ def test_what_was_agreed_sent_or_seen_cannot_be_changed_in_the_database(store, s
     done, _ = store.play("SUM")
     with pytest.raises(sqlite3.IntegrityError):
         store.store._db.execute(sql)
-    assert store.store.task("ana", done.id) == done
+    assert store.read(done.id) == done
 
 
 @pytest.mark.parametrize("change", ["agreement = '{}'", "checksum = 'x'", "owner = 'bob'"])
@@ -879,7 +919,7 @@ def test_an_agreement_cannot_change_while_its_task_is_at_work(store, change):
     task_id = store.task()
     with pytest.raises(sqlite3.IntegrityError):
         store.store._db.execute(f"UPDATE task SET {change}")
-    assert store.store.task("ana", task_id).agreement.tests == (SHOWN, HELD)
+    assert store.read(task_id).agreement.tests == (SHOWN, HELD)
 
 
 def test_an_agreement_changed_behind_the_database_ends_the_task(store, zos):
@@ -907,7 +947,7 @@ def test_a_clock_that_goes_back_gives_no_task_more_time_or_keeps_it_longer(store
     assert store.store.purge() == 0
     store.clock.ticks += 31 * 86400
     assert store.store.purge() == 1
-    assert store.store.task("ana", done.id) is None
+    assert store.store.find("ana") is None
     assert [store.store._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("call", "version", "run")] == [0] * 3
 
 
@@ -957,6 +997,58 @@ def test_an_agreement_is_put_to_programs_that_do_no_work_by_the_judge_of_the_rea
         Agreement("SYSA", "r", tests, 6, 40, 8, 30).probe()
 
 
+# A proposal as it is written and shown
+
+
+def written(tests, request="Add."):
+    return "\n".join(proposal.write(Agreement("SYSA", request, tuple(tests), 6, 40, 8, 30))[1:])
+
+
+def test_what_is_shown_reads_back_as_the_same_request_and_tests():
+    """Generated from what makes a line hard to tell from the form's own ones."""
+    rng = random.Random(20261225)
+    lines = ["", " ", "|", "| x", "tests:", "test A", "input:", "output: none", "return code: 4", "```", "~~~ rexx", "  x  y", "x: y", "none"]
+
+    def some(most):
+        return tuple(rng.choice(lines).rstrip() for _ in range(rng.randint(0, most)))
+    for _ in range(400):
+        tests = tuple(AgreedTest(rng.choice(["A", "input", "a  b_c-1", "held back", "none", "7"]), some(4), some(4),
+                                 rng.choice([0, 4, 20]), rng.random() < 0.5, rng.choice(["", "x", "|", "a: b", "none", "held back"]),
+                                 tuple(NotCompared(first, first + rng.randint(0, 9), rng.choice([None, 1, 12]))
+                                       for first in rng.sample(range(1, 120), rng.randint(0, 2))))
+                      for _ in range(rng.randint(1, 5)))
+        said = [*some(3), "Do it.", *some(3), "end"]
+        request = "\n".join(line for line in said if not line.startswith(("`", "~")))
+        assert proposal.read(written(tests, request)) == (request.strip("\n"), tests)
+
+
+@pytest.mark.parametrize("text", [
+    "Add.\n\n```\nTests: \nTEST a, Held Back:\nInput:\n  | 1 \n\n|\noutput: NONE\n```",
+    "```text\nAdd.\ntests:\ntest a, held back\noutput: none\nreturn code: 0\ninput:\n| 1\n|\n```",
+    "Add.\N{RIGHT-TO-LEFT MARK}\r\ntests:\r\ntest\xa0a,\N{LEFT-TO-RIGHT MARK} held back\r\ninput:\r\n| 1\r\n|\r\noutput: none\r\n"],
+    ids=["another case and blanks", "all in a code block", "marks of the writing direction"])
+def test_what_a_person_writes_by_hand_is_read_too(text):
+    assert proposal.read(text) == ("Add.", (AgreedTest("a", (" 1", ""), (), shown=False),))
+
+
+@pytest.mark.parametrize("tests, words", [
+    ("input:\n|SECRET", "line 1 of the tests stands before the first test"),
+    ("test A\n|SECRET", "line 2 of the tests has a | before it, and stands under no"),
+    ("test A\nSECRET", "line 2 of the tests cannot be read"),
+    ("test A\ninput: none\ninput:\n|SECRET", "line 3 of the tests cannot be read, or says something a second time"),
+    ("test A\ninput: none\n|SECRET", "line 3 of the tests has a | before it"),
+    ("test A\ninput:\noutput:\n|SECRET", "test 1 has no input. If that is right, write: input: none"),
+])
+def test_tests_that_cannot_be_read_are_refused_with_their_line_and_without_its_content(tests, words):
+    with pytest.raises(NotUsable, match=re.escape(words)) as refused:
+        proposal.read(f"Add.\ntests:\n{tests}")
+    assert "SECRET" not in str(refused.value)
+
+
+def test_a_request_without_tests_is_no_fault():
+    assert proposal.read("Add the numbers.\n\nThe tests: later.") == ("Add the numbers.\n\nThe tests: later.", None)
+
+
 @pytest.mark.parametrize("text, runner", [
     ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
     ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = storage(10)", "IRXJCL")])
@@ -972,27 +1064,19 @@ def test_the_argument_and_the_runner_reach_the_job(tmp_path, zos):
 ONE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"
 
 
-@pytest.mark.parametrize("behind, jes, fits", [
-    ("\n//*MAIN FAILURE=CANCEL", "JES3", True),
-    ("\n//*MAIN CLASS=A,\n//*FAILURE=CANCEL", "JES3", True),
-    ("", "JES2", True),
-    ("", "JES3", False),
-    ("\n//*MAIN FAILURE=RESTART", "JES3", False),
-    ("\n//* MAIN FAILURE=CANCEL", "JES3", False),
-    ("\n//*MAIN FAILURE=CANCEL\n//*MAIN FAILURE=RESTART", "JES3", False),
+@pytest.mark.parametrize("behind, line, words", [
+    ("\n//*MAIN FAILURE=CANCEL", None, None),
+    ("\n//*MAIN CLASS=A,\n//*FAILURE=CANCEL", None, None),
+    ("", 1, "FAILURE=CANCEL"),
+    ("\n//*MAIN FAILURE=RESTART", 2, "FAILURE=CANCEL"),
+    ("\n//* MAIN FAILURE=CANCEL", 2, "FAILURE=CANCEL"),
+    ("\n//*MAIN FAILURE=CANCEL\n//*MAIN FAILURE=RESTART", 3, "FAILURE=CANCEL"),
+    (",\n//             COND=(4,LT)\n//*MAIN FAILURE=CANCEL", 2, "COND"),
 ])
-def test_under_jes3_the_job_statement_must_say_that_no_job_starts_again(tmp_path, zos, behind, jes, fits):
-    with contextlib.nullcontext() if fits else pytest.raises(JobStatementError, match="FAILURE=CANCEL"):
-        World(tmp_path / "w", zos).runs(jes, ONE + behind)
-
-
-def test_a_return_code_must_not_end_a_job_before_it_is_written_down(tmp_path, zos):
-    with pytest.raises(JobStatementError, match="COND"):
-        World(tmp_path / "w", zos).runs("JES2", ONE + ",COND=(4,LT)")
-
-
-def test_the_example_of_a_job_statement_fits(tmp_path, zos):
-    World(tmp_path / "w", zos).runs("JES3", (TEMPLATE_DIR / "run-job-statement.example").read_text())
+def test_no_job_statement_may_start_a_program_twice_or_lose_its_result(tmp_path, zos, behind, line, words):
+    with pytest.raises(JobStatementError, match=words) if words else contextlib.nullcontext() as refused:
+        World(tmp_path / "w", zos).runs(ONE + behind)
+    assert line is None or refused.value.line == line
 
 
 # Another connection
@@ -1065,7 +1149,7 @@ class Stated:
 
 
 def stating(world, system, connect=None):
-    return RunJobs(world.runs().system, connect or (lambda _: system), "JES3", Stated())
+    return RunJobs(world.runs().system, connect or (lambda _: system), Stated())
 
 
 def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):
@@ -1079,7 +1163,7 @@ def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos)
     task_id, model = world.task(), Scripted("RC 3", "SUM-1", "SUM")
     with world.store.work() as work:
         assert Loop(work, stating(world, system, connect), model, sleep=world.clock.sleep).work_once()
-    done = world.store.task("ana", task_id)
+    done = world.read(task_id)
     assert (done.end, done.best, len(system.jobs), system.data, zos.commands) == (End.PASSES, 3, 4, {}, [])
     assert not any("ROSETTA" in line for job in system.jobs for line in job)
 
@@ -1113,7 +1197,7 @@ def test_a_system_that_cannot_be_reached_any_more_is_not_told_as_a_run_without_a
     system.spool_job = broken
     with world.store.work() as work:
         assert Loop(work, stating(world, system), Scripted("SUM"), sleep=world.clock.sleep).work_once()
-    done = world.store.task("ana", task_id)
+    done = world.read(task_id)
     assert (done.end, len(system.jobs)) == (End.NOT_KNOWN, 1)
     assert "was sent to SYSA, and there was then no working connection to look for its end. It is not known" in told_end(done)
 
@@ -1121,18 +1205,19 @@ def test_a_system_that_cannot_be_reached_any_more_is_not_told_as_a_run_without_a
 def test_a_job_that_ends_while_the_stop_comes_is_told_as_what_it_was(tmp_path, zos):
     """The stop comes during a look that finds the last job still at work, and the job ends right after it."""
     world, system = World(tmp_path / "w", zos), Stating()
-    task_id, look = world.task(), system.spool_job
+    world.task()
+    look = system.spool_job
 
     def looked(number, name):
-        system.waiting = number == "JOB00002" and not world.store.task("ana", task_id).stop
+        system.waiting = number == "JOB00002" and not world.store.find("ana").stop
         found = look(number, name)
         if system.waiting:
-            assert world.store.stop("ana", task_id)
+            assert world.store.stop("ana")
         return found
     system.spool_job = looked
     with world.store.work() as work:
         assert Loop(work, stating(world, system), Scripted("SUM"), sleep=world.clock.sleep).work_once()
-    done = world.store.task("ana", task_id)
+    done = world.store.find("ana")
     assert (done.stop, done.end) == (True, End.PASSES) and told_end(done).startswith("Version 1 passes the 2 agreed tests")
 
 
@@ -1166,7 +1251,7 @@ def test_the_daily_cleaning_leaves_what_nobody_looked_at_yet(tmp_path, zos):
         system.spool_job, world.clock.ticks = look, 2 * 86400.0
         again = Loop(work, stating(world, system), model, sleep=world.clock.sleep)
         assert again.clean(within_s=60) and again.work_once()
-    done = world.store.task("ana", task_id)
+    done = world.read(task_id)
     assert ([run.evidence.ran for run in done.runs], done.why) == ([Ran.ENDED], Why.TIME)
     assert "It passed 1 of the 2 agreed tests, and the rest have no result." in told_end(done)
 
@@ -1206,8 +1291,8 @@ def expected(db):
     if not known:
         return start, "No version was tested to a finding."
     best = max(known, key=lambda n: (len(passed[n]), n in failed, RANK.index(programs[n]) if n in failed else 0, n))
-    return start, f"No version passes all agreed tests. Version {best} came furthest. " + (
-        f"What was found of it: {TRUTH[programs[best]][1]}" if best in failed else "It passed 1 of the 2 agreed tests, and the rest")
+    return start, f"No version passes all agreed tests. Version {best} came furthest." + (
+        f" | {TRUTH[programs[best]][1]}" if best in failed else " It passed 1 of the 2 agreed tests, and the rest")
 
 
 def ended_after(events, answers, waiting, tmp_path, zos, monkeypatch):
@@ -1249,9 +1334,9 @@ def ended_after(events, answers, waiting, tmp_path, zos, monkeypatch):
             with contextlib.suppress(Gone), world.store.work() as work:
                 Loop(work, stating(world, system), model, sleep=waited).work_once()
                 break
-    done, db = world.store.task("ana", task_id), world.store._db
+    done, db = world.read(task_id), world.store._db
     start, rest = expected(db)
-    text = told_end(done)
+    text = told_end(done) + (f" | {found}" if (found := finding(done)) else "")
     assert text.startswith(start) and rest in text, (events, answers, waiting, text, start, rest)
     # Nothing is "not known" but after a look that found no end. A job without a number cannot be looked for here.
     assert all(system.seen.get(run.number) is False for run in done.runs if run.number and run.evidence.ran is Ran.NOT_KNOWN), events
@@ -1335,15 +1420,16 @@ class Users:
     def happens(self):
         self.steps += 1
         if self.steps == self.at.stop:
-            self.world.store.stop(self.at.owner, self.task_id)
+            self.world.store.stop(self.at.owner)
 
-    def propose(self, plan):
-        return self.world.store.propose(plan.owner, "chat", str(plan.n), Agreement.propose("SYSA", "Add.", plan.tests, self.world.limits))
+    def agree(self, plan):
+        return self.world.store.agree(plan.owner, self.world.propose(plan.owner, plan.tests, "Add."))
 
-    def turn(self, plan=None, task=None, careless=False):
+    def turn(self, plan=None, careless=False):
         """One turn of the worker, with or without a task to do; how that task ended and what was told of it."""
         users, world, model = self, self.world, Scripted(*(plan.answers if plan else ["SUM"]))
-        self.careless, self.calls, self.steps, self.jobs, self.task_id = careless, 0, 0, 0, task and task.id
+        self.careless, self.calls, self.steps, self.jobs = careless, 0, 0, 0
+        self.task_id = world.store.find(plan.owner).id if plan else None
 
         class Watched(Loop):
             def _step(self, now):
@@ -1381,9 +1467,9 @@ class Users:
                 return None
             assert loop.work_once()
         self.at = None
-        done = world.store.task(plan.owner, task.id)
+        done = world.read(self.task_id)
         names = {run.id: f"run {n}" for n, run in enumerate(done.runs)} | {run.number: "number" for run in done.runs if run.number}
-        text = re.sub(r"\bJ\w{7}\b", lambda found: names[found[0]], told_end(done))
+        text = re.sub(r"\bJ\w{7}\b", lambda found: names[found[0]], told_end(done) + finding(done))
         return (done.end, done.why, text, done.versions, [(run.version, run.test, run.evidence) for run in done.runs],
                 [prompt.user for prompt in model.prompts])
 
@@ -1422,13 +1508,12 @@ def play_users(seed, tmp_path, zos, route):
     zos.reset()
     users, seen, refused = Users(tmp_path / "all", zos, route, rng), [], collections.Counter()
     for plan in [Plan(rng, n) for n in range(rng.randint(6, 9))]:
-        task = users.propose(plan)
-        said = users.world.store.agree(plan.owner, task.id, task.checksum)
+        said = users.agree(plan)
         if said is not Yes.STARTED:
             # Once the worker had a turn in which the system answered, a refusal is true.
             users.world.clock.ticks += 61
             users.turn()
-            said = users.world.store.agree(plan.owner, task.id, task.checksum)
+            said = users.agree(plan)
             refused[said] += 1
             assert (said is Yes.RUN_GOES_ON) == bool(users.held_by(plan.owner)), (seed, plan.n, said)
             if said is not Yes.RUN_GOES_ON:
@@ -1441,10 +1526,10 @@ def play_users(seed, tmp_path, zos, route):
                 zos.finish(run)
             zos.stuck.clear()
             users.turn()
-            assert users.world.store.agree(plan.owner, task.id, task.checksum) is Yes.STARTED, seed
+            assert users.agree(plan) is Yes.STARTED, seed
         inputs = [lines for name, (_, lines) in zos.data.items() if name.endswith(".IN")]
         same_left = any(users.runs[run].held == "equal" for run in users.runs if f".{run}." in " ".join(zos.data))
-        seen.append((plan, same_left, users.turn(plan, task, careless=True)))
+        seen.append((plan, same_left, users.turn(plan, careless=True)))
         if plan.held == "none" and [] in inputs:  # and yet the model is told what the program wrote
             refused["told all"] += any(re.search('It wrote with SAY|of OUT is "', prompt) for prompt in seen[-1][2][-1])
         for run in list(zos.going):
@@ -1457,9 +1542,8 @@ def play_users(seed, tmp_path, zos, route):
     for plan, same_left, together in seen:
         zos.reset()
         alone = Users(tmp_path / f"{plan.n}", zos, route)
-        task = alone.propose(plan)
-        assert alone.world.store.agree(plan.owner, task.id, task.checksum) is Yes.STARTED
-        by_itself = alone.turn(plan, task)
+        assert alone.agree(plan) is Yes.STARTED
+        by_itself = alone.turn(plan)
         if plan.held == "equal" and same_left:
             by_itself, less = told_less(by_itself, together, plan.tests)  # the exception that the record of decisions names
             refused["told less"] += less

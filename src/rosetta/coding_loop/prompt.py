@@ -1,18 +1,57 @@
-"""The one prompt of a round (ADR-0028; every text proposed 2026-12-24).
+"""What the models are asked (ADR-0028; every text proposed 2026-12-24).
 
-It holds the request, the shown tests, the last program and the last finding, and no conversation. Of a test that is held back it
-holds that there is one, and nothing else: `for_round` never touches one.
+The prompt of a round holds the request, the shown tests, the last program and the last finding, and no conversation. Of a test that is
+held back it holds that there is one, and nothing else: `for_round` never touches one. The prompt for tests holds the request alone.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from rosetta.coding_loop.agreement import OUTPUT_CHARS, AgreedTest
+from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS, RETURN_CODES, AgreedTest
 from rosetta.coding_loop.store import Task
 from rosetta.zos_jobs.connection import RECORD_CHARS
 
 NO_ANSWER = "no answer came"  # the fault of a model call that gave none; the next prompt does not mention it
+
+TESTS = f"""\
+You write the tests for one REXX program on z/OS. The program is written later, from the same request. A person reads your tests,
+corrects them and agrees to them. Then the program is run once for each test, and its output is compared with yours, line by line.
+
+What is known of the program:
+- It reads DD IN, records of up to {RECORD_CHARS} characters, and writes its result to DD OUT, lines of up to {OUTPUT_CHARS} characters.
+- It may get one argument, of up to {ARGUMENT_CHARS_MAX} characters.
+- Its return code is one of {", ".join(map(str, RETURN_CODES))}.
+
+Answer with all tests in one fenced code block, in this form:
+```
+test three numbers
+input:
+|1
+|2
+|3
+output:
+|6
+test a word that is no number, held back
+argument: SUM
+input:
+|4
+|x
+output:
+|line 2 is no number
+return code: 8
+```
+
+Rules:
+- Write 3 to 6 tests. The last one or two are marked "held back": whoever writes the program does not see them. Each of these has an
+  input of its own and a result that no other test has.
+- Each line of an input or output has a | before it. For none at all write "input: none" or "output: none".
+- "argument:" and "return code:" stand there only where they are needed. Without them there is no argument, and the code is 0.
+- Take small inputs. Work out each output from its input, step by step, before you write it down. The program is corrected until it
+  gives exactly your output, so a wrong one makes a wrong program.
+- Test what the request says of empty, wrong or repeated input. Where it leaves something open, test it only if every reader would
+  expect the same.
+- For what differs from run to run, such as a date, add the line "not compared: columns 5 to 14 of line 1", or "of every line"."""
 
 SYSTEM = f"""\
 You write one REXX program for z/OS. Answer with the whole program in one fenced code block. You do not run it: it is run on a
@@ -34,6 +73,16 @@ How the program is run:
 class Prompt:
     system: str
     user: str
+
+
+def for_tests(request: str, last: str = "", reason: str = "") -> Prompt:
+    """The one prompt for the tests of a request, or for better ones than the `last` answer gave."""
+    parts = [f"The request:\n{request}"]
+    if reason:
+        parts.append(f"Your last answer:\n{last}")
+        parts.append(f"It cannot be used: {reason}")
+    parts.append("Correct the tests." if reason else "Write the tests.")
+    return Prompt(TESTS, "\n\n".join(parts))
 
 
 def for_round(task: Task) -> Prompt:

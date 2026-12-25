@@ -10,12 +10,10 @@ This module knows the job library's `JobConnection` and nothing below it. How th
 from __future__ import annotations
 
 import contextlib
-import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
-from typing import Literal
 
 from rosetta.coding_loop.agreement import OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence
@@ -37,7 +35,6 @@ from rosetta.zos_jobs.connection import (
     ReplyLost,
     SpoolJob,
 )
-from rosetta.zos_jobs.jobstatement import JobStatementError
 from rosetta.zos_jobs.system import JobSystem
 
 _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives OUT
@@ -54,18 +51,14 @@ class NotReady(Exception):
 
 
 class RunJobs:
-    """The run jobs of one test system, over connections that `connect` opens. `system` holds the JOB statement that these jobs get,
-    which can be another one than that of the assembly jobs; `jes` says which job entry system reads it."""
+    """The run jobs of one test system, over connections that `connect` opens. `JobStatementError` for a JOB statement that could run a
+    program twice or lose its result."""
 
-    def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], jes: Literal["JES2", "JES3"],
-                 proof: Proof | None = None) -> None:
+    def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], proof: Proof | None = None) -> None:
         self.system = system
         self.connect = connect
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
-        if system.job_statement.has_cond:
-            raise JobStatementError(1, "COND on the JOB statement would end a run before its result is written down")
-        if jes == "JES3":
-            _need_no_restart(system.job_statement.render(system.job_name("J00A0000"), "J00A0000"))
+        system.job_statement.require_one_run()
         self.jcl("J00A0000", "0" * 16, WITH_TSO, "X" * 40)  # a configured value that does not fit is an error now
 
     def jcl(self, run_id: str, secret: str, runner: str, argument: str) -> list[str]:
@@ -219,22 +212,3 @@ def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> li
     if end is End.NOT_READ or (end is End.CUT and (keep is None or len(lines) < keep)):
         raise UpstreamError("an output of the run was not read to its end")
     return lines
-
-
-def _need_no_restart(lines: list[str]) -> None:
-    """JES3 starts a job again after a system failure unless its //*MAIN statement or its class says otherwise (JCL Reference,
-    //*MAIN statement, FAILURE), and the class cannot be seen here."""
-    found: list[str] = []
-    in_main = False
-    for line in lines:
-        if in_main:  # the line before ended with a comma, and the checked statement goes on here
-            operands = line[3:].split(" ")[0]
-        elif line.startswith("//*MAIN "):
-            operands = line.removeprefix("//*MAIN").split()[0]
-        else:
-            continue
-        in_main = operands.endswith(",")
-        found += re.findall(r"(?:^|,)FAILURE=([A-Z]+)", operands)
-    if found != ["CANCEL"]:
-        raise JobStatementError(len(lines), "a program under test must not be started again after a system failure: JES3 needs "
-                                            "one line //*MAIN FAILURE=CANCEL behind the JOB statement")

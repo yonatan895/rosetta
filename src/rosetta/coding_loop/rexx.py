@@ -26,8 +26,9 @@ class NoProgram(Exception):
     """The answer holds no program that can be taken. The text is for the model and holds nothing of the answer."""
 
 
-def program_of(answer: str) -> str:
-    """The one fenced block of an answer. Whatever else the answer says, that the program is right too, is not read."""
+def block_of(answer: str, whole: str = "the whole program") -> str:
+    """The one fenced block of an answer, which was asked to hold `whole`. Whatever else the answer says, that the program is right
+    too, is not read."""
     blocks: list[list[str]] = []
     fence = ""
     for line in answer.replace("\r\n", "\n").split("\n"):
@@ -41,12 +42,12 @@ def program_of(answer: str) -> str:
             fence = found[1]
             blocks.append([])
     if fence:
-        raise NoProgram("Your last answer broke off inside its fenced code block. Answer with the whole program in one block.")
+        raise NoProgram(f"Your last answer broke off inside its fenced code block. Answer with {whole} in one block.")
     if len(blocks) != 1:
         count = "no fenced code block" if not blocks else f"{len(blocks)} fenced code blocks"
-        raise NoProgram(f"Your last answer held {count}. Answer with the whole program in exactly one.")
+        raise NoProgram(f"Your last answer held {count}. Answer with {whole} in exactly one.")
     if not any(line.strip() for line in blocks[0]):
-        raise NoProgram("The fenced code block of your last answer was empty. Answer with the whole program in it.")
+        raise NoProgram(f"The fenced code block of your last answer was empty. Answer with {whole} in it.")
     return "\n".join(blocks[0])
 
 

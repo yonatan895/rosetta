@@ -8,13 +8,16 @@ say. Only a run whose row was not marked as sent is ever sent.
 
 from __future__ import annotations
 
+import sqlite3
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
-from rosetta.coding_loop.rexx import NoProgram, form_fault, program_of, records, runner_of
+from rosetta.coding_loop.rexx import NoProgram, block_of, form_fault, records, runner_of
 from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession
 from rosetta.coding_loop.standing import standing
 from rosetta.coding_loop.store import LOST_S, Damaged, End, Run, Task, Version, Why, Work
@@ -31,7 +34,7 @@ _NOT_RUN: dict[Ran, Why] = {Ran.NOT_SENT: Why.NOT_SENT, Ran.NOT_STARTED: Why.NOT
 
 class Loop:
     """Works on the tasks of one store, one after another. `sqlite3.Error` comes through: what is not stored is not done, and
-    the next call goes on from what is."""
+    the next call goes on from what is. Any other error that nothing here expects ends the one task that it came from."""
 
     def __init__(self, work: Work, runs: RunJobs, model: Model, *, sleep: Callable[[float], None] = time.sleep) -> None:
         self._work = work
@@ -48,18 +51,23 @@ class Loop:
         if task_id is None:
             return False
         self._tries = 0
-        while True:
-            try:
+        try:
+            while True:
                 task = self._work.task(task_id)
-            except Damaged:
-                self._work.abandon(task_id)
-                log(f"coding task={task_id} its stored agreement is not the one that was agreed to")
-                return True
-            if task.state == "ended":
-                log(f"coding task={task.id} end={task.end} why={task.why} versions={len(task.versions)} jobs={task.jobs} "
-                    f"calls={task.calls}")
-                return True
-            self._step(task)
+                if task.state == "ended":
+                    log(f"coding task={task.id} end={task.end} why={task.why} versions={len(task.versions)} jobs={task.jobs} "
+                        f"calls={task.calls}")
+                    return True
+                self._step(task)
+        except sqlite3.Error:
+            raise
+        except Damaged:
+            self._work.abandon(task_id, Why.OTHER_AGREEMENT)
+            log(f"coding task={task_id} its stored agreement is not the one that was agreed to")
+        except Exception as exc:  # noqa: BLE001 - else it came again at each call, and no other task had its turn
+            self._work.abandon(task_id, Why.FAULT)
+            log(f"coding task={task_id} ended by an unexpected error={type(exc).__name__} at {_place(exc)}")
+        return True
 
     def clean(self, *, within_s: float) -> bool:
         """Try again to delete whatever runs of ended tasks left on the system, once a day: whether nothing is left. What is still there
@@ -84,7 +92,9 @@ class Loop:
                     self._work.looked(run.id)
                     try:
                         self._clean(at, run)
-                    except LINK_ERRORS as exc:  # it can be this run's alone, so the others have their turn
+                    except (sqlite3.Error, NotReady):
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - it can be this run's alone, so the others have their turn
                         log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
                         failed += 1
                         if failed >= TRIES:
@@ -153,7 +163,7 @@ class Loop:
             log(f"coding task={task.id} call={call} error={type(exc).__name__}")
             return self._work.call_failed(task.id, call, NO_ANSWER)
         try:
-            program = records(program_of(answer))
+            program = records(block_of(answer))
         except NoProgram as fault:
             return self._work.call_failed(task.id, call, str(fault))
         text = "\n".join(program)
@@ -253,6 +263,12 @@ class Loop:
                 self._clean(at, run)
         except (NotReady, *LINK_ERRORS) as exc:
             log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
+
+
+def _place(exc: BaseException) -> str:
+    """Where an error was raised, for the log: a message could hold a text of the task."""
+    at = traceback.extract_tb(exc.__traceback__)[-1]
+    return f"{Path(at.filename).name}:{at.lineno}"
 
 
 def _over(task: Task) -> Why | None:

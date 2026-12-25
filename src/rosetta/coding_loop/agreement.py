@@ -1,7 +1,7 @@
 """What a user says yes to: the request, the system, the limits and the tests with their expected results (ADR-0028).
 
-It has one text, and the checksum of that text is what a yes names. So a yes counts for exactly what was shown, as long as
-what is shown is made from this text and from nothing else.
+It has one text, and the checksum of that text is what a yes names, by its first digits. So a yes counts for exactly what was
+shown, as long as what is shown is made from this text and from nothing else (`proposal.py`).
 """
 
 from __future__ import annotations
@@ -21,10 +21,11 @@ OUTPUT_CHARS = 133
 TESTS_MAX = 10
 REQUEST_CHARS_MAX = 8000
 ARGUMENT_CHARS_MAX = 40
+CODE_CHARS = 12
 # The return codes that the run job can tell apart (templates/rexx.jcl).
 RETURN_CODES = (0, 4, 8, 12, 16, 20)
 _AGREED_LIMITS = ("rounds", "jobs", "model_calls", "minutes")
-_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,39}")
+_NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,38}[A-Za-z0-9_-])?")
 # It stands between apostrophes in JCL, where an ampersand starts a symbol.
 _ARGUMENT_RE = re.compile(rf"(?:[!-%(-~](?:[ -%(-~]{{0,{ARGUMENT_CHARS_MAX - 2}}}[!-%(-~])?)?")
 
@@ -101,6 +102,11 @@ class Agreement:
     def checksum(self) -> str:
         return checksum(self.text)
 
+    @property
+    def code(self) -> str:
+        """What a user writes to name it."""
+        return self.checksum[:CODE_CHARS]
+
     def in_order(self) -> list[tuple[int, AgreedTest]]:
         """The tests with their place, the ones held back last: they run only once every shown one passed."""
         return sorted(enumerate(self.tests), key=lambda item: not item[1].shown)
@@ -168,7 +174,7 @@ def _check_test(test: AgreedTest, number: int) -> None:
         raise NotUsable(f"test {number}: {text}")
 
     if not _NAME_RE.fullmatch(test.name):
-        refuse("its name must be 1 to 40 letters, digits, blanks, hyphens or underscores")
+        refuse("its name must be 1 to 40 letters, digits, blanks, hyphens or underscores, without a blank at its end")
     if test.return_code not in RETURN_CODES:
         refuse(f"its return code must be one of {', '.join(map(str, RETURN_CODES))}")
     if not _ARGUMENT_RE.fullmatch(test.argument):

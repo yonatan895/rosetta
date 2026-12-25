@@ -192,6 +192,30 @@ class JobStatement:
         raise JobStatementError(number, "the line before ends with a comma, so this one must continue it: '//', a blank, "
                                         "then the next parameter in column 4 to 16")
 
+    def require_one_run(self) -> None:
+        """What the job of a program under test needs besides (ADR-0028): no return code ends it before its result is written down, and it
+        is not started again after a system failure. JES3 starts a job again unless its //*MAIN statement or its class says otherwise (JCL
+        Reference, //*MAIN statement, FAILURE), and the class cannot be seen here. For JES2 the line is a comment, and the class decides."""
+        if self.has_cond:
+            at = next(number for number, line in enumerate(self._lines, 1) if "COND=" in line)
+            raise JobStatementError(at, "COND on the JOB statement would end a run before its result is written down")
+        found: list[tuple[int, str]] = []
+        in_main = False
+        for number, line in enumerate(self._lines, 1):
+            if in_main:  # the line before ended with a comma, and the checked statement goes on here
+                operands = line[3:].split(" ")[0]
+            elif line.startswith("//*MAIN "):
+                operands = line.removeprefix("//*MAIN").split()[0]
+            else:
+                continue
+            in_main = operands.endswith(",")
+            found += [(number, value) for value in re.findall(r"(?:^|,)FAILURE=([A-Z]+)", operands)]
+        if [value for _, value in found] != ["CANCEL"]:
+            raise JobStatementError(found[-1][0] if found else len(self._lines),
+                                    "a program under test must not be started again after a system failure: put one line "
+                                    "//*MAIN FAILURE=CANCEL behind the JOB statement. JES3 reads it; for JES2 it is a comment, and the "
+                                    "job class must say it")
+
     def render(self, job_name: str, job_id: str) -> list[str]:
         if not re.fullmatch(MVS_MEMBER, job_name) or not re.fullmatch(r"[A-Z0-9]{8}", job_id):
             raise ValueError("a job's name or id is not in its form")
