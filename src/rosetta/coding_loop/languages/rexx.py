@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from rosetta.agent.script_check import check_script
+from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.language import IN_OUT, ONCE, PATH, TIME, Language
 from rosetta.zos_jobs.connection import RECORD_CHARS
 
@@ -66,5 +67,5 @@ LANGUAGE = Language(
 {TIME}
 {PATH}
 - A line has at most {RECORD_CHARS} characters, without tabs.""",
-    wrote="It wrote with SAY, or the system wrote for it",
+    wrote="It wrote with SAY, or the system wrote for it", repair=lambda lines: repaired("rexx", lines).lines,
     copies=("/* REXX */", "ADDRESS TSO", "'EXECIO * DISKR IN (STEM L. FINIS'", "'EXECIO' L.0 'DISKW OUT (STEM L. FINIS'", "EXIT RC"))
