@@ -4058,7 +4058,7 @@ variable: manifests, release values, the output of validate and deploy, and ever
   guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
   this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
   count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
-  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25). A
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (accepted 2026-12-25). A
   new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
   in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
   code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
@@ -6445,7 +6445,7 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
 
 <a id="zos-jobs"></a>
-**Assemble and disassemble on a z/OS test system, on a user's order** (proposed 2026-12-24,
+**Assemble and disassemble on a z/OS test system, on a user's order** (accepted 2026-12-25,
 [ADR-0027](adr/0027-jobs-on-a-test-system.md)). Off without a `jobs` block in the [systems file](#systems-file); an entry without it runs no job.
 A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the report.
 What users can write and what they read is in [the agent's contract](agent.md#zos-jobs).
@@ -6504,7 +6504,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 - **To turn it off,** set `enabled: false` or remove the block, and deploy. Data sets that are left are then deleted by nobody: delete the jobs in the chat first, or have them deleted under the path.
 
 <a id="zosmf"></a>
-**Reading a system over z/OSMF instead of FTP** (proposed 2026-12-24,
+**Reading a system over z/OSMF instead of FTP** (accepted 2026-12-25,
 [ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf)).
 z/OSMF is z/OS's own HTTPS service. Each entry of the [systems file](#systems-file) chooses its connection; left out it is `ftp`, and nothing changes.
 **It was built from IBM's books and tested only with a stand-in, never with a real z/OSMF.** So start with a test system and with the site check below.
