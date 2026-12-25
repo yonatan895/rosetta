@@ -271,6 +271,7 @@ from rosetta.ports import (
     ZoweMCP,
     maybe_await,
 )
+from rosetta.qdrant_clients import new_async_qdrant_client
 from rosetta.retrieve.name_sweep import scope_filter as sweep_scope
 from rosetta.retrieve.name_sweep import sweep as name_sweep
 from rosetta.retrieve.query import SearchHit, embedded_texts
@@ -2069,20 +2070,16 @@ async def lifespan(_app: FastAPI):
             owned.push_async_callback(_stop_task, asyncio.create_task(_check_count_sources([*others.values()])))
 
         # No runtime class sniffing: a swapped test double is used as-is (sync via maybe_await).
-        import qdrant_client
-
         # Uncompressed: Qdrant sends a gzip response as a chunked body after headers (~40 ms
         # delayed-ACK stall). Own limits: idle connections expire before Qdrant closes them.
-        qdrant_client_inst = qdrant_client.AsyncQdrantClient(
-            url=settings.qdrant_url,
-            api_key=settings.qdrant_api_key,
-            timeout=settings.qdrant_timeout_s,
+        qdrant_client_inst = new_async_qdrant_client(
+            settings,
             limits=httpx2.Limits(
                 max_keepalive_connections=settings.http_max_keepalive_connections,
                 max_connections=settings.http_max_connections,
                 keepalive_expiry=QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
             ),
-            headers={"Accept-Encoding": "identity"},
+            uncompressed=True,
         )
         owned.push_async_callback(_close_client, qdrant_client_inst)
         qdrant = qdrant_client_inst

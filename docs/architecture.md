@@ -347,6 +347,7 @@ src/rosetta/
   config.py           # Pydantic Settings & environment validation
   logs.py             # One-JSON-object-per-line logging
   manifest.py         # Run manifests (unreachable Qdrant version is unknown, never the pin)
+  qdrant_clients.py   # The one place that makes Qdrant clients
   regexes.py          # Shared identifier regexes (MSG_RE, DOCNO_RE)
   tracing.py          # OTel export: agent + ingest; library default off, deploy default on
 ```

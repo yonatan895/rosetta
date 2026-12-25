@@ -12,7 +12,7 @@ import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, Literal, NewType, cast, get_args, get_origin
+from typing import Annotated, Literal, NewType, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -52,14 +52,6 @@ QDRANT_CLIENT_KEEPALIVE_EXPIRY_S = 2.0
 # The agent's Qdrant client asks for uncompressed answers (agent/app.py); the ingest process's
 # clients do with INGEST_UNCOMPRESSED_READS (docs/ingest.md#uncompressed-reads).
 QDRANT_UNCOMPRESSED_HEADERS = {"Accept-Encoding": "identity"}
-
-
-def qdrant_ingest_headers(settings: Settings) -> dict[str, Any]:
-    """Keyword arguments for the ingest process's Qdrant clients: none with
-    INGEST_UNCOMPRESSED_READS off (the client as before, with its default Accept-Encoding, gzip),
-    else `headers` with the agent's header asking for identity-encoded answers, sent on every
-    request of that client."""
-    return {"headers": dict(QDRANT_UNCOMPRESSED_HEADERS)} if settings.ingest_uncompressed_reads else {}
 
 
 def qdrant_pool_limits(url: str) -> httpx2.Limits:

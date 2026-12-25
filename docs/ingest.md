@@ -1701,7 +1701,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   [passthrough](#copy-passthrough) on writes few points through the client. Time a publish with
   the key off and with it on before keeping it on. Setting or unsetting it never starts a build.
 - <a id="uncompressed-reads"></a>Uncompressed reads (site key `INGEST_UNCOMPRESSED_READS`,
-  `true`/`false`, default `false`; `config.qdrant_ingest_headers`). Off, the ingest process's
+  `true`/`false`, default `false`). Off, the ingest process's
   Qdrant clients send the client library's default `Accept-Encoding`, so Qdrant compresses every
   answer with gzip and the client decompresses it, for every point read with its vectors. The
   intended effect of the key is less CPU on both sides; that effect on a run has not been measured
