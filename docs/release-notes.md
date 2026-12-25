@@ -4152,7 +4152,8 @@ Nothing is removed from the extension surface.
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
 - Where the first places of a request for a script are on: code of another language below the order no longer decides. "Write a REXX
   exec that submits this job", "Write this in REXX" and "our job as a REXX exec" get the places for REXX, not for JCL. "Convert this
-  exec to a job" gets those for JCL, and a language that the message rules out ("not in JCL") never decides. "Write
+  exec to a job" gets those for JCL. A request that names two languages and holds a word such as "not", "without" or "instead" gets
+  no approved script and no example, because one of the two may be ruled out: name only the language you want. "Write
   another step in this exec" is a change of the exec. With code below, "I need this in REXX" is a request for a script too.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,

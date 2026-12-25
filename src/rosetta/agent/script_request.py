@@ -15,15 +15,16 @@ from rosetta.agent.answer import _PASTED_CODE_RE, _hebrew_coding_words
 from rosetta.agent.script_order import (
     AFTER,
     LANGUAGE_WORDS,
+    SEAM_RE,
     Ordered,
     ScriptLanguage,
     holds_code,
     known,
     named,
-    not_ruled_out,
     ordered_thing,
     orders_a_script,
     part_of_code,
+    prose,
     remade,
 )
 from rosetta.regexes import find_message_ids, find_system_codes
@@ -107,8 +108,22 @@ def _reports_a_code(message: str, order: Ordered | None) -> bool:
     return False
 
 
+# Any of these beside two languages leaves the language open: which of them it rules out is not read.
+_CONTRAST: Final = (
+    r"(?:\b(?i:no|not|never|without|instead|rather|but|except|cannot|nor|neither|\w+n['’]t|dont|cant|wont)\b"
+    r"|(?<![א-ת])[והשבלכמ]{0,3}(?:לא|אל|אין|אינ(?:ו|ה|ם)|בלי|ללא|במקומ?[וה]?ם?|אלא|חוץ)(?![א-ת]))")
+_CONTRAST_RE: Final = re.compile(_CONTRAST)
+_RULED_OUT_RE: Final = re.compile(  # "not in REXX", "do not write it in C"
+    _CONTRAST + r"(?: (?:(?i:in|to|into|as|an?|any|the|it|this|be|of|than|with|use|using|want|need|write)|ב|ל|מ|ה|את|זה|שום|צורך|תכתוב|תשתמש|להשתמש"
+    r"|לכתוב|רוצה|צריך)){0,4} " + LANGUAGE_WORDS + AFTER)
+# A job log and an EXEC statement are no job and no exec.
+_NO_NAME: Final = r"(?![a-z0-9]| (?:logs?|names?|ids?|numbers?|class(?:es)?|cards?|(?:and [a-z]+ )?statements?)\b)"
+_JCL_RE: Final = re.compile(
+    r"(?i)(?<![a-z0-9])(?:job ?(?:steps?|streams?)|jobs?|steps?|procs?|(?:catalogu?ed|in-?stream) procedures?)" + _NO_NAME + r"|ג['׳]?וב(?:ים)?(?![א-ת])")
+_EXEC_RE: Final = re.compile(r"(?i)(?<![a-z0-9])execs?" + _NO_NAME)
 _JCL_THING_RE: Final = re.compile(
-    r"(?i)\b(?:jobs?|procs?|job ?streams?|(?:job ?)?steps?|cards?|statements?|commands?|ג['׳]?וב)$")
+    r"(?i)\b(?:jobs?|procs?|job ?streams?|(?:job ?)?steps?|(?:catalogu?ed|in-?stream) procedures?|cards?|statements?|commands?|ג['׳]?וב)$")
+_EXEC_THING_RE: Final = re.compile(r"(?i)\bexecs?$")
 
 
 def _ordered_languages(order: Ordered) -> set[str]:
@@ -119,6 +134,8 @@ def _ordered_languages(order: Ordered) -> set[str]:
         languages = named(order.rest[within.end():])[:1]
     if not languages and _JCL_THING_RE.search(order.thing):
         return {"JCL"}
+    if not languages and _EXEC_THING_RE.search(order.thing):
+        return {"REXX"}
     return set(languages)
 
 
@@ -132,15 +149,30 @@ def _is_part(message: str, pasted: ScriptLanguage | None) -> bool:
     return all(pasted in languages for languages in (whole, named(part.other)) if languages)
 
 
+def _left_open(message: str, language: ScriptLanguage | None) -> bool:
+    """Whether the words may rule this language out: they name two and hold a word of negation or contrast,
+    or such a word stands directly before the only one."""
+    text = SEAM_RE.sub(" ", prose(message))
+    languages = {*named(text), *(["JCL"] if _JCL_RE.search(text) else []), *(["REXX"] if _EXEC_RE.search(text) else [])}
+    if len(languages) > 1:
+        return _CONTRAST_RE.search(text) is not None
+    return language in languages and _RULED_OUT_RE.search(text) is not None
+
+
 def written_language(message: str, hebrew: bool = False) -> ScriptLanguage | None:
     """The language of what is to be written: the target of a conversion, else the one named with the thing
-    that is ordered (a job, a step or a procedure is JCL), else the only one the message names. None for two
-    without a target and for a language without a shelf."""
+    that is ordered (a job, a step or a proc is JCL), else the only one the message names. None for two
+    without a target, for a language without a shelf and for one that the words may rule out."""
+    language = _named_language(message, hebrew)
+    return None if _left_open(message, language) else language
+
+
+def _named_language(message: str, hebrew: bool) -> ScriptLanguage | None:
     if target := remade(message, hebrew):
         return known(target.other)
     order = ordered_thing(message, hebrew)
     languages = _ordered_languages(order) if order else set()
-    languages = languages or set(named(not_ruled_out(message)))
+    languages = languages or set(named(message))
     return known(languages.pop()) if len(languages) == 1 else None
 
 
@@ -171,6 +203,6 @@ def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> Scrip
         languages = _ordered_languages(order) if order is not None and order.how == "asked" and not part else set()
         if languages and pasted not in languages:
             return ScriptRequest("new", language)  # the code below is what the new script works on
-        language = pasted or language
+        language = language if pasted is None or _left_open(message, pasted) else pasted
         return ScriptRequest("change", language) if wanted or part or _CHANGE_RE.search(message) else None
     return ScriptRequest("new", language) if wanted and target is None else None

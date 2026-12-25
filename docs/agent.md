@@ -1101,7 +1101,7 @@ Latin ones above, also when a Hebrew prefix is written straight onto them (`בJC
 `מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
 `תוכנית` alone is not one, since it also means a plan. [An order for a
 script](#script-wanted) is read in Hebrew by the same three rules (proposed 2026-12-24): after `אני צריך`, `רוצה`, `מחפש`, `דרוש`,
-`אפשר לקבל`, `תן לי` or a verb in the second person (`תבנה`); or as the opening words (`JCL להעתקת ...`, `תוכנית C: ...`). What
+`אפשר לקבל`, `תן לי` or a verb that makes something (`תבנה`, not `תעביר`); or as the opening words (`JCL להעתקת ...`, `תוכנית C: ...`). What
 it does is `ש...` ("that sorts"), what it is for `ל...` (`למיון`).
 The prompt text is the existing one,
 and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
@@ -1643,8 +1643,15 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 - *The language* is that of the script to be written: the target of a conversion, else the one named with the thing that is
   ordered ("a REXX exec that submits JCL" is REXX), else the only one in the message. A job, a step or a proc that is ordered
   is JCL, also as the target of a conversion, where an exec is REXX ("Convert this exec to a job" is JCL); the word "job" elsewhere is not.
-  A language that the message rules out ("not in JCL", "I do not want REXX", `בלי JCL`) is never the one. For two
-  languages without a target, and for one without a folder (COBOL, PL/I, CLIST), there is no approved script and no example, and of the guidance only what names no language.
+  For two languages without a target, for one without a folder (COBOL, PL/I, CLIST) and for one that is left open,
+  there is no approved script and no example, and of the guidance only what names no language.
+- *Left open.* The program does not work out what a negation rules out. When the words name two languages (a job, a step or a cataloged
+  procedure counts as JCL, an exec as REXX) and hold a word of negation or contrast anywhere ("no", "not", "without", "instead", "but",
+  `לא`, `אל`, `בלי`, `במקום` and the like), the language is left open, also when the order is clear: "Write a C program without assembler
+  macros". When they name one, it is left open only if such a word stands directly before it ("not in REXX"). So "I am not good at
+  REXX. Write an exec" is REXX, and "REXX is no option, write a script" is still read as REXX.
+- *Code turned into something else* ("Convert this job into a program") is in the language of the target, which is left open when the
+  words do not say it, and never in that of the code.
 - *Code in the message* never replaces the language that the words order: "Write a REXX exec that submits this JCL" with a job
   below it asks for a new REXX exec. So does "Write this in REXX", "our job as a REXX exec" or "make this a REXX exec": what is
   there, wanted in another language, is a new script. The language of the code counts only when the order names none, and then for

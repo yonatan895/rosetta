@@ -2326,8 +2326,13 @@ def test_a_hebrew_coding_request_is_coding_only_with_the_key(query):
     "JCL להרצת שני צעדים, מה המגבלה",
     "לפי הספר אני צריך ג'וב שמעתיק קובץ",
     "REXX שקורא קובץ מחזיר רק שורה אחת",
+    "תעביר ג'וב לתחנה אחרת",
+    "תעכב ג'וב שמחכה לטייפ",
+    "תוכל להקפיא ג'וב לפני הגיבוי",
+    "תשלח ג'וב למערכת השנייה",
 ], ids=["written-in", "opens-with-written", "a-standard", "message-id", "a-list", "is-it-necessary", "that-ran",
-        "for-whom", "headline-that-asks", "says-one-is-needed", "opens-with-that"])
+        "for-whom", "headline-that-asks", "says-one-is-needed", "opens-with-that",
+        "moves-a-job", "holds-a-job", "freezes-a-job", "sends-a-job"])
 def test_a_hebrew_lookup_beside_a_coding_word_stays_a_lookup(query):
     from rosetta.agent.answer import coding_mode_applies
 
