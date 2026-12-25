@@ -116,26 +116,23 @@ class RunSession:
 
     # Before the job is sent
 
-    def clear(self, ended: AbstractSet[str], lost: AbstractSet[str]) -> tuple[dict[str, str], bool]:
-        """Delete all that stands under the paths of the runs `ended`. Of the runs `lost` only the program and the input go, so that
-        a job that still waits cannot start late; one that runs holds them. The data sets of both that are still there, each with
-        its run, and whether that is all of them."""
-        prefix = f"{self._system.prefix}."
-        left: dict[str, str] = {}
+    def clear(self, run: Run) -> tuple[tuple[str, ...], bool]:
+        """Delete what stands under the path of one run. What is still there, and whether that is all of it. The program and the input go
+        first: a job that waits or is started again then finds nothing to run. While one that is not known to have ended holds one of
+        them, nothing else of it is touched."""
+        path = self._path(run.id)
+        first = (f"{path}.SRC", f"{path}.IN")
+        names: list[str] = []
         for _ in range(_CLEAR_PASSES):
-            names, whole = self._at().under(self._system.prefix)
-            left, gone = {}, False
-            for name in names:
-                run_id, _, rest = name.removeprefix(prefix).partition(".")
-                if run_id not in ended | lost:
-                    continue
-                if (run_id in ended or rest in ("SRC", "IN")) and self._at().delete(name):
-                    gone = True
-                else:
-                    left[name] = run_id
-            if whole or not gone:
-                return left, whole
-        return left, False
+            found, whole = self._at().under(path)
+            names = [name for name in found if name in first and not self._at().delete(name)]
+            rest = [name for name in found if name not in first]
+            if run.over or (whole and not names):
+                rest = [name for name in rest if not self._at().delete(name)]
+            names += rest
+            if whole or len(names) == len(found):
+                return tuple(names), whole
+        return tuple(names), False
 
     def write(self, run: Run, program: Sequence[str], test_input: Sequence[str]) -> None:
         for kind, lines in (("SRC", list(program)), ("IN", list(test_input))):
@@ -166,6 +163,9 @@ class RunSession:
     def look(self, run: Run, program: Sequence[str], test_input: Sequence[str]) -> Evidence | None:
         """What the run left, or None while no end of its job is seen."""
         return self._jobs.proof.look(self, run, program, test_input)
+
+    def ended(self, run: Run) -> bool:
+        return self._jobs.proof.ended(self, run)
 
     def drop(self, run: Run) -> None:
         """Best effort: nothing reads it again."""

@@ -13,6 +13,7 @@ from rosetta.coding_loop.standing import furthest
 from rosetta.coding_loop.store import LOST_S, End, Leftover, Run, Task, Why
 
 NAMES_TOLD = 10
+_LOST_H = f"{LOST_S / 3600:.0f}"
 
 _WHY: dict[Why, str] = {
     Why.ROUNDS: "Stopped after {versions}, the agreed limit.",
@@ -61,7 +62,7 @@ def told_end(task: Task) -> str:
                 "ended. It was not sent again. Look for this job before you start the task again.")
     elif task.end is End.BY_USER:
         text = "Stopped, as you asked. No further job is sent."
-        if last is not None and last.evidence is not None and last.evidence.unknown is Unknown.STOPPED:
+        if last is not None and last.evidence is not None and last.evidence.unknown is Unknown.STOPPED and not last.over:
             text += f" The job {_named(last)} may still run on {system} until its own time limit."
     else:
         assert task.why is not None
@@ -74,9 +75,18 @@ def told_end(task: Task) -> str:
 
 def told_left_over(leftovers: Sequence[Leftover], system: str) -> str:
     """Why no new task starts, for `Yes.TOO_MANY_LEFT`."""
-    return (f"Not started: earlier tasks left data sets on {system} that could not be deleted, and their number is at its limit. An "
-            f"operator has to delete them, or end the jobs that hold them: {_names([one.name for one in leftovers])}. New tasks "
-            "start again once a cleaning found them gone.")
+    tried = [one for one in leftovers if one.tried]
+    return (f"Not started: {len({one.task for one in tried})} earlier tasks left data sets on {system} that could not be deleted after "
+            f"their jobs had ended, and no more are allowed. An operator has to delete them: {_names(tried)}. A new task can start once a "
+            "cleaning has found enough of them gone.")
+
+
+def told_run_goes_on(runs: Sequence[Run], system: str) -> str:
+    """Why no new task of this user starts, for `Yes.RUN_GOES_ON`."""
+    jobs = " and ".join(_named(run).rstrip(",") for run in runs)
+    return (f"Not started: your earlier task has ended, but on {system} its job may still run and hold its data sets: {jobs}. The task "
+            f"keeps its place until they can be deleted, which is tried every minute. If that takes longer than {_LOST_H} hours, an "
+            "operator should look at the job.")
 
 
 def _named(run: Run) -> str:
@@ -95,12 +105,18 @@ def _furthest(task: Task) -> str:
 
 
 def _left(task: Task) -> str:
-    if not task.left:
-        return ""
-    return (f" Data sets of this task are still on {task.agreement.system}: {_names(task.left)}. The daily cleaning tries to delete "
-            f"them. If they are still there after {LOST_S / 3600:.0f} hours, an operator should look at them and at the job.")
+    system, tried = task.agreement.system, [one for one in task.left if one.tried]
+    going = [one for one in task.left if not one.tried]
+    text = ""
+    if tried:
+        text += (f" Data sets of this task could not be deleted from {system} after the job had ended: {_names(tried)}. The daily cleaning "
+                 f"tries again. If they are still there after {_LOST_H} hours, an operator should look at them.")
+    if going:
+        text += (f" Data sets of this task are still on {system}: {_names(going)}. The job may still run and hold them. They are "
+                 f"deleted as soon as that is possible. If they are still there after {_LOST_H} hours, an operator should look at the job.")
+    return text
 
 
-def _names(names: Sequence[str]) -> str:
-    more = len(names) - NAMES_TOLD
-    return ", ".join(names[:NAMES_TOLD]) + (f" and {more} more" if more > 0 else "")
+def _names(left: Sequence[Leftover]) -> str:
+    more = len(left) - NAMES_TOLD
+    return ", ".join(one.name for one in left[:NAMES_TOLD]) + (f" and {more} more" if more > 0 else "")

@@ -54,20 +54,28 @@
    configuration is refused. JES2 has no such statement here, so the class decides; decision 6 holds under both.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.
-11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Before the next run is written, what
-    stands under the paths of earlier runs is deleted. Of a run whose end is not known only the program and the input go on the first
-    day, so that a job that still waits finds nothing to run. Only paths of ids in the store are deleted. **What cannot be deleted stops no
-    other task.** It is stored with its task and named in the log and in that task's sentence. The daily cleaning tries again, and after
-    24 hours the log and the sentence send an operator. Only when 5 tasks have left something does no new one start, and the refusal
-    names the data sets. A run that hangs so takes one of these places and nobody else's. While data sets of a held-back test are left, the
-    model is told nothing that a program wrote, only which test failed, how, and what was agreed.
-12. **No limit of ours on names, libraries or commands in a program.** The security product decides. A refused access is a finding
+11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Once the run's evidence is stored they
+    are deleted: the program and the input first, so that a job that still waits or is started again finds nothing to run, and the rest
+    when neither is left or the job is known to have ended. Only paths of ids in the store are deleted. A task at work touches only what
+    its own runs left. What ended tasks left is looked after between tasks, each minute while a job may still go on, and by the daily
+    cleaning.
+12. **Nothing that one task leaves or does changes another one:** not what is told of it, not how it goes on, not whether it may start.
+    There is one exception and one wait.
+    - The exception: data sets whose deletion was tried after their run had ended, and failed. When 5 tasks have left such, no new one
+      starts, and the refusal names the data sets. They are named in the log and in their task's sentence, and after 24 hours an operator
+      is asked for.
+    - The wait: there is one worker, so tasks run one after another. A run that may still go on and holds something keeps the place of its
+      own ended task, so only its user waits for it.
+    - What a program wrote is left out of the finding while an input that is held back in this task may still be on the system, from a run
+      of this task or of another one with the same held-back input. Whether two versions had the same fault is decided from the whole fault,
+      which is never told.
+13. **No limit of ours on names, libraries or commands in a program.** The security product decides. A refused access is a finding
     like any other. The prompt gives hints.
-13. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
+14. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
     blanked on both sides, and the test shows them. What is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8,
     12, 16 and 20.
-14. **Every task has an owner,** and no call returns one without the owner's name. One worker holds the store. Its clock never goes
-    back. Tasks are deleted 30 days after their last act, but not while data sets of theirs are left on the system.
+15. **Every task has an owner,** and no call returns one without the owner's name. One worker holds the store. Its clock never goes
+    back. Tasks are deleted 30 days after their last act, but not while something of theirs may be left on the system.
 
 ## What is promised, and what is not
 

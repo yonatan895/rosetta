@@ -14,7 +14,7 @@ import sqlite3
 import string
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -28,8 +28,9 @@ from rosetta.coding_loop.standing import furthest
 SCHEMA_VERSION = 1
 _BUSY_TIMEOUT_MS = 5000
 _DAY_S = 86400.0
-# After this time a run that is not known to have ended is cleaned like any other, and what is still there is an operator's to look at.
+# After this time what is still there of a run is an operator's to look at, and only the daily cleaning looks for a job that starts late.
 LOST_S = _DAY_S
+LOOK_AGAIN_S = 60.0  # between two looks after a run whose task has ended
 
 
 class StoreSchemaError(RuntimeError):
@@ -52,7 +53,8 @@ class Yes(StrEnum):
     OTHER_TESTS = "other_tests"  # the yes names another checksum than the one of this task
     TOO_MANY_NOW = "too_many_now"
     TOO_MANY_TODAY = "too_many_today"
-    TOO_MANY_LEFT = "too_many_left"  # runs that still have data sets on the system: `TaskStore.leftovers` names them
+    RUN_GOES_ON = "run_goes_on"  # a run of an ended task of this owner may still go on: `TaskStore.going` names it
+    TOO_MANY_LEFT = "too_many_left"  # tasks with data sets that could not be deleted: `TaskStore.leftovers` names them
     UNKNOWN = "unknown"  # this owner has no such task
 
 
@@ -129,17 +131,21 @@ CREATE TABLE IF NOT EXISTS run (
     test INTEGER NOT NULL,
     secret TEXT NOT NULL,
     sent REAL,
-    held INTEGER NOT NULL,
+    held TEXT,
     quiet INTEGER NOT NULL DEFAULT 0,
     number TEXT,
     evidence TEXT,
+    over REAL,
+    there INTEGER NOT NULL DEFAULT 1,
+    looked REAL,
     UNIQUE (task, version, test),
     CHECK (sent IS NOT NULL OR (number IS NULL AND evidence IS NULL))
 );
 CREATE TABLE IF NOT EXISTS leftover (
     name TEXT PRIMARY KEY,
     run TEXT NOT NULL REFERENCES run(id),
-    since REAL NOT NULL
+    since REAL NOT NULL,
+    tried INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_of_owner ON task(owner, agreed);
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_run ON run((1)) WHERE sent IS NOT NULL AND evidence IS NULL;
@@ -159,9 +165,9 @@ CREATE TRIGGER IF NOT EXISTS program_fixed BEFORE UPDATE ON version
     WHEN OLD.finding IS NOT NULL OR OLD.task <> NEW.task OR OLD.n <> NEW.n OR OLD.program <> NEW.program
         OR OLD.runner <> NEW.runner
     BEGIN SELECT RAISE(ABORT, 'a version cannot change'); END;
-CREATE TRIGGER IF NOT EXISTS run_fixed BEFORE UPDATE ON run
+CREATE TRIGGER IF NOT EXISTS run_fixed BEFORE UPDATE OF id, task, version, test, secret, sent, held, quiet, number, evidence ON run
     WHEN OLD.evidence IS NOT NULL OR OLD.id <> NEW.id OR OLD.task <> NEW.task OR OLD.version <> NEW.version
-        OR OLD.test <> NEW.test OR OLD.secret <> NEW.secret OR (OLD.sent IS NOT NULL AND OLD.sent IS NOT NEW.sent)
+        OR OLD.test <> NEW.test OR OLD.secret <> NEW.secret OR OLD.held IS NOT NEW.held OR (OLD.sent IS NOT NULL AND OLD.sent IS NOT NEW.sent)
         OR (OLD.sent IS NOT NULL AND OLD.quiet <> NEW.quiet) OR (OLD.number IS NOT NULL AND OLD.number IS NOT NEW.number)
     BEGIN SELECT RAISE(ABORT, 'a run cannot change'); END;
 """
@@ -186,16 +192,19 @@ class Run:
     number: str | None  # the job's number, where the submit was confirmed
     evidence: Evidence | None
     quiet: bool  # the finding quotes nothing that the program wrote
+    over: bool = False  # its job is known to have ended, or was never sent
 
 
 @dataclass(frozen=True, slots=True)
 class Leftover:
-    """A data set of a run that was there when the runs were last cleaned up."""
+    """A data set of a run that was there when the run was last cleaned up. `tried`: the run had ended, and it could not be deleted."""
 
     name: str
+    task: str
     run: str
     number: str | None
     since: float
+    tried: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,7 +226,7 @@ class Task:
     faults: int  # how many calls in a row gave none
     versions: tuple[Version, ...]
     runs: tuple[Run, ...]
-    left: tuple[str, ...]  # the data sets of its runs that are still on the system
+    left: tuple[Leftover, ...]
 
     @property
     def best(self) -> int | None:
@@ -324,10 +333,11 @@ class TaskStore:
                 (now - _DAY_S, owner)).fetchone()
             if working >= self.limits.tasks_at_a_time:
                 return Yes.TOO_MANY_NOW
+            if working + len({run["task"] for run in self._going(owner)}) >= self.limits.tasks_at_a_time:
+                return Yes.RUN_GOES_ON
             if today >= self.limits.tasks_a_day:
                 return Yes.TOO_MANY_TODAY
-            if db.execute("SELECT count(DISTINCT run.task) FROM leftover JOIN run ON run.id = leftover.run"
-                          ).fetchone()[0] >= self.limits.tasks_left_over:
+            if len({one.task for one in self.leftovers() if one.tried}) >= self.limits.tasks_left_over:
                 return Yes.TOO_MANY_LEFT
             db.execute("UPDATE task SET state = 'working', agreed = ? WHERE id = ?", (now, task_id))
         return Yes.STARTED
@@ -352,16 +362,27 @@ class TaskStore:
         oldest = self.now() - self.limits.keep_days * _DAY_S
         with self._writing() as db:
             gone = db.execute("DELETE FROM task WHERE state <> 'working' AND coalesce(ended, created) < ? AND id NOT IN"
-                              " (SELECT run.task FROM leftover JOIN run ON run.id = leftover.run)", (oldest,)).rowcount
+                              " (SELECT task FROM run WHERE there)", (oldest,)).rowcount
         with self._lock:
             self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # it still holds pages from before
         return gone
 
-    def leftovers(self) -> tuple[Leftover, ...]:
-        """What runs of all users still have on the system, the oldest first."""
+    def leftovers(self, task_id: str | None = None) -> tuple[Leftover, ...]:
+        """What the runs of all users, or of one task, still have on the system, the oldest first."""
         with self._lock:
-            rows = self._db.execute("SELECT name, run, number, since FROM leftover JOIN run ON run.id = run ORDER BY since, name")
-            return tuple(Leftover(row["name"], row["run"], row["number"], row["since"]) for row in rows)
+            rows = self._db.execute(
+                "SELECT name, task, run, number, since, tried FROM leftover JOIN run ON run.id = run WHERE ?1 IS NULL OR task = ?1"
+                " ORDER BY since, name", (task_id,)).fetchall()
+        return tuple(Leftover(row["name"], row["task"], row["run"], row["number"], row["since"], bool(row["tried"])) for row in rows)
+
+    def going(self, owner: str) -> tuple[Run, ...]:
+        """The runs of this owner's ended tasks that may still go on. Each such task keeps its place."""
+        return tuple(map(_run, self._going(owner)))
+
+    def _going(self, owner: str) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute("SELECT run.* FROM run JOIN task ON task.id = run.task WHERE owner = ? AND state = 'ended'"
+                                    " AND sent IS NOT NULL AND over IS NULL AND there ORDER BY sent", (owner,)).fetchall()
 
     @contextlib.contextmanager
     def work(self) -> Iterator[Work]:
@@ -381,8 +402,7 @@ class TaskStore:
             calls = self._db.execute("SELECT n, fault FROM call WHERE task = ? ORDER BY n", (row["id"],)).fetchall()
             versions = self._db.execute("SELECT * FROM version WHERE task = ? ORDER BY n", (row["id"],)).fetchall()
             runs = self._db.execute("SELECT * FROM run WHERE task = ? ORDER BY version, rowid", (row["id"],)).fetchall()
-            left = self._db.execute("SELECT name FROM leftover JOIN run ON run.id = leftover.run WHERE run.task = ? ORDER BY name",
-                                    (row["id"],)).fetchall()
+            left = self.leftovers(row["id"])
         if checksum(row["agreement"]) != row["checksum"]:
             raise Damaged(row["id"])
         # A call without a fault gave a version, or was cut off with its process.
@@ -394,9 +414,13 @@ class TaskStore:
             end=End(row["result"]) if row["result"] else None, why=Why(row["why"]) if row["why"] else None,
             calls=len(calls), fault=faults[-1] if faults else None, faults=len(faults),
             versions=tuple(Version(v["n"], v["program"], v["runner"], v["finding"], v["score"]) for v in versions),
-            runs=tuple(Run(r["id"], r["version"], r["test"], r["secret"], r["sent"], r["number"],
-                           Evidence.from_text(r["evidence"]) if r["evidence"] else None, bool(r["quiet"])) for r in runs),
-            left=tuple(one["name"] for one in left))
+            runs=tuple(map(_run, runs)), left=left)
+
+
+def _run(row: sqlite3.Row) -> Run:
+    return Run(row["id"], row["version"], row["test"], row["secret"], row["sent"], row["number"],
+               Evidence.from_text(row["evidence"]) if row["evidence"] else None, bool(row["quiet"]),
+               row["over"] is not None or row["sent"] is None)
 
 
 class Work:
@@ -445,7 +469,8 @@ class Work:
     def judge(self, task_id: str, version: int, finding: str, score: int) -> None:
         self._write("UPDATE version SET finding = ?, score = ? WHERE task = ? AND n = ?", finding, score, task_id, version)
 
-    def add_run(self, task_id: str, version: int, test: int, *, held: bool) -> None:
+    def add_run(self, task_id: str, version: int, test: int, *, held: str | None) -> None:
+        """`held` names the content of the input of a test that is held back."""
         # The third character is a letter, so that no id reads as a job's number, J and seven digits.
         letters, chars = string.ascii_uppercase, string.ascii_uppercase + string.digits
         run_id = f"J{secrets.choice(chars)}{secrets.choice(letters)}{''.join(secrets.choice(chars) for _ in range(5))}"
@@ -462,7 +487,12 @@ class Work:
         self._write("UPDATE run SET number = ? WHERE id = ?", number, run_id)
 
     def evidence(self, run_id: str, evidence: Evidence) -> None:
-        self._write("UPDATE run SET evidence = ? WHERE id = ?", evidence.text, run_id)
+        self._write("UPDATE run SET evidence = ?, over = ? WHERE id = ?", evidence.text,
+                    None if evidence.ran is Ran.NOT_KNOWN else self.now(), run_id)
+
+    def over(self, run_id: str) -> None:
+        """The end of the run's job was seen after its evidence was stored."""
+        self._write("UPDATE run SET over = ? WHERE id = ? AND over IS NULL", self.now(), run_id)
 
     def end(self, task_id: str, end: End, why: Why | None = None) -> None:
         """A stop of the user that is stored by now counts before a reason of the loop."""
@@ -477,33 +507,49 @@ class Work:
             db.execute("UPDATE task SET state = 'ended', ended = ?, result = ?, why = ? WHERE id = ?",
                        (self.now(), End.STOPPED.value, Why.OTHER_AGREEMENT.value, task_id))
 
-    def left(self) -> tuple[frozenset[str], frozenset[str]]:
-        """The runs whose data sets nobody needs any more, and the runs of the last day whose jobs may still run. A run whose end is
-        still looked for is in neither."""
-        with self._store._lock:
-            rows = self._store._db.execute("SELECT id, sent, evidence FROM run WHERE sent IS NULL OR evidence IS NOT NULL").fetchall()
-        recent = self.now() - LOST_S
-        lost = frozenset(row["id"] for row in rows if row["sent"] is not None and row["sent"] > recent
-                         and Evidence.from_text(row["evidence"]).ran is Ran.NOT_KNOWN)
-        return frozenset(row["id"] for row in rows) - lost, lost
+    def own_runs_left(self, task_id: str) -> tuple[Run, ...]:
+        """The runs of a task that may have something on the system, but not the one whose end is still looked for."""
+        return self._runs("task = ? AND there AND (sent IS NULL OR evidence IS NOT NULL)", task_id)
 
-    def leave(self, names: Mapping[str, str], *, whole: bool) -> tuple[Leftover, ...]:
-        """Store the data sets that are still there, each with its run. `whole`: there are no others. Those that were not known yet."""
-        known = {one.name for one in self._store.leftovers()}
+    def to_look_after(self, *, all_of_them: bool) -> tuple[Run, ...]:
+        """The runs of ended tasks that may have something on the system or whose job may still start and leave something, the one that
+        was not looked at for longest first. Without `all_of_them` only what is due: not again within a minute, and nothing that could not be deleted
+        once its run had ended."""
+        return self._runs(
+            "task IN (SELECT id FROM task WHERE state = 'ended') AND (there OR (sent IS NOT NULL AND over IS NULL AND (?2 OR sent > ?1))) AND (?2 OR"
+            " (coalesce(looked, 0) <= ?3 AND id NOT IN (SELECT run FROM leftover WHERE tried))) ORDER BY coalesce(looked, 0), rowid",
+            self.now() - LOST_S, all_of_them, self.now() - LOOK_AGAIN_S)
+
+    def _runs(self, where: str, *values: Any) -> tuple[Run, ...]:
+        with self._store._lock:
+            return tuple(map(_run, self._store._db.execute(f"SELECT * FROM run WHERE {where}", values).fetchall()))
+
+    def looked(self, run_id: str) -> None:
+        """Stored before the look, so that one that fails has its turn after the others."""
+        self._write("UPDATE run SET looked = ? WHERE id = ?", self.now(), run_id)
+
+    def leave(self, run_id: str, names: Sequence[str], *, whole: bool, tried: bool) -> tuple[Leftover, ...]:
+        """Store which data sets of a run are still there; `whole`: there are no others. `tried`: the run had ended, and they could not
+        be deleted. Those that were not known yet."""
         with self._store._writing() as db:
+            known = {row["name"] for row in db.execute("SELECT name FROM leftover WHERE run = ?", (run_id,))}
             if whole:
-                db.executemany("DELETE FROM leftover WHERE name = ?", [(name,) for name in known - names.keys()])
-            db.executemany("INSERT OR IGNORE INTO leftover (name, run, since) VALUES (?, ?, ?)",
-                           [(name, run, self.now()) for name, run in names.items()])
-        return tuple(one for one in self._store.leftovers() if one.name not in known)
+                db.executemany("DELETE FROM leftover WHERE name = ?", [(name,) for name in known.difference(names)])
+            db.executemany("INSERT INTO leftover (name, run, since, tried) VALUES (?, ?, ?, ?)"
+                           " ON CONFLICT (name) DO UPDATE SET tried = excluded.tried", [(name, run_id, self.now(), tried) for name in names])
+            db.execute("UPDATE run SET there = ?, looked = ? WHERE id = ?", (not whole or bool(names), self.now(), run_id))
+        return tuple(one for one in self._store.leftovers() if one.run == run_id and one.name not in known)
 
     def leftovers(self) -> tuple[Leftover, ...]:
         return self._store.leftovers()
 
-    def held_input_left(self) -> bool:
-        """Whether a run of a test that is held back still has data sets on the system."""
+    def held_input_left(self, task: Task, run_id: str) -> bool:
+        """Whether another run than this one may still have input on the system that is held back in this task: its own, or that of a
+        task with the same content."""
+        held = {test.content for test in task.agreement.tests if not test.shown}
         with self._store._lock:
-            return self._store._db.execute("SELECT 1 FROM leftover JOIN run ON run.id = leftover.run WHERE held LIMIT 1").fetchone() is not None
+            rows = self._store._db.execute("SELECT held FROM run WHERE there AND id <> ? AND held IS NOT NULL", (run_id,)).fetchall()
+        return any(row["held"] in held for row in rows)
 
     def _write(self, sql: str, *values: Any) -> int:
         with self._store._writing() as db:

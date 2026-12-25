@@ -21,7 +21,7 @@ from rosetta.coding_loop.evidence import (
     Ran,
     Unknown,
 )
-from rosetta.zos_jobs.connection import NotOurs
+from rosetta.zos_jobs.connection import NotOurs, SpoolJob
 from rosetta.zos_jobs.joblog import read_log
 from rosetta.zos_jobs.templates import Template
 
@@ -49,8 +49,11 @@ class Proof(Protocol):
     def look(self, at: RunSession, run: Run, program: Sequence[str], test_input: Sequence[str]) -> Evidence | None:
         """What the run left, or None while no end of its job is seen. What is missing or another's is `Ran.NOT_KNOWN`."""
 
+    def ended(self, at: RunSession, run: Run) -> bool:
+        """Whether the end of this run's job is seen, whatever it left. False too when that cannot be told."""
+
     def drop(self, at: RunSession, run: Run) -> None:
-        """Delete what the run left outside its own path, once its evidence is stored."""
+        """Delete what the ended run left outside its own path, and nothing of another job."""
 
 
 def _template(name: str) -> Template:
@@ -76,6 +79,9 @@ class DataSetMarks:
         return Evidence(told.ran, told.return_code, tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)),
                         tuple(at.data_set(run, "SAID", SAID_LINES_KEPT)))
 
+    def ended(self, at: RunSession, run: Run) -> bool:
+        return "DONE" in at.kinds(run) and at.data_set(run, "DONE", SAID_LINES_KEPT) == [_done(run)]
+
     def drop(self, at: RunSession, run: Run) -> None:
         pass
 
@@ -87,17 +93,30 @@ class SpoolMarks:
     def __init__(self) -> None:
         self.template = _template("rexx-spool.jcl")
 
+    def _job(self, at: RunSession, run: Run) -> SpoolJob | None:
+        """The run's job once it has ended. `NotOurs` when its number is another job's by now, which can have the same name too."""
+        job = at.job(run)
+        if job is None or not job.ended:
+            return None
+        if "JESJCL" not in job.files or not any(run.id in line for line in at.job_file(job, job.files["JESJCL"])):
+            raise NotOurs
+        return job
+
+    def ended(self, at: RunSession, run: Run) -> bool:
+        try:
+            return self._job(at, run) is not None
+        except NotOurs:
+            return False
+
     def look(self, at: RunSession, run: Run, program: Sequence[str], test_input: Sequence[str]) -> Evidence | None:
         if run.number is None:
             return Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_NUMBER)
         try:
-            job = at.job(run)
+            job = self._job(at, run)
         except NotOurs:
             return _NO_OUTPUT
-        if job is None or not job.ended:
+        if job is None:
             return None
-        if "JESJCL" not in job.files or not any(run.id in line for line in at.job_file(job, job.files["JESJCL"])):
-            return _NO_OUTPUT  # a number alone can be another job's by now
 
         def written(step: str) -> list[list[str]]:
             return [at.job_file(job, file, OUTPUT_LINES_KEPT) for file in job.by_step.get((step, "SYSUT2"), ())]
@@ -124,15 +143,18 @@ class SpoolMarks:
                         program_step.abend if program_step and told.ran is Ran.ABNORMAL else None)
 
     def drop(self, at: RunSession, run: Run) -> None:
-        job = at.job(run) if run.number is not None else None
-        if job is not None:
+        if (job := self._job(at, run)) is not None:
             at.delete_output(job)
+
+
+def _done(run: Run) -> str:
+    return f"ROSETTA DONE {run.id} {run.secret}"
 
 
 def _told(run: Run, done: list[str], begun: list[str] | None, codes: list[list[str]]) -> Evidence:
     """What the job's own steps wrote down. Each line holds the run's secret, and one that is not exactly as it should be
     makes the run one of which nothing is known."""
-    if done != [f"ROSETTA DONE {run.id} {run.secret}"]:
+    if done != [_done(run)]:
         return _RECORDS
     if begun != [f"ROSETTA BEGUN {run.id} {run.secret}"] or len(codes) != 1 or len(codes[0]) != 1:
         return _RECORDS

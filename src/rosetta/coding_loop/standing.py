@@ -7,7 +7,7 @@ when a stop, a limit or a restart came.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from rosetta.coding_loop.agreement import Agreement
@@ -23,26 +23,27 @@ _NOTHING = (Ran.NOT_SENT, Ran.NOT_STARTED, Ran.NOT_KNOWN)
 @dataclass(frozen=True, slots=True)
 class Standing:
     """`finding`: empty when every test passed, None while neither that nor a fault is known. `score` counts the tests passed first,
-    then how far the next one came."""
+    then how far the next one came. `outcome` is the fault as it was, with what is left out of the finding: it is only compared."""
 
     passed: int
     score: int
     finding: str | None = None
     place: int | None = None  # the test that has no result yet
     run: Run | None = None  # the run of that test, where there is one
+    outcome: str = field(default="", repr=False)
 
 
 def standing(agreement: Agreement, version: Version, runs: Sequence[Run]) -> Standing:
     own = {run.test: run for run in runs if run.version == version.n}
     if version.finding and not own:
-        return Standing(0, 0, version.finding)  # it was never run
+        return Standing(0, 0, version.finding, outcome=version.finding)  # it was never run
     passed = 0
     for place, test in agreement.in_order():
         run = own.get(place)
         if run is None or run.evidence is None or run.evidence.ran in _NOTHING:
             return Standing(passed, 1 + 3 * passed, place=place, run=run)
         if (wrong := compare(test, run.evidence, quiet=run.quiet)) is not None:
-            return Standing(passed, 1 + 3 * passed + wrong.reached, wrong.text)
+            return Standing(passed, 1 + 3 * passed + wrong.reached, wrong.text, outcome=wrong.outcome)
         passed += 1
     return Standing(passed, 1 + 3 * passed, "")
 

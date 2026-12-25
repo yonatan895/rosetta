@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
@@ -40,7 +41,9 @@ class Loop:
         self._tries = 0
 
     def work_once(self) -> bool:
-        """Bring the oldest task at work to its end. False when there is none."""
+        """Look after the runs of ended tasks, then bring the oldest task at work to its end. False when there is none. To be called
+        about once a minute then, so that what a stopped run holds is freed soon."""
+        self._look_after(all_of_them=False, within_s=_LOOK_S)
         task_id = self._work.next()
         if task_id is None:
             return False
@@ -59,25 +62,50 @@ class Loop:
             self._step(task)
 
     def clean(self, *, within_s: float) -> bool:
-        """Delete what runs left on the system, once a day: whether nothing is left. Runs whose end is not known are left alone for a
-        day. After it, what is still there is logged for an operator."""
-        try:
-            with self._runs.session(within_s) as at:
-                whole = self._clear(at)
-        except (NotReady, *LINK_ERRORS):
-            return False
+        """Try again to delete whatever runs of ended tasks left on the system, once a day: whether nothing is left. What is still there
+        after a day is logged for an operator."""
+        done = self._look_after(all_of_them=True, within_s=within_s)
         left = self._work.leftovers()
         for one in left:
             if self._work.now() - one.since >= LOST_S:
                 log(f"coding run={one.run} job={one.number} still there after a day: {one.name}: an operator should look at it")
-        return whole and not left
+        return done and not left
 
-    def _clear(self, at: RunSession) -> bool:
-        """Delete what no run needs any more, and store what is still there. Whether the whole list was seen."""
-        left, whole = at.clear(*self._work.left())
-        for one in self._work.leave(left, whole=whole):
+    def _look_after(self, *, all_of_them: bool, within_s: float) -> bool:
+        """Clean up what runs of ended tasks left. No task at work is touched, and whatever fails here ends none. Whether each of these
+        runs could be looked at."""
+        runs = self._work.to_look_after(all_of_them=all_of_them)
+        if not runs:
+            return True
+        failed = 0
+        try:
+            with self._runs.session(within_s) as at:
+                for run in runs:
+                    self._work.looked(run.id)
+                    try:
+                        self._clean(at, run)
+                    except LINK_ERRORS as exc:  # it can be this run's alone, so the others have their turn
+                        log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
+                        failed += 1
+                        if failed >= TRIES:
+                            break
+        except (NotReady, *LINK_ERRORS) as exc:
+            log(f"coding runs not cleaned: error={type(exc).__name__}")
+            return False
+        return not failed
+
+    def _clean(self, at: RunSession, run: Run) -> None:
+        """Delete what a run left, and store what is still there: as something that could not be deleted when the run's job is known to
+        have ended, else as something that the job may still hold."""
+        if not run.over and at.ended(run):
+            self._work.over(run.id)
+            run = replace(run, over=True)
+        names, whole = at.clear(run)
+        for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
             log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
-        return whole
+        # The output of a job that the user is told to look for stays.
+        if run.over and run.evidence and (run.evidence.ran is not Ran.NOT_KNOWN or run.evidence.unknown is Unknown.STOPPED):
+            at.drop(run)
 
     # One step
 
@@ -140,15 +168,20 @@ class Loop:
             return self._work.end(task.id, End.STOPPED, Why.JOBS)
         if self._left(task) <= 0:
             return self._work.end(task.id, End.STOPPED, Why.TIME)
-        if run is None:
-            return self._work.add_run(task.id, version.n, place, held=not task.agreement.tests[place].shown)
         test = task.agreement.tests[place]
+        if run is None:
+            return self._work.add_run(task.id, version.n, place, held=None if test.shown else test.content)
         program = version.program.split("\n")
         try:
             with self._runs.session(self._left(task)) as at:
-                # What an earlier run left stops no other. But this program could read an input that is held back and write it, so
-                # while one may be there, the model is told nothing that the program wrote.
-                quiet = not self._clear(at) or self._work.held_input_left()
+                # Only what this task's own runs left is touched here: what others left costs it no time and cannot fail it. This program
+                # could read an input that is held back in this task and write it, so while one may be there, the model is told
+                # nothing that the program wrote.
+                for left in self._work.own_runs_left(task.id):
+                    if left.id != run.id:
+                        self._clean(at, left)
+                at.clear(run)  # what an attempt before this one wrote; nothing is stored of it, because it is written again now
+                quiet = self._work.held_input_left(task, run.id)
                 at.write(run, program, test.input)
                 if not self._work.send(task.id, run.id, quiet=quiet):
                     return None  # the user's stop was first
@@ -194,7 +227,7 @@ class Loop:
                     self._sleep(POLL_S)
         self._work.evidence(run.id, evidence)
         log(f"coding task={task.id} run={run.id} job={run.number} ran={evidence.ran} unknown={evidence.unknown}")
-        self._tidy(run, evidence)
+        self._tidy(replace(run, evidence=evidence, over=evidence.ran is not Ran.NOT_KNOWN))
 
     def _over(self, task: Task) -> Unknown | None:
         """Why a run is not waited for any longer."""
@@ -212,13 +245,12 @@ class Loop:
                 return Evidence(Ran.NOT_KNOWN, unknown=over)
             self._sleep(POLL_S)
 
-    def _tidy(self, run: Run, found: Evidence) -> None:
-        """Best effort, so that nothing stands on the system longer than needed: the next run and the daily cleaning do it again."""
+    def _tidy(self, run: Run) -> None:
+        """Best effort, so that nothing stands on the system longer than needed: it is tried again before the task's next run, and
+        after its end."""
         try:
             with self._runs.session(_LOOK_S) as at:
-                self._clear(at)
-                if found.ran is not Ran.NOT_KNOWN:
-                    at.drop(run)
+                self._clean(at, run)
         except (NotReady, *LINK_ERRORS) as exc:
             log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
 
@@ -232,7 +264,8 @@ def _over(task: Task) -> Why | None:
         return Why.MODEL_CALLS
     if len(versions) >= task.agreement.rounds:
         return Why.ROUNDS
-    if len(versions) > 1 and versions[-1].finding == versions[-2].finding:
+    # Compared is what was found, not what was told of it.
+    if len(versions) > 1 and len({standing(task.agreement, version, task.runs).outcome for version in versions[-2:]}) == 1:
         return Why.SAME_FINDING
     scores = [version.score or 0 for version in versions]
     if len(scores) > 2 and max(scores[-2:]) <= max(scores[:-2]):
