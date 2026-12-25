@@ -49,6 +49,10 @@ def _say(text: str) -> Answer:
     return {"parts": [("say", [text])]}
 
 
+def _proposal(agreement: Agreement) -> Answer:
+    return {"parts": [("say", [texts.PROPOSED]), ("form", proposal.write(agreement)), ("say", texts.told_proposal(agreement))]}
+
+
 class Programs:
     """The programs that are written on one test system. Thread-safe; `start` begins the work."""
 
@@ -103,7 +107,7 @@ class Programs:
         except NotUsable as fault:
             return _say(texts.NOT_PROPOSED.format(fault=fault))
         store.propose(owner, agreement)
-        return self._result(store, owner, agreement.code)
+        return _proposal(agreement)
 
     def _agree(self, store: TaskStore, owner: str, code: str) -> Answer:
         yes = store.agree(owner, code)
@@ -136,7 +140,7 @@ class Programs:
         if task is None:
             return _say((texts.NOT_FOUND if code else texts.NONE).format(system=self.system, code=code, days=self._limits.keep_days))
         if task.state == "proposed":
-            return {"parts": [("say", [texts.PROPOSED]), ("form", proposal.write(task.agreement)), ("say", texts.told_proposal(task.agreement))]}
+            return _proposal(task.agreement)
         if task.ended is None:
             return _say(texts.told_progress(task, store.before(task.id), store.now()))
         if task.best is None:

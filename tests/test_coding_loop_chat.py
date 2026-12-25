@@ -245,7 +245,7 @@ def test_a_user_gets_no_more_programs_than_a_day_allows(chat):
     chat.says(MINE)
     chat.says(f"agree {CODE}")
     chat.until("passes the 2 agreed tests")
-    chat.says(MINE)
+    assert texts.PROPOSED in chat.says(MINE)  # and not the result of the one before, which has the same code
     assert "in the last 24 hours, and no more are allowed." in chat.says(f"agree {CODE}")
     chat.says(MINE, "b")
     assert chat.says(f"agree {CODE}", "b").startswith("You agreed to program")
