@@ -428,11 +428,11 @@ def test_the_planning_prompt_lists_names_and_outcomes_after_the_tools_and_nothin
     assert parts[2] == section and "\n\n".join(parts[:2] + parts[3:]) == base[1].content
 
 
-async def _run(model: ScriptedModel, reads: Reads, earlier: tuple[str, ...], **settings: object):
+async def _run(model: ScriptedModel, reads: Reads, earlier: tuple[str, ...], earlier_names: tuple[str, ...] = (), **settings: object):
     deps = AnswerCoreDeps(settings=_settings(**settings), llm=model, retrieve=None)  # type: ignore[arg-type]
     return await answer_tools.run_tool_research(
         searched=("What is LFAREA?",), hits=[_hit()], step0=None, catalogue=("dataset_read",),
-        read=reads, search=Searches(), deps=deps, earlier=earlier,  # type: ignore[arg-type]
+        read=reads, search=Searches(), deps=deps, earlier=earlier, earlier_names=earlier_names,  # type: ignore[arg-type]
     )
 
 
@@ -462,6 +462,13 @@ async def test_a_list_that_does_not_fit_is_dropped_whole_at_the_cost_of_one_more
     ledger = await _run(model, Reads(), many, **window)
     # The prompt is exactly the one without the list, after two counts: never a third.
     assert (ledger.stop_reason, model.calls[0]["messages"], len(checks)) == ("model_done", prompts[0], 2)
+    # A name of the list that the prompt left out was told to nobody, so it names nothing.
+    ask = '{"tool": "dataset_read", "args": {"dataset": "SYS1.DATA.N0001"}}'
+    for fits, calls in ((window, []), ({}, [("dataset_read", "SYS1.DATA.N0001", 1)])):
+        reads = Reads()
+        await _run(ScriptedModel(ask, '{"done": true}'), reads, many, ("SYS1.DATA.N0001",),
+                   zowe_mcp_security_product_decides="datasets", **fits)
+        assert reads.calls == calls
     # With room the list is shown after one count; with no list, one count as before.
     checks.clear()
     await _run(ScriptedModel('{"done": true}'), Reads(), many)
@@ -517,6 +524,21 @@ async def test_a_target_named_only_in_the_list_is_validated_like_one_the_model_i
             )
             assert (ledger.stop_reason, reads.calls) == ("invalid_arguments", []), (reply, earlier)
             assert all(line in model.calls[0]["messages"][1].content for line in earlier)  # type: ignore[index]
+
+
+@pytest.mark.parametrize(("stated", "calls"), [
+    (_zos("QQ1.PARMLIB(IEASYS00)"), [("dataset_read", "QQ1.PARMLIB(IEASYS07)", 1)]),
+    # What a search was asked for is an argument the model wrote: no target of a data set read.
+    (SplunkObservation("dataset-use dataset=QQ1.PARMLIB days=7", 7, "complete", None, _AT, "", 0, 0, 0), []),
+], ids=["z/OS", "Splunk"])
+async def test_while_the_security_product_decides_a_listed_zos_target_counts_as_named_in_the_query(stated, calls):
+    """As the list's heading tells the planner: the library, of which the member is the model's choice."""
+    listed = _listed([ChatMessage(role="assistant", content=f"{_ledger(stated)}\n\nAnswer.")], _settings(**_ON))
+    reads = Reads()
+    ledger = await _run(ScriptedModel('{"tool": "dataset_read", "args": {"dataset": "QQ1.PARMLIB(IEASYS07)"}}', '{"done": true}'),
+                        reads, _lines(*listed), earlier_names=earlier_reads.zos_targets(listed),
+                        zowe_mcp_security_product_decides="datasets")
+    assert len(listed) == 1 and (reads.calls, ledger.stop_reason) == (calls, "model_done" if calls else "invalid_arguments")
 
 
 def test_a_list_entry_renders_only_its_names_outcome_and_time():

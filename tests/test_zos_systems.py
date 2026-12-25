@@ -22,7 +22,7 @@ from rosetta.agent import answer_tools, chat_compact, live_state, state_of_play
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import build_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, client_history
-from rosetta.agent.earlier_reads import earlier_reads
+from rosetta.agent.earlier_reads import EarlierRead, earlier_reads, zos_targets
 from rosetta.agent.investigate import run_investigation, start_of
 from rosetta.agent.live_state import ZoweMCPError
 from rosetta.agent.replay_part import chat_origin
@@ -171,7 +171,7 @@ def test_the_three_owners_of_a_system_name_have_one_form():
 # --- the loop --------------------------------------------------------------------------------
 
 
-def _research(query, *asks, there=(), groups=("admins",), before=(), **over):
+def _research(query, *asks, there=(), groups=("admins",), before=(), earlier=(), **over):
     """(targets read, the ledger, the planning prompts); each ask is the arguments of one dataset_read, or
     with `tool` of another one, and `there` maps SYSTEM:NAME to its text."""
     sent, prompts, asked, there = [], [], list(asks), dict(there)
@@ -197,7 +197,7 @@ def _research(query, *asks, there=(), groups=("admins",), before=(), **over):
     ledger = asyncio.run(answer_tools.run_tool_research(
         searched=(query,), hits=[_hit()], step0=None, catalogue=("dataset_read", "member_list"), read=read, search=search,
         deps=AnswerCoreDeps(settings=settings, llm=Planner(), retrieve=search), said=(*before, query),
-        systems=_turn(*before, query, groups=groups)))
+        systems=_turn(*before, query, groups=groups), earlier=[one.line() for one in earlier], earlier_names=zos_targets(earlier)))
     return sent, ledger, prompts
 
 
@@ -285,6 +285,13 @@ def test_an_earlier_read_is_listed_and_taken_out_with_its_system():
     # The summary of a chat keeps the name and the time of the read, with its system.
     assert state_of_play._stripped(chat[1]) == (
         "A z/OS reading was taken out here: SYSA:PAY.JCL(NIGHT1), read at 2026-12-23T10:00:00Z.", 1)
+
+
+def test_an_earlier_read_names_its_data_set_on_its_own_system_only():
+    sent, _, _ = _research(
+        "Compare the night jobs of SYSA and SYST", {"dataset": "PAY.JCL(NIGHT2)", "system": "SYST"}, {"dataset": "SYSA:PAY.JCL(NIGHT2)"},
+        earlier=[EarlierRead("zos", "dataset_read", "SYSA:PAY.JCL(NIGHT1)", "complete")], zowe_mcp_security_product_decides="datasets")
+    assert sent == ["SYSA:PAY.JCL(NIGHT2)"]
 
 
 # --- the connectors --------------------------------------------------------------------------

@@ -4232,3 +4232,17 @@ Nothing is removed from the extension surface.
 - The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment, proposed).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A data set that an earlier answer read can be read again (proposed 2026-12-24)
+
+For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security product alone decides which data sets are read. No key is added.
+
+- **What was wrong.** The planner was told that a data set in the list of earlier reads counts as named in the question. The check of its
+  choice did not count it, so a follow-up that did not repeat the name often ended with "the model asked for a read with arguments that are
+  not permitted". This showed most in long chats, after older messages were summarised.
+- **Now** a data set or library in that list counts as named, with any member of it. With several z/OS systems it counts only on the system it
+  was read on. Text that only looks like the list adds no name, and the list still names no job.
+- **What may be read** is decided as before by the bridge and the security product.
+- You do nothing. With the key off, and at sites that keep a list of data sets, nothing changes.
+
+Nothing is removed from the extension surface.

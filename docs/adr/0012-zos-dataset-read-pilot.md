@@ -904,7 +904,7 @@ above with no open point remaining. The maintainer accepted this record on
 
   | Risk | Bound |
   |---|---|
-  | A model, or text in a manual, proposes a name | a data set or library that the planner names must stand in the question or in text already read in the turn (`answer_tools.dataset_named`) |
+  | A model, or text in a manual, proposes a name | a data set or library that the planner names must stand in the question or in text already read in the turn (`answer_tools.dataset_named`); proposed 2026-12-24, pending the maintainer: or in the list of earlier reads that the planner was shown, on the same system ([ADR-0017](0017-tool-directed-research.md) D1) |
   | Repeated refusals suspend the shared user | `mcp/refused_names.py`: a refused name is not sent again for 10 minutes; after 4 refused names of one person or 12 of all in 15 minutes no new name is sent. Names read lately keep working |
   | The reply tells whether a data set exists | the server's one reply for "absent" and "not permitted" becomes one code, `not_readable`, with one text |
   | A read of a load library or an archived data set | the bridge reads the directory entry first in this mode, whatever `MCP_DATASET_ATTRIBUTES` says |
