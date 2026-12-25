@@ -132,7 +132,3 @@ PROFILES: dict[str, ProfileBundle] = {
     TRIPLE_8GB.name: TRIPLE_8GB,
     RANK_EMBED_8GB.name: RANK_EMBED_8GB,
 }
-
-
-def list_profiles() -> list[str]:
-    return sorted(PROFILES)
