@@ -54,6 +54,28 @@ def _know_each_settings_field_once() -> None:
 _know_each_settings_field_once()
 
 
+def _read_the_cpu_quota_once() -> None:
+    """Every Settings asks the kernel's files for the CPU quota again. This process has one."""
+    import functools
+
+    from rosetta import config
+
+    config._cgroup_cpu_quota = functools.cache(config._cgroup_cpu_quota)
+
+
+_read_the_cpu_quota_once()
+
+
+def _stop_a_server_at_once() -> None:
+    """A socketserver looks every 0.5 s whether it shall stop, and `shutdown` waits for that look."""
+    import socketserver
+
+    socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
+
+
+_stop_a_server_at_once()
+
+
 class _HermeticAsyncQdrant:
     """Empty-store lifespan double (issue #362): the agent lifespan reads
     the representation manifest at startup, so unit tests must never
