@@ -539,10 +539,6 @@ def test_advisor_passes_at_once_take_turns_and_each_note_leaves_once(world):
     def checks(proc: subprocess.Popen) -> bool:
         return (held / str(proc.pid)).exists() or proc.poll() is not None
 
-    def waits(proc: subprocess.Popen) -> bool:  # the kernel lists it among those a lock holds back
-        locks = [line.split() for line in Path("/proc/locks").read_text().splitlines()]
-        return any(line[1] == "->" and line[5] == str(proc.pid) for line in locks)
-
     def until(done, seconds: float = 30) -> None:
         deadline = time.monotonic() + seconds
         while not done() and time.monotonic() < deadline:
@@ -552,7 +548,7 @@ def test_advisor_passes_at_once_take_turns_and_each_note_leaves_once(world):
         first = once()
         until(lambda: checks(first))
         second = once()
-        until(lambda: checks(second) or waits(second), 5)
+        until(lambda: checks(second) or kit.waits_for_a_lock(second.pid), 5)
         go.touch()
         outs = [proc.communicate(timeout=120)[0] for proc in (first, second)]
         assert [first.returncode, second.returncode] == [0, 0], outs

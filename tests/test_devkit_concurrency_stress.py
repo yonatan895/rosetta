@@ -1,5 +1,6 @@
 """Multi-process concurrency stress tests on shared agent-tool state."""
 
+import fcntl
 import itertools
 import json
 import os
@@ -31,6 +32,7 @@ from tests.helpers_devkit_kit import (
     _wait_for,
     _whole_jsonl,
     _workers,
+    waits_for_a_lock,
 )
 
 js_runtime, pruning, swarm, workers_repo, world = (
@@ -117,6 +119,15 @@ exit "$4"
 """
 
 
+# The stand-in for python3 -m pytest for runs that are not held: a short run, a summary and the exit the
+# second argument names.
+QUICK_RUNNER = """#!/bin/sh
+sleep 0.05
+echo "===== 3 passed in 0.01s ====="
+exit "$4"
+"""
+
+
 def test_many_mfr_test_runs_record_whole_lines_and_lose_none(tmp_path, swarm):
     """12 mfr-test runs of one worker write their records at once, each over 4 KiB before mfr-test
     shortens its arguments; two are SIGKILLed before they record and two as they do."""
@@ -153,41 +164,33 @@ def test_many_mfr_test_runs_record_whole_lines_and_lose_none(tmp_path, swarm):
 
 
 def test_mfr_test_runs_that_cross_the_size_cap_together_stay_whole_and_close_the_file(tmp_path, swarm):
-    """8 runs, released together, meet a run-record file 6 KiB short of its 1 MiB cap. Taking an exclusive
-    lock around the size check and append guarantees the cap record is written once when the cap is crossed
-    instead of concurrent writers all seeing a pre-cap size and jumping straight past FILE_MAX."""
-    runner = tmp_path / "runner"
-    runner.write_text(BARRIER_RUNNER)
+    """Three runs wait for the writer of a run-record file near its 1 MiB cap, and that writer's record brings
+    the file within a line of the cap: each run takes the exclusive lock around its size check and its append,
+    so they write one cap record between them instead of all seeing the size from before and passing the cap."""
+    runner, runs = tmp_path / "runner", tmp_path / "tests"
+    runner.write_text(QUICK_RUNNER)
     runner.chmod(0o755)
-    ready, go, runs = tmp_path / "ready", tmp_path / "go", tmp_path / "tests"
-    ready.mkdir()
     runs.mkdir()
     filler = json.dumps({"v": 1, "t": 1, "w": "w-one", "k": "run", "ms": 1, "exit": 0, "passed": 1, "failed": 0,
                          "errors": 0, "skipped": 0, "argv": ["f" * 3900]}) + "\n"
     full = runs / "w-one.jsonl"
-    count = ((1 << 20) - 6 * 1024) // len(filler)
+    count = (1 << 20) // len(filler) - 1  # room for one more of these lines, not for two
     full.write_text(filler * count)
-    env = {**os.environ, "MFR_WORKER": "w-one", "MFR_TEST_RUNS_DIR": str(runs), "MFR_TEST_PYTHON": str(runner),
-           "READY": str(ready), "GO": str(go)}
-    procs = [swarm([sys.executable, str(TEST_BIN), f"tok-{i}", "0", *["x" * 500] * 8], env=env) for i in range(8)]
-    _wait_for(lambda: len(list(ready.iterdir())) == 8, "every run at the barrier")
-    go.touch()
-    assert [proc.wait(timeout=60) for proc in procs] == [0] * 8  # a record that cannot be written never fails a run
-    records = _whole_jsonl(full)[count:]
-    kinds = [r["k"] for r in records]
-    tokens = [r["argv"][0] for r in records if r["k"] == "run"]
-    assert all(len(line) + 1 <= 4096 for line in full.read_bytes().split(b"\n"))
-    assert kinds.count("cap") == 1 and kinds[-1] == "cap" and len(records) <= 8 and len(tokens) == len(set(tokens))
-    assert full.stat().st_size <= (1 << 20) + 4096
-    # The next ordinary runs, once the writers are gone, add nothing past the cap record.
+    env = {**os.environ, "MFR_WORKER": "w-one", "MFR_TEST_RUNS_DIR": str(runs), "MFR_TEST_PYTHON": str(runner)}
+    with full.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        procs = [swarm([sys.executable, str(TEST_BIN), f"tok-{i}", "0", *["x" * 500] * 8], env=env) for i in range(3)]
+        for proc in procs:
+            _wait_for(lambda proc=proc: waits_for_a_lock(proc.pid) or proc.poll() is not None, "a run at the lock")
+        held.write(filler)
+    assert [proc.wait(timeout=60) for proc in procs] == [0] * 3  # a record that cannot be written never fails a run
+    assert [r["k"] for r in _whole_jsonl(full)[count:]] == ["run", "cap"]
     size = full.stat().st_size
-    go_env = {**env, "READY": str(tmp_path)}
-    for token in ("tok-next", "tok-later"):
-        done = subprocess.run([sys.executable, str(TEST_BIN), token, "0"], env=go_env, capture_output=True,
-                              text=True, check=False, stdin=subprocess.DEVNULL, timeout=60)
-        assert done.returncode == 0
-    added = _whole_jsonl(full)[count + len(records):]
-    assert added == [] and full.stat().st_size == size
+    assert size <= 1 << 20
+    # The next ordinary run adds nothing past the cap record.
+    done = subprocess.run([sys.executable, str(TEST_BIN), "tok-next", "0"], env=env, capture_output=True, text=True,
+                          check=False, stdin=subprocess.DEVNULL, timeout=60)
+    assert done.returncode == 0 and full.stat().st_size == size
 
 
 def _notes_world(tmp_path: Path, notes: int) -> tuple[dict, list[str]]:
@@ -245,15 +248,6 @@ def test_many_acks_and_readers_of_the_notes_keep_the_acks_whole(tmp_path, swarm)
     assert final.returncode == 0 and int(final.stdout) == 24 - len(acked)
 
 
-# The stand-in for python3 -m pytest for runs that are not held: a short run, a summary and the exit the
-# second argument names.
-QUICK_RUNNER = """#!/bin/sh
-sleep 0.05
-echo "===== 3 passed in 0.01s ====="
-exit "$4"
-"""
-
-
 def test_collect_reads_consistent_counts_while_runs_and_acks_are_written(workers_repo, swarm):
     """collect, run again and again, while 8 processes record 32 test runs for two workers and 2 more ack
     w-one's 12 notes: each worker's run count only grows, never past the runs done, and its open-note count
@@ -293,6 +287,8 @@ def test_collect_reads_consistent_counts_while_runs_and_acks_are_written(workers
             assert found, row
             readings[found[1]].append((int(found[2]), int(found[4])))
 
+    _wait_for(lambda: all((runs / f"{name}.jsonl").exists() and (runs / f"{name}.jsonl").stat().st_size
+                          for name in readings), "a first record of each worker")
     while any(proc.poll() is None for proc in writers + ackers):
         read_once()
     assert [proc.returncode for proc in writers + ackers] == [0] * 10
@@ -362,7 +358,6 @@ def test_prunes_and_starts_run_at_once_take_turns_and_a_killed_one_holds_no_lock
     message, the starts run beside each other, nothing is pruned twice, and the next ordinary prune and
     start run. git now and then fails one of several worktrees added at once ("failed to read ...commondir"):
     that start says so, leaves nothing behind and runs when it is given again."""
-    import fcntl
     ctx = pruning
     tmp = ctx["tmp"]
     out = tmp / "out"

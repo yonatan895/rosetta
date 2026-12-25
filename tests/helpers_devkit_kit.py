@@ -621,6 +621,12 @@ def _whole_jsonl(path: Path) -> list[dict]:
     return records
 
 
+def waits_for_a_lock(pid: int) -> bool:
+    """Whether the kernel lists the process among those that a lock holds back."""
+    locks = [line.split() for line in Path("/proc/locks").read_text().splitlines()]
+    return any(line[1] == "->" and line[5] == str(pid) for line in locks)
+
+
 def _still_locked(paths) -> list[str]:
     """The names of the files whose flock some process still holds."""
     import fcntl
