@@ -645,319 +645,98 @@ called.
 
 ## 6. Lifespan, pools, timeouts
 
-Everything opened in lifespan is closed in lifespan. The pools: one async
-HTTP pool and one sync HTTP pool (bounded connections/keepalive, embed
-timeout, connect-only retries — retries never resend a request), the
-embedder/tokenizer/reranker sharing the sync pool (they are sync protocols
-called via `asyncio.to_thread`), the reasoning client `HttpxLLMClient` with
-its own pool (the same connection counts) and the long answer timeout, one
-async Qdrant client on the query timeout, and, when `FEEDBACK_ENABLED`, the
-feedback client's own async pool on `FEEDBACK_TIMEOUT_S` (closed after a
-bounded drain). The connection counts are `HTTP_MAX_CONNECTIONS` and
-`HTTP_MAX_KEEPALIVE_CONNECTIONS`; a call past the cap waits for a free
-connection within that call's timeout, and on the reasoning client that
-expiry is a model timeout (`model_timeout`).
+This section says who owns the agent's connections, and what ends a model call that takes too long.
 
-- Startup fail-fast order: reject unknown `embed_mode`; refuse
-  hash-without-`ALLOW_HASH_MODE`; in vLLM mode require dim + endpoint. The
-  LLM is deliberately **not** validated at startup — missing reasoning
-  config fails per-request at `/v1/answer` (503, pre-retrieval).
-- Ownership: lifespan registers every client it creates (both
-  pools, `HttpxLLMClient`, Qdrant, the Zowe client, tracing shutdown) on one
-  `AsyncExitStack` at creation. Startup refusal, normal shutdown and
-  cancellation/exception at the yield close exactly those objects, once each,
-  in reverse order; one failing close never skips the others (the first error
-  is reported afterwards). The created instances are closed, never the module
-  names tests swap after startup. `HttpxLLMClient` closes only pools it built;
-  a client injected via `client=` is borrowed. Embedder/tokenizer/reranker have
-  no close (shared pool closed once); `close()` never nulls a pool, so
-  post-shutdown calls raise instead of silently rebuilding. The Qdrant client
-  is async (`ports.AsyncQdrantReader`); its close goes through
-  `ports.maybe_await` with the other lifespan closers.
-- Request resources: lifespan publishes the clients as module names (the seam
-  tests replace); each request takes one `app.resources()` snapshot
-  (`agent/resources.py::AgentResources`) and passes it to retrieval and
-  `core_deps(resources)`; the serving gate stays the `serving_settings()` seam. A request keeps the resources it
-  captured if the names are replaced mid-flight; the view never closes anything
-  and `agent/resources.py` imports no transport or application module.
-- No sync fallback on the event loop: healthz and retrieval use the pooled
-  clients only; a missing pool is a startup bug.
-- **Answer-path budgets.** Two budgets bound the model leg, and
-  nothing else does:
-  `answer_timeout_s` (default 300 s) is how long the agent waits on one model
-  I/O: connect, write, the next read and the pool. A buffered POST sends no
-  byte until the whole generation is done, so for it the wait is the whole
-  generation; on a stream, every reasoning or content frame renews it, so it
-  bounds a stall, not the total. `request_deadline_s` (default off, §6a) is the
-  only wall-clock bound across a streamed generation. Expiry of the first is
-  `504 model_timeout`; expiry of the second is `504 deadline_exceeded`. In
-  both cases the awaiting task is cancelled, which closes the upstream
-  connection, so the model server sees the disconnect and can abort (proved
-  against a real-socket upstream in `tests/test_stream_truncation.py`). For
-  the engine to see it the gateway must propagate the disconnect, which it does
-  for a streamed request only, so every reasoning call is read from the stream.
-  A caller that wanted one buffered answer still gets a total
-  `answer_timeout_s` for the whole generation (the stream's own per-read wait
-  renews on every frame, so the total is enforced by the client; on the sync
-  path it is checked per frame). The recovery POST after a failed `LLM_STREAM`
-  stream, and the second leg of any other fallback, remain buffered and are not
-  cancelled upstream; the live check of the stream vs. buffered abort counts is
-  still owed per session.
-  Neither expiry is ever followed by a second model ask, and a model that
-  finished with an explicit non-`stop` reason (`length`, `content_filter`) with
-  no content is returned as that finish
-  (`generation_incomplete`), not re-asked: the empty-content recovery POST
-  would run the same generation again and then wait out `answer_timeout_s`.
-  The default is shorter than a long xhigh generation; changing it
-  is a separately approved default change.
-- The reasoning client never retries at the transport (sync and async,
-  `retries=0`) — answers are non-idempotent; a retry would re-think. The
-  permitted second asks are the per-operation streaming fallbacks documented
-  in the HTTP/model contract below; buffered and emitted content differ. Dispatch picks async
-  client → running loop → sync, so injected async clients work; both
-  buffered and fallback-stream completions require `ChatResult` — bare
-  strings are rejected (`TypeError`), never normalized.
-- Health timeouts are split from traffic timeouts (5s Qdrant, 10s embed);
-  the tokenizer RPC gets 5s (`llm_tokenize_timeout_s`; it also bounds a
-  completion-usage count, prefill included).
+- *Ownership.* What the agent opens at its start it closes at its stop, in reverse order, even when one close fails. No request opens
+  a pool, and nothing opens one after the stop. A request takes its clients once, at its beginning (`agent/resources.py`).
+- *Pools.* One asynchronous and one synchronous HTTP pool, one more for each reasoning model, one client for Qdrant, and one for the
+  feedback service. `HTTP_MAX_CONNECTIONS` (200) and `HTTP_MAX_KEEPALIVE_CONNECTIONS` (100) bound each HTTP pool. Waiting for a free
+  connection counts towards the time limit of the call.
+- *Threads.* Embedding, rerank and token counts are synchronous and run in threads, never on the event loop, which serves all streams.
+- *Start.* The agent does not start in hash mode without `ALLOW_HASH_MODE`, nor without the address and dimension of the embedding
+  model. It does start without a reasoning model, because search needs none; an answer is then `not_configured`.
+
+Two settings limit a model call:
+
+- `ANSWER_TIMEOUT_S` (300) is the wait for the model. On a stream it starts again with every piece, so it ends a stalled answer, not a
+  long one. For a buffered caller it bounds the whole answer. After it: `model_timeout`.
+- `REQUEST_DEADLINE_S` ([next section](#6a-request-admission-total-deadline-and-embed-input-bound)) bounds the whole request. It is the
+  only limit on a long stream. After it: `deadline_exceeded`.
+
+After either one the connection to the model is closed, and the model is not asked again. A gateway tells the engine that the caller has
+gone only for a stream. So the agent reads every answer as a stream, also for a buffered caller; otherwise the engine would go on
+writing for nobody.
 
 ## 6a. Request admission, total deadline and embed-input bound
 
-**Status:** implemented with hermetic tests (`tests/test_request_bounds.py`,
-`tests/test_hash_embed.py`, `tests/test_run_ingest.py`); **every admission, deadline and embed-input `Settings`
-limit defaults off** (0), so local and CI behaviour is unchanged by them. The
-request-body cap and budget are the exception: they default on (24 MiB /
-128 MiB) in `Settings` and the chart alike, and
-change no response for a body within them. Only the 270 s
-deadline and the chart's 4/4/30 admission (below) are approved for the supported
-deployment; a site sizes its own admission by the procedure at the end of this
-section. **Decision owners:** `agent/admission.py`
-(`AdmissionController`), `app._admit` / `_within_deadline` / `_deadline_iter`,
-`ingest/bounds.py`.
+This section says how one agent pod limits its load (`agent/admission.py`, `app.py`). The limits hold for each pod.
+[Deploy](deploy.md) has the ranges.
 
-**Approved envelope.** The supported
-deployment ships `REQUEST_DEADLINE_S=270` through the chart value
-`requestDeadlineSeconds` (so the air-gap render carries it); the `Settings`
-default stays 0 for local and CI. It is chosen from the medium-effort
-record (p95 162 s, max 232 s on 126 dev rows), so the supported route sees
-no 504 at that effort, while a longer generation ends as `deadline_exceeded`
-(a 504, or the error frame of a stream that has started)
-instead of a silent route cut. 270 s is strictly below the route `timeoutSeconds`
-and the default client and `answer_timeout_s` waits (300 each), so the agent's
-own end arrives before the route cut; a test requires deadline < route timeout.
+| Setting | Chart | Alone | Meaning |
+|---|---|---|---|
+| `REQUEST_MAX_CONCURRENT` | 4 | 0: no limit | requests in work at once. Rule: twice the number of sequences that the model server runs at once |
+| `REQUEST_QUEUE_MAX` | 4 | 0 | further requests that may wait |
+| `REQUEST_QUEUE_WAIT_S` | 30 | 5 | seconds that one may wait |
+| `REQUEST_DEADLINE_S` | 270 | 0: none | seconds for a whole request, waiting included |
+| `REQUEST_MAX_BODY_BYTES` | 24 MiB | 24 MiB | largest body |
+| `REQUEST_BODY_BUDGET_BYTES` | 128 MiB | 128 MiB | all bodies that are held at once |
+| `EMBED_MAX_INPUT_CHARS` | 0 | 0: none | longest text for the embedding model |
 
-**Admission defaults (approved default change).** The
-chart and air-gap defaults ship admission ON: `requestMaxConcurrent` 4,
-`requestQueueMax` 4, `requestQueueWaitSeconds` 30 (`REQUEST_MAX_CONCURRENT`,
-`REQUEST_QUEUE_MAX`, `REQUEST_QUEUE_WAIT_S`), per agent replica. The `Settings`
-defaults stay 0 (off) for local and CI. Chart schema: integers 0..1000, wait
-0..300 and above 0 while concurrency is above 0. **Sizing rule:**
-`max_concurrent` = 2 x the engine's concurrent sequence slots; the site overrides
-the three operator keys via the handoff below using its own engine numbers. Basis:
-a G4 measurement (2-slot engine, medium effort): peak throughput at 4 in flight,
-overload without admission ended as 270 s 504s, and with 4/4/30 the excess was an
-immediate 503 (row in `docs/eval.md` section 10).
+**Places.** Every `/v1` route except `/v1/feedback` takes a place before its work and gives it back when its response has ended, a stream
+when it is closed. Further requests wait in order of arrival; one too many, or one that waited too long, gets `overloaded` and has cost
+nothing. A chat takes its place before its body is read, so a full pod answers `overloaded` even to an invalid chat.
 
-- **Admission** (`request_max_concurrent` > 0): `/v1/search`, `/v1/evidence/*`,
-  `/v1/sources`, `/v1/answer` and `/v1/chat*` share one pool and take one slot as
-  the first step of the handler. Buffered responses release on handler return;
-  SSE releases when its response closes, including disconnect and error. Up to `request_queue_max`
-  more wait FIFO for at most `request_queue_wait_s` (and never beyond the
-  remaining deadline); beyond that, or on expiry, the request gets the stable
-  `503 overloaded` and starts no work. Release is exactly once. `/livez`,
-  `/healthz` and `/metrics` are never admitted, so saturation cannot cause a
-  liveness restart storm. Uvicorn is deliberately launched without
-  `--limit-concurrency` (a connection-level limit cannot choose the client
-  semantics and would also drop probes).
-- **Request body** (always on; `request_max_body_bytes` 24 MiB and
-  `request_body_budget_bytes` 128 MiB per replica, budget >= cap): the direct
-  ASGI `RequestBodyMiddleware` refuses a declared `Content-Length` over the cap
-  with the fixed 413 before anything reads the body, and counts streamed bytes
-  so a chunked or understated body over the cap (or over its declared length)
-  is the same 413, never a parse error. A body takes its declared length (the
-  cap when chunked) from one per-replica FIFO byte budget before its first byte
-  is read; a waiting request reads nothing, waits at most
-  `request_queue_wait_s`, then gets `503 overloaded` (log reason
-  `body_budget`); the bytes return when the response ends (SSE: when the
-  stream closes). Other routes take the budget before the framework parses;
-  `/v1/chat*` takes its admission slot first, then the budget, then reads the
-  body and parses and validates it in a worker thread; the raw bytes and the
-  dict are locals of that parse, never cached on the request. Bodyless
-  requests and probes never touch the budget. Refusals (413, budget 503) keep
-  the connection open: uvicorn discards the unread rest of the body without
-  buffering it, so a client still uploading receives the envelope.
-  **Stalled uploads:** the body
-  read is bounded by the request deadline. `/v1/chat*` reads inside its
-  handler deadline; other routes' reads end at the deadline counted from
-  arrival (the handler's own deadline still starts at handler entry). Either
-  way a stalled upload gets the fixed `504 deadline_exceeded` and returns its
-  budget bytes and (chat) its admission slot. **Warning:** with no deadline
-  selected (`request_deadline_s` 0, the `Settings` default) stalled uploads
-  are unbounded: each holds its bytes and (chat) its slot until the client
-  disconnects, so a few stalled clients can refuse every other body with
-  `503 overloaded`. The chart ships 270 s.
-  **Charging:** a chunked body charges the
-  full cap, and a body's bytes stay charged until its response ends (SSE: the
-  stream closes), not when the read finishes. With admission off or raised,
-  the budget therefore becomes the concurrency limit for large bodies: at
-  the defaults about five chunked uploads (128 / 24 MiB) at once per replica.
-  **Admission before validation:** a malformed or
-  invalid `/v1/chat*` request takes an admission slot (and counts in
-  `rag.admission.inflight` / `rag.admission.wait`) before its 422, and with
-  a full queue it gets `503 overloaded` instead of the 422.
-  `rag.admission.rejected` keeps its `queue_full` | `queue_timeout` labels:
-  body-budget refusals count only in `rag.requests.total` (`overloaded`).
-  **Measured residual (512M, 50% CPU, 64 clients):** anon memory
-  stays near 350 MiB, but kernel receive buffers of open connections (charged
-  to the pod's memory cgroup, up to `net.ipv4.tcp_rmem` max each, 6 MiB on the
-  test host) reached about 315 MiB and the pod was OOM-killed; a listening
-  socket with `SO_RCVBUF` 128 KiB kept them under 20 MiB with no OOM. The
-  agent's 2Gi memory limit covers this.
-- **Deadline** (`request_deadline_s` > 0): one budget from handler entry
-  (queue wait included; on `/v1/chat*` the body read, parse and validation are
-  inside it, on other routes body decoding/framework validation precedes it) across condense/embed/search/rerank/tokenize (or completion-usage count)/model
-  legs, exact storage reads and any permitted fallback. For SSE it also
-  covers actual ASGI response sends, including receiver backpressure; the
-  request-identity middleware is direct ASGI, with no intervening body queue.
-  Buffered-response serialization and network delivery are outside this handler
-  budget. Per-leg timeouts still apply inside it. Expiry cancels the
-  awaiting task: async legs (Qdrant, reasoning model, open SSE upstream) stop
-  and release their connections. **Known gap:** sync legs already running via
-  `asyncio.to_thread` (embed POST, BM25, rerank, prompt build/tokenize RPC)
-  cannot be interrupted; they finish within their own per-leg timeouts
-  (`embed_timeout_s`, `rerank_timeout_s`, `llm_tokenize_timeout_s`) while the
-  slot is already free, so briefly more worker threads than admitted
-  requests can exist. Thread-pool saturation under sustained expiry is not
-  measured here. After a producer deadline, terminal error delivery gets one
-  absolute 1-second grace period shared by all remaining frames and the closing
-  body; it cannot renew per send. A stalled send ends the response without
-  promising a delivered error. Source cleanup is shielded for at most one
-  further second, then span/ticket ownership ends exactly once (at most two
-  seconds beyond producer expiry, apart from event-loop scheduling). Cleanup
-  remains bounded on shutdown/disconnect with the deadline disabled; it never
-  starts another generation or closes a shared client.
-- **Operation deadline of a tool-research turn** (`tool_research_deadline_s` > 0,
-  ADR-0017 D6; default 0, unset): a [tool-directed research](#tool-directed-research)
-  turn is bounded by this Setting instead of `request_deadline_s`, counted from the
-  same handler entry. It takes over once the entry checks have accepted the turn as a
-  mode request (the queue wait and body read before that run under the request
-  deadline), and from then on every rule above reads it: the handler's timeout, the
-  stage's reserve arithmetic, the stream's sends and the fixed 504 or terminal error
-  frame, whether it is above or below `request_deadline_s`. One thing can follow the finished
-  answer past it: the [summary](#chat-auto-compact) of a chat whose older messages were left out. Every other request,
-  research mode included, keeps `request_deadline_s`; unset, a mode turn does too.
-  Without the recorded paced check the Setting is refused at 300 s or more
-  (`config.TOOL_RESEARCH_DEADLINE_CEILING_S`, exclusive, pinned against the chart's
-  `route.timeoutSeconds`); with it, at 3600 s or more
-  (`config.TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S`), and validate and the chart hold it
-  below the route timeout.
-  A site that sets [`ROUTE_TIMEOUT_S`](deploy.md#route-timeout) has validate refuse this
-  key at or above it, and, with this key unset, a request deadline of 300 s or more while
-  the mode is on (ADR-0017 D6's interim rule is not lifted by a longer route, only by the
-  recorded paced check: [paced lift](#tool-research-paced-lift)).
-  Owner: `app._RequestSpan.rebound`. Operator key `TOOL_RESEARCH_DEADLINE_S`, a
-  [site tunable](deploy.md#site-tunables) from 1 to 299, 1 to 3599 with
-  `LONG_ANSWER_CHECK_PASSED=true` (unset keeps the request deadline).
-- **Embed-input bound** (`embed_max_input_chars` > 0, characters of the exact
-  dense text): the query path checks prefix + query before any model call;
-  `VllmEmbedder.dense` re-checks every remote batch, so ingest batches,
-  expanded/split/condensed queries and any future caller are covered.
-  Refusal is a fixed error carrying counts only (`EmbedInputTooLarge`), never
-  truncation. The chunker's whole-statement preservation is unchanged.
-- **Observability:** `rag.requests.total` outcomes `overloaded` /
-  `deadline_exceeded` (bounded labels), `rag.admission.inflight`,
-  `rag.admission.wait` (queued requests only), `rag.admission.rejected`
-  (`queue_full` | `queue_timeout`); structured logs carry active/queued
-  counts, never prompts.
-- **Propagation:** these are `Settings` fields read from the environment
-  (`REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`, `REQUEST_QUEUE_WAIT_S`,
-  `REQUEST_DEADLINE_S`, `EMBED_MAX_INPUT_CHARS`, `INGEST_MAX_PDF_BYTES`,
-  `INGEST_MAX_DOC_PAGES`, `INGEST_MAX_DOC_CHUNKS`). The request-bound names
-  have a typed handoff: operator keys
-  `REQUEST_DEADLINE_S`, `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`,
-  `REQUEST_QUEUE_WAIT_S` -> chart values `requestDeadlineSeconds` (default 270),
-  `requestMaxConcurrent`, `requestQueueMax`, `requestQueueWaitSeconds` -> pod env.
-  The body bounds follow the same path: `REQUEST_MAX_BODY_BYTES`,
-  `REQUEST_BODY_BUDGET_BYTES` -> `requestMaxBodyBytes`, `requestBodyBudgetBytes`
-  (both always rendered and required by the chart schema, so a null override is
-  refused; the mapper, preflight and chart refuse budget < cap). The operator
-  integer pattern for every `REQUEST_*` integer key accepts up to 10 digits;
-  each key's own range check still applies.
-  Empty keeps the chart state: deadline 270 and admission 4/4/30; the site
-  overrides admission by the sizing rule above; `0` is an explicit selection.
-  `EMBED_MAX_INPUT_CHARS` -> `models.embedding.maxInputChars`
-  (operator range 1000..1000000) renders one value into the agent Deployment and the ingest Job;
-  unset renders nothing, and the Settings default 0 (unbounded) applies.
-  `INGEST_MAX_*` stay a local/CI experiment, not a deployment change.
+`/healthz`, `/livez` and `/metrics` need no place, because a full pod must not be restarted. For the same reason uvicorn runs without
+`--limit-concurrency`.
 
-**Local evidence (labelled by scope):** full re-ingest on 2026-10-02 —
-452 documents / 209,501 pages / 190,440 chunks in 98 minutes at 4 workers,
-about 2.1 GB peak worker RSS (one host, local models; not a production
-result). Admission/deadline behaviour is proven with fakes only; no load
-figure is claimed.
+**Bodies.** A body takes its length out of the budget until its response has ended; a body without `Content-Length` takes the maximum.
+Without room it stays unread for at most `REQUEST_QUEUE_WAIT_S`, then `overloaded`. The receive buffers of open connections are not
+counted. A pod with 512 MiB of memory was killed by them under 64 uploads, so keep the limit of 2 GiB.
 
-**External qualification still required (not provable on a dev host):**
-on the exact site image/models/gateway/storage, (1) serialized baseline then
-stepped concurrency (1, 2, 4, ...) of mixed search/answer/chat, cold and
-warm, recording p50/p95/p99, TTFT, queue wait, admitted/rejected counts,
-peak RSS/CPU, restarts, thread count after forced expirations; (2) pick
-`request_max_concurrent`, queue size/wait and deadline from the measured
-knee with headroom and write the stop/rollback criteria; (3) largest
-included PDF through the whole ingest process tree (peak RSS, IPC bytes) to
-choose `ingest_max_*` and `embed_max_input_chars` (the embedding model's own
-window owns the latter); (4) set the chosen values through the operator keys above (the handoff exists; the values do not).
+**Deadline.** The 270 seconds are less than the 300 of the route, so that a user sees the message of the agent and not a cut connection.
+
+- At the end the calls to Qdrant and to the model are cancelled. A call in a thread cannot be: it runs on to its own time limit, while
+  the place is already free. Sending the error and cleaning up may take two seconds more.
+- *Without a deadline* a client that stops in the middle of its upload keeps its place and its bytes until it goes away. A few of them
+  can block everybody.
+- *Tool research* has `TOOL_RESEARCH_DEADLINE_S` in its place, if set. It stays below 300 seconds until the
+  [long answer check](deploy.md#long-answer-check) is recorded, and always below the [route timeout](deploy.md#route-timeout).
+- Only the [summary](#chat-auto-compact) of a long chat may run after the answer, with a time of its own.
+
+**Embedding input.** A text over `EMBED_MAX_INPUT_CHARS`, prefix included, is refused and never cut, in questions and at ingest.
+
+**Metrics.** `rag.requests.total` counts `overloaded` and `deadline_exceeded`. `rag.admission.inflight` has the places in use,
+`rag.admission.wait` the time of those that waited, `rag.admission.rejected` the refusals (`queue_full`, `queue_timeout`). A refusal
+by the body budget is only in the first one, and in the log as `body_budget`.
+
+**Other values for a site:** raise the number of requests at once in steps (1, 2, 4) with mixed searches and answers. Watch the waiting
+time, refusals, memory and restarts, and stay below the point where the times climb.
 
 <a id="served-models"></a>
 ## 6b. Several reasoning models
 
-One agent process serves every model of the operator's [models file](deploy.md#models-file)
-([ADR-0025](adr/0025-several-reasoning-models.md), proposed). Owner: `agent/served_models.py`. With
-no file or one model nothing here applies.
+One agent can serve every model of the operator's [models file](deploy.md#models-file)
+([ADR-0025](adr/0025-several-reasoning-models.md), proposed). Without a file, or with one model in it, nothing here applies. The code is
+`agent/served_models.py`.
 
-- **Which model answers.** `/v1/answer` and `/v1/chat*` take an optional `model_id`, the model's id
-  in the file, or a [level](#answer-levels), which names one. Without either the first model answers. Any other id is `422 model_not_served` before any
-  work, never another model's answer; a gateway name or an address is no id.
-- **Own settings.** `LLM_MODELS` (chart, from the file) carries the models after the first. Each gets
-  a complete `Settings`: the process's own, with every model key replaced by the model's value or, for
-  a key it leaves out, the default. Each has its own HTTP client, token counter and
-  [settings digest](#settings-digest). A list the chart did not render stops the start.
-- **Efforts of the depths.** `reasoning.quick` and `reasoning.thorough` name the effort of those two
-  depths; left out, they are the lowest and the highest of `reasoning.efforts`. The standard depth takes
-  `reasoning.standard`, one effort or one each for a simple and a complex question. A named effort must
-  be in `efforts`. Auxiliary calls (candidate selection, planning, image reading, the retry after a
-  length cut) keep the lowest effort of the list, whatever quick is. The thinking reserve follows the
-  question's complexity, not its depth.
-- **Tools.** `tools` names the tools of [tool research](#tool-directed-research) the model may use. It only
-  narrows: a turn is offered, and runs, what the site, the model and the [user's groups](#tool-groups) all allow. Without the field the
-  model has the site's tools; an empty list gives it none, and tool research is then refused for it.
-  `dataset_read` also decides the ordinary read of a data set that a question names.
-- **Modes and temperature.** `modes` names research and coding mode for the model; like `tools` it only
-  narrows what the site has on. Research mode is refused (`research_mode_disabled`) for a model that does not
-  name it, and a coding request to a model without `coding` is answered as an ordinary one. `temperature`
-  is the model's answer temperature; a request's own comes first, and selection, planning and image
-  reading keep their fixed one.
-- **Limits.** `REQUEST_MAX_CONCURRENT` stays the total of a replica. `max_concurrent` limits one model
-  inside it. Limits that add up to less than the total leave the rest of it unused; when they add up
-  to more, the total decides. A request that waits for a full model gives its place in the total back,
-  so a full model does not hold up another. Both waits use `REQUEST_QUEUE_MAX` and
-  `REQUEST_QUEUE_WAIT_S`, one after the other: such a request joins the total's queue at its end, can
-  wait `REQUEST_QUEUE_WAIT_S` twice, and is refused when that queue is full. With `REQUEST_QUEUE_MAX` 0
-  nothing waits: a full model refuses at once. A request holds its places until its response ends. The z/OS, Splunk and
-  GitLab limits are held once, for all models together.
-- **What the endpoint lists.** With more than one model, each replica asks `GET /v1/models` once a
-  minute, beside the requests, and `/healthz` shows `models`: `available`, `not_listed`,
-  `smaller_window` (the server's own `max_model_len` is below the configured window) or `unknown`. It
-  is a report: it neither refuses a request nor makes the agent unready, because a gateway may leave
-  out a model that answers.
-- **The key.** A model must be in the file and allowed by the key of the call. The credential is an
-  argument of each model call and prompt count (`ports.ModelCredential`), decided in one place,
-  `model_credential` in `agent/app.py`: the caller's key ([caller's key](#caller-model-keys)) or the agent's own.
-- **Which settings plain search uses.** `/v1/search` calls no model and uses the first model's
-  `evidence.per_manual`.
-- **What grows with the number of models.** In each replica one HTTP client with its connections and one
-  token counter for each. Searches, embedding, rerank and feedback records grow with the questions
-  asked, not with the models, and the total above bounds the questions answered at a time: lower
-  `REQUEST_MAX_CONCURRENT`, or `max_concurrent` of one model.
+- *Choice.* `model_id` names a model by its id in the file; an [answer level](#answer-levels) can name one too. Without either the first
+  model answers. An unknown id is refused with `model_not_served`; another model never answers in its place.
+- *Settings.* Each model has complete settings of its own: those of the agent, with every model key from its entry or, if the entry
+  leaves it out, the default. It also has its own HTTP client, token counter and [settings digest](#settings-digest).
+- *Efforts.* `reasoning.quick`, `reasoning.standard` and `reasoning.thorough` name the effort of each depth. Left out, quick is the lowest
+  and thorough the highest of `reasoning.efforts`. Selection, planning, image reading and retries always use the lowest.
+- *Tools and modes.* `tools` and `modes` only narrow what the site has on: a turn gets what the site, the model and the
+  [user's groups](#tool-groups) all allow. An empty `tools` gives none. A model without research refuses `research_mode`; one without
+  `coding` answers a request for code as an ordinary question.
+- *Temperature.* That of the request comes first, then that of the model. Selection, planning and image reading keep their own.
+- *Limits.* `REQUEST_MAX_CONCURRENT` is the total of a pod, `max_concurrent` the part of one model. A request that waits for a full model
+  gives its place in the total back, so it can wait `REQUEST_QUEUE_WAIT_S` twice. With `REQUEST_QUEUE_MAX` 0 a full model refuses at
+  once. The limits for z/OS, Splunk and GitLab hold for all models together.
+- *Health.* `/healthz` shows `models`, read once a minute from the endpoint's `GET /v1/models`: `available`, `not_listed`,
+  `smaller_window` (the server's window is below the configured one) or `unknown`. It is a report and refuses nothing, because a
+  gateway may leave out a model that answers.
+- *Key.* Every model call and count carries its own key: the [caller's](#caller-model-keys) or the agent's.
+- *Search* calls no model and uses `evidence.per_manual` of the first one.
 
 ## 7. Settings catalog
 
