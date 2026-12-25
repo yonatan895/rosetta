@@ -115,7 +115,7 @@ def asked(message, *before, systems=("SYST",)):
     ("new rexx program", ["SYST"], "Write under the line `new rexx program on SYST` what the program is to do"),
     (f"new rexx program on SYST: {'x' * 9000}", ["SYST"], "Nothing was proposed: the request must have 1 to "),
     ("new program on SYST\nadd the numbers", ["SYST"], "On SYST programs can be written in: rexx. Write it again and name one, for example: `new rexx program on SYST`."),
-    ("new COBOL program on SYST:\nadd the numbers", ["SYST"], "In which language? Nothing was done."),
+    ("new Python program on SYST:\nadd the numbers", ["SYST"], "In which language? Nothing was done."),
     ("new batch program on SYST fails, why?", ["SYST"], None),  # no language, and more than the order
     ("new program", ["SYST", "SYSU"], "name one, for example: `new rexx program on SYST`. You may use: SYST, SYSU."),
     (f"agree {CODE} on SYST\nThanks, Dana", ["SYST"], f"Write the order alone, for example: `agree {CODE} on SYST`"),

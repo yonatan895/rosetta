@@ -106,6 +106,12 @@
    with one on an unknown command or a fault in a statement. The finding has the program's line. What a program hides or catches itself is not
    seen: then only its results count. The job asks for the numbers, which a new user does not get, and the self-test tries a fault. Refused
    before a job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`.
+
+   In COBOL (proposed 2026-12-25) the compiler and the binder make a program ready, as in HLASM. Severity E refuses it: the compiler then
+   changed or left out something, so what ran would not be what one reads. The messages of the step that failed stand under the program's
+   own lines. While the program runs, those of Language Environment go to a data set of their own, apart from what it displays. After an
+   abnormal end they give the reason and the line; the code U4038 alone gives neither. The compiler's release is not asked for: only what
+   releases 4 and 6 share is used. The binder's library is a setting: the binder does not look in the link list.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
    configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
@@ -225,6 +231,9 @@ made earlier in the same job; the return code of `IKJEFT1B` after a syntax error
 file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
 writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the list of a job's statements and the
 messages on them, which the tests take from IBM's books; and the points that ADR-0027 names.
+
+Not shown either: that the messages of the COBOL compiler and of Language Environment have the form of the books and name the line in every
+release, and that what a program displayed just before an abnormal end is kept.
 
 ## Rejected
 

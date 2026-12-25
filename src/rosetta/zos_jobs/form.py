@@ -32,7 +32,8 @@ KEPT_DEFAULT = {"data_sets": 20, "spool": 60}
 KEPT_MAX = 200
 # The languages of the programs that a model writes (ADR-0028), each with the `results` by which the end of such a program can be proven.
 # `rosetta/coding_loop/languages/` has a module for each.
-LANGUAGES = {"rexx": ("data_sets", "spool"), "hlasm": ("data_sets", "spool"), "jcl": ("spool",), "clist": ("data_sets", "spool")}
+LANGUAGES = {"rexx": ("data_sets", "spool"), "hlasm": ("data_sets", "spool"), "jcl": ("spool",), "clist": ("data_sets", "spool"),
+             "cobol": ("data_sets", "spool")}
 # Of these programs: for each user, and in days.
 TASKS_A_DAY_MAX = 1000
 KEEP_DAYS_MAX = 3650
@@ -77,7 +78,7 @@ def check_programs(*, prefix: str, sysname: str, languages: Sequence[str], resul
 
 
 def check(*, prefix: str, volume: str, job_prefix: str, code_page: str, results: str, macro_libraries: Sequence[str],
-          step_libraries: Sequence[str], max_kept: int) -> None:
+          step_libraries: Sequence[str], call_libraries: Sequence[str], max_kept: int) -> None:
     """Raise `FormError` for the first setting that cannot be used."""
     if not _DSN_RE.fullmatch(prefix) or len(prefix) > PREFIX_MAX:
         raise FormError("prefix", f"must be a data set name of two or more qualifiers and at most {PREFIX_MAX} characters")
@@ -89,7 +90,7 @@ def check(*, prefix: str, volume: str, job_prefix: str, code_page: str, results:
         raise FormError("code_page", f"must be one of: {', '.join(sorted(CODE_PAGES))}")
     if results not in RESULTS:
         raise FormError("results", f"must be one of: {', '.join(RESULTS)}")
-    for field, names in (("macro_libraries", macro_libraries), ("step_libraries", step_libraries)):
+    for field, names in (("macro_libraries", macro_libraries), ("step_libraries", step_libraries), ("call_libraries", call_libraries)):
         if any(library_name(name) != name for name in names):
             raise FormError(field, "must hold data set names in upper case")
     if not 1 <= max_kept <= KEPT_MAX:

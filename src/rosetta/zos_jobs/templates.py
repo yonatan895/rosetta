@@ -31,7 +31,7 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     "NONCE": r"[0-9A-F]{16}",
     "SYSNAME": ZOS_SYSTEM,
 }.items()}
-_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS")} | {
+_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS", "CALLLIBS")} | {
     "FAILED": re.compile(rf"\([0-9]{{1,4}},LT,{MVS_MEMBER}\)")}
 _PLACE_RE = re.compile(r"@([A-Z]+)@")
 FINISHED = "ROSETTA DONE @ID@"

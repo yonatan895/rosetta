@@ -91,7 +91,7 @@ _LINE = re.compile(r"[^<>`\x00-\x1f\x7f]+")
 # The fields of a jobs block (ADR-0027) besides enabled, system, groups and volume_hints; those in `required` have no default.
 _JOBS_TEXT = {"prefix": "", "volume": "", "job_prefix": "", "job_card": "", "code_page": "IBM-1047", "results": "data_sets"}
 _JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
-_JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
+_JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": [], "call_libraries": ["CEE.SCEELKEX", "CEE.SCEELKED"]}
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
 # The fields of the programs block in it (ADR-0028) besides enabled and the two lists; `prefix` is that of the jobs with one qualifier
 # more where none is set.
@@ -228,7 +228,7 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str)
     held["max_kept"] = held["max_kept"] or job_form.KEPT_DEFAULT.get(held["results"], 1)
     try:
         job_form.check(**{name: held[name] for name in (
-            "prefix", "volume", "job_prefix", "code_page", "results", "macro_libraries", "step_libraries", "max_kept")})
+            "prefix", "volume", "job_prefix", "code_page", "results", *_JOBS_LISTS, "max_kept")})
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
     if programs is not None:

@@ -191,6 +191,7 @@ module = [
     "rosetta.coding_loop.language",
     "rosetta.coding_loop.languages",
     "rosetta.coding_loop.languages.clist",
+    "rosetta.coding_loop.languages.cobol",
     "rosetta.coding_loop.languages.hlasm",
     "rosetta.coding_loop.languages.jcl",
     "rosetta.coding_loop.languages.rexx",
