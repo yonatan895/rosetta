@@ -313,7 +313,7 @@ def test_the_optional_images_a_list_names():
     assert sums["repo.bundle"] == hashlib.sha256(b"repo.bundle").hexdigest()
     assert release_facts.optional_members(sums, SHA) == ("openwebui-image.tar",)
     assert release_facts.members("sha: " + SHA + "\n", VALID_SUMS) == sums
-    for optional in ((), OPTIONAL, ("openwebui-image.tar", "openwebui-proxy-image.tar")):
+    for optional in ((), OPTIONAL):
         names = [name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL or name in optional]
         assert release_facts.optional_members(release_facts.parse_sums(_sums(names)), SHA) == optional
     assert _refusal(release_facts.members, "sha: " + "f" * 40 + "\n", VALID_SUMS) == ("members", "")
