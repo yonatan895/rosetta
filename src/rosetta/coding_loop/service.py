@@ -10,6 +10,7 @@ next yes.
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 import threading
@@ -21,11 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from rosetta.coding_loop import proposal, texts
-from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable
+from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable, checksum
+from rosetta.coding_loop.described import described
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.gateway import GatewayModel
 from rosetta.coding_loop.language import Language
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import POLL_S, Loop, Model, place, what_failed
 from rosetta.coding_loop.prompt import Prompt
@@ -71,11 +73,12 @@ def _proposal(agreement: Agreement) -> Answer:
 
 
 class Programs:
-    """The programs that are written on one test system. Thread-safe; `start` begins the work."""
+    """The programs that are written on one test system. Thread-safe; `start` begins the work. `own` are the languages that the site describes
+    itself, each with the checksum of its description: nothing is written in one before its self-test has passed with exactly that."""
 
-    def __init__(self, runs: RunJobs, model: Model, path: Path, limits: Limits) -> None:
+    def __init__(self, runs: RunJobs, model: Model, path: Path, limits: Limits, own: Mapping[str, str] | None = None) -> None:
         self.system = runs.system.name
-        self._runs, self._model, self._path, self._limits = runs, model, path, limits
+        self._runs, self._model, self._path, self._limits, self._own = runs, model, path, limits, own or {}
         self._store: TaskStore | None = None
         self._opening = threading.Lock()
         self._agreed = threading.Event()
@@ -120,7 +123,14 @@ class Programs:
             log(f"system={self.system} programs: the store failed: error={type(exc).__name__} at {place(exc)}")
             return _say(texts.NO_STORE.format(system=self.system))
 
+    def _closed(self, store: TaskStore, name: str) -> Answer | None:
+        if name not in self._own or store.proven(name) == self._own[name]:
+            return None
+        return _say(texts.NOT_TRIED.format(title=language(name).title, system=self.system))
+
     def _propose(self, store: TaskStore, owner: str, name: str, text: str) -> Answer:
+        if closed := self._closed(store, name):
+            return closed
         try:
             request, tests = proposal.read(text)
             agreement = Agreement.propose(self.system, name, request, tests or (), self._limits)
@@ -130,6 +140,9 @@ class Programs:
         return _proposal(agreement)
 
     def _agree(self, store: TaskStore, owner: str, code: str) -> Answer:
+        waits = store.find(owner, code)
+        if waits and waits.state == "proposed" and (closed := self._closed(store, waits.agreement.language)):
+            return closed
         yes = store.agree(owner, code)
         if yes is Yes.RUN_GOES_ON:
             return _say(texts.told_run_goes_on(store.going(owner), self.system))
@@ -216,12 +229,21 @@ class Programs:
         second left, or when it could meet something of the one before."""
         until, lines, good, free = time.monotonic() + within_s, [], True, True
         with self._trying:
-            for what, trial, ends in (tried for one in self._runs.languages.values() for tried in _tries(one)):
-                told, fine = "not tried", False
-                if free and until - time.monotonic() > 1:
-                    told, fine, free = self._tried(trial, ends, until)
-                lines.append(f"{what}: {told}")
-                good = good and fine
+            for one in self._runs.languages.values():
+                passed = True
+                for what, trial, ends in _tries(one):
+                    told, fine = "not tried", False
+                    if free and until - time.monotonic() > 1:
+                        told, fine, free = self._tried(trial, ends, until)
+                    lines.append(f"{what}: {told}")
+                    passed = passed and fine
+                if passed and one.name in self._own:
+                    try:
+                        self._opened().prove(one.name, self._own[one.name])
+                    except Exception as exc:  # noqa: BLE001 - as in `check`
+                        lines.append(f"what is kept of the self-test of {one.title}: failed: {what_failed(exc)}")
+                        passed = False
+                good = good and passed
         return lines, good
 
     def _tried(self, trial: Trial, ends: Ran, until: float) -> tuple[str, bool, bool]:
@@ -246,7 +268,9 @@ class Programs:
         if not good or left:
             free = not left and seen.ran is not Ran.ELSEWHERE and seen.unknown is not Unknown.NO_END
             return f"failed: {texts.told_try(run, seen, self._runs.sysname, left, errs=ends is Ran.REFUSED)}", False, free
-        return f"ok, on {self._runs.sysname}", True, True
+        # What was seen of a fault is what the model gets, so an operator can tell whether a site's own language names the right line.
+        saw = ": " + " ".join(map(str.strip, seen.said)) if ends is Ran.REFUSED else ""
+        return f"ok, on {self._runs.sysname}{saw}", True, True
 
     def _seen(self, at: RunSession, run: Run, trial: Trial, until: float) -> Evidence:
         while (seen := at.look(run, trial)) is None:
@@ -302,6 +326,8 @@ class Programs:
 def programs_of(system: JobSystem, held: Mapping[str, Any], connect: Callable[[JobSystem], JobConnection]) -> Programs:
     """The programs of a jobs block that has them. `KeyError`, `TypeError` or `ValueError` for a block that cannot be used."""
     check_programs(prefix=held["prefix"], sysname=held["sysname"], languages=held["languages"], results=system.results,
-                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"])
-    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [language(name) for name in held["languages"]])
-    return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]))
+                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"], described=held["described"])
+    KNOWN.update({name: described(name, one) for name, one in held["described"].items()})
+    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [KNOWN[name] for name in held["languages"]])
+    return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]),
+                    {name: checksum(json.dumps(held["described"][name], sort_keys=True)) for name in held["own"]})

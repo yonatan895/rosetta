@@ -419,6 +419,16 @@ class TaskStore:
 
     # What needs no owner, because it shows nothing
 
+    def proven(self, language: str) -> str | None:
+        """The checksum of the description with which a language that the site describes itself has passed its self-test last."""
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key = ?", (f"proven:{language}",)).fetchone()
+        return row["value"] if row else None
+
+    def prove(self, language: str, description: str) -> None:
+        with self._writing() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"proven:{language}", description))
+
     def purge(self) -> int:
         """Delete every task that is older than `keep_days` and not at work, with all that belongs to it. How many went. One that has
         data sets on the system stays until they are gone, because only its rows name them."""

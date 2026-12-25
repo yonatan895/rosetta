@@ -128,6 +128,8 @@ class Loop:
 
     def _step(self, task: Task) -> None:
         if (run := task.open_run) is not None:
+            if task.agreement.language not in self._runs.languages:  # what its job leaves can be read in its language only
+                return self._work.abandon(task.id, Why.OTHER_AGREEMENT)
             return self._await(task, run)
         # What the stored runs tell comes before a stop, a limit or another reason to end.
         last = task.versions[-1] if task.versions else None

@@ -19,7 +19,6 @@ from rosetta.agent.prompt_frames import neutralize_observation_lines
 from rosetta.coding_loop import proposal
 from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable, check_request
 from rosetta.coding_loop.answer import NoProgram, block_of
-from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.prompt import Prompt, for_tests
 from rosetta.ports import ChatMessage
@@ -117,7 +116,7 @@ class Draft:
     request: str
 
     def prompt(self, last: str = "", fault: Exception | None = None) -> Prompt:
-        return for_tests(language(self.language), self.request, last, str(fault or ""))
+        return for_tests(self.language.upper(), self.request, last, str(fault or ""))
 
     def with_tests(self, answer: str) -> job_orders.Call:
         """The proposal with the tests of the model's answer. One of `NOT_USABLE` says what is wrong with them."""
@@ -141,7 +140,7 @@ def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order
         named, system, rest = (found["language"] or "").lower(), (found["system"] or "").upper(), found["rest"].strip(_AROUND)
         alone = not rest or system in systems or system and found["rest"].startswith(":")  # more than that begins another sentence
         # A word that is no language can belong to one too, as in "new batch program".
-        if alone and (named in ("", *LANGUAGES) or system in systems and not rest):
+        if alone and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
             return Order("program-propose", system, language=named, text="\n".join([rest, *lines[first + 1:]]))
     blocks = job_orders.code_blocks(message)
     if blocks is None or blocks[0]:

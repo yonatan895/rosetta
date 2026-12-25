@@ -216,6 +216,10 @@ def told_run_goes_on(runs: Sequence[Run], system: str) -> str:
             f"takes longer than {_LOST_H} hours, an operator should look at the job.")
 
 
+NOT_TRIED = ("Nothing was done. Your site describes {title} itself, and the self-test has not passed with this description on {system} yet. The "
+             "operators of this service run it.")
+
+
 def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, errs: bool = False) -> str:
     """For the operator: why the run of the self-test was not good. Its program copies its input, or `errs`: it has a fault to be seen."""
     if seen.ran is Ran.ELSEWHERE:
@@ -229,8 +233,9 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, err
     if errs:
         return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
                 "pass its tests, so leave the language out of `languages`")
-    if seen.ran is Ran.REFUSED and seen.return_code is not None:
-        return f"its job {_named(run)} ended, and the system refused a part of its program: {' '.join(line.strip() for line in seen.said)}"
+    if seen.ran is Ran.REFUSED:
+        part = "" if seen.return_code is None else "a part of "
+        return f"its job {_named(run)} ended, and the system refused {part}its program: {' '.join(line.strip() for line in seen.said)}"
     return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
 
 

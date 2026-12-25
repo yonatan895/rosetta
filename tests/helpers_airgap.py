@@ -129,7 +129,7 @@ def copy_rule_modules(tree: Path) -> None:
 MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
                       "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py",
                       "src/rosetta/levels.py", "src/rosetta/limits.py", "src/rosetta/tool_names.py",
-                      "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py")
+                      "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py", "src/rosetta/zos_jobs/language_form.py")
 # What `operator_keys.py --check` compares with the registry; `--write` rewrites the generated parts.
 CHECKED_FILES = ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example", "tests/fixtures/extension-surface.json",
                  "charts/rosetta/values.schema.json", "charts/rosetta/templates/_helpers.tpl", "scripts/airgap/models.schema.json",

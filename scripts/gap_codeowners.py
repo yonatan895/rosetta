@@ -160,6 +160,7 @@ SIGNING_CLOSURE = (
     'src/rosetta/tool_names.py',
     'src/rosetta/zos_jobs/form.py',
     'src/rosetta/zos_jobs/jobstatement.py',
+    'src/rosetta/zos_jobs/language_form.py',
 )
 # Same-name package or module forms in the closure's sys.path dirs could load instead of the
 # reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).
@@ -182,6 +183,7 @@ SIGNING_IMPORT_NAMES = (
     'image_layers',
     'image_manifest',
     'jobstatement',
+    'language_form',
     'levels',
     'license_inventory',
     'limits',

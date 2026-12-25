@@ -779,7 +779,7 @@ def test_the_rules_of_a_job_know_no_connection():
 
 
 BLOCK = {"system": "SYSA", "prefix": PREFIX, "volume": "WORK01", "job_prefix": "DEMO", "job_card": STATEMENT, "results": "data_sets",
-         "code_page": "IBM-1047", "macro_libraries": ["SYS1.MACLIB"], "step_libraries": [], "call_libraries": ["CEE.SCEELKED"],
+         "code_page": "IBM-1047", "macro_libraries": ["SYS1.MACLIB"], "step_libraries": [],
          "volume_hints": {}, "max_kept": 20}
 
 
