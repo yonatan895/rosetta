@@ -1380,10 +1380,33 @@ def test_what_tso_does_not_take_of_a_clist_is_told_once_with_its_statement():
 def test_a_clist_that_tso_would_read_otherwise_than_it_stands_is_refused_before_a_job():
     fault = language("clist").fault
     fine = ["/* COUNTS */", "PROC 0", f"WRITE {'X' * 66}      ", f"SET X = 1 /* REXX {'X' * 60} */", "PROFILE MSGID /* NOT PROFILE NOMSGID */"]
+    fine += ["WRITE IT SAID IKJ56500I COMMAND ABC NOT FOUND", "WRITE IKJ56529I IS NOT READ", "WRITE &MSG", "PROFILE +", "  MSGID"]
     assert fault(fine) is fault(language("clist").copies) is None
     told = fault(["/* rexx */", f"WRITE {'X' * 66}Y", "  prof PREFIX(DEMO) nomsgid"])
     assert told.startswith("The program was not run. Line 1: ") and [told.count(f"Line {n}: ") for n in (1, 2, 3)] == [1, 1, 1]
     assert all(word in told for word in ("REXX", "column 72", "NOMSGID"))
+    # Switched off in fewer letters or behind the end of a line, and a line of its own that TSO/E's messages look like.
+    for wrong, word in ((["PROFILE NOMS"], "NOMSGID"), (["PROF + /* QUIET */", "  NOMSG"], "NOMSGID"), (["WRITE IKJ56500I COMMAND &C NOT FOUND"], "WRITE"),
+                        (["IF &RC > 0 THEN +", "  writenr &str( ikj56526i STMT 4)"], "WRITE")):
+        assert word in (told := fault(["PROC 0", *wrong])) and told.startswith("The program was not run. Line 2: "), wrong
+
+
+@program("SHOWS A MESSAGE")
+def _(step):
+    return step.said("IKJ56500I COMMAND ABC NOT FOUND") or right(step)
+
+
+@program("SPEAKS OF A MESSAGE")
+def _(step):
+    return step.said("IT SAID IKJ56500I COMMAND ABC NOT FOUND") or right(step)
+
+
+def test_a_line_of_a_clist_that_looks_like_a_message_is_not_told_as_the_systems_word_and_the_next_version_can_pass(tmp_path, zos):
+    done, _ = World(tmp_path / "w", zos, language="clist").play(*(f"```clist\nPROC 0\n{name} A MESSAGE\n```" for name in ("SHOWS", "SPEAKS OF")))
+    assert (done.end, done.best) == (End.PASSES, 2) and done.versions[0].finding == (
+        "Test A: the system refused a part of the program, or the program wrote a line that begins like the system's message on that. The two look "
+        "alike, so the test does not pass, whatever the result.\nIt wrote with WRITE, or the system wrote for it:\n  IKJ56500I COMMAND ABC NOT FOUND\n"
+        "If the line is the program's own, put a word in front of it.")
 
 
 ONE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"
@@ -1704,12 +1727,13 @@ def test_the_loop_works_in_a_language_that_it_knows_from_its_record_alone(tmp_pa
     assert (done.end, done.best, done.jobs) == (End.PASSES, 4, 5) and once(zos) and set(zos.data) == {OTHERS}
     assert [version.finding for version in done.versions] == [
         "Test A: the system refused the program, so it did not run to its end.\nThe system said:\n  ERROR IN LINE 2: REFUSED",
-        "Test A: the system refused a part of the program, so the test does not pass, whatever the result.\n"
-        + "The system said:\n  IKJ56526I STMT 2 - INVALID KEYWORD - ON",
+        "Test A: the system refused a part of the program, or the program wrote a line that begins like the system's message on that. The two look "
+        + "alike, so the test does not pass, whatever the result.\nIt wrote to SYSPRINT:\n  IKJ56526I STMT 2 - INVALID KEYWORD - ON\n"
+        + "If the line is the program's own, put a word in front of it.",
         "Test A: the return code is 8, and 0 was agreed.\nIt wrote to SYSPRINT:\n  8 IN RC 8\n"
         + ("  GO: 8\n" if world.route == "spool" else "") + "  IRX0006I Error running PROGRAM", ""]
     assert evidence(done, done.versions[0])[0].startswith("A: refused by the system (")
-    assert evidence(done, done.versions[1])[0].startswith("A: ended, a part of it refused by the system (")
+    assert evidence(done, done.versions[1])[0].startswith("A: ended, and a message says that a part of it was refused (")
     assert told_try(done.runs[1], done.runs[1].evidence, "SYSA", ()).endswith(
         " ended, and the system refused a part of its program: IKJ56526I STMT 2 - INVALID KEYWORD - ON")
     assert model.prompts[0].system.startswith("You write one MADE program for z/OS.") and MADE.how in model.prompts[0].system

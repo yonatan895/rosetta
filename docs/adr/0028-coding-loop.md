@@ -101,11 +101,11 @@
    What the system says against a statement, before the job or at a step, is a finding with the program's own line. A data set that is
    not there is such a case.
 
-   In CLIST (proposed 2026-12-25) `IKJEFT01` runs a program, because the other forms of batch TSO/E do not give its return code. TSO/E goes on
-   behind most of what it does not take, and a faulty program can end with 0. So its messages are read, by their numbers, and no test passes
-   with one on an unknown command or a fault in a statement. The finding has the program's line. What a program hides or catches itself is not
-   seen: then only its results count. The job asks for the numbers, which a new user does not get, and the self-test tries a fault. Refused
-   before a job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`.
+   In CLIST (proposed 2026-12-25) `IKJEFT01` runs a program: other forms of batch TSO/E hide its return code. TSO/E goes on behind most of
+   what it does not take, and a faulty program can end with 0. So its messages are read, by their numbers: no test passes with one on an
+   unknown command or a faulty statement. The job asks for the numbers, and the self-test tries a fault. What a program hides is not
+   seen. A line of its own that begins with such a number looks like a message and fails the test too: the finding says so. Refused before a
+   job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`, such a `WRITE`.
 
    In COBOL (proposed 2026-12-25) the compiler and the binder make a program ready, as in HLASM. Severity E refuses it: the compiler then
    changed or left out something, so what ran would not be what one reads. The messages of the step that failed stand under the program's
@@ -234,6 +234,8 @@ messages on them, which the tests take from IBM's books; and the points that ADR
 
 Not shown either: that the messages of the COBOL compiler and of Language Environment have the form of the books and name the line in every
 release, and that what a program displayed just before an abnormal end is kept.
+
+Nor do they show whether `STMT n` in a message of TSO/E counts the lines of a CLIST, as a finding takes it, or its statements.
 
 ## Rejected
 
