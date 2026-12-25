@@ -58,9 +58,74 @@ _REASON_CODE_RE = re.compile(
 )
 
 
+# How a dump and the job log write completion codes: "SYSTEM COMPLETION CODE=0C4", "COMPLETION CODE - SYSTEM=0C4
+# USER=0000", "USER COMPLETION CODE=4038". The shared pattern reads a bare code only behind blanks. A plain
+# "COMPLETION CODE=008" is as often the return code of a program, so it is not read.
+_DUMP_CODE_RE = re.compile(
+    r"(?<!\w)(?:user\s+completion\s+code\s*[=:]\s*(?P<user>\d{4})"
+    r"|completion\s+code[\s:-]+system\s*=\s*(?P<system>[0-9A-F]{3})(?:[\s,]+user\s*=\s*(?P<beside>\d{4}))?"
+    r"|(?:abend(?:\s+code)?|system\s+(?:completion\s+)?code)\s*[=:]\s*(?P<code>(?=[A-F]{0,2}\d)[0-9A-F]{3}))(?!\w)",
+    re.IGNORECASE,
+)
+# What stands beside the code of an abend and names none: "ABEND=S0C4 U0000". Asked about alone, it is read.
+_NO_ABEND = frozenset({"000", "U0000"})
+
+
+def _dump_codes(match: re.Match[str]) -> str:
+    system, user = match["system"] or match["code"], match["user"] or match["beside"]
+    return (f" abend {system} " if system else "") + (f" U{user} " if user else "")
+
+
+# Job steps are often numbered (S010, S020), and S010 also reads as completion code 010. What shows that
+# such a name is a step's: its place in JCL or in a message of the system, or a word for a step before it.
+# After a word only a name of digits: "it fails in the last step S0C4" names the code.
+_S_NAME = r"S[0-9A-F]{3}" + WORD_END
+_S_NAME_RE = re.compile(WORD_START + _S_NAME, re.IGNORECASE)
+_NUMBERED_STEP = r"S\d{3}" + WORD_END
+_STEP_NAMED_RE = re.compile(
+    r"(?<![\w:/*])//" + _S_NAME  # //S010 EXEC PGM=SORT, //S010.SYSUT1 DD
+    + r"|,(?:GT|GE|EQ|LT|LE|NE)," + _S_NAME + r"|(?<!\w)RESTART=\(?" + _S_NAME  # COND=(4,LT,S010)
+    + r"|\." + _S_NAME + r"(?==)|" + WORD_START + _S_NAME + r"(?=\.(?:RC|RUN|ABEND(?:CC)?)(?!\w))"  # PARM.S010='A', S010.RC
+    + r"|(?<!\w)IEF\d{3}[A-Z]\s+(?:[\w$#@]+\s+){2,4}(?:\+\s*\d+\s+)?-\s"  # IEF450I PAYJOB S010 - ABEND=S0C4
+    + r"|(?<!\w)ALLOC\.[ \t]+FOR(?:[ \t]+[\w$#@]+){2,3}"  # IEF236I ALLOC. FOR PAYJOB S010
+    + r"|(?<!\w)IEC\d{3}[A-Z]\s+\S+,"  # IEC141I 013-18,IGG0191B,PAYJOB,S010,SYSUT1
+    + r"|(?:(?<!\w)step(?:\s?name(?:\s+is|\s*[:(])?|\s+named|\s+called)?|צעד|שלב|סטפ)[\s=/'\"]{1,2}(?:[\w$#@]+\.)?" + _NUMBERED_STEP
+    + r"|(?<!\w)the\s+" + _NUMBERED_STEP + r"\s+step(?!\w)"
+    + r"|(?:(?<!\w)steps|צעדים|שלבים|סטפים)\s+" + _NUMBERED_STEP
+    + r"(?:(?:\s*[,/–-]\s*|\s+)(?:(?:and|or|to|through|עד)\s+|ו-?)?" + _NUMBERED_STEP + r")*",
+    re.IGNORECASE,
+)
+# A data set name of three qualifiers or more, or a reference like one: PAY.S010.DATA, *.S010.SYSUT2.
+_QUALIFIED_RE = re.compile(r"(?<![\w$#@.*])[A-Z0-9$#@*]+(?:\.[A-Z0-9$#@]+){2,}", re.IGNORECASE | re.ASCII)
+_CODE_OR_NAME_RE = re.compile(
+    r"(?<!\w)(?:abend\w*|(?:completion|system)\s+codes?)[\s:=(]*(?:(?:codes?|with|of)\s+)*" + _S_NAME
+    + r"|" + WORD_START + r"(?P<name>" + _S_NAME + r")",
+    re.IGNORECASE,
+)
+
+
+def without_step_names(text: str) -> str:
+    """The text with "step", which is as long, for each name of the form S010 that is a job step's or a
+    part of a data set name. A step's name goes wherever it stands, except straight after an abend phrase."""
+    steps: set[str] = set()
+
+    def step(match: re.Match[str]) -> str:
+        steps.update(name.upper() for name in _S_NAME_RE.findall(match[0]))
+        return _S_NAME_RE.sub("step", match[0])
+
+    text = _QUALIFIED_RE.sub(lambda match: _S_NAME_RE.sub("step", match[0]), text)
+    text = _STEP_NAMED_RE.sub(step, text)
+    if not steps:
+        return text
+    return _CODE_OR_NAME_RE.sub(lambda m: "step" if (m["name"] or "").upper() in steps else m[0], text)
+
+
 def find_query_system_codes(text: str) -> list[str]:
-    """Completion codes a question or a pasted message names, its reason and return codes left out."""
-    return find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", text))
+    """Completion codes a question or a pasted message names, also as a dump writes them; its reason codes,
+    return codes and the names of its job steps are left out."""
+    text = _DUMP_CODE_RE.sub(_dump_codes, without_step_names(text))
+    codes = find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", text))
+    return [code for code in codes if code not in _NO_ABEND] or codes
 
 
 # Names of the member shape that number something else, by what public z/OS naming calls them:
@@ -80,9 +145,19 @@ def names_a_number(text: str) -> bool:
     return _NUMBERED_NAME_RE.search(text) is not None
 
 
+def without_data_set_names(text: str) -> str:
+    """The text without its data set names: HASP100 is no message in SYS1.HASP100.LOAD, CUST01 no member in PAY.CUST01.DATA."""
+    return _QUALIFIED_RE.sub(" ", text)
+
+
+def names_a_message(text: str) -> bool:
+    """Whether the text names a message id as the shared pattern reads it, other than in a data set name."""
+    return bool(find_message_ids(without_data_set_names(text)))
+
+
 def member_text(text: str) -> str:
-    """The text members are read from: such names left out."""
-    return _NUMBERED_NAME_RE.sub(" ", text)
+    """The text members are read from: such names and data set names left out."""
+    return without_data_set_names(_NUMBERED_NAME_RE.sub(" ", text))
 
 
 class QueryIdentifiers(BaseModel):
@@ -210,7 +285,7 @@ class MessageNumber:
 def message_numbers(question: str) -> list[MessageNumber]:
     """The question's distinct message numbers in order, at most MAX_MESSAGE_NUMBERS."""
     numbers: dict[str, MessageNumber] = {}
-    for match in _MESSAGE_NUMBER_RE.finditer(question.upper()):
+    for match in _MESSAGE_NUMBER_RE.finditer(without_data_set_names(question).upper()):
         asked = match[0]
         if match[2]:
             forms = [asked, match[1]]
@@ -234,10 +309,10 @@ def parse_query(query: str) -> QueryIdentifiers:
     # (issue #133): the corpus scan proved payloads hold a single case
     # form, so both the exact and the folded form are emitted.
     # Hebrew written onto a book number is no part of it. The other patterns know that themselves.
-    upper, apart = query.upper(), names_apart(query)
+    named, apart = without_data_set_names(query), names_apart(query)
     return QueryIdentifiers(
         doc_ids=sorted(_find_doc_filter_ids(apart) | _find_doc_filter_ids(apart.upper())),
-        message_ids=sorted(set(find_message_ids(query)) | set(find_message_ids(upper))),
+        message_ids=sorted(set(find_message_ids(named)) | set(find_message_ids(named.upper()))),
         members=find_members_folded(member_text(query)),
         system_codes=find_query_system_codes(query),
     )

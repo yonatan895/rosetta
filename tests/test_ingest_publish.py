@@ -2068,12 +2068,12 @@ def _crash_at_cutover(monkeypatch, run_ingest, *, after: bool):
 def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monkeypatch):
     """After the alias swapped, a retry that adds, replaces or
     drops a retirement is refused exactly like the pre-swap request, mutating
-    nothing; the identical request then completes."""
+    nothing, and so is one after a document moved; the identical request then completes."""
     from rosetta.ingest import run_ingest
     from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a, _b = _two_doc_corpus(corpus)
+    a, b = _two_doc_corpus(corpus)
     assert _run_main(monkeypatch, corpus, progress) == 0
     a.unlink()
     _crash_at_cutover(monkeypatch, run_ingest, after=True)
@@ -2091,6 +2091,11 @@ def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monke
             _run_main(monkeypatch, corpus, progress, *changed)
         assert (sidecar.read_bytes(), progress.read_bytes()) == saved
         assert fake.aliases[ALIAS] == current
+    moved = b.rename(corpus / "moved.pdf")
+    with pytest.raises(RuntimeError, match="recorded identity.*put them back as they were and run it again"):
+        _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A)
+    assert (sidecar.read_bytes(), progress.read_bytes(), fake.aliases[ALIAS]) == (*saved, current)
+    moved.rename(b)
     assert DOC_B in _live_doc_ids(fake)
     assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A) == 0
     assert not sidecar.exists()

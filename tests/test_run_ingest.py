@@ -1,6 +1,7 @@
 """Ingest orchestrator tests on synthetic fixtures: no live Qdrant or embedding service."""
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -305,6 +306,13 @@ def _served_embed_corpus(tmp_path, monkeypatch, crash_stems=(), fail_stems=()):
         build(corpus / f"{stem}.pdf", doc_id=stem, title=f"Synthetic Reference {n}",
               message_id=f"IEA{n}00I")
     fake = _FakeQdrant()
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+
+    def upsert(*args, _store=fake.upsert, **kwargs):
+        logging.getLogger("httpx").info("HTTP Request: PUT")  # the real client logs each request so
+        return _store(*args, **kwargs)
+
+    fake.upsert = upsert
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
     monkeypatch.setattr(run_ingest, "_parse_one", served_embed_parse_one)
     monkeypatch.setenv(CRASH_PARSE_STEMS_ENV, ",".join(crash_stems))
@@ -383,7 +391,7 @@ def test_spawn_workers_log_in_the_parent_format_at_its_level(
     [failed] = [e for e in events if e.get("action") == "embed_request"]
     assert (failed["result"], failed["status"], failed["level"], failed["logger"]) == (
         "error", 503, "WARNING", "embed")
-    assert not [e for e in events if e["logger"] == "httpx2"]
+    assert not [e for e in events if e["logger"] in ("httpx", "httpx2")]
     embedded = [e for e in events if e.get("action") == "embed_requests"]
     assert len(embedded) == summaries
     if summaries:

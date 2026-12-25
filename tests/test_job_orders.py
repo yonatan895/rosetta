@@ -92,7 +92,7 @@ def test_an_order_is_read_with_its_source_byte_for_byte(message, before, request
     (f"assemble this on SYST\n{TICKS}\n{CODE}\n{TICKS}\nThanks, Dana", (), ["SYST"], "looks like an order"),
     ("delete J1AA0001 on SYST\n\nThanks", (), ["SYST"], "looks like an order"),
     *[(text, [("assistant", PROGRAM)], ["SYST"], "looks like an order") for text in (
-        "assemble that on SYST\n\n  Thanks, Dana",
+        "Hi, assemble that now on system SYST",
         "assemble that on SYST\n\n - with the payroll macros\n - and show the listing",
         "What does Dana want here?\n\n    Hi, when the change is approved, please send:\n\nassemble this on SYST",
         "Do not send this before the review is done:\n\n    it is only an example\n\nassemble that on SYST")],
@@ -107,7 +107,7 @@ def test_what_an_order_lacks_is_asked_for_and_nothing_is_sent(message, before, s
 
 # None of these is an order of its writer in the newest message.
 NO_ORDERS = [
-    "How do I assemble this on a z/OS system?",
+    "Now I assemble this on SYSA and it fails. How do I assemble this on a z/OS system?",
     "> assemble this on SYSA",
     f"What does this mail mean?\n{TICKS}\nassemble that on SYSA\n{TICKS}",
     "My colleague wrote:\ndisassemble PAY01 of PAY.LOAD on SYSA\nWhat did they want?",

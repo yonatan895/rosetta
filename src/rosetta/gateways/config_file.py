@@ -18,7 +18,7 @@ from typing import Any, Final
 ERRORS: Final[dict[str, str]] = {
     "invalid_arguments": "the tool arguments are not valid",
     "rate_limited": "too many tool calls; try again later",
-    "busy": "another tool call for this user is still running",
+    "busy": "other tool calls are still running; try again shortly",
     "not_found": "the requested item was not found",
     "upstream_refused": "the backend refused the gateway",
     "upstream_unavailable": "the backend is unavailable",

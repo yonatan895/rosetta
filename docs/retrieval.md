@@ -583,6 +583,12 @@ real manuals: a word read wrongly as an identifier filters the right passages aw
   out, unless it belongs to an abend: `abended with return code X'0C4'`. The [resolved-code
   line](agent.md#resolved-system-code) of the prompt still reads it as a completion code; changing
   that awaits the maintainer's decision.
+- <a id="step-names"></a>**No identifier in a question (proposed 2026-12-24).** A job step's name such as `S010` is no
+  completion code anywhere in the message once JCL, a message of the system or the word "step" shows it as
+  one (`//S010 EXEC`, `COND=(4,LT,S010)`, `step S010`), except straight after `abend`. A data set name of three
+  or more qualifiers holds no code, message id or member (`SYS1.HASP100.LOAD`).
+- **Codes of a dump** are read in questions (proposed 2026-12-24): `SYSTEM COMPLETION CODE=0C4`, `COMPLETION CODE -
+  SYSTEM=0C4 USER=0000`. `000` and `U0000` beside another code are not.
 - **Where a name ends.** A Hebrew letter ends it too, so `בIEASYS00` is read. A letter of another
   script, or an accented one, does not. `IEASYS01/02/03` yields only the first name.
 

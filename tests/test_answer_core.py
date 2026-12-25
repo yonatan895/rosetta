@@ -2043,6 +2043,10 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
     assert parsed.message_ids == ["ZQX104E", "ZQX377I"]
     assert "ZQXPRM07" in parsed.members and parsed.system_codes == ["0C4"]
     assert "C1D2" not in query and "synthetic" not in query  # no dump body
+    # A step's name that only the paste shows as one is no completion code of the derived query.
+    asked = f"Why does S020 run before the other steps of the job?\n//S020 EXEC PGM=SORT\n//A DD DSN=SYS1.HASP100.LOAD\n{message}"
+    parsed = parse_query(derive_retrieval_query(asked, settings))
+    assert (parsed.system_codes, parsed.message_ids) == (["0C4"], ["ZQX104E", "ZQX377I"])
     # Hex words are message-id shaped by accident: a dump line adds no ids.
     hexdump = "\n".join(f"FFFF{i:03d}A EEEE{i:03d}B 0000{i:04X}" for i in range(400))
     assert derive_retrieval_query(f"{_PASTE_HEAD}\n{hexdump}", settings) == _PASTE_HEAD
@@ -2320,9 +2324,9 @@ def test_derived_query_keeps_the_question_when_pasted_lines_read_as_prose():
 
 
 @pytest.mark.parametrize("question", [
-    "למה העבודה הזאת נכשלה עם IEC141I אחרי השינוי?",
+    "IEC141I 013-18 למה העבודה הזאת נכשלה אחרי השינוי?",
     "איך מחברים ב־RACF קבוצה ל־OMVS?",
-], ids=["latin-capitals", "maqaf"])
+], ids=["opens-with-its-message", "maqaf"])
 def test_a_hebrew_question_beside_a_console_paste_is_what_is_searched(question):
     """Hebrew letters have no case, so the Latin capitals of a name never make the line console
     output; the console and JCL lines beside it still give identifiers only."""
@@ -4225,14 +4229,15 @@ def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_line
     from rosetta.agent.user_message import PastedIdentifier, pasted_identifiers
 
     lines = [
-        "Why did the nightly job end this way?",
+        "Why did S020 of the nightly job end this way?",
+        "//S020 EXEC PGM=SORT",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
         "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4 REASON CODE X'008' IN SMF30",
         "00001000  FFFF001A EEEE002B 0000ABCD 12345678",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
         # Arabic-Indic digits and a ligature that upper-casing folds: never an identifier.
         "ZQX\u0661\u0662\u0663I and zq\ufb01123e",
-        "see GC99-1234-01 and U4038",
+        "see GC99-1234-01 and U4038 in SYS1.HASP100.LOAD",
     ]
     message = "\n".join(lines)
     assert pasted_identifiers(message) == [

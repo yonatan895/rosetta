@@ -76,7 +76,7 @@ half its time and is then `busy`. The agent states in the header `X-Rag-Time-Lef
 |---|---|
 | `invalid_arguments` | the tool arguments are not valid |
 | `rate_limited` | too many tool calls; try again later |
-| `busy` | another tool call for this user is still running |
+| `busy` | other tool calls are still running; try again shortly |
 | `not_found` | the requested item was not found |
 | `upstream_refused` | the backend refused the gateway |
 | `upstream_unavailable` | the backend is unavailable |
@@ -269,7 +269,7 @@ The searches of an [investigation](agent.md#investigation) start only while one 
 `input`, `output`, `vsam_open` or `vsam_open_unconfirmed`. The last means only that a VSAM file was asked for; to confirm opens, `opened` names the field that says that an open worked and `opened_value` what it holds then (`1`).
 
 All generations of a group count under its base name, and temporary data sets as `temporary`. Every answer says what it cannot see: VSAM files opened before the window, other files not closed in it, z/OS UNIX files, Db2 tables, files opened by
-system tasks, and the program behind the job. First ask for a data set and a job whose use you know: a wrong field name, or a `record_type` written otherwise than `14` or `014`, finds nothing and gives no error.
+system tasks, and the step and program of the job. SMF 14 and 15 records hold those two (behind a driver such as IKJEFT01 that is the driver), SMF 62 records do not (wording proposed 2026-12-24). First ask for a data set and a job whose use you know: a wrong field name, or a `record_type` written otherwise than `14` or `014`, finds nothing and gives no error.
 
 <a id="splunk-step-ends"></a>
 **When a search over SMF 30 finds nothing,** the gateway asks for any step end of the last day, unless it found one in the last ten minutes. When there is none, the answer says that the names or the SMF feed need a check; when it could not ask, the answer says that.

@@ -558,51 +558,18 @@ def test_chat_budget_standalone_and_scope_change_follow_same_policy():
 
 
 # Resolved-code note in the question frame; expected strings are written out, not derived.
-_RESOLVED_CASES = [
-    ("abend SAFB", "Question: abend SAFB\nResolved system code: SAFB = AFB"),
-    ("What is S0C4?", "Question: What is S0C4?\nResolved system code: S0C4 = 0C4"),
-    ("explain SB37", "Question: explain SB37\nResolved system code: SB37 = B37"),
-    ("abend X'0C4' meaning", "Question: abend X'0C4' meaning\nResolved system code: X'0C4' = 0C4"),
-    (
-        "S0C4 vs X'0C4'",
-        "Question: S0C4 vs X'0C4'\nResolved system code: S0C4 = 0C4; X'0C4' = 0C4",
-    ),
-]
-_UNCHANGED = [
-    "abend 370 on S370",
-    "abend ABC and sabc","abend 0C4", "What does IEA500I mean?", "completion code 806", "U4038 abend"]
-
-
 @pytest.mark.parametrize("order", ["retrieval", "stable_cache"])
-@pytest.mark.parametrize("query,frame", _RESOLVED_CASES)
-def test_resolved_code_note_single_turn_and_chat(query, frame, order):
+def test_resolved_code_note_single_turn_and_chat(order):
     from rosetta.agent.answer import build_chat_messages
     from rosetta.ports import ChatMessage
 
     hits = [_hit("SA22-0000-00 Ref, p. 1-6", "CHUNK-SECRET-TEXT")]
-    single = build_messages(query, hits, complexity="simple", order=order).messages[-1].content
-    chat = build_chat_messages(
-        [ChatMessage(role="user", content=query)], hits, complexity="simple", order=order
-    ).messages[-1].content
-    for user in (single, chat):
-        assert f"{frame}\n" in user
-        note_lines = [ln for ln in user.splitlines() if ln.startswith("Resolved system code:")]
-        assert len(note_lines) == 1 and "CHUNK-SECRET-TEXT" not in note_lines[0]
-
-
-@pytest.mark.parametrize("query", _UNCHANGED)
-def test_resolved_code_note_absent_when_nothing_differs(query):
-    from rosetta.agent.answer import build_chat_messages
-    from rosetta.ports import ChatMessage
-
-    hits = [_hit("SA22-0000-00 Ref, p. 1-6", "Body.")]
-    single = build_messages(query, hits, complexity="simple").messages[-1].content
-    chat = build_chat_messages(
-        [ChatMessage(role="user", content=query)], hits, complexity="simple"
-    ).messages[-1].content
-    assert "Resolved system code" not in single
-    assert "Resolved system code" not in chat
-    assert f"Question: {query}\n" in single
+    for query, note in (("S0C4 vs X'0C4'", "\nResolved system code: S0C4 = 0C4; X'0C4' = 0C4"), ("abend 0C4", "")):
+        single = build_messages(query, hits, complexity="simple", order=order)
+        chat = build_chat_messages([ChatMessage(role="user", content=query)], hits, complexity="simple", order=order)
+        for user in (single.messages[-1].content, chat.messages[-1].content):
+            assert f"Question: {query}{note}\n" in user
+            assert user.count("Resolved system code") == bool(note)
 
 
 @pytest.mark.parametrize(
@@ -611,8 +578,11 @@ def test_resolved_code_note_absent_when_nothing_differs(query):
         ("abend SAFB and S0C4 s0c4", "Resolved system code: S0C4 = 0C4; SAFB = AFB"),
         ("S0C4 S0C4 s0c4", "Resolved system code: S0C4 = 0C4"),
         ("s0c4 S0C4", "Resolved system code: s0c4 = 0C4"),
+        ("explain SB37 and abend X'0C4'", "Resolved system code: X'0C4' = 0C4; SB37 = B37"),
+        ("//S010 EXEC PGM=SORT\nWhy does S010 end with S0C4?", "Resolved system code: S0C4 = 0C4"),
         ("abend 370 on S370", ""),
         ("abend ABC and sabc", ""),
+        ("abend 0C4, completion code 806 or a U4038 abend after IEA500I", ""),
     ],
 )
 def test_resolved_code_note_exact_and_only_what_retrieval_resolved(query, note):
