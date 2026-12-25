@@ -1729,7 +1729,8 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   passages, document front, read whole) do not read on from a place. A site without such folders gets the example alone. The
   request's product and version bound the places like every search.
 - *An approved script is given whole or not at all.* Ingest splits a document of more than about 3,500 characters into passages that
-  repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it. It is not placed when the
+  repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it; one that repeats nothing, a piece of a
+  block longer than a passage, is taken whole (proposed 2026-12-25). It is not placed when the
   document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with its title) or more than 8
   passages, when it is not shown to be the text of its file, or when the excerpts or the prompt have no room for it. Then one warning says so:
   `approved script not placed (<reason>); passage <id>`, with the reason `too long`,

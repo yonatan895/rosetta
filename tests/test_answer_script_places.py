@@ -221,8 +221,10 @@ async def test_an_approved_script_that_is_not_shown_to_be_its_file_is_left_out_a
     ("c", "// COPY: copies a file\n// first the input\nint main(void)\n{\n  // open it\n  // then read\n  return 0;\n}", "# Copies\n\n## Code\n\n{}\n", "\n"),
     ("jcl", _JOB, "# Copies\n\n## The job\n\nIt copies.\n{}\n", "\n"),
     ("jcl", _JOB, "# Copies\n## The job\n{}\n", "\n"),
+    ("hlasm", _ENTRY + "".join(f"\n* Step {n} of the routine, in more words than it has instructions." for n in range(90)) + "\n         BR    14",
+     "# Copies\n\n## Code\n\n{}\n", "\n"),
 ], ids=["crlf", "byte-order-mark-and-no-last-line-end", "header-and-sections", "comment-for-a-blank-line", "lines-the-index-broke",
-        "blank-lines-of-the-index", "one-above-the-code", "no-blank-line-in-the-file"])
+        "blank-lines-of-the-index", "one-above-the-code", "no-blank-line-in-the-file", "cut-in-pieces-that-repeat-nothing"])
 async def test_an_approved_script_shown_to_be_its_file_is_placed_with_the_lines_of_the_file(tmp_path, language, body, form, end):
     asked = _ASKS[language]
     found = await _turn([*_MANUALS, *_approved(tmp_path, body, language, form=form, end=end, asked=asked)[1]], asked=asked)

@@ -225,11 +225,11 @@ def _not_placed(reason: str, passage: str) -> None:
     log.warning("approved script not placed (%s); passage %s", reason, passage)
 
 
-def _joined(passages: list[SearchHit]) -> str | None:
+def _joined(passages: list[SearchHit]) -> str:
     """The text that consecutive passages of a document were split from, without what the splitter
-    repeats at a seam: that opening is computed as the splitter computes it. None when a passage does
-    not open with it. Most blank lines inside code are not stored, so they are not here either; some are here
-    that the file does not have."""
+    repeats at a seam: that opening is computed as the splitter computes it. A passage that does not open with it is
+    taken whole: the pieces of a block longer than a passage repeat nothing. Most blank lines inside code are not stored,
+    so they are not here either; some are here that the file does not have."""
     text = passages[0].text
     for before, after in pairwise(passages):
         if before.heading != after.heading:
@@ -239,14 +239,11 @@ def _joined(passages: list[SearchHit]) -> str | None:
         opening = _join_items(_overlap_seed(
             [(0, before.text[s.start:s.end], s.kind == UNIT_ATOMIC) for s in spans],
             before.text, [s.start for s in spans]))[0]
-        if not after.text.startswith(opening):
-            return None
-        fresh = len(opening)
-        if opening:
-            gap = re.match(r"\n{1,2}", after.text[fresh:])
-            if gap is None:
-                return None
-            fresh += gap.end()
+        gap = re.match(r"\n{1,2}", after.text[len(opening):]) if after.text.startswith(opening) else None
+        if opening and gap is None:
+            text += f"\n\n{after.text}"
+            continue
+        fresh = len(opening) + (gap.end() if opening and gap else 0)
         statement = any(s.start == fresh and s.kind == UNIT_ATOMIC for s in _spans(after))
         text += ("\n" if statement and spans[-1].kind == UNIT_ATOMIC else "\n\n") + after.text[fresh:]
     return text
