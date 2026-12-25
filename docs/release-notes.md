@@ -4289,3 +4289,15 @@ For sites with tool research or investigations on. No key is added.
 - You do nothing. The bridge and the agent come from the same release.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A setting that has no effect says so (proposed 2026-12-24)
+
+- **New: one line for each key that is set and changes nothing**, with the reason, from `airgap:config -- check`, `airgap:validate` and `airgap:deploy`. For example:
+  `RERANK_CANDIDATES has no effect on the service: RERANK_ENABLED is off`. Nothing is refused for it, and no exit code changes ([rules](deploy.md#no-effect)).
+  The notice about `INVESTIGATION_READS` without a z/OS, Splunk or GitLab tool is now such a line.
+- **A model window without room for any question is refused before the deployment**, for the site and for each model. Until now a window that left
+  1 to 399 tokens beside the reserves passed with a notice, the agent started, and every question was refused ([window](deploy.md#window-reserves)).
+- **Unknown names in the operator file** are now one notice together, not one each.
+- You do nothing. The first run may name keys that you set long ago: switch their feature on, or take them out.
+
+Nothing is removed from the extension surface.

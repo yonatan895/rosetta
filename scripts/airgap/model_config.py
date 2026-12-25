@@ -1529,16 +1529,6 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
     return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
 
 
-def investigation_without_tool(values: Mapping[str, str]) -> str | None:
-    """What validate says when INVESTIGATION_READS has no effect; no refusal, because the agent starts with
-    it and answers as before. Call it after tool_research_config, which checks the list of tools."""
-    if not tunables.effective(values)["investigation_reads"] or any(
-            TOOL_RESEARCH_TOOL_SOURCES[tool] != "manuals" for tool in _zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))):
-        return None
-    return ("INVESTIGATION_READS is above 0, but TOOL_RESEARCH_TOOLS lists no z/OS, Splunk or GitLab tool, so nobody can "
-            "start an investigation. List one, or take INVESTIGATION_READS out")
-
-
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
 # What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
 # planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; one that does not hold that shows fewer, below
@@ -2357,6 +2347,8 @@ def require_chat_compact_fits(values: Mapping[str, str]) -> None:
 
 # Below this room for its prompt a model still answers, from few passages or none on a long question.
 ANSWER_ROOM_LOW = 7000
+# Below this room no question fits: the instructions alone take more (served_models.ANSWER_ROOM_LEAST).
+ANSWER_ROOM_LEAST = 400
 
 
 def _answer_room(values: Mapping[str, str]) -> tuple[dict[str, int], int, int]:
@@ -2388,12 +2380,13 @@ def disabled_window_warnings(values: Mapping[str, str]) -> list[str]:
 
 def require_answer_window(values: Mapping[str, str]) -> None:
     """The agent's start-up rule for a model's window (served_models.require_answer_window): with no
-    token left for any prompt every question is refused. Call it after the owners of the keys."""
+    room left for any prompt every question is refused. Call it after the owners of the keys."""
     held, simple, complex_ = _answer_room(values)
-    if values.get("LLM_MODEL_REASONING") and max(simple, complex_) <= 0:
+    if values.get("LLM_MODEL_REASONING") and max(simple, complex_) < ANSWER_ROOM_LEAST:
         raise ValueError(
             f"LLM_MAX_MODEL_LEN is {held['LLM_MAX_MODEL_LEN']}, and the reserves leave no room in it for a "
-            f"question: LLM_RESERVED_OUTPUT_TOKENS {held['LLM_RESERVED_OUTPUT_TOKENS']}, "
+            f"question, whose instructions take at least {ANSWER_ROOM_LEAST} tokens: "
+            f"LLM_RESERVED_OUTPUT_TOKENS {held['LLM_RESERVED_OUTPUT_TOKENS']}, "
             f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {held['LLM_THINKING_RESERVE_TOKENS_SIMPLE']}, "
             f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {held['LLM_THINKING_RESERVE_TOKENS_COMPLEX']} and a margin of "
             f"{TOKEN_SAFETY_MARGIN}. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower "
@@ -2406,10 +2399,10 @@ def answer_window_notices(values: Mapping[str, str]) -> list[str]:
     for name, own in (("", values), *other_model_values(values)):
         _, simple, complex_ = _answer_room(own)
         where = f"models.{name}: " if name else ""
-        if not own.get("LLM_MODEL_REASONING") or max(simple, complex_) <= 0:
+        if not own.get("LLM_MODEL_REASONING") or max(simple, complex_) < ANSWER_ROOM_LEAST:
             continue
-        if min(simple, complex_) <= 0:
-            kind, key = (("simple", "LLM_THINKING_RESERVE_TOKENS_SIMPLE") if simple <= 0
+        if min(simple, complex_) < ANSWER_ROOM_LEAST:
+            kind, key = (("simple", "LLM_THINKING_RESERVE_TOKENS_SIMPLE") if simple < ANSWER_ROOM_LEAST
                          else ("complex", "LLM_THINKING_RESERVE_TOKENS_COMPLEX"))
             lines.append(f"{where}LLM_MAX_MODEL_LEN leaves no room for a {kind} question, so each of them is "
                          f"refused: raise it, or lower {key}")
@@ -2761,8 +2754,6 @@ def main(argv: list[str] | None = None) -> int:
         ingest_resources(os.environ)
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
-            print(f"    Notice: {said}")
-        if (said := investigation_without_tool(os.environ)) is not None:
             print(f"    Notice: {said}")
         if (said := unreached_models(os.environ)) is not None:
             print(f"    Notice: {said}")
