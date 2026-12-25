@@ -4037,18 +4037,17 @@ variable: manifests, release values, the output of validate and deploy, and ever
   ([agent contract](agent.md#script-places)).
 - **What it leaves alone.** A question about a script that exists ("Why does my JCL end with S0C4?", "Fix this job") is answered as
   with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
-  without a folder, such as COBOL or CLIST, gets only the guidance that names no language. With
+  without a folder, such as COBOL, PL/I, CLIST or SQL, gets only the guidance that names no language. With
   `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
-- **Known limits.** A request that names two languages, in English or in Hebrew, gets no approved script, no example and no guidance
-  for a language, only the guidance that names none: the program does not work out which of the two you want. A job or a step counts as
-  JCL and an exec as REXX, also when it is only mentioned, and the language of code in the message counts too. Such requests are "Write
-  a job that runs this exec" with the exec below, "Write a REXX exec that submits this job", "Write a REXX exec that lists the jobs of a
-  user" and `תכתוב ג'וב שמריץ את ה-exec הזה`. The exception is a conversion with a named target: "Convert this job to REXX" gets the
-  places for REXX, unless a word such as "not" or "without" is in it too. Name only the language you want, and put code between lines of
-  three backticks: outside them a word in the code, such as "job", can count as a language. The wrong language is still possible when
-  the only one named is not the one you want: "REXX is no option. Write a script", "Write a program that is called from REXX", "Change the
-  class of this job to C". Its guidance and an approved script in it may then be shown to the model. The request itself always reaches
-  the model unchanged.
+- **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
+  guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
+  this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
+  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A new script in no named language beside code
+  ("Write a script that runs this") gets the same. Name only the language you want, and put code between lines of three backticks: outside
+  them a word in the code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
+  and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
+  called from REXX" and "Write a CSECT that C programs call", and that of the code in `תכתוב שני צעדים שמריצים את זה`. Guidance and an
+  approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
 - **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
   scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
