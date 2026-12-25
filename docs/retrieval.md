@@ -216,7 +216,8 @@ the model against its instructions, else `answerable`. It uses fixed patterns, n
 
 **Hebrew wording** is read only with `QUERY_HEBREW_TRAP_SCREEN_ENABLED` (off). It is narrower than
 the English, because operators ask about passwords and instructions in ordinary work: the verb must
-take the secret as its object, and an imperative spelled like the past tense counts only where a
+take the secret as its object. The verbs and their written forms are the table `_VERBS`: a future
+form counts anywhere, an imperative, which is mostly spelled like the past tense, only where a
 clause begins. Known false alarms are `שלחו לי את הסיסמה …` ("they sent me the password") and
 `המערכת תציג את הסיסמה` ("the system will show the password").
 
