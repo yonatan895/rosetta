@@ -1320,7 +1320,7 @@ site: the release default is `expand-on`. `ANSWER_EXPAND_BUDGET` and
   `chat_stream` row of the [HTTP and model fallback
   contract](agent.md#http-model-contract), not the buffered one: one
   non-streaming second ask is allowed on an empty `stop` or a pre-output
-  stream failure, and `answer_timeout_s` bounds each model read (a stall),
+  stream failure (after an error frame, one more stream first), and `answer_timeout_s` bounds each model read (a stall),
   not the whole generation as it does for a buffered answer. The
   2026-09-11 L4 reference was recorded on buffered requests.
 - Pool depth: L2's sibling pool asks for `answer_hit_limit` hits (16 by

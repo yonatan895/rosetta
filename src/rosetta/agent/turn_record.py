@@ -248,7 +248,7 @@ def _span_attributes(fields: Mapping[str, Any], seconds: float) -> dict[str, Any
 
 class ModelCall:
     """One model call as the adapter makes it, one entry per HTTP attempt: the client marks a
-    recovery POST (`note_fallback`), which ends the first attempt as `fallback` and starts
+    recovery ask (`note_fallback`), which ends the attempt before it as `fallback` and starts
     the next. Every method is safe to call on a sealed or faulted record."""
 
     def __init__(self, record: TurnRecord, kind: str, *, stream: bool, cap: int | None,
@@ -278,11 +278,11 @@ class ModelCall:
         if self.attempt == 1:
             self.first_t0 = self.attempt_t0
 
-    def fallback(self) -> None:
+    def fallback(self, stream: bool = False) -> None:
         try:
             if self.entry is not None:
                 self.record.close(self.entry, outcome="fallback")
-            self._start(False)
+            self._start(stream)
         except Exception as exc:  # noqa: BLE001
             _fault(self.record, exc)
 
@@ -365,12 +365,12 @@ def attempt_scope(call: ModelCall | None) -> Iterator[None]:
         _ATTEMPT.reset(token)
 
 
-def note_fallback() -> None:
-    """Called by the model client when it starts a recovery POST after a failed or empty stream:
-    the stream attempt ends as `fallback` and the POST is the call's next attempt."""
+def note_fallback(stream: bool = False) -> None:
+    """Called by the model client when it asks again after a failed or empty stream, by a POST or
+    over a second `stream`: the attempt ends as `fallback` and the ask is the call's next one."""
     call = _ATTEMPT.get()
     if call is not None:
-        call.fallback()
+        call.fallback(stream)
 
 
 @contextmanager

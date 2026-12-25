@@ -3197,29 +3197,36 @@ class HttpxLLMClient:
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True)
 
         t0 = time.monotonic()
-        state = _SseStreamState()
         yielded_tokens = 0
 
-        async with self._stream_http(
-            "POST",
-            f"{base_url.rstrip('/')}/chat/completions",
-            json=body,
-            headers=headers,
-        ) as stream_resp:
-            await caller_key.acheck(stream_resp, credential)
-            stream_resp.raise_for_status()
-            async for line in stream_resp.aiter_lines():
-                delta = _feed_sse_line(state, line, t0)
-                if state.terminal_seen():
-                    break
-                if delta:
-                    yielded_tokens += 1
-                    yield {
-                        "type": "token",
-                        "delta": delta,
-                        "token": delta,
-                        "ttft_ms": state.ttft_ms,
-                    }
+        for once_more in (True, False):
+            state = _SseStreamState()
+            async with self._stream_http(
+                "POST",
+                f"{base_url.rstrip('/')}/chat/completions",
+                json=body,
+                headers=headers,
+            ) as stream_resp:
+                await caller_key.acheck(stream_resp, credential)
+                stream_resp.raise_for_status()
+                async for line in stream_resp.aiter_lines():
+                    delta = _feed_sse_line(state, line, t0)
+                    if state.terminal_seen():
+                        break
+                    if delta:
+                        yielded_tokens += 1
+                        yield {
+                            "type": "token",
+                            "delta": delta,
+                            "token": delta,
+                            "ttft_ms": state.ttft_ms,
+                        }
+            if not once_more or yielded_tokens or state.error is None:
+                break
+            # Over the stream the person sees the second answer as it is written; the POST below shows
+            # nothing until all of it is there.
+            log.warning("streaming chat failed before any text (%s); asking once more over the stream", state.error)
+            turn_record.note_fallback(stream=True)
 
         # Recovery only before any token was yielded: a later retry would duplicate content,
         # so it raises instead of shipping the prefix as "stop".
