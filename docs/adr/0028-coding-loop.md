@@ -68,6 +68,10 @@
    In REXX `IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E. Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
    gives no right, because both run as the same user.
+   In HLASM (proposed 2026-12-25) the assembler and the binder make a program ready, and a third step starts it from a library that lasts as
+   long as the job. The finding on a refused program holds the errors of the step that failed, each with the program's own line where it is
+   known; for one inside a macro that is the line that called it. After an abnormal end the system's dump is a data set of the run, with
+   results on the spool too. From its head come the code, which nothing else tells with data sets, and the statement that failed.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, or the configuration is refused. JES3 obeys that
    line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
@@ -168,7 +172,9 @@ the prefix, and what further jobs use, by the site.
 
 The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
-file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program writes into the job's log; and the points that ADR-0027 names.
+file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
+writes into the job's log; the forms of the assembler's listing, the binder's messages and a dump, which the tests take from IBM's
+books; and the points that ADR-0027 names.
 
 ## Rejected
 

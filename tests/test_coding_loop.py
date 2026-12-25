@@ -113,10 +113,11 @@ class JclError(Exception):
 
 
 class Step:
-    """What a program under test can reach: its DDs, and with the user's rights everything under the prefix."""
+    """What a program under test can reach: its DDs, and with the user's rights everything under the prefix. `dump` is what the system writes
+    to a dump data set of the step if the program ends abnormally."""
 
     def __init__(self, zos, path, argument, data, name="GO"):
-        self.zos, self.path, self.argument, self.data, self.name = zos, path, argument, data, name
+        self.zos, self.path, self.argument, self.data, self.name, self.dump = zos, path, argument, data, name, []
         self.numbers = [int(line) for line in data[f"{path}.IN"][1] if line]
         self.jcl = zos.jobs[-1]
 
@@ -239,6 +240,16 @@ class Replies(dict):
         return "550 in use" if held else super().get(line, *default)
 
 
+def assembled(source, name):
+    """What the assembler prints of a program, and its return code: 4 for a good one that it warned about."""
+    bad = source[1].startswith("REFUSED")
+    return [f"** ASMA057E Undefined operation code - {source[1]}", f"** ASMA435I Record 2 in {name} on volume: WORK01"] if bad else [], 8 if bad else 4
+
+
+# By its program, what a step reads that makes a program ready, what it makes, and what it says.
+MAKERS = {"ASMA90": ("SYSIN", "SYSLIN", assembled), "IEWBLINK": ("SYSLIN", "SYSLMOD", lambda source, name: ([], 4))}
+
+
 class Mainframe(Zos):
     """Runs a job as MVS does in what matters here (JCL Reference, "COND parameter"): a step without EVEN or ONLY is bypassed after
     an abnormal end, a test of a bypassed step is false, and a new data set that exists or an old one that does not ends the
@@ -277,7 +288,8 @@ class Mainframe(Zos):
             job.console.append(f"IEF453I {job.name} - JOB FAILED - JCL ERROR - TIME=13.05.11")
         if not self.tells and not any("ABEND" in line for line in job.console):
             job.log.clear()
-        self.data.pop("&&OWN", None)  # a temporary data set ends with its job
+        for name in [name for name in self.data if name.startswith("&&")]:  # a temporary data set ends with its job
+            del self.data[name]
 
     def start(self, lines, number):
         """A job that goes on for now, and holds all its data sets."""
@@ -307,7 +319,7 @@ class Mainframe(Zos):
                 job.log.append(f"IEF272I {job.name} {name} - STEP WAS NOT EXECUTED.")
                 continue
             for ddname, dd in dds.items():
-                if dd.name and (dd.name in data) == dd.new:
+                if dd.name and (dd.name in data or dd.name.startswith("SYS1.")) == dd.new:
                     job.log.append(f"IEF253I {job.name} {name} {ddname} - DUPLICATE NAME" if dd.new else f"IEF212I {job.name} {name} {ddname} - DATA SET NOT FOUND")
                     raise JclError
             own = re.match(r"PGM=PROGRAM,PARM='(.*?)'|CALLS$", operands)  # a step of a program that is steps itself
@@ -324,10 +336,21 @@ class Mainframe(Zos):
                 else:
                     code, _, job_too = code.partition(" ")
                     abended, over = True, over or bool(job_too)
+                    if "SYSUDUMP" in dds:
+                        data[dds["SYSUDUMP"].name] = ("WORK01", step.dump)
                     job.console.append(f"IEF450I {job.name} {known} - ABEND={code} U0000 REASON=0")
                     job.log.append(f"IEF472I {job.name} {known} - COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
                 continue
             codes[name] = self.ends.get(name, 0)
+            if ways := MAKERS.get(re.search(r"PGM=(\w+)", operands)[1]):
+                given, wanted, says = ways
+                source = data[dds[given].name][1]
+                said, codes[name] = says(source, dds[given].name)
+                data[dds["SYSPRINT"].name] = ("WORK01", said)
+                if codes[name] <= 4:
+                    data[dds[wanted].name] = ("WORK01", list(source))
+                job.tell(name, codes[name])
+                continue
             if "SYSUT2" not in dds:  # a step that only deletes what an earlier job may have left
                 for dd in dds.values():
                     data.pop(dd.name, None)
@@ -1374,7 +1397,8 @@ def made(monkeypatch):
 
 
 # How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
-WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "made": (lambda name: ("* MADE", name), "REFUSED")}
+WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "hlasm": (lambda name: ("* HLASM", name), "REFUSED"),
+           "made": (lambda name: ("* MADE", name), "REFUSED")}
 PROOFS = {"data_sets": DataSetMarks, "spool": SpoolMarks, "stated": Stated}
 CASES = {
     "ended": ("SUM", Ran.ENDED, 0, 1), "long output": ("FILLS", Ran.ENDED, 0, OUTPUT_LINES_KEPT), "another code": ("RC 3", Ran.ENDED, 3, 1),
@@ -1404,7 +1428,8 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
         found = at.look(run, trial) or Evidence(None)
     assert (found.ran, found.return_code, len(found.output)) == (ran, ANOTHER_CODE if code == 3 and proof is DataSetMarks else code, lines)
     asked = spoken == "made" and ran in (Ran.ENDED, Ran.ABNORMAL) and code != 0  # what MADE says of an end that was not good
-    assert found.said[:1] == (f"{found.return_code} IN {name}",) if asked else bool(found.said) is (ran is Ran.REFUSED)
+    told = ran is Ran.REFUSED or spoken == "hlasm" and ran is Ran.ABNORMAL  # why it has no dump
+    assert found.said[:1] == (f"{found.return_code} IN {name}",) if asked else bool(found.said) is told
 
 
 def look(world, *steps):
