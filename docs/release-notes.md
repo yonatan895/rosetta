@@ -4478,7 +4478,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-25 Argo CD is no longer an option for a deploy (proposed 2026-12-25)
 
-- **Check first:** if `airgap.env` names `ARGOCD_PROJECT`, remove the line. The deploy refuses it before any change.
+- **Check first:** if `airgap.env` names `ARGOCD_PROJECT`, remove the line. The deploy refuses it before any change. If Argo CD deployed
+  this namespace, first go back to Helm with the release that did, by the section "argo-cd" of its own `docs/deploy.md`.
 - Every deploy goes through Helm, as before. The next one takes Argo CD's annotations off the kept volume claims; volumes and data stay.
 - A bundle no longer holds `charts-image.tar`.
 - For the GitLab fork: `python3 -I scripts/gap_codeowners.py refresh` after the import.
@@ -4487,8 +4488,6 @@ Nothing is removed from the extension surface.
 - removed `bundle_layout:member charts-image.tar`; retired by ADR-0009
 - removed `bundle_layout:manifest charts_digest`; retired by ADR-0009
 - removed `bundle_layout:manifest charts_config_digest`; retired by ADR-0009
-
-Nothing is removed from the extension surface.
 
 ## 2026-12-25 A model can write HLASM programs too, off by default (proposed 2026-12-25)
 

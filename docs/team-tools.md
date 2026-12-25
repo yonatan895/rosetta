@@ -322,7 +322,7 @@ A call makes up to 10 searches, one after the other. Searches after the first co
 | `check` | A `field`, `value` and `earliest` that you know to be there |
 | `fields` | Up to 40 fields, each with the keys below |
 | `splunk_name`, `kind`, `about`, `examples` | Its name in Splunk; `name`, `number` or `text`; what the model reads of it, and up to 5 values of an open field |
-| `open` | `true` shows it; left out, it is hidden |
+| `open` | `true` shows it, only for what everybody who may search may read; left out, it is hidden |
 | `indexed`, `share`, `present` | `true` when it is indexed; the part of the events that one usual value selects, and the part that hold the field, each as a number up to 1 |
 | `digits` | Of an indexed number that every event writes with leading zeros: how many digits (1 to 12). Without it a filter on a number does not make the search smaller |
 

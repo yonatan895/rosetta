@@ -485,7 +485,8 @@ Qdrant has two keys in the Secret `<release>-apikey`: `api-key` may change data 
 
 **New keys,** whoever made the old ones: in a maintenance window run
 `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then the steps it prints: restart Qdrant,
-restart the agent, smoke. Searches fail between the two restarts; the data stays.
+restart the agent, smoke. Searches fail between the two restarts; the data stays. Then probe an old key: it must get
+401.
 
 Never apply the output of `helm template`: without the cluster it makes new keys each time. Never create this Secret
 by hand without its third key, `local.yaml`: Qdrant then starts without any password.
@@ -499,7 +500,6 @@ makes no key. Once set, leave it set: it belongs to the namespace. The Secret al
 |---|---|
 | A new namespace, or a lost Secret | `sh scripts/airgap/qdrant_keys.sh create`; where Qdrant runs already, the restarts it prints; then set the line in `airgap.env` and deploy |
 | To keep the keys of a running namespace | `sh scripts/airgap/qdrant_keys.sh adopt`, set the line, `airgap:validate`, `airgap:deploy`. Qdrant restarts once |
-
 | Another tool to write the Secret | It must keep the name, the three keys and the annotation `helm.sh/resource-policy: keep` |
 
 `airgap:smoke` asks every Qdrant pod without a key and fails with `E_QDRANT_OPEN` when one answers anything but 401,
