@@ -4392,3 +4392,13 @@ No key is added and no default changes. You do nothing, but for the first point 
 - **Tools for operators.** The Argo CD helpers run with Python 3.9. The rank sweep prints its comparison although one question always fails.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 Pasted JCL and dumps are read right; a password in a model address is refused (proposed 2026-12-24)
+
+- **Chat.** A step named `S010` in pasted JCL is no completion code; the codes of a pasted dump are read.
+- **Check first:** a model address in `airgap.env` that holds a user name or password is refused.
+- An ingest no longer logs each request to the store.
+
+No key, default or index changes.
+
+Nothing is removed from the extension surface.
