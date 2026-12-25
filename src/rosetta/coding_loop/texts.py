@@ -9,9 +9,11 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from rosetta.coding_loop.agreement import Agreement
 from rosetta.coding_loop.evidence import ANOTHER_CODE, Evidence, Ran, Unknown, compare
+from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
 from rosetta.coding_loop.store import (
@@ -178,14 +180,24 @@ def told_yes(yes: Yes, system: str, code: str, limits: Limits, *, before: int = 
 def told_list(listed: Sequence[Listed]) -> list[str]:
     """One line for each program: its code, when it was proposed (UTC), whether it is the asking user's, how far it is, its language, and
     how its request begins."""
-    lines = []
-    for one in listed:
-        working = "waits for its turn" if one.started is None else "at work"
-        state = {"proposed": "waits for your yes", "working": working}.get(one.state) or _ENDS[one.end]
-        said = " ".join(one.request.split())
-        lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {'yours' if one.mine else '-':<5}  {state:<18}  {one.language}  "
-                     + (said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."))
-    return lines
+    return [f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {'yours' if one.mine else '-':<5}  {_state(one):<18}  {one.language}  {_begins(one)}"
+            for one in listed]
+
+
+def rows_of(listed: Sequence[Listed]) -> list[dict[str, Any]]:
+    """The same programs for a list that holds other tasks too."""
+    return [{"at": one.created, "what": f"{language(one.language).title} program", "state": _state(one), "id": one.code, "about": _begins(one)}
+            for one in listed]
+
+
+def _state(one: Listed) -> str:
+    working = "waits for its turn" if one.started is None else "at work"
+    return {"proposed": "waits for your yes", "working": working}.get(one.state) or _ENDS[one.end]
+
+
+def _begins(one: Listed) -> str:
+    said = " ".join(one.request.split())
+    return said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."
 
 
 _ENDS: dict[End | None, str] = {End.PASSES: "passes its tests", End.STOPPED: "stopped", End.NOT_KNOWN: "end not known", End.BY_USER: "stopped on request"}

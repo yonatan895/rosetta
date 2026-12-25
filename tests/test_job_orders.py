@@ -226,7 +226,8 @@ def test_only_the_jobs_permission_of_that_system_orders_reads_or_deletes(tools, 
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", secret or app_mod.settings.zowe_mcp_pipe_secret)
     somewhere = groups == ["others"]
     for message, reads in (("disassemble M of A.LOAD on SYSA", says), ("result of J1AA0001 on SYSA", says if somewhere else None),
-                           ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None)):
+                           ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None),
+                           *([] if somewhere else [("my tasks", None)])):
         with caplog.at_level("INFO"):
             response, prompts = _post_as(tools, groups, _chat_payload(message))
         assert (reads in _shown(response, True)[0] and prompts == []) if reads else prompts
