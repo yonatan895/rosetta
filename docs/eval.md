@@ -864,32 +864,15 @@ when all of the following hold:
 <a id="at-a-site"></a>
 ### At a site (before/after an upgrade)
 
-Measures answer quality on
-the site's own model before and after an in-place upgrade, with the
-candidate's eval against both builds. Code reaches the site only inside the
-release bundle, so the instrument is the candidate's checkout.
+Measures answer quality on the site's own model before and after an in-place upgrade. The
+candidate's evaluator runs against both builds, because code reaches a site only inside the
+release bundle.
 
-The answer-quality features are on by default: follow-up
-anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`), a 60000-character prior-turn cut
-(`CHAT_MAX_PRIOR_TURN_CHARS`), the `auto` prompt count
-(`LLM_TOKEN_COUNT_SOURCE`), the 262144-token window default
-(`LLM_MAX_MODEL_LEN`), a retrieval depth of 16 hits and 5 chunks per manual
-(`ANSWER_HIT_LIMIT`, `RETRIEVE_MAX_CHUNKS_PER_DOC`), coding mode
-(`ANSWER_CODING_MODE_ENABLED`), candidate selection
-(`ANSWER_SELECT_ENABLED`) and neighbour expansion
-(`ANSWER_EXPAND_ENABLED`). No pre-merge evidence exists for them
-on the site model; this visit is the deciding measurement. The release's
-defaults are the baseline. The visit runs in this order: step 0 (settings
-and probes), the A sessions on the old build ([its flags](#site-old-side-flags)),
-the upgrade, the B sessions on the new defaults, then the
-[ablation arms](#site-ablation-arms), each switching one feature off in
-`airgap.env` (anchor off, history 1000, count tokenize, depth 8/3, coding
-off, selection off, expansion off), and last an effort arm only if step 0 showed the effort is honoured.
-A feature that hurts stays off in `airgap.env`, with no new release;
-flipping its code default back is a later decision.
+Order of the visit: step 0; sessions A1 and A2 on the old build; the upgrade; sessions B1 and B2 on
+the new defaults; the [ablation arms](#site-ablation-arms). A feature that hurts is switched off in
+`airgap.env`, with no new release. Changing its default is a separate maintainer decision.
 
-**Step 0, before any session or arm.** Record the deployed `LLM_*` values
-(the receipt below), then run the two probes in the agent pod:
+**Step 0: settings and probes.** Keep the output as the receipt of the visit.
 
 ```sh
 oc -n "$NS" get deploy rag-agent \
@@ -899,32 +882,22 @@ oc -n "$NS" exec deploy/rag-agent -c agent -- python3 /app/scripts/probe_gateway
 oc -n "$NS" exec deploy/rag-agent -c agent -- python3 /app/scripts/probe_gateway.py --probe-count
 ```
 
-`--probe-args` shows, per argument set, whether the served model honours the
-reasoning effort: compare `reasoning_tokens` across the effort candidates. If
-answers come back with near-zero reasoning tokens at every effort, the effort
-may not be reaching the model. When an argument set moves the reasoning
-tokens, an effort arm follows the ablations (`LLM_EXTRA_BODY` /
-`LLM_EFFORT_TRANSPORT`, [model request arguments](agent.md#model-request-arguments)).
-`--probe-count` says whether `/tokenize` or the completion-usage count serves
-this gateway, which decides what the `count-tokenize` arm can change.
-On an old build whose `probe_gateway.py` lacks it, run `--probe-args`
-only there, and `--probe-count` before the first B session.
+- `--probe-args`: compare `reasoning_tokens` across the effort candidates. If one argument set moves
+  them, run the effort arm with it ([model request arguments](agent.md#model-request-arguments)).
+  Near zero at every effort means that the effort may not reach the model.
+- `--probe-count`: says whether token counts can be read from the usage of a completion. The plain
+  probe (no option) prints `tokenize served` when the gateway has `/tokenize`: then the default
+  already counts that way, so skip the `count-tokenize` arm. An old build without `--probe-count`
+  runs it after the upgrade, before B1.
 
-**Where.** The bastion pod (devkit image, Python 3.14 with the dev lock),
-through `oc port-forward` with the operator's namespace session. The Route is
-not usable (OAuth port; the eval refuses credentials and redirects). No
-cluster object changes.
-
-1. Bootstrap the candidate's workspace before deploying it
-   ([upgrade step 3](install_and_ops.md#upgrade-and-recovery-runbook): fresh workspace, `bootstrap.sh`),
-   so the same eval runs against the old build first.
-2. Forward the agent and run the module directly, from a scratch working
-   directory (the run manifest goes to `<cwd>/evals/runs/`):
+**Where.** In the bastion pod, through `oc port-forward`: no Route reaches the agent, and the evaluator
+refuses credentials in the address and redirects. Bootstrap the candidate's workspace before
+deploying it ([upgrade step 3](install_and_ops.md#upgrade-and-recovery-runbook)), then:
 
 ```sh
 oc -n "$NS" port-forward svc/rag-agent 8087:8080 &   # keep it running
 WS=/work/<candidate>/qdrant-pdf-rag                  # the candidate workspace
-mkdir -p /work/site-eval && cd /work/site-eval
+mkdir -p /work/site-eval && cd /work/site-eval       # the run manifest goes to <cwd>/evals/runs/
 run() {  # $1 = session label, $2 = endpoint, then extra flags
   label=$1 endpoint=$2; shift 2
   PYTHONPATH="$WS/src" python3 -m rosetta.eval.answers \
@@ -934,52 +907,45 @@ run() {  # $1 = session label, $2 = endpoint, then extra flags
     --out "$label-$endpoint.json" --summary "$label-$endpoint.md" \
     --export "$label-$endpoint.export.json" "$@" 2>"$label-$endpoint.log"
 }
-OLD=''   # the old side's hit limit (below), e.g. OLD='--hit-limit 8'
-run T0 answer --subset 24 $OLD   # timed 24-row run first (on the old build)
-run A1 answer --all --repeats 2 $OLD   # the full session, both endpoints
+OLD=''   # the old build's hit limit (below), e.g. OLD='--hit-limit 8'
+run T0 answer --subset 24 $OLD        # time 24 rows first, on the old build
+run A1 answer --all --repeats 2 $OLD  # a full session: both endpoints
 run A1 chat --all --repeats 2 $OLD
 ```
 
-- Always pass `--golden evals/golden.jsonl` explicitly. Never the holdout:
-  `--repeats` refuses it anyway.
-- `--request-timeout` must exceed the deployed `REQUEST_DEADLINE_S` (the
-  chart ships 270 s), so the agent's own deadline, not the client, ends a
-  slow answer.
-- Run off-hours: a 503 from user traffic is an error row.
-- Time the 24-row run first. A session is 127 rows × 2 repeats × 2 endpoints,
-  so the two endpoints double its cost. If the full session does not fit, the
-  fallback is `--subset 24 --repeats 3`, which only catches gross changes.
-
-**Session plan.** All at temperature 0, both endpoints, same flags:
+- Pass `--golden evals/golden.jsonl` explicitly, never the holdout.
+- Keep `--request-timeout` above the deployed `REQUEST_DEADLINE_S` (270 s in the chart), so that the
+  agent and not the client ends a slow answer.
+- Run off-hours: a 503 caused by users is an error row.
+- A session is 127 rows × 2 repeats × 2 endpoints. If T0 shows that this does not fit, use
+  `--subset 24 --repeats 3` in every session; it shows only gross changes.
 
 | Session | Build | When |
 |---|---|---|
 | A1 | old | the day before the upgrade |
 | A2 | old | just before deploying |
-| B1 | candidate | after the post-deploy smoke |
+| B1 | candidate | after the smoke test |
 | B2 | candidate | the next day |
-| C | candidate | after B2: one pass at `--temperature 0.2 --repeats 1`, both endpoints; it confirms, it never decides |
+| C | candidate | after B2, one pass with `--temperature 0.2 --repeats 1`; it confirms and never decides |
 
 <a id="site-old-side-flags"></a>
-A is the old release as deployed; B is this release with its defaults. A1
-against A2 is the noise between sessions on an unchanged build. The eval's
-defaults are the candidate's, so A runs declare the old build's values where
-they differ: `$OLD` holds `--hit-limit` with its `ANSWER_HIT_LIMIT` (a release
-without the key retrieves 8), and a follow-up-kinds run (`--follow-up`) adds
-`--prior-cap` with its `CHAT_MAX_PRIOR_TURN_CHARS`. Take each
-from step 0's receipt or, unset, from the settings table of `docs/agent.md` in
-the old workspace. The B runs pass neither flag. Check that
-`params.hit_limit` is `$OLD`'s in every A export and absent in every B
-export, that `coverage.build_id` equals `build_id_end` in every export, that
-both A sessions name the same build, and that `params.sample.ids_sha256` and
-the dataset sha256 match across all sessions.
+**Flags of the old side.** The evaluator's defaults are the candidate's, so A runs declare the old
+build's values: `$OLD` holds `--hit-limit` with its `ANSWER_HIT_LIMIT` (8 on a release without the
+key), and a run with `--follow-up` adds `--prior-cap` with its `CHAT_MAX_PRIOR_TURN_CHARS`. Take
+both from the receipt or, where unset, from the settings table of `docs/agent.md` in the old
+workspace. B runs pass neither.
 
-**What may leave the gap.** Only the `*.export.json` files and a receipt: the
-old and candidate commit SHAs, the agent image digests, the model name and the
-non-secret `LLM_*` and `REQUEST_*` values. Review each export before it
-leaves; this prints 0 when no golden question and no follow-up question
-appears in it (a doc_number question that is itself part of a doc id is
-skipped, since doc ids may leave):
+Before comparing, check in the exports:
+
+- `params.hit_limit` is the old value in every A export and absent in every B export;
+- `coverage.build_id` equals `build_id_end` (otherwise the index changed during the run), and both A
+  sessions name the same build;
+- `params.sample.ids_sha256` and the dataset sha256 are the same in all sessions.
+
+**What may leave the gap.** Only the `*.export.json` files and a receipt: both commit SHAs, the image
+digests, the model name and the `LLM_*` and `REQUEST_*` values without secrets. The report, the
+summary, the log and `evals/runs/` hold questions and answers and stay. Review each export; this
+prints 0 when it holds no question text (questions that are part of a document id are skipped):
 
 ```sh
 PYTHONPATH="$WS/src" python3 - "$WS/evals/golden.jsonl" A1-answer.export.json <<'PY'
@@ -993,463 +959,111 @@ print(sum(query in text and query not in ids for query in asked))
 PY
 ```
 
-`--out`, `--summary`, the stderr log and `evals/runs/` stay in the gap: they
-hold questions, answers, citations and failure text.
+**Follow-up questions.** `--turns 2` (with `--endpoint chat --stream --arm NAME`) asks a second
+question after every answer row that has expected documents. The history is built by the docs Pipe of
+the evaluator's checkout, as Open WebUI would send it. `--arm` names the deployed variant (1 to 32
+characters of `a-z 0-9 . _ -`), because the agent does not report it. `--follow-up` takes `all` or a
+comma list; without it only `anaphoric` runs.
 
-**Follow-up answers.** `--turns 2` (needs `--endpoint chat
---stream` and `--arm`) adds a second turn after every answer row that has
-expected docs; trap and gold-less rows end after turn 1. Turn 2 is the class
-follow-up from `rosetta/eval/follow_up.py` (one owner, shared with
-`eval.chat`; none names a message id, member or abend code, so
-`condense_query` never bypasses the rewrite), sent with the history the Open
-WebUI Pipe would send. The evaluator runs its own checkout's
-`charts/rosetta/files/openwebui/docs_pipe.py` on the recorded turn-1 frames: the kept
-answer is the model prose without its own citations section, followed by the
-agent's validated `**Citations:**` list (source events are not part of the
-message). The turn-2 body is the Pipe's `build_request`/`fit_request` plus
-`temperature` and without a level, as on every chat row. A missing Pipe file, or one without the
-seams the evaluator drives (`Pipe._transport`, `build_request`, `fit_request`,
-`DEFAULT_MAX_BODY_CHARS`), refuses the run (exit 2) before any request.
+| Kind | The second question | Asked after | Passes when |
+|---|---|---|---|
+| `anaphoric` | a fixed one per class that needs new evidence | every answer row with expected documents | it has a body, no refusal and validated citations |
+| `switch` | another sampled row's question, to show harm from the history | the same rows, if a partner shares no expected document | that row's own gold checks pass |
+| `restate` | repeat the exact command, message or name | passed openers with `gold_must_contain` | every gold string of the opener is in the answer |
+| `summary` | sum up the last answer in three bullets | as `restate` | as `restate` |
 
-- Turn-2 retrieval is read from the terminal chunk's `supplied_evidence`
-  (what the agent packed), never from a search of the follow-up text.
-  `evidence_gold_hit` is that set against the opener's `expected_doc_ids`; an
-  empty set (zero hits) is a known miss. Turn-2 citations map to doc ids
-  through the same entries (`evidence_citation_precision`/`_recall`).
-- Turn-2 pass/fail is structural only (a body, no refusal, explicit validated
-  citations). The opener's gold substrings, identifier and expected state are
-  written for the opener's question and are not applied: read the evidence
-  hit, `vs_opener`, the path and the verification states first.
-- The existing metric blocks cover turn 1 only, so they read like a
-  single-turn chat run over the same sample. `metrics.by_turn` compares the
-  openers that got a follow-up (`"1"`) with their follow-ups (`"2"`):
-  evidence hit and rate, zero hits, refusals, verification states, citation
-  precision/recall, the structural pass rate, `vs_opener` (kept, lost,
-  gained, neither per session), `prior_answer_chars` (how many kept answers
-  exceed the application's default prior-turn cut,
-  `chat_max_prior_turn_chars`, 60000; without
-  `--follow-up` the count always uses that default, so an arm
-  that sets the operator input `CHAT_MAX_PRIOR_TURN_CHARS` must read it
-  against its own cut) and, with
-  `--repeats`, the spread per repeat. An opener that errored gives a turn-2
-  error row (`opener not answered`), and a Pipe that cannot build the history
-  gives `follow-up history failed`; both are counted, not dropped. The exit
-  code covers both turns: 1 when any row of either turn fails or errors, even
-  when the turn-1 blocks report no failure.
-- Export rows gain `turn`, `prior_answer_chars` and the `evidence_*` fields;
-  params gain `turns`, `arm`, `follow_ups_sha256` and `pipe_sha256`. Without
-  `--turns 2` neither the export nor the report changes.
-- The agent does not report whether it condenses, so `--arm` is the
-  operator's declaration (1-32 of `a-z 0-9 . _ -`). Check the deployed value
-  before each arm, as below. `answer_taxonomy.py` takes single-turn reports
-  only (it refuses a repeated row id).
-
-**Follow-up kinds.** Follow-ups fail in three ways: a follow-up that needs
-new evidence (A), one about the previous answer itself (B), and a change of
-topic that the history should not disturb (C). `--follow-up` (needs
-`--turns 2`) takes `all` or a comma list of the kinds below. Every kind
-branches off the same turn-1 opener and the same kept answer, so each
-eligible row costs one opener plus one call per kind. Without `--follow-up`
-the run is the anaphoric run above and its output is unchanged.
-
-| Kind | Class | Turn 2 asks | Who gets it | Turn-2 pass means |
-|---|---|---|---|---|
-| `anaphoric` | A | the class follow-up | every answer row with expected docs | structural pass, as above |
-| `switch` | C | another sampled row's own question | the same rows, when a partner exists | that row's full gold verdict |
-| `restate` | B | to repeat the exact command, message or name from the last answer | openers that passed and have `gold_must_contain` | every opener gold string in the answer |
-| `summary` | B | to sum up the last answer in three bullets | the same as `restate` | the same as `restate` |
-
-- **Pairing (switch).** The partner is the next eligible row in sample order,
-  wrapping around, that shares no expected doc id with the opener. No seed is
-  used, so the same sample always pairs the same way. The partner is also
-  asked as an opener in the same pass. `vs_single` compares each switched
-  question with that same question asked alone in the same repeat: pass,
-  evidence gold hit and verification state are reported as kept, lost,
-  gained, neither or unknown (either side errored), and state changes as
-  `from>to` counts. A switch row's `coverage` is that of the question it
-  asked. This measures
-  harm from history, condensation or anchoring. A switched question may
-  name an identifier, so condensation is bypassed for it, exactly as for a
-  user's new standalone question.
-- **Class B.** `restate` and `summary` pass when the answer holds every
-  opener gold substring (case-folded, the judge's rule) and is not a
-  decline. The agent answers from fresh excerpts only, so an uncited
-  restatement is the product rule and is not a failure. A decline (the
-  zero-hits path, the agent's structured decline or a whole-response
-  refusal) fails as `follow-up declined`, even when it names a gold string,
-  and is counted in `restate.declines` (over `restate.n` judged rows); its
-  gold strings count in `n` but never as `found`. Each gold
-  string is placed against the prior-turn cut in the history answer as sent
-  (stripped, pasted excerpts dropped, as the agent does):
-  `before_cut` (wholly inside the kept head), `after_cut`, or
-  `not_in_history`. It is crossed with whether the follow-up's packed
-  evidence holds an opener gold doc. That evidence side is a doc-level
-  proxy: `supplied_evidence` carries doc ids, not excerpt text.
-- **Prior-turn cut.** The agent does not report `chat_max_prior_turn_chars`,
-  so `--prior-cap` declares it (200-200000, default the agent default: 60000;
-  recorded as `params.prior_cap`). Exposure per turn-2 row:
-  `history_over_cap`, and `citation_list_cut` (`kept`, `partial`, `cut` or
-  `absent`): where the Pipe's appended `**Citations:**` list lies against
-  the cut. A test pins this model to the agent's own prompt builder.
-- **Skips.** Turn-2 rows exist only for follow-ups that were asked. Skips are
-  counted per kind in `skipped`: `no_partner`, `no_gold_strings` and
-  `opener_not_passed`. Class-B denominators depend on turn-1 outcomes, so
-  read `n` beside every rate. An errored opener still gives `opener not
-  answered` rows for `anaphoric` and `switch`.
-- **Output.** `metrics.by_turn` becomes turn x kind: `by_turn["1"][kind]`
-  covers the openers that got that kind and `by_turn["2"][kind]` covers its
-  follow-ups. Kinds are never pooled. Each block also carries `timing`
-  (`elapsed_ms` and `client_first_token_ms` distributions; `ttft_ms` and
-  `total_tokens` are None, because the chat stream carries neither). Turn-2
-  blocks carry `exposure` and `skipped`, plus `vs_single` (switch) or
-  `restate` (class B). Every export row gains `follow_up_kind` (None on turn
-  1), `switch_id`, `history_over_cap`, `citation_list_cut`,
-  `restate_declined`, `gold_n`, `gold_found_n` and `gold_split` (counts
-  only; None where they do not apply). Params gain
-  `follow_up`, `prior_cap`, `restate_follow_ups_sha256`,
-  `switch_pairs_sha256` and `switch_pairs_n`.
-- **Exit code.** The rule is unchanged: 1 when any row of any turn or kind
-  fails or errors. Class-B rows fail whenever a gold string is not restated,
-  so with `--follow-up` an exit of 1 is expected. It is not the arm signal.
+- Results stand in `metrics.by_turn["1"|"2"][kind]` (no kind level without `--follow-up`); the other
+  metric blocks cover the first turn only. Read `n` and `skipped` beside every rate: which `restate` and `summary` rows exist depends on
+  the first turn.
+- The evidence fields of the second turn come from what the agent packed for it, not from a search
+  for the follow-up text.
+- `--prior-cap` declares the deployed `CHAT_MAX_PRIOR_TURN_CHARS` (200 to 200000, default 60000). It
+  must be the real value: the report uses it to say whether a gold string lay before or after the cut.
+- Exit 1 is normal here: every gold string that is not restated fails its row.
 
 <a id="site-ablation-arms"></a>
-**Ablation arms (one visit).** The arms run on the candidate build, after
-the B sessions or on a quiet day. The baseline is the release's defaults
-(nothing below set in `airgap.env`). Each arm switches one feature off with
-one `airgap.env` line and a redeploy; the previous arm's line is removed
-first. Every arm uses the run function above (temperature 0, `--coverage`)
-with the same sample flags:
+#### Ablation arms
+
+Each arm switches one feature off on the candidate build, after the B sessions, and shows what that
+feature is worth at this site. For each arm: remove the line of the arm before, set its own in
+`airgap.env`, run `sh scripts/tools/run-task.sh airgap:deploy`, wait for the rollout, check the value
+with `show`, then run. End with no line set.
 
 ```sh
-show() {  # the deployed value of one agent setting (empty = unset, the default)
+show() {  # the deployed value of one agent setting (empty = the default)
   oc -n "$NS" get deploy rag-agent -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$1\")].value}"; echo
 }
-vals() { for v in CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_MAX_PRIOR_TURN_CHARS LLM_TOKEN_COUNT_SOURCE; do show $v; done; }
-vals   # all empty: the defaults (anchoring on, 60000, auto)
-run H-baseline chat --all --repeats 2 --turns 2 --follow-up all --arm baseline
-# airgap.env: CHAT_FOLLOWUP_ANCHOR_ENABLED=false; `sh scripts/tools/run-task.sh airgap:deploy`;
-# wait for the rollout; vals, then:
-run H-anchor-off chat --all --repeats 2 --turns 2 --follow-up all --arm anchor-off
-# remove it; CHAT_MAX_PRIOR_TURN_CHARS=1000; deploy; vals:
-run H-history1000 chat --all --repeats 2 --turns 2 --follow-up all --arm history1000 \
-  --prior-cap 1000
-# remove it; LLM_TOKEN_COUNT_SOURCE=tokenize; deploy; vals:
-run K-count-tokenize answer --all --repeats 2
-run K-count-tokenize chat --all --repeats 2
-# remove it; ANSWER_HIT_LIMIT=8 and RETRIEVE_MAX_CHUNKS_PER_DOC=3; deploy; vals and
-# show ANSWER_HIT_LIMIT; show RETRIEVE_MAX_CHUNKS_PER_DOC:
-run D-depth-8-3 answer --all --repeats 2 --hit-limit 8
-run D-depth-8-3 chat --all --repeats 2 --hit-limit 8
-# remove both; ANSWER_CODING_MODE_ENABLED=false; deploy; show ANSWER_CODING_MODE_ENABLED:
-run D-coding-off answer --all --repeats 2
-run D-coding-off chat --all --repeats 2
-# remove it and deploy: the site ends on the release defaults (show it: empty).
-# Effort arm only if step 0's --probe-args moved reasoning_tokens with the
-# effort: set the transport it named (LLM_EXTRA_BODY / LLM_EFFORT_TRANSPORT),
-# deploy, run the session flags single-turn as E-effort, remove it and deploy.
+S2='--all --repeats 2'; FU="$S2 --turns 2 --follow-up all"
 ```
 
-| Arm | `airgap.env` line | Compare with |
-|---|---|---|
-| `anchor-off` | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` | `H-baseline` |
-| `history1000` | `CHAT_MAX_PRIOR_TURN_CHARS=1000`, run with `--prior-cap 1000` | `H-baseline` |
-| `count-tokenize` | `LLM_TOKEN_COUNT_SOURCE=tokenize` | B2 (same flags, same build) |
-| `depth-8-3` | `ANSWER_HIT_LIMIT=8` and `RETRIEVE_MAX_CHUNKS_PER_DOC=3`, run with `--hit-limit 8` | B2 |
-| `coding-off` | `ANSWER_CODING_MODE_ENABLED=false` | B1/B2 ([coding mode](#site-coding-arm)) |
-| `select-off` | `ANSWER_SELECT_ENABLED=false` | a `select-on` run with the same flags ([candidate selection](#select-arm)) |
-| `expand-control` | `ANSWER_EXPAND_ENABLED=false` and `ANSWER_HIT_LIMIT=N+B` | an `expand-on` run with the same flags ([neighbour expansion](#expand-arm)) |
-| `effort` (only if step 0 shows the effort is honoured) | the transport `--probe-args` named | B2 |
+| Arm | `airgap.env` | Run | Compare with |
+|---|---|---|---|
+| baseline | nothing set | `run H-baseline chat $FU --arm baseline` | |
+| `anchor-off` | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` | `run H-anchor-off chat $FU --arm anchor-off` | `H-baseline` |
+| `history1000` | `CHAT_MAX_PRIOR_TURN_CHARS=1000` | `run H-history1000 chat $FU --arm history1000 --prior-cap 1000` | `H-baseline` |
+| `count-tokenize` | `LLM_TOKEN_COUNT_SOURCE=tokenize` | `run K-count-tokenize answer $S2`, then `chat` | B2 |
+| `depth-8-3` | `ANSWER_HIT_LIMIT=8`, `RETRIEVE_MAX_CHUNKS_PER_DOC=3` | `run D-depth-8-3 answer $S2 --hit-limit 8`, then `chat` | B2 |
+| `coding-off` | `ANSWER_CODING_MODE_ENABLED=false` | `run D-coding-off answer $S2`, then `chat` | B1, B2 |
+| `select-off` | `ANSWER_SELECT_ENABLED=false` | `run D-select-off answer $S2`, then `chat` | B2 |
+| `expand-control` | `ANSWER_EXPAND_ENABLED=false`, `ANSWER_HIT_LIMIT=32` | `run D-expand-control answer $S2 --hit-limit 32`, then `chat` | B2 |
+| `effort` | what `--probe-args` named: `LLM_EXTRA_BODY` or `LLM_EFFORT_TRANSPORT` | `run E-effort answer $S2`, then `chat` | B2 |
 
-- `--prior-cap` must equal the deployed cut: omit it on every arm but
-  `history1000` (the default is the agent default, 60000), and never pass a
-  value that differs from the deployed one.
-- `count-tokenize` changes only where `/tokenize` is not served (step 0's
-  `--probe-count`); where it is served, `auto` already counts with it and the
-  arm can be skipped. It acts on single-turn answers, so it runs the session
-  flags, not the follow-up flags. Compare `verification_state`,
-  `finish_reason` and the budget fields with B2.
-- `depth-8-3` switches the retrieval depth back to 8 hits and 3
-  chunks per manual; it runs the session flags, single-turn
-  ([depth arm](#site-depth-arm)).
-- Condensation is not an arm: `CHAT_CONDENSE_ENABLED` is retired, and any
-  non-empty value is refused at validate and deploy.
-- On f117160c the `LLM_MAX_MODEL_LEN` default is 32768 (the candidate's is
-  262144). Record the deployed value in step 0; it must not exceed the served
-  window.
+A follow-up arm asks one opener and up to four follow-ups per row. Time the baseline on
+`--subset 24`; if `--all --repeats 2` does not fit every arm, use `--subset 24 --repeats 3` for all.
+First check that `params.sample.ids_sha256`, `follow_ups_sha256`, `restate_follow_ups_sha256`,
+`switch_pairs_sha256` and `pipe_sha256` are equal in all follow-up exports, then read each kind on its
+own signal:
 
-Cost: per answer row with expected docs, an arm asks one opener and up to
-four follow-ups. Class-B follow-ups go only to passed openers with gold
-strings. Time the baseline arm on `--subset 24` first. If `--all
---repeats 2` does not fit every arm, run every arm with the same
-`--subset 24 --repeats 3`.
-
-Reading the arms. First check that `params.sample.ids_sha256`,
-`follow_ups_sha256`, `restate_follow_ups_sha256`, `switch_pairs_sha256` and
-`pipe_sha256` are equal across the follow-up exports, and that `prior_cap`
-differs only in `history1000`. Then compare each kind on its own signal:
-
-- `anaphoric`: `by_turn["2"]["anaphoric"]`: `evidence_gold_hit_rate` and
-  `vs_opener`.
-- `switch`: `vs_single`: `lost` against `gained` for pass and evidence.
-  Gains on anaphoric that come with more switch losses are a trade.
-- `restate`/`summary`: `pass_rate`, `restate.declines` and
-  `restate.gold_split` (`after_cut` found should move only with a smaller
-  cap).
-- `exposure.over_cap_share` and `citation_list_cut_share` per arm.
-- `timing` p50 per turn and kind is the arm's cost on this host
-  (hardware-dependent; never the deciding signal).
-
-A difference inside either arm's own repeat range is noise. The export's
-`repeats` blocks give that range for the evidence hit, pass rate and
-citation recall only; for `vs_single`, `restate.declines` and `gold_split`,
-recount each repeat from the export rows (`repeat`, `follow_up_kind`,
-`switch_id`, `verdict`, `evidence_gold_hit`, `gold_split`). Only the four
-`*.export.json` files leave the gap (review each as above); the stderr log,
-`--out` and `--summary` hold questions, follow-ups and answers and stay. Any
-default change after the comparison is a separate maintainer decision.
+- `anaphoric`: `evidence_gold_hit_rate` and `vs_opener`.
+- `switch`: `vs_single` compares the question with the same one asked alone. More `lost` than `gained`
+  is harm from the history, also when `anaphoric` gains.
+- `restate`, `summary`: `pass_rate`, `restate.declines`, `restate.gold_split` and `exposure`.
+- `count-tokenize`: `verification_state`, `finish_reason` and the prompt counts.
+- `timing` is the arm's cost and never decides.
 
 <a id="select-arm"></a>
-**Candidate-selection arm (`select-on` vs `select-off`).**
-[Candidate selection](agent.md#candidate-selection) is on by default,
-with the operator key `ANSWER_SELECT_ENABLED`, so the arm runs at a
-site: the release default is `select-on`, and `select-off` is one
-`airgap.env` line. `ANSWER_SELECT_CANDIDATES` is a measured
-[site tunable](deploy.md#site-tunables) (default 40); on the stand-in lane it is
-set in the agent's environment, and that lane's result is relative to its model. Neighbour
-expansion stays at its deployed value in both arms.
+**Candidate selection** ([what it does](agent.md#candidate-selection)). Both sides pack the same number
+of excerpts, so the arm shows what the choice is worth, not the depth.
 
-| Arm | Agent environment | Compare with |
-|---|---|---|
-| `select-on` (release default) | `ANSWER_HIT_LIMIT=N` (`ANSWER_SELECT_CANDIDATES=40`, the default) | `select-off` |
-| `select-off` (control) | `ANSWER_SELECT_ENABLED=false`, `ANSWER_HIT_LIMIT=N` | n/a |
-
-- Run both with `--stream` (the buffered `/v1/answer` body carries no hits,
-  so `final_hits` is null there).
-- Before reading results, confirm from the stand-in's traces that most
-  non-identifier rows carry `rag.select_mode=selected`. Eval rows carry no
-  selection label, and the selection prompt is not budgeted (about 1,000
-  characters per candidate): on a window too small for it every row is a
-  `fallback` and the arm measures nothing. Lower `ANSWER_SELECT_CANDIDATES`
-  until the list fits (at a site, with the key of the same name).
-- Both arms pack the same number of excerpts (`N`, run with `--hit-limit N`),
-  so the difference is which candidates are packed, not how many. Raising
-  `ANSWER_HIT_LIMIT` instead is a different arm ([depth](#site-depth-arm)).
-- Same rows, flags, build and `--repeats` in both arms; restart the agent
-  between them and record the two values.
-- Read `final_hits` and `supplied_evidence_meta` (they are the selection):
-  `evidence_gold_hit_rate`, then pass rate and citation precision/recall per
-  class. The sibling `/v1/search` fields (`gold_retrieved`, `hit_doc_ids`)
-  are the unselected pool at depth `N` in both arms and do not move.
-- Cost: one extra lowest-effort model call per selected row; compare `timing`
-  p50 as cost, never as the deciding signal.
-- Identifier rows bypass the stage (unless `ANSWER_SELECT_IDENTIFIERS_ENABLED` is on), so they should not move; a difference
-  there inside the repeat range is noise. An anchored follow-up row whose
-  antecedent names an identifier is not bypassed: its antecedent leg's head
-  is pinned and the model picks the remaining hits.
-- The wider retrieval's head can differ from the narrow retrieval's hits,
-  because the fuse cut depends on the limit: a `select-on` row that falls
-  back is not always the `select-off` row.
-- Read `rag.select_pinned` and the selected share from traces before
-  interpreting follow-up rows.
+- First check in the traces that most rows without an identifier carry
+  `rag.select_mode=selected`. If they carry `fallback`, the candidate list may not fit the model's
+  window: lower `ANSWER_SELECT_CANDIDATES` and start again.
+- Read pass rate and citation precision and recall per class. The reports keep the packed documents in
+  `supplied_evidence_meta` (compare with `expected_doc_ids`) and the chosen hits in `final_hits`;
+  `gold_retrieved` and `hit_doc_ids` come from a separate search and do not move.
+- Rows that name an identifier bypass the stage by default and should not move.
 
 <a id="expand-arm"></a>
-**Neighbour-expansion arm (`expand-on` vs `expand-control`).**
-[Neighbour expansion](agent.md#neighbour-expansion) is on by default,
-with the operator key `ANSWER_EXPAND_ENABLED`, so the arm runs at a
-site: the release default is `expand-on`. `ANSWER_EXPAND_BUDGET` and
-`ANSWER_EXPAND_PER_HIT` are measured [site tunables](deploy.md#site-tunables)
-(defaults 16 and 4), so `B` is the deployed budget. Candidate selection stays at its deployed value in both arms.
+**Neighbour expansion** ([what it does](agent.md#neighbour-expansion)). The control packs as many chunks
+by plain depth (`ANSWER_HIT_LIMIT` plus `ANSWER_EXPAND_BUDGET`, at most 100), so the arm shows which
+chunks are worth the extra places.
 
-| Arm | Agent environment | Compare with |
-|---|---|---|
-| `expand-on` (release default) | `ANSWER_HIT_LIMIT=N`, `ANSWER_EXPAND_BUDGET=B` (default 16; `ANSWER_EXPAND_PER_HIT` at its default 4) | `expand-control` |
-| `expand-control` | `ANSWER_EXPAND_ENABLED=false`, `ANSWER_HIT_LIMIT=N+B` (at most 100) | n/a |
-
-- The control packs the same number of chunks by plain retrieval depth, so
-  the difference is which chunks fill the extra slots, not how many. With
-  the defaults that is `N=16`, `B=16` against `ANSWER_HIT_LIMIT=32`.
-- The eval joins on neighbours only where the response shows them:
-  a streamed `/v1/answer` or `/v1/chat` row whose `hits` include a hit
-  with `neighbour_of`. On such a row `hit_doc_ids` and `gold_retrieved`
-  read those hits (prompt label `[n]` is hit `n`, so
-  `inferred_index_off_gold` stays positional), and citation
-  precision/recall join on the packed `supplied_evidence`, else those hits:
-  a bare citation maps to every packed excerpt carrying its line (same-page
-  neighbours repeat it), a `[n]` prefix to slot `n`. Every other row
-  (expansion off, on with nothing appended, the buffered body, which has no
-  `hits`, and `--image-arm`) keeps the sibling `/v1/search` join.
-- Harness L2/L4 run on this arm. With
-  `answer_expand_enabled` on, `run_l2` requests the streamed `/v1/answer`
-  and reads its `final`; off, it sends the buffered request and produces
-  the row it always did. The buffered body has no `hits`. L2 is stricter than the answer eval
-  above and decides each citation on its own. A citation found in the
-  sibling `/v1/search` pool joins there as before. One outside the pool is
-  grounded only when the `final` records that expansion added it: a
-  `supplied_evidence` entry carries its line, the response hit at that
-  entry's `index` carries the same line and `doc_id` and a `neighbour_of`,
-  and `neighbour_of` is the `chunk_id` of a retrieved hit (no
-  `neighbour_of` key) of the same `doc_id` in that response
-  (`judging.expansion_citation_excerpts`). The row lists such citations in
-  `expansion_citations`, and the faithfulness judge reads the text those
-  excerpts supplied to the prompt. Any other citation outside the pool
-  (a retrieved hit the pool lacks, a neighbour whose parent is missing,
-  another document's, or itself a neighbour) is unmapped and fails the row
-  with no judge call, as with expansion off.
-- A cite line is decided as a whole and fails closed.
-  Two chunks of one page share a line, and the agent returns bare lines,
-  so a line cannot say which chunk was cited. It is expansion-grounded
-  only when every response hit and every supplied excerpt carrying it is
-  an added neighbour by the rule above or a chunk the pool holds (by
-  `chunk_id`). When a retrieved hit the pool lacks shares the line with an
-  added neighbour (a hit selection picked from below `answer_hit_limit`),
-  the row fails as it
-  does with expansion off. A `[n]` prefix grounds only the
-  added excerpt in slot `n`; it never falls back to the line.
-- A same-page neighbour repeats its parent's line, so that citation is
-  grounded by the parent in the pool; the judge then reads the parent's
-  pool text and every added excerpt carrying the line
-  (`judge_evidence.expanded_cited_passages`). A pooled chunk that
-  expansion adds again (selection dropped it, a neighbour walk returned
-  it) is read once, as the pool hit.
-  On a row with a neighbour hit, `hit_doc_ids` and `gold_retrieved` read
-  the response's hits, as in the answer eval. L2 runs in-process, where the
-  client buffers the stream, so `client_first_token_ms` and `decode_tps`
-  stay null. A streamed row carries `ttft_ms` and no `llm_ms`; a buffered
-  row the reverse.
-- On this arm the answer request runs under the agent's client-visible
-  `chat_stream` row of the [HTTP and model fallback
-  contract](agent.md#http-model-contract), not the buffered one: one
-  non-streaming second ask is allowed on an empty `stop` or a pre-output
-  stream failure (after an error frame, one more stream first), and `answer_timeout_s` bounds each model read (a stall),
-  not the whole generation as it does for a buffered answer. The
-  2026-09-11 L4 reference was recorded on buffered requests.
-- Pool depth: L2's sibling pool asks for `answer_hit_limit` hits (16 by
-  default) with expansion on or off, so a cited retrieved hit ranked 9 to
-  16 is in the pool and grounds. Records without `pool_depth` (references:
-  `_meta.pool_depth`) used a fixed 8, so comparing with them crosses a pool-depth change. With candidate
-  selection on (the default), the answer's hits are picked from
-  `answer_select_candidates` (40) retrieved candidates, so a cited hit
-  ranked below `answer_hit_limit` is still outside the pool and fails its
-  row. `evals/harness-l4-thresholds.json` (2026-09-11) and the L3
-  baselines were recorded with selection and expansion off; the L4 tier
-  check compares venue, embed mode and reasoning model only, so it does not
-  refuse that reference on a defaults-on run. Until
-  `eval:harness:l4-record` and `eval:harness:l3-baseline` are re-run under
-  the shipped defaults (dedicated PR, maintainer approval), read an L4
-  verdict against it as a comparison with the stages-off build.
-- Run `expand-on` with `--stream` and `--hit-limit N` (the sibling pool depth) and
-  the control with `--stream` and `--hit-limit N+B`.
-- Before reading results, confirm from the stand-in's traces that rows carry
-  `rag.expand_mode=expanded` with `rag.expand_added` near `B`; a row with
-  fewer added packed fewer chunks than its control row. `rag.expand_stopped`
-  counts the directions the order rules refused, and on identifier rows
-  `rag.expand_identifier_skipped` the neighbours the
-  [identifier rule](agent.md#neighbour-expansion) left out.
-- A 32,768-token window may cut the tail of 32 chunks (neighbours first in
-  `expand-on`, the lowest-ranked hits in the control): check
-  `evidence_omitted` in both arms before comparing.
-- Cost: one identity read and up to `N` scrolls per row, no model call.
+- In the traces, `rag.expand_mode=expanded` rows should show `rag.expand_added` near the budget;
+  fewer added chunks make the row smaller than its control.
+- Compare `evidence_omitted` on both sides: a small window cuts the tail, which is the neighbours on
+  one side and the lowest hits on the other.
 
 <a id="site-depth-arm"></a>
-**Retrieval depth arm (`depth-8-3`).** Not the Pipe's answer
-depths (reasoning effort). The release retrieves 16 hits
-per answer and keeps up to 5 chunks per manual; the arm switches both back
-to 8 and 3 together, single-turn on both endpoints, against B2 (the same
-build at its defaults, no `--hit-limit`: the eval's default is the agent
-default, 16):
-
-- `ANSWER_HIT_LIMIT=16` (default): twice the earlier depth. At the 262144
-  default window the packed evidence does not bind; on a site whose served
-  window is smaller and set in `LLM_MAX_MODEL_LEN`, a 32768 window leaves a
-  packing budget of about 21,100 tokens after the fixed preamble, so a
-  denser server count trims the tail excerpt (recorded as omitted).
-  Scaling the stand-in's 8-hit p95 of about 7,600 prompt tokens gives about
-  15,000 at 16 (static estimate; read `prompt_tokens` p95 from B2).
-- `RETRIEVE_MAX_CHUNKS_PER_DOC=5` (default; `/v1/search` included): the
-  section gap is within the gold manual, and the per-manual cap is what held
-  its further sections out. In a replay of the recorded stand-in pools (17
-  section rows, RRF only), a gold section reached the top 8 in 8 rows at 3,
-  9 at 4 and 10 at 5 or 6, and depth alone (16 at 3) added one row, at rank
-  13. On the dev set, document-level recall@5 moved from 113 to 111 of 117
-  at 5; recall@8 stayed at 114.
-- `--hit-limit 8` on the arm keeps the sibling pool as deep as the arm's
-  answer; B2 runs without it.
-- The supplied-evidence text total scales with the hit limit
-  (`max(48000, 6000 x answer_hit_limit)`, 96000 at 16), so a cited source
-  keeps its text in the Open WebUI Pipe at the default depth
-  ([bounds](agent.md#supplied-excerpts)).
-
-Compare `D-depth-8-3` with B2 per endpoint: `gold_retrieved` rate, citation
-recall, pass rate by class, refusals (abstentions and
-`insufficient_evidence` on answer rows), `prompt_tokens` and `elapsed_ms`
-p50/p95, and `supplied_n`/`supplied_doc_n`. A gain inside either side's
-repeat range is noise. If depth hurts, the site keeps the two lines in
-`airgap.env`; changing the code default back is a separate maintainer
-decision.
-
-The earlier two-arm condense comparison (`--arm condense-off`/`condense-on`
-without `--follow-up`) remains valid. Its exports keep the anaphoric-only
-shape.
+**Retrieval depth** (`depth-8-3`; not the reasoning depth of the chat menu). Compare per endpoint:
+`gold_retrieved`, citation recall, pass rate by class, refusals, `prompt_tokens` and `elapsed_ms` (p50
+and p95), `supplied_n` and `supplied_doc_n`. The default of 5 chunks per manual exists because the
+missing section was mostly in the right manual, held back by the limit of 3.
 
 <a id="site-coding-arm"></a>
-**Gold strings and code fences across builds.** The gold-string checks
-(`gold_must_contain`, `gold_must_not_contain`, `must_cite_identifier`, and
-the class-B restate check) read the answer plus the extracted `script`,
-so a gold string inside a `c`,
-`hlasm`, `asm`, `metalc`, `assembler` or `clist` fence scores the same on
-f117160c, which leaves it in the answer, and on the candidate, which moves
-it into `script`; on `/v1/chat` both come from the evaluator's own parse of
-the stream. The structural checks read the answer only, and the export is
-unchanged.
-
-**Coding mode.** Every report and export carries
-`metrics.coding`: the rows whose question the agent's own classifier
-(`is_coding_request`) marks as a coding request, derived on the evaluator side
-from the question, so the old build, the candidate and the arm below count the
-same rows (a Hebrew request the agent reads as coding under
-`QUERY_HEBREW_MARKERS_ENABLED` is not counted). It holds counts only: `n`, `judged`, `pass`, `answer_n`,
-`false_refusals` and `false_refusal_rate` (same rule as the top-level false
-refusals; denominator `answer_n`), `zero_hits` and `by_verification_state`.
-The pinned `evals/golden.jsonl` has two such rows (SYN-30, SYN-35), too few to
-read: the coding refusal rate needs 10–20 coding questions (JCL, REXX, HLASM,
-Metal C) written by the team for the graded eval; golden.jsonl is
-not edited for this.
-
-- `coding-off`: the fifth ablation arm above, one single-turn session on
-  the candidate build. `show ANSWER_CODING_MODE_ENABLED` (empty means unset,
-  the on default) before, `false` during the arm, empty after it. It runs
-  the same `run` lines as B1 (both endpoints, `--all --repeats 2`, or the
-  session's agreed subset), labelled `D-coding-off`. Compare `metrics.coding` and `by_class.syntax`
-  against B1/B2 under the decision rule below; the rest of the metrics must
-  not move beyond B1 against B2, because with coding mode off only coding
-  requests change. Watch `metrics.coding.by_verification_state` for
-  `generation_incomplete`: a coding answer (code, guidance, checklist) has the
-  same output reserve as any complex answer, so truncation is the first
-  cost to look for. The fence handling (`SCRIPT_LANGS`) is not part of the
-  setting: `false` restores the prompts and the complexity, not the parse. The old build (A sessions) predates the setting and is
-  already the coding-off prompt with the old fence handling.
+**Coding mode.** `metrics.coding` counts the rows that the agent's own rule takes for coding requests,
+so all builds count the same rows. `evals/golden.jsonl` has two (SYN-30, SYN-35), too few to read:
+write 10 to 20 questions of your own (JCL, REXX, HLASM, Metal C). Compare `metrics.coding` and
+`by_class.syntax`; nothing else may move. Watch `generation_incomplete`: truncation is the first cost.
+Gold strings are searched in the answer and in `script`, so moving code between them changes no score.
 
 <a id="site-spl-arm"></a>
-**SPL mode.** Every report and export carries `metrics.spl`
-(appended after `metrics.coding` so no earlier key moves): the rows whose
-question the agent's own classifier (`is_spl_request`) marks as an SPL request
-or pasted Splunk results, derived on the evaluator side from the question, with
-the same text-free count shape as `metrics.coding` (`n`, `judged`, `pass`,
-`answer_n`, `false_refusals`, `false_refusal_rate`, `zero_hits`,
-`by_verification_state`). The pinned `evals/golden.jsonl` has zero SPL rows and
-is not edited for this: measuring SPL authoring and interpretation uses
-team-authored SPL rows in the site graded eval, comparing default
-off against an `ANSWER_SPL_MODE_ENABLED=true` arm on the same build. Because
-`judge()` reads both `answer` and `script` for gold strings, `spl` fences moved
-into `script` score identically across builds.
+**SPL mode** is off by default. `metrics.spl` has the same form for SPL questions; `evals/golden.jsonl`
+has none. Use questions of your own, against an arm with `ANSWER_SPL_MODE_ENABLED=true`.
 
-**Decision rule.** The [protocol above](#measurement-protocol)
-applies: decide on the hardware-independent group only, and a difference
-smaller than the range either arm shows across its own repeats is noise. At a
-site, a change is also claimed only when B differs from A by more than A1
-differs from A2. Classes with 10 rows or fewer (table, negative, the abstain
-rows) are read in aggregate only. The paired per-row comparison runs on the
-connected side from the exports and is not part of this tool.
+**Decision.** Use the hardware-independent values of the
+[measurement protocol](#measurement-protocol) only. A difference smaller than the range between the
+repeats of either arm is noise, and B differs from A only when it does so by more than A1 differs from
+A2. Read classes of 10 rows or fewer (table, version, negative, abstain) only together.
 
 <a id="scheduled-evaluation-at-a-site"></a>
 ### Scheduled evaluation at a site
