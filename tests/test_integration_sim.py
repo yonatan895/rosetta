@@ -971,6 +971,27 @@ def _seed_page_worker_pair(client, name, points, controls):
             payload={"doc_id": f"d{i % 5}", "text": f"chunk {i}"}) for i in range(count)])
 
 
+def test_the_question_before_the_peers_copy_changes_nothing_on_the_pinned_server(qdrant_url):
+    """The server copies its shard from its own address, refuses it for the checksum in the words
+    the ingest looks for, and keeps its points; a source it does not reach is answered otherwise."""
+    from qdrant_client import QdrantClient
+
+    from rosetta.ingest.server_copy import NO_CHECKSUM, Peer, _recover
+
+    name = f"sim-question-{uuid.uuid4().hex[:8]}"
+    client = QdrantClient(url=qdrant_url, timeout=60)
+    own = os.environ.get("QDRANT_SIM_URL") or "http://localhost:6333"  # its address in its container
+    try:
+        _seed_page_worker_pair(client, name, 40, 2)
+        before = client.scroll(name, limit=100, with_payload=True, with_vectors=True)
+        for source, shown in ((own, {(own, 0)}), ("http://localhost:9", set())):
+            assert _recover([Peer(source, client, client)], name, name, {(source, 0)}, None, NO_CHECKSUM) == shown
+        assert client.scroll(name, limit=100, with_payload=True, with_vectors=True) == before and len(before[0]) == 40
+    finally:
+        for collection in (name, f"{name}__completions"):
+            client.delete_collection(collection)
+
+
 def test_seal_readers_give_the_serial_seal_on_real_server(qdrant_url):
     """INGEST_SEAL_READERS over 1 reads the pages in worker processes: the same stored content
     gives the same seal, data and control halves, the receipt point still excluded. The pinned

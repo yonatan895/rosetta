@@ -1072,12 +1072,14 @@ TUNABLES: tuple[Tunable, ...] = (
     # The staging data copy made by the Qdrant peers themselves (docs/ingest.md#server-side-copy).
     Tunable("INGEST_COPY_SERVER_SIDE", "bool", False, ("ingest",), "operational",
             "The staging data copy of a publish run against a live generation is made by the Qdrant "
-            "peers: each peer recovers each staging shard from its own stream of the live shard "
+            "peers: each peer recovers each staging shard from one peer's stream of the live shard "
             "(the ingest writer key travels in the body of each recover request), and the copy is "
             "proven on every peer before staging is used. Only with two or more peers in "
-            "QDRANT_PEER_URLS over plain HTTP that each hold every shard, and a staging configured "
-            "as the live generation; anything else is copied through the points API, as before, "
-            "with one log line naming the reason. A run stopped during the copy leaves a mark in "
+            "QDRANT_PEER_URLS over plain HTTP that each hold every shard and show beforehand, in a "
+            "request that changes nothing, that they can fetch a shard from each other, and a "
+            "staging configured as the live generation; anything else, and a run that retires "
+            "documents, is copied through the points API, as before, with one log line naming the "
+            "reason. A run stopped during the copy leaves a mark in "
             "the publish state file: the next run, whatever this key says then, repeats the copy "
             "and proves it before it goes on, and after three failed attempts stops, deleting "
             "nothing; false copies through the points API, as before "

@@ -12,7 +12,6 @@ import pickle
 import re
 import shutil
 import threading
-import zlib
 from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -6377,6 +6376,14 @@ def test_after_an_interrupted_copy_a_moved_alias_still_refuses_and_the_manual_cl
 _WRITER_KEY = "writer-key-never-logged"
 
 
+def _refusal(status, text):
+    """An error answer as the client raises it."""
+    import httpx
+    from qdrant_client.http.exceptions import UnexpectedResponse
+
+    return UnexpectedResponse(status, "refused", json.dumps({"status": {"error": text}}).encode(), httpx.Headers())
+
+
 class _CopyPeer(_PlacementFake):
     """One of the three peers of a _CopyCluster: its own cluster view, its own reads, its recover."""
 
@@ -6405,8 +6412,10 @@ class _CopyPeer(_PlacementFake):
         return [SimpleNamespace(id=i) for i in ids[start:start + limit]], (
             str(start + limit) if start + limit < len(ids) else None)
 
-    def recover_shard_snapshot(self, collection_name, shard_id, location, *, api_key=None, priority=None,
-                               wait=True):
+    def recover_shard_snapshot(self, collection_name, shard_id, location, *, api_key=None, checksum=None,
+                               priority=None, wait=True):
+        if checksum is not None:
+            return self.cluster.ask(self.index, collection_name, shard_id, location, api_key, checksum)
         return self.cluster.recover(self.index, collection_name, shard_id, location, api_key, priority, wait)
 
 
@@ -6414,11 +6423,15 @@ class _CopyCluster:
     """Three peers in front of a PublishFake (the entry URL's store). A peer's replica of a shard
     is what the store holds for it, except in a collection no alias serves (a staging): there a
     peer holds only what it recovered, so a replica can be Active and empty while the entry store
-    reads whole. `fault(peer, shard)` decides one recover call: None, "kill" (the Job dies in the
+    reads whole. `other_text` is the text one peer's replica of live holds for a point instead of the
+    store's, and what a peer recovers is what the peer in the address holds (`texts`, and the
+    entry store). `fault(peer, shard)` decides one recover call: None, "kill" (the Job dies in the
     call), "error" (unanswered), "empty" (answered, the replica empty, and a read through that
-    peer served by another replica) or "other_ids" (answered, as many points, one under another id)."""
+    peer served by another replica) or "other_ids" (answered, as many points, one under another id).
+    `answer(peer)` decides how a peer answers a recover with a checksum: by default it has fetched the
+    stream and refuses it, as the pinned server does."""
 
-    SHARDS = 2
+    SHARDS = 4
 
     def __init__(self, fake, state_path):
         self.fake, self.state_path = fake, state_path
@@ -6427,22 +6440,27 @@ class _CopyCluster:
         self.peers = [_CopyPeer(self, i) for i in range(3)]
         self.recovered: dict[tuple, list[str]] = {}
         self.missing: set[tuple] = set()  # (peer, collection, shard) with no local replica
+        self.lost: set[tuple[int, str]] = set()  # (peer, point id) its replica of live does not hold
         self.read_elsewhere: set[tuple] = set()  # (peer, collection, shard) read from another replica
         self.reshape_staging = False  # a staging the create calls made differently from live
         self.calls: list[tuple] = []
         self.at_control_create: list[tuple] = []  # (mark, data upserts so far) per staging control create
         self.fault = lambda peer, shard: None
+        self.other_text: dict[tuple[int, str], str] = {}  # (peer, point id) -> text
+        self.texts: dict[tuple, dict[str, str]] = {}  # (peer, collection, shard) -> text by point id
+        self.asked: list[tuple] = []
+        self.answer = lambda peer: _refusal(400, "Snapshot checksum mismatch: expected 0, got 1")
         self.lock = threading.Lock()
 
     def shard_of(self, point_id) -> int:
-        return zlib.crc32(str(point_id).encode()) % self.SHARDS
+        return int(str(point_id)[-2:], 16) % self.SHARDS
 
     def stored(self, collection, shard):
         return [p for p in self.fake.collections[collection] if self.shard_of(p.id) == shard]
 
     def replica(self, peer, collection, shard) -> list[str]:
         if collection in self.fake.aliases.values():
-            return [str(p.id) for p in self.stored(collection, shard)]
+            return [str(p.id) for p in self.stored(collection, shard) if (peer, str(p.id)) not in self.lost]
         if collection not in self.fake.collections:
             raise LookupError(collection)  # as the server refuses a collection it does not hold
         return self.recovered.get((peer, collection, shard), [])
@@ -6461,7 +6479,13 @@ class _CopyCluster:
                 raise KeyboardInterrupt
             if fault == "error":
                 raise ConnectionError("synthetic upstream text")
-            source = self.stored(location.split("/collections/")[1].split("/")[0], shard)
+            origin, path = location.split("/collections/")
+            source = [copy.deepcopy(p) for p in self.stored(path.split("/")[0], shard)]
+            for point in source:
+                held = self.other_text.get((self.endpoints.index(origin), str(point.id)))
+                if held is not None:
+                    point.payload["text"] = held
+            self.texts[(peer, collection, shard)] = {str(p.id): p.payload["text"] for p in source}
             ids = [str(p.id) for p in source]
             assert ids, "every shard of the fixture holds points"
             self.recovered[(peer, collection, shard)] = {
@@ -6470,8 +6494,17 @@ class _CopyCluster:
             if fault is None:
                 self.fake.collections[collection] = [
                     p for p in self.fake.collections[collection] if self.shard_of(p.id) != shard
-                ] + [copy.deepcopy(p) for p in source]
+                ] + source
             return True
+
+    def ask(self, peer, collection, shard, location, api_key, checksum):
+        self.asked.append((self.endpoints[peer], collection, shard, location, api_key, self.mark()))
+        assert len(checksum) == 64 and set(checksum) <= set("0123456789abcdef"), "the server refuses any other form unread"
+        assert not self.fake.collections[collection], "only a staging that holds nothing yet may be asked"
+        answer = self.answer(peer)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def pairs(self) -> list[tuple]:
         return [(call[0], call[2]) for call in self.calls]
@@ -6535,8 +6568,9 @@ def _copy_lines(err: str) -> tuple[list[dict], dict]:
 
 def test_the_server_side_copy_fills_staging_by_peer_recovers_and_publishes_what_the_points_copy_does(
         tmp_path, monkeypatch, capsys):
-    """With the key on, each peer is asked once per shard to recover the staging shard from its
-    own stream of the live shard (its own endpoint, priority no_sync, the writer key in the call),
+    """With the key on, each peer is asked once per shard to recover the staging shard from one
+    peer's stream of the live shard, the same for all peers and another for the next shard, no two
+    peers asking for the same shard in one step (priority no_sync, the writer key in the call),
     the state file carrying the mark at every call and no longer when the control copy starts;
     no data point is written through the entry client before that. The run publishes the content
     a key-off run publishes, and the writer key is in no log line."""
@@ -6547,25 +6581,35 @@ def test_the_server_side_copy_fills_staging_by_peer_recovers_and_publishes_what_
     err = capsys.readouterr().err
     gen2 = fake.aliases[ALIAS]
     assert sorted(cluster.calls) == [
-        (endpoint, gen2, shard, f"{endpoint}/collections/{gen1}/shards/{shard}/snapshot", _WRITER_KEY,
-         "no_sync", True, "started")
+        (endpoint, gen2, shard, f"{cluster.endpoints[shard % 3]}/collections/{gen1}/shards/{shard}/snapshot",
+         _WRITER_KEY, "no_sync", True, "started")
         for endpoint, shard in cluster.every_pair()]
+    turns = [[shard for peer, shard in cluster.pairs() if peer == endpoint] for endpoint in cluster.endpoints]
+    assert all(len(set(step)) == 3 for step in zip(*turns, strict=True)), (
+        "a peer streams one shard to one asker at a time: two that ask for the same one wait for each other")
+    assert sorted(cluster.asked) == [
+        (endpoint, gen2, shard, f"{cluster.endpoints[shard]}/collections/{gen2}/shards/{shard}/snapshot",
+         _WRITER_KEY, None)
+        for endpoint in cluster.endpoints for shard in range(3)
+    ], "each peer once per source, about the empty staging, before the mark"
     assert cluster.at_control_create == [(None, [])]
     assert _published_content(fake) == reference["content"]
     lines, stage = _copy_lines(err)
-    assert [(line["result"], line["calls"], line["resumed"]) for line in lines] == [("copied", 6, False)]
+    assert [(line["result"], line["calls"], line["resumed"]) for line in lines] == [("copied", 12, False)]
     assert (stage["mode"], stage["server_copy_fallbacks"], stage["server_copy_calls"], stage["points"]) == (
-        "cloned", 0, 6, len(fake.collections[gen1]))
+        "cloned", 0, 12, len(fake.collections[gen1]))
     assert _WRITER_KEY not in err
 
 
-@pytest.mark.parametrize("reason", ["peers", "scheme", "cluster", "layout", "config"])
+@pytest.mark.parametrize("reason", [
+    "peers", "scheme", "cluster", "layout", "layout: a point less", "layout: fewer shards than peers", "config"])
 def test_a_layout_the_server_side_copy_was_not_proven_on_is_copied_through_the_points_api(
         tmp_path, monkeypatch, capsys, reason):
     """One direct endpoint, an endpoint that is not plain HTTP, a peer that does not answer, a
-    peer without a replica of every live shard, or a staging created differently from live: no
-    recover call and no mark; one fallback line names the reason, the copy stage counts it, and
-    the points-API copy publishes the content a key-off run publishes."""
+    peer without a replica of every live shard or with a point less in one, fewer shards than peers
+    (some peers would wait for the same shard), or a staging created differently from live: no
+    recover call and no mark; one fallback line names the reason, the copy stage counts it, and the
+    points-API copy publishes the content a key-off run publishes."""
     fake, corpus, progress, reference, cluster = _copy_world(tmp_path, monkeypatch)
     if reason == "peers":
         del cluster.endpoints[1:]
@@ -6575,6 +6619,10 @@ def test_a_layout_the_server_side_copy_was_not_proven_on_is_copied_through_the_p
         cluster.peers[2]._status_error = ConnectionError("synthetic upstream text")
     elif reason == "layout":
         cluster.missing.add((2, fake.aliases[ALIAS], 1))
+    elif reason == "layout: a point less":
+        cluster.lost.add((2, str(cluster.stored(fake.aliases[ALIAS], 1)[0].id)))
+    elif reason == "layout: fewer shards than peers":
+        cluster.SHARDS = 2
     else:
         cluster.reshape_staging = True
     capsys.readouterr()
@@ -6582,10 +6630,72 @@ def test_a_layout_the_server_side_copy_was_not_proven_on_is_copied_through_the_p
     err = capsys.readouterr().err
     lines, stage = _copy_lines(err)
     assert cluster.calls == [] and [mark for mark, _ in cluster.at_control_create] == [None]
-    assert [(line["result"], line["reason"]) for line in lines] == [("fallback", reason)]
+    assert [(line["result"], line["reason"]) for line in lines] == [("fallback", reason.partition(":")[0])]
     assert (stage["mode"], stage["server_copy_fallbacks"]) == ("cloned", 1) and "server_copy_calls" not in stage
     assert _published_content(fake) == reference["content"]
     assert "synthetic" not in err
+
+
+@pytest.mark.parametrize("peer", [0, 2])
+def test_a_text_that_only_one_peers_live_replica_holds_is_not_served_after_the_server_side_copy(
+        tmp_path, monkeypatch, capsys, peer):
+    """Peer 0 feeds the shard of that point, peer 2 feeds none. After the refresh every peer holds
+    the same text for every point, and it is the published one: a wrong replica nobody fetched from
+    is gone, and one that everybody fetched from does not match live's seal, so nothing is carried."""
+    fake, corpus, progress, reference, cluster = _copy_world(tmp_path, monkeypatch)
+    wrong = str(cluster.stored(fake.aliases[ALIAS], 0)[0].id)
+    cluster.other_text[(peer, wrong)] = "another text"
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    lines, _stage = _copy_lines(capsys.readouterr().err)
+    assert [line["result"] for line in lines] == ["copied"]
+    staging = fake.aliases[ALIAS]
+    copied = [cluster.texts[(p, staging, 0)] for p in range(3)]
+    assert copied[0] == copied[1] == copied[2] and (copied[0][wrong] == "another text") is (peer == 0)
+    assert _published_content(fake)["data"] == reference["content"]["data"]
+
+
+@pytest.mark.parametrize(("answer", "logged"), [
+    (_refusal(500, "synthetic upstream text"), 500),
+    (_refusal(400, "synthetic upstream text: status - 401"), 400),
+    (TimeoutError("synthetic upstream text"), "TimeoutError"),
+    (True, True),
+])
+def test_when_a_peer_does_not_show_that_it_can_fetch_its_shard_the_points_api_copies(
+        tmp_path, monkeypatch, capsys, answer, logged):
+    """The last peer answers the question with anything but the refusal for the checksum: no
+    recover call and no mark, one line names the peer and its answer (never its text), and the
+    points-API copy publishes the content a key-off run publishes. The next run copies by peers."""
+    fake, corpus, progress, reference, cluster = _copy_world(tmp_path, monkeypatch)
+    good = cluster.answer
+    cluster.answer = lambda peer: answer if peer == 2 else good(peer)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    err = capsys.readouterr().err
+    lines, stage = _copy_lines(err)
+    assert cluster.calls == [] and [mark for mark, _ in cluster.at_control_create] == [None]
+    assert [(line["result"], line.get("peer"), line.get("answer"), line.get("reason")) for line in lines] == [
+        ("call_failed", cluster.endpoints[2], logged, None), ("fallback", None, None, "fetch")]
+    assert lines[0]["source"].startswith(cluster.endpoints[1])
+    assert (stage["mode"], stage["server_copy_fallbacks"]) == ("cloned", 1)
+    assert _published_content(fake) == reference["content"]
+    assert "synthetic" not in err and _WRITER_KEY not in err
+    cluster.answer = good
+    _build_doc_with_id(corpus, "doc_d", DOC_D)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert sorted(cluster.pairs()) == cluster.every_pair()
+
+
+def test_a_run_that_retires_a_document_copies_points_not_files(tmp_path, monkeypatch, capsys):
+    """Files would bring the retired text along: no peer is asked for anything."""
+    fake, corpus, progress, _reference, cluster = _copy_world(tmp_path, monkeypatch)
+    (corpus / "doc_a.pdf").unlink()
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A) == 0
+    lines, _stage = _copy_lines(capsys.readouterr().err)
+    assert [(line["result"], line["reason"]) for line in lines] == [("fallback", "retires")]
+    assert cluster.asked == [] and cluster.calls == []
+    assert DOC_A not in {(p.payload or {}).get("doc_id") for p in fake.collections[fake.aliases[ALIAS]]}
 
 
 @pytest.mark.parametrize(("rerun", "extra"), [
@@ -6650,7 +6760,7 @@ def test_a_server_side_copy_that_cannot_be_proven_fails_the_run_keeps_the_mark_a
     gen1 = fake.aliases[ALIAS]
     deleted: list[str] = []
     monkeypatch.setattr(fake, "delete_collection", deleted.append)
-    cluster.fault = lambda peer, shard: fault if (peer, shard) == (2, 1) else None
+    cluster.fault = lambda peer, shard: fault if (peer, shard) == (2, 3) else None  # the last call of peer 2
     for attempt in range(2):
         cluster.calls.clear()
         capsys.readouterr()
@@ -6659,7 +6769,7 @@ def test_a_server_side_copy_that_cannot_be_proven_fails_the_run_keeps_the_mark_a
         err = capsys.readouterr().err
         assert str(failed.value) == server_copy.FAILED and failed.value.__cause__ is None
         assert cluster.mark() == "started" and fake.aliases[ALIAS] == gen1 and deleted == []
-        assert cluster.pairs().count((cluster.endpoints[2], 1)) == 3
+        assert cluster.pairs().count((cluster.endpoints[2], 3)) == 3
         assert sorted(set(cluster.pairs())) == cluster.every_pair()
         lines, stage = _copy_lines(err)
         assert [(line["reason"], line["resumed"]) for line in lines if line["result"] == "failed"] == [
@@ -8792,9 +8902,9 @@ def test_with_the_server_side_copy_key_a_rebuild_over_other_rules_asks_no_peer_f
 def test_a_marked_server_side_copy_an_earlier_release_left_is_proven_then_rebuilt_like_a_clean_rebuild(
         tmp_path, monkeypatch):
     """An earlier release copied live's points before it re-embedded, here by the server-side
-    copy, and died in a recover call. This release's --reingest repeats and proves the marked
-    copy before it touches the staging, then publishes the content a rebuild that copied
-    nothing publishes."""
+    copy, and died in a recover call; it did so with fewer shards than peers too. This release's
+    --reingest repeats and proves the marked copy before it touches the staging, then publishes the
+    content a rebuild that copied nothing publishes."""
     from rosetta.ingest import publish
 
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
@@ -8810,6 +8920,7 @@ def test_a_marked_server_side_copy_an_earlier_release_left_is_proven_then_rebuil
     assert cluster.mark() == "started" and len(fake.collections[staging]) == len(fake.collections[gen_a])
     cluster.fault = lambda peer, shard: None
     cluster.calls.clear()
+    cluster.SHARDS = 2
 
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     assert sorted(cluster.pairs()) == cluster.every_pair()

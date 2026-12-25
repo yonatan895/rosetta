@@ -636,16 +636,26 @@ for every request of the ingest process and its page workers, not for the peers'
 the generations command.
 
 <a id="server-side-copy"></a>
-**`INGEST_COPY_SERVER_SIDE`** lets each peer fill its shards from its own stream of the serving
-shard (`PUT /collections/<new>/shards/<n>/snapshots/recover?wait=true`; `server_copy.py`).
+**`INGEST_COPY_SERVER_SIDE`** lets each peer fill its shards from a stream of the serving shard
+(`PUT /collections/<new>/shards/<n>/snapshots/recover?wait=true`; `server_copy.py`).
 
+- **One source per shard.** All peers take a shard from the same peer, and the next shard from
+  another. So the new copies are equal to each other, as after a copy through the points API, also
+  where one peer of the serving generation held something else.
 - **Proof before use.** A stopped request can leave a replica active and empty. So the copy counts
   only when each peer, asked itself, shows a healthy cluster of exactly the listed peers, every
   shard active, and the counts and ids of the serving generation.
 - **Only the proven layout:** at least two plain `http://` endpoints in `QDRANT_PEER_URLS`, every
-  peer with every shard, equal collection settings. Else the points API copies
+  peer with every shard and as many points in it as the others, equal collection settings, and at
+  least as many shards as peers: a peer streams a shard to one peer at a time, so with fewer some
+  would only wait. Else the points API copies
   (`action: server_copy`, `result: fallback`, `reason` `peers`, `scheme`, `cluster`, `layout` or
   `config`).
+- **The question before.** Each peer is asked to recover a shard of the new, still empty generation
+  from each source, with a checksum that no snapshot has. A peer that reaches the source fetches the
+  shard, refuses it for the checksum and changes nothing. After any other answer (`result:
+  call_failed`, `peer`, `source`, `answer`: a status or the name of an error) the points API copies
+  (`reason: fetch`).
 - **The mark.** Before the first request the state file gets `"server_copy": "started"`, and only a
   passed proof removes it. A run that finds it sends every request again, whatever the key says: the
   server finishes a request whose sender is gone, and only the answer to a later one shows that it
@@ -655,8 +665,9 @@ shard (`PUT /collections/<new>/shards/<n>/snapshots/recover?wait=true`; `server_
   So does every later run until the cause is gone or the build is given up
   ([how](deploy.md#server-side-copy)). An earlier release does not know the mark: finish or remove
   the build first.
-- **Deleted text comes along,** because files are copied. A build that must be free of retired text
-  is made without the key.
+- **Deleted text comes along,** because files are copied. A run that retires documents therefore
+  copies points (`reason: retires`); a build that must be free of text retired before is made without
+  the key.
 - The writer key travels in the request body, to the peer that already receives it, and is never
   logged.
 

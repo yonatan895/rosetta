@@ -3634,7 +3634,8 @@ def _build_and_cut_over(
             server_copied = server_copy.resume(client, settings, staging_settings, live, mark=mark_server_copy)
         elif settings.ingest_copy_server_side and not sealed and live is not None:
             server_cloned = server_copy.clone(client, settings, staging_settings, live, mark=mark_server_copy,
-                                              needed=rebuild.needed if rebuild is not None else None)
+                                              needed=rebuild.needed if rebuild is not None else None,
+                                              retires=bool(retire_plan))
         if settings.ingest_finish_interrupted_copy and resumed and not forced and not server_copied:
             # Only an unforced build's own recorded copy is finished in place: a forced build never
             # carries, and its staging may hold re-embedded points under live's ids.
