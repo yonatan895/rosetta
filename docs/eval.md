@@ -1884,7 +1884,7 @@ with the mode off: the module switches the mode on for its own process only.
   them from the planning replies.
 
   A tool with no rows cannot be listed: `TOOL_RESEARCH_QUALIFIED_TOOLS` (agent Settings and the
-  air-gap mapper's copy) names exactly the tools with rows, and the agent and the mapper refuse any
+  air-gap mapper) names exactly the tools with rows, and the agent and the mapper refuse any
   other.
 
 - **Oracles** are deterministic and judge structure only: the `observations` (target and
