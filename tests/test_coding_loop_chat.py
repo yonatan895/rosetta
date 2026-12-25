@@ -1,0 +1,473 @@
+"""A program that a model writes for a z/OS test system, from the chat to its runs (docs/agent.md#programs, ADR-0028).
+
+The agent, the connector with its worker and store, the call of the gateway and the FTP session are real. The system is the stand-in of
+test_coding_loop.py, whose programs are Python functions, and the gateway answers from a script."""
+
+from __future__ import annotations
+
+import contextlib
+import http.server
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx2
+import pytest
+
+from rosetta.agent import app as app_mod
+from rosetta.agent import job_orders, program_orders
+from rosetta.coding_loop import loop, proposal, texts
+from rosetta.coding_loop.agreement import AgreedTest, Agreement
+from rosetta.coding_loop.prompt import TESTS
+from rosetta.config import new_http_client
+from rosetta.ports import ChatMessage, TokenUsage
+from tests import test_chat_api as chat_api
+from tests.helpers_openwebui import docs_pipe
+from tests.test_chat_api import (  # noqa: F401  (fixtures)
+    _chat_payload,
+    _post_as,
+    _shown,
+    chat_client,
+    tools,
+    zos,
+)
+from tests.test_coding_loop import HELD, OTHERS, PREFIX, PROGRAMS, SHOWN, STATEMENT, Mainframe
+from tests.test_job_orders import Dying, Site, frames_of
+from tests.test_zos_jobs import BLOCK, Zos, connector, quick  # noqa: F401  (fixture)
+
+KEY = "sk-" + "k" * 20
+REQUEST = "Add the numbers in IN."
+MINE = "\n".join(proposal.write(Agreement("SYSA", REQUEST, (SHOWN, HELD), 6, 40, 8, 30)))
+CODE = Agreement("SYSA", REQUEST, (SHOWN, HELD), 6, 40, 8, 30).code
+DRAFT = "Here are the tests.\n```\n" + MINE.partition("tests:\n")[2] + "\n```"
+
+
+def asked(message, *before, systems=("SYST",)):
+    found = program_orders.order(message, [ChatMessage(role=role, content=text) for role, text in before], systems, "a" * 64)
+    return {key: value for key, value in found.request.items() if key != "owner"} if isinstance(found, job_orders.Call) else found
+
+
+@pytest.mark.parametrize("message, systems, means", [
+    (f"I agree to program `{CODE}` on syst.", ["SYST"], {"action": "program-agree", "id": CODE}),
+    (f"Agree {CODE.upper()}, please", ["SYST"], {"action": "program-agree", "id": CODE}),
+    ("status of all my programs on SYST", ["SYST", "SYSU"], {"action": "program-list"}),
+    ("result of that program", ["SYST"], {"action": "program-result"}),
+    (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
+    (f"```text\n{MINE}\n```", ["SYSA"], {"action": "program-propose", "text": f"\n{MINE.partition(chr(10))[2]}\n```"}),
+    (f"agree {CODE}", ["SYST", "SYSU"], f"name one, for example: `agree {CODE} on SYST`. You may use: SYST, SYSU."),
+    ("New program on SYSX: add the numbers", ["SYST"], "SYSX is not a system on which you may have programs written. You may on: SYST."),
+    ("new program on SYST", ["SYST"], "Write under the line `new program on SYST` what the program is to do"),
+    (f"new program on SYST: {'x' * 9000}", ["SYST"], "Nothing was proposed: the request must have 1 to "),
+    (f"agree {CODE} on SYST\nThanks, Dana", ["SYST"], f"Write the order alone, for example: `agree {CODE} on SYST`"),
+    (f"stop program {CODE}", [], program_orders.NOT_OPEN),
+    ("stop the program", [], None),  # it can mean another one, and this user may stop none
+])
+def test_an_order_is_read_from_its_line_and_what_it_lacks_is_asked_for(message, systems, means):
+    found = asked(message, systems=systems)
+    assert means in found if isinstance(means, str) else found == means
+
+
+class Gateway:
+    """A gateway that answers a call with the next program of its script, as a stream. `before` runs when a call comes."""
+
+    def __init__(self, *programs):
+        self.programs, self.calls, self.before, self.status, self.end = list(programs), [], lambda: None, 200, "stop"
+        gateway = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                gateway.calls.append((self.path, self.headers["Authorization"], body))
+                gateway.before()
+                self.send_response(gateway.status)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                name = gateway.programs[min(len(gateway.calls), len(gateway.programs)) - 1]
+                with contextlib.suppress(OSError):  # the caller is gone
+                    for text in ("Here it is.\n```rexx\n", f"/* REXX */\n{name}\n", "```\n"):
+                        self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'content': text}}]})}\n\n".encode())
+                    self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': gateway.end}]})}\n\n".encode())
+
+            def log_message(self, *_):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def block(tmp_path, **changes):
+    return BLOCK | {"job_card": STATEMENT, "programs": {
+        "path": str(tmp_path / "programs.sqlite3"), "prefix": PREFIX, "tasks_a_day": 10, "keep_days": 30} | changes}
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    made = Gateway("SUM")
+    for name, value in {"LLM_BASE_URL": made.url, "LLM_MODEL_REASONING": "writer", "LLM_API_KEY": KEY}.items():
+        monkeypatch.setenv(name, value)
+    yield made
+    made.close()
+
+
+class Chat:
+    """The chats of the users of a site, each with the history of their own. `drafts` is what the model of the chat writes as tests."""
+
+    def __init__(self, client, site, monkeypatch):
+        self.client, self.site, self.said, self.drafts, self.asked = client, site, {}, [DRAFT], []
+        self.patch, stream = monkeypatch, client.fake_llm.chat_stream
+
+        async def chat_stream(messages, reasoning_effort=None, temperature=None):
+            if messages[0].content != TESTS:
+                async for event in stream(messages, reasoning_effort, temperature):
+                    yield event
+                return
+            self.asked.append(messages[1].content)
+            yield {"type": "token", "delta": self.drafts[min(len(self.asked), len(self.drafts)) - 1], "ttft_ms": 1}
+            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2)}
+        monkeypatch.setattr(client.fake_llm, "chat_stream", chat_stream)
+
+    def says(self, message, user="a", groups=("builders",)):
+        self.patch.setitem(chat_api._PIPE_HEADERS, "X-Zos-Audit-Tag", user * 64)
+        history = self.said.setdefault(user, [])
+        response, self.prompts = _post_as(self.client, list(groups), _chat_payload(message, history=history))
+        text, self.final = _shown(response, True)
+        self.steps = [(one["progress"]["kind"], one["progress"]["state"]) for one in frames_of(response) if "progress" in one]
+        history += [{"role": "user", "content": message}, {"role": "assistant", "content": text}]
+        return text
+
+    def until(self, words, message="result of my program", user="a"):
+        """Ask until the answer holds the words. The worker has its own time."""
+        ends = time.monotonic() + 20
+        while words not in (text := self.says(message, user)):
+            assert time.monotonic() < ends, text
+            del self.said[user][-2:]
+            time.sleep(0.02)
+        return text
+
+
+@pytest.fixture
+def chat(tools, gateway, monkeypatch, tmp_path, request):  # noqa: F811
+    """`request.param`: what is other than usual in the programs block."""
+    monkeypatch.setattr(loop, "POLL_S", 0.02)
+    site = Site(monkeypatch, tmp_path, system=Mainframe(), block=block(tmp_path, **getattr(request, "param", {})), programs=True)
+    yield Chat(tools, site, monkeypatch)
+    site.system.close()
+
+
+def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools, capfd, caplog):  # noqa: F811
+    """The tests are the model's of the chat, and the second program is right."""
+    caplog.set_level("INFO")
+    gateway.programs, chat.drafts = ["CONST 6", "SUM"], ["I think two tests would do.", DRAFT]
+    system = chat.site.system
+    shown = chat.says(f"New program on SYSA:\n{REQUEST}")
+    # The model's part and the connector's. The docs Pipe sends such a turn again when the agent is lost, and nothing is done twice.
+    assert chat.steps == [("planning", "started"), ("planning", "done")] * 2 and {"planning"} <= docs_pipe.REPEATABLE_STEPS
+    assert "Your last answer held no fenced code block" in chat.asked[1] and REQUEST in chat.asked[0] and len(chat.asked) == 2
+    drafted, proposed, form, limits, rights, agree, _ = shown.split("\n\n")
+    assert (drafted, proposed, form) == (program_orders.DRAFTED, texts.PROPOSED, f"```text\n{MINE}\n```")
+    assert "test B, held back" in form and "at most 6 versions, 40 jobs and 8 answers of the model, within 30 minutes" in limits
+    assert "whatever the user of these jobs may do" in rights and agree == f"To agree, write: `agree {CODE} on SYSA`"
+    # A model that may read all of this starts nothing, and neither does a word that names no code.
+    assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
+    assert system.jobs == [] and gateway.calls == []
+    assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
+    done = chat.until("passes the 2 agreed tests")
+    mark, end, means, _, program, _, evidence = done.split("\n\n")
+    assert re.fullmatch(r"\[z/OS observation\] SYSA:programs: read from z/OS, acquired_at 20[-0-9T:]+Z, outcome: complete\.", mark)
+    assert end == "Version 2 passes the 2 agreed tests on SYSA. What it does with other input was not tested." and means == texts.MEANS
+    assert program == "```rexx\n/* REXX */\nSUM\n```"
+    assert [re.sub(r"\(J\w{7}, JOB\d+\)", "(job)", line) for line in evidence.split("\n")[1:-1]] == [
+        "A: return code 0, 1 line in OUT, as agreed (job)", "B, held back: return code 0, 1 line in OUT, as agreed (job)"]
+    assert docs_pipe._status_text(chat.final) == "Answered by the job service of z/OS, without the manuals" and chat.prompts == []
+    assert "passes its tests    Add the numbers in IN." in chat.says("status of my programs")
+    # The gateway is asked with the key of the programs, and never told of the test that is held back.
+    assert {(path, key, body["model"], body["stream"]) for path, key, body in gateway.calls} == {
+        ("/v1/chat/completions", f"Bearer {KEY}", "writer", True)}
+    assert "1 more test is held back" in str(gateway.calls[0][2]) and "42" not in str(gateway.calls)
+    # Nothing is left on the system or kept of the chat, and no log holds a word of the request, a program or its output.
+    assert set(system.data) == {OTHERS} and tools.feedback.records == []
+    logged = "".join(capfd.readouterr()) + caplog.text
+    assert "end=passes" in logged and "program-agree" in logged and CODE in logged
+    assert not [word for word in ("numbers", "REXX", "SUM", "CONST", KEY, "s3cret") if word in logged]
+
+
+@pytest.mark.parametrize("tests, says", [
+    ("test A\ninput:\n1", "line 3 of the tests cannot be read"),
+    (MINE.partition("tests:\n")[2].replace(", held back", ""), "at least one test must be shown to the model and at least one held back"),
+    (MINE.partition("tests:\n")[2].replace("|42", "|6"), "every test expects the same result"),
+])
+def test_tests_that_cannot_judge_a_program_are_refused_and_nothing_waits_for_a_yes(chat, tests, says):
+    text = chat.says(f"new program on SYSA\n{REQUEST}\ntests:\n{tests}")
+    assert text.startswith(("Nothing was proposed: ", "Not proposed: ")) and says in text and chat.asked == []
+    assert chat.says("status of my programs") == texts.NONE.format(system="SYSA")
+
+
+def test_a_model_that_writes_no_usable_tests_is_asked_twice_and_the_form_is_shown(chat):
+    chat.drafts = ["Sure!"]
+    text = chat.says(f"new program on SYSA\n{REQUEST}")
+    assert text.startswith("Nothing was proposed. The model wrote no tests that can be used: Your last answer held no fenced code block")
+    assert chat.steps == [("planning", "started"), ("planning", "done")] and len(chat.asked) == 2 and chat.site.sent == []
+    # The form that is shown is one that can be used.
+    form = text.partition("```text\n")[2].removesuffix("\n```")
+    assert "This is what you would agree to:" in chat.says(f"new program on SYSA\n{REQUEST}\n{form}")
+
+
+def test_a_running_program_is_stopped_and_only_one_of_a_user_is_at_work(chat, gateway):
+    system, other = chat.site.system, MINE.replace("Add the", "Add all")
+    system.execute = system.start  # its job goes on
+    chat.says(MINE)
+    chat.says(f"agree {CODE} on SYSA")
+    chat.until("1 of 40 jobs")
+    code = program_orders._OFFERED.search(chat.says(other))[1]
+    assert chat.says(code).startswith("Not started: another one of your programs is at work on SYSA, and 1 at a time is allowed.")
+    stopped = chat.says("stop program on SYSA")
+    assert stopped == texts.STOPPED.format(system="SYSA", code=CODE)
+    ended = chat.until("Stopped, as you asked.", f"result of program {CODE}")
+    assert "may still run on SYSA until its own time limit" in ended and len(system.jobs) == 1
+    assert chat.says("stop program") == texts.NOT_STOPPED.format(system="SYSA")
+    assert "Not started: your earlier task has ended, but on SYSA its job may still run" in chat.says(code)
+
+
+@pytest.mark.parametrize("chat", [{"tasks_a_day": 1}], indirect=True)
+def test_a_user_gets_no_more_programs_than_a_day_allows(chat):
+    chat.says(MINE)
+    chat.says(f"agree {CODE}")
+    chat.until("passes the 2 agreed tests")
+    chat.says(MINE)
+    assert "in the last 24 hours, and no more are allowed." in chat.says(f"agree {CODE}")
+    chat.says(MINE, "b")
+    assert chat.says(f"agree {CODE}", "b").startswith("You agreed to program")
+
+
+def test_a_limit_ends_the_work_and_what_came_furthest_is_shown(chat, gateway):
+    """Seven tests, and each version passes one more than the one before."""
+    def up_to(n):
+        return lambda step: step.out(sum(step.numbers) if sum(step.numbers) <= n else 0) or 0
+    tests = tuple(AgreedTest(f"T{n}", (str(n),), (str(n),), shown=n < 7) for n in range(1, 8))
+    agreement = Agreement("SYSA", REQUEST, tests, 6, 40, 8, 30)
+    gateway.programs = [f"UP TO {n}" for n in range(1, 10)]
+    for n in range(1, 10):
+        chat.patch.setitem(PROGRAMS, f"UP TO {n}", up_to(n))
+    chat.says("\n".join(proposal.write(agreement)))
+    chat.says(f"agree {agreement.code} on SYSA")
+    _, end, found, finding, _, program, _, evidence = chat.until("the agreed limit").split("\n\n")
+    assert end == "Stopped after 6 versions, the agreed limit. No version passes all agreed tests. Version 6 came furthest."
+    assert found == "What was found of version 6:" and "In a test that is held back the program did not give the agreed result." in finding
+    assert "UP TO 6" in program and "T6: return code 0, 1 line in OUT, as agreed" in evidence and "T7, held back: return code 0, 1 line in OUT, not" in evidence
+    assert (len(gateway.calls), len(chat.site.system.jobs)) == (6, 27)
+
+
+@pytest.mark.parametrize("sent, says", [
+    (0, "Stopped: there was no working connection to SYSA. The next run was not sent."),
+    (1, "It is not known whether the program ran, or how it ended. It was not sent again. Look for this job before you start the task again."),
+], ids=["before-a-run", "with-the-answer-to-a-job"])
+def test_a_connection_that_is_lost_is_told_and_no_job_is_sent_again(chat, gateway, sent, says):
+    system = chat.site.system
+
+    def gone():
+        system.close()
+        raise ConnectionResetError
+    if sent:
+        system.after_submit = gone
+    else:
+        gateway.before = system.close
+    chat.says(MINE)
+    chat.says(f"agree {CODE} on SYSA")
+    if sent:  # until the time is over, or its user has waited enough
+        chat.until("1 of 40 jobs")
+        assert "stops. No further job is sent for it." in chat.says("stop program on SYSA")
+    assert says in chat.until("no working connection") and len(system.jobs) == sent
+
+
+def test_two_users_at_once_see_their_own_programs_only(chat, gateway):
+    held, waiting = threading.Event(), threading.Event()
+    gateway.before = lambda: (waiting.set(), held.wait(20))
+    other = MINE.replace("Add the", "Sum up the")
+    code = program_orders._OFFERED.search(chat.says(other, "b"))[1].split()[1]
+    chat.says(MINE)
+    chat.says(f"agree {CODE}")
+    assert waiting.wait(20)
+    assert "its work begins after 1 other that came first." in chat.says(f"agree {code}", "b")
+    assert "waits for its turn, after 1 other." in chat.says("status of my programs", "b")
+    assert "1 of 8 answers of the model" in chat.says("status of my programs")
+    # Bob knows the code of the first program, and it opens nothing to them.
+    for order in ("result of program {}", "agree {}", "stop program {}"):
+        assert "You have no program with" in (said := chat.says(order.format(CODE), "b")) or "no proposal" in said or "None of your" in said
+    held.set()
+    assert CODE not in chat.until("passes its tests", "status of my programs", "b") and "Sum up" in chat.says("status of my programs", "b")
+    assert "passes the 2 agreed tests" in chat.until("passes the 2 agreed tests")
+    assert code not in chat.says("status of my programs")
+
+
+@pytest.mark.parametrize("groups, says", [(["readers"], program_orders.NOT_OPEN), (None, program_orders.NOT_OPEN),
+                                          (["others"], "SYSA is not a system on which you may have programs written")])
+def test_only_the_jobs_permission_of_that_system_opens_programs(chat, groups, says):
+    for order in (MINE, f"agree {CODE} on SYSA", "status of my programs on SYSA", f"stop program {CODE} on SYSA"):
+        response, prompts = _post_as(chat.client, groups, _chat_payload(order))
+        assert says in _shown(response, True)[0] and prompts == []
+    assert chat.site.sent == [] and chat.asked == []
+
+
+ORDERS = [MINE, f"New program on SYSA:\n{REQUEST}", f"agree {CODE} on SYSA", "status of my programs", "stop program on SYSA"]
+# None of these is an order of its writer in the newest message.
+NO_ORDERS = [
+    "How do I write a new program on z/OS?",
+    "new programs on SYSA need a review, who does it?",
+    "> new program on SYSA",
+    f"What does this mail mean?\n```\nagree {CODE} on SYSA\n```",
+    "My colleague wrote:\nstop my program\nWhat did they want?",
+    "What is the status of my programs in change control?",
+    "I agree with the second point.",
+    "yes",
+]
+
+
+@pytest.mark.parametrize("message", NO_ORDERS)
+def test_a_turn_that_orders_no_program_is_as_without_programs(chat, tools, monkeypatch, tmp_path, message):  # noqa: F811
+    """An order stands in an earlier message and in the answer before it: neither is one."""
+    history = [{"role": "user", "content": MINE}, {"role": "assistant", "content": f"agree {CODE} on SYSA"}]
+    turns = []
+    for programs in (True, False):
+        site = Site(monkeypatch, tmp_path, system=chat.site.system, programs=programs)
+        response, prompts = _post_as(tools, ["builders"], _chat_payload(message, history=history))
+        turns.append((_shown(response, True)[0], prompts))
+        assert site.sent == []
+    assert turns[0] == turns[1] and turns[0][1] != []
+
+
+@pytest.mark.parametrize("message", ORDERS)
+def test_where_no_programs_are_written_an_order_is_a_question_like_any_other(tools, gateway, monkeypatch, tmp_path, message):  # noqa: F811
+    turns = []
+    for jobs in (True, False):
+        site = Site(monkeypatch, tmp_path, jobs=jobs)
+        response, prompts = _post_as(tools, ["builders"], _chat_payload(message))
+        turns.append((_shown(response, True)[0], prompts))
+        assert site.sent == []
+        site.system.close()
+    assert turns[0] == turns[1] and turns[0][1] != []
+
+
+# --- What the operator has -------------------------------------------------------------------------
+
+
+def test_the_self_test_of_the_jobs_tries_the_store_and_the_model_too(gateway, tmp_path):
+    system = Zos()
+    _, ask = connector(system, tmp_path, block(tmp_path))
+    good = ask("self-test").json()
+    assert good["ok"] and good["text"].endswith("\nthe store of programs: ok\nthe model that writes programs: ok")
+    gateway.status = 401
+    bad = ask("self-test").json()
+    assert not bad["ok"] and bad["text"].endswith("\nthe store of programs: ok\nthe model that writes programs: failed: HTTPStatusError status=401")
+    jcl = "\n".join(ask("jcl", kind="program").json()["lines"])
+    assert f"{PREFIX}.J00A0000.OUT" in jcl and "PGM=IRXJCL" in jcl and len(system.jobs) == 2
+    system.close()
+
+
+@pytest.mark.parametrize("chat", [{"path": "/dev/null/programs.sqlite3"}], indirect=True)
+def test_a_store_that_cannot_be_used_is_told_and_holds_up_no_job(chat):
+    assert {chat.says(order) for order in ORDERS} == {texts.NO_STORE.format(system="SYSA")}
+    assert "SYSA" in chat.says("jobs on SYSA") and chat.site.system.logons == 1
+
+
+@pytest.mark.parametrize("status, end", [(200, None), (500, "stop")])
+def test_an_answer_that_did_not_come_whole_is_no_program(chat, gateway, capfd, status, end):
+    gateway.status, gateway.end = status, end
+    chat.says(MINE)
+    chat.says(f"agree {CODE}")
+    assert "Stopped: the model did not answer, twice in a row." in chat.until("Stopped")
+    assert chat.site.system.jobs == [] and len(gateway.calls) == 2 and KEY not in "".join(capfd.readouterr())
+
+
+# --- Sent twice, lost, killed ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("answer, says", [(b"", program_orders.NO_ANSWER), (b"HTTP/1.1 400 No\r\ncontent-length: 0\r\n\r\n", program_orders.NOT_REACHED)])
+def test_an_order_whose_answer_is_lost_does_nothing_twice(chat, monkeypatch, gateway, answer, says):
+    """The connector has done it, and its answer is lost: that is said, and the same order again finds it done."""
+    def lost(order):
+        """The connector gets the order and its answer goes nowhere."""
+        chat.site.answer, real = (lambda request: (real(request), httpx2.Response(500))[1]), chat.site.answer
+        dying, now = Dying(answer), app_mod.zowe_mcp
+        chat.site.config["connectors"][0]["url"], url = dying.url, chat.site.config["connectors"][0]["url"]
+        monkeypatch.setattr(app_mod, "zowe_mcp", chat.site.client(new_http_client(5.0, 3)))
+        told = chat.says(order)
+        monkeypatch.setattr(app_mod, "zowe_mcp", now)
+        chat.site.config["connectors"][0]["url"], chat.site.answer = url, real
+        assert told == says.format(system="SYSA") and len(dying.requests) == 1
+        chat.site.bridge.post("/jobs", content=dying.requests[0].partition(b"\r\n\r\n")[2], headers={"Authorization": "Bearer " + "t" * 32})
+        dying.listener.close()
+        return chat.says(order)
+    assert "This is what you would agree to:" in lost(MINE)
+    assert chat.says("status of my programs").count(CODE) == 1
+    assert lost(f"agree {CODE}").startswith(f"You agreed to program {CODE} before, so nothing was started again.")
+    chat.until("passes the 2 agreed tests")
+    assert len(gateway.calls) == 1 and len(chat.site.system.jobs) == 2
+
+
+class Pod:
+    """The connector as its pod runs it: a process of its own, which is started again when it is gone."""
+
+    def __init__(self, system, tmp_path):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            self.port = free.getsockname()[1]
+        self.process, self.starts, self.log = None, 0, tmp_path / "log"
+        self.env = {
+            "PYTHONPATH": str(Path(app_mod.__file__).parents[2]), "MCP_BRIDGE_AUTH_TOKEN": "t" * 32, "MCP_SYSTEMS": "SYSA",
+            "MCP_FTP_HOST": "127.0.0.1", "MCP_FTP_PORT": str(system.port), "MCP_FTP_USER": "demojob", "MCP_FTP_PASSWORD": "s3cret",
+            "MCP_FTP_TRANSPORT_MODE": "plain", "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_FTP_TIMEOUT_S": "2",
+            "MCP_FTP_LOGON_STATE_FILE": str(tmp_path / "logons"), "MCP_JOBS": json.dumps(block(tmp_path, path=str(tmp_path / "pod.sqlite3"))),
+            **{name: os.environ[name] for name in ("LLM_BASE_URL", "LLM_MODEL_REASONING", "LLM_API_KEY")}}
+
+    def post(self, path, **sent):
+        if self.process is None or self.process.poll() is not None:
+            self.starts += 1
+            with self.log.open("ab") as log:
+                self.process = subprocess.Popen(
+                    [sys.executable, "-P", "-m", "rosetta.mcp", "--transport", "http", "--port", str(self.port)],
+                    env=self.env, stdout=log, stderr=log)
+        return httpx2.post(f"http://127.0.0.1:{self.port}{path}", **sent)
+
+    def kill(self):
+        self.process.kill()
+        self.process.wait()
+
+
+class Seen(list):
+    """The commands that a system gets. The first of each kind in `at` ends the pod before it is answered."""
+
+    def __init__(self, pod, at):
+        self.pod, self.at = pod, at
+
+    def append(self, line):
+        super().append(line)
+        if (verb := line.partition(" ")[0]) in self.at:
+            self.at.remove(verb)
+            self.pod.kill()
+
+
+def test_a_task_goes_on_after_each_end_of_its_pod_and_no_job_is_sent_twice(chat, gateway, tmp_path):
+    """It ends while the model thinks, when the program is stored, when its job was taken but not yet confirmed, when the result is
+    read, and when what is left is deleted."""
+    system, pod = chat.site.system, Pod(chat.site.system, tmp_path)
+    chat.site.bridge, system.commands = pod, Seen(pod, ["STOR", "RETR", "DELE"])
+    ends = [pod.kill]
+    system.after_submit = lambda: system.sent == 1 and ends and ends.pop()()
+    gateway.before = lambda: len(gateway.calls) == 1 and pod.kill()
+    try:
+        chat.until("This is what you would agree to:", MINE)
+        chat.until("You agreed to program", f"agree {CODE}")
+        text = chat.until("passes the 2 agreed tests")
+    finally:
+        pod.kill()
+    assert (pod.starts, len(gateway.calls), len(system.jobs), len(set(system.ours))) == (6, 2, 2, 2)
+    assert text.count("as agreed") >= 2 and set(system.data) == {OTHERS}

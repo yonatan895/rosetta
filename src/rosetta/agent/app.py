@@ -60,6 +60,7 @@ from rosetta.agent import (
     caller_key,
     chat_compact,
     job_orders,
+    program_orders,
     state_of_play,
     turn_record,
     where_used,
@@ -4627,7 +4628,9 @@ async def _chat_response(
     if require_state_of_play(req):
         return _state_of_play_response(req, owner, model, groups, effort)
     if (ordered := _job_order(req, owner, groups, settings)) is not None:
-        return owner.stream(_job_stream(owner, ordered, settings.require_reasoning_model()), keepalive=True, media_type="text/event-stream")
+        drafts = isinstance(ordered, program_orders.Draft)
+        own = resources(model, _require_reasoning_model(request_id, model, groups, owner.endpoint)) if drafts else None
+        return owner.stream(_job_stream(owner, ordered, settings.require_reasoning_model(), own), keepalive=True, media_type="text/event-stream")
     require_research_mode(req.research_mode, settings)
     observed = _observed_before(req.messages, req.history.summary)
     owner.said_before = req.said_before()
@@ -4762,36 +4765,64 @@ JOB_WITHIN_MIN_S = 10.0
 
 def _job_order(
     req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], settings: Settings
-) -> job_orders.Call | str | None:
-    """The order for a job that the newest message is, or the text that answers it; None for every other turn, which goes on as
-    before. This is the only way to a job: no tool, plan, investigation, replay or earlier message leads here. The user's groups
-    are asked at each order and each reading of a result, by the jobs permission alone."""
+) -> job_orders.Call | program_orders.Draft | str | None:
+    """The order for a job, or about a program where a system has them, that the newest message is, or the text that answers it; None for
+    every other turn, which goes on as before. This is the only way to a job: no tool, plan, investigation, replay or earlier message
+    leads here. The user's groups are asked at each order and each reading of a result, by the jobs permission alone."""
     systems = settings.several_systems()
     if systems is None or not any(one.jobs for one in systems.connectors) or not req.stream or req.images:
         return None
     tag = entry_tag("zos_read", settings, headers := owner.request.scope.get("headers") or ()) or entry_tag(
         "tool_research", settings, headers)
     permitted = systems.job_systems(groups) if tag is not None else ()
-    found = job_orders.read(req.messages[-1].content, permitted) if req.messages[-1].role == "user" else None
-    order = job_orders.prepare(found, req.messages[:-1], permitted) if isinstance(found, job_orders.Order) else found
-    if order is None or permitted:
+    *before, newest = req.messages
+    if newest.role != "user":
+        return None
+    order: job_orders.Call | program_orders.Draft | str | None = None
+    allowed, refusal = permitted, program_orders.NOT_OPEN
+    if systems.programs:
+        allowed = tuple(one for one in permitted if one in systems.programs)
+        order = program_orders.order(newest.content, before, allowed, tag or "")
+    if order is None:
+        allowed, refusal = permitted, job_orders.NOT_OPEN
+        found = job_orders.read(newest.content, permitted)
+        order = job_orders.prepare(found, before, permitted) if isinstance(found, job_orders.Order) else found
+    if order is None or allowed:
         return order
     log.info(json_log(owner.request.state.request_id, "tool_permission", outcome="refused", source="zos_jobs",
                       reason="not_from_the_pipe" if tag is None else "not_in_group" if groups else "no_groups", audit_tag=tag))
-    return job_orders.NOT_OPEN
+    return refusal
 
 
-async def _job_stream(owner: _RequestSpan, order: job_orders.Call | str, llm_model: str) -> AsyncIterator[str]:
-    """The answer to an order for a job: fixed text and what the system holds, with no search and no model call. The step is
-    stated before the connector is called, so the docs Pipe never asks this turn again (docs/agent.md#asking-once-more), and
-    the connector is called once whatever comes back. Nothing of the turn is recorded."""
+async def _job_stream(
+    owner: _RequestSpan, order: job_orders.Call | program_orders.Draft | str, llm_model: str, own: AgentResources | None,
+) -> AsyncIterator[str]:
+    """The answer to an order for a job or about a program: fixed text and what the system holds, with no search. A model is asked only
+    for the tests of a proposal that has none (`own`). The connector is called once whatever comes back. The step of a job is stated
+    before that call, so the docs Pipe never asks this turn again (docs/agent.md#asking-once-more). An order about a program does nothing
+    twice, so its step is one that the Pipe repeats. Nothing of the turn is recorded."""
     request_id = owner.request.state.request_id
     chat_id = f"chatcmpl-{request_id}"
     owner.before_answer = True
+    step = 1
+    if isinstance(order, program_orders.Draft):
+        assert own is not None
+        yield format_openai_progress(chat_id, llm_model, step, "planning", "started")
+        try:
+            order = await _draft_tests(owner, own, order)
+        except Exception as exc:  # noqa: BLE001 - the stream's fixed-text boundary
+            owner.stream_terminal = True
+            _record_stream_failure(owner, "chat", "program_tests", "unknown", 0, exc)
+            yield format_openai_error(*stream_error_fields(exc))
+            yield format_openai_done()
+            return
+        yield format_openai_progress(chat_id, llm_model, step, "planning", "done")
+        step += 1
     if isinstance(order, job_orders.Call):
-        yield format_openai_progress(chat_id, llm_model, 1, "job", "started")
+        kind = "planning" if order.about_program else "job"
+        yield format_openai_progress(chat_id, llm_model, step, kind, "started")
         text = await _order_job(owner, order)
-        yield format_openai_progress(chat_id, llm_model, 1, "job", "done")
+        yield format_openai_progress(chat_id, llm_model, step, kind, "done")
     else:
         text = order
         log.info(json_log(request_id, "job_order", outcome="answered"))
@@ -4801,6 +4832,25 @@ async def _job_stream(owner: _RequestSpan, order: job_orders.Call | str, llm_mod
     _record_endpoint(owner.request, "chat", "ok", owner.started, hits=0)
     yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=job_orders.final_fields())
     yield format_openai_done()
+
+
+async def _draft_tests(
+    owner: _RequestSpan, own: AgentResources, draft: program_orders.Draft,
+) -> job_orders.Call | str:
+    """The proposal with tests that the model of the chat wrote from the request alone, or the answer where none can be used. Code reads
+    and checks them; the user sees them all and agrees to them, or not."""
+    settings, last, fault = own.settings, "", ""
+    for _ in range(program_orders.DRAFTS_MAX):
+        prompt = draft.prompt(last, fault)
+        last, _ended = await _whole_text(
+            owner, own, "program_tests", [ChatMessage(role="system", content=prompt.system), ChatMessage(role="user", content=prompt.user)],
+            settings.llm_reasoning_effort_complex, settings.llm_temperature,
+            program_orders.DRAFT_TOKENS + settings.llm_thinking_reserve_tokens_complex)
+        try:
+            return draft.with_tests(last)
+        except program_orders.NOT_USABLE as exc:
+            fault = str(exc)
+    return program_orders.no_tests(fault)
 
 
 async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
@@ -4817,11 +4867,15 @@ async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
     else:
         try:
             reply = await asyncio.to_thread(client.order_job, call.system, call.request, within_s)
-            outcome, text = "answered", job_orders.answer(call, reply, utc_now())
+            outcome = "answered"
+            text = program_orders.answer(call, reply) if call.about_program else job_orders.answer(call, reply, utc_now())
         except ZoweMCPError as exc:
             outcome = exc.code
-            text = (job_orders.NOT_REACHED if outcome == "not_sent" else job_orders.NO_ANSWER if sends
-                    else job_orders.NO_ANSWER_READ).format(system=call.system)
+            if call.about_program:
+                text = program_orders.NOT_REACHED if outcome == "not_sent" else program_orders.NO_ANSWER
+            else:
+                text = job_orders.NOT_REACHED if outcome == "not_sent" else job_orders.NO_ANSWER if sends else job_orders.NO_ANSWER_READ
+            text = text.format(system=call.system)
     headers = owner.request.scope.get("headers") or ()
     log.info(json_log(
         owner.request.state.request_id, "job_order", outcome=outcome, order=action, system=call.system,
@@ -4889,6 +4943,28 @@ def _state_of_play_response(
     )
 
 
+async def _whole_text(
+    owner: _RequestSpan, own: AgentResources, kind: str, messages: list[ChatMessage], effort: str, temperature: float, cap: int,
+) -> tuple[str, ModelDone]:
+    """One streamed model call read to its end within the request's deadline: its text, and how it ended. Raises for one without an end."""
+    parts: list[str] = []
+    done: ModelDone | None = None
+    events = turn_record.named_stream(kind, core_deps(own).llm.stream)(messages, effort, temperature, cap)
+    bounded = _deadline_iter(owner, events)
+    try:
+        async for item in bounded:
+            if isinstance(item, ModelDone):
+                done = item
+            else:
+                parts.append(item.delta)
+    finally:
+        await bounded.aclose()
+        await events.aclose()
+    if done is None:
+        raise TruncatedStreamError(len(parts), REASON_MISSING_FINISH)
+    return "".join(parts), done
+
+
 async def _state_of_play_stream(
     owner: _RequestSpan, own: AgentResources, draft: state_of_play.Draft, effort: str,
     temperature: float, cap: int, llm_model: str,
@@ -4901,32 +4977,17 @@ async def _state_of_play_stream(
     chat_id = f"chatcmpl-{request_id}"
     yield format_openai_chunk(chat_id, llm_model, delta_content=f"{state_of_play.LABEL}\n\n")
     owner.answer_begins()
-    parts: list[str] = []
-    finish: str | None = None
-    ttft_ms: int | None = None
-    events = turn_record.named_stream(
-        "state_of_play", core_deps(own).llm.stream)(
-        draft.messages, effort, temperature, cap)
-    bounded = _deadline_iter(owner, events)
     try:
-        async for item in bounded:
-            if isinstance(item, ModelDone):
-                finish, ttft_ms = item.finish_reason, item.ttft_ms
-            else:
-                parts.append(item.delta)
-        if finish is None:
-            raise TruncatedStreamError(len(parts), REASON_MISSING_FINISH)
+        text, done = await _whole_text(owner, own, "state_of_play", draft.messages, effort, temperature, cap)
     except Exception as exc:  # noqa: BLE001 - the stream's fixed-text boundary
         owner.stream_terminal = True
         _record_stream_failure(owner, "chat", "state_of_play", "unknown", 0, exc)
         yield format_openai_error(*stream_error_fields(exc))
         yield format_openai_done()
         return
-    finally:
-        await bounded.aclose()
-        await events.aclose()
+    finish, ttft_ms = done.finish_reason, done.ttft_ms
     owner.stream_terminal = True
-    body = state_of_play.draft_body("".join(parts))
+    body = state_of_play.draft_body(text)
     # A draft the model did not finish, or left empty, is marked as an ordinary answer cut the
     # same way is; an empty one gets no coverage or citations, so it never reads as a draft.
     state = ("unverified_draft" if finish == "stop" and body.strip()
