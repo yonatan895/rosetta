@@ -31,12 +31,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from qdrant_client import models
+from qdrant_client import QdrantClient, models
 
-from rosetta.config import Settings, qdrant_pool_limits
+from rosetta.config import Settings
 from rosetta.ingest import stage_timing
 from rosetta.ingest.placement import evaluate_cluster
 from rosetta.ports import QdrantPoints, QdrantReader, QdrantShardRecovery
+from rosetta.qdrant_clients import new_qdrant_client
 
 log = logging.getLogger("ingest")
 
@@ -77,13 +78,10 @@ class _View:
 @contextmanager
 def peer_clients(settings: Settings) -> Iterator[list[Peer]]:
     """Two clients for every endpoint in QDRANT_PEER_URLS, closed on exit; no request."""
-    from qdrant_client import QdrantClient
-
     built: list[QdrantClient] = []
 
     def build(endpoint: str, timeout: int) -> QdrantClient:
-        client = QdrantClient(url=endpoint, api_key=settings.qdrant_api_key, timeout=timeout,
-                              prefer_grpc=False, limits=qdrant_pool_limits(endpoint))
+        client = new_qdrant_client(settings, url=endpoint, timeout=timeout)
         built.append(client)
         return client
 

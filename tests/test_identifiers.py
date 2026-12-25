@@ -5,15 +5,33 @@ The classic 3-letter form missed DFH cards without severity, bare DFS codes and
 U4038 and "wait state 064" carry their own context, so hex-looking prose words do not route as identifiers.
 """
 
+import itertools
+import json
 import random
 import re
+import string
 import time
 
 import pytest
 
+from rosetta import site_map, zos_names, zos_systems
+from rosetta.agent import (
+    answer,
+    answer_front,
+    answer_tools,
+    chat_compact,
+    live_question,
+    live_state,
+    not_filed,
+    read_parts,
+    tool_guidance,
+    user_message,
+)
 from rosetta.regexes import find_members, find_message_ids, find_system_codes
+from rosetta.retrieve import name_phrase
 from rosetta.retrieve.filters import parse_query, query_kind
 from tests.fakes import iter_golden_queries
+from tests.test_site_map import EXAMPLE, _settings
 
 CLASSIC = re.compile(r"\b([A-Z]{3}\d{2,5}[A-Z])\b")
 _WITHOUT_SEVERITY = re.compile(r"(?:IAT|CCN)\d{4}|HASP\d{3,4}")
@@ -53,6 +71,7 @@ def test_query_kind_flips_only_for_real_identifiers() -> None:
     assert parse_query("abend 0C4").has_identifiers
     assert parse_query("wait state 064").has_identifiers
     assert parse_query("The value is 0C4 in hex").has_identifiers is False
+    assert parse_query("Which jobs read sys1.hasp100.load and write PAY.CUST01.DATA?").has_identifiers is False
 
 
 def test_golden_sweep_flips_are_real_codes() -> None:
@@ -145,19 +164,26 @@ def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
 
 
 @pytest.mark.parametrize(("query", "codes"), [
-    ("reason code X'008' from RACROUTE; reason code is X'00C', reason code: X'010', RSN=X'014'", []),
-    ("RSN X'008', return code X'00C', return codes X'010' and X'014', RC=X'018' and RC X'01C'", []),
-    ("abend 878 with reason codes X'010', X'014' and X'018'", ["878"]),
+    (("reason code X'008' from RACROUTE; reason code is X'00C', reason code: X'010', RSN=X'014', "
+      "RSN X'008', return code X'00C', return codes X'010' and X'014', RC=X'018' and RC X'01C'"), []),
     ("system completion code X'0C4', reason code 010", ["0C4"]),
     # A code beside an abend or completion phrase stays one, whatever stands before it.
     ("reason code 008 abend S0C4", ["008", "0C4"]),
     ("What is the reason code of 878 abend? And the reason codes of X'B37' abends?", ["878", "B37"]),
     ("reason codes X'004' and X'0C4' abend, RSN=X'222' system completion code", ["0C4", "222"]),
     ("abended with return code X'0C4', abend RC=X'0C7', system completion code (RC X'0D1')", ["0C4", "0C7", "0D1"]),
-    ("abend 878 RC=X'010', abended with reason code X'014'", ["878"]),
-], ids=["its own value", "RSN without a sign, and a return code", "a list", "the completion code beside it", "before an abend", "of an abend",
-        "a list that ends in an abend", "a return code after an abend", "a code between, and a reason code"])
-def test_a_question_never_reads_a_reason_code_as_a_completion_code(query, codes) -> None:
+    ("abend 878 RC=X'010' with reason codes X'010', X'014' and X'018', abended with reason code X'01C'", ["878"]),
+    (("//PAYJOB JOB 1,RESTART=S011\n//S020 EXEC PGM=SORT,COND=(4,LT,S012)\n//S013.SYSUT1 DD DSN=PAY.S014.DATA\n// EXEC P,PARM.S015=A\n"
+      "// IF (S016.RC = 8 | S020.ABENDCC = S0C7) THEN\nWhy do I get S0C4 when S020 runs?"), ["0C4", "0C7"]),
+    (("IEF236I ALLOC. FOR PAYJOB S040\nIEF450I PAYJOB S020 - ABEND=S0C4 U0000 TIME=10.10\nIEC141I 013-18,IGG0191B,PAYJOB,S030,SYSUT1,0A80\nS020 ABEND=S0C4\n"
+      "IEF472I PAYJOB S020 - COMPLETION CODE - SYSTEM=0C1 USER=0000 REASON=00000001\nIEA995I SYMPTOM DUMP OUTPUT\n"
+      " SYSTEM COMPLETION CODE=0C7  REASON CODE=00000021\n USER COMPLETION CODE=4038\nABEND=S000 U4038\nabend code: 0D1, ABEND: ADD A CARD\nCOPY ENDED, COMPLETION CODE=008"),
+     ["0C1", "0C4", "0C7", "0D1", "U4038"]),
+    ("PAYJOB step S020 abended with S0C7, so steps S030, S040 and S050 did not run. בשלב S060 הכול תקין, גם the S070 step", ["0C7"]),
+    ("S0C1,S0C4,S0C7 step COPY, the last step SB37\n//S013 EXEC PGM=A ended with abend S013, dump in PAY.SD37.DUMP", ["013", "0C1", "0C4", "0C7", "B37"]),
+], ids=["its own value", "the completion code beside it", "before an abend", "of an abend", "a list that ends in an abend",
+        "a return code after an abend", "after an abend", "steps in JCL", "steps in messages", "steps in words", "codes beside steps"])
+def test_a_question_reads_no_reason_code_or_step_name_as_a_completion_code(query, codes) -> None:
     """Query side only: the shared pattern, which ingest reads too, is unchanged."""
     assert parse_query(query).system_codes == codes
 
@@ -368,3 +394,123 @@ def test_through_the_chunker_only_the_identifiers_written_after_a_hebrew_letter_
                     assert new - old <= set(stored)
                     new_only.setdefault((kind, chunk.heading_path, chunk.ordinal), set()).update(new - old)
     assert new_only == {("markdown", "הכנות", 0): set(HEBREW_GLUED)}
+
+
+# --- Names in a Hebrew sentence --------------------------------------------------------------
+# Hebrew writes "in", "to", "from" and the like onto the next word, straight or with a hyphen or a maqaf, and an
+# ending onto the word before. Where the name begins and ends has one owner, zos_names.names_apart; every reader
+# of a name in a person's words is here, with one name and what it reads when the name stands between blanks.
+_ONTO = ("ב", "ל", "מ", "ה", "ו", "ש", "כ", "של", "שב", "וב", "מה")
+_ENDINGS = ("", ".", ",", "?", "-של", "־ים", "ים")
+_QUOTES = ("{}", "'{}'", '"{}"', "`{}`", "׳{}׳", "״{}״")
+_PLACES = ("{} לפי הנוהל", "בדקו {} לפי הנוהל", "בדקו זאת\n{} לפי הנוהל", "בדקו ({}) לפי הנוהל")
+
+
+def _in_hebrew(name: str) -> list[str]:
+    """Each word written onto the name in each way, before each ending; the quotes around the name and its
+    places in the sentence take turns."""
+    turns = itertools.cycle(itertools.product(_PLACES, _QUOTES))
+    leads = ["", *(word + sign for word in _ONTO for sign in ("", "-", "־"))]
+    return [place.format(lead + quote.format(name) + ending)
+            for (lead, ending), (place, quote) in zip(itertools.product(leads, _ENDINGS), turns, strict=False)]
+
+
+_SITE, _MAPPED = site_map.load(EXAMPLE), _settings()
+_SYSTEMS = zos_systems.load(json.dumps({"default": "", "connectors": [
+    {"id": "all", "url": "http://z", "systems": ["SYSA", "SYSB", "SYST"], "groups": ["all"], "hints": []}]}))
+
+
+def _system(text: str) -> tuple[tuple[str, ...], str]:
+    turn = zos_systems.choose(_SYSTEMS, _SITE, ("all",), (text,))
+    return turn.systems, turn.why
+
+
+def _guide(text: str) -> tool_guidance.Guidance:
+    return tool_guidance.Guidance(_MAPPED, ("dataset_read",), (text,), said=(text,))
+
+
+_LISTED = (tool_guidance.SiteName("OPS.PAYLIB", True), tool_guidance.SiteName("OPS.OTHER", True))
+_READERS = {
+    "a data set counts as named": ("PROD.X-1.JCL(ABC)", True, lambda t: answer_tools.dataset_named("PROD.X-1.JCL(ABC)", [t])),
+    "the first read": ("PROD.X-1.JCL(ABC)", "PROD.X-1.JCL(ABC)", live_state.docs_question_target),
+    "a job or data set in a question": ("JOB01234", True, live_state.names_job_or_dataset),
+    "the route of a live question": ("JOB01234", "live", live_state.classify_live_need),
+    "the plan of a live question": ("PROD.PAY.MASTER", [("dataset_read", "PROD.PAY.MASTER")],
+                                    lambda t: [(read.tool, read.key) for read in live_state._plan_calls(t)]),
+    "whether a live source is asked for": ("PAYJB01", "live", live_question.asks),
+    "the names kept of a shortened chat": ("PROD.PAY.MASTER", {"PROD.PAY.MASTER"}, lambda t: chat_compact._names(t)[0]),
+    "a library named in full": ("SYS1.PARMLIB(PROG00)", [("SYS1.PARMLIB", "PROG00")], lambda t: _guide(t)._full),
+    "a library by its last qualifier": ("PAYLIB", _LISTED[:1], lambda t: tool_guidance.fitting(_LISTED, [t], [])[0]),
+    "a stored command reply": ("IPLINFO", True, lambda t: "IPLINFO" in _guide(t).map_section([])),
+    "a data set, not the system of its first qualifier": ("SYST.PARMLIB(X)", (("SYSA",), "default"), _system),
+    "the system that holds a library": ("BATCH.TEST.JCLLIB", (("SYST",), "library"), _system),
+    "a name behind its system": ("syst:pay.prod.jcl", "PAY.PROD.JCL", lambda t: live_state.docs_question_target(
+        zos_systems.read_question(_SYSTEMS, _SITE, (t,)))),
+    "an identifier that is not in the manuals": ("IEF999I", ["IEF999I"], lambda t: [
+        one.value for one in not_filed.named_identifiers(t)[0]]),
+    "a book number to search": ("SC23-6858-01", ["SC23-6858-01"], lambda t: parse_query(t).doc_ids),
+    "a book number of a long message": ("SC23-6858", ["SC23-6858"], lambda t: [
+        one.value for one in user_message.pasted_identifiers(t)]),
+    "a book number of a long message's search": ("SC23-6858", ["SC23-6858"], lambda t: user_message._identifier_terms(t, "")),
+    "the one document of a question": ("SC23-6858-01", answer_front.NamedDocument(("SC23-6858-01",), frozenset()),
+                                       lambda t: answer_front.named_document([t])),
+    "a data set to search as a phrase": ("PROD.PAY.MASTER", ["PROD.PAY.MASTER"], name_phrase.dataset_names),
+    "a name to find in a read": ("PAYJOB", 6.0, lambda t: read_parts.looked_for([t]).get("payjob")),
+    "the note on a completion code": ("S0C4", "Resolved system code: S0C4 = 0C4", answer.resolved_code_note),
+    "a code a follow-up stands on": ("abend 4038", True, answer.names_subject),
+}
+
+
+def test_every_reader_takes_a_name_in_a_hebrew_sentence_as_between_blanks() -> None:
+    missed, played = {}, 0
+    for reader, (name, expected, read) in _READERS.items():
+        for text in _in_hebrew(name):
+            played += 1
+            if read(text) != expected:
+                missed.setdefault(reader, text)
+    assert (missed, played) == ({}, 22 * 238)
+
+
+def _stands_whole(text: str, name: str) -> bool:
+    """Character by character, outward from the name: it stands somewhere in the text, and ends on each side at
+    what no name holds, or at a hyphen that only Hebrew hangs on, up to a blank or a sign that ends the word."""
+    held = frozenset(string.ascii_letters + string.digits + "#$@")
+    joined = held | {"-"}
+
+    def only_hebrew(beside: str, signs: str) -> bool:
+        rest = beside[1:].lstrip("".join(map(chr, range(ord("א"), ord("ת") + 1))) + "-־")
+        ended = rest[:1] in signs or rest[:1] in ".:" and rest[1:2] not in held
+        return beside[:1] == "-" and _is_hebrew_letter(beside[1:2]) and ended
+
+    at = text.find(name)
+    while at >= 0:
+        before, after = text[:at][::-1], text[at + len(name):]
+        if ((before[:1] not in joined | {"."} or only_hebrew(before, " \n'״(*"))
+                and (after[:1] not in joined and not (after[:1] == "." and after[1:2] in joined) or only_hebrew(after, " \n'״)"))):
+            return True
+        at = text.find(name, at + 1)
+    return False
+
+
+def test_no_name_is_taken_that_the_text_does_not_hold_whole() -> None:
+    """Generated: names, parts of them, Hebrew, joiners, quotes and other signs in any order. Reading Hebrew apart
+    lets no name be read that a person did not write: not for the check of a name the model asks for, nor as the
+    first read. The parts cut are the text itself, and a text without a Hebrew letter is not touched."""
+    rng = random.Random(20261225)
+    pieces = (("ABC.DEF.GHI",) * 4 + ("ABC.DEF", "DEF.GHI", "X", "1", "é") + ("ב-", "ול-", "-של", "-ש") * 2
+              + ("ש", "-", "־", ".", ".", " ", " ", "\n", *"()'״/=::&%+*#$@\\"))
+    played = named = taken = 0
+    for _ in range(20_000):
+        text = "".join(rng.choices(pieces, k=rng.randint(1, 8)))
+        assert "".join(zos_names.seam_parts(text)) == text
+        if not any(map(_is_hebrew_letter, text)):
+            assert zos_names.names_apart(text) == text
+        for name in ("ABC.DEF.GHI", "ABC.DEF", "DEF.GHI", "X.ABC.DEF"):
+            played += 1
+            if answer_tools.dataset_named(name, [text]):
+                named += 1
+                assert _stands_whole(text, name), (name, text)
+        if target := live_state._docs_target(text)[0]:
+            taken += 1
+            assert _stands_whole(text, target), (target, text)
+    assert (played, named > 5_000, taken > 1_000) == (80_000, True, True)

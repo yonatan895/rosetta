@@ -403,18 +403,14 @@ def build_export(rows: Sequence[dict[str, Any]], reading: dict[str, tuple[str, s
 
 
 def _client_and_settings() -> tuple[Any, Any]:
-    from qdrant_client import QdrantClient
-
-    from rosetta.config import load_settings, qdrant_pool_limits
+    from rosetta.config import load_settings
     from rosetta.eval.datasets import require_rc_for_collection
+    from rosetta.qdrant_clients import new_qdrant_client
 
     settings = load_settings()
     # The real-corpus collection is RC-only; in the pod the key is read-only.
     require_rc_for_collection(settings.qdrant_collection)
-    client = QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key,
-                          timeout=settings.qdrant_timeout_s,
-                          limits=qdrant_pool_limits(settings.qdrant_url))
-    return client, settings
+    return new_qdrant_client(settings), settings
 
 
 def _classify(args: argparse.Namespace) -> int:

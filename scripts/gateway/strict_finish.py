@@ -5,6 +5,7 @@ production gateway must supply equivalent protection. Checking at the proxy's
 post-call hook is too late: Router replaces the wrapper holding provider state.
 """
 from litellm import CustomStreamWrapper
+from litellm.constants import DEFAULT_CHAT_COMPLETION_PARAM_VALUES as OPENAI_FIELDS
 from litellm.llms.custom_llm import CustomLLM
 from litellm.llms.openai.openai import OpenAIChatCompletion
 
@@ -15,11 +16,16 @@ class StrictOpenAI(CustomLLM):
         self.adapter = OpenAIChatCompletion()
 
     async def _request(self, *, encoding, optional_params, acompletion, stream, **kwargs):
+        # LiteLLM puts the fields that OpenAI's API lacks (chat_template_kwargs, top_k) into
+        # extra_body only for providers it knows; the client refuses them beside the others.
+        extra = dict(optional_params.get('extra_body') or {})
+        extra.update((k, v) for k, v in optional_params.items() if k not in {*OPENAI_FIELDS, 'extra_body'})
+        known = {k: v for k, v in optional_params.items() if k in OPENAI_FIELDS}
         # Reuse the pinned adapter's request conversion, client cache, timeouts,
         # authentication and response parsing. No nested LiteLLM/router request.
         return await self.adapter.completion(
             **kwargs, acompletion=True, custom_llm_provider='openai',
-            optional_params={**optional_params, 'stream': stream},
+            optional_params={**known, 'extra_body': extra, 'stream': stream},
         )
 
     async def acompletion(self, **kwargs):

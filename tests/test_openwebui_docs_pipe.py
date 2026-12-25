@@ -2776,7 +2776,8 @@ def test_every_observation_source_the_agent_has_shows_its_own_status_part():
     """ADR-0017 G7 for every observation kind the agent has, read from the agent and never
     listed here: an observation that reached the prompt changes the final status, and a source
     shows under its own label, not the one a source the Pipe does not know gets."""
-    from rosetta.agent.answer_tools import SOURCE_CALL_CEILINGS, SOURCE_TOOLS, Observation
+    from rosetta.agent.answer_tools import SOURCE_CALL_CEILINGS, SOURCE_TOOLS
+    from rosetta.agent.tools import Observation
 
     def status(observations: list[dict[str, Any]]) -> str:
         meta = _final_meta(observations=observations)

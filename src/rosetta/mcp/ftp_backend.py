@@ -668,6 +668,8 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
             progress.append("protected")
         ftp.set_pasv(True)
         progress.append("passive")
+        # ftplib takes a listing for UTF-8, and one national character in it would end the read.
+        ftp.encoding = "latin-1"
     except Exception:
         with contextlib.suppress(Exception):
             ftp.close()

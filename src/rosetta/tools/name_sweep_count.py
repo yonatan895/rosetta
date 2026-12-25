@@ -24,9 +24,10 @@ from typing import Any
 
 from rosetta.agent.serving import ServingGate
 from rosetta.agent.where_used import phrase_index_state, sweep_limits, sweep_prefixes
-from rosetta.config import Settings, load_settings, qdrant_pool_limits
+from rosetta.config import Settings, load_settings
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.logs import error_type
+from rosetta.qdrant_clients import new_async_qdrant_client
 from rosetta.retrieve.name_sweep import scope_filter, sweep, sweep_name
 
 
@@ -62,13 +63,8 @@ async def counts(
 
 
 async def _run(args: argparse.Namespace, name: str) -> tuple[int, dict[str, Any]]:
-    from qdrant_client import AsyncQdrantClient
-
     settings = load_settings()
-    client = AsyncQdrantClient(
-        url=settings.qdrant_url, api_key=settings.qdrant_api_key,
-        timeout=settings.qdrant_timeout_s, limits=qdrant_pool_limits(settings.qdrant_url),
-    )
+    client = new_async_qdrant_client(settings)
     try:
         return await counts(client, settings, name, doc_id=args.doc_id,
                             product=args.product, version=args.version)

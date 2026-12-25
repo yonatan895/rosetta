@@ -51,7 +51,16 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Union
+
+# The agent's own list of its tools, as a plain module: the bastion has the file and not the package's
+# dependencies. Searched after the standard library.
+_NAMES = Path(__file__).resolve().parents[2] / "src" / "rosetta" / "tool_names.py"
+sys.path.append(str(_NAMES.parent))
+import tool_names
+
+sys.path.remove(str(_NAMES.parent))
 
 # Evaluated at import, where the operator host's python3 may be 3.9: no `int | float` here
 # (annotations are never evaluated in this module, so they keep the short form).
@@ -240,19 +249,19 @@ def shown(value: Value) -> str:
     return str(value)
 
 
-# The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10):
-# model_config.py's copy of config.TOOL_RESEARCH_QUALIFIED_TOOLS (a test pins the two equal).
-QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                   "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
+# The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10): every
+# tool has them, as config.TOOL_RESEARCH_QUALIFIED_TOOLS says (a test holds the scenarios to it).
+QUALIFIED_TOOLS = tuple(tool_names.SOURCES)
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 # What several keys wait for (Tunable.acts_with).
 _SELECTS = "ANSWER_SELECT_ENABLED ANSWER_SELECT_CANDIDATES>ANSWER_HIT_LIMIT"
 _EFFORT_SENT = "LLM_EFFORT_TRANSPORT=top_level/chat_template"
 _TOOLS = "TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS"
-_ZOS_TOOLS = f"{_TOOLS}=dataset_read/member_list/dataset_list/dataset_lines/job_status/jes_spool_read"
-_GITLAB_TOOLS = f"{_TOOLS}=read_file/read_job_log"
-_LIVE_TOOLS = f"{_ZOS_TOOLS}/splunk_search/read_file/read_job_log"
+_GITLAB = "/".join(tool_names.of("gitlab"))
+_ZOS_TOOLS = f"{_TOOLS}={'/'.join(tool_names.ZOS_TOOLS)}"
+_GITLAB_TOOLS = f"{_TOOLS}={_GITLAB}"
+_LIVE_TOOLS = f"{_ZOS_TOOLS}/splunk_search/{_GITLAB}"
 _AT_ONCE = "TOOL_RESEARCH_READS_PER_STEP>1"
 _TEXT_FILES = "INGEST_TEXT_MD_ENABLED|INGEST_TEXT_TXT_ENABLED"
 # The birth rule of the retrieval and rerank tuning keys: they exist to be measured.
@@ -552,7 +561,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "An answer prompt holding a live observation (z/OS, Splunk, GitLab) states the excerpts and "
             "the observations together as its evidence, so an answer may rest on an observation that no "
             "excerpt explains (docs/deploy.md#live-evidence).",
-            acts_with="ZOS_READ_ENABLED|TOOL_RESEARCH_TOOLS=splunk_search/read_file/read_job_log", lifecycle="rollout",
+            acts_with=f"ZOS_READ_ENABLED|TOOL_RESEARCH_TOOLS=splunk_search/{_GITLAB}", lifecycle="rollout",
             exit_evidence="a tool-qualification run with it on and the maintainer's sign-off of the prompt bytes",
             review_by="2027-02-01"),
     # Excerpt numbers in the answer text (docs/agent.md#excerpt-numbers).

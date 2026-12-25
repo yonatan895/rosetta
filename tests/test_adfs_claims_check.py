@@ -27,6 +27,8 @@ from typing import Any
 
 import pytest
 
+from tests.helpers_eval_local import free_port
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "openwebui" / "adfs_claims_check.py"
 _spec = importlib.util.spec_from_file_location("adfs_claims_check", SCRIPT)
 assert _spec and _spec.loader
@@ -359,12 +361,6 @@ def adfs(tmp_path: Path):
     yield fake
     fake.httpd.shutdown()
     fake.httpd.server_close()
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 def run_check(adfs: FakeAdfs, *extra: str, ca: str = "good-ca.pem", browse: bool = True):

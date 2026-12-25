@@ -249,19 +249,17 @@ def test_a_connector_over_zosmf_reaches_one_port_of_a_server_it_verifies(tmp_pat
         "zos-token-test; 0 hints")
 
 
-def test_jobs_and_reads_over_zosmf_are_refused_together_before_a_deploy_and_in_the_pod(tmp_path, monkeypatch, capsys):
-    # The job library speaks FTP: over z/OSMF it would send the password to a port that is none.
-    both = _over_zosmf(JOBS)
-    with pytest.raises(ValueError, match="connectors.test reads over z/OSMF, and jobs run over FTP only"):
-        _selected(tmp_path, both)
-    off = _values(tmp_path, both.replace("enabled: true", "enabled: false"))
-    bridge = _env(_objects(off)["Deployment", "rag-mcp-ftp-test"])
-    assert bridge["MCP_ZOS_BACKEND"] == "zosmf" and "MCP_JOBS" not in bridge
-    for name, value in (bridge | {"MCP_JOBS": "{}", "MCP_ZOSMF_CA_FILE": f"{REPO}/scripts/ci/chart-options/ca.pem"}).items():
+def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="jobs run on one of them, the one that zosmf.host reaches"):
+        _selected(tmp_path, _over_zosmf(JOBS.replace("[SYST]", "[SYST, SYSU]")))
+    bridge = _env(_objects(_values(tmp_path, _over_zosmf(JOBS)))["Deployment", "rag-mcp-ftp-test"])
+    assert bridge["MCP_ZOS_BACKEND"] == "zosmf"
+    for name, value in (bridge | {"MCP_ZOSMF_CA_FILE": f"{REPO}/scripts/ci/chart-options/ca.pem"}).items():
         monkeypatch.setenv(name, value if isinstance(value, str) else "x")
-    monkeypatch.setattr(mcp_main, "serve_http", lambda *_args: pytest.fail("the bridge started"))
-    assert mcp_main.main(["--transport", "http"]) == 2
-    assert "MCP_JOBS needs the FTP connection" in capsys.readouterr().err
+    apps = []
+    monkeypatch.setattr(mcp_main, "serve_http", lambda app, *_args: apps.append(app))
+    assert mcp_main.main(["--transport", "http"]) == 0
+    assert "/jobs" in {route.path for route in apps[0].routes}
 
 
 @pytest.mark.parametrize(("old", "new", "says"), [

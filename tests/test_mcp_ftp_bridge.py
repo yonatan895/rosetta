@@ -1180,8 +1180,8 @@ def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
         body, stated, fake = _status_of([*([job] if job else []), *rows, *usual], Replying())
         assert (body, stated) == (f"{note}\n{shown}", {"truncated": True, **facts})
         assert sum(c.startswith("LIST") for c in fake.commands) == 1
-        held = live_state._observation("PAYROLL/READER", live_state.LiveResult(
-            route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]), live_state.ZosJobStatus)
+        held = live_state.ZosJobStatus.of(live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}), live_state.LiveResult(
+            route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]))
         assert held.outcome == "truncated" and held.shortfall() is not None
         assert held.ledger_line().endswith("Only part of the text was used.")
 
@@ -1282,10 +1282,11 @@ def test_a_job_filter_that_was_not_set_ends_in_a_refusal_and_in_no_list(
 
 
 def test_a_listed_job_that_fits_is_shown_as_part_of_a_list_whose_filter_was_not_set() -> None:
-    """The bridge's own check of name and owner proves the row; the other user's job is no part of it."""
+    """The bridge's own check of name and owner proves the row; the other user's job is no part of it. A national
+    character in its row, one byte that is no UTF-8, does not end the listing."""
     name, reply = _refused_filter("JESSTATUS", "OUTPUT")
     with _MiniFTPSServer(replies={name: reply}, text="".join(f"{row}\r\n" for row in (
-            _JES_HEAD, _ONE_JOB.format(owner="READER"), _ONE_JOB.format(owner="BRIDGE"))).encode()) as srv:
+            _JES_HEAD, _ONE_JOB.format(owner="READER"), _ONE_JOB.format(owner="BRIDGE") + " \xa7")).encode("latin-1")) as srv:
         cfg = _jes_config(host="127.0.0.1", port=srv.port, timeout_s=1.0, call_timeout_s=1.0, spool_stream_max_s=0.1)
         call = {**_READ_CALL, "params": {"name": "job_status", "arguments": _BY_NAME}}
         result = server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]
