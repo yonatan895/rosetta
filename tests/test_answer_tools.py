@@ -225,7 +225,7 @@ def test_parse_action_accepts_only_the_two_strict_shapes():
     '[{"done": true}]', '{"done": true} {"done": true}', '{"done": true, "done": true}',
     '{"tool": "x", "tool": "dataset_read", "args": {"dataset": "A.B"}}',
     'Sure: {"done": true}', '```json\n{"done": true}\n```', "{'done': True}",
-    '{"done": true', "[" * 100000,
+    '{"done": true', pytest.param("[" * 100000, id="nested-too-deeply"),
 ])
 def test_parse_action_calls_every_other_shape_malformed(raw: str):
     assert answer_tools.parse_action(raw) == answer_tools.Action("malformed")

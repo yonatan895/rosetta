@@ -1551,7 +1551,7 @@ models:
     ("    modes: [live_tools]", "must be one of research, coding"),
     ("    tools: manuals_search", "line 5: models.big.tools (LLM_TOOLS) must be a list"),
     (f"    tools: [{SUPPLIED}]", "must be one of dataset_read, manuals_search"),
-    ("#" + "x" * 65536, "larger than 65536 bytes"),
+    pytest.param("#" + "x" * 65536, "larger than 65536 bytes", id="too-large"),
 ])
 def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, says):
     done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", f"{MODEL_A}{line}\n")
