@@ -57,8 +57,7 @@ effect with the change that builds it, and until then the text of §1, §5 and �
 6. When an upstream release must be rehearsed: §5.
 7. The release driver does not become permanent.
 8. [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (Argo CD) and a separate deployer stay off this path;
-   `airgap:deploy` is the way to deploy. Since 2026-12-22 a new development namespace may apply through Argo CD, with
-   the same command.
+   `airgap:deploy` is the way to deploy.
 9. The dev kit becomes a runtime image under the same statement.
 10. No prompt or rule data is loaded outside a release, and there is no signed channel for evidence out of the gap. A
     change of a prompt or a rule is a release.
