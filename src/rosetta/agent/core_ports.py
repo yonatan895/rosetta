@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from rosetta.agent.answer_whole import WholeOutcome
     from rosetta.agent.identifier_lookups import LookupOutcome
     from rosetta.agent.not_filed import NotFiled
+    from rosetta.agent.script_request import ScriptRequest
 
 
 @dataclass(frozen=True)
@@ -63,10 +64,11 @@ class RetrievalResult:
 class Retriever(Protocol):
     async def __call__(
         self, query: str, *, product: str | None, version: str | None, settings: Settings,
-        limit: int | None = ...,
+        limit: int | None = ..., names_in_text: bool = ...,
     ) -> RetrievalResult:
         """`limit` is passed only for a wider candidate list; without it the
-        hit count is the operator's `answer_hit_limit`."""
+        hit count is the operator's `answer_hit_limit`. `names_in_text` is passed, as True, only for a
+        request for a script: no identifier of the query filters."""
         ...
 
 
@@ -86,6 +88,17 @@ class FiledReader(Protocol):
     ) -> list[Verdict]:
         """Whether the served index holds each identifier (`retrieve.filed.read_filed`), one verdict
         for each in order. A failure is raised. No model call."""
+        ...
+
+
+class ScriptPlaces(Protocol):
+    async def __call__(
+        self, text: str, *, request: ScriptRequest, product: str | None, version: str | None,
+        settings: Settings,
+    ) -> list[SearchHit]:
+        """The passages for the first places of a request for a script
+        (`agent.script_places.read_places`), each marked with its kind. A failure is raised. No model
+        call."""
         ...
 
 
