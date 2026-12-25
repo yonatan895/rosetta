@@ -75,7 +75,7 @@ image, this one from the corpus.
 What keeps the loop short (last changed 2026-12-10). At each bound the loop stops and the answer uses the evidence held.
 
 - **Rounds and searches** (point 3): 2 further rounds and 3 searches, the first included. A site may raise them to 6 and
-  7, and the time of the stage from 30 to 900 seconds, so that the clock does not cut off the raised rounds. The other
+  7 (the maintainer, 2026-12-09), and the time of the stage from 30 to 900 seconds, so that the clock does not cut off the raised rounds. The other
   limits have a default and a ceiling too. A new default needs measurements.
 - **No first evidence:** then there is no planning call and no further search.
 - **What the planner reads** (point 16): the texts that this request searched, and the beginning of the excerpts held.
@@ -104,7 +104,8 @@ Who turns it on (last changed 2026-12-24).
 - API clients and evaluations have a field on the chat routes, not on `/v1/answer` (point 6). With the switch off a
   request with that field is refused with a fixed error before any work; it never gets an ordinary answer.
 - A site may switch it on as a labelled pilot before the results of D9 (point 9), once a run has shown that the bounds
-  hold and that trap questions and questions without an answer end as before.
+  hold and that trap questions and questions without an answer end as before. Until those results nobody claims that the
+  mode makes answers better.
 - The price: each question at high then costs at least one planning call before its first word.
 
 This replaced an extra entry in the model picker, which answered at the standard effort (points 10 and 13).

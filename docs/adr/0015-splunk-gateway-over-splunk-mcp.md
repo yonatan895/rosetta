@@ -28,7 +28,8 @@ of the site or from a request of checked parts, and no model ever writes SPL.
 What the gateway calls.
 
 - It is a small MCP client of our own. It opens a session, lists the tools and calls the one search tool. At start-up it
-  also calls once the tool that shows macro definitions (D9). It calls nothing else.
+  also calls once the tool that shows macro definitions (D9). It calls nothing else, follows no redirect and ignores the
+  proxy settings of its environment.
 - It speaks the MCP version 2025-06-18 and accepts 2025-03-26. With any other version it does not start, because it does
   not guess a protocol that it does not know. So an update of Splunk's server can stop it.
 
@@ -63,8 +64,8 @@ model writes no SPL is as old as the record.
 `splunk_explore` (2026-12-24). For the agent only, and only while the configuration holds a catalogue.
 
 - **A request of checked parts.** One of six forms, sources and fields by the catalogue's names, a closed list of
-  filters, values of a closed character set, times and numbers. The gateway writes everything else, and the finished
-  search passes the checks of D3.
+  filters, values of a closed character set, times and numbers. The gateway writes everything else, with at most
+  100 rows, and the finished search passes the checks of D3.
 - **The catalogue is the limit of what is seen.** It is a file of the site, and a wrong one stops the start. A field is
   hidden until the site opens it, and a hidden field is answered exactly as an unknown one.
 - **The price comes first.** It is the source's events a day times the time range, as if no filter narrowed it. Above
@@ -89,7 +90,8 @@ What keeps a parameter from changing a search (last changed 2026-12-24).
 - Every template is checked when the configuration is loaded: no index or time range of its own, no subsearch, no
   command that writes, starts other searches or reads elsewhere, and no macro outside the list (D9).
 - The check reads text that an operator wrote and is trusted. The role of the Splunk user stays the boundary.
-- (proposed) A template may also take z/OS names, of a member or a data set. The site can check its templates with a
+- (proposed) A template may also take z/OS names, of a member or a data set, but not as the argument of a macro, because
+  their `$` could meet the macro's own `$arg$`. The site can check its templates with a
   command before a deploy, and run their examples ([how](../team-tools.md#splunk-check-templates)).
 - One wrong template stops the start. *Refused:* skipping it and serving the rest, because the loss would show only as a
   question answered worse.
@@ -148,8 +150,8 @@ Why the gateway counts everybody (last changed 2026-12-24).
 - Splunk lets one user run 3 searches at once by default. So the gateway runs 3 at once and 60 a minute, for all callers
   together. The limits are counted in one pod, so there is one replica.
 - One key raises the total and the agent's part with it. A free place goes to the caller with fewer searches running, so
-  the agent cannot keep Open WebUI out. The agent's own rate stays 60 a minute, so a site that raises the one raises the
-  other too.
+  the agent cannot keep Open WebUI out of the places. Its rate can: its 60 a minute are the whole default total, so a site
+  that raises the one raises the other too.
 - A search that finds the gateway full waits for at most half of its time (ADR-0017 S15).
 - Searches of an investigation take at most one place less than the total, so that they alone never fill it.
 

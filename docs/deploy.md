@@ -2484,7 +2484,7 @@ While reads are on, the platform's metrics scrape of the agent is off; the bundl
 
 1. *Approvals.* Everybody in `ZOS_TOOL_GROUPS` reads with this one z/OS user. So the source owner and the security owner
    approve in writing the transport, and that everybody in these groups may read all that the user can read. Review
-   it again when the groups, the name lists or the user's permissions change.
+   it again when the groups, the people in them, the name lists or the user's permissions change.
 2. *Address.* Choose how z/OS recognizes the bridge ([source address](#zos-source-address)) and have the firewall admit it
    to the z/OS system on port 21 and the passive ports.
 3. *Secrets*, never written into `airgap.env` or git:

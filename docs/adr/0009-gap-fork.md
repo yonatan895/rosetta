@@ -300,11 +300,12 @@ Who approves in the gap, where GitHub's Verifier cannot run.
 - **CODEOWNERS** (Q5) is written by `scripts/gap_codeowners.py`. Group and approvers are arguments, so no site's name
   enters upstream. The file keeps to the syntax of GitLab 17.0, the oldest version supported.
   - **Every path except `gap/`** needs an approval of the gap maintainer group. `gap/records/` needs a named approver
-    instead, because a record is the proof that a release was rehearsed.
+    instead, because a record is the proof that a release was rehearsed (proposed; in the code since 2026-12-08).
   - **The protected list** also needs a second, named approver. It holds what the Verifier protects upstream, the gap's
     own gates, and every file that a script reads or runs when it packs, signs or verifies a release or a kit. An
-    approver is a person, never a group; one person may give both approvals (2026-10-31).
-  - **No shadow code.** A file that only the group approved must not slip into those scripts. So their Python runs
+    approver is a person, never a group; one person may give both approvals (2026-10-31). A reference that the derivation of
+    the list cannot resolve fails, unless it was reviewed by name.
+  - **No shadow code** (the maintainer, 2026-11-14). A file that only the group approved must not slip into those scripts. So their Python runs
     isolated (`python3 -I`), every place from which one of their modules could be loaded is on the list, and a compiled
     Python file is refused anywhere.
   - **What the list cannot see:** a path that a script builds while it runs, files that it reads through a directory,
@@ -402,11 +403,11 @@ broken name only when a patch or a site's setting fails.
   the new one.
 - **Retirement without a successor** (2026-12-03) needs an accepted decision record that names the item; the note then
   reads `` - removed `<category>:<item>`; retired by ADR-NNNN ``. An input that somebody can still supply keeps a fixed
-  refusal, and a test names it. A retired task needs nothing more, because calling it fails already.
+  refusal, and a test names it; the text of a Helm schema alone does not count. A retired task needs nothing more, because calling it fails already.
 - **Enforced** by `scripts/extension_surface.py`, which reads the list from the code, and by a snapshot in the tests. A
   gap patch that changes the surface changes the snapshot too.
-- **Not part of it:** the arguments of the CODEOWNERS generator, the inputs of the kit's key, and the
-  `Upstream-Release:` trailer.
+- **Not part of it:** the protected list and the arguments of the CODEOWNERS generator, the inputs of the kit's key, the
+  message of `agent_doctor`, and the `Upstream-Release:` trailer.
 
 ## Not built yet
 

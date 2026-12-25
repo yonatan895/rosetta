@@ -190,9 +190,12 @@ _DONE = "Assembled on SYSA, job JOB04711: return code 8, 1 statement flagged."
     ((True, 201, {"jobname": "DEMO"}), leaves(spooled(LISTED)), _DONE),
     ((False, 500, "<html>Internal error</html>"), None, _UNKNOWN),
     ((True, 500, _FAILED_LOOK), lambda _z, job: job.jcl.__setitem__(slice(None), ["//DEMO JOB (1),'ANOTHER ONE'"]), _UNKNOWN),
+    ((True, 500, _FAILED_LOOK), lambda _z, job: setattr(job, "owner", "ANOTHER"), _UNKNOWN),
     ((False, 400, {"category": 6, "rc": 4, "reason": 13}), None, _NOT_TAKEN),
+    ((False, 500, {"category": 6, "rc": 12, "reason": 2}), None, _NOT_TAKEN),
     ((False, 401, None), None, _NOT_TAKEN),
-], ids=["error, and the job is there", "no number", "error, and no job is seen", "a job of the same name", "no job card", "token is spent"])
+], ids=["error, and the job is there", "no number", "error, and no job is seen", "a job of the same name", "a job of another owner", "no job card",
+        "the user may not submit", "token is spent"])
 def test_an_answer_that_confirms_no_job_is_settled_by_looking_and_never_by_sending_again(start, answer, run, sentence):
     z, zosmf = start()
     z.instead["PUT restjobs"], z.run, z.unseen = answer, run or z.run, 2

@@ -3851,7 +3851,7 @@ async def test_a_long_list_is_read_page_by_page_and_no_match_is_lost(tmp_path: P
     found = [{**_MATCH, "path": f"jcl/PAY{n:03d}.jcl", "startline": n,
               "data": f"//PAY{n:03d} JOB <<<{n}>>>\n" + "//* a comment\n" * 30} for n in range(1, 46)]
     gl = _GitLab(tmp_path)
-    gl.fake.routes[_SEARCH] = _paged(found)
+    gl.fake.routes[_SEARCH] = _paged([*found[:22], {**_MATCH, "path": "x" * 60_000}, *found[22:]])  # one that fits no prompt
     await gl.start()
 
     def plan() -> str:
