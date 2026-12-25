@@ -1152,10 +1152,10 @@ def _programs(
     values: Mapping[str, str], held: Mapping[str, Any] | None, others: Mapping[str, str],
 ) -> dict[str, object]:
     """The `programs` of a connector's jobs (ADR-0028): its worker calls the gateway of LLM_BASE_URL, and the network policy
-    names that one address and port."""
+    names its addresses and that port."""
     if held is None:
         return {}
-    secret, address = held["key_secret"], held["gateway_ip"]
+    secret, addresses = held["key_secret"], held["gateway_ip"]
     if len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None:
         raise ValueError("jobs.programs.key_secret must be a DNS-subdomain Secret name")
     if secret in others:
@@ -1164,12 +1164,12 @@ def _programs(
     host = url.hostname or ""
     if not host:
         raise ValueError("jobs.programs needs LLM_BASE_URL (or GATEWAY_BASE_URL): a model writes the programs")
-    if _ipv4(host) and address and host != address:
-        raise ValueError("jobs.programs.gateway_ip differs from the address in LLM_BASE_URL: the programs' model is called there")
-    if not address and not _ipv4(host):
-        raise ValueError("jobs.programs must set gateway_ip, the one IPv4 address behind the host name in LLM_BASE_URL: a network "
+    if _ipv4(host) and addresses and host not in addresses:
+        raise ValueError("jobs.programs.gateway_ip lacks the address in LLM_BASE_URL: the programs' model is called there")
+    if not addresses and not _ipv4(host):
+        raise ValueError("jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL: a network "
                          "policy cannot match a name")
-    return {"programs": {**{key: value for key, value in held.items() if key != "enabled"}, "gateway_ip": address or host,
+    return {"programs": {**{key: value for key, value in held.items() if key != "enabled"}, "gateway_ip": addresses or [host],
                          "gateway_port": url.port or (443 if url.scheme == "https" else 80)}}
 
 

@@ -412,8 +412,10 @@ spec:
     {{- with $programs }}
     # The model's gateway, for the worker that writes programs.
     - to:
+        {{- range .gateway_ip }}
         - ipBlock:
-            cidr: {{ printf "%s/32" .gateway_ip | quote }}
+            cidr: {{ printf "%s/32" . | quote }}
+        {{- end }}
       ports:
         - protocol: TCP
           port: {{ .gateway_port | int }}

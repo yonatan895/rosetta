@@ -49,7 +49,7 @@ connectors:
     #   #   enabled: true               # job_card then needs the line //*MAIN FAILURE=CANCEL
     #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
     #   #   sysname: SYST               # the system's own name, as D SYMBOLS shows it in &SYSNAME.: on another one a job starts no program
-    #   #   gateway_ip: 192.0.2.40      # the one address behind the host name in LLM_BASE_URL
+    #   #   gateway_ip: 192.0.2.40      # the address behind the host name in LLM_BASE_URL, or a list such as [192.0.2.40, 192.0.2.41]
     #   #   prefix: DEMO.RUNS           # of their data sets; without it, the prefix above with .RUNS
     #   #   tasks_a_day: 10             # for each user
     #   #   keep_days: 30

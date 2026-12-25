@@ -6509,13 +6509,13 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
-| `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the one address that a pod gets for it. The connector may then reach it too, on the URL's port |
+| `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
 | `prefix` | the jobs' prefix and `.RUNS` | the path of step 3, at most 26 characters |
 | `tasks_a_day` | 10 | for each user. One task asks the model for a program 8 times at most |
 | `keep_days` | 30 | how long a task is kept with its programs and results |
 
-- **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy), because OpenShift matches a rule against the Service's pods:
-  `Egress` from `app: rag-mcp-ftp` to their namespace, label and port. `gateway_ip` is then the Service's address. The self-test shows a blocked way as `failed: ConnectTimeout`.
+- **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy) too, because OpenShift matches a rule against the Service's pods. The self-test shows a
+  blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.

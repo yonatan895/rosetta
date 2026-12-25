@@ -93,12 +93,13 @@ _JOBS_TEXT = {"prefix": "", "volume": "", "job_prefix": "", "job_card": "", "cod
 _JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
 _JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
-# The fields of the programs block in it (ADR-0028); `prefix` is that of the jobs with one qualifier more where none is set.
+# The fields of the programs block in it (ADR-0028) besides enabled and gateway_ip; `prefix` is that of the jobs with one qualifier more
+# where none is set.
 _PROGRAMS: dict[str, tuple[Mapping[str, object], str | int]] = {
-    "key_secret": (_TEXT, ""), "sysname": (_TEXT, ""), "gateway_ip": (_TEXT, ""), "prefix": (_TEXT, ""),
+    "key_secret": (_TEXT, ""), "sysname": (_TEXT, ""), "prefix": (_TEXT, ""),
     "tasks_a_day": ({"type": "integer", "minimum": 1, "maximum": job_form.TASKS_A_DAY_MAX}, 10),
     "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30)}
-_RUNS = ".RUNS"
+_RUNS, _GATEWAY_IPS_MAX = ".RUNS", 4
 _VOLUME = re.compile(r"[A-Z0-9#$@]{1,6}")
 _NARROWS = re.compile(r"(?:allow|permit|dataset|data_set|librar|prefix|job_?name|member)")
 
@@ -140,13 +141,15 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
     """A programs block (docs/deploy.md#zos-programs), judged by the rules of the service that runs them, also while it is off."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
-    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()}
+    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()} | {"gateway_ip": []}
     lines = {}
     for key, value in models_file.fields(node, where):
         name, place = key.text, f"{where}.{key.text}"
         lines[name] = value.line
         if name == "enabled":
             held[name] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
+        elif name == "gateway_ip":
+            held[name] = [_address(one, place) for one in (_entries(value, place, _GATEWAY_IPS_MAX) if value.kind == "list" else [value])]
         elif name in _PROGRAMS:
             spec, default = _PROGRAMS[name]
             text = models_file.leaf(value, spec, place)
@@ -159,13 +162,17 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
     held["prefix"] = held["prefix"] or jobs["prefix"] + _RUNS
     try:
         job_form.check_programs(**{name: held[name] for name in ("prefix", "sysname", "tasks_a_day", "keep_days")})
-        if held["gateway_ip"]:
-            ipaddress.IPv4Address(held["gateway_ip"])
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
-    except ipaddress.AddressValueError:
-        raise models_file.Refused(lines["gateway_ip"], f"{where}.gateway_ip must be one IPv4 address (no prefix length)") from None
     return held
+
+
+def _address(node: models_file.Node, where: str) -> str:
+    try:
+        return str(ipaddress.IPv4Address(models_file.leaf(node, _TEXT, where)))
+    except ipaddress.AddressValueError:
+        raise models_file.Refused(node.line, f"{where} must be an IPv4 address without a prefix length, or a list of at most "
+                                             f"{_GATEWAY_IPS_MAX}") from None
 
 
 def _jobs(node: models_file.Node, where: str, systems: Sequence[str]) -> dict[str, Any]:

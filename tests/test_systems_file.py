@@ -114,7 +114,7 @@ PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("     
     ("tasks_a_day: 10", "rounds: 10", "rounds", "a field that connectors.test.jobs.programs does not take (docs/deploy.md#zos-programs"),
     ("        key_secret: zos-programs-key ", "        # none ", "enabled: true", "connectors.test.jobs.programs must set key_secret"),
     ("sysname: SYST ", "sysname: syst.example ", "sysname", "jobs.programs.sysname must be the system's own name, 1 to 8 characters in upper case"),
-    ("gateway_ip: 192.0.2.40", "gateway_ip: 192.0.2.0/24", "gateway_ip", "gateway_ip must be one IPv4 address (no prefix length)"),
+    ("gateway_ip: 192.0.2.40", "gateway_ip: [192.0.2.40, 192.0.2.0/24]", "gateway_ip", "gateway_ip must be an IPv4 address without a prefix length, or a list of at most 4"),
     ("prefix: DEMO.RUNS", "prefix: DEMO.WORK.PROGRAMS.OF.USERS", "prefix: DEMO.WORK.P", "jobs.programs.prefix must be a data set name of two"),
     ("tasks_a_day: 10", "tasks_a_day: 0", "tasks_a_day", "jobs.programs.tasks_a_day must be a whole number from 1 to 1000"),
 ], ids=["a-field", "no-key", "system", "address", "prefix", "a-day"])
@@ -272,6 +272,8 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     check_app_ownership.check(claim, claim["metadata"]["namespace"])  # else the next deploy is refused
     ways, new = without["NetworkPolicy", name]["spec"]["egress"], found["NetworkPolicy", name]["spec"]["egress"]
     assert new == [*ways, {"to": [{"ipBlock": {"cidr": "192.0.2.40/32"}}], "ports": [{"protocol": "TCP", "port": 4000}]}]
+    two = _objects(_values(tmp_path, PROGRAMS.replace("gateway_ip: 192.0.2.40", "gateway_ip: [192.0.2.40, 192.0.2.41]"), **_GATEWAY))
+    assert [one["ipBlock"]["cidr"] for one in two["NetworkPolicy", name]["spec"]["egress"][-1]["to"]] == ["192.0.2.40/32", "192.0.2.41/32"]
     # The model is called as the agent calls it, but for the key.
     values["tunables"]["agent"]["LLM_TEMPERATURE"] = 0.7  # as a models file sets it
     warm, asked = _objects(values), []
@@ -297,8 +299,8 @@ def test_an_operator_whose_programs_could_come_to_any_system_is_told(tmp_path):
 
 
 @pytest.mark.parametrize(("text", "over", "says"), [
-    (PROGRAMS.replace("        gateway_ip: ", "        # "), {}, "jobs.programs must set gateway_ip, the one IPv4 address behind the host name in LLM_BASE_URL"),
-    (PROGRAMS, {"LLM_BASE_URL": "http://192.0.2.41:4000/v1"}, "jobs.programs.gateway_ip differs from the address in LLM_BASE_URL"),
+    (PROGRAMS.replace("        gateway_ip: ", "        # "), {}, "jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL"),
+    (PROGRAMS, {"LLM_BASE_URL": "http://192.0.2.41:4000/v1"}, "jobs.programs.gateway_ip lacks the address in LLM_BASE_URL"),
     (PROGRAMS, {"GATEWAY_API_KEY_SECRET": "zos-programs-key"}, "jobs.programs.key_secret is the Secret of GATEWAY_API_KEY_SECRET: it must have its own"),
     (PROGRAMS, {"LLM_BASE_URL": "", "LLM_MODEL_REASONING": ""}, "jobs.programs needs LLM_BASE_URL"),
 ], ids=["no-address", "another-address", "the-agents-key", "no-model"])
