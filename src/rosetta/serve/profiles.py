@@ -66,7 +66,7 @@ QWEN2_5_05B = ModelSpec(
 )
 
 # Illustrative 31B-class figures (KV 2 x 48 x 8 x 128 x 2 B); confirm SKUs
-# with the platform team before treating explain output as a purchase order.
+# with the platform team before treating a resolved plan as a purchase order.
 GEMMA4_31B = ModelSpec(
     model_id="google/gemma-4-31B-it",
     role="reasoning",
