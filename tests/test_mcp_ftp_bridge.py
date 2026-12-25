@@ -5041,11 +5041,13 @@ def test_dataset_read_with_attributes_describes_the_exact_name_then_reads_the_sa
      "z/OS data set is not confirmed on disk; it was not read or recalled"),
 ])
 def test_dataset_read_with_attributes_refuses_before_retr(row: str, code: str, message: str) -> None:
-    reply, fakes = _bridge_call("dataset_read", {"dataset": "SYS1.LINKLIB(IEFBR14)"},
-                                _ml_config(dataset_attributes=True), lists={"'SYS1.LINKLIB'": [DS_HEADER, row]},
-                                files={"'SYS1.LINKLIB(IEFBR14)'": b"\x00\x01"})
-    assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
-    assert fakes[0].commands == ["LIST 'SYS1.LINKLIB'", "QUIT"]
+    for asked in ("SYS1.LINKLIB(IEFBR14)", "SYS1.LINKLIB"):  # nor is it only "a library" without the member
+        reply, fakes = _bridge_call("dataset_read", {"dataset": asked},
+                                    _ml_config(dataset_attributes=True, dataset_allowlist=("SYS1.LINKLIB",)),
+                                    lists={"'SYS1.LINKLIB'": [DS_HEADER, row]},
+                                    files={"'SYS1.LINKLIB(IEFBR14)'": b"\x00\x01"})
+        assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
+        assert fakes[0].commands == ["LIST 'SYS1.LINKLIB'", "QUIT"]
 
 
 def test_a_second_directory_backend_needs_no_change_above_the_interface() -> None:
