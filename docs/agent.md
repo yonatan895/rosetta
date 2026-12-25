@@ -1,406 +1,131 @@
 # Agent HTTP and reasoning reference
 
-Owner: this file. Design overview: `docs/architecture.md` §§4.4–4.5. Day-2
-operations: `docs/install_and_ops.md` §5. Retrieval contracts:
-`docs/retrieval.md`.
-
-> One fact, one owner — this file owns agent internals. Code is named by
-> module and function, never by line number.
+This file is the contract of the agent: what its routes take and give, what limits a question has, and which rules the answer code
+must keep. Search and ranking are in [retrieval](retrieval.md), settings in [deploy](deploy.md), daily operation in
+[install and ops](install_and_ops.md), the overview in [architecture](architecture.md). Code is named by module and function, never
+by line number.
 
 ## 1. Endpoints
 
-Async routes in `agent/app.py` (search/answer/chat).
-Every request gets a 12-hex-char
-`request_id` from middleware, shared by all logs, the unhandled-error
-handler, and the product-route responses (`/v1/*`; chat surfaces it
-as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
-`/livez`, and `/metrics` responses have no `request_id`.
+This section lists the routes of `agent/app.py` with their fields. Every `/v1` request has a `request_id` of 12 hex digits, the
+same in its logs and its response; a chat has it as `chatcmpl-<request_id>`. The agent has no login. Its port, 8080, is reachable only
+inside the cluster ([NetworkPolicy](deploy.md#agent-networkpolicy)), and no Route leads to it.
 
-- `POST /v1/search` — `SearchRequest{query (min 1 char, not blank or control-character), product?,
-  version?, limit (default 8, 1–100)}` → `SearchResponse{request_id,
-  query_kind, hits}`. No LLM involved. Each hit additionally carries
-  `reference`: the opaque `ep1.` exact-evidence reference, or
-  `null` when no exact read can be promised for it (generation without a build
-  binding, or a stored payload that cannot form a complete envelope). Minting
-  uses the build binding the serving gate validated and reads only the served
-  hits; it is best-effort and read-only, and a fault there yields nulls,
-  never a failed search.
-- `GET /v1/sources?limit&cursor&product&version` — the served build's sources
-  from its publish-time catalog: `SourcesResponse{request_id,
-  build_id, sources[{source_revision, source_sha256, doc_id, title, product,
-  version, chunk_count, physical_pages{first,last} (one-based),
-  page_labels{first,last} (null = no honest label), indexed_pages}],
-  next_cursor}`. `limit` 1–200 (default 50); `next_cursor: null` is the only
-  end signal, there is no total, and denied sources are omitted uncounted.
-  The first page lists the build the serving gate validated; a cursor (`ls1.`)
-  pins its build through the immutable per-build aliases, so alias movement
-  cannot change a listing in flight. Catalog metadata only (one projected
-  scroll of the control collection per page, no chunk text, no model call);
-  builds published without a catalog answer 503. Contract:
-  [evidence contract, Sources](evidence-contract.md#sources-profile).
-- `POST /v1/where-used` — only while `NAME_SWEEP_ENABLED` is on (default off): the lifespan
-  adds the route and removes it at shutdown, so with the key unset every method on the path is
-  the router's `not_found` 404, as on a deployment without it, and the OpenAPI document never
-  lists it. `WhereUsedRequest{name, product?, version?, doc_id?}` (unknown fields refused;
-  `name` one exact name, [retrieval §7d](retrieval.md#name-sweep)) → `WhereUsedResponse{request_id,
-  name, coverage, complete, cut, chunks, groups_count, documents, groups[{doc_id, title, heading,
-  chunks, mentions, hits[{chunk_id, page_label, page_start, page_end, chunk_type,
-  mentions}]}]}`: every stored chunk of the served generation whose text holds the name whole,
-  grouped by document and member or section, and the code-written coverage line. No chunk
-  text: the response stays up to about 3.6 KB a chunk (retrieval §7d, bytes). No model,
-  embed or rerank call; serving credentials, read-only; bounded by `NAME_SWEEP_MAX_CHUNKS`
-  (and the page bound it sets) and `NAME_SWEEP_TIMEOUT_S` (`cut` names the one that ended it).
-  Refused without a confirmed full-text phrase index on the served generation (§2). Logs and
-  span attributes carry counts and the cut, never the name or text; RED metrics do not observe
-  the route (a path label would count the key-off 404 too).
-- `GET /v1/evidence/{reference}?max_bytes&product&version` — exact stored
-  evidence for one cited chunk: `EvidenceResponse{request_id,
-  reference, digest, completeness ("complete"), build_id, chunk_id,
-  generation_fingerprint, source_revision, source_sha256, doc_id, title,
-  product, version, heading, chunk_type, text, text_bytes, atomic_spans
-  (UTF-8 byte ranges, null = not recorded), location{physical_page_start,
-  physical_page_end, printed_label}}`. No LLM, embedding, rerank or search;
-  read-only storage calls only; the build is pinned through its immutable
-  per-build aliases, so alias movement cannot redirect it, and it does not go
-  through the serving gate (an old retained build stays readable). A whole
-  chunk or an explicit refusal, never a prefix. Contract, outcome mapping and
-  limits: [stored-payload profile](evidence-contract.md#stored-payload-profile).
-  The downstream MCP consumer is `python -m rosetta.mcp.knowledge`
-  (tools `knowledge_search`, `evidence_read`, `sources_list`) over this HTTP surface;
-  its HTTP transport bounds sessions by `KNOWLEDGE_MCP_MAX_SESSIONS` (default 128)
-  and idle `KNOWLEDGE_MCP_SESSION_TTL_S` (default 1800 s), and propagates W3C
-  `traceparent`/`tracestate` without forwarding caller auth or `X-*` headers.
-- `POST /v1/answer` — `AnswerRequest{query, product?, version?,
-  splunk_context?, stream (default false), temperature?}` → `AnswerResponse{request_id,
-  answer, citations, citations_inferred, inferred_indices, script,
-  script_lang, verification_state, script_review_required, supplied_evidence,
-  evidence_omitted, message_omitted_chars}` (`supplied_evidence` and `evidence_omitted`:
-  [supplied-evidence projection](#supplied-excerpts); `message_omitted_chars`:
-  [long messages](#long-messages)).
-  Stage counts: the terminal response of `/v1/answer` and the chat routes (the JSON body,
-  the stream's `final` event, the chat finish chunk) adds `select_offered` (candidates
-  offered to the [selection](#candidate-selection) call, pinned hits excluded; absent when no
-  call was made), `window_added` (chunks the [reading window](#reading-window) appended),
-  `near_added` ([near passages](#near-passages) appended),
-  `front_added` (chunks the [document front](#document-front) appended; 0 when the question
-  named one document and the stage added none) and
-  `read_whole_documents` (documents or members the [read-whole](#read-whole) stage took
-  whole, before the prompt's trim; the answer's own read-whole line counts after it),
-  `rerank_passes`, `rerank_scored` and `rerank_identifier_passes` (the turn's rerank passes,
-  the candidates they scored and the passes on an identifier question,
-  [retrieval](retrieval.md#rerank-dispatch)) and `identifier_filled` (hits placed
-  after those that carry a named identifier, [retrieval](retrieval.md#identifier-fill)) and
-  `select_identifier_calls` (1 when `ANSWER_SELECT_IDENTIFIERS_ENABLED` let the turn make its
-  selection call) and `not_filed_checked`, `not_filed`, `not_filed_alone` and `not_filed_failed`
-  ([not filed](#not-filed)) and `script_guidance`, `script_shelf` and `script_example`
-  ([a request for a script](#script-places)), each only on a turn where its stage ran: integers, never text. A turn whose selection call
-  fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
-  `model_error`, `invalid_output`, `stage_budget` or `prompt_budget`, as
-  `rag.select_reason`; with `prompt_budget` the prompt did not fit and no call was made); no other
-  turn carries it. With `ANSWER_SELECT_BY_NEED_ENABLED` a turn whose reply could be read also adds
-  `select_needs` (needs it listed; 0 for a plain list of numbers) and `select_needs_empty` (those of
-  them without a passage; [selection by need](#selection-by-need)). The scheduled site evaluation reads them
-  to see that an arm took effect ([eval](eval.md#scheduled-evaluation-at-a-site)).
-  `temperature` is an optional per-request override of
-  `Settings.llm_temperature` (0.0–2.0, no inf/NaN; out-of-range 422s before
-  retrieval); omitted means the configured default. The chat routes accept
-  the same bounded override.
-  Retrieval runs
-  with `answer_hit_limit` hits (`ANSWER_HIT_LIMIT`, 16 by default;
-  tuning the search `limit` does not change answers); the JSON response deliberately omits `query_kind`, `hits`,
-  `usage`, `finish_reason`, and `ttft` (those live on spans, logs, and the
-  SSE `final` event). `citations_inferred` is the provenance flag:
-  true when every returned cite was mapped from bare bracket markers
-  with no explicit citation line — the eval never counts those as grounded.
-  `inferred_indices` lists the 1-based `[n]` prompt labels those
-  markers pointed at (empty on every other path), so right-doc / wrong-index
-  is measurable. Both the allowlist and the label mapping come exclusively
-  from the final supplied-evidence manifest: retrieved hits that
-  packing/trimming omitted, and the prompt's worked example cite, are never
-  accepted as grounding.
-- `GET /healthz` (readiness) — `HealthzResponse{status, qdrant, embed?,
-  representation, rerank?, serving_warning?}`. Qdrant is checked by GET-ting the pooled client's
-  `{base}/readyz` and requiring exactly `200` plus the body `all shards are
-  ready` (case/space normalized); the upstream body stays out of both logs
-  and client bodies, never the client. `embed` is tri-state: `None` when no embedder is configured,
-  `false` on any exception or non-200 from a `["ping"]` embeddings probe,
-  else the boolean result. With `WORD_SEARCH_FALLBACK_ENABLED` on, an endpoint that is unavailable
-  ([which failures](retrieval.md#word-search-fallback)) still shows `embed: false` but leaves `status` as the other
-  checks have it, because the word search serves; any other failure of the probe makes the pod unready as before. `representation` is the live, uncached
-  `resolve_serving_generation` outcome: the configured
-  alias resolved to its physical generation and that generation's OWN
-  `<physical>__completions` contract compared against the wanted one.
-  `rerank` is tri-state: `None` when `RERANK_ENABLED` is off
-  (readiness unchanged), else whether the configured endpoint(s) answer the
-  1x1 score probe (`probe_reranker`: the serving endpoint order and
-  alternate-route fallback, so a working alternate keeps the leg up). The
-  probe runs off the event loop, is bounded by `health_rerank_timeout_s`,
-  and its outcome (up or down) is cached for `health_rerank_ttl_s`, so
-  kubelet ticks do not become GPU requests; a timeout or any exception is
-  `false`, logging only the error type. Recovery shows on the first probe
-  after the TTL. A search whose reranker fails is answered from
-  its fused order ([rerank failed](#rerank-failed)), so a leg that is down shows
-  `rerank: false` and changes neither `status` nor the HTTP code: an unready pod would
-  answer nothing. The reasoning leg is not probed: search never calls
-  an LLM, so it must not gate readiness.
-  `status` is `ok` only when Qdrant is ok, embed is not `False` (but for the case above),
-  and `representation` is `compatible`, `record_only_drift`, or `empty`; anything else is `degraded` **and HTTP 503** (Kubernetes probes judge
-  only the status code, so the JSON label alone never made a pod unready).
-  `empty` stays ready on purpose: the deploy -> ingest sequence waits for
-  the agent before data exists (bootstrap must not deadlock); requests are
-  still refused by the serving gate. Any Qdrant exception becomes
-  `503 qdrant_unready`. A check that has not ended after 11 s becomes `503 health_timeout`
-  ([readiness time](#readiness-time)). `serving_warning` is absent unless the validated
-  servable build carries a retirement tombstone ([serving contract](#serving-contract)); then it is the fixed
-  text `serving_build_tombstoned: the serving alias names a build that data
-  disposal tombstoned; recovery: docs/ingest.md#tombstoned-serving-build` and
-  never changes `status` or the HTTP code.
-- <a id="readiness-time"></a>**Readiness time.** The readiness probe waits 12 s (`timeoutSeconds`,
-  decision of 2026-12-23), so an embedding or rerank endpoint that answers slowly does not take the
-  pods out of service, as the Kubernetes default of 1 s did. The parts run one after the other, each
-  with a limit of its own (Qdrant 5 s, embeddings 10 s, rerank 5 s), and `/healthz` ends all of them
-  together after 11 s (`HEALTHZ_TIMEOUT_S`), so the probe always gets its answer. An endpoint that
-  refuses fails each probe at once and one that hangs fails it after 10 or 11 s; three failed probes
-  take the pod out of service, as before. With `WORD_SEARCH_FALLBACK_ENABLED` on, an embedding endpoint that is away
-  does not: the ping has 10 s in all, connect attempts included, its failure is remembered for 30 s also when
-  `/healthz` cut it, and the next probe answers at once. `search.embed_wait_s` of [limits.yaml](deploy.md#limits-file)
-  sets the ping's limit: above 10 s `/healthz` ends first, and only the questions of the fallback wait longer. The kubelet starts a container's next probe only when the last one has
-  ended, so a probe longer than its period of 10 s delays the next and never adds one beside it.
-  There is no `startupProbe`, and `/livez` keeps its 3 s: an outage of a dependency never restarts
-  the agent.
-- No Route reaches the agent (ADR-0018). `/healthz` stays uncached and
-  unlimited on the pod port (kubelet and in-cluster callers admitted by
-  NetworkPolicy), so its upstream work is reachable only by those callers.
-- `GET /livez` (liveness) — always `200 {"status": "alive"}` while the
-  process serves. Data-serving readiness belongs to `/healthz`; the
-  deployment livenessProbe points here so a non-servable generation never
-  restarts a healthy agent.
-- **Serving generation gate** — every retrieval path (`/v1/search`,
-  `/v1/answer`, `/v1/chat`, `/v1/chat/completions`) asks the
-  gate for the current generation before any embed/LLM/stream work and
-  binds to the validated physical collection name; within
-  `REPRESENTATION_CACHE_TTL_S` (default 5s) requests reuse one validation,
-  after which a fresh resolution makes an alias swap or rollback visible.
-  Not servable (drift, legacy, pending migration, unverified/unknown, or
-  `empty`) is the fixed `503 representation_unavailable` JSON envelope on
-  the API and the stream endpoints. The gate is read-only — it never writes metadata or
-  repairs collections. A tombstoned serving build is served and signalled,
-  never refused ([serving contract](#serving-contract)).
-- `POST /v1/chat` (native) and `POST /v1/chat/completions` (OpenAI-compatible
-  alias) — `ChatRequest{messages (client-managed history; min 1, roles
-  `system`/`user`/`assistant`, `extra="forbid"`), product?, version?,
-  splunk_context?, stream?, temperature?, model?, max_tokens?, reasoning_effort?, reasoning_depth?}`.
-  At least one
-   `user`-role message is required (missing user turn is a body-validation
-   failure: `422 invalid_request` / `request body failed validation`).
-   `agent/chat_turn.prepare_chat_turn` owns active-turn normalization
-  for API, core execution, condensation and prompt assembly.
-  The latest user message is stripped, must remain nonempty and, like
-  `/v1/search` and `/v1/answer` queries, is refused
-  when it contains NUL or C0 control characters other than `\t\n\r` (DEL
-  and C1 are not rejected). Its length is not refused below the request-size
-  guard: see [long messages](#long-messages). `/v1/search` and `/v1/answer` inspect the query with
-  the same predicate (`chat_turn.is_unsearchable_query`) but search it unmodified,
-  so padding around real text is kept. Earlier user/assistant messages remain history; caller
-  system messages and entries after the latest user are excluded from model
-  input. Trailing assistant/system entries remain accepted request syntax and
-  never become a question or history for that user turn. The **entire supplied
-  body**, including excluded entries and Splunk context, is capped by
-  `chat_max_body_chars` (the request-size guard) before normalization removes
-  anything. Missing or blank active questions and bodies over the guard return
-  a fixed 422 envelope before retrieval or model work.
-  `temperature` overrides
-   `Settings.llm_temperature`; `model` is accepted for OpenAI compatibility but
-   ignored — inference always uses `Settings.llm_model_reasoning`, and the
-  response `model` field reports that reasoning model; `max_tokens` is
-  accepted and ignored (token limits are server-side). `reasoning_effort`
-  (the Open WebUI docs Pipe's answer depths) is one of `low`, `medium`,
-  `high`, `xhigh` and must be in `LLM_REASONING_EFFORTS`, else the fixed
-  `422 unsupported_reasoning_effort` before retrieval or any model call; it reaches
-  the model verbatim, and omitted keeps the configured simple/complex effort
-  ([effort](#http-model-contract)). `reasoning_depth` (what the docs Pipe
-  sends) is one of `quick`, `standard`, `thorough`, resolved from this
-  deployment's `LLM_REASONING_EFFORTS` in the order `low` < `medium` < `high` <
-  `xhigh`: `quick` is the lowest offered effort, `thorough` the highest, and
-  `standard` the configured simple/complex effort for the request, exactly as
-  with neither field (`Settings.reasoning_depth_effort`). With `low,medium,high`
-  thorough is `high`; once `xhigh` is offered it is `xhigh`. An explicit `null` is
-  the same as an absent field. Any other value, and a request carrying both
-  `reasoning_depth` and `reasoning_effort` non-null, is the fixed
-  `422 invalid_request` / `request body failed validation` before retrieval or any
-  model call. The resolved effort is what the model receives and what the
-  existing `rag.reasoning_effort` / `llm.reasoning_effort` span attributes and the
-  feedback record's `reasoning_effort` carry; the depth adds no telemetry field.
-  A request with neither field is unchanged. `research_mode` ([research mode](#research-mode),
-  [ADR-0013](adr/0013-research-mode.md)) is an optional boolean on `/v1/chat` and
-  `/v1/chat/completions` only (no field on `/v1/answer`), separate from
-  `reasoning_depth` and `reasoning_effort`. An explicit `null` is the same as an absent field;
-  non-boolean values fail with `422 invalid_request`. While `RESEARCH_MODE_ENABLED` is off
-  (default), any request carrying a boolean `research_mode` fails before retrieval or any model
-  call with `422 research_mode_disabled` / `research mode is not enabled on this deployment`
-  (never a silent ordinary answer). A research turn's response, the JSON body and the
-  streamed finish chunk alike, adds `research_searches`: the searches the turn made, first
-  retrieval included (an integer 1..7; a count, never query text). No other turn carries the
-  key. `tool_research`
-  ([tool-directed research](#tool-directed-research),
-  [ADR-0017](adr/0017-tool-directed-research.md)) is an optional boolean on the same two
-  routes, streaming only and exclusive with `research_mode`; `null` is absent. Any boolean
-  fails with `422 tool_research_disabled` unless the mode is on, the request carries the
-  mode's own secret and one audit tag (in the z/OS read's header pair; the read's secret
-  is not the mode's) and the deployment has a tool to use. `state_of_play`
-  ([state of play](#state-of-play)) is an optional boolean on the same two routes; an explicit
-  `null` fails validation (`422 invalid_request`). Any boolean fails with
-  `422 state_of_play_disabled` while `STATE_OF_PLAY_ENABLED` is off; `false` is then an ordinary turn, and `true` writes an unverified draft of the chat
-  (streaming only, one model call, no retrieval). `temporary_chat` is an optional boolean on the same
-  two routes: `true` keeps the turn out of the feedback store ([temporary chats](#temporary-chats)) and
-  changes nothing else; `false` and `null` are as absent. `left_out` is an optional object on the same two
-  routes, `{said: [text], complete: boolean}`: the user's older messages that the caller did not send, for the choice of the z/OS system alone
-  ([several z/OS systems](#several-zos-systems)); at any other site it has no effect. `/v1/answer` declares no such field and
-  ignores it, as it ignores any field it does not declare. The response is
-  `ChatCompletionsResponse{id: "chatcmpl-<request_id>", created, model,
-  choices[], usage, citations, citations_inferred, inferred_indices, hits,
-  verification_state, script, script_lang, script_review_required,
-  supplied_evidence, evidence_omitted, message_omitted_chars}`;
-  `choices[0].message.content` carries the answer, then the extracted
-  `script` (if any) as one fence tagged with `script_lang`
-  (`` ```<lang>\n<script>\n``` ``),
-  so a buffered client never loses C, HLASM, JCL or
-  other `SCRIPT_LANGS` code), then a trailing markdown `**Citations:**`
-  bullet list when cites exist. The stream's deltas are the model's raw
-  text and are not changed; `/v1/answer` keeps the script out of `answer`.
-  Empty hits return `finish_reason: "stop"`, zeroed usage, and empty citations/hits. Provenance
-  (`citations_inferred`, `inferred_indices`) rides chat JSON
-  and the SSE finish chunk. Prior turns: the last `chat_max_turns` (10)
-  non-system messages, each cut to `chat_max_prior_turn_chars` (60000;
-  ` ... [history truncated]`) and to what the window has room for
-  ([earlier messages](#earlier-messages)); pasted `Retrieved manual excerpts:` tails are
-  pruned from prior assistant turns. With `CHAT_COMPACT_AT_TOKENS` set these two caps have no
-  effect ([chat auto-compact](#chat-auto-compact)).
-  `CHAT_FOLLOWUP_ANCHOR_ENABLED` (default on) searches an
-  identifier-free follow-up twice concurrently, as written and as the previous user
-  message's retrieval query, with no model call (model-based condensation via
-  `CHAT_CONDENSE_ENABLED` is retired). The two ranked lists
-  interleave literal-first, a chunk found by both keeps its first place, and
-  the result is cut to one retrieval's hit count (8); the query kind is the literal leg's, the leg timings add, and
-  either leg failing is the one retrieval failure: whichever leg's failure
-  completes first surfaces, a still-in-flight sibling leg is cancelled (its
-  would-be error never lands), and the client sees that one fixed retrieval
-  error code either way. It is skipped on the first
-  turn, when the active message names an identifier or abend code (S390, S370
-  and S3270 are machines, not codes) or a record type, supervisor call or release
-  (`SMF30`, [retrieval](retrieval.md#identifier-patterns); `names_subject`),
-  when either message screens as a trap, or when both
-  search the same text. The retrieval-derived prompt decisions read both
-  searched texts (antecedent first):
-  complexity (system-prompt extension, effort, budgets), the resolved-code
-  note (it may name an antecedent code, e.g. `SAFB = AFB`), identifier
-  anchoring in packing, and the no-hits wording (it may name an antecedent
-  identifier). The question stays the literal follow-up; the antecedent's
-  manuals are fresh evidence, prior turns stay context.
-  A follow-up's chat root span carries
-  `rag.followup_mode` = `literal` | `anchored` (never text). Follow-up retrieval
-  A/B lives in `docs/eval.md` (`sh scripts/tools/run-task.sh eval:chat`).
-  <a id="follow-up-topic"></a>
-  **Follow-up topic** (`CHAT_FOLLOWUP_TOPIC_ENABLED`, default off, read only
-  while anchoring is on; `agent/chat_topic.py`, no model call). The previous
-  message is the wrong anchor when it was itself a bare follow-up ("how do I
-  size the JES2 checkpoint?", "why?", "and what are the risks?": neither
-  search names JES2). With the key on, the anchor is the latest earlier user
-  message that has a subject: it names an identifier or a name-shaped word
-  (the split's rule, `JES2`, `RACF`), or holds a content word, two when it
-  also points back ("how do I activate it"). Question words, pointing words
-  and words that need an "of what" (default, example, risk, value, step) are
-  not content; Hebrew words are read with their attached prefixes. It reads at
-  most five earlier user messages, none older than the last `chat_max_turns`
-  messages the prompt keeps; when none has a subject the previous message
-  stays the anchor, and a trap met on the way means no anchor. Two more rules:
-  - a message naming an identifier is still searched alone, unless only
-    pointing words stand beside the name ("and what about IEA501I?", "in
-    IEASYS00?"). It then gets the same anchor, and its own identifier filter
-    stays. A question or verb of its own keeps it alone, also when it holds a
-    pronoun: "what does it mean when I get IEA500I?" is complete, and "does
-    SMF26 record it?" cannot be told from it by its words;
-  - a message naming no identifier loses the anchor when it opens another
-    topic: a complete question (a name-shaped word and two content words, four
-    content words, or a lookup such as "what is RACF?") that does not point
-    back and shares no content word or name with the anchor.
+- `POST /v1/search` — `query`, `product?`, `version?`, `limit` (default 8, 1 to 100) → `request_id`, `query_kind`, `hits`. No LLM
+  involved. `reference` of a hit is an address for `/v1/evidence`, or `null` where no exact read can be promised. The header
+  `Server-Timing` has the time of each stage.
+- `GET /v1/evidence/{reference}?max_bytes&product&version` — the stored text of one passage, whole or refused, never a part
+  ([contract](evidence-contract.md#stored-payload-profile)). It also reads an older index that is still kept.
+- `GET /v1/sources?limit&cursor&product&version` — the documents of the served index with title, pages and number of passages
+  ([contract](evidence-contract.md#sources-profile)). `limit` is 1 to 200 (default 50). Only `next_cursor: null` says that the list
+  has ended. A cursor stays with its index, so a list does not change half way.
+- `POST /v1/where-used` — only with `NAME_SWEEP_ENABLED` (off), else 404. `name`, `product?`, `version?`, `doc_id?` → every
+  passage that holds the name whole, by document and section, without text ([rules](retrieval.md#name-sweep)). `complete` says
+  whether that is all, `cut` which limit ended the search. No model is called.
+- `POST /v1/answer` — one question: `query`, `product?`, `version?`, `splunk_context?`, `model_id?`, `temperature?`, `stream`
+  (default false; `?stream=` in the address wins). The response is JSON or [events](#3-streaming-sse), with the fields below. Fields it
+  does not know are ignored.
+- `POST /v1/chat` and `POST /v1/chat/completions` — a chat, in the form of the OpenAI API; both routes are the same. A field they do not
+  know is refused.
+- `GET /healthz` — readiness: whether the agent can serve a search now, with HTTP 200 or 503 ([below](#readiness-time)).
+- `GET /livez` — liveness: always 200 while the process runs, so that a broken dependency never restarts the agent.
+- `GET /metrics` — Prometheus text, only with `METRICS_ENABLED`, else 404.
 
-  The rules read words, not meaning, so both mistakes remain possible: a new
-  topic asked in fewer words, with a pronoun, or sharing a word with the old
-  one keeps the old search beside its own, as with the key off, and a complete
-  follow-up that repeats no word of its topic loses it. The query, the question in the
-  prompt and the chat history are unchanged.
-- No UI routes: the agent serves no front end, and `/ui` and every path under
-  it answer the stable `404 not_found` envelope like any unknown path. Open
-  WebUI is the only front end ([ADR-0018](adr/0018-retire-operator-console.md));
-  its [docs Pipe](#openwebui-docs-pipe) and [rating Action](#openwebui-ratings)
-  use the `/v1` routes. Rules carried forward from ADR-0004: the answer
-  routes share one answer core; the agent pod is stateless (no database,
-  persistent volume or sticky sessions); no Node.js runtime, bundler or
-  secondary UI process; nothing the repository serves loads a CDN, font or
-  script from outside the cluster; and the agent implements no login. Its port
-  8080 stays unauthenticated and ClusterIP-only, reachable from the release
-  namespace and `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`; other namespaces
-  are denied by the default-on ingress NetworkPolicy
-  ([deploy.md](deploy.md#agent-networkpolicy)). No Route reaches
-  the agent (ADR-0018).
-- `GET /metrics` — Prometheus text exposition, opt-in via `metrics_enabled`
-  (disabled serves the stable `404 not_found` envelope; a scrape failure is
-  `503 metrics_unavailable` / `metrics are not available`). No trace span by
-  design.
+`python -m rosetta.mcp.knowledge` offers search, evidence and sources as MCP tools (`knowledge_search`, `evidence_read`,
+`sources_list`) over these routes. It holds at most `KNOWLEDGE_MCP_MAX_SESSIONS` (128) sessions, ends an idle one after
+`KNOWLEDGE_MCP_SESSION_TTL_S` (1800), and never passes on a caller's credentials.
 
-Endpoint telemetry: `rag.requests.total` and `rag.request.duration`
-record one outcome per request through the HTTP terminal owner. Successful JSON/SSE finals attach the
-core's bounded `verification_state` (the four states below). Empty retrieval and
-refusals remain `outcome="ok"`; this measures request completion, not semantic
-truth. Stream errors and disconnects before a terminal frame attach
-`generation_incomplete`, with an error or `client_disconnect` outcome. JSON
-errors and pre-stream refusals have no finalized quality state. Recording occurs
-before yielding the terminal frame; closing after that frame cannot omit or
-repeat the outcome. It establishes server production, not delivery acknowledgement.
-Unknown verification labels are dropped. No query, document or user labels are
-introduced; model labels remain deployment configuration. Metrics failures remain
-fail-open. `tests/test_metrics.py` checks emitted counters/durations and generator
-closure across the JSON and SSE transports. Data-generation/admission metrics,
-SLO thresholds and the sanitized pilot diagnostic packet are not part of this contract.
+**The index check.** Before any embedding or model call, every route that searches checks that the served index was built for the agent's
+settings. The turn then stays with that index. A check is reused for 5 seconds, so a switch of the index shows after that. An index
+that does not fit, or an empty one, gives `representation_unavailable` ([serving contract](#serving-contract)).
 
-Per-endpoint flow: each product route opens one SERVER root span first, so
-length-guard rejections and serving refusals share the admitted trace;
-outbound legs (embed, Qdrant prefetch, rerank,
-LLM) are CLIENT children of it and local stages stay INTERNAL. Final logs
-are emitted while the span is attached and it ends after them, so they
-join by trace id; unsampled contexts emit no ids. `search` retrieves under
-the root span — faults become `502 upstream_error / retrieval failed`,
-timings become `Server-Timing`, then the response. `answer` resolves streaming
-first (`?stream=` wins over the body field when set), runs the length
-guard, asserts the reasoning model is configured (`503 not_configured`,
-before any retrieval), retrieves under the root span (same `502` as
-search), classifies complexity, short-circuits empty hits (§3), builds the
-prompt, and either chats once (JSON) or streams (SSE). `chat` runs the same
-assertion and retrieval (`answer_hit_limit` for both endpoints), resolving
-the follow-up search through `plan_search` / `retrieve_planned` first so the
-condensation and anchoring gates cannot be honored on one path only. Every
-answer route retrieves through `retrieve_for_answer`, the one owner of
-[candidate selection](#candidate-selection). A fault
-records the same outcome and log level on every chat route. The SSE generators hold
-the request root for each iterator operation. A single lifetime owner starts
-before admission and ends buffered work in `finally`; a streaming response
-transfers that ownership to the response. Exhaustion followed by the closing
-ASGI body send, explicit close, cancelled dependency I/O, and failed ASGI
-delivery (even before the iterator starts) close owned iterators and end the
-root exactly once. Terminal
-logs, including admission/retrieval/condense failures and generation
-alerts, attach to that recording root before it ends. Concurrent turns
-retain independent roots; disabled or non-recording spans add no correlation
-IDs. Cancellation propagates without a success final or another model call.
-Only operation cleanup is shielded from ASGI cancellation; model I/O remains
-cancellable, and cleanup never closes the shared HTTP client. Pre-header
-cancellation records `client_disconnect` without a finalized quality state;
-stream cancellation before a produced terminal records `generation_incomplete`.
-Both use the existing one-outcome guard. `tests/test_tracing.py` exercises
-real-SDK lifecycle, correlation and overlapping requests; the native
-`tests/live_agent_probes.py` verifies socket disconnect, upstream closure,
-finished OpenObserve roots, exact JSON log joins and the next ordinary request.
+**Rules for new routes.** The agent keeps no state: no database, no volume, no fixed pod for a user. All answer routes share one answer
+core. It serves no page (`/ui` is a 404), has no login of its own, and nothing it serves loads from outside the cluster.
+
+**What a chat request may hold**
+
+| Field | Meaning |
+|---|---|
+| `messages` | roles `system`, `user`, `assistant`. The last user message is the question. System messages and everything after the question never reach the model, but they count for the size limit |
+| `product`, `version`, `splunk_context`, `temperature`, `stream` | as on `/v1/answer`; `temperature` is 0 to 2 |
+| `level` | `low`, `medium` or `high` ([levels](#answer-levels)); excludes the next five fields, which it decides |
+| `model_id` | one of [several models](#served-models) |
+| `reasoning_effort` | an effort of `LLM_REASONING_EFFORTS`, sent as it is |
+| `reasoning_depth` | `quick` is the lowest offered effort, `thorough` the highest, `standard` the configured one; not together with `reasoning_effort` |
+| `research_mode`, `tool_research` | [research mode](#research-mode); [tool research](#tool-directed-research), streams only |
+| `state_of_play` | a [state of play](#state-of-play) in place of an answer, streams only |
+| `temporary_chat` | `true`: the turn is [not recorded](#temporary-chats) |
+| `left_out` | user messages that the caller left out, for a site with [several z/OS systems](#several-zos-systems) |
+| `model`, `max_tokens` | accepted from OpenAI clients, without effect |
+
+A question must have text and no control characters except tab and line ends. A mode that is switched off is refused, never answered as an
+ordinary question.
+
+**What an answer holds**
+
+| Field | Meaning |
+|---|---|
+| `answer`, or `choices[0].message.content` in a chat | the text; a buffered chat adds the script in a code block and the `**Citations:**` list |
+| `citations` | the [checked citations](#5-citation-validation) |
+| `citations_inferred`, `inferred_indices` | the citations come only from `[n]` in the text; their numbers. Such citations prove less |
+| `verification_state` | the [answer state](#answer-contract) |
+| `script`, `script_lang`, `script_review_required` | code taken from the answer, the tag of its first block, and `true` when there is any |
+| `supplied_evidence`, `evidence_omitted` | the [excerpts](#supplied-excerpts) that the model had |
+| `message_omitted_chars` | characters missing from a [long message](#long-messages) |
+| `word_search_only`, `rerank_failed` | only when true: [word search](#word-search-only), [rerank](#rerank-failed) |
+| `usage`, `hits`, `model`, `finish_reason` | chat and streams only; `model` is the model that answered |
+
+**Counts of the stages.** The final response of an answer or chat has a count for each optional stage that ran, never text. The
+[site evaluation](eval.md#scheduled-evaluation-at-a-site) reads them to see that a setting took effect:
+
+| Count | Stage |
+|---|---|
+| `select_offered`, `select_needs`, `select_needs_empty`, `select_identifier_calls`; the reason `select_fallback` | [candidate selection](#candidate-selection) |
+| `window_added`, `near_added`, `front_added` | [reading window](#reading-window), [near passages](#near-passages), [document front](#document-front): passages added |
+| `read_whole_documents` | [read whole](#read-whole): documents taken whole, before the prompt was cut |
+| `rerank_passes`, `rerank_scored`, `rerank_identifier_passes` | [rerank](retrieval.md#rerank-dispatch) |
+| `identifier_filled` | [places filled](retrieval.md#identifier-fill) after the hits that carry a named identifier |
+| `not_filed_checked`, `not_filed`, `not_filed_alone`, `not_filed_failed` | [not filed](#not-filed) |
+| `script_guidance`, `script_shelf`, `script_example` | [places for a script](#script-places) |
+| `research_searches` | [research mode](#research-mode): searches of the turn, 1 to 7 |
+
+**Follow-ups in a chat.** "How do I activate it?" says too little to search with. So a later message of a chat is searched twice at once:
+as written, and with the text of the previous user message (`CHAT_FOLLOWUP_ANCHOR_ENABLED`, on). The two lists are merged by rank, the
+message's own first. No model is called. If one of the two searches fails, the turn fails.
+
+- A message that names an identifier, a record type or a release is searched alone.
+- The kind of question, the resolved system code and the text for "nothing found" are taken from both. The question in the prompt is
+  the message as written.
+
+<a id="follow-up-topic"></a>
+**The topic of a follow-up** (`CHAT_FOLLOWUP_TOPIC_ENABLED`, off). The previous message is of no help when it was itself only "why?".
+With this setting the second search uses the latest of the last five user messages that says what it is about (`agent/chat_topic.py`).
+
+- A message with an identifier gets the second search too when it only points back otherwise: "and what about IEA501I?".
+- A complete question that shares no word with that earlier message opens a new topic and is searched alone.
+- *Known limit:* words are read, not meaning. A new topic in few words, or with "it", still gets the old search beside its own. A complete
+  follow-up that repeats no word of its topic loses it.
+
+<a id="readiness-time"></a>
+**Readiness.** `/healthz` checks Qdrant, the embedding endpoint, the index and the reranker, one after the other:
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`, or `degraded` with HTTP 503 |
+| `qdrant` | whether Qdrant reports all shards ready; when it does not answer at all, the response is the error `qdrant_unready` |
+| `embed` | `null` without an embedding endpoint; `false` makes the pod unready |
+| `representation` | `compatible`, `record_only_drift` and `empty` are ready, everything else is not |
+| `rerank` | `null` when off; `false` changes nothing else, because a search then keeps its own order |
+| `models` | with [several models](#served-models): what the endpoint lists; a report only |
+| `serving_warning` | the served index was [disposed of](#serving-contract) and still serves; a report only |
+
+- An empty index is ready on purpose: the first ingest waits for the agent. The reasoning model is not checked, because search works
+  without it.
+- The Kubernetes probe waits 12 seconds. The parts may take 5 (Qdrant), 10 (embedding) and 5 (reranker), and `/healthz` ends after 11
+  with `health_timeout`. Three failed probes take the pod out of service.
+- With `WORD_SEARCH_FALLBACK_ENABLED` an [absent embedding endpoint](retrieval.md#word-search-fallback) shows `embed: false` and the pod
+  stays in service. The failure is remembered for 30 seconds.
+- One answer of the reranker is reused for 15 seconds, so probes do not load the GPU.
 
 <a id="answer-feedback"></a>
 ### Answer feedback
