@@ -31,6 +31,7 @@ from typing import Any, Literal
 try:
     from scripts.airgap import limits_file as _limits_file
     from scripts.airgap import model_config as _model_config
+    from scripts.airgap import presets as _presets
     from scripts.airgap import tunables as _tunables
     from scripts.airgap.env_file import ci_only_example_keys
     from scripts.airgap.model_config import RETIRED_KEYS
@@ -39,6 +40,7 @@ except ModuleNotFoundError:
     sys.path.append(str(Path(__file__).resolve().parent))
     import limits_file as _limits_file  # type: ignore[no-redef]
     import model_config as _model_config  # type: ignore[no-redef]
+    import presets as _presets  # type: ignore[no-redef]
     import tunables as _tunables  # type: ignore[no-redef]
     from env_file import ci_only_example_keys  # type: ignore[no-redef]
     from model_config import RETIRED_KEYS  # type: ignore[no-redef]
@@ -425,6 +427,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Name of the models*.yaml file beside the operator file that holds the model settings.",
         frozenset({"shell_snapshot", "example", "preflight"}),
         lifecycle="site-fact",
+    ),
+    OperatorKey(
+        "SETTINGS_PRESET", _SEC_CHAT, "enum", "",
+        "One line for a list of measured search and reading settings (docs/deploy.md#settings-preset). A key that you set yourself wins; unset keeps the shipped settings.",
+        frozenset({"shell_snapshot", "example", "preflight"}), allowed_values=tuple(_presets.PRESETS),
+        lifecycle="switch",
     ),
     OperatorKey(
         "LIMITS_FILE", _SEC_CHAT, "str", "",

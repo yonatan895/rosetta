@@ -45,6 +45,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'eval of the shell assignments scripts/airgap/map_values.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_models'):
         (None, 'eval of the quoted assignments scripts/airgap/models_file.py prints (reached)'),
+    ('scripts/airgap/common.sh', '$_preset'):
+        (None, 'eval of the quoted assignments scripts/airgap/presets.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_limits'):
         (None, 'eval of the quoted assignments scripts/airgap/limits_file.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_systems'):

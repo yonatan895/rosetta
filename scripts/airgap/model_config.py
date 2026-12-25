@@ -18,11 +18,12 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import limits_file, systems_file, tunables
+    from scripts.airgap import limits_file, presets, systems_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
     import limits_file  # type: ignore[no-redef]
+    import presets  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
@@ -2153,7 +2154,8 @@ def require_one_text_around_hits(values: Mapping[str, str]) -> None:
     if held["answer_near_tokens"] and held["answer_window_enabled"]:
         raise ValueError(
             "ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false"
+            + presets.origin("ANSWER_NEAR_TOKENS", values))
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:

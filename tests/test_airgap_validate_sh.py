@@ -322,17 +322,19 @@ def _write_empty_env_file(tree):
 def test_explicit_env_beats_env_file(tree):
     # The file's NFS class, non-http URL and non-integer dim would each fail, so exit 0 proves
     # the environment won those keys; the secret name and revision are valid either way, so
-    # their winners are pinned by echo.
+    # their winners are pinned by echo. It wins over the file's settings preset too.
     r = _run(
         tree,
         {
-            "AIRGAP_ENV": _write_env_file(tree, POISON_ENV_FILE),
+            "AIRGAP_ENV": _write_env_file(tree, POISON_ENV_FILE + "SETTINGS_PRESET=recommended\n"),
             "GATEWAY_API_KEY_SECRET": "explicit-secret",
+            "ANSWER_NEAR_TOKENS": "3000",
         },
     )
     assert r.returncode == 0, r.stderr
     assert "SUCCESS: Pre-flight validation passed (dry-run mode)." in r.stdout
     assert "GATEWAY_API_KEY_SECRET: explicit-secret" in r.stdout
+    assert "\n    Preset recommended: 5 keys, 1 overridden (ANSWER_NEAR_TOKENS)\n" in r.stdout
     assert "file-secret-should-lose" not in r.stdout
     assert "file-rev-should-lose" not in r.stdout
 
