@@ -1021,6 +1021,7 @@ _OPERATOR_KEYS = (("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", "w
 def test_the_operator_key_secret_renders_no_secret_and_the_same_bytes_every_time(tree):
     """QDRANT_OPERATOR_SECRET_ENABLED: nothing random in the render, no Secret for Helm to write,
     and Qdrant reads both keys from the Secret and data keys the agent and ingest already use."""
+    install_rendering_helm(tree[0], shared=False)
     renders = []
     for _ in range(2):
         r = _run(tree, *_OPERATOR_KEYS)
