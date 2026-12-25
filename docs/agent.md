@@ -11,7 +11,8 @@ This section lists the routes of `agent/app.py` with their fields. Every `/v1` r
 same in its logs and its response; a chat has it as `chatcmpl-<request_id>`. The agent has no login. Its port, 8080, is reachable only
 inside the cluster ([NetworkPolicy](deploy.md#agent-networkpolicy)), and no Route leads to it.
 
-- `POST /v1/search` — `query`, `product?`, `version?`, `limit` (default 8, 1 to 100) → `request_id`, `query_kind`, `hits`.
+- `POST /v1/search` — `query`, `product?`, `version?`, `limit` (default 8, 1 to 100) → `request_id`, `query_kind`, `hits` and, only
+  when true, [`word_search_only`](#word-search-only) or [`rerank_failed`](#rerank-failed).
   No LLM involved. `reference` of a hit is an address for `/v1/evidence`, or `null` where no exact read can be promised. The header
   `Server-Timing` has the time of each stage.
 - `GET /v1/evidence/{reference}?max_bytes&product&version` — the stored text of one passage, whole or refused, never a part
@@ -317,8 +318,9 @@ have their HTTP status.
 
 **A chat** sends the frames of the OpenAI API:
 
-- `data: {…}` of type `chat.completion.chunk` with `delta.content`. The last piece of text is the `**Citations:**` list.
-- One chunk with `finish_reason` and the fields of the answer, without `usage`, then `data: [DONE]`.
+- `data: {…}` of type `chat.completion.chunk` with `delta.content`. The last piece of the answer is the `**Citations:**` list, if it has one.
+- One chunk with `finish_reason` and the fields of the answer, without `usage`, then `data: [DONE]`. Between the two can come the
+  [summary](#chat-auto-compact) of a long chat.
 - After a failure `data: {"error": {"code", "message"}, "verification_state": "generation_incomplete"}`, then `data: [DONE]`. So
   `[DONE]` proves nothing: an error frame, or an end without `finish_reason`, is a failure.
 
