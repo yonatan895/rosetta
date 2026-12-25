@@ -24,7 +24,7 @@ _FORM: Final = re.compile(rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL (?:OF )?)?MY TA
 # proposed 2026-12-26, as every text below
 YOURS: Final = "**Your tasks**, the newest first:"
 JOBS: Final = f"**The newest jobs of the last day**, of everybody who may order there, at most {JOBS_MOST} of each system:"
-_HEADS: Final = ("When (UTC)", "What", "State", "To see it, write", "What you asked for")
+_HEADS: Final = ("When (UTC)", "What", "What you asked for", "State", "To see it, write")
 NONE: Final = "You have no task that is still kept."
 NO_GOALS: Final = "Your goals could not be read. Ask again."
 REST: Final = "`jobs on {system}` lists the rest."
@@ -42,14 +42,17 @@ class Mine:
     about: str = ""  # how the user's own words begin
 
 
-def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str) -> tuple[job_orders.Call, ...] | None:
+def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str) -> tuple[job_orders.Call, ...] | str | None:
     """What to ask the connectors when the newest message is this order, for the user with the tag `owner`, who may order on `systems`; on
-    `programs` of them programs are written. None for every other message, and for a user who may order nowhere."""
+    `programs` of them programs are written. Nothing for a user who may order nowhere, and None for every other message."""
     lines = job_orders.said(message.splitlines())
     found = _FORM.fullmatch(job_orders.plain(lines[0])) if len(lines) == 1 else None
-    wanted = [one for one in systems if found and found["system"] in (None, one)]
-    return tuple(job_orders.Call(one, request) for one in wanted for request in (
-        *([{"action": "program-mine", "owner": owner}] if one in programs else []), {"action": "jobs"})) or None
+    if found is None:
+        return None
+    if systems and found["system"] and found["system"] not in systems:
+        return job_orders.NOT_THERE.format(system=found["system"], systems=", ".join(systems))
+    return tuple(job_orders.Call(one, request) for one in systems if found["system"] in (None, one) for request in (
+        *([{"action": "program-mine", "owner": owner}] if one in programs else []), {"action": "jobs"}))
 
 
 def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], goals: Sequence[Mine] | None, at: str) -> tuple[str, list[str]]:
@@ -78,19 +81,21 @@ def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], g
     jobs.sort(key=lambda one: one.at, reverse=True)
     parts = ["\n".join(marks)] if marks else []
     if mine:
-        parts += [YOURS, _table(mine, _HEADS)]
+        parts += [YOURS, _table(mine)]
     elif not unread:
         parts.append(NONE)
     if jobs:
-        parts += [JOBS, _table(jobs, _HEADS[:-1])]
+        parts += [JOBS, _table(jobs)]
     return "\n\n".join([*parts, *notes, *dict.fromkeys(unread)]), [one.order for one in mine[:OFFERED_MOST]]
 
 
-def _table(rows: Sequence[Mine], heads: Sequence[str]) -> str:
-    lines = [heads, ["---"] * len(heads)] + [
-        [f"{datetime.fromtimestamp(one.at, UTC):%Y-%m-%d %H:%M}", f"{one.what} on {one.system}", one.state, f"`{one.order}`", _as_it_stands(one.about)]
-        for one in rows]
-    return "\n".join(f"| {' | '.join(line[:len(heads)])} |" for line in lines)
+def _table(rows: Sequence[Mine]) -> str:
+    """The rows as a table, without the column for a user's words where there are none."""
+    lines = [_HEADS, ("---",) * len(_HEADS), *(
+        (f"{datetime.fromtimestamp(one.at, UTC):%Y-%m-%d %H:%M}", f"{one.what} on {one.system}", _as_it_stands(one.about), one.state, f"`{one.order}`")
+        for one in rows)]
+    asked = any(one.about for one in rows)
+    return "\n".join(f"| {' | '.join(line if asked else line[:2] + line[3:])} |" for line in lines)
 
 
 def _as_it_stands(text: str) -> str:

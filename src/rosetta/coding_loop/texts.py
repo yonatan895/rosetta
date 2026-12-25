@@ -136,8 +136,8 @@ NOT_FOUND = ("There is no program with the code {code} on {system}. A program is
 DAMAGED = "What is stored of this program is not what was proposed, so it is not shown. Propose it again."
 NOT_STOPPED = ("None of your programs is at work on {system}, so there was nothing to stop. To stop one of another user, name its code: "
                "`programs on {system}` lists them.")
-NOT_AT_WORK = "No program with the code {code} is at work on {system}, so there was nothing to stop."
 _SHOWS_END = " `result of program {code} on {system}` shows how it ended."
+NOT_AT_WORK = "No program with the code {code} is at work on {system}, so there was nothing to stop. If one is still kept," + _SHOWS_END
 STOPPED = ("The work on program {code} stops. No further job is sent for it. One that is on {system} already goes on until its own end, and "
            "its data sets are deleted then." + _SHOWS_END)
 NO_STORE = ("The service on {system} cannot read or write what it keeps of programs, so nothing was started or changed. Its log has the "
@@ -148,7 +148,7 @@ _STEER = " Ask again with `result of program {code} on {system}`." + _TO_STOP
 _YES: dict[Yes, str] = {
     Yes.STARTED: "You agreed to program {code}, and its work begins{after}. It takes up to {minutes} minutes. " + _ASK
                  + _TO_STOP,
-    Yes.ALREADY: "You agreed to program {code} before, so nothing was started again.",
+    Yes.ALREADY: "You agreed to program {code} before, so nothing was started again. `result of program {code} on {system}` shows how far it is.",
     Yes.TOO_MANY_NOW: "Not started: another one of your programs is at work on {system}, and {at_a_time} at a time is allowed. Wait for its "
                       "end, or write `stop program on {system}`. Then write `agree {code} on {system}` again.",
     Yes.TOO_MANY_TODAY: "Not started: you had {a_day} programs written on {system} in the last 24 hours, and no more are allowed.",

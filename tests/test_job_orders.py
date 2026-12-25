@@ -227,14 +227,14 @@ def test_only_the_jobs_permission_of_that_system_orders_reads_or_deletes(tools, 
     somewhere = groups == ["others"]
     for message, reads in (("disassemble M of A.LOAD on SYSA", says), ("result of J1AA0001 on SYSA", says if somewhere else None),
                            ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None),
-                           *([] if somewhere else [("my tasks", None)])):
+                           *([] if somewhere else [("my tasks", says)])):
         with caplog.at_level("INFO"):
             response, prompts = _post_as(tools, groups, _chat_payload(message))
         assert (reads in _shown(response, True)[0] and prompts == []) if reads else prompts
     assert site.sent == [] and site.system.logons == 0
     refused = [json.loads(r.getMessage()) for r in caplog.records if '"zos_jobs"' in r.getMessage()]
     assert [(one["outcome"], one["reason"]) for one in refused] == [
-        ("refused", "not_from_the_pipe" if secret else "no_groups" if groups is None else "not_in_group")] * (not somewhere)
+        ("refused", "not_from_the_pipe" if secret else "no_groups" if groups is None else "not_in_group")] * (0 if somewhere else 2)
 
 
 @pytest.mark.parametrize("message", NO_ORDERS)

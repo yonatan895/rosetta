@@ -4726,13 +4726,10 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
     *before, newest = req.messages
     if newest.role != "user":
         return None
-    programs = systems.programs
-    if (listed := my_tasks.order(newest.content, permitted, programs, tag or "")) is not None:
-        return listed
-    order: job_orders.Call | program_orders.Draft | str | None = None
-    allowed, refusal = permitted, program_orders.NOT_OPEN
-    if programs:
-        allowed = tuple(one for one in permitted if one in programs)
+    programs, allowed, refusal = systems.programs, permitted, job_orders.NOT_OPEN
+    order: _Ordered | None = my_tasks.order(newest.content, permitted, programs, tag or "")
+    if order is None and programs:
+        allowed, refusal = tuple(one for one in permitted if one in programs), program_orders.NOT_OPEN
         order = program_orders.order(newest.content, before, {one: programs[one] for one in allowed}, tag or "")
     if order is None:
         allowed, refusal = permitted, job_orders.NOT_OPEN
