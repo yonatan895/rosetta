@@ -32,6 +32,24 @@ def _connect_again_at_once() -> None:
 _connect_again_at_once()
 
 
+def _ask_no_name_server_for_a_host_of_the_tests() -> None:
+    """Each start of the agent looks for its model server, whose name in the tests is a reserved one that no
+    host has. A name server took 10 ms and more to say so."""
+    import socket
+
+    real, reserved = socket.getaddrinfo, (".internal", ".invalid", ".example", ".test")
+
+    def getaddrinfo(host, *args, **kwargs):
+        if (host.decode() if isinstance(host, bytes) else str(host)).endswith(reserved):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return real(host, *args, **kwargs)
+
+    socket.getaddrinfo = getaddrinfo
+
+
+_ask_no_name_server_for_a_host_of_the_tests()
+
+
 def _know_each_settings_field_once() -> None:
     """For every Settings built, pydantic-settings works out the variable names and the kind of all
     its fields again, 3 ms and more. They follow from the class, so here once is enough."""
