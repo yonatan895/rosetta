@@ -128,7 +128,7 @@ class Step:
 
     def __init__(self, zos, path, argument, data, name="GO"):
         self.zos, self.path, self.argument, self.data, self.name, self.dump, self.messages = zos, path, argument, data, name, [], []
-        self.numbers = [int(line) for line in data[f"{path}.IN"][1] if line]
+        self.numbers = [int(line) for line in data.get(f"{path}.IN", ("", ()))[1] if line]
         self.jcl = zos.jobs[-1]
 
     def put(self, kind, lines, path=None):
@@ -819,6 +819,19 @@ def test_a_run_that_was_perhaps_sent_is_never_sent_again(world, zos, how, ran):
         assert (done.end, len(zos.ours)) == (End.NOT_KNOWN, 1)
         # A job that still waits finds no program and no input when it starts.
         assert not {f"{PREFIX}.{zos.ours[0]}.{kind}" for kind in ("SRC", "IN")} & set(zos.data)
+
+
+@pytest.mark.parametrize("spoken", LANGUAGES)
+def test_a_job_that_starts_after_its_task_was_stopped_does_not_come_to_the_program(tmp_path, zos, spoken):
+    """The program does not name its input, so only what stands before it in the job can need what was deleted."""
+    world, zos.lost = World(tmp_path / "w", zos, "spool", language=spoken), True  # the job waits
+    lines, sleep = [line for line in WRITTEN[spoken]("SUM") if "&IN" not in line], world.clock.sleep
+    task_id, world.clock.sleep = world.task(), lambda seconds: (world.store.stop("ana"), sleep(seconds))
+    with world.loop(Scripted("\n".join(["```", *lines, "```"]))) as loop:
+        assert loop.work_once()
+    assert (world.read(task_id).end, set(zos.data)) == (End.BY_USER, {OTHERS})
+    zos.execute(zos.jobs[0], "JOB00001")
+    assert not zos.ran
 
 
 def test_a_job_that_the_system_starts_again_does_not_run_the_program_twice(world, zos):
@@ -1578,7 +1591,7 @@ def in_jcl(name):
 
 
 # How a test writes the program of a name in each language.
-WRITTEN = {"rexx": lambda name: ("/* REXX */", name), "hlasm": lambda name: ("* HLASM", name), "jcl": in_jcl, "clist": lambda name: ("PROC 0", name),
+WRITTEN = {"rexx": lambda name: ("/* REXX */", name), "hlasm": lambda name: ("* HLASM", name, " END"), "jcl": in_jcl, "clist": lambda name: ("PROC 0", name),
            "cobol": lambda name: ("      * COBOL", name),
            "java": lambda name: ("// Java", name, "public class Adds {}"), "made": lambda name: ("* MADE", name)}
 # The languages in which the system does not do it: refuse a program before it runs, or a part of it and go on, or say what it lacks.
@@ -1709,16 +1722,67 @@ def test_a_step_of_a_procedure_writes_nothing_for_the_frame_over_zosmf_either(tm
     assert (found.ran, found.return_code, len(found.output), found.said[0]) == (Ran.ENDED, 8, 1, "OUTC.LINK: return code 8")
 
 
+@pytest.mark.parametrize("moves", [False, True], ids=["over z/OSMF", "the site goes over to it between two tests"])
+def test_a_character_that_cannot_stand_in_a_job_is_a_finding_before_one_is_sent(tmp_path, zos, start_zosmf, monkeypatch, moves):  # noqa: F811
+    """Over FTP the same program runs."""
+    execute, service = zos.execute, None if moves else behind_zosmf(zos, start_zosmf)[1]
+    if moves:
+        zos.execute = lambda *job: (execute(*job), monkeypatch.setattr(JobSession, "job_text", ZosmfJobSession.job_text))
+    steps = "```\n//ONLY     EXEC PGM=PROGRAM,PARM='SUM'\n//IN       DD DSN=&IN,DISP=SHR\n//OUT      DD DSN=&OUT,DISP=OLD\n//* {}\n//MORE     DD *\n{}\n/*\n```"
+    done, _ = World(tmp_path / "w", zos, "spool", language="jcl", zosmf=service).play(steps.format("FÜR A", "1 ¬= 2"), steps.format("FOR A", "1 <> 2"))
+    assert (done.end, done.best, done.jobs, len(zos.ran)) == (End.PASSES, 2, 2 + moves, 2 + moves)
+    assert done.versions[0].finding == (
+        "The program was not run. It stands in the text of its job, and that goes to this system in ASCII only. Line 4: Ü (U+00DC). Line 6: ¬ (U+00AC). "
+        "Leave such characters out of comments. Write NE or \\= for ¬=, and hexadecimal constants in data.")
+
+
 def test_a_task_over_zosmf_finds_the_jobs_whose_numbers_did_not_come_and_leaves_nothing(tmp_path, zos, made, start_zosmf, monkeypatch):  # noqa: F811
     monkeypatch.setattr(zosmf_session, "_FIND_AGAIN_S", 0.01)
     z, service = behind_zosmf(zos, start_zosmf)
     # Each job is in, and the answer is an error. The first one is not listed at once, and each ends the token.
     run, z.unseen, z.instead["PUT restjobs"] = z.run, 2, (True, 500, {"category": 6, "rc": 8, "reason": 1})
     z.run = lambda z, job: (run(z, job), z.tokens.clear())
-    done, _ = World(tmp_path / "w", zos, "spool", language="made", zosmf=service).play("REFUSED", "SUM-1", "SUM")
+    done, _ = World(tmp_path / "w", zos, "spool", language="made", zosmf=service).play("REFUSED", "SUM-1", "```\n* FÜR A\nSUM\n```")
     assert (done.end, done.best, done.jobs, len(z.submitted)) == (End.PASSES, 3, 4, 4) and once(zos)
     assert [run.number for run in done.runs] == [job.number for job in z.jobs]
     assert set(z.sets) == {OTHERS} and all(job.looks == 0 for job in z.jobs)  # the deletion of each output was asked for
+
+
+def test_a_run_whose_files_are_not_all_listed_is_not_known(tmp_path, zos, start_zosmf):  # noqa: F811
+    z, service = behind_zosmf(zos, start_zosmf)
+    run = z.run
+
+    def unnamed(z, job):  # the file with the output is listed without a name, and the agreed output is none
+        run(z, job)
+        next(file for file in job.files if file.step == "OUTC").ddname = ""
+    z.run = unnamed
+    done, _ = World(tmp_path / "w", zos, "spool", zosmf=service).play("SUM", tests=(AgreedTest("E", ("0",), ()), SHOWN, HELD))
+    assert (done.end, done.jobs, done.runs[0].evidence.unknown) == (End.NOT_KNOWN, 1, Unknown.NO_OUTPUT)
+
+
+def by_records(row):
+    """The other table that the IP User's Guide prints ("JES examples"): the number of files stands beside the job, no step beside the
+    system's messages, and behind the count of records is a column for a comment. The guide shows no row with one."""
+    for one, other in (("A        RC", "A 7 spool files RC"), ("--------", ""), ("BYTE-COUNT", "REC-COUNT COMMENT"),
+                       ("JES2              X JESYSMSG", "                  X JESYSMSG")):
+        row = row.replace(one, other)
+    return "" if row.startswith("7 spool") else f"{row} HELD" if " OUTC " in row else row
+
+
+@pytest.mark.parametrize("written, found, told", [
+    (by_records, (Ran.ENDED, None, ("0",)), ""),
+    (lambda row: row.replace("X SYSUT2", "X SYS?T2") if " OUTC " in row else row, (Ran.NOT_KNOWN, Unknown.NO_OUTPUT, ()), "rows not read: 1"),
+    (lambda row: "JESENTRYLIMIT of 200 reached.  Additional entries not displayed" if " OUTC " in row else row,
+     (Ran.NOT_KNOWN, Unknown.NO_OUTPUT, ()), "cut by the server: True"),
+    (lambda row: row.replace(" OUTC ", "      "), (Ran.NOT_KNOWN, Unknown.NO_OUTPUT, ()), ""),
+], ids=["the other table", "a row that cannot be read", "cut by the server", "a row without its step"])
+def test_a_run_over_ftp_is_judged_only_by_a_whole_list_of_its_files(tmp_path, zos, monkeypatch, capfd, written, found, told):
+    listed = SpooledJob.listed
+    monkeypatch.setattr(SpooledJob, "listed", lambda self, number: list(map(written, listed(self, number))))
+    done, _ = World(tmp_path / "w", zos, "spool").play("SUM", tests=(AgreedTest("E", ("0",), ()), SHOWN, HELD))
+    first, said = done.runs[0].evidence, capfd.readouterr().err
+    assert (first.ran, first.unknown, first.output) == found
+    assert (told in said, "SYS?T2" in said, "is not whole" in said) == (True, False, bool(told))
 
 
 @pytest.mark.parametrize("sent", [False, True], ids=["before a run", "while one runs"])
@@ -1796,6 +1860,7 @@ def test_a_program_that_is_steps_itself_stands_unchanged_in_its_place(tmp_path, 
     at = jcl.index("//BEGUN    EXEC PGM=IEBGENER,TIME=(0,5),")
     assert jcl[at + 2] == "//             (0,NE,OUT0),(0,NE,SAID0))"  # nothing had to be made
     assert jcl[jcl.index("/*", at) + 1:jcl.index("//SAIDC    EXEC PGM=IEBGENER,TIME=(0,5),")] == [
+        "//IN       DD DISP=SHR,DSN=DEMO.WORK.J00A0000.IN",  # without it the job ends before the program
         "//         EXPORT SYMLIST=(IN,OUT,PATH,ARG)", "//         SET IN='DEMO.WORK.J00A0000.IN'", "//         SET OUT='DEMO.WORK.J00A0000.OUT'",
         "//         SET PATH='DEMO.WORK.J00A0000'", "//         SET ARG='A b(c)'", "//         IF (BEGUN.RC = 0) THEN", *program, "//         ENDIF"]
 

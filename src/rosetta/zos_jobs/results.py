@@ -95,7 +95,7 @@ class SpoolOutput:
         self.source = source
         jcl: list[str] = []
         if "JESJCL" not in job.files:
-            raise Refused(Reason.NOT_OURS if job.files else Reason.NO_OUTPUT)
+            raise Refused(Reason.NOT_READ if not job.whole else Reason.NOT_OURS if job.files else Reason.NO_OUTPUT)
         whole(lambda on_line: self._each("JESJCL", on_line), jcl.append)
         if not any(job_id in line for line in jcl):
             raise Refused(Reason.NOT_OURS)

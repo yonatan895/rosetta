@@ -194,6 +194,8 @@ class Loop:
         trial = _trial(task, version, place)
         try:
             with self._runs.session(self._left(task)) as at:
+                if (fault := at.fault(trial)) is not None:
+                    return self._work.judge(task.id, version.n, fault, 0)
                 # Only what this task's own runs left is touched here: what others left costs it no time and cannot fail it. This program
                 # could read an input that is held back in this task and write it, so while one may be there, the model is told
                 # nothing that the program wrote.

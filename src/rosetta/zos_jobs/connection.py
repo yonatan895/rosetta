@@ -100,6 +100,7 @@ class SpoolJob:
     # The same files by the step that wrote them, the step of its procedure ("" for none) and the DD name: a program cannot write a file of
     # another step.
     by_step: Mapping[tuple[str, str, str], tuple[int, ...]] = field(default_factory=dict)
+    whole: bool = True  # False: the job may have files that are not listed here
 
     @property
     def ended(self) -> bool:
@@ -108,6 +109,11 @@ class SpoolJob:
 
 class JobConnection(Protocol):
     """One session of the jobs' user; to open one may end in `NoSession` or a refused logon. Besides what a method states, each may end in one of `LINK_ERRORS`."""
+
+    @property
+    def job_text(self) -> str:
+        """The character set of a job's text on its way, by a name that a reader and Python know. `submit` can send no other character, so who
+        puts a text of others into a job asks this first. A data set can hold the whole code page over every connection."""
 
     def write(self, name: str, lines: list[str]) -> None:
         """Store a new data set. `NotSent`, `NoCatalog`, `NoSpace` or `NotStored` when it is not there."""

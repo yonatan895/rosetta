@@ -8,6 +8,8 @@ the frame need six. So of more than two steps no COND asks, and one IF statement
 
 A language's own file has both, with the line `@BEGUN@` between them. A program that is one step names `@GO@` and goes on with its own DD
 statements. The line `//*PROGRAM` stands for the lines of a program that is steps itself.
+
+The program's step, or one before it, needs the run's `SRC` or `IN`. So a job that still waits when both are deleted does not come to the program.
 """
 
 from __future__ import annotations
