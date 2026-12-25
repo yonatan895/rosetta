@@ -91,7 +91,7 @@ complete its answer-context integration; see the workload status table below.
 
 | Workload | Kind | Replicas | Spec |
 |---|---|---|---|
-| `qdrant` | StatefulSet (vendored chart) | 3 | Cluster mode, P2P 6335 (TLS off), HTTP 6333, gRPC 6334, `restricted-v2` SCC |
+| `qdrant` | StatefulSet (vendored chart) | 3 | Cluster mode, P2P 6335 (TLS off, writer key required), HTTP 6333, gRPC 6334, `restricted-v2` SCC |
 | `rag-agent` | Deployment | 2 | FastAPI, unprivileged, no GPU |
 | `ingest` | One-Shot Job | 1 | High CPU, worker pool, RWO scratch |
 | `zowe-mcp` | Proposed sidecar (ADR-0003); absent from the current Helm chart | Not deployed | Bridge, client and Docs-route wiring exist; the read-only FTP bridge renders as its own Deployment `rag-mcp-ftp` under `zosRead` (ADR-0012). Default-off; enabling requires the ADR-0003 reactivation gate, separate site credentials and written site acceptance |

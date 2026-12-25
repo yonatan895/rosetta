@@ -4328,3 +4328,10 @@ Nothing is removed from the extension surface.
 - To go back, remove the key and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 Qdrant's peer port asks for the writer key (proposed 2026-12-25)
+
+Port 6335 between the Qdrant pods now refuses every call without the writer key; there is nothing to set.
+`airgap:deploy` restarts Qdrant once, pod by pod. Let no ingest run during a
+[key rotation](deploy.md#qdrant-operator-secret): until the last Qdrant pod has restarted, a write can fail or reach only
+some copies. [Going back](install_and_ops.md#going-back) as usual.

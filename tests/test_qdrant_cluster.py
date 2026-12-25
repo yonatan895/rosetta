@@ -103,7 +103,7 @@ def test_wait_cluster_ready_requires_every_endpoint_to_see_all_peers(monkeypatch
     full = {"result": {"status": "enabled", "peers": {"1": {}, "2": {}, "3": {}}}}
     payloads = {"u1": full, "u2": short_peer, "u3": full}
 
-    def get(url, timeout):
+    def get(url, headers, timeout):
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: payloads[url.split("/")[0]])
 
     monkeypatch.setattr(cluster.httpx2, "get", get)
@@ -121,7 +121,7 @@ def test_wait_collection_placement_counts_only_active_copies_on_distinct_peers(m
         "u3": {"peer_id": 303, "local_shards": [{"shard_id": 0, "state": "Recovery"}]},
     }
 
-    def get(url, timeout):
+    def get(url, headers, timeout):
         return SimpleNamespace(
             raise_for_status=lambda: None, json=lambda: {"result": reports[url.split("/")[0]]})
 
@@ -167,7 +167,7 @@ def rejoining_pair(monkeypatch):
     data = {url: deepcopy(initial) for url in fixture.urls}
 
     class Reader:
-        def __init__(self, *, url, timeout):
+        def __init__(self, *, url, api_key, timeout):
             self.url = url
 
         def upsert(self, collection, *, points, wait):

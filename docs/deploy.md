@@ -749,7 +749,7 @@ Compatibility and lifecycle decisions:
   |---|---|---|
   | 6333 REST, 6334 gRPC | pods of this namespace labelled `app: rag-agent`, `ingest` or `generations`, and `rag-site-eval` while `SITE_EVAL_ENABLED` is on | the workloads that carry a Qdrant key |
   | 6333 REST | the Qdrant peers | a shard transfer by snapshot downloads from the sending peer over REST; without it the transfer does not complete |
-  | 6335 peer | the Qdrant peers | consensus and shard traffic; the pinned server asks for no API key on this port |
+  | 6335 peer | the Qdrant peers | consensus and shard traffic; a peer also asks for the writer key (`service.enforce_internal_auth`) |
 
   Every other pod is refused, in this namespace too: Open WebUI, the gateways, the collector, a
   debug pod, the bastion pod and any other namespace. Not affected: `oc port-forward` (it
@@ -779,8 +779,8 @@ Compatibility and lifecycle decisions:
     previous bundle removes it, like any object that release does not render. Uninstalling the
     application release while Qdrant keeps running removes it too and opens every port, 6335 included.
   - **Limits.** A label is not a credential: whoever may create pods in this namespace can take one
-    of these labels, so the API keys stay the control on 6333 and 6334. On 6335 the label is the
-    only control, and the traffic stays plain text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
+    of these labels, so the API keys stay the control; 6335 takes the writer
+    key only, and its traffic stays plain text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
     policy allows more. A site that turns the toggle off restricts the Qdrant ports itself.
 
 - Open WebUI docs front end (ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
@@ -1116,7 +1116,9 @@ Compatibility and lifecycle decisions:
   <release>-apikey`, re-run the Helm release step (`sh scripts/tools/run-task.sh airgap:deploy`
   regenerates both keys on upgrade), then `rollout restart` the agent
   Deployment and re-run ingest consumers so every pod picks up the new
-  Secret revision. Verify with a real search (smoke) plus a revoked-key
+  Secret revision. Let no ingest or evaluation Job run meanwhile: until the last
+  Qdrant pod has restarted, peers with the old and with the new key refuse each
+  other, and a write can fail or reach only some copies. Verify with a real search (smoke) plus a revoked-key
   probe: the old key must 401 while the corpus (PVC-backed points) is
   untouched. Do not render with `helm template --dry-run` and apply the
   result: without cluster access the chart's Secret lookup misses and
@@ -1149,7 +1151,7 @@ moment, also in a switch that stalled half way, asks for a key.
   refuse, before any change, a Secret that is absent, lacks one of the three data keys or does not say keep.
   Qdrant restarts once, pod by pod.
 - **Rotation:** in a maintenance window, `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then
-  the order it prints: no ingest or evaluation Job runs; restart Qdrant and wait; restart the agent and wait; smoke.
+  the order it prints: no ingest or evaluation Job runs, as a write could reach only some copies; restart Qdrant and wait; restart the agent and wait; smoke.
   Nothing restarts by itself, and searches can fail between the two restarts. Then probe an old key: it must 401.
   It works in either form, and also repairs a Secret that lacks a data key.
 - **The proof:** `airgap:smoke` asks every Qdrant pod for its collections without a key, and fails with

@@ -1018,7 +1018,7 @@ def _pod_labels(docs):
 
 def test_qdrant_policy_admits_exactly_the_qdrant_clients_and_the_peers():
     """Every pod the chart gives a Qdrant address reaches the client ports, no other pod does, and the
-    peer port, which asks for no key, is open to the peers alone. The Qdrant pods come from the vendored
+    peer port is open to the peers alone. The Qdrant pods come from the vendored
     chart under a release name of the site's own."""
     release = {"qdrantRelease": "corpus-qdrant"}
     docs = run_new_template({**release, "metrics": {"enabled": True}, "siteEval": {"enabled": True}, **FEEDBACK_ON})

@@ -51,6 +51,9 @@ config:
       enable_tls: false
   service:
     enable_tls: false
+    # Peers ask for the writer key on 6335 too. Every peer sends it whatever this says, so a rolling
+    # restart may mix peers with and without it.
+    enforce_internal_auth: true
 
 # true: the chart generates the keys into its own Secret; the platform team rotates/replaces them.
 apiKey: true
