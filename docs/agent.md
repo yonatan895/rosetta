@@ -1054,8 +1054,8 @@ Complexity (`classify_query_complexity`) drives three things: max context
 chars, reasoning effort, and the system prompt variant. Rules: message-id
 queries stay `simple` unless a deep root appears; complex roots are
 `diagnos, recover, abend, compar, tuning, optimi, tradeoff` substrings;
-otherwise multi-step configuration phrasing, comparisons (`versus`, `vs`,
-`difference between`), or procedural phrasing paired with operational nouns
+otherwise multi-step configuration phrasing, comparisons (`versus`, `vs`, `vs.`,
+`difference between`, `differences between`), or procedural phrasing paired with operational nouns
 (`rule, interval, parameter, parmlib, jcl, policy, threshold, journal`)
 select `complex`. Default is `simple`.
 

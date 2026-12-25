@@ -2060,6 +2060,8 @@ def test_classify_query_complexity():
     assert classify_query_complexity("Troubleshooting S0C4 abend in batch job") == "complex"
     assert classify_query_complexity("Explain how to configure 1MB and 2GB page frames with LFAREA") == "complex"
     assert classify_query_complexity("Compare DFSORT memory options HIPRMAX vs MOSIZE and how to tune") == "complex"
+    assert classify_query_complexity("What are the differences between DEFINE and ALTER?") == "complex"
+    assert classify_query_complexity("KSDS vs. ESDS performance") == "complex"
     assert classify_query_complexity("How do I create an OPS TOD rule that runs in intervals of 4 hours, starting from 12:10 AM?") == "complex"
 
 

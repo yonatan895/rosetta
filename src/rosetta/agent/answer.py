@@ -543,7 +543,7 @@ def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ())
     if any(k in q_lower for k in ("how to configure", "how do i configure", "how to setup", "how do i create", "step by step", "steps to", "configuration procedure")):
         return "complex"
 
-    if any(k in q_lower for k in ("versus", " vs ", "difference between")):
+    if any(k in q_lower for k in ("versus", " vs ", " vs. ", "difference between", "differences between")):
         return "complex"
 
     if any(k in q_lower for k in ("how to", "how do", "how can", "explain how", "procedure")) and any(
