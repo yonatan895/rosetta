@@ -1733,6 +1733,18 @@ def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE, r
     return (run or _run)(tree, *env, *extra)
 
 
+@pytest.mark.parametrize("front_end", [(), OWUI_ENV], ids=["front-end-off", "front-end-on"])
+def test_another_owners_route_of_the_front_ends_name_is_refused(tree, front_end):
+    """With the front end off, the deploy deletes the Route of this name."""
+    set_openwebui_pin(tree[0], GOOD_PIN)
+    route = _owui_route()
+    ours = _routes_judged(tree, *front_end, ("ROUTES_FILE", _route_list(tree, route)))
+    route["metadata"]["labels"] = {"app.kubernetes.io/managed-by": "other"}
+    others = _routes_judged(tree, *front_end, ("ROUTES_FILE", _route_list(tree, route)))
+    assert ours.returncode == 0, ours.stderr
+    assert others.returncode == 1 and "Route exposure preflight refused" in others.stderr
+
+
 def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
     import hashlib
 
