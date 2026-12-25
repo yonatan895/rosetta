@@ -55,7 +55,8 @@ After a change of a dependency or a pin, on a computer that has the new packages
 ## Owner decisions
 
 The maintainer (yonatan895) has decided every restricted entry; the inventory holds each decision with its date. They are the
-maintainer's dispositions, not legal approvals. `check` prints what is open as `UNRESOLVED`, and these conditions can be
+maintainer's dispositions, not legal approvals. This is a summary: [the record](records/2026-10-02-licence-owner-decisions.md)
+has the full text and counts where the two differ. `check` prints what is open as `UNRESOLVED`, and these conditions can be
 broken by a later change:
 
 | Component | Decided | Ask again when |
@@ -88,7 +89,8 @@ is [a decision of the owners](#what-the-owners-must-decide).
 
 ## What the owners must decide
 
-The repository decides none of these. The numbers are cited elsewhere and stay.
+The repository decides none of these. The numbers are those of [the
+record](records/2026-10-02-licence-owner-decisions.md#what-the-owners-must-decide), which lists the options in full.
 
 | # | Question | Who | What follows |
 |---|---|---|---|
@@ -105,7 +107,8 @@ The repository decides none of these. The numbers are cited elsewhere and stay.
 ## PyMuPDF decision record
 
 PyMuPDF reads the PDF files in the ingest. Its maker offers it under AGPL-3.0 **or** a paid Artifex licence; the package holds
-one line that says so, and no licence text.
+one line that says so, and no licence text. This is a summary of [the dated
+record](records/2026-10-02-licence-owner-decisions.md#pymupdf-decision-record).
 
 - **Decided by the maintainer: AGPL-3.0**, for the ingest Job and tools that an operator runs offline from a shell
   (`text_to_pdf`, `text_check`, `page_image_arm`). The basis: unmodified, internal, not offered to users over a network.

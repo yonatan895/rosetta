@@ -47,7 +47,7 @@ versions. Another host needs:
 | `oc` 4.12 or later, or `kubectl` | Its account manages workloads in the namespace under `restricted-v2` |
 | Helm 4.3.0 | The charts are files of the bundle: never run `helm repo add` at a site |
 | `python3` with PyYAML | Load, deploy and every stage that reads a [models](deploy.md#models-file) or [limits](deploy.md#limits-file) file need it. Install it for the whole host: a per-user install does not count |
-| `skopeo` | It unpacks images in `/var/tmp`. If that is small or not writable, add `--tmpdir /work/tmp` to `SKOPEO_ARGS`. A `--policy` file that restricts must admit `oci-archive` |
+| `skopeo` | It unpacks images in `/var/tmp`. If that is small or not writable, give it [another folder](deploy.md#bundle-image-format) |
 | `git`, a POSIX shell, `tar`, `sha256sum`, `openssl` | For `bootstrap.sh`, which brings the Task runner itself |
 
 ## 3. Local Development & Simulation Workflow
@@ -90,17 +90,9 @@ the same with many requests at once. `local:qdrant:up` starts a Qdrant on port 6
 
 ### 3.4 Retrieval Evaluation Gates & Quality Tiers
 
-These tasks measure how good search and answers are; [eval.md](eval.md) says what the numbers mean.
-
-| Task | What it measures |
-|---|---|
-| `eval:gate-l1` | Search on generated documents, the check that every pull request must pass |
-| `eval:retrieval` | Search on the question set, against the stored baseline |
-| `eval:paraphrase` | The same with reworded questions; [make its collection first](eval.md#paraphrase) |
-| `eval:bench` | Speed and resources |
-| `eval:harness:l2`, `eval:harness:l3` | Answers and speed with real models on a GPU, before a release |
-
-`eval:baseline` and `eval:bench-baseline` record a new baseline: only in a pull request of its own.
+`eval:gate-l1` is the check of search that every pull request must pass. The other measurements, what each needs and what its
+numbers mean are in [eval.md](eval.md). `eval:baseline` and `eval:bench-baseline` record a new baseline: only in a pull
+request of its own.
 
 ### 3.5 Ask from the terminal
 
@@ -129,8 +121,7 @@ PYTHONPATH=. .venv/bin/python scripts/query_demo.py --answer --query "IEA500I" -
 PYTHONPATH=. .venv/bin/python scripts/query_demo.py --answer --query "IEA500I" --format json --out bundles/answer-IEA500I.json
 ```
 
-`:mode` switches between search and answer while it runs. `[explicit Citations: section]` means that the model listed its
-sources itself, `[inferred from excerpt ...]` that they were read from its text.
+`:mode` switches between search and answer while it runs.
 
 ### 3.6 Local vLLM Inference & GPU Acceleration (RTX 5060 / 8GB VRAM)
 
@@ -167,9 +158,9 @@ MODEL=Qwen/Qwen3-Embedding-0.6B sh scripts/tools/run-task.sh local:embed
 - **Whoever uses the reranker** also needs
   `RERANK_ENABLED=true RERANK_BASE_URL=http://127.0.0.1:4000/v1 RERANK_MODEL=BAAI/bge-reranker-v2-m3`. With `EMBED_MODE=hash`
   the model is never asked.
-- **The launcher refuses (exit 75)** when the host has less free memory than the container's cap plus `HOST_MEM_HEADROOM_MB`
-  (2048), or is already under heavy memory or disk load. `FORCE_START=1` skips that check. The cap stays: each container has a
-  fixed amount of memory and no swap, so that a runaway ends itself and not the host. `HOST_MEM_MB` changes the cap.
+- **The launcher refuses (exit 75)** when the host has less free memory than the container's fixed cap (`HOST_MEM_MB`) plus
+  `HOST_MEM_HEADROOM_MB` (2048), or is already under heavy memory or disk load. `FORCE_START=1` skips that check, never the
+  cap.
 - **For one reasoning model alone** use `GPU_MEM=0.85`.
 
 ### 3.7 The whole stack on one machine
@@ -195,16 +186,9 @@ LOCAL_STACK_DRYRUN=1 sh scripts/tools/run-task.sh local:stack            # order
 
 ### 3.8 Local End-to-End Verification
 
-`local:check` asks a running stack one question and one follow-up, and wants sources, a complete stream and a fresh trace:
-
-```sh
-sh scripts/tools/run-task.sh local:check \
-  --agent URL --trace-url URL --query TEXT --followup TEXT --report PATH
-```
-
-OpenObserve's login comes from `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` ([addresses and report
-file](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)). `eval:answers` scores the quality of the answers on
-the same stack ([rules](testing.md#answer-tier)).
+`local:check` asks a running stack one question and one follow-up, and wants sources, a complete stream and a fresh trace
+([the command](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)). `eval:answers` scores the quality of the
+answers on the same stack ([rules](testing.md#answer-tier)).
 
 ### 3.9 Exporting Standalone Model Weights for Offline Bastions
 
@@ -299,8 +283,7 @@ from the registry by the full commit SHA.
 **From CI.** Dispatch the `e2e.yml` workflow by hand on `main` and approve its `release-signing` environment. It packs the
 commit that `main` points to at that moment, and only that run signs with the release key ([who holds
 it](deploy.md#4-signing-and-provenance)). The artifact `sneakernet-bundle-<sha>` holds the tarball, its digest, `MANIFEST.txt`
-and `PACKING_RECORD.txt` for 90 days. The nightly run and runs on other branches pack too, marked `signed: ephemeral`: never
-take one to a site. Pull requests pack nothing.
+and `PACKING_RECORD.txt` for 90 days. Other runs pack too, marked `signed: ephemeral`: never take one to a site.
 
 **By hand**, on a connected Linux host, from a commit of `main` whose images CI has published:
 
@@ -322,8 +305,7 @@ and the dependency lock pin. It writes `dist/qdrant-pdf-rag-<sha>.tar` and the s
 inside](deploy.md#4-signing-and-provenance)). Two settings save downloads:
 
 - `AIRGAP_TASK_ARCHIVE=<absolute path>`: a Task archive you already have, instead of the installer's `.tools/cache`.
-- `AIRGAP_REFDOCS_CACHE=<directory>`: the upstream documents, about 1.4 GB, as files named by their sha256. Pack then
-  downloads none of them.
+- `AIRGAP_REFDOCS_CACHE=<directory>`: the upstream documents, about 1.4 GB, [that you already have](deploy.md#reference-docs).
 
 **The signing key** is made once, in a protected directory:
 
@@ -367,8 +349,7 @@ interrupted, read [signing and provenance](deploy.md#4-signing-and-provenance) b
 `sh scripts/tools/run-task.sh --list` shows every task. The documents of this release, with the upstream ones, start at
 `dist/reference-docs/INDEX.md`.
 
-**The keys you trust.** Keep the public release keys as plain files outside every workspace and bundle, for example in
-`/work/anchors/`:
+**The keys you trust** are plain files outside every workspace and bundle, for example in `/work/anchors/`:
 
 | Setting | File | It accepts |
 |---|---|---|
@@ -376,8 +357,8 @@ interrupted, read [signing and provenance](deploy.md#4-signing-and-provenance) b
 | `SNEAKERNET_GAP_TRUSTED_PUB` | `/work/anchors/gap.pub` | [releases made at the site](runbooks/gap-release.md), once their key exists |
 
 Set them in the shell or in the workspace's `airgap.env`; `scripts/gap/release.sh` reads only the shell. Every stage that
-touches the cluster refuses without the key for the origin that the bundle's `MANIFEST.txt` names (`upstream` or `gap`). It
-also refuses a link, a file inside the checkout or the bundle, and one key in both settings.
+touches the cluster refuses without the key for the origin that the bundle's `MANIFEST.txt` names (`upstream` or `gap`), with
+one key in both settings, or with a link to a key.
 
 - **Each release has its own workspace** and its own `airgap.env`. `bootstrap.sh` never moves an existing workspace to another
   release: unpack into a new directory, or give `AIRGAP_WORKSPACE` a new name.
@@ -503,9 +484,9 @@ sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<corpus pvc>
 sh scripts/tools/run-task.sh airgap:smoke
 ```
 
-The probe of step 3 runs where the agent runs; the bastion itself may not reach the gateway. It exits non-zero when a needed
-endpoint fails, and says why: a 401 names the missing key. When it prints `recommendation: RERANK_ENDPOINT_ORDER=...`, set
-that and deploy again. A missing `/tokenize` is no failure: the agent then estimates the number of tokens.
+The probe of step 3 exits non-zero when a needed endpoint fails, and says why. When it prints
+`recommendation: RERANK_ENDPOINT_ORDER=...`, set that and deploy again. A missing `/tokenize` is no failure: the agent then
+estimates the number of tokens.
 
 Later, one command does all stages, with the ingest when `CORPUS_PVC` is set:
 
@@ -534,8 +515,8 @@ oc -n "$NAMESPACE" get pvc
 
 **When OpenShift refuses a pod or a volume cannot be written, stop.** All pods run under `restricted-v2` with the IDs that
 OpenShift assigns; a refusal needs a fix in the release and a new bundle. Never grant `anyuid`, use another project's IDs, or
-put a security change into `QDRANT_EXTRA_VALUES`. Traffic between the Qdrant pods is not encrypted, on purpose: turning on
-`config.cluster.p2p.enable_tls` without a mounted certificate makes them crash at the start.
+put a security change into `QDRANT_EXTRA_VALUES`. That also holds for encryption between the Qdrant pods (`enable_tls`), which
+is off on purpose: without a certificate they crash at the start.
 
 The installation is accepted only after the [site checks](#site-openshift-acceptance); a passing Kind cluster does not replace
 them.
@@ -591,11 +572,9 @@ those of temporary chats, on its own volume only ([rules and settings](deploy.md
    oc -n "$NAMESPACE" get statefulset/rag-feedback pvc/rag-feedback-data networkpolicy/rag-feedback-ingress
    ```
 
-   Expired text is purged every day. With `METRICS_ENABLED=true` the panel "Clean-up of saved questions and answers" of the
-   [dashboard](observability.md#model-performance-dashboard) shows how long ago that last worked.
-4. To turn it off, set `FEEDBACK_ENABLED=false` and deploy. The volume and its text stay, and nothing purges them any more. To
-   delete them for good: `oc -n "$NAMESPACE" delete pvc rag-feedback-data`. Backups and snapshots of the volume hold the text
-   too and must expire within the same time.
+4. To turn it off, set `FEEDBACK_ENABLED=false` and deploy. The volume and its text stay, and nothing purges them any more
+   ([retention and backups](deploy.md#feedback-service)). To delete them for good:
+   `oc -n "$NAMESPACE" delete pvc rag-feedback-data`.
 5. To change the token, replace the Secret's value and restart both sides:
    `oc -n "$NAMESPACE" rollout restart statefulset/rag-feedback deployment/rag-agent`.
 
@@ -727,9 +706,9 @@ and one verdict, and exits 0 only on `PASS`. It knows Qwen3-Reranker 0.6B, 4B an
 | `FAIL unknown-model`, `FAIL not-configured` | Add `--rerank-card`; set the two keys |
 
 **What it cannot see.** A pass says that the model gets its input in the right form, not that it ranks your questions well.
-The probe's question is short, so a window that is a little too small can pass and still fail on a long question: ask the
-platform team for the window. A strongly quantized model can fail although its prompt is right; `off_by` in the row says by
-how much (a wrong prompt moves a score by about 10).
+The probe's question is short, so a window that is a little too small still passes: ask the platform team for the window. A
+strongly quantized model can fail although its prompt is right; `off_by` in the row says by how much (a wrong prompt moves a
+score by about 10).
 
 ### 4.5 Corpus Ingestion
 
@@ -775,9 +754,8 @@ oc -n "$NAMESPACE" logs job/ingest | grep files_left_out
 <a id="ingest-still-running"></a>
 **The command stopped, the Job did not.** `stopped waiting: job/ingest` (exit 124) means that only the command gave up. Watch
 the Job as above and start no other: a second ingest is refused until `oc -n "$NAMESPACE" get job ingest` shows it Complete or
-Failed. To stop it on purpose and start again, run the command that the refusal prints,
-`sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. The uid belongs to that one Job, so the same command never
-stops a later one.
+Failed. To stop it on purpose and start again, run the command that the refusal prints ([what it
+does](deploy.md#ingest-job-replacement)).
 
 <a id="ingest-endpoint-busy"></a>
 **The embedding endpoint is busy.** `"action":"embed_wait"` means that it answered 429 (too many requests) and the Job waits
@@ -788,9 +766,9 @@ missing. The very first ingest, with nothing published yet, needs `INGEST_REINGE
 - **Lines `"action":"embed_request"` with `"status":429`** say that documents are failing: the ingest sends far more requests
   at once than the endpoint takes. Do not wait for the end. Delete the Job, lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS`,
   and run the same ingest again.
-- **Was the endpoint the brake?** At the end compare `worker_seconds` of the `"action":"embed_waits"` line with
-  `total_seconds` of the `stages` line times `INGEST_WORKERS`. If waiting is a large part, lower one of the two keys or ask
-  the platform team for a higher limit.
+- **Was the endpoint the brake?** At the end compare `worker_seconds` of the `embed_waits` line with `total_seconds` of the
+  `stages` line times `INGEST_WORKERS`. If waiting is a large part, lower one of the two keys or ask the platform team for a
+  higher limit.
 - **With `INGEST_DENSE_REUSE=reuse`** look at the first `"action":"dense_reuse"` line before you leave a long rebuild alone:
   `"result":"fresh"` means that every passage is embedded again, for example because the endpoint was busy during the check. A
   build that was interrupted stops there instead and keeps what it has (proposed).
@@ -799,7 +777,7 @@ missing. The very first ingest, with nothing published yet, needs `INGEST_REINGE
 #### 4.5.1 Adding documents to the corpus
 
 How a document gets into the index: name it, convert it if it needs that, check it, ingest it. Ingest reads PDFs and UTF-8
-text files. The converters below work inside the gap on local files, without a network connection.
+text files. The converters below run inside the gap on local files, without a network.
 
 | Source | Way in | Document id | Title | Heading path |
 |---|---|---|---|---|
@@ -813,26 +791,28 @@ text files. The converters below work inside the gap on local files, without a n
 
 ##### Names, folders and headings
 
-- **The file name is the document id**, and every citation starts with it. Use letters and digits joined by `-`, `_` or `.`:
-  at least two parts, at most 100 characters, no IBM form number, such as `SITE-MACLIB-SYSA-20261117`. The same name with
-  other content is a new revision of the same document; a new export gets a new name.
+- **The file name is the document id**, and every citation starts with it: letters and digits joined by `-`, `_` or `.`, at
+  least two parts, at most 100 characters, no IBM form number, such as `SITE-MACLIB-SYSA-20261117`. Other content under the
+  same name is a new revision of that document; a new export gets a new name.
 - **A form number wins in a PDF.** An IBM form number (`SA23-1385-07`) on the first four pages becomes the id instead of the
-  file name, and the document is filed as that manual. Move it behind page 4.
+  file name. Move it behind page 4.
 - **Folders:** `<corpus root>/<vendor>/<product>/<version>/<file>`, exactly four levels, such as `site/macros/<sysname>/`,
-  `house/guidance/<date>/` or `site/procedures/<year>/`. They give the product and version labels; at another depth these are
-  guessed from the text or missing. Keep `ibm`, `bmc`, `ca-`, `broadcom`, `precisely` and `red-hat` out of your own folder and
+  `house/guidance/<date>/` or `site/procedures/<year>/`. They give the vendor, product and version labels; at another depth
+  these are guessed or missing. Keep `ibm`, `bmc`, `ca-`, `broadcom`, `precisely` and `red-hat` out of your own folder and
   file names: they set the vendor label.
-- **Title:** no comma and no page mark (`p.`, `pp.`), which break a citation. Set the Title property of a Word document
+- **Title:** no comma and no page mark (`p.`, `pp.`), which break a citation. A Word document takes it from its Title property
   (File > Info > Properties).
 - **Headings make the citation path.** In Word use the built-in Heading 1-3 styles, with "Page break before" on Heading 1 and
   2 where the exact section matters: the text at the top of a page is filed under the first heading on that page. A heading
   named Contents, Figures, Tables, Summary of changes, Index, Notices, Copyright, Trademarks or Bibliography loses its section
   in a PDF, and a Markdown file that has one is refused.
-- **Licensing.** Library contents (MACLIB, MODGEN, SAMPLIB, PROCLIB) are licensed with the site's z/OS, and internal documents
-  belong to the site. Convert, store and ingest them inside the gap only. Neither they nor the PDFs made from them go into git,
-  an issue, a release or a kit.
+- **Licensing.** Library contents (MACLIB, MODGEN, SAMPLIB, PROCLIB) are licensed with the site's z/OS: convert, store and
+  ingest them inside the gap only. Neither they, nor internal documents, nor PDFs made from them go into git, an issue, a
+  release or a kit.
 
-**Access labels (optional).** A file `access-labels.conf` in the corpus root gives the documents of a folder a label:
+**Access labels (optional)** give the documents of a folder a label ([rules](ingest.md#access-labels)). **They protect nothing
+yet:** every user finds and reads every document in the index, so keep one that not everyone may read out of the corpus. The
+file `access-labels.conf` in the corpus root:
 
 ```text
 # label, then its folders, relative to this file
@@ -841,12 +821,9 @@ vendor-a/product-b
 vendor-c
 ```
 
-- **A label protects nothing yet.** Every user finds and reads every document in the index: keep a document that not everyone
-  may read out of the corpus. A document in no listed folder has the label `everyone`.
-- A dry run checks the file: its `access_labels` log line counts the documents of each label. When you move documents, correct
-  the file too, because a listed folder that is missing or empty is refused ([rules](ingest.md#access-labels)).
-- To change a label, edit the file and run an ordinary ingest. It embeds nothing, but needs room for one more generation. When
-  its log says `"result": "outdated"`, run it once more. To remove all labels, empty the file; do not delete it.
+A document in no listed folder has the label `everyone`. After a change run an ordinary ingest: it embeds nothing, but needs
+room for one more generation, and its `access_labels` log line counts the documents of each label. When the log says
+`"result": "outdated"`, run it once more. To remove all labels, empty the file; do not delete it.
 
 <a id="approved-scripts"></a>
 **Approved scripts** (proposed). A tool makes one document for each script from its member, and says `ready` only when the
@@ -871,8 +848,8 @@ blanks at line ends and sequence numbers, and writes a comment line where the in
 ##### Member libraries and Markdown guides to PDF
 
 Download the members as text (FTP in ASCII mode, IND$FILE or the site's usual transfer): one folder per library, one file per
-member, named after it (`IEFBR14` or `iefbr14.txt`). Convert where the checkout and its Python packages are, in the dev
-workspace pod (`PYTHONPATH=<checkout>/src python3 -m ...`) or in a project venv inside the gap. The bastion's `python3` has no
+member, named after it (`IEFBR14` or `iefbr14.txt`). Convert in the dev workspace pod
+(`PYTHONPATH=<checkout>/src python3 -m ...`) or in a project venv inside the gap: the bastion's `python3` lacks the
 application packages.
 
 ```bash
@@ -888,19 +865,9 @@ python3 -m rosetta.tools.text_to_pdf markdown \
   --out-dir /work/corpus/house/guidance/2026-11-17 --corpus-root /work/corpus
 ```
 
-| Option | Meaning |
-|---|---|
-| `--columns N` | record length, default 80; a longer line is refused |
-| `--shop-names` | take file names as they are; without it each must be a member name (1-8 of `A-Z 0-9 @ # $`, no digit first) |
-| `--encoding` | input encoding, default UTF-8; an ASCII export is often `latin-1` or `cp1252` |
-| `--creation-date YYYY-MM-DD` | a fixed date in the PDF; without it there is none, and the same input always gives the same sha256 |
-| `--replace` | overwrite an output that has other content |
-| `--allow-secret-like` | convert although lines look like credentials (`PASSWORD=...`), after you have read them |
-
-A refusal (exit 2) names the member and line, never the text. Refused are characters outside printable Latin-1, underlined
-headings, links and subfolders, and more than 8 MiB in a member, 256 MiB or 20,000 members in a library, or 50,000 pages. What
-it writes has passed ingest's own parser. Columns are kept, except the leading blanks of the first line after a blank record. In
-Markdown, typographic quotes and dashes become ASCII.
+A refusal (exit 2) names the member and line, never the text, and mostly the option that helps; `--help` lists them all. What
+the tool writes has passed ingest's own parser. Columns are kept, except the leading blanks of the first line after a blank
+record. In Markdown, typographic quotes and dashes become ASCII.
 
 ##### Word documents to PDF
 
@@ -911,9 +878,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\corpus\docx_to_pdf.p
   -SourceDir D:\docs\word -OutDir D:\docs\pdf
 ```
 
-It opens each document read-only and exports the heading bookmarks and the Title. It warns about a missing heading style, an
-unusable Title or file name, and a form number in the text. It skips a `.doc` and `.docx` with the same stem, and a PDF that
-exists unless `-Force` is given. Exit 1: a file failed or was skipped. Exit 3: Word is not available.
+It opens each document read-only, exports the heading bookmarks and the Title, and warns about what would spoil an id or a
+citation. It skips a `.doc` and `.docx` with the same stem, and a PDF that exists unless `-Force` is given. Exit 1: a file
+failed or was skipped. Exit 3: Word is not available.
 
 Then check the PDFs with ingest's own parser, before they enter the corpus:
 
@@ -941,12 +908,10 @@ python3 -m rosetta.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
 ```
 
 1. **extract** reads the document into numbered lines. A picture becomes a marker (`[image without text: ...]` or
-   `[image, alternative text: ...]`), tracked changes count as accepted, and comments, hidden and deleted text are left out and
-   counted.
-2. **propose** writes one line for each: `number key ROLE explicit|inferred rule | preview`. Correct a wrong `ROLE` and write
-   `person` or `model` as its rule. Roles are `TITLE SECTION PROC PRE_LABEL STEP_LABEL PRE WARN STEP SUB TEXT`, for tables
-   `T_STEPS T_LAYOUT T_DATA T_BOX`. After a new extraction, `propose --keep OLD.roles.txt` carries your corrections over; exit 1
-   names the lines whose role was lost.
+   `[image, alternative text: ...]`), tracked changes count as accepted, and comments, hidden and deleted text are left out
+   and counted.
+2. **propose** gives each line a role. The top of the file lists the roles and says how to correct one. After a new
+   extraction, `propose --keep OLD.roles.txt` carries your corrections over; exit 1 names the lines whose role was lost.
 3. **render** writes `DOC-ID.md` and `DOC-ID.report.json`.
 4. **check** proves, before the first edit, that every word of the source stands in the Markdown, once and on its line. Later
    edits show as missing and extra words; the merge request reviews them.
@@ -962,19 +927,16 @@ python3 -m rosetta.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
 | `near_duplicates` | read both documents and keep one |
 | `inferred_headings`, `steps_outside_a_procedure`, `title_...` | correct the roles and render again |
 
-Exit codes: 0 pass, 1 a check failed, 2 refused, 3 internal error. For a batch, do all documents in one folder, run the
-[site book check](#site-book-check) on it, then copy each `DOC-ID.md` with its `DOC-ID.report.json`, and nothing else, into the
-corpus. The `.lines.json` and `.roles.txt` files hold the document's text for you alone. If your umask is 077, run
-`chmod a+r` on the two files, or the ingest Job cannot read them. Do not turn this Markdown into a PDF: the converter keeps the
+Exit codes: 0 pass, 1 a check failed, 2 refused, 3 internal error. For a batch, do all documents in one folder, run the [site
+book check](#site-book-check) on it, then copy each `DOC-ID.md` with its `DOC-ID.report.json` into the corpus. Nothing else
+goes there: the `.lines.json` and `.roles.txt` files hold the document's text for you alone. If your umask is 077, run
+`chmod a+r` on the two files, or the ingest Job cannot read them. Never make a PDF of this Markdown: the converter keeps the
 escape marks and joins lines.
 
-**Header values** come from `--kind`, `--area`, `--audience`, `--owner`, `--status`, `--reviewed`, `--review-by`, `--migrated`,
-`--version`, `--english-title` and `--english-summary`. Without the option, owner and version come from the Word document's
-properties, then every field from `header_defaults` in the settings, else it reads `not stated`. The settings file
-(`--settings site.json`, the same for extract, propose and render) can also map Word styles to roles (`style_roles`). All its
-keys and defaults: `src/rosetta/tools/docx_unify/structure.py`.
-
-**The header block** opens every such document:
+**The header block** opens every such document. A value comes from the option of `render` (`--help`), else for owner and
+version from the Word document's properties, else from `header_defaults` in the settings file (`--settings site.json`, the
+same for extract, propose and render; [all its keys](../src/rosetta/tools/docx_unify/structure.py)), else it reads
+`not stated`:
 
 ```text
 # <title>
@@ -1001,18 +963,18 @@ document is not refused for it.
 
 A `.md` or `.txt` file is stored as it is written, in any script ([what is removed](ingest.md#text-documents-text_docpy)).
 
-- **Headings.** `#`, `##` and `###` make the citation path, and each starts a new page: `p. PDF n` is the section's number in the
-  file. Deeper and underlined headings are text. Outside a fenced block every line `# comment` is a heading.
-- **Backslashes.** One backslash before `#`, `>`, `|`, a fence or another backslash at the start of a line is a Markdown escape
-  and is dropped: `\\server\share` is stored as `\server\share`.
-- **Every `.md` file in the corpus is a document**, `NOTES.MD` too: a note named `meeting-notes.md` becomes citable, with any
-  password in it. A name of one part (`README.md`) is refused, and one refused file fails the run. Move such files out, or set
-  `INGEST_TEXT_MD_ENABLED=false` to ingest PDFs only. Switching a suffix off while such documents are published is a removal:
-  [retire them](#retire-and-delete).
+- **Headings.** `#`, `##` and `###` make the citation path, and each starts a new page: `p. PDF n` is the section's number in
+  the file. Deeper and underlined headings are text. Outside a fenced block every line `# comment` is a heading.
+- **Backslashes.** One backslash before `#`, `>`, `|`, a fence or another backslash at the start of a line is a Markdown
+  escape and is dropped: `\\server\share` is stored as `\server\share`.
+- **Every `.md` file in the corpus is a document**, `NOTES.MD` too, with any password in it. A name of one part (`README.md`)
+  is refused, and one refused file fails the run. Move such files out, or set `INGEST_TEXT_MD_ENABLED=false` to ingest PDFs
+  only. Switching a suffix off while such documents are published is a removal: [retire them](#retire-and-delete).
 - **One document, one file.** A text file and a PDF with the same stem are refused (`text_pdf_same_stem`), and so are two text
-  files with the same content (`text_same_bytes`). To replace a PDF by its text, remove the PDF and retire its id in one
-  run, without the text file in the corpus, then place the text file for the next run.
-- **Limits:** UTF-8 only, `INGEST_MAX_TEXT_BYTES` (default 8 MiB) per file, `INGEST_MAX_TEXT_LINE_CHARS` (default 16,384) per line.
+  files with the same content (`text_same_bytes`). To replace a PDF by its text, remove the PDF and retire its id in one run,
+  without the text file in the corpus, then place the text file for the next run.
+- **Limits:** UTF-8 only, `INGEST_MAX_TEXT_BYTES` (default 8 MiB) per file, `INGEST_MAX_TEXT_LINE_CHARS` (default 16,384) per
+  line.
 
 Check them before you place them, with the release that will ingest them:
 
@@ -1021,39 +983,38 @@ find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
   -exec python3 -m rosetta.tools.text_check plan {} +
 ```
 
-One line per file, never text. `result` is `ok`, `refused` (with the reason in `refusal`) or `review_secret_like_lines`: read
-those lines, because ingest does not look for credentials. `header_block` is `recognised`, `near_form` (one blank too many or
-too few), `not_recognised` or `plain_text`. Exit 0 only when every file is `ok`. If the site sets the two limits, export them
-first: the check reads its own environment.
+`result` is `ok`, `refused` (with the reason in `refusal`) or `review_secret_like_lines`: read those lines, because ingest
+does not look for credentials. `header_block` is `recognised`, `near_form` (one blank too many or too few), `not_recognised`
+or `plain_text`. Exit 0 only when every file is `ok`. If the site sets the two limits, export them first: the check reads its
+own environment.
 
 <a id="site-book-check"></a>
 **The site book check** looks at a folder of unified documents before ingest: which have an owner, a version and a status, and
-which procedure is there twice. It is for people; ingest does not depend on it.
+which procedure is there twice. Ingest does not depend on it.
 
 ```bash
 python3 -m rosetta.tools.book_check /work/corpus/site/procedures \
   --listing /work/book-listing.jsonl [--settings /work/migrate/site.json]
 ```
 
-It prints counts. The listing has one line for each document with its title, owner and version: keep it on your machine, outside
-the folder checked. Exit 0: nothing found; 1: findings; 2: refused; 3: internal error.
+It prints counts; exit 1 means findings, 2 refused, 3 an internal error. The listing has one line for each document with its
+title, owner and version: keep it on your machine, outside the folder checked.
 
 - Documents with the same title are one procedure. The highest version is `highest_version` and the others are `superseded`;
   versions that are not numbers joined by dots are `not_compared`.
 - Documents that share only the Word file name are `possibly_same_procedure_as`: read both.
-- `in_property_line_only` counts documents whose Word properties hold an owner or version that the header does not state: render
-  them again.
+- `in_property_line_only` counts documents whose Word properties hold an owner or version that the header does not state:
+  render them again.
 
 ##### Place, ingest and verify
 
 1. Copy the files into their folders on the corpus volume and run `sh scripts/tools/run-task.sh airgap:ingest`. Only new and
-   changed files are parsed and embedded. A site book in GitLab is pulled into its corpus folder first; a new version under
-   the same id replaces the old one, under a new id the old one stays until you retire it.
-2. **When a file is refused,** nothing is published. Remove or rename it and run again. If that run stops with `publish state
-   records staging … for different inputs`, [remove the unfinished build](#remove-an-unpublished-build), then run again. Remove
-   it only after that message: a run with unchanged files continues the build instead.
-3. **When a file cannot be read** (`UnreadableFile`), nothing was written. Make it readable, or remove it (and retire it if it was
-   published), and run again.
+   changed files are parsed and embedded. A site book in GitLab is pulled into its corpus folder first.
+2. **When a file is refused,** nothing is published. Remove or rename it and run again. If that run stops with
+   `publish state records staging … for different inputs`, [remove the unfinished build](#remove-an-unpublished-build), then
+   run again. Remove it only after that message: a run with unchanged files continues the build instead.
+3. **When a file cannot be read** (`UnreadableFile`), nothing was written. Make it readable, or remove it (and retire it if it
+   was published), and run again.
 4. **Check that the text is stored,** in the agent pod; no copy of the file stays there:
 
    ```bash
@@ -1062,29 +1023,27 @@ the folder checked. Exit 0: nothing found; 1: findings; 2: refused; 3: internal 
      < /work/corpus/site/procedures/2026/SITE-BACKUP-PROC-1.md
    ```
 
-   `pass`: the index holds this file, line for line. `not_stored`: the id is not in the index. `other_revision`: the file changed
-   since the last ingest. `fail`: passages or lines differ. For a Hebrew document `right_to_left_lines` and
-   `right_to_left_lines_stored` must be equal. Exit 0 only on `pass`.
+   `pass`: the index holds this file, line for line. `not_stored`: the id is not in the index. `other_revision`: the file
+   changed since the last ingest. `fail`: passages or lines differ. For a Hebrew document `right_to_left_lines` and
+   `right_to_left_lines_stored` must be equal. Exit 0 only on `pass`. With `--questions QUESTIONS.txt`, one on a line, it also
+   counts how many words of your questions occur in the document.
 5. **Retire an older export.** When `SITE-MACLIB-SYSA-20261117` replaces `SITE-MACLIB-SYSA-20260501`, remove the old file from
    the corpus volume, set `INGEST_RETIRE_DOCS=SITE-MACLIB-SYSA-20260501` in `airgap.env` for that one run, then clear it. A
-   missing file alone removes nothing: the run refuses. The procedure with its checks: [retire documents](#retire-and-delete).
-
-`text_check stored FILE --questions QUESTIONS.txt` (one question per line) also counts how many words of your questions occur in
-the document. A Hebrew word with a prefix letter is another word than the bare one. Outside the agent pod, export
-`BM25_CACHE_DIR`, the folder of the pinned BM25 weights.
+   missing file alone removes nothing: the run refuses ([the procedure with its checks](#retire-and-delete)).
 
 ##### What the re-embed means
 
-A release that changes the extraction rules makes the whole index stale, PDFs included, and its agent refuses the old one: follow
-[upgrade across a rules change](#upgrade-across-a-rules-change). Before that run, list the text files that ingest will take:
+A release that changes the extraction rules makes the whole index stale, PDFs included, and its agent refuses the old one:
+follow [upgrade across a rules change](#upgrade-across-a-rules-change). Before that run, list the text files that ingest will
+take:
 
 ```bash
 find /work/corpus \( -name '.*' -o -name __MACOSX -o -name lost+found \) -prune \
   -o -type f \( -iname '*.md' -o -iname '*.txt' \) -print
 ```
 
-Move out every file that is not a document, and each Markdown source that lies beside the PDF made from it, or the run stops at
-`text_pdf_same_stem`.
+Move out every file that is not a document, and each Markdown source that lies beside the PDF made from it, or the run stops
+at `text_pdf_same_stem`.
 
 ### 4.6 Verification & Smoke Testing
 
@@ -1302,9 +1261,9 @@ Most refusals say themselves what to do. These do not:
 <a id="54-qdrant-632-topology-operations-issue-360"></a>
 ### 5.4 Qdrant topology operations
 
-What you may do to the Qdrant peers, and what never. Production runs 3 peers on 3 workers, 6 shards, 3 copies of every
-shard and 2 confirmed copies for each write ([policy](deploy.md#collection-policy)). One peer at a time may be down:
-questions are still answered, but publish nothing new until every shard is ACTIVE on three peers again.
+What you may do to the Qdrant peers, and what never. In the [layout of a site](deploy.md#collection-policy) every shard has a
+copy on each of three peers. One peer at a time may be down: questions are still answered, but publish nothing new until every
+shard is ACTIVE on three peers again.
 
 <a id="placement-check"></a>**Placement check** (read-only, any time). Run it in a pod of the ingest image that is labelled
 `app: ingest` ([network rule](deploy.md#qdrant-networkpolicy)) and has `QDRANT_API_KEY` from the Secret `qdrant-apikey`. Give
@@ -1333,7 +1292,7 @@ never as an acceptance.
   Replacing a peer is not proven here; [build again](#recover-data) instead.
 
 **Maintenance** goes one peer at a time. Before the next peer, the placement check passes and exact reads work on every peer:
-a peer that comes back reports ACTIVE before its data is complete.
+a peer that comes back reports ACTIVE before its data is complete ([observed](records/2026-12-02-operations-observations.md)).
 
 <a id="upgrade-and-recovery-runbook-issue-272"></a>
 #### Upgrade and recovery runbook
@@ -1452,8 +1411,8 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
 - **The short step** embeds nothing. It reads the corpus and the new index once, takes a snapshot of A's index, moves the alias
   and deploys B. From the switch until B's first agent pod is Ready, users read "The documentation index is not available right
   now. Retry later."
-- **In one run:** without `INGEST_HOLD_BEFORE_SWITCH` the first pipeline builds, switches and deploys. Use that only for a short
-  build with you at the console: when the deploy fails after the switch, nobody gets an answer until someone acts.
+- **In one run:** without `INGEST_HOLD_BEFORE_SWITCH` the first pipeline builds, switches and deploys. When its deploy fails,
+  nobody gets an answer until someone acts: use it only for a short build with you at the console.
 - **Fewer embeddings:** `INGEST_DENSE_REUSE=reuse` (off by default) keeps the stored vector of every chunk whose text did not
   change ([dense reuse](deploy.md#dense-reuse)).
 
@@ -1508,12 +1467,10 @@ from B's workspace:
 2. Set `INGEST_REINGEST=true` and `INGEST_DENSE_REUSE=fresh` and run `airgap:ingest` again. It builds the new index and switches.
 3. Remove `INGEST_REINGEST`.
 
-To let A serve meanwhile, go back to A first. Then, from B's workspace:
-
-1. Set both keys and `INGEST_HOLD_BEFORE_SWITCH=true` and run `airgap:ingest` until its log says `publish_held`. Without the hold key
-   it would switch at the end, at any hour, and A would stop answering.
-2. Remove the hold key, run `airgap:ingest` again and at once `airgap:deploy`: from the switch on A answers nothing.
-3. Remove `INGEST_REINGEST`.
+To let A serve meanwhile, [go back to A](#going-back) first. Then do step 2 from B's workspace with
+`INGEST_HOLD_BEFORE_SWITCH=true` as well, so that the run ends with `publish_held` and does not switch while nobody is there.
+Remove the hold key, run `airgap:ingest` again and at once `airgap:deploy`, because A answers nothing after the switch. Then
+remove `INGEST_REINGEST`.
 
 ##### Steps 4 to 6: go back, recover, accept
 
@@ -1560,7 +1517,9 @@ sizes of the first installation, because the deploy refuses other values. Do not
 refuse too. A volume never shrinks.
 
 **Not run on OpenShift yet, as far as this repository records:** the snapshot with its copy off the cluster, the restore, the
-rollback, a Qdrant minor version and a larger volume. Rehearse each one at the site before you rely on it.
+rollback, a Qdrant minor version and a larger volume. Rehearse each one at the site before you rely on it. On Kind an upgrade
+without a new index and its rollback
+[passed](records/2026-12-02-operations-observations.md#upgrade-rollback-and-re-upgrade-without-a-new-index).
 
 <a id="upgrade-from-a-legacy-flat-collection-issue-1070"></a>
 #### Upgrade from a legacy flat collection

@@ -122,7 +122,8 @@ fix the cause and run the same command again.
 
    It checks the base bundle, the tag, the changed paths and the list of patches in `gap/patches.md`, then writes `out/` with
    `SHA256SUMS` and prints both key fingerprints and `PACKED <sha> <identity>`. Compare the fingerprints with the recorded
-   ones. The identity is the sha256 of `SHA256SUMS`.
+   ones. The identity is the sha256 of `SHA256SUMS`. This takes [about half a
+   minute](../records/2026-12-02-operations-observations.md#cost-of-packing-a-gap-release).
 3. **Sign,** outside the bastion. Copy `SHA256SUMS` out, compute its sha256 yourself, and compare it with the printed identity
    and the commit with the issue: this look is the authorisation. Take `scripts/gap/sign_vault.py` from the installed
    workspace. With Vault, on the workstation:
