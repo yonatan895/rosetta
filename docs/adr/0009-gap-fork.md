@@ -127,9 +127,11 @@ How work in the gap is kept away from the service that people use (last changed 
   on their pushes.
 - **Quotas** (D-5). Both namespaces limit requests and limits, so every container sets both. Jobs no longer share a
   quota with production and may run beside an ingest.
-- **The proof.** `isolation_proof.py` shows for both namespaces what each account may do, which Secrets are mounted, how
-  the runner is configured and what each role can reach ([what it checks](../deploy.md#workspace-isolation-proof)). The
-  site keeps the record in `gap/records/`.
+- **The proof.** `isolation_proof.py` covers both namespaces ([how to run it](../deploy.md#workspace-isolation-proof)):
+  what each account may do and is refused; which Secrets each pod mounts; that no job can override the runner's
+  settings; what each role really reaches, with the API server, production Qdrant and the agent among the targets,
+  beside a pod that the release admits and a listener that no rule guards; and that `networkPolicy.allowedNamespaces`
+  does not list the CI namespace. The site keeps the record in `gap/records/`.
 - **Test data.** Tests and development never write to the production collection or alias. The dev pod and each job have
   a Qdrant of their own, and a rehearsal its own release and volumes. A second collection in the production Qdrant is no
   way out: the chart fixes the collection's name.
