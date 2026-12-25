@@ -1252,7 +1252,8 @@ checksums **after**.
   checked-out SHA and fails closed on missing tags — pack only works on a
   green `main` SHA whose CI images exist. The owner is inferred lowercase
   from the git remote (GHCR 404s on uppercase). The git bundle pins HEAD
-  explicitly so the air-gap clone lands on the packed SHA.
+  explicitly so the air-gap clone lands on the packed SHA, and holds the history
+  of that commit alone (HEAD and its branch), no other branch and no tag.
 - `MANIFEST *_digest` lines are the archives' platform manifest digests (the
   manifest *list* pin resolves to one arch manifest when written, by
   construction) — the ref line carries the requested pin, the digest line

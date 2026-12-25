@@ -309,9 +309,15 @@ def test_pack_outside_git_repo_fails_closed(pack_tree):
 
 def test_pack_success_builds_verified_tarball(pack_tree):
     tmp_path, skopeo_log, head, _key = pack_tree
+    # Work on another branch is no part of the release, so it must not travel under its signature.
+    other = subprocess.run(["git", "commit-tree", "-p", head, "-m", "not merged", "HEAD^{tree}"], cwd=tmp_path, check=True,
+                           capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "branch", "other", other], cwd=tmp_path, check=True)
     r, _ = _run_pack(pack_tree)
     assert r.returncode == 0, r.stderr
     dist = tmp_path / "dist"
+    refs = subprocess.run(["git", "bundle", "list-heads", str(dist / "repo.bundle")], cwd=tmp_path, check=True, capture_output=True, text=True)
+    assert refs.stdout.splitlines() == [f"{head} HEAD", f"{head} refs/heads/main"]
 
     for name in (
         "bootstrap.sh",
