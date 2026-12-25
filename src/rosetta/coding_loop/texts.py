@@ -6,8 +6,13 @@ not seen is never told as one that did not take place.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from rosetta.coding_loop.evidence import Unknown
-from rosetta.coding_loop.store import End, Run, Task, Why
+from rosetta.coding_loop.standing import furthest
+from rosetta.coding_loop.store import LOST_S, End, Leftover, Run, Task, Why
+
+NAMES_TOLD = 10
 
 _WHY: dict[Why, str] = {
     Why.ROUNDS: "Stopped after {versions}, the agreed limit.",
@@ -22,7 +27,6 @@ _WHY: dict[Why, str] = {
     Why.NO_CONNECTION: "Stopped: there was no working connection to {system}. The next run was not sent.",
     Why.LOGON: "Stopped: {system} takes no logon of this service until an operator acts. The next run was not sent.",
     Why.NOT_WRITTEN: "Stopped: the program or its input could not be stored on {system}. The next run was not sent.",
-    Why.NOT_CLEARED: "Stopped: what an earlier run left on {system} could not be deleted. The next run was not sent.",
     Why.NOT_SENT: "Stopped: {system} did not take the job of the next run. It did not run.",
     Why.NOT_STARTED: "Stopped: the job {run} ended on {system}, and there is no sign that the program started. The job's own log may "
                      "say why.",
@@ -30,6 +34,7 @@ _WHY: dict[Why, str] = {
 }
 _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NO_END: "no end of it was seen",
+    Unknown.NOT_REACHED: "there was then no working connection to look for its end",
     Unknown.RECORDS: "what it should have written down at its end is missing or was changed",
     Unknown.NO_OUTPUT: "its output is not visible to this service",
     Unknown.NO_NUMBER: "the system did not confirm it",
@@ -43,9 +48,10 @@ def told_end(task: Task) -> str:
         raise ValueError("the task has not ended")
     agreement = task.agreement
     system, tests = agreement.system, len(agreement.tests)
-    if task.end is End.PASSES:
-        return (f"Version {task.best} passes the {tests} agreed tests on {system}. What it does with other input was not "
-                "tested.")
+    best = furthest(task)
+    if best is not None and best[1].finding == "":  # whatever ended the task after that
+        return (f"Version {best[0].n} passes the {tests} agreed tests on {system}. What it does with other input was not "
+                f"tested.{_left(task)}")
     last = task.runs[-1] if task.runs else None
     if task.end is End.NOT_KNOWN:
         assert last is not None
@@ -63,7 +69,14 @@ def told_end(task: Task) -> str:
         text = _WHY[task.why].format(
             system=system, jobs=task.jobs, calls=task.calls, minutes=agreement.minutes, run=_named(last) if last else "",
             versions=f"{count} version{'' if count == 1 else 's'}")
-    return text + _furthest(task)
+    return text + _furthest(task) + _left(task)
+
+
+def told_left_over(leftovers: Sequence[Leftover], system: str) -> str:
+    """Why no new task starts, for `Yes.TOO_MANY_LEFT`."""
+    return (f"Not started: earlier tasks left data sets on {system} that could not be deleted, and their number is at its limit. An "
+            f"operator has to delete them, or end the jobs that hold them: {_names([one.name for one in leftovers])}. New tasks "
+            "start again once a cleaning found them gone.")
 
 
 def _named(run: Run) -> str:
@@ -71,7 +84,23 @@ def _named(run: Run) -> str:
 
 
 def _furthest(task: Task) -> str:
-    if task.best is None:
+    best = furthest(task)
+    if best is None:
         return " No version was tested to a finding."
-    version = task.version(task.best)
-    return (f" No version passes all agreed tests. Version {version.n} came furthest. What was found of it: {version.finding}")
+    version, found = best
+    text = f" No version passes all agreed tests. Version {version.n} came furthest."
+    if found.finding is None:
+        return text + f" It passed {found.passed} of the {len(task.agreement.tests)} agreed tests, and the rest have no result."
+    return text + f" What was found of it: {found.finding}"
+
+
+def _left(task: Task) -> str:
+    if not task.left:
+        return ""
+    return (f" Data sets of this task are still on {task.agreement.system}: {_names(task.left)}. The daily cleaning tries to delete "
+            f"them. If they are still there after {LOST_S / 3600:.0f} hours, an operator should look at them and at the job.")
+
+
+def _names(names: Sequence[str]) -> str:
+    more = len(names) - NAMES_TOLD
+    return ", ".join(names[:NAMES_TOLD]) + (f" and {more} more" if more > 0 else "")

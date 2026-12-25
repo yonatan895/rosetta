@@ -16,17 +16,18 @@ import pytest
 
 from rosetta.coding_loop import loop as loops
 from rosetta.coding_loop.agreement import AgreedTest, Agreement, NotCompared, NotUsable
-from rosetta.coding_loop.evidence import Evidence, Ran, compare
+from rosetta.coding_loop.evidence import OUTPUT_LINES_KEPT, Evidence, Ran, Unknown, compare
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import Loop
-from rosetta.coding_loop.marks import TEMPLATE_DIR
+from rosetta.coding_loop.marks import TEMPLATE_DIR, DataSetMarks, SpoolMarks
 from rosetta.coding_loop.rexx import runner_of
 from rosetta.coding_loop.runs import RunJobs
-from rosetta.coding_loop.store import End, StoreSchemaError, TaskStore, Why, WorkerHeld, Yes
-from rosetta.coding_loop.texts import told_end
+from rosetta.coding_loop.store import End, Run, StoreSchemaError, TaskStore, Why, WorkerHeld, Yes
+from rosetta.coding_loop.texts import told_end, told_left_over
+from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import LogonBreaker
 from rosetta.zos_jobs.connection import End as Read
-from rosetta.zos_jobs.connection import SpoolJob
+from rosetta.zos_jobs.connection import NotOurs, SpoolJob
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
@@ -470,8 +471,8 @@ def test_a_bad_program_never_passes_loses_a_test_or_runs_twice(world, zos, name)
 
 
 def test_an_empty_agreed_output_is_not_met_by_an_output_that_was_deleted(world):
-    done, _ = world.play("DELETES ITS OUTPUT", tests=(AgreedTest("A", ("0",), ()), replace(HELD, output=())))
-    assert done.end is not End.PASSES
+    done, _ = world.play("DELETES ITS OUTPUT", tests=(AgreedTest("E", ("0",), ()), SHOWN, HELD))
+    assert [run.evidence.ran is Ran.ENDED for run in done.runs] == [False]
 
 
 @pytest.mark.parametrize("how, ran", [("no reply", True), ("no reply", False), ("no confirmation", True), ("not taken", False)])
@@ -520,15 +521,61 @@ def test_a_job_that_never_starts_the_program_is_the_systems_fault_and_not_the_mo
         assert done.end is End.NOT_KNOWN  # without the job's log no end of it is seen
 
 
-def test_no_program_runs_beside_what_an_earlier_run_left(world, zos):
-    """The server refuses to delete the first run's input."""
-    class Refusing(dict):
-        def get(self, line, *default):
-            return "550 in use" if re.fullmatch(r"DELE '.*\.IN'", line) else super().get(line, *default)
-    zos.replies = Refusing(zos.replies)
-    done, _ = world.play("SUM")
-    assert (done.end, done.why, len(zos.ours)) == (End.STOPPED, Why.NOT_CLEARED, 1)
-    assert "could not be deleted. The next run was not sent." in told_end(done)
+class Refusing(dict):
+    """The server's replies, of which one refuses to delete a data set of the runs whose places in the order of submits are given."""
+
+    def __init__(self, zos, *places):
+        self.zos, self.places = zos, places
+
+    def get(self, line, *default):
+        kept = {self.zos.ours[place] for place in self.places if place < len(self.zos.ours)}
+        found = re.fullmatch(rf"DELE '{PREFIX}\.(\w+)\.IN'", line)
+        return "550 in use" if found and found[1] in kept else super().get(line, *default)
+
+
+def test_what_a_run_left_stops_no_other_task_until_its_own_limit_is_full(tmp_path, zos, capfd):
+    world = World(tmp_path / "w", zos, limits=Limits(tasks_left_over=2))
+    zos.replies = Refusing(zos, 0, 1, 3)
+    ends = [world.play("SUM", owner=owner)[0] for owner in ("ana", "bob")]
+    names = [f"{PREFIX}.{zos.ours[place]}.IN" for place in (0, 1, 3)]
+    assert [done.end for done in ends] == [End.PASSES] * 2 and all(name in capfd.readouterr().err for name in [names[0]])
+    assert told_end(world.store.task("ana", ends[0].id)).endswith(
+        f"was not tested. Data sets of this task are still on SYSA: {', '.join(sorted(names[:2]))}. The daily cleaning tries to delete "
+        "them. If they are still there after 24 hours, an operator should look at them and at the job.")
+    eve = world.store.propose("eve", "chat", "1", ends[0].agreement)
+    assert world.store.agree("eve", eve.id, eve.checksum) is Yes.TOO_MANY_LEFT
+    told = told_left_over(world.store.leftovers(), "SYSA")
+    assert all(name in told for name in names) and "An operator has to delete them" in told
+    world.clock.ticks += 31 * 86400
+    with world.loop(Scripted("SUM")) as loop:
+        assert not loop.clean(within_s=60) and world.store.purge() == 1  # what was only proposed; the others are still named
+        assert f"{names[2]}: an operator should look at it" in capfd.readouterr().err
+        zos.replies = {}
+        assert loop.clean(within_s=60) and world.store.purge() == 2
+    assert set(zos.data) == {OTHERS}
+
+
+@program("SNOOPS INTO OUT")
+def _(step):
+    step.out(*[line for name, (_, lines) in sorted(step.data.items()) if name.endswith(".IN") and step.path not in name for line in lines])
+    return 0
+
+
+@pytest.mark.parametrize("snoop", ["SNOOPS AGAIN", "SNOOPS INTO OUT"])
+@pytest.mark.parametrize("lost", [True, False], ids=["the run hangs", "the run ended"])
+def test_input_that_is_held_back_and_could_not_be_deleted_does_not_reach_the_model(world, zos, snoop, lost):
+    held = replace(HELD, input=("7700177", "0"), output=("7700177",))
+    execute = zos.execute
+    zos.execute = lambda *job: None if lost and len(zos.ours) == 2 else execute(*job)
+    zos.replies = Refusing(zos, 1)
+    first, _ = world.play("CONST 6", tests=(SHOWN, held))
+    name = f"{PREFIX}.{zos.ours[1]}.IN"
+    assert first.end is (End.NOT_KNOWN if lost else End.STOPPED) and f"still on SYSA: {name}" in told_end(first).replace(
+        f"{PREFIX}.{zos.ours[1]}.BEGUN, ", "")
+    done, model = world.play(snoop, "SUM", tests=(SHOWN, held), key="2")
+    assert "7700177" in done.runs[0].evidence.said + done.runs[0].evidence.output
+    assert "What the program wrote is not shown, because input of a test that is held back" in model.prompts[1].user
+    assert not [prompt for prompt in model.prompts if "7700177" in prompt.user + prompt.system] and done.end is End.PASSES
 
 
 def test_after_a_stop_no_job_is_sent(world, zos, monkeypatch):
@@ -755,10 +802,23 @@ def test_a_part_that_is_not_compared_hides_itself_and_nothing_else():
     ((replace(SHOWN, argument="&SYSUID"), HELD), "test 1: its argument"),
     ((replace(SHOWN, input=("x" * 81,)), HELD), "test 1: line 1 of its input is longer than 80"),
     ((replace(SHOWN, not_compared=(NotCompared(1, 133),)), HELD), "nothing of its expected output is compared"),
+    ((replace(SHOWN, output=()), HELD), "no shown test expects an output"),
+    ((SHOWN, replace(HELD, output=SHOWN.output)), "every test expects the same result"),
+    ((SHOWN, replace(HELD, input=SHOWN.input)), "test 2 is held back and has the input and argument of test 1"),
+    ((SHOWN, AgreedTest("C", ("7",), ("7",)), replace(HELD, output=("7",))), "another result than every shown one"),
 ])
 def test_what_cannot_be_run_or_judged_is_no_agreement(tests, words):
     with pytest.raises(NotUsable, match=re.escape(words)):
         Agreement.propose("SYSA", "r", tests, Limits())
+
+
+@pytest.mark.parametrize("tests, words", [
+    ((replace(SHOWN, output=()), replace(HELD, output=())), "a program that writes nothing would pass"),
+    ((SHOWN, replace(HELD, output=SHOWN.output)), "always writes the expected output of test 1 would pass"),
+])
+def test_an_agreement_is_put_to_programs_that_do_no_work_by_the_judge_of_the_real_runs(tests, words):
+    with pytest.raises(NotUsable, match=re.escape(words)):
+        Agreement("SYSA", "r", tests, 6, 40, 8, 30).probe()
 
 
 @pytest.mark.parametrize("text, runner", [
@@ -803,12 +863,12 @@ def test_the_example_of_a_job_statement_fits(tmp_path, zos):
 
 
 class Stating:
-    """No FTP, and it states a job's return code: held in memory, its jobs run at the submit."""
+    """No FTP, and it states a job's return code: held in memory, its jobs run at the submit. A job in `waiting` has not ended."""
 
     usable = True
 
     def __init__(self):
-        self.data, self.jobs, self.codes = {}, [], {}
+        self.data, self.jobs, self.codes, self.waiting, self.seen = {}, [], {}, False, {}
 
     def write(self, name, lines):
         self.data[name] = ("WORK01", list(lines))
@@ -828,11 +888,15 @@ class Stating:
     def submit(self, lines):
         self.jobs.append(lines)
         path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
-        self.codes["JOB00001"] = PROGRAMS[self.data[f"{path}.SRC"][1][1]](Step(self, path, "", self.data))
-        return "JOB00001"
+        number = f"JOB{len(self.jobs):05}"
+        self.codes[number] = lines[0][2:].split()[0], PROGRAMS[self.data[f"{path}.SRC"][1][1]](Step(self, path, "", self.data))
+        return number
 
-    def spool_job(self, number, _name):
-        return SpoolJob(number, "OUTPUT", str(self.codes[number]), {})
+    def spool_job(self, number, name):
+        if self.codes[number][0] != name:
+            raise NotOurs
+        self.seen[number] = not self.waiting
+        return SpoolJob(number, "ACTIVE" if self.waiting else "OUTPUT", str(self.codes[number][1]), {})
 
     def back_to_data_sets(self):
         pass
@@ -845,18 +909,188 @@ class Stated:
 
     template = Template("stated.jcl", "//GO       EXEC PGM=@RUNNER@,\n//             PARM='@PARM@'\n//OUT      DD DSN=@WORK@.@ID@.OUT", ())
 
-    def look(self, at, run, _program, _test_input):
-        return Evidence(Ran.ENDED, int(at.job(run).completion), tuple(at.data_set(run, "OUT", 10)))
+    def look(self, at, run, program, test_input):
+        try:
+            job = at.job(run)
+        except NotOurs:
+            return Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT)
+        if job is None or not job.ended:
+            return None
+        if at.changed(run, at.kinds(run), program, test_input):
+            return Evidence(Ran.CHANGED)
+        return Evidence(Ran.ENDED, int(job.completion), tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)))
 
     def drop(self, at, run):
         pass
+
+
+def stating(world, system):
+    return RunJobs(world.runs().system, lambda _: system, "JES3", Stated())
 
 
 def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):
     world, system = World(tmp_path / "w", zos), Stating()
     task_id, model = world.task(), Scripted("RC 3", "SUM-1", "SUM")
     with world.store.work() as work:
-        assert Loop(work, RunJobs(world.runs().system, lambda _: system, "JES3", Stated()), model, sleep=world.clock.sleep).work_once()
+        assert Loop(work, stating(world, system), model, sleep=world.clock.sleep).work_once()
     done = world.store.task("ana", task_id)
     assert (done.end, done.best, len(system.jobs), system.data, zos.commands) == (End.PASSES, 3, 4, {}, [])
     assert not any("ROSETTA" in line for job in system.jobs for line in job)
+
+
+@pytest.mark.parametrize("name, ran, lines", [
+    ("SUM", Ran.ENDED, 1), ("FILLS", Ran.ENDED, OUTPUT_LINES_KEPT), ("OVERWRITES ITS INPUT", Ran.CHANGED, 0),
+    ("SUM", None, 0), ("SUM", Ran.NOT_KNOWN, 0)], ids=["ended", "long output", "changed input", "no end yet", "another run"])
+@pytest.mark.parametrize("proof", [DataSetMarks, SpoolMarks, Stated])
+def test_every_proof_gives_what_the_comparison_relies_on(tmp_path, zos, proof, name, ran, lines):
+    world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets"), Stating()
+    zos.lost = system.waiting = ran is None
+    jobs = stating(world, system) if proof is Stated else world.runs()
+    assert type(jobs.proof) is proof
+    program, run = ["/* REXX */", name], Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+    with jobs.session(60) as at:
+        at.write(run, program, SHOWN.input)
+        run = replace(run, number=at.submit(run, "IRXJCL", ""))
+        if ran is Ran.NOT_KNOWN:  # what is there is of the run before this one
+            another = {DataSetMarks: {"secret": "1" * 16}, SpoolMarks: {"id": "J2BBAAAA"}, Stated: {"id": "J2BBBBBB"}}  # one job name twice
+            run = replace(run, **another[proof])
+        found = at.look(run, program, SHOWN.input)
+    assert (found and found.ran, len(found.output) if found else 0) == (ran, lines)
+
+
+def test_a_system_that_cannot_be_reached_any_more_is_not_told_as_a_run_without_an_end(tmp_path, zos):
+    world, system = World(tmp_path / "w", zos), Stating()
+    task_id = world.task()
+
+    def broken(*_):
+        raise UpstreamError("words of a server")
+    system.spool_job = broken
+    with world.store.work() as work:
+        assert Loop(work, stating(world, system), Scripted("SUM"), sleep=world.clock.sleep).work_once()
+    done = world.store.task("ana", task_id)
+    assert (done.end, len(system.jobs)) == (End.NOT_KNOWN, 1)
+    assert "was sent to SYSA, and there was then no working connection to look for its end. It is not known" in told_end(done)
+
+
+def test_the_daily_cleaning_leaves_what_nobody_looked_at_yet(tmp_path, zos):
+    """The worker ended while it waited, and comes back after two days, the cleaning first."""
+    world, system = World(tmp_path / "w", zos), Stating()
+    task_id, model, look = world.task(), Scripted("SUM"), system.spool_job
+
+    def gone(*_):
+        raise Gone
+    system.spool_job = gone
+    with world.store.work() as work:
+        with pytest.raises(Gone):
+            Loop(work, stating(world, system), model, sleep=world.clock.sleep).work_once()
+        system.spool_job, world.clock.ticks = look, 2 * 86400.0
+        again = Loop(work, stating(world, system), model, sleep=world.clock.sleep)
+        assert again.clean(within_s=60) and again.work_once()
+    done = world.store.task("ana", task_id)
+    assert ([run.evidence.ran for run in done.runs], done.why) == ([Ran.ENDED], Why.TIME)
+    assert "It passed 1 of the 2 agreed tests, and the rest have no result." in told_end(done)
+
+
+# The sentence at the end, whatever came when
+
+
+class Gone(BaseException):
+    """The process of the worker is gone. Its store and the system are as they were."""
+
+
+LATE = 31 * 60
+EVENTS = {"stop": (True, 0, False), "late": (False, LATE, False), "gone, back late": (False, LATE, True),
+          "gone, stopped meanwhile": (True, 0, True)}
+# For each program: which of the two tests it passes, and how its fault is told.
+TRUTH = {"SUM": ((True, True), ""), "CONST 6": ((True, False), "All shown tests pass. In a test"),
+         "RC 3": ((False, False), "Test A: the return code is 3"), "SUM-1": ((False, False), 'Test A: line 1 of OUT is "5"')}
+RANK = ["RC 3", "SUM-1", "CONST 6"]  # which fault came further
+
+
+def expected(db):
+    """The table, from the rows alone: what each program is known to do, and which runs were seen to their end."""
+    row = db.execute("SELECT stop, why FROM task").fetchone()
+    programs = {n: text.split("\n")[1] for n, text in db.execute("SELECT n, program FROM version")}
+    runs = [(version, test, json.loads(evidence)) for version, test, evidence in
+            db.execute("SELECT version, test, evidence FROM run WHERE sent IS NOT NULL")]
+    passed = {n: [test for version, test, found in runs if version == n and found["ran"] == "ended" and TRUTH[name][0][test]]
+              for n, name in programs.items()}
+    failed = [n for version, test, found in runs for n, name in programs.items()
+              if version == n and found["ran"] == "ended" and not TRUTH[name][0][test]]
+    if whole := [n for n in programs if len(passed[n]) == 2]:
+        return f"Version {whole[0]} passes the 2 agreed tests", "was not tested."
+    unknown = {found["unknown"] for *_, found in runs if found["ran"] == "not_known"}
+    start = ("The job J" if unknown - {"stopped"} else "Stopped, as you asked. No further job is sent." if row[0] else
+             {"time": "Stopped after 30 minutes", "same_program": "Stopped: the model gave a program again"}[row[1]])
+    known = [n for n in programs if passed[n] or n in failed]
+    if not known:
+        return start, "No version was tested to a finding."
+    best = max(known, key=lambda n: (len(passed[n]), n in failed, RANK.index(programs[n]) if n in failed else 0, n))
+    return start, f"No version passes all agreed tests. Version {best} came furthest. " + (
+        f"What was found of it: {TRUTH[programs[best]][1]}" if best in failed else "It passed 1 of the 2 agreed tests, and the rest")
+
+
+def ended_after(events, answers, waiting, tmp_path, zos, monkeypatch):
+    """Play one task. `events`: at which stored row, submit or wait, counted from the start, comes what."""
+    world, system, count = World(tmp_path, zos), Stating(), 0
+    world.store._db.execute("PRAGMA synchronous=OFF")
+    task_id, writing, submit, wait = world.task(), TaskStore._writing, system.submit, world.clock.sleep
+    system.waiting, model, may_send = waiting, Scripted(*answers), 99
+
+    def event():
+        nonlocal count, may_send
+        count += 1
+        if (what := EVENTS.get(events.get(count))) is None:
+            return
+        world.clock.ticks += what[1]
+        if what[0] and world.store._db.execute("UPDATE task SET stop = 1 WHERE state = 'working'").rowcount:
+            may_send = world.store._db.execute("SELECT count(*) FROM run WHERE sent IS NOT NULL").fetchone()[0]
+        if what[2]:
+            raise Gone
+
+    @contextlib.contextmanager
+    def written(store):
+        with writing(store) as db:
+            yield db
+        event()
+
+    def submitted(lines):
+        number = submit(lines)
+        event()
+        return number
+
+    def waited(seconds):
+        wait(seconds)
+        event()
+    with monkeypatch.context() as patch:
+        patch.setattr(TaskStore, "_writing", written)
+        system.submit = submitted
+        for _ in range(len(events) + 1):
+            with contextlib.suppress(Gone), world.store.work() as work:
+                Loop(work, stating(world, system), model, sleep=waited).work_once()
+                break
+    done, db = world.store.task("ana", task_id), world.store._db
+    start, rest = expected(db)
+    text = told_end(done)
+    assert text.startswith(start) and rest in text, (events, answers, waiting, text, start, rest)
+    # Nothing is "not known" but after a look that found no end. A job without a number cannot be looked for here.
+    assert all(system.seen.get(run.number) is False for run in done.runs if run.number and run.evidence.ran is Ran.NOT_KNOWN), events
+    assert len(system.jobs) <= may_send and len({job[0] for job in system.jobs}) == len(system.jobs), events
+    world.store.close()
+    return count
+
+
+SCRIPTS = [(("SUM-1", "RC 3", "RC 3"), False), (("CONST 6", "SUM"), False), (("SUM",), True)]
+
+
+def test_the_sentence_at_the_end_follows_from_what_is_stored_whatever_came_when(tmp_path, zos, monkeypatch):
+    """Each event at each step of three tasks, and for the one that comes back late a stop two steps later too."""
+    played = 0
+    for n, (answers, waiting) in enumerate(SCRIPTS):
+        steps = ended_after({}, answers, waiting, tmp_path / f"{n}", zos, monkeypatch)
+        orders = [{step: what, **more} for step in range(1, steps + 1) for what in EVENTS
+                  for more in ({}, {step + 2: "stop"})[:1 + (what == "gone, back late")]]
+        for events in orders:
+            played += 1
+            ended_after(events, answers, waiting, tmp_path / f"{n}-{played}", zos, monkeypatch)
+    assert played == 425

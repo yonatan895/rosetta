@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
-from rosetta.coding_loop.agreement import OUTPUT_LINES_MAX, AgreedTest
+if TYPE_CHECKING:
+    from rosetta.coding_loop.agreement import AgreedTest
 
+OUTPUT_LINES_MAX = 2000
 # One more line than an agreed output can have tells that there are more.
 OUTPUT_LINES_KEPT = OUTPUT_LINES_MAX + 1
 SAID_LINES_KEPT = 40
@@ -26,12 +29,13 @@ class Ran(StrEnum):
 class Unknown(StrEnum):
     """Why nothing is known of a run."""
 
-    NO_END = "no_end"  # no end of the job was seen in time
+    NO_END = "no_end"  # a look for it, the last one after the time was over, found no end of the job
+    NOT_REACHED = "not_reached"  # the time was over, and there was no working connection to look for it
     RECORDS = "records"  # what the job's own steps should have left is missing or says something else
     NO_OUTPUT = "no_output"  # the job ended, and JES shows none of its output, or that of another job
     NO_NUMBER = "no_number"  # the results are on the spool, and the submit was not confirmed
     LOGON = "logon"  # the system takes no logon any more
-    STOPPED = "stopped"  # the user did not want to wait
+    STOPPED = "stopped"  # a look after the user's stop found no end of the job
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,10 +67,10 @@ class Fault:
     reached: int
 
 
-def compare(test: AgreedTest, evidence: Evidence) -> Fault | None:
+def compare(test: AgreedTest, evidence: Evidence, *, quiet: bool = False) -> Fault | None:
     """The first difference between a run that ended and what was agreed, or None. The text of a test that is held back says only
-    that it failed and whether the program ended abnormally."""
-    fault = _fault(test, evidence)
+    that it failed and whether the program ended abnormally. `quiet`: nothing that the program wrote is in the text."""
+    fault = _fault(test, evidence, quiet)
     if fault is None or test.shown:
         return fault
     how = "ended abnormally" if evidence.ran is Ran.ABNORMAL else "did not give the agreed result"
@@ -74,9 +78,11 @@ def compare(test: AgreedTest, evidence: Evidence) -> Fault | None:
                  "the program not handle?", fault.reached)
 
 
-def _fault(test: AgreedTest, evidence: Evidence) -> Fault | None:
+def _fault(test: AgreedTest, evidence: Evidence, quiet: bool) -> Fault | None:
     said = "".join(f"\n  {line}" for line in evidence.said)
     said = f"\nIt wrote with SAY, or the system wrote for it:{said}" if said else ""
+    if quiet:
+        said = "\nWhat the program wrote is not shown, because input of a test that is held back may still be on the system."
     if evidence.ran is Ran.CHANGED:
         return Fault(f"Test {test.name}: after the run the program or its input was not what it was before, or a data set of the "
                      f"run was missing. The program must change none of them but OUT.{said}", 0)
@@ -96,4 +102,6 @@ def _fault(test: AgreedTest, evidence: Evidence) -> Fault | None:
     def shown(lines: list[str]) -> str:
         return f'"{lines[at]}"' if at < len(lines) else "missing"
 
+    if quiet:
+        return Fault(f"Test {test.name}: line {at + 1} of OUT is not the agreed one, and {shown(agreed)} was agreed.{said}", 2)
     return Fault(f"Test {test.name}: line {at + 1} of OUT is {shown(got_lines)}, and {shown(agreed)} was agreed.{said}", 2)

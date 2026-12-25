@@ -13,11 +13,11 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from rosetta.coding_loop.evidence import OUTPUT_LINES_MAX, Evidence, Ran, compare
 from rosetta.coding_loop.limits import Limits
 from rosetta.zos_jobs.connection import RECORD_CHARS, SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 133
-OUTPUT_LINES_MAX = 2000
 TESTS_MAX = 10
 REQUEST_CHARS_MAX = 8000
 ARGUMENT_CHARS_MAX = 40
@@ -76,7 +76,7 @@ class Agreement:
     @classmethod
     def propose(cls, system: str, request: str, tests: Sequence[AgreedTest], limits: Limits) -> Agreement:
         made = cls(system, request, tuple(tests), **{name: getattr(limits, name) for name in _AGREED_LIMITS})
-        made._check()
+        made.check()
         return made
 
     @classmethod
@@ -99,7 +99,8 @@ class Agreement:
         """The tests with their place, the ones held back last: they run only once every shown one passed."""
         return sorted(enumerate(self.tests), key=lambda item: not item[1].shown)
 
-    def _check(self) -> None:
+    def check(self) -> None:
+        """`NotUsable` for what cannot be run, or cannot tell a right program from one that does nothing or always the same."""
         if not self.request.strip() or len(self.request) > REQUEST_CHARS_MAX:
             raise NotUsable(f"the request must have 1 to {REQUEST_CHARS_MAX} characters")
         if not 2 <= len(self.tests) <= TESTS_MAX:
@@ -110,6 +111,46 @@ class Agreement:
             raise NotUsable("two tests have the same name")
         for number, test in enumerate(self.tests, 1):
             _check_test(test, number)
+        self._check_worth()
+
+    def _check_worth(self) -> None:
+        if not any(test.shown and _writes(test) for test in self.tests):
+            raise NotUsable("no shown test expects an output, so a program that writes nothing could pass: add one that expects some")
+        first, *others = self.tests
+        if all(_gives_result_of(test, first) for test in others):
+            raise NotUsable("every test expects the same result, so a program that always gives it would pass: add a test that "
+                            "expects another result")
+        shown = [(number, test) for number, test in enumerate(self.tests, 1) if test.shown]
+        held = [(number, test) for number, test in enumerate(self.tests, 1) if not test.shown]
+        for number, test in held:
+            for other, seen in shown:
+                if (test.input, test.argument) == (seen.input, seen.argument):
+                    raise NotUsable(f"test {number} is held back and has the input and argument of test {other}, which is shown: give "
+                                    "it another input")
+        if all(any(_gives_result_of(test, seen) for _, seen in shown) for _, test in held):
+            raise NotUsable("a held-back test must expect another result than every shown one: add one that does")
+        self.probe()
+
+    def probe(self) -> None:
+        """The tests are put to programs that do no work, by the judge of the real runs: one that writes nothing and ends with 0, and
+        for each shown test one that always writes what that test expects."""
+        if self._passes(Evidence(Ran.ENDED, 0)):
+            raise NotUsable("a program that writes nothing would pass all tests")
+        for number, test in enumerate(self.tests, 1):
+            if test.shown and any(self._passes(Evidence(Ran.ENDED, code, test.output)) for code in {0, test.return_code}):
+                raise NotUsable(f"a program that always writes the expected output of test {number} would pass all tests")
+
+    def _passes(self, always: Evidence) -> bool:
+        return all(compare(test, always) is None for test in self.tests)
+
+
+def _writes(test: AgreedTest) -> bool:
+    return any(test.compared(line, at) for at, line in enumerate(test.output, 1))
+
+
+def _gives_result_of(test: AgreedTest, other: AgreedTest) -> bool:
+    """Whether a run that gives what `other` expects passes `test`."""
+    return compare(test, Evidence(Ran.ENDED, other.return_code, other.output)) is None
 
 
 def checksum(text: str) -> str:
@@ -140,5 +181,5 @@ def _check_test(test: AgreedTest, number: int) -> None:
     if any(not 1 <= part.first <= part.last <= OUTPUT_CHARS or part.line is not None and part.line < 1
            for part in test.not_compared):
         refuse(f"a part that is not compared must name columns from 1 to {OUTPUT_CHARS}, and a line from 1")
-    if any(test.output) and not any(test.compared(line, at) for at, line in enumerate(test.output, 1)):
+    if any(test.output) and not _writes(test):
         refuse("nothing of its expected output is compared")

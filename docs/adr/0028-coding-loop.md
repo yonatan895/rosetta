@@ -20,21 +20,29 @@
 1. **The user's yes is bound to what was shown.** A task holds the request, the tests and the limits as one text. The yes names its
    checksum. Triggers of the database refuse any later change of that text, of the owner, of a program, of what a run left and of the fact
    that it was sent; the worker compares the checksum again at each step. Other tests are another task.
+   Tests that cannot tell a right program from one that does nothing or always writes the same are refused, by their content and before
+   the model is asked: a shown test must expect an output; the tests must not all expect one result; the input of a held-back test must
+   differ from that of every shown one, and at least one held-back result too. Then the comparison itself is put to a program that writes
+   nothing and to those that always write what one shown test expects. If one of them would pass, there is no agreement.
 2. **At least one test is held back.** The prompt says how many there are. Of a failed one it says only that it failed: no name,
    input, output, return code or message. The agreed output of every test stays in this store and never stands on z/OS.
 3. **One prompt a round, no conversation:** the request, the shown tests, the last program, the last finding.
 4. **Code ends the loop.** 6 versions, 40 jobs, 8 model calls, 30 minutes; the same finding twice, the same program again, or two
    versions no better than the best before; two answers in a row without a usable program. What the model says of its
    own success is not read. The best version is the one with the most tests passed in the agreed order, then the one that came further in
-   the next test, then the later one.
+   the next test, then the later one. What a version passed is read from the stored evidence each time: by the loop, and for the sentence at
+   the end. Evidence that is there is judged before a stop or a limit ends the task, so a program that passed is told as one.
 5. **An act is a row before it is done.** A model call counts before it is made. A run is marked as sent before the submit and is never
-   sent again. If no end of it is seen, the task ends as "not known", with the id and the job number to look for.
+   sent again. A run without evidence is always looked for first, also when the worker comes back after the task's
+   time or the user said stop. Only a look after that time that finds no end, or three failed attempts to look, make the task "not
+   known", with the id and the job number to look for.
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
    step makes a data set that must be new, so a job that the system starts again ends there. The program's return code comes from which
    of the later steps ran. A record that is missing beside others, doubled or different makes the run "not known", never a pass.
    Decisions 6 and 7 are one kind of proof, for a connection that states no return code of a step. The loop, the store and the
    comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
-   gets its own proof and its own template without these steps.
+   gets its own proof and its own template without these steps. Each proof owes four things: the job's end was seen, the job is this
+   run's, program and input are unchanged, and the output was read to its end or to the agreed limit. One test puts all of them to it.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
    test runs in one step only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
@@ -46,16 +54,20 @@
    configuration is refused. JES2 has no such statement here, so the class decides; decision 6 holds under both.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.
-11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Before the next run is written, everything
-    under the paths of earlier runs must be gone, or the task stops. Of a run whose end is not known only the program and the input are
-    deleted at first, so that a job that still waits finds nothing to run. Only paths of ids in the store are deleted.
+11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Before the next run is written, what
+    stands under the paths of earlier runs is deleted. Of a run whose end is not known only the program and the input go on the first
+    day, so that a job that still waits finds nothing to run. Only paths of ids in the store are deleted. **What cannot be deleted stops no
+    other task.** It is stored with its task and named in the log and in that task's sentence. The daily cleaning tries again, and after
+    24 hours the log and the sentence send an operator. Only when 5 tasks have left something does no new one start, and the refusal
+    names the data sets. A run that hangs so takes one of these places and nobody else's. While data sets of a held-back test are left, the
+    model is told nothing that a program wrote, only which test failed, how, and what was agreed.
 12. **No limit of ours on names, libraries or commands in a program.** The security product decides. A refused access is a finding
     like any other. The prompt gives hints.
 13. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
     blanked on both sides, and the test shows them. What is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8,
     12, 16 and 20.
 14. **Every task has an owner,** and no call returns one without the owner's name. One worker holds the store. Its clock never goes
-    back. Tasks are deleted 30 days after their last act.
+    back. Tasks are deleted 30 days after their last act, but not while data sets of theirs are left on the system.
 
 ## What is promised, and what is not
 
@@ -71,7 +83,7 @@ Promised, whatever a program does:
 **With one user for everything, a program under test has all the rights of the service.** This is given up:
 
 - It can change its own source, input or output. Changed source or input is seen and fails the test. The input is written new for each run.
-- It can delete or change what other runs, and other services with the same prefix, keep there. The next run stops or fails. A
+- It can delete or change what other runs, and other services with the same prefix, keep there. The run it hits fails or ends as "not known". A
   prefix for this loop alone keeps the assembly service's sources out of its reach by accident, not by right.
 - It can submit jobs. They run on after the task, and this code neither counts nor ends them.
 - It can copy the input of a held-back test to a place that this code does not know. A later program that prints it in a shown test would

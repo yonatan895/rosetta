@@ -38,11 +38,16 @@ _NO_OUTPUT = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT)
 
 
 class Proof(Protocol):
+    """The comparison believes `Ran.ENDED` and `Ran.ABNORMAL`, so an implementation owes four things before it says either: the end of
+    the job was seen; the job is this run's and no other's; program and input are still what was written (`at.changed`), else it is
+    `Ran.CHANGED`; and the output was read to its end or to `OUTPUT_LINES_KEPT` lines, never to fewer. One test puts every proof
+    to them."""
+
     @property
     def template(self) -> Template: ...
 
     def look(self, at: RunSession, run: Run, program: Sequence[str], test_input: Sequence[str]) -> Evidence | None:
-        """What the run left, or None while no end of its job is seen."""
+        """What the run left, or None while no end of its job is seen. What is missing or another's is `Ran.NOT_KNOWN`."""
 
     def drop(self, at: RunSession, run: Run) -> None:
         """Delete what the run left outside its own path, once its evidence is stored."""

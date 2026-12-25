@@ -113,25 +113,26 @@ class RunSession:
 
     # Before the job is sent
 
-    def clear(self, ended: AbstractSet[str], lost: AbstractSet[str]) -> bool:
-        """Delete all that stands under the paths of the runs `ended`: whether nothing is left there. Of the runs `lost` only
-        the program and the input go, so that a job that still waits cannot start late; one that runs holds them."""
+    def clear(self, ended: AbstractSet[str], lost: AbstractSet[str]) -> tuple[dict[str, str], bool]:
+        """Delete all that stands under the paths of the runs `ended`. Of the runs `lost` only the program and the input go, so that
+        a job that still waits cannot start late; one that runs holds them. The data sets of both that are still there, each with
+        its run, and whether that is all of them."""
         prefix = f"{self._system.prefix}."
+        left: dict[str, str] = {}
         for _ in range(_CLEAR_PASSES):
             names, whole = self._at().under(self._system.prefix)
-            gone = left = 0
+            left, gone = {}, False
             for name in names:
                 run_id, _, rest = name.removeprefix(prefix).partition(".")
-                if run_id in ended:
-                    deleted = self._at().delete(name)
-                    gone, left = gone + deleted, left + (not deleted)
-                elif run_id in lost and rest in ("SRC", "IN"):
-                    self._at().delete(name)
-            if whole and not left:
-                return True
-            if not gone:
-                return False
-        return False
+                if run_id not in ended | lost:
+                    continue
+                if (run_id in ended or rest in ("SRC", "IN")) and self._at().delete(name):
+                    gone = True
+                else:
+                    left[name] = run_id
+            if whole or not gone:
+                return left, whole
+        return left, False
 
     def write(self, run: Run, program: Sequence[str], test_input: Sequence[str]) -> None:
         for kind, lines in (("SRC", list(program)), ("IN", list(test_input))):

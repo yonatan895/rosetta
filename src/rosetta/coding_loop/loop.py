@@ -11,23 +11,21 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from rosetta.coding_loop.evidence import Evidence, Ran, Unknown, compare
+from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
 from rosetta.coding_loop.rexx import NoProgram, form_fault, program_of, records, runner_of
 from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession
-from rosetta.coding_loop.store import Damaged, End, Run, Task, Version, Why, Work
+from rosetta.coding_loop.standing import standing
+from rosetta.coding_loop.store import LOST_S, Damaged, End, Run, Task, Version, Why, Work
 from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
 
 # Asked with a prompt and the seconds that the task has left. Any exception is an answer that did not come.
 type Model = Callable[[Prompt, float], str]
 
 POLL_S = 2.0
-TRIES = 3  # to reach the system before a run is sent
-_ENDS: dict[Ran, tuple[End, Why | None]] = {
-    Ran.NOT_KNOWN: (End.NOT_KNOWN, None),
-    Ran.NOT_SENT: (End.STOPPED, Why.NOT_SENT),
-    Ran.NOT_STARTED: (End.STOPPED, Why.NOT_STARTED),
-}
+TRIES = 3  # to reach the system before a run is sent, and to look for its end once the time is over
+_LOOK_S = 60.0  # what a look or a cleaning may take when the task has no time left
+_NOT_RUN: dict[Ran, Why] = {Ran.NOT_SENT: Why.NOT_SENT, Ran.NOT_STARTED: Why.NOT_STARTED}
 
 
 class Loop:
@@ -61,12 +59,25 @@ class Loop:
             self._step(task)
 
     def clean(self, *, within_s: float) -> bool:
-        """Delete what runs left on the system, once a day. Runs whose end is not known are left alone for a day."""
+        """Delete what runs left on the system, once a day: whether nothing is left. Runs whose end is not known are left alone for a
+        day. After it, what is still there is logged for an operator."""
         try:
             with self._runs.session(within_s) as at:
-                return at.clear(*self._work.left())
+                whole = self._clear(at)
         except (NotReady, *LINK_ERRORS):
             return False
+        left = self._work.leftovers()
+        for one in left:
+            if self._work.now() - one.since >= LOST_S:
+                log(f"coding run={one.run} job={one.number} still there after a day: {one.name}: an operator should look at it")
+        return whole and not left
+
+    def _clear(self, at: RunSession) -> bool:
+        """Delete what no run needs any more, and store what is still there. Whether the whole list was seen."""
+        left, whole = at.clear(*self._work.left())
+        for one in self._work.leave(left, whole=whole):
+            log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
+        return whole
 
     # One step
 
@@ -77,16 +88,30 @@ class Loop:
     def _step(self, task: Task) -> None:
         if (run := task.open_run) is not None:
             return self._await(task, run)
+        # What the stored runs tell comes before a stop, a limit or another reason to end.
+        last = task.versions[-1] if task.versions else None
+        found = standing(task.agreement, last, task.runs) if last else None
+        if last and found and last.finding is None and found.finding is not None:
+            return self._work.judge(task.id, last.n, found.finding, found.score)
+        if last and last.finding == "":
+            return self._work.end(task.id, End.PASSES)
+        evidence = found.run.evidence if found and found.run else None
+        if evidence and evidence.ran is Ran.NOT_KNOWN and evidence.unknown is not Unknown.STOPPED:
+            return self._work.end(task.id, End.NOT_KNOWN)
         if task.stop:
             return self._work.end(task.id, End.BY_USER)
+        if evidence:
+            return self._work.end(task.id, End.STOPPED, _NOT_RUN[evidence.ran])
         if task.started is None:
             return self._work.start(task.id)
         if task.agreement.system != self._runs.system.name:
             return self._work.end(task.id, End.STOPPED, Why.OTHER_AGREEMENT)
-        if task.versions and task.versions[-1].finding is None:
-            return self._judge(task, task.versions[-1])
+        if last and found and found.place is not None:
+            if (fault := form_fault(last.program.split("\n"))) is not None:
+                return self._work.judge(task.id, last.n, fault, 0)
+            return self._run(task, last, found.place, found.run)
         if (over := _over(task)) is not None:
-            return self._work.end(task.id, *over)
+            return self._work.end(task.id, End.STOPPED, over)
         if self._left(task) <= 0:
             return self._work.end(task.id, End.STOPPED, Why.TIME)
         return self._write(task)
@@ -108,22 +133,6 @@ class Loop:
             return self._work.end(task.id, End.STOPPED, Why.SAME_PROGRAM)
         return self._work.add_version(task.id, call, text, runner_of(program))
 
-    def _judge(self, task: Task, version: Version) -> None:
-        """The next test of a version, or its finding. The score counts the tests passed first, then how far the next one came."""
-        if (fault := form_fault(version.program.split("\n"))) is not None:
-            return self._work.judge(task.id, version.n, fault, 0)
-        passed = 0
-        for place, test in task.agreement.in_order():
-            run = next((run for run in task.runs if (run.version, run.test) == (version.n, place)), None)
-            if run is None or run.evidence is None:
-                return self._run(task, version, place, run)
-            if run.evidence.ran in _ENDS:
-                return self._work.end(task.id, *_ENDS[run.evidence.ran])
-            if (wrong := compare(test, run.evidence)) is not None:
-                return self._work.judge(task.id, version.n, wrong.text, 1 + 3 * passed + wrong.reached)
-            passed += 1
-        return self._work.judge(task.id, version.n, "", 1 + 3 * passed)
-
     # A run
 
     def _run(self, task: Task, version: Version, place: int, run: Run | None) -> None:
@@ -132,16 +141,16 @@ class Loop:
         if self._left(task) <= 0:
             return self._work.end(task.id, End.STOPPED, Why.TIME)
         if run is None:
-            return self._work.add_run(task.id, version.n, place)
+            return self._work.add_run(task.id, version.n, place, held=not task.agreement.tests[place].shown)
         test = task.agreement.tests[place]
         program = version.program.split("\n")
         try:
             with self._runs.session(self._left(task)) as at:
-                # Nothing of an earlier run may be there for this program to read, above all no input that is held back.
-                if not at.clear(*self._work.left()):
-                    raise NotReady(Why.NOT_CLEARED)
+                # What an earlier run left stops no other. But this program could read an input that is held back and write it, so
+                # while one may be there, the model is told nothing that the program wrote.
+                quiet = not self._clear(at) or self._work.held_input_left()
                 at.write(run, program, test.input)
-                if not self._work.send(task.id, run.id):
+                if not self._work.send(task.id, run.id, quiet=quiet):
                     return None  # the user's stop was first
                 try:
                     number = at.submit(run, version.runner, test.argument)
@@ -163,65 +172,69 @@ class Loop:
         return None
 
     def _await(self, task: Task, run: Run) -> None:
-        """Look for the end of a run that was sent, until the task's time is over or the user says stop."""
+        """Look for the end of a run that was sent, until the task's time is over or the user says stop. The last look is always after
+        that, also when the worker comes back much later: what the job left may be there."""
         program = task.version(run.version).program.split("\n")
         test = task.agreement.tests[run.test]
         evidence: Evidence | None = None
-        unknown = Unknown.NO_END
+        tries = 0
         while evidence is None:
-            if self._work.stopped(task.id):
-                unknown = Unknown.STOPPED
-                break
-            left = self._left(task)
-            if left <= 0:
-                break
+            over = self._over(task)
             try:
-                with self._runs.session(left) as at:
+                with self._runs.session(max(self._left(task), _LOOK_S)) as at:
                     evidence = self._look(task, at, run, program, test.input)
             except NotReady:
-                unknown = Unknown.LOGON
-                break
+                evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.LOGON)
             except LINK_ERRORS as exc:
                 log(f"coding task={task.id} run={run.id} not read yet: error={type(exc).__name__}")
-                self._sleep(POLL_S)
-        found = evidence or Evidence(Ran.NOT_KNOWN, unknown=unknown)
-        self._work.evidence(run.id, found)
-        log(f"coding task={task.id} run={run.id} job={run.number} ran={found.ran} unknown={found.unknown}")
-        self._tidy(run, found)
+                tries += over is not None
+                if tries >= TRIES:
+                    evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NOT_REACHED)
+                else:
+                    self._sleep(POLL_S)
+        self._work.evidence(run.id, evidence)
+        log(f"coding task={task.id} run={run.id} job={run.number} ran={evidence.ran} unknown={evidence.unknown}")
+        self._tidy(run, evidence)
 
-    def _look(self, task: Task, at: RunSession, run: Run, program: list[str], test_input: tuple[str, ...]) -> Evidence | None:
+    def _over(self, task: Task) -> Unknown | None:
+        """Why a run is not waited for any longer."""
+        if self._work.stopped(task.id):
+            return Unknown.STOPPED
+        return Unknown.NO_END if self._left(task) <= 0 else None
+
+    def _look(self, task: Task, at: RunSession, run: Run, program: list[str], test_input: tuple[str, ...]) -> Evidence:
         """Look again and again in one session."""
-        while not self._work.stopped(task.id) and self._left(task) > 0:
+        while True:
+            over = self._over(task)  # before the look, so that one look follows it
             if (evidence := at.look(run, program, test_input)) is not None:
                 return evidence
+            if over is not None:
+                return Evidence(Ran.NOT_KNOWN, unknown=over)
             self._sleep(POLL_S)
-        return None
 
     def _tidy(self, run: Run, found: Evidence) -> None:
         """Best effort, so that nothing stands on the system longer than needed: the next run and the daily cleaning do it again."""
         try:
-            with self._runs.session(60.0) as at:
-                at.clear(*self._work.left())
+            with self._runs.session(_LOOK_S) as at:
+                self._clear(at)
                 if found.ran is not Ran.NOT_KNOWN:
                     at.drop(run)
         except (NotReady, *LINK_ERRORS) as exc:
             log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
 
 
-def _over(task: Task) -> tuple[End, Why | None] | None:
+def _over(task: Task) -> Why | None:
     """Whether another round would help, from what the last ones found."""
     versions = task.versions
-    if versions and versions[-1].finding == "":
-        return End.PASSES, None
     if task.faults >= 2:
-        return End.STOPPED, Why.NO_ANSWER if task.fault == NO_ANSWER else Why.NO_PROGRAM
+        return Why.NO_ANSWER if task.fault == NO_ANSWER else Why.NO_PROGRAM
     if task.calls >= task.agreement.model_calls:
-        return End.STOPPED, Why.MODEL_CALLS
+        return Why.MODEL_CALLS
     if len(versions) >= task.agreement.rounds:
-        return End.STOPPED, Why.ROUNDS
+        return Why.ROUNDS
     if len(versions) > 1 and versions[-1].finding == versions[-2].finding:
-        return End.STOPPED, Why.SAME_FINDING
+        return Why.SAME_FINDING
     scores = [version.score or 0 for version in versions]
     if len(scores) > 2 and max(scores[-2:]) <= max(scores[:-2]):
-        return End.STOPPED, Why.NO_PROGRESS
+        return Why.NO_PROGRESS
     return None
