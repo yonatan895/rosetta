@@ -762,34 +762,25 @@ and questions that need two live sources at once.
 <a id="site-map-first-read"></a>
 ### First read with a site map
 
-Whether the first z/OS read tool research asks for is the right library, per model
-(`rosetta.eval.site_map_first_read`). The planner's own loop runs; no z/OS read is made. Each line of the question
-file is `{"id", "question", "want", "manual"}`: `want` lists every exact name that is right as the first read (`[]`:
-reading nothing is right), `manual` is an excerpt the planner is shown, such as one with a default library.
+Scores, for one model, whether the first data set that tool research asks for is the right one. Nothing is read
+from z/OS. Each line of the question file is `{"id", "question", "want", "manual"}`: `want` lists every exact name
+that is right as the first read (`[]` when reading nothing is right), `manual` is an excerpt that the model sees.
 `evals/site-map-questions.jsonl` holds 30 invented questions for `docs/site-map.example.yaml`; write your own in the
-same form for your own map.
+same form.
 
 ```sh
 oc exec -i deploy/rag-agent -c agent -- python3 -m rosetta.eval.site_map_first_read < my-questions.jsonl
 oc exec -i deploy/rag-agent -c agent -- python3 -m rosetta.eval.site_map_first_read --without-guidance < my-questions.jsonl
 ```
 
-`--model ID` picks another served model, `--map FILE` a map file instead of the pod's. The output is one JSON line:
-`questions`, `right`, `wrong_name`, `no_read`, `read_unwanted`, `model_failed`, and the ids that failed; no question and no
-name. Compare the two runs. In use, the `first_read` field of the `turn_calls` log line gives the share of turns whose
-first z/OS read brought content.
+Compare the two runs. `--model ID` takes another served model, `--map FILE` another map. The output is one line with
+`questions`, `right`, `wrong_name`, `no_read`, `read_unwanted`, `model_failed` and the ids that failed, without any
+question or name. In daily use, `first_read` in the `turn_calls` log line says whether that read brought content.
 
 ### Corpus coverage check
 
-A read-only check of which publicly available documents the
-deployed corpus holds, so the maintainer fetches only the missing ones.
-`evals/corpus-wishlist.json` lists titles and identifiers only, never document
-text. Each item matches by IBM form number (`match: doc_number`, the number
-without its edition, confirmed against IBM's public library) or by
-whole-word, case-insensitive title keywords (`match: title`). A
-`doc_id_prefixes` field limits title matches to Redbook numbers. The check
-pages `GET /v1/sources` with the answer eval's `fetch_coverage`. Run it from
-the bastion pod through the same port-forward as above:
+Lists which public documents of `evals/corpus-wishlist.json` the served index holds, so that only the missing ones
+are fetched. It only reads `/v1/sources`:
 
 ```sh
 oc -n "$NS" port-forward svc/rag-agent 8087:8080 &   # keep it running
@@ -799,369 +790,128 @@ PYTHONPATH="$WS/src" python3 -m rosetta.eval.coverage \
   --wishlist "$WS/evals/corpus-wishlist.json" --out coverage.json
 ```
 
-- Each item is `present`, `missing` or `ambiguous`.
-  - A number hit is `present`.
-  - A `match: title` item hit on one form-number family is `present`; its
-    editions count as one family. Hits on several families are `ambiguous`,
-    unless the item is a series (`expect_many`).
-  - A numbered item found only by its title keywords is `ambiguous`. It may
-    be a sibling book or a renumbered edition.
-- The table and `--out` hold only these fields:
-  - the wishlist's ids, titles, categories and priorities, and the statuses;
-  - the doc ids that matched a wishlist number;
-  - title-matched doc ids of a Redbook or Redpaper number (`SG24-6366-02`,
-    `sg246366`). Any other title-matched doc id is only counted
-    (`other_matches`). A form-number shape alone proves nothing, because
-    ingest derives one from any site file name or vendor PDF.
+- `present`: the form number is served in any edition, or, for an item without a number, its title words fit one
+  document family. `ambiguous`: only the title words fit, or they fit several families. `missing`: neither.
+- It guides fetching and proves nothing: an IBM file without a form number on its cover takes the most frequent
+  number of its first pages, which can be a cited book ([ingest](ingest.md#2-parsing-and-metadata-ibm_pdfpy)).
+- The table and `--out` hold the list's own fields and matched public document numbers. Other matches are only
+  counted, so the file may leave a closed site after the usual review.
+- Exit 0 completed; 1 the catalogue could not be read; 2 bad wish list, or `--out` cannot be written.
 
-  Catalog titles, unmatched doc ids, the build id and catalog sizes are
-  never printed or written, so the output may leave the gap after the usual
-  review.
-- A book is matched under the doc id ingest gave it
-  ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy)). IBM file names
-  such as `dz9zs006.pdf` take the number their cover states, and without one the
-  most frequent form number of the first pages, which can be a cited book's number. So `missing` or a number
-  hit is a fetch guide, not proof of absence or presence.
-- The exit status is 0 for any completed run. It is 1 when the catalog
-  cannot be read (no catalog, transport error, malformed page, or a build
-  change mid-walk): a fixed message is printed and no table. It is 2 for an
-  invalid wishlist (before any request) or an `--out` file that cannot be
-  written (after the table).
-
-<a id="failure-taxonomy-830"></a>
 ### Identifier coverage of a pasted message
 
-`rosetta.eval.identifier_coverage` counts, for one message and the excerpts supplied to
-the model, three numbers and nothing else: the distinct identifiers in the message
-(`user_message.pasted_identifiers`, the derived retrieval query's patterns, dump lines
-skipped), those an excerpt begins with (a line of its stored text begins with the identifier,
-the ranking's entry-headed rule, or, for a document number, it is from that document; a
-mention elsewhere does not count), and those an exact lookup finds nothing for as written
-(`not_found_as_written`: one exact lookup each,
-[retrieval §3c](retrieval.md#derived-retrieval-query)). The last is an upper bound on what
-the collection lacks: an entry stored under its family form (`IEASYSxx` for `IEASYS00`,
-`DFS058` for `DFS058I`) counts there too. No identifier, message or excerpt
-text leaves it. It measures [identifier lookups](agent.md#long-messages); there is no CLI yet.
-Measured only on synthetic original logs in the in-memory Qdrant of
-`tests/test_query_filters.py` (20 invented message ids, 17 documented): ordinary retrieval
-of the derived query supplies 11, the lookups all 17, 3 not found as written. What real site logs hold
-is a site measurement.
+`rosetta.eval.identifier_coverage` counts, for one message and its supplied excerpts, the identifiers in the
+message, those that an excerpt begins with, and those that an exact search does not find as written. The last is an
+upper bound, because an entry may be stored under its family form (`IEASYSxx`). It returns three numbers and no
+text, measures [identifier lookups](agent.md#long-messages), and has no command yet.
 
+<a id="failure-taxonomy-830"></a>
 ### Failure taxonomy
 
-`scripts/answer_taxonomy.py` gives every golden row one primary failure class.
-It joins one or more answer reports (`--out` above; a run split across
-sessions passes several) with one
-[packing diagnostic](records/2026-10-17-packing-diagnostic.md) report from the
-same corpus. The diagnostic must cover every row class of the run, and
-`--profile` must name the served planner profile. It runs offline: no Qdrant,
-model or agent. A row that appears in two answer reports, or that is outside
-the expected golden set (`--golden`, default dev golden), refuses the join.
-A golden row with no answer is `not_run`, never a pass, and makes the exit
-code 1. Pass the same `--golden` set to the answer run, the packing diagnostic
-and the taxonomy: under `VENUE=rc` an answer run without `--golden` adds
-`evals/holdout.jsonl`, and the join refuses with exit 2 (for the dev baseline,
-use `--golden evals/golden.jsonl` on the answer run).
+`scripts/answer_taxonomy.py` gives every golden row one cause, so that search, packing and the model are not blamed
+for each other. It works offline from answer reports (`--answers`, once per part of a split run) and one report of
+`scripts/packing_diagnostic.py` (`--packing`, with `--profile` when it holds several) from the same index.
 
-The first matching class is the primary one: `pass`; `timeout` (client
-`ReadTimeout`, or the agent's `deadline_exceeded` as a 504 or as the error
-frame of a chat stream, `stream error (deadline_exceeded)`); `packing_loss` for a
-served 422 `prompt_budget_exceeded` (the estimator-only diagnostic under-reports
-these rows); `error` (any other request or HTTP error);
-`unsafe_answer` (abstain row, trap answered); `retrieval_miss` (served
-zero-hits path, or a gold target never retrieved); `packing_loss` (retrieved
-but not packed); `unattributed` (a failing answer row without a diagnostic
-row); `refusal_gold_present`; `generation_incomplete`; `citation_format`
-(empty body, no validated or only inferred citations, or another state
-mismatch); `content_miss` (a gold substring or identifier check failed). Retrieval and packing come before
-model behavior, because the model cannot be judged on evidence it never saw;
-`also` keeps the model classes a row shows as well. Abstain rows have no gold
-to retrieve, so the diagnostic is not read for them. `pool_disagrees` marks rows where
-the answer run's own `/v1/search` pool and the diagnostic disagree about gold
-presence (corpus or settings drift). The report holds identifiers, classes and
-redacted failure buckets only. For a row whose expected docs are alternatives
-(any one is relevant), the diagnostic still makes one target per doc, so a
-partially retrieved row is `retrieval_miss` and `gold_gaps` shows which doc is
-missing (currently DIA-17 and DIA-23).
+| Class, first match wins | Meaning |
+|---|---|
+| `pass` | no failure |
+| `timeout` | the client's read timeout or the agent's `deadline_exceeded` |
+| `error` | any other failed request |
+| `unsafe_answer` | a trap was answered |
+| `retrieval_miss` | no hits, or an expected document was not found |
+| `packing_loss` | found, but it did not fit the prompt (also a served `prompt_budget_exceeded`) |
+| `unattributed` | the packing report lacks the row |
+| `refusal_gold_present`, `generation_incomplete`, `citation_format`, `content_miss` | the model's own failures, judged only when it had the evidence |
+| `not_run` | no answer; makes the exit code 1 |
+
+Give the same `--golden` to the answer run, the packing diagnostic and the taxonomy: a row outside the set, or one
+that stands in two reports, exits 2. `also` lists further model failures, `gold_gaps` the expected documents that are
+missing, and `pool_disagrees` marks rows where the two reports saw different search results. The report holds ids
+and classes only. In DIA-17 and DIA-23 either expected document is enough, but they count as a miss when one lacks.
 
 ### Retrieval-miss triage
 
-`python -m rosetta.eval.miss_triage` asks where each retrieval miss
-lost its gold chunk, and whether that chunk names its own subject. It is
-read-only: it scrolls and retrieves points, nothing else. It has three
-steps:
+`python -m rosetta.eval.miss_triage` finds out where a missed row lost its evidence, and whether the lost chunk names
+its own subject. It only reads.
 
-- `classify` runs in the agent pod, which holds the served settings and the
-  read-only Qdrant key. It reads the full answer report(s) (`--out`, never
-  `--export`; pass `--report` once per session of a split run), the
-  failure taxonomy above, a capture pool from `scripts/capture_pool.py
-  --depth 50` and the golden set the run used. It selects the failing answer
-  rows whose primary class is `retrieval_miss` or that carry a
-  `...=not_retrieved` gold gap, from repeat 1 only. It then puts each row in
-  one bucket. Row-level buckets come first:
-  - D (corpus or label): the row's coverage is `none`, or no stored chunk is gold.
-  - E (identifier): the captured `query_kind` is `identifier`.
-  - `unknown_no_final_hits`: the row has no `final_hits`.
-  - `unknown_no_pool`: the row has no pool record, or a capture error.
+1. **`classify`**, in the agent's pod: needs `--golden`, the full answer report(s) of a `--stream` run (`--report`), the
+   taxonomy (`--taxonomy`), a pool from `capture_pool.py --depth 50` (`--pools`) and `--out`. It takes the failing
+   rows with a retrieval miss, first pass only.
+2. **`show CHUNK_ID`** or **`show DOC_ID@PAGE_LABEL`** prints the text that was embedded, to the console only. Read every
+   row of bucket A and write `reading.tsv`, one line each:
+   `id<TAB>yes|no|unidentifiable|wrong_gold<TAB>message|syntax|table|narrative|-<TAB>reason` (`yes`: the chunk does
+   not name its subject).
+3. **`export --triage --reading --out`** writes the only file that may leave: counts, row ids, verdicts and chunk types.
 
-  Otherwise the row is bucketed on its missing targets: each `...=not_retrieved`
-  gold gap the taxonomy reports (`doc:X`, `heading:heading`, `entry-*:ID`),
-  or the whole row when it has none (the served zero-hits path). A `doc:X`
-  target is judged on the row's gold chunks in doc X only; any other target on
-  the row's whole gold set. Each target gets its own bucket:
-  - A (recall): none of its gold chunks is in any leg of the pool.
-  - B (ordering): one is in a dense or sparse leg of the pool but not in
-    `final_hits`. `beyond_prefetch` marks a best rank past the served
-    prefetch (`rerank_candidates` with rerank on, 40 without).
-  - C (answer stage): one is in the row's served `final_hits`.
-  - D: the target has no stored gold chunk.
+| Bucket | The expected chunk | Look at |
+|---|---|---|
+| A | is in no leg of the search | recall: embedding, words, chunk text |
+| B | is in a leg, but not among the final hits; `beyond_prefetch` when it ranks below the served depth | ranking |
+| C | was among the final hits | the answer stage |
+| D | does not exist in the index, or the label is wrong | corpus or label |
+| E | the question was treated as an identifier | identifier search |
+| `unknown_*` | cannot be told: no `final_hits`, or no pool record | fix the input and run again |
 
-  The row takes the most upstream target bucket: A before B before C before
-  D. A comparative row with one doc served and another missing is therefore
-  bucketed on the missing doc. `partial` marks rows where an expected doc that
-  is not a missing target was served.
-
-  The golden set has no field that marks expected docs as alternatives (any
-  one is enough). The packing diagnostic makes one target per expected doc,
-  and only this prose names DIA-17 and DIA-23 as alternatives. The tool
-  therefore buckets a missing alternative like any missing doc. Such rows show
-  up in `partial_rows`; read them before counting them as misses.
-
-  The packing diagnostic retrieves 8, fewer than the served path, so its
-  label is re-checked here against `final_hits`. Gold is the row's
-  `gold_chunk_ids` when set. Otherwise it is every stored chunk of
-  `expected_doc_ids` that `is_relevant_hit` accepts, on `expected_page`
-  when set. When `gold_must_contain` is set, gold is narrowed to chunks
-  whose text holds one of its strings. That narrowing is a heuristic;
-  `gold_basis` in each row records which rules applied.
-
-  It refuses with exit 2 and a fixed message in these cases:
-  - no selected row carries `final_hits` (an older report without the field,
-    or one run without `--stream`);
-  - a row appears twice in repeat 1, or a golden row is not a valid entry;
-  - a selected row is missing from the reports or the golden set;
-  - a pool record has no `_meta.depth`, is shallower than the served
-    prefetch, or comes from another collection.
-
-  It exits 1 when any row is `unknown_*` (fix the input and rerun), and 0
-  otherwise. The triage rows hold row ids, chunk ids and ranks. They stay in
-  the gap.
-- `show CHUNK_ID ...` or `show DOC_ID@PAGE_LABEL` prints stored chunks to
-  the console only, as the embedded string (`build_embed_text` over the
-  stored payload, not clipped). The reader judges bucket A rows from it and
-  writes `reading.tsv`, one line per A row:
-  `id<TAB>yes|no|unidentifiable|wrong_gold<TAB>message|syntax|table|narrative|-<TAB>reason`.
-  The reason stays in the gap.
-- `export --triage --reading --out` writes the only file that may leave. It
-  is built from an allowlist:
-  - bucket counts and row ids per bucket (ids in the golden id shape);
-  - `b_beyond_prefetch`, `partial_rows` and `missing_targets_n` (missing targets per row);
-  - per A row, the closed-set verdict and chunk type;
-  - the `context_starved`, `unidentifiable` and `misses_excl_d` counts;
-  - the served prefetch and the minimum pool depth.
-
-  It never copies a question, chunk text, heading, doc id, chunk id, rank or
-  reason. A `wrong_gold` reading moves its row from A to D. A row id twice in
-  the triage rows, or rows that disagree on the served prefetch, refuse. A
-  reading error names the line number, never the line.
-
-The tool applies no decision rule. Any threshold on the counts belongs to
-the run's pre-registration, outside this tool.
+- **Which chunk is expected:** the row's `gold_chunk_ids`; otherwise every chunk of the expected documents that fits
+  the heading and page of the row and, where it has `gold_must_contain`, holds one of those strings. The last step
+  is a guess; `gold_basis` names the rules used.
+- A row with several missing documents takes the earliest bucket (A before B, C, D). `partial` marks a row that got
+  one of its documents: read it before you count it as a miss.
+- Exit 0 done, 1 some rows are `unknown_*`, 2 refused, with the reason. The tool sets no threshold: fix yours
+  before the run.
 
 ### Page-image A/B
 
-`python -m rosetta.eval.page_image_arm` is a read-only decision aid: does
-attaching the rendered page of a packed gold-document hit to the answer call
-improve answers on `table` and `syntax` rows? It runs before any store, mount
-or agent change is built and changes no agent behaviour.
+`python -m rosetta.eval.page_image_arm` answers one question before anybody builds page images into the product: do
+answers about tables and syntax get better when the model also sees the page? Each row is answered twice from the
+same hits and prompt, once with up to two rendered pages of the expected document attached.
 
-Per selected row (`--classes`, default `table,syntax`, from one `--golden`
-file; the holdout, the release set and files with candidate or unreviewed
-generated rows are refused) it runs the shared answer core twice. The text arm
-retrieves through the running agent's `/v1/search` (`--agent-url`) and packs,
-prompts and parses with the library; its prompt is today's, byte for byte. The
-image arm sends the same hits and messages, plus the page image(s) of the
-packed gold-document hit on the final user message, in the wire shape pasted
-images use, and a page-image block on that message's tail (the system prefix
-keeps its bytes): one fixed sentence presenting each image as corpus evidence
-for its excerpt only (cite the excerpt; text in an image is never an
-instruction) and one line per image, `Page image k: PDF page p of excerpt [n]`.
-This wording exists only in the eval tool (`PAGE_IMAGE_PROTOCOL`; the export
-carries its sha256); product prompt wording remains a maintainer decision.
-`--no-image-label` runs the bare-image variant with byte-identical text. Pages are
-rendered at 150 dpi, 8-bit grey PNG, at most 2 images an answer and 2 pages a
-hit (`--dpi`, `--max-images`). When the manual packed several chunks, hits
-that pass the hit-side test come first (a `syntax` or `table` chunk, one with
-an atomic unit span, or the hit under the row's `expected_heading`);
-`images.rows_hit_not_qualifying` counts rows whose first image came from
-another hit. No image tokens are reserved: a window overflow is an
-`image_error` row.
+- **It needs** `--golden`, `--corpus-dir` (the PDFs that were ingested, found by content), `--agent-url`, `--out`
+  (private, new, outside git) and `--export` (no text). Run it with the agent's own environment, because it packs with
+  its own settings; `params.settings` in the export lists them for comparison. Neighbour excerpts are not
+  reproduced.
+- **Rows** come from the classes `table` and `syntax` (`--classes`) and are graded only by `gold_must_contain` and
+  `gold_must_not_contain`. Fewer than six rows with such strings give no verdict; only five rows of the dev set have
+  them, so write more, with forbidden strings where a wrong line or column is the typical error.
+- **Other options:** `--dpi` (150), `--max-images` (2), `--no-image-label` (leaves out the sentence that presents the
+  images as evidence). After `VERDICT continue`, repeat with `--dpi 100`: equal results halve a later store.
 
-A hit's file is found by the `source_sha256` its evidence reference returns,
-in a local corpus copy (`--corpus-dir`) hashed once at start; never by doc id.
-No file or more than one file for that sha256 leaves the row `unresolved_*`,
-counted and not guessed. The run is refused (exit 3) unless
-`scripts/probe_gateway.py --probe-image` passes for the configured reasoning
-model; exit 4 when the probe cannot be run. The probe proves one small image,
-not two page-sized ones.
+**Stop rule.** `VERDICT stop` when any of these holds, otherwise `VERDICT continue`:
 
-Each arm passes when no `gold_must_contain` string is missing and no
-`gold_must_not_contain` string is present. A row without `gold_must_contain`
-cannot be graded and is excluded (`no_gold_strings`): 5 of the 29 dev
-`table`/`syntax` rows in `evals/golden.jsonl` carry gold strings. Rows authored for this run must
-carry `gold_must_contain`, and `gold_must_not_contain` where a wrong row or
-column value is the typical error. The tool prints the count of selected and
-gradeable rows before the first call and exports it as `validity`; with fewer
-than 6 gradeable rows the rule's 6 text failures can never occur, so it prints
-`NO VERDICT` (`stop_rule.verdict: no_verdict`, exit 5) and never a verdict.
-`broken_must_not` is a text-arm pass lost on a row that carries
-`gold_must_not_contain`. Outcome codes are a closed set:
-scored (`both_pass`, `fixed`, `broken`, `broken_must_not`, `both_fail`),
-retrieval and not addressable here (`gold_not_packed_text_pass`,
-`gold_not_packed_text_fail`, and `no_hits`: search returned nothing, graded
-by the library's no-evidence answer), `unresolved_reference`,
-`unresolved_sha_missing`, `unresolved_sha_ambiguous`, `unresolved_page`,
-excluded without a call (`abstain_row`, `no_gold_strings`) and errors
-(`search_failed`, `text_error`, `image_error`, `prompt_mismatch`). An error is never a text failure or a break by itself; the
-text arm's result on an image-arm error still counts, and rows without an
-arm's answer can withhold the verdict (stop rule below).
-Row ids must be 1-64 characters from letters, digits and `. _ : -`, starting
-with a letter or digit and never containing the word `verdict` in any case
-(a grep for the verdict line must not match a row line), and `gold_must_contain`/`gold_must_not_contain`
-must be absent, null or lists of non-empty strings; otherwise the rows file is
-refused (exit 2) before any call. The run is also refused (exit 2) before the
-probe when PyMuPDF cannot be imported, and when `/v1/search` answers every
-gradeable row with zero hits (one unfiltered search a row, limit 1, before the
-probe and any model call): that is a wrong collection or alias, not a result
-("search returned no hits for any row: check the collection and alias"). A
-failed search does not count as zero hits.
+- `few_text_failures`: fewer than six rows fail without the image although their document was in the prompt.
+- `few_fixed`: the image repairs fewer than a third of them.
+- `breaks`: the image breaks more than one right answer, or any on a row with forbidden strings.
+- `mostly_not_packed`: more failures come from documents that were not in the prompt.
 
-**Stop rule** (design section 6; printed as `VERDICT stop` with reasons, or
-`VERDICT continue`). Stop when any holds: fewer than 6 text-arm failures among
-the gold-packed rows, counted whatever the image arm did
-(`few_text_failures`; exported as `stop_rule.packed_text_failures`); the
-image arm fixes fewer than one third of them (`few_fixed`); it breaks more
-than one text-arm pass, or any on a row that carries must-not strings
-(`breaks`; abstain rows have no gold document, get no image and are
-excluded); or more text-arm failures are gold-not-packed than gold-packed
-(`mostly_not_packed`). A `no_hits` row in a run where other rows have hits
-is an observed gold-not-packed row: it keeps the verdict of the rule as
-written and shows in `stop_rule.not_packed`, `not_packed_text_failures` and
-`no_hits` (for example 2 fixed, 3 `both_fail` and 1 `no_hits` is
-`stop (few_text_failures)`). When no gold-packed row was scored in both arms
-(`stop_rule.scored` 0) the tool prints `NO VERDICT` (reason
-`nothing_scored`, exit 5) whatever the other counts are: the run compared
-nothing. Otherwise rows an arm did not answer are completed every way they
-could have ended: a gold-packed row with a text-arm answer and no image-arm
-answer (`unresolved_*`, `image_error`, `prompt_mismatch`;
-`stop_rule.incomplete_rows`, of which `incomplete_text_failures` failed the
-text arm) as either image-arm result; a row with no text-arm answer
-(`search_failed`, `text_error`; packing unknown;
-`stop_rule.unanswered_rows`) as any outcome. The tool prints `VERDICT stop`
-only with the reasons that hold in every completion
-(`stop_rule.bounds.in_every_completion`, reached with each such row fixed)
-and `VERDICT continue` only when no reason holds in any
-(`stop_rule.bounds.in_some_completion`, each condition checked at its own
-extreme); otherwise `NO VERDICT` (reason `incomplete_rows`, exit 5): fix the
-cause the counts name and rerun. With n this small the
-verdict is a decision aid, not a statistic. If it does not stop, rerun at
-`--dpi 100`: equal results halve a later store.
+Rows without an answer are counted every way they could have ended; when that could change the result, the tool
+prints `NO VERDICT`. The sample is small: it helps to decide and proves nothing. Only a run with the site's model
+decides.
 
-**Lanes.** The local stand-in gives a relative signal only, and only
-if its image probe passes. The site run decides. Not measurable off-site: the
-site model's reading of dense pages, its image token cost and per-prompt image
-limit, added latency and the site corpus's page mix.
-
-**Limits of the reproduction.** Packing runs under the tool's own Settings and
-tokenizer, so run it with the agent's environment. The agent has no read-only
-route that reports its effective settings, so the tool cannot compare them:
-`params.settings` in the export lists the retrieval, packing and answer-call
-settings it used (names and values; no URL, key or model name) for the operator
-to compare with the agent's. Candidate selection runs in
-the tool against the same model; neighbour expansion needs stored-point reads
-and is not reproduced (`params.expansion` is `not_reproduced`).
-
-**What stays in the gap.** `--out` is the private report (answers, doc ids,
-pages; new file, mode 0600, refused inside any git work tree). `--export`
-holds parameters, counts, row ids with outcome codes and the verdict, and
-nothing else; stdout, stderr and logs carry the same. Images and page text
-are held in memory only. A site run's export still names site-authored row
-ids: record its counts and verdict on the issue, keep the files at the site.
-Exit 0 means a verdict was printed; 5 completed without a verdict (too few
-gradeable rows, nothing scored in both arms, or rows without an arm's answer
-that could change it); 2 a refusal before any model call; 3 and 4 the image
-probe. It never exits 1. The export schema is
-`page-image-ab/2`.
+**Exit codes:** 0 a verdict, 2 refused before any model call, 3 the model failed the image probe
+(`scripts/probe_gateway.py --probe-image`), 4 the probe could not run, 5 no verdict.
 
 ### Claim-level support
 
-Claim support is evaluated offline, never asserted at runtime. A verification
-state describes provenance and completion only; neither `accepted` nor
-citation membership claims that a claim follows from the evidence.
+Whether an answer's claims follow from its excerpts is judged offline and never stated to users:
+`verification_state` describes where an answer came from, not whether it is true.
 
-- The offline instrument is the L2 NLI judge: for each judged answer with
-  eligible citations it receives the cited hits' text (unmapped citations
-  fail the row) and returns one temp-0, low-effort label — `entailed`,
-  `neutral`, or `contradiction`.
-- The judge is the served reasoning model, so its evidence is bounded by the
-  served window (`LLM_MAX_MODEL_LEN`), counted at one character per token:
-  the window less `judge_evidence.JUDGE_RESERVED_TOKENS` (4,096, the
-  judge's instructions and reply) less the answer's characters. Evidence
-  within the bound is every cited passage, joined as before. Above it no
-  passage is dropped whole: passages within an equal share of the room stay
-  whole, the rest split what is left, and each cut passage ends with
-  `…[truncated for the judge]`. The judge never gets less than rule 1's
-  6,000 characters: when the bound is below that and the evidence does not
-  fit whole, or a cut passage would keep no character, the row is not
-  judged (`judge_unjudged`: "the cited evidence does not fit the judge's
-  window"), stays out of the faithfulness rates and is counted in
-  `metrics.faithfulness.unjudged`. A prompt that still overflows fails the
-  judge call, which gates. Each judged row records
-  `judge_evidence_chars` (before any cut) and `judge_evidence_cut`;
-  `metrics.faithfulness` counts `evidence_n` and `evidence_cut`; every
-  L2 metrics block, L4 summary and new L4 reference `_meta` records
-  `judge_evidence_rule` (`version`, and a `sha256` over the rule and the
-  exact bytes of `judge_evidence.py` and `judging.py`). Rule 1, every
-  record or reference without the field, judged the first 6,000 characters
-  of the joined evidence, so its faithfulness rates are not like for like
-  with rule 2's on answers that cited more. The L4 gate compares
-  `faithfulness.*` only when every repeat and the reference recorded the
-  same rule; otherwise those rates neither pass nor fail (summary cell
-  `not comparable`), the other metrics gate as before, and a verdict that
-  would pass is `hold` with the reason naming both rules. A reference
-  re-recorded under the run's rule compares normally.
-- `python -m rosetta.eval.judge_rule_compare --report REPORT`
-  re-judges the answers of an answer-eval report written with
-  `--keep-evidence-text` under both rules (same answer, same cited
-  excerpts, the judge and window from the environment's settings) and
-  prints counts only: `answers`, `judged_both`, `verdicts_equal`,
-  `verdicts_changed` by direction, `old_rule_cut`, `new_rule_unjudged`,
-  `judge_errors`. It refuses (exit 2) a report without evidence text.
-  Citations are validated against the final supplied-evidence manifest,
-  so a cited hit is a retained excerpt; prose excerpts may still be
-  char-trimmed during packing, so the judge can see marginally more text
-  than the prompt carried — a documented approximation, not a silent
-  widening of the claim.
-- `faithfulness_by_class` slices the labels per query class so procedure
-  (`syntax`, `diagnostic`) and version-sensitive (`version`) support reads
-  apart from the aggregate. Judge labels are advisory trend data:
-  unparseable output is a structural fail, and no gate or API state depends
-  on a judge verdict.
-- High-impact and version-sensitive acceptance cases are adjudicated by the
-  domain expert on the RC venue under the release-set policy (§11); judge
-  disagreements, parse failures, and unscored rows are reported in the run
-  summary rather than averaged away. Runtime claim verification — a
-  universal truth validator or a mandatory second judge call — stays a
-  non-goal requiring a separate measured decision.
+- **The judge** of harness L2 and L4 is the served reasoning model. It reads one answer with the excerpts that the
+  answer cites and says `entailed`, `neutral` or `contradiction`.
+- **What it reads** may fill the model's window less 4,096 tokens and less the answer. Longer evidence is shortened
+  from the longest passages, each marked where it was cut. If less than 6,000 characters would remain, the row stays
+  unjudged and out of the rates; `metrics.faithfulness` counts such rows and the shortened ones.
+- **Rates of different evidence rules are not comparable.** Reports name theirs in `judge_evidence_rule`; L4 leaves
+  the judged rates out, and cannot pass, when the reference has another one.
+  `python -m rosetta.eval.judge_rule_compare --report REPORT` judges the answers of a `--keep-evidence-text` report
+  under the old and the new rule and prints counts.
+- Labels inform. No gate and no API state depends on a label; only an unreadable reply fails a row. Read
+  `faithfulness_by_class` for syntax, diagnostic and version questions. Cases with high impact go to an expert
+  ([section 11](#release-acceptance)).
 
 ### Key-point grading
 
-`python -m rosetta.eval.keypoints` grades one answer-eval report against
-a private graded set: key points per dev row, each `essential` or
-`supporting`, with optional `anchors` and contradiction cues. It reads the
-report's `id`, `query`, `answer`, `expected_behavior`,
-`verification_state`, `verdict`, `repeat` and `params.sample.datasets`,
-and calls nothing except the optional judge.
+`python -m rosetta.eval.keypoints` grades an answer report against a private list of points that a good answer must
+make, each `essential` or `supporting`. Without a judge it searches fixed words (`anchors`); with one it asks a model.
 
 ```bash
 python -m rosetta.eval.keypoints grade \
@@ -1171,142 +921,23 @@ python -m rosetta.eval.keypoints grade \
 python -m rosetta.eval.keypoints compare --a A/grades.json --b B/grades.json
 ```
 
-- **Private and public.** The graded set, the report and the grade record
-  stay outside git. `--out` must be a new file outside any work tree
-  (mode 0600), because it holds the judge's verbatim answer spans and, per
-  answer, its raw reply text, finish reason and token usage (when the
-  endpoint reports them). A saved reply can be parsed again later without
-  calling the judge, using the record plus the report. `--summary` may not
-  be the `--out` path. The summary and stdout carry ids, counts, rates,
-  basenames and sha256 values only: no question, key-point, cue, answer,
-  reply or manual text. Progress lines on stderr print the id and a fixed
-  outcome.
-- **Loader.** The graded set needs an adjacent `.sha256` record naming it,
-  with a matching digest. A manifest line comes first, then `row`
-  records. Every row must bind to its line in the dev golden
-  (`golden_row_sha256` is the line's sha256 without its newline;
-  `--golden` defaults to `evals/golden.jsonl` and is read as dev-only).
-  The loader refuses an anchor that occurs in the row's question
-  (case-folded, whitespace-normalised). Every row needs at least one key
-  point (abstain rows are not graded yet). Rows of origin `new` have no
-  binding yet and are refused.
-- **Refusals** (exit 2, a fixed message with ids or a line number, before
-  any judge call):
-  - the holdout or the release set, by file name;
-  - release-set records or `REL-` ids;
-  - a golden, graded set or report whose own sha256 equals a pinned
-    digest of the holdout or the release set. The pins are read from four
-    places: beside `--golden`, the checkout's `evals/`, the working
-    directory's `evals/`, and the release set's private directory. Only
-    pin files are read, never a protected set. This catches a renamed
-    copy. An edited copy, or protected rows copied into a dev-named file,
-    has another digest and cannot be detected without reading the
-    protected set. The row binding and the query match below only check
-    consistency with the golden actually given;
-  - a report whose `params.sample.datasets` names either set, or carries
-    one of those pinned digests;
-  - a feedback export;
-  - a report row whose query differs from the golden query bound to its
-    graded row.
-- **Graded text.** The product moves a code fence out of the answer body
-  into the report's `script` field. Both the lexical floor and the judge
-  grade the body plus that script, joined by the answers evaluation's own
-  gold rule (`gold_text`, defined in `eval/judging.py` and used by the
-  answers evaluation: the body, a newline, the stripped script; a blank or
-  missing script adds nothing). Each record entry notes
-  whether a script was present and its character count, never its text.
-  The earlier body-only prototype numbers (0.8508 / 0.8604 / 0.6494 on the
-  first private report) are no longer the reproduction target.
-- **Lexical floor.** A point is covered when every anchor occurs in the
-  graded text, case-folded and whitespace-normalised. A list anchor is any-of.
-  Points without anchors are not scored lexically.
-- **Judge (optional).** It calls an OpenAI-compatible
-  `<url>/chat/completions` that the operator chooses, once per ungated
-  answer.
-  - The request: temperature 0, `--judge-seed`, a bounded
-    `--judge-max-tokens`, and an optional `reasoning_effort` passthrough.
-  - Transport: at most `--judge-concurrency` calls in flight (default 1),
-    no environment proxy, no redirect, no retry.
-  - The prompt (the module's `JUDGE_*` constants) holds the question, the
-    numbered points with their tier, the cues, and the graded text: the
-    body with citation markers removed, then the script verbatim. The judge replies with one
-    `{"points":[{"kp","status","span"}]}` object.
-  - Status is `covered`, `missing` or `contradicted`; there is no partial
-    credit.
-  - Mechanical checks, whitespace-normalised: a covered or contradicted
-    point's span needs at least 8 non-space characters and at most 200
-    characters. It must also lie inside the body or inside the script (never
-    across the join), and not be the whole body or the whole script. Otherwise the point becomes `missing` and counts a fault:
-    `span_too_short`, `span_too_long`, `span_not_in_answer` or
-    `span_whole_answer`. Omitted and unknown points are counted faults. A
-    repeated point is a `duplicate_point` fault and keeps its worst status
-    (contradicted, then missing, then covered).
-  - A reply without that shape is an error row (`judge_reply_unparseable`),
-    never a pass. So are `judge_truncated` (finish reason `length`: the
-    output limit cut the reply, often spent on reasoning),
-    `judge_transport`, `judge_http_status` and `judge_response_malformed`.
-    Any error makes the exit code 1.
-  - Reading a run with errors: the summary and the stdout line give the
-    answers to judge, judged and errored (by reason) before any mean. The
-    judge essential mean counts error answers at 0 (`error_answers_at_0`
-    says how many). `essential_judged_only` gives the mean without them.
-  - The credential comes from a file or an environment variable name, never
-    from argv. It must be printable ASCII without whitespace, or the run
-    stops with a fixed refusal. It is sent as a bearer token and never
-    written.
-    `--judge-header` takes non-secret headers only (credential-like names
-    are refused). `--judge-user-agent` defaults to a neutral name.
-  - Judge identity in every record: model id, prompt sha256, key-point set
-    (graded file) sha256, seed, temperature, max tokens, reasoning effort and
-    the endpoint host (with port). The prompt sha256 covers every literal
-    prompt byte and the exact bytes of `eval/keypoints.py` and
-    `eval/judging.py`, the files that assemble what the judge sees
-    (graded-text parts, citation-marker removal, the `gold_text` join, the
-    join of the parts, point and cue lines). The identity leaves out the URL path, the
-    extra headers, the user agent, the timeout and the concurrency. Records
-    that differ only in those still compare.
-- **Scores.**
-  - Essential coverage is covered essential points over essential points.
-    The lexical floor counts anchored points only; the judge counts every
-    point.
-  - A row gate scores the row 0 and keeps it in the denominator. The gates:
-    report error, `generation_incomplete`, a false refusal (an answer row
-    served `insufficient_evidence`), and, for the judge only, a
-    contradicted essential point or a judge error.
-  - Rows with no scoreable essential point are left out and counted.
-  - Supporting coverage leaves gated rows out.
-  - Repeats average within their row; class and overall means are macro
-    over rows.
-  - The summary puts judge and lexical coverage side by side, with their
-    per-point agreement on anchored points, the gate and fault counts, and
-    the error ids.
-- **Grading identity.** Every summary carries `grading_identity`, kept
-  apart from the judge identity. It holds a rule version (now `2`; the
-  body-only text was version 1 and recorded none) and a sha256 over the
-  version, the lexical rule string and the exact bytes of the same two
-  files, which set the graded text and its joins, the lexical rule, the span
-  rule, the gates and the per-answer scores. Any edit to either file
-  changes both digests, even a comment. `tests/test_eval_keypoints.py`
-  pins both digests, so such an edit fails until the pins are updated
-  deliberately.
-- **Compare.** Pairs two grade records by row id. It refuses a record with
-  no grading identity (written before it existed), with a fixed message.
-  It also refuses records whose graded-set sha256, grading identity,
-  lexical rule or judge identity differ. These checks apply to the lexical
-  and the judge comparison alike. It reports, per scorer:
-  - the mean paired difference (b minus a) of essential coverage;
-  - the seeded percentile-bootstrap interval (`ci95_paired`;
-    `--seed`/`--resamples`);
-  - the rows up and down, the ties and the unpaired rows;
-  - the gates that appeared, cleared or changed;
-  - the per-class mean differences.
-- **Not decided here.** The improvement rule that reads these statistics,
-  partial credit, and who reviews key points belong to the maintainer; the
-  tool names no winner.
-- **Out of scope:** the grounding call per covered point, the semantic
-  floor, calibration against hand grades, and new graded rows. Until hand
-  grades exist, judge scores are uncalibrated, and every judge summary says
-  so.
+- **Files.** The graded set, the report and `--out` hold text and stay outside git. `--summary` and the console hold ids,
+  counts and rates only.
+- **The graded set** needs a `.sha256` file beside it. Each row is tied to its line of the dev set by digest and has at
+  least one point. An anchor may not occur in the question. Holdout, release set and feedback exports are refused,
+  also as renamed copies; an edited copy cannot be recognised.
+- **What is graded** is the answer with its script. An anchored point counts when all its anchors occur; a list as
+  anchor means any of them.
+- **The judge** is any OpenAI-compatible endpoint, one call per answer, without retry. It must quote the words that
+  show a point (8 to 200 characters that stand in the answer); a point without such a quote counts as `missing` and
+  is listed as a fault. The key comes from a file or a variable, never from the command line.
+- **Score.** Covered essential points divided by all of them, then the mean over rows. A failed answer, a cut
+  answer, a false refusal, a contradicted essential point and a judge error score 0. `essential_judged_only` leaves
+  judge errors out: read it when there are any.
+- **`compare`** gives, per row pair, the mean difference with its interval, the rows up and down, and changed failures. It
+  refuses records that were made with another graded set, rule or judge. It names no winner.
+- Exit 0 done, 1 a judge error occurred, 2 refused. No person has graded these rows yet, so judge scores compare
+  runs and say nothing on their own.
 
 <a id="paraphrase"></a>
 ## 6. Paraphrase instrument
