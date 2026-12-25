@@ -4289,3 +4289,20 @@ For sites with tool research or investigations on. No key is added.
 - You do nothing. The bridge and the agent come from the same release.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 Answers in long chats can begin sooner, off by default (proposed 2026-12-24)
+
+For sites that keep long chats whole with `CHAT_COMPACT_AT_TOKENS`. No key is added: `PROMPT_ORDER` takes a third value, `chat_first`.
+
+- **What was slow.** The instructions for one kind of question (code, SPL, a live read) stand at the very beginning of the prompt. When the next question
+  was of another kind, the model server read the whole chat again before it wrote the first word.
+- **With `PROMPT_ORDER=chat_first`** these instructions open the last message and the beginning of a chat stays the same. A model server that keeps the
+  beginnings of prompts then reads only what is new. The prompt has the same words and the same length as before.
+- **You do nothing if you do not want it.** With the key unset, or set to `retrieval` or `stable_cache`, every prompt is the same as before.
+- **It needs** a model server that keeps the beginnings of prompts, and a gateway that sends every question of a chat to the same replica of the model
+  ([what to check](deploy.md#prompt-order-chat-first)). Short chats and single questions gain nothing.
+- **Answers were not compared yet.** A model can keep less strictly to an instruction in a message than to one in the system text. Compare the answers of long
+  chats in both orders before you keep the value.
+- To go back: take the line out and deploy.
+
+Nothing is removed from the extension surface.

@@ -7687,10 +7687,11 @@ and the default reserves, 235000 fits; `airgap:validate` names the highest value
 `REQUEST_DEADLINE_S` only if the summary often fails: it is also the summary's own time limit. A
 summary keeps its request slot for up to that long after the answer; with `REQUEST_MAX_CONCURRENT`
 set, other questions queue meanwhile and then get a 503. The
-[site tunable](#site-tunables) `PROMPT_ORDER` (`retrieval` or `stable_cache`, unset:
+[site tunable](#site-tunables) `PROMPT_ORDER` (`retrieval`, `stable_cache` or `chat_first`, unset:
 `retrieval`) places the question after the excerpts when set to `stable_cache`
 ([prompt assembly](agent.md#4-prompt-assembly-and-budgets)); no row field of the site night
-shows it either, so compare two paired answer evaluations before keeping it. Site ablation
+shows it either, so compare two paired answer evaluations before keeping it. `chat_first` is for
+long chats and has [its own paragraph](#prompt-order-chat-first). Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
 inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
 retrieval; `/v1/search` keeps its caller's limit) and
@@ -7718,6 +7719,32 @@ key's model allowlist. Use `probe_gateway.py --require-tokenizer --stream
 --require-reasoning` and the [strict local check](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)
 for local full-stack acceptance. Platform-owned gateways may instead support
 the documented estimator fallback; that is not exact prompt-budget evidence.
+
+<a id="prompt-order-chat-first"></a>
+**Answers in long chats that begin sooner: `PROMPT_ORDER=chat_first`** (off by default, proposed
+2026-12-24). The instructions for one kind of question (code, SPL, a live read) stand at the very
+beginning of the prompt. When the next question is of another kind the beginning changes, and the
+model server reads the whole chat again before it writes the first word. With `chat_first` these
+instructions open the last message instead, and the beginning stays the same
+([what is sent](agent.md#chat-first)).
+
+- **What it needs.** A model server that keeps the beginnings of prompts and has room to keep a long
+  chat until the next question (vLLM calls it prefix caching and does it by default), and a gateway
+  that sends every question of a chat to the same replica of the model. Ask the platform team about
+  both. Without them nothing breaks and nothing gets faster.
+- **Only long chats gain.** Set `CHAT_COMPACT_AT_TOKENS` as well. Without it only the last 10
+  messages are sent, the oldest drops out with every question, and almost everything is read again
+  in any order. Single questions and `/v1/answer` gain nothing.
+- **Answers were not compared yet.** A model can keep less strictly to an instruction in a message
+  than to one in the system text. Before you keep the value, ask the same questions in the same long
+  chats with both orders and read the answers: are the manual pages cited, is what the pages do not
+  confirm marked `VERIFY`, is the answer in the language of the question? The answer evaluation's
+  [`--sessions`](eval.md#answer-eval) asks prepared chats of up to 131,072 characters each.
+- **To see whether it is faster:** in a long chat, ask one kind of question and then another, with
+  and without the value, and compare `ttft_ms` of the `answer` call in the
+  [turn record](agent.md#turn-record).
+- **To go back:** take the line out and run `airgap:deploy`. Nothing is stored in this order, so open
+  chats go on.
 
 The pipeline's final banner reports only the stages it executed. Dry runs say
 live acceptance **NOT RUN**; a skipped ingest stays **NOT RUN**. Successful
