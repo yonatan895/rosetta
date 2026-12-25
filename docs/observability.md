@@ -19,7 +19,8 @@ What Rosetta records while it runs, where each record is kept and for how long, 
 
 Names and labels of all series are in the [metric contract](metric-contract.md).
 
-- **Ratings** are counted on the agent's `/metrics`. The store, not the counter, says how many answers were rated.
+- **Ratings** are counted on the agent's `/metrics` (`rag_feedback_ratings_total`). The store, not the counter, says how many answers were
+  rated. Records that never reached the store count in `rag_feedback_records_total` as `dropped` or `failed`.
 - **The report** `feedback:report` works on an export of the store and holds counts, one group for each
   [settings digest](agent.md#settings-digest) and the `request_id`s of bad ratings. No model judges, and no text is in it. The export itself
   holds text: delete it afterwards.

@@ -73,7 +73,7 @@ Tags are counts, ids and fixed words, never text. A stage has its span only when
 | `llm.chat` | `llm.model`, `llm.ttft_ms`, `llm.finish_reason`, `llm.prompt_tokens`, `.completion_tokens`, `.reasoning_tokens`, `.total_tokens` |
 | `model.call`, `tool.call` | one for each call of a turn, planning included: [turn record](agent.md#turn-record) |
 | `answer.research_round` | `rag.research_round`, `rag.research_hits`, `rag.research_new_hits` |
-| `answer.tool_step` | `rag.tool_step`, `rag.tool_step_action`, `.._source`, `.._outcome`, `.._hits`, `.._new_hits`, `.._members`, `.._follow_stop` |
+| `answer.tool_step` | `rag.tool_step` (its number) and `rag.tool_step_*`: `action`, `source`, `outcome`, `hits`, `new_hits`, `reads`, `refused`, `refusals`, and for [members read together](agent.md#members-together) `members`, `follow_stop` |
 | `chat.image_read` | `rag.image_count` |
 
 The root span of a turn also carries the results of the features that ran in it, each with its own prefix:
@@ -83,11 +83,14 @@ The root span of a turn also carries the results of the features that ran in it,
 | `rag.followup_mode` | how a follow-up was searched: `literal` or `anchored` |
 | `rag.identifier_lookup_*`, `rag.not_filed*` | exact lookups; names [proved absent](agent.md#not-filed) |
 | `rag.select_*`, `rag.expand_*`, `rag.near_*`, `rag.document_front_*` | [selection](agent.md#candidate-selection), [neighbours](agent.md#neighbour-expansion), near passages, first page: `mode`, `reason` when it did not run, counts |
-| `rag.read_whole_*` | [documents read whole](agent.md#read-whole): `mode`, `reason`, `found`, `packed` and why others were left out |
+| `rag.read_whole_*` | [documents read whole](agent.md#read-whole): `mode` (`read`, `fallback`), `reason`; counts `found`, `packed`, `chunks`, `too_long`, `unread`, `missing`, and parts of these: `not_tried`, `unordered`, `incomplete`, `unresolved` |
 | `rag.image_*` | pictures of a chat turn: `count`, `read_ms`, `read_failed` |
-| `rag.research_*` | research mode: `mode`, `rounds`, `searches`, `stop_reason` |
-| `rag.tool_research_*` | tool research: `steps`, `calls`, `searches`, `refused`, `notes`, `stop_reason` |
-| `rag.investigation*` | round and verdict of an [investigation](agent.md#investigation) |
+| `rag.research_*` | research mode: `mode` (`searched`, `planned`, `bypass`), `rounds`, `searches`, `stop_reason` |
+| `rag.tool_research_*` | tool research: `steps`, `calls`, `searches`, `refused`, `first_read`, `notes`, `notes_dropped`, `stop_reason` |
+| `rag.investigation_round`, `rag.investigation` | number of the round and the verdict's word in an [investigation](agent.md#investigation) |
+
+`stop_reason` is one word of a closed list, for example `model_done`, `step_limit` or `plan_timeout`
+(`ResearchStopReason`, `ToolStopReason` in the code).
 
 ## Error-attribution split (verified)
 
