@@ -5383,208 +5383,85 @@ what they read: no setting prevents that. An Open WebUI admin can read the datab
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)
 
-The [Splunk gateway](team-tools.md#splunk-gateway) is a read-only team tool
-offered by default through its own Team model on the Open WebUI instance
-([ADR-0010](adr/0010-team-tools-on-open-webui.md) TD1; the Docs models stay
-tool-free; [a default, not a lock](#team-models-both-gateways)). It is **off by
-default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
-(strict boolean, `teamTools.splunk.enabled`). With it off, none of the objects
-or settings below render, and every other object is byte-identical to a render
-without them.
+This section switches on the [Splunk gateway](team-tools.md#splunk-gateway): the pod `rag-splunk-gateway` on the agent image, through which the Docs chat can search
+Splunk and which can only read. `SPLUNK_GATEWAY_ENABLED` is off by default.
 
-**What `SPLUNK_GATEWAY_ENABLED=true` renders.**
-- `ConfigMap/rag-splunk-gateway` with `config.json` (the site's gateway
-  configuration, step 5) and `ca-bundle.crt` (step 2), mounted read-only at
-  `/etc/mainframe-rag/splunk-gateway`. A change to either rolls the pod.
-- `Deployment/rag-splunk-gateway`: `python3 -m rosetta.gateways.splunk` on the
-  agent image (TD2), port 8080, `/healthz` probes, hardened like the agent
-  (`restricted-v2`, read-only root, no service-account token, `/tmp` emptyDir).
-  Environment: `GATEWAY_CONFIG_FILE`, `SPLUNK_AUTH_MODE`, `SPLUNK_MCP_TOKEN` (Secret
-  key `splunk-mcp-token`), and `SPLUNK_GATEWAY_BEARER_SECRET` (`bearer-secret`,
-  bearer mode) or the optional `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`
-  (`token-exchange-client-secret`, oidc mode). Replicas are fixed at 1 with the
-  `Recreate` strategy: the gateway-wide caps of ADR-0015 D10
-  (`max_concurrent_total` 3, `rate_per_minute_total` 60) and the per-caller limits
-  live in process memory, so a second pod, or a surge pod during a rollout, would
-  double them.
-- `Service/rag-splunk-gateway`: ClusterIP on 8080. No Route.
-- `NetworkPolicy/rag-splunk-gateway`, rendered with the gateway whatever
-  `AGENT_NETWORK_POLICY` says. Ingress only from the Open WebUI pods
-  (`app: rag-openwebui`) on 8080: ADR-0014 D4 guard (a), which ADR-0015 D7 applies
-  to bearer mode B2; and from them only while `TEAM_MODEL_EGRESS_CIDRS` is set. Egress only to cluster DNS, `SPLUNK_EGRESS_CIDRS` on
-  `SPLUNK_EGRESS_PORT` (default 8089) and, in oidc mode,
-  `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` on `SPLUNK_GATEWAY_IDP_EGRESS_PORT` (default
-  443). It needs an enforcing CNI, which the site shows, as for the agent policy.
-- Open WebUI side, only while `TEAM_MODEL_EGRESS_CIDRS` is set (a Team model;
-  [the two ways](#tool-groups)). This is the only case in which Open WebUI holds a model
-  connection and a tool server (ADR-0010's amendments to ADR-0007 V2):
-  - `ENABLE_OPENAI_API=true` with one LiteLLM connection, `models.reasoning.baseUrl`
-    (`LLM_BASE_URL`, or `GATEWAY_BASE_URL`), limited to `LLM_MODEL_REASONING` with the
-    prefix `team`: the one model id `team.<LLM_MODEL_REASONING>`. With the GitLab
-    gateway on as well, each gateway has its own connection entry and model id instead
-    ([both gateways on](#team-models-both-gateways)). A connection model
-    without a database row is visible to admins only (step 9). Its key is Open WebUI's
-    own per-leg key, data key `openwebui-llm-api-key` in the Secret
-    `GATEWAY_API_KEY_SECRET` (TD3), always: the shared key `GATEWAY_API_KEY_SECRET_KEY`
-    is never used for the Team model, even when it is set, and `teamTools.model.apiKeySecretKey` naming the shared key or
-    another model leg's key is refused at render. When LiteLLM's
-    certificate comes from the site CA (`GATEWAY_CA_CONFIGMAP`), Open WebUI trusts that
-    complete bundle (`SSL_CERT_FILE`, as the agent does). `OPENWEBUI_IDP_CA_FILE` is
-    then refused when the chart renders (in `airgap:validate` and `airgap:deploy`, before
-    any cluster change), and the IdP CA goes into the same bundle.
-  - `ENABLE_TOOL_SERVERS=true` and `TOOL_SERVER_CONNECTIONS` with one MCP entry,
-    `http://rag-splunk-gateway:8080/mcp`, id `splunk` (tool id `server:mcp:splunk`).
-    In bearer mode it sends the bearer secret, which the chart fills in from the
-    Secret through a dependent environment variable (`$(ROSETTA_SPLUNK_GATEWAY_KEY)`), so
-    the rendered manifest holds no secret. In oidc mode it is `system_oauth`: the
-    signed-in user's access token. The entry grants read to the groups in
-    `SPLUNK_TOOL_GROUPS` (step 6), whose ids the pod looks up when it starts. `ENABLE_TOOLS`
-    (workspace Python tools) stays `false`. In v0.13.4 `ENABLE_TOOL_SERVERS` also
-    turns on Tether; the proxy already refuses `/api/v1/tether`.
-  - `TASK_MODEL` and `TASK_MODEL_EXTERNAL` stay empty and every `ENABLE_*_GENERATION`
-    setting `false` (TD8).
-  - `NetworkPolicy/rag-openwebui` adds egress to the gateway pods on 8080 and to
-    `TEAM_MODEL_EGRESS_CIDRS` on `TEAM_MODEL_EGRESS_PORT` (default 443).
-  - With `ENABLE_PERSISTENT_CONFIG=false`, an admin-UI edit of the connection or the
-    tool server lasts only until the next restart. Model rows (step 9) are kept in
-    the database.
-  - Open WebUI's MCP client first asks for `server/discover`; the gateway answers
-    "method not found" and the client falls back to `initialize` *(source reading of
-    v0.13.4, not yet exercised live)*.
+**Two ways lead to it,** and both read [`SPLUNK_TOOL_GROUPS`](#tool-groups):
+- *The agent,* when `TOOL_RESEARCH_TOOLS` lists `splunk_search` ([tool research](#owui-tool-research)).
+- *A Team model* in Open WebUI, when `TEAM_MODEL_EGRESS_CIDRS` is set: a model of its own beside the Docs models, `team.<LLM_MODEL_REASONING>`, which asks LiteLLM directly and may call Splunk's tools.
 
-**Refused combinations.** Both layers refuse before any cluster change, with a fixed
-message that names keys and never values:
-- `airgap.env` layer (`validate.sh`, `map_values.py`): `SPLUNK_GATEWAY_ENABLED=true`
-  without `OPENWEBUI_ENABLED=true`, `LLM_BASE_URL` (or `GATEWAY_BASE_URL`),
-  `LLM_MODEL_REASONING`, `GATEWAY_API_KEY_SECRET`, `SPLUNK_GATEWAY_SECRET`,
-  `SPLUNK_GATEWAY_CONFIG_FILE`, `SPLUNK_GATEWAY_CA_FILE`, `SPLUNK_TOOL_GROUPS` or `SPLUNK_EGRESS_CIDRS`,
-  without `TEAM_MODEL_EGRESS_CIDRS` unless `TOOL_RESEARCH_TOOLS` lists `splunk_search`, or in oidc mode without
-  `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS`; an auth mode other than `oidc` or `bearer`; a CA
-  file holding anything but PEM certificates; a configuration file that is not one
-  JSON object, whose `gateway` is not `splunk`, whose `backend.ca_file` is not
-  `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`, whose `backend.timeout_s` is
-  not in (0, 60) and below `limits.tool_timeout_s`, that has no `auth` section in
-  oidc mode, or whose `token_exchange.client_secret_env` is not
-  `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`. Before any mutation `deploy.sh` also
-  requires the Secret keys `splunk-mcp-token` (and `bearer-secret` in bearer mode,
-  matching `[A-Za-z0-9_-]{32,}`, never printed). With a Team model on, `airgap:validate` and `airgap:deploy`
-  require `openwebui-llm-api-key` in `GATEWAY_API_KEY_SECRET` whatever
-  `GATEWAY_API_KEY_SECRET_KEY` says, and refuse with `E_TEAM_MODEL_KEY` without it.
-- Chart layer (direct `helm template/upgrade`): the same checks on the
-  `teamTools.*` values, `openwebui.enabled`, `models.reasoning.baseUrl`,
-  `models.reasoning.model` and `gateway.apiKeySecretName`, except the timeout rule;
-  an empty or null port or `teamTools.model.apiKeySecretKey` is refused too. The
-  missing-inputs message also names the off switch. The gateway checks the rest of
-  its configuration at start (exit 2, step 7).
-- Both layers, in either mode: no `SPLUNK_TOOL_GROUPS`, or an admin role outside it
-  ([who may use a live tool](#tool-groups)).
+**How the gateway knows its caller** (`SPLUNK_GATEWAY_AUTH_MODE`):
+- `oidc`, the default: each user's own token. The identity provider (IdP) must make tokens for this gateway alone. The gateway trusts only the image's own certificate store for the IdP, so an IdP whose certificate comes from an enterprise CA does not work yet.
+- `bearer`: one secret for all users of the Team model, which needs nothing from the IdP. The gateway's limits then hold for all together, its log does not name the user, and the grant in Open WebUI is the only check of a user.
 
-**Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`;
-the pilot sets `SPLUNK_GATEWAY_AUTH_MODE=bearer`
-explicitly in `airgap.env` (step 7).
-- `bearer` (named exception B2, the pilot posture): Open WebUI presents one shared
-  secret ([bearer mode](team-tools.md#service-bearer)). The gateway sees one caller,
-  `service:openwebui`: its limits cover the whole instance, and per-person
-  attribution is only Open WebUI's chat history. In this mode the gateway knows no
-  user, so two guards decide who reaches the Splunk token; validate, deploy and render enforce both.
-  - Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
-  - Guard (b) is `SPLUNK_TOOL_GROUPS` ([who may use a live tool](#tool-groups)). On a Team model's way
-    Open WebUI is the only control in front of Splunk, and an admin can widen the grant: that is why
-    every admin role must be in the key.
+The gateway accepts connections from the agent and, with a Team model, from Open WebUI, and connects only to DNS, `SPLUNK_EGRESS_CIDRS` and, in `oidc` mode, the IdP. `airgap:validate` and `airgap:deploy` check keys, files and Secrets before any change.
 
-    A site lists a group after the E1 premise review (ADR-0015's open site check 5) has confirmed that
-    every member can search the same indexes with their own account. What no refusal can see stays a
-    site record: who is in the group, and the Team model's own grant, which is set in Open WebUI
-    (step 9) and not rendered.
-- `oidc`: the gateway verifies each user's own token
-  ([caller verification](team-tools.md#caller-verification)). It needs these
-  identity inputs: single-audience gateway tokens (ADR-0010 TD6) through RFC 8693
-  token exchange (AD FS on-behalf-of would need a `TokenExchanger` addition first),
-  the configuration's `auth` section and the IdP egress. The token-exchange client secret is optional: Secret key
-  `token-exchange-client-secret`, read as `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`.
-  The IdP CA is not wired for the gateway: its JWKS and token-endpoint calls trust
-  only the agent image's trust store (`OPENWEBUI_IDP_CA_FILE` reaches Open WebUI
-  only). An IdP whose certificate an enterprise CA issued therefore cannot serve
-  oidc mode yet.
-
-**Site procedure.** Steps 1 to 3 need the Splunk owner and the platform team; this
-is the site procedure for the service-account role.
+**Setting it up.** Steps 1 to 3 need the Splunk owner and the platform team.
 1. **Splunk side (Splunk owner).**
-   - Create a dedicated token user for the gateway.
-   - Give it one role that holds exactly the team's indexes, for search only, with
-     no write capabilities, plus the capability `mcp_tool_execute`.
-   - Issue an encrypted MCP token for that user in the Splunk MCP Server app, with an
-     expiry. Rotation: issue a new token, update `splunk-mcp-token` in the Secret
-     (step 4) and restart the gateway (`oc rollout restart deploy/rag-splunk-gateway`).
-     The token is read only at start, and a Secret change does not roll the pod.
-   - Search quota: the role's `srchJobsQuota` (Splunk's default 3) covers every
-     caller together, because every search runs as this one user. The gateway-wide
-     cap `limits.max_concurrent_total` defaults to the same 3, and the agent's own cap follows it.
-     To let more searches run at once, first look up the role's `srchJobsQuota`. Then set the key
-     below it, leaving room for every dashboard and alert that runs as this user; a total above the
-     quota only brings refusals. Raise `limits.rate_per_minute_total` with it, for example to 90: the agent alone may use
-     60 a minute, the default for all callers, and faster turns reach it sooner. What is above 60 is
-     left to Open WebUI's searches. The caps are per pod, and the chart runs one. validate does not
-     check these two keys; the gateway refuses to start unless each is a positive whole number.
-   - E1 premise: the Splunk owner confirms that every team-group member can search the
-     same indexes with their own account. Record it at the site and re-check it when
-     the team or the indexes change. If it fails, stop: per-user tokens need a new
-     decision (ADR-0015, E1).
-2. **CA bundle.** The PEM certificate(s) of the CA that issued the management port's
-   certificate, as a file named by `SPLUNK_GATEWAY_CA_FILE`. The chart mounts it as
-   `ca-bundle.crt`; verification is always on.
-3. **Egress.** The management port's IPv4 CIDRs and port (8089 by default) go into
-   `SPLUNK_EGRESS_CIDRS` and `SPLUNK_EGRESS_PORT`. LiteLLM's CIDRs and port go into
-   `TEAM_MODEL_EGRESS_CIDRS` and `TEAM_MODEL_EGRESS_PORT`, only if you want a Team model. In oidc mode, the IdP's
-   go into `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` and `SPLUNK_GATEWAY_IDP_EGRESS_PORT`.
-   NetworkPolicy matches the address and port after Service translation: when LiteLLM
-   (or Splunk) is an in-cluster Service, list its pods' CIDRs and target port, not the
-   ClusterIP and Service port.
-4. **Secrets.** Create the Secret named by `SPLUNK_GATEWAY_SECRET` with
-   `splunk-mcp-token` (step 1) and, in bearer mode, `bearer-secret` from
-   `openssl rand -hex 32` without its trailing newline (it must match `[A-Za-z0-9_-]{32,}`; it is placed inside a
-   JSON string). To rotate the bearer secret, update it and restart both
-   `deploy/rag-splunk-gateway` and `deploy/rag-openwebui`. The platform issues Open
-   WebUI's own LiteLLM per-leg key (ADR-0010 go-live input 2); add it as
-   `openwebui-llm-api-key` to the Secret named by `GATEWAY_API_KEY_SECRET`, also when
-   `GATEWAY_API_KEY_SECRET_KEY` names a shared key: the Team model never uses that one.
-   No value goes into `airgap.env`.
-5. **Gateway configuration.** Start from
-   [deploy/gateways/splunk-gateway.example.json](../deploy/gateways/splunk-gateway.example.json)
-   and set every section ([backend keys](team-tools.md#splunk-gateway)):
-   - `gateway`: `splunk`.
-   - `auth`: oidc mode only (issuer, audience, JWKS URL, the team group); leave it out
-     in bearer mode. `token_exchange`, when used, names
-     `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET` in `client_secret_env`.
-   - `limits`: a key set here wins over the gateway's defaults. The example's
-     `rate_per_minute` 30 and `max_concurrent_per_user` 1 would apply to the whole
-     instance in bearer mode; leave them out to keep the bearer defaults (3 in
-     flight, 60 a minute), or set them deliberately; they do not apply to the agent. `max_concurrent_total`,
-     which is also the agent's cap, and `rate_per_minute_total` follow step 1.
-   - `backend`: `base_url` (the management port); `ca_file` exactly
-     `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`, where the chart mounts the CA
-     (any other path is refused); `timeout_s` below `limits.tool_timeout_s`;
-     `tool_name`, `query_argument`, `extra_arguments`, `result_source`,
-     `result_path`, `search_prefix` and `attribution_comment` from the site probe
-     (step 8); `allowed_indexes`; `allowed_macros`, `allow_unverified_macros` and
-     `macro_source`; and the `templates`, each with `indexes`, `index_param` or
-     `index_from_macro`.
+   - A dedicated user with one role: search on exactly the team's indexes, no write capabilities, and the capability `mcp_tool_execute`. An encrypted MCP token for it from the Splunk MCP Server app, with an expiry date.
+   - *Quota.* Every search runs as this user, so the role's `srchJobsQuota` (Splunk's default 3) covers all callers. The gateway runs `limits.max_concurrent_total` searches at once (3), and the agent follows it. To allow more, set the key below the quota, with room for every
+     dashboard and alert that runs as this user, and raise `limits.rate_per_minute_total` (60) with it: the agent alone may use 60 a minute.
+   - The owner confirms that every member of `SPLUNK_TOOL_GROUPS` may search these indexes with their own account. Write it down, and ask again when the team or the indexes change. If it does not hold, stop.
+2. **CA bundle.** The PEM certificates of the CA that issued the management port's certificate, as a file named by `SPLUNK_GATEWAY_CA_FILE`.
+3. **Egress.** `SPLUNK_EGRESS_CIDRS` and `SPLUNK_EGRESS_PORT` (8089) for the management port; in `oidc` mode `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` and `SPLUNK_GATEWAY_IDP_EGRESS_PORT` (443); for a Team model `TEAM_MODEL_EGRESS_CIDRS` and `TEAM_MODEL_EGRESS_PORT` (443) for LiteLLM.
+   When a target is a Service in the cluster, give the addresses and the port of its pods, not of the Service.
+4. **Secrets.** The Secret named by `SPLUNK_GATEWAY_SECRET` with `splunk-mcp-token` and, in `bearer` mode, `bearer-secret` (the command is in `airgap.env.example`); in `oidc` mode `token-exchange-client-secret` when the file has a `token_exchange` section that needs one. For a Team model, the platform's LiteLLM key for Open WebUI as
+   `openwebui-llm-api-key` in the Secret named by `GATEWAY_API_KEY_SECRET`; the shared key is never used for it. After a change of the token restart `deploy/rag-splunk-gateway`; after one of `bearer-secret` also `deploy/rag-openwebui`.
+5. **Gateway configuration.** Start from [the example](../deploy/gateways/splunk-gateway.example.json), keep the file at the site and name it in `SPLUNK_GATEWAY_CONFIG_FILE` ([all keys](team-tools.md#splunk-gateway)):
+   - `auth`: only in `oidc` mode. Its `allowed_groups` must all be in `SPLUNK_TOOL_GROUPS`.
+   - `limits`: in `bearer` mode leave out `rate_per_minute` and `max_concurrent_per_user`, which then hold for all users together.
+   - `backend`: `base_url`; `ca_file` exactly `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`; `allowed_indexes`; the [templates](team-tools.md#splunk-templates) and the macros that they call. The site probe (step 8) says whether another key needs a change.
+6. **Groups.** Set `SPLUNK_TOOL_GROUPS` and create the Secret `rag-group-statement`: steps 1 to 4 of [who may use a live tool](#tool-groups).
+7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE`, then run `sh scripts/tools/run-task.sh airgap:validate` and `sh scripts/tools/run-task.sh airgap:deploy`. A gateway that is not ready after 330 seconds fails the deploy at its end; everything else is
+   then deployed, and a later deploy completes it. A pod that restarts writes its reason in one line of `oc logs deploy/rag-splunk-gateway`, `{"action":"splunk_gateway_start","decision":...}` ([what to do](team-tools.md#splunk-gateway)).
+8. **Site probe.** In the running pod:
 
-   <a id="splunk-agent-site-template"></a>
-   **A site template for tool research (optional).** With `splunk_search` listed for tool
-   research, a template marked `"offer_to_agent": true` is offered to the agent, beside the SMF
-   templates or alone, after a gateway and an agent restart; unmarked templates stay the Team model's
-   only ([bounds](team-tools.md#splunk-agent-templates)). Mark only a template whose every result
-   all tool-research users may read. From a search that works in Splunk to a template, with invented
-   index and field names:
+   ```sh
+   oc exec deploy/rag-splunk-gateway -- python3 -m rosetta.gateways.splunk \
+     --site-probe --receipt /tmp/splunk-probe.json
+   ```
 
-   1. Take the search as you run it:
-      `(index=app_batch OR index=app_online) earliest=-4h ((sourcetype="batch:end" smf.JOB="PAY#01") OR
-      (sourcetype="online:abend" TRANID="TX01")) | eval feed=... | stats count AS abends BY feed`.
-   2. Take out `index=` and `earliest=`: the gateway writes them from `indexes` and the call.
-   3. Put each value that changes in braces, inside double quotes, and give it a type. `mvs_name` is a job,
-      step or program name (it may hold `#`, `$` and `@`), `mvs_dataset` a full data set name.
-   4. Save it as `abends_by_feed.json`:
+   When the pod does not start, in a copy that keeps its label, so that it may reach Splunk *(not yet tried at a site)*:
+
+   ```sh
+   oc debug deploy/rag-splunk-gateway --keep-labels=true -- \
+     python3 -m rosetta.gateways.splunk --site-probe
+   ```
+
+   Read every line, because a check that is only `inconclusive` still ends with 0 ([checks and exit codes](team-tools.md#splunk-site-probe)). Repeat steps 5, 7 and 8 until none fails:
+   - `splunk.initialize`: address, CA, egress or token (`upstream_…`), or a server that speaks another protocol (`protocol_unsupported`).
+   - `splunk.startup_check`: `tool_name`, `query_argument` or `extra_arguments`; the last line shows what the server's tool takes.
+   - `splunk.macros`: the macro that is named, or `macro_source`.
+   - `splunk.result_shape` `rows_not_found`: `result_source` and `result_path`, from the answer's keys in the last line.
+   - `splunk.comment`: `attribution_comment` `false`. Then only the gateway's log says who searched.
+   - `splunk.search_prefix` `prefix_mismatch`: the other value of `search_prefix`. `no_events` means that the first index had none in the last 24 hours.
+   - `splunk.composed_search`: first the checks above it.
+9. **Team model (admin UI),** only with `TEAM_MODEL_EGRESS_CIDRS`. In Admin > Settings > Models an admin edits the connection model `team.<LLM_MODEL_REASONING>` itself; with the GitLab gateway on as well it is `team-splunk.<LLM_MODEL_REASONING>` ([both gateways](#team-models-both-gateways)):
+   - a name, for example "Team – Splunk", and a description;
+   - tools: Splunk (`server:mcp:splunk`) and no other tool server;
+   - Advanced Params, Function Calling: Native;
+   - Features: Builtin Tools off;
+   - access: the groups in `SPLUNK_TOOL_GROUPS`, never everyone.
+
+   Do not build a new model on top of it: its users would need a grant on this one too and could then chat with it without the tools.
+
+   <a id="team-model-builtin-tools"></a>
+   *Why Builtin Tools off.* With them, Open WebUI gives the model tools of its own, which can read the user's other chats and the names and e-mail addresses of all users here. Without them the gateway's tools still work, but the model does not know the current time, and files attached to its chats do not reach it.
+
+   *Check who sees it,* with two accounts that are not admins, at `https://<OPENWEBUI_HOST>/api/models` and `https://<OPENWEBUI_HOST>/api/v1/tools/` in the same browser:
+   - the member sees the Team model, whose `info.meta.toolIds` is `["server:mcp:splunk"]`, and the tool `server:mcp:splunk`; a question to it in a new chat makes a tool call with rows (if not, tick the tool in the chat's tool menu);
+   - the other account sees neither, and no Docs model has `toolIds`.
+
+   As an admin, look in `/api/models` that the Team model has `info.meta.capabilities.builtin_tools` `false`. Another result means a wrong grant or group name. A change of the connection or the tool server in the admin UI lasts only until the pod restarts.
+10. **Go back.** `SPLUNK_GATEWAY_ENABLED=false` and `airgap:deploy`: the gateway goes, and Open WebUI loses its model connection and tool. The Team model stays in the database but cannot answer; an admin may delete it. The documents are unaffected. With the GitLab gateway still on, the
+    model's id [changes](#team-models-both-gateways).
+11. **Before members use it:** the probe passes and its receipt is kept; the confirmations and the quota of step 1 are on record; `https://<OPENWEBUI_HOST>/api/v1/tasks/config` answers 403; and the data owner agrees that Splunk answers stay in the chats of those who asked.
+
+<a id="splunk-agent-site-template"></a>
+**From a search to a template,** with invented names:
+1. Take the search as you run it: `(index=app_batch OR index=app_online) earliest=-4h ((sourcetype="batch:end" smf.JOB="PAY#01") OR (sourcetype="online:abend" TRANID="TX01")) | eval feed=... | stats count AS abends BY feed`.
+2. Take out `index=` and `earliest=`, which the gateway writes, and put each value that changes in braces, inside double quotes, with its [type](team-tools.md#splunk-templates).
+3. Save it as `abends_by_feed.json`:
 
    ```json
    {
@@ -5602,10 +5479,7 @@ is the site procedure for the service-account role.
      "example": {"job": "PAY#01", "tran": "TX01", "earliest": "-4h", "latest": "now"}
    }
    ```
-
-   5. [Check it](team-tools.md#splunk-check-templates), before any deploy or restart. The first command needs no
-      cluster, but the project's Python packages (the development environment), which a bastion does not have; the second
-      checks it in the gateway pod, once the gateway runs, and with `--run` also runs the example:
+4. [Check it](team-tools.md#splunk-check-templates). The first command needs the project's Python environment and no cluster; the second runs in the gateway pod and also runs the example:
 
    ```sh
    PYTHONPATH=src .venv/bin/python -m rosetta.gateways.splunk --check-templates abends_by_feed.json
@@ -5613,178 +5487,11 @@ is the site procedure for the service-account role.
      python3 -m rosetta.gateways.splunk --check-templates - --run < abends_by_feed.json
    ```
 
-      The commands name every fault and its place, and print the composed search to paste into Splunk. Repeat until it is right and fast.
-   6. Add it to `backend.templates` (and its indexes to `allowed_indexes`), check the whole file the same way and deploy.
-      Up to 12 may be marked unless the site raises the number (to at most 200:
-      [how many, and what the model then sees](team-tools.md#splunk-agent-templates)). validate prints the share of the
-      window they take. After adding templates, run the [tool qualification](eval.md#tool-research-qualification) again for each model,
-      and ask one question for each new template: the run plays the repository's templates, not yours.
+   Repeat until it is right and fast.
+5. Add it to `backend.templates` and its indexes to `allowed_indexes`, check the whole file the same way and deploy. Then ask a question that needs it.
 
-   For counts over long windows, a [counting template](team-tools.md#splunk-counting-templates) is faster when the fields are
-   indexed; `--run` says whether they are.
-
-   The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
-   the gateway composes the search. **`default_earliest`** (optional, for example
-   `"default_earliest": "-4h"`) has no effect on the agent's searches by itself, because the model
-   always gives `earliest`. When you write it on a marked template, the planning prompt also
-   says `Use "earliest": "-4h" unless the question needs a longer window.`, with your value; when
-   you leave it out, nothing is said and the built-in `-1h` is not shown. Set it to the start
-   most questions need: a shorter window is the surest way to a faster search. The agent
-   reads it at its start, so restart the agent once the gateway is Ready. The key needs no new
-   [qualification](eval.md#tool-research-qualification) run, which plays the repository's own
-   templates and not yours: ask one question that leaves the time open and read the window in the
-   answer's list of searches. A marked template outside the bounds stops the gateway at
-   start (exit 2, `config_error`); the agent's start-up line
-   `tool_research_splunk_site_templates` counts the templates it offered and names any it could not
-   with the check that failed (a warning). The site probe's `splunk.agent_templates` check runs each example once.
-
-   The file is site configuration: keep it at the site and never commit it to this
-   repository. Set `SPLUNK_GATEWAY_CONFIG_FILE` to its path.
-6. **Groups.** Set `SPLUNK_TOOL_GROUPS` and create the Secret `rag-group-statement`, as
-   [who may use a live tool](#tool-groups) says, steps 1 to 4. The names must equal the IdP group
-   claim's values, so that Open WebUI's group sync fills the groups at each sign-in.
-7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE=bearer`
-   (B2, the pilot; unset means `oidc`) or `oidc`. Then run `sh scripts/tools/run-task.sh airgap:validate` and
-   `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
-   start-up backend check passes. Exit 2 (configuration) or 3 (backend refused) makes
-   the pod restart (`CrashLoopBackOff`), and it never becomes Ready. Read the reason
-   in the one log line `{"action":"splunk_gateway_start","decision":...}`
-   (`oc logs deploy/rag-splunk-gateway`): exit 2 logs `config_error` with a detail
-   that names keys and template positions, exit 3 a reason from the
-   [start-up check](team-tools.md#splunk-gateway) table. `airgap:deploy` waits for the
-   gateway last, after the docs Pipe and shared prompts are installed: a gateway that
-   is not Ready within 330 s fails the deploy with a fixed message, the docs front end
-   already deployed, and a later `airgap:deploy` after the fix (or with
-   `SPLUNK_GATEWAY_ENABLED=false`) completes it.
-8. **Site probe.** In a running pod:
-
-   ```sh
-   oc exec deploy/rag-splunk-gateway -- python3 -m rosetta.gateways.splunk \
-     --site-probe --receipt /tmp/splunk-probe.json
-   ```
-
-   When the pod crash-loops, run it in a debug copy instead. `--keep-labels=true`
-   keeps the pod label, so the gateway NetworkPolicy admits its egress *(not yet run
-   at a site)*:
-
-   ```sh
-   oc debug deploy/rag-splunk-gateway --keep-labels=true -- \
-     python3 -m rosetta.gateways.splunk --site-probe
-   ```
-
-   Each check prints `pass`, `fail` or `inconclusive` with a reason
-   ([site probe](team-tools.md#splunk-gateway)). What to change:
-   - `splunk.initialize` fail: the URL, CA, egress or token (`upstream_*`), or a
-     server outside 2025-06-18 and 2025-03-26 (`protocol_unsupported`; needs a client
-     change).
-   - `splunk.startup_check` fail: `tool_missing` sets `tool_name`,
-     `query_argument_missing` sets `query_argument`, and `extra_argument_missing` or
-     `required_argument_unset` sets `extra_arguments`. The site-private line shows
-     the tool's input schema.
-   - `splunk.macros` fail: fix or drop the named macro, or adjust `macro_source`
-     from the knowledge-object tool's schema on the site-private line.
-     `inconclusive unverified` means the definitions were unreadable and
-     `allow_unverified_macros` is set: the role is then the only bound on macros.
-   - `splunk.result_shape` fail `rows_not_found`: set `result_source` and
-     `result_path` from the result's key shape on the site-private line.
-   - `splunk.comment` fail: the guardrail refused the TD5 comment; set
-     `attribution_comment` to false (attribution is then only the decision log).
-   - `splunk.search_prefix` fail `prefix_mismatch`: flip `search_prefix`.
-     `inconclusive no_events` means the first allowed index had no event in 24 hours;
-     re-run when it has one.
-   - `splunk.composed_search` fail: a composed tool search does not run or its rows
-     are not found; fix the items above first.
-
-   Exit codes: 0 when no check failed (an `inconclusive` check still exits 0, so read
-   every line), 1 when one failed, 2 on a configuration error, 3 on an unexpected
-   error. The last line, `site_private_detail`, can carry site names in schema text:
-   it stays at the site. Repeat steps 5, 7 and 8 until the probe passes.
-9. **Team model (admin UI).** Open WebUI cannot create a model from the environment
-   or a file, so an admin does this once. In Admin > Settings > Models, edit the
-   connection model `team.<LLM_MODEL_REASONING>` itself, which stores an override row
-   (with the GitLab gateway on as well the model is `team-splunk.<LLM_MODEL_REASONING>`:
-   [both gateways on](#team-models-both-gateways)):
-   - name, for example "Team – Splunk", and a description;
-   - tools: Splunk (`server:mcp:splunk`) and no other tool server, because each tool
-     set has its own Team model (ADR-0010 TD1, ADR-0011 D4);
-   - Advanced Params, Function Calling: Native (TD8);
-   - Features: Builtin Tools off (stored as `capabilities.builtin_tools: false`; the
-     labels are those of v0.13.4's English interface, a source reading);
-   - access: the team group only.
-
-   Do not build a separate custom model on top of it: that would need a read grant
-   on the base model, which lets team users chat with the bare model id.
-
-   <a id="team-model-builtin-tools"></a>
-   Builtin Tools off removes Open WebUI's own tools from a Team model's browser turns.
-   With the switch on, which is Open WebUI's default, v0.13.4 adds its own tools to every
-   browser turn of a native-mode model (`utils/tools.py`, `get_builtin_tools`; a
-   source reading, and no lane runs a browser turn). With this chart's settings they
-   are: `search_chats` and `view_chat`, which read the titles, questions and answers
-   of the user's other chats, the other Team model's included (not the raw tool
-   output); `search_users` (names and e-mail addresses of this instance's users); the
-   knowledge-base readers; the clock tools; `ask_user`; the task tools, which write the
-   chat's own row; and, for an admin, skill tools. The calendar and automation tools are
-   absent: the chart turns both features off ([below](#openwebui-automations-off)). Turned off, the gateway's tools are unaffected (they come
-   from the chat's tool ids, not from this switch), and a Team model no longer knows the
-   current time unless the user gives it; Splunk time ranges are relative to now, so the
-   templates do not need it. A file attached to a Team chat no longer reaches the model
-   (read for files that are not images; only an admin can attach one: upload is off for
-   users). It is an admin step because no environment setting does it
-   for Team models only: `DEFAULT_MODEL_METADATA` applies to every model, the Docs
-   entries included, and a stored row's own value wins over it.
-
-   Native function calling is the model's default, not a lock (accepted by the
-   maintainer, 2026-11-25): in v0.13.4 a request's `params.function_calling` wins over
-   the model's (`main.py`), and the chat's own advanced parameters can send it (the
-   exact menu is a site check). With `legacy` Open WebUI selects tools by prompt
-   instead: one more
-   completion to the Team model for each message (the task model falls back to the
-   chat model, `TASK_MODEL_EXTERNAL` being empty), which carries the tool
-   descriptions and the conversation, and a tool call parsed from text. What Splunk
-   runs stays bounded by the gateway (templates only, checked parameters, caps), and
-   the extra call goes to the same model through the same key; the cost is that
-   call and TD8's "no task calls" holding only for chats that keep the default. The
-   allow-list proxy cannot see request bodies, so nothing refuses it.
-
-   **Verify who sees the tool** (ADR-0010 T4). Use two accounts that are not
-   admins (an admin sees every model and tool server): one in the team group, one
-   outside it. Signed in as each, open `https://<OPENWEBUI_HOST>/api/models` and
-   `https://<OPENWEBUI_HOST>/api/v1/tools/` in the same browser (the session cookie
-   authenticates; the proxy admits both paths), and the chat's model menu:
-   - team user: `team.<LLM_MODEL_REASONING>` is listed, its `info.meta.toolIds` is
-     `["server:mcp:splunk"]`, and `/api/v1/tools/` lists `server:mcp:splunk`. In a
-     chat with the Team model, one template question gives a tool call with rows
-     (whether the chat preselects the tool is a site check; otherwise enable it in
-     the chat's tool menu);
-   - non-team user: neither the Team model nor `server:mcp:splunk` is listed;
-   - both: every Docs model entry has no `toolIds`; for the non-team user a Docs
-     chat's tool menu is empty. A team user can still pick the Splunk tool in a Docs
-     chat's tool menu (v0.13.4 lists tools by grant, not by model, and does not refuse
-     a tool for the Pipe): what that chat does is a site check.
-
-   Any other result means a grant is wrong: check the group names ([step 5](#tool-groups)) or the
-   model's access, and check again. Then, signed in as an admin, whose `/api/models`
-   lists every model, check that the Team model's `info.meta.capabilities.builtin_tools`
-   is `false`. The Kind `openwebui` lane runs the same checks
-   with this step done through the admin API ([team tools](openwebui-dev.md#team-tools-lane)).
-   The lane's checks never run at a site: there, these listings are the check.
-   Grant the Team model to the groups in `SPLUNK_TOOL_GROUPS` only, never to everyone.
-10. **Rollback.** Set `SPLUNK_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
-    removes the gateway objects, and Open WebUI loses the connection and the tool
-    server. The Team model row stays in the database but cannot answer (no
-    connection); delete it in the admin UI if wanted. The Docs models are unaffected.
-    With the GitLab gateway still on, the model ids change as well
-    ([both gateways on](#team-models-both-gateways)).
-11. **Go-live checklist.** Before team members use it:
-    - ADR-0010 go-live inputs 1 (identity, oidc mode only), 2 (Open WebUI's LiteLLM
-      key and tool-call parsing), 3 as amended by ADR-0015 (steps 1 to 5 and 8), 5
-      (quota and CIDRs, [sizing](#3-render-pipeline)) and 6 (below);
-    - ADR-0015's open site checks 1 to 8, with the probe receipt;
-    - TD8 acceptance: the task settings read back off, the Team model reads back
-      `function_calling: native`, and `/api/v1/tasks/...` gets the proxy's 403;
-    - the security or data owner's confirmation that ADR-0007 S3 covers tool output
-      in chats (go-live item 6).
+`offer_to_agent` gives it to [the agent](team-tools.md#splunk-agent-templates) too: mark only templates whose every result all users of tool research may read. `default_earliest`, for example `-4h`, is the start that most questions need, and the agent's planner is told it: the shorter the range, the faster the search. The agent reads templates at its start, so restart it after the
+gateway is ready. Its log line `tool_research_splunk_site_templates` names those that it could not use, and why. For counts over a long time, a [counting template](team-tools.md#splunk-counting-templates) is faster.
 
 <a id="gitlab-gateway-deploy"></a>
 ## Team tools: GitLab gateway (ADR-0014)

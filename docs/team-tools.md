@@ -46,7 +46,7 @@ The log has one line for each call, `{"action": "tool_auth", "gateway", "sub", "
 
 <a id="service-bearer"></a>
 **Mode `bearer`:** Open WebUI sends one shared secret for all users. All users are then one caller, for rates and for searches at once,
-and the log names nobody. [deploy.md](deploy.md#splunk-gateway-deploy) says when a site may use it and what it needs.
+and the log names nobody. [deploy.md](deploy.md#splunk-gateway-deploy) compares the two modes.
 
 <a id="gateway-runtime"></a>
 ## What every gateway does
@@ -173,6 +173,7 @@ The `backend` section; [an example](../deploy/gateways/splunk-gateway.example.js
 | `templates` | required | 1 to 256 |
 | `catalogue` | none | The [general search](#splunk-explore) |
 
+<a id="splunk-templates"></a>
 ### Templates
 
 A template is one search that users can run with their own values. Its keys:
@@ -343,6 +344,7 @@ The allowed indexes and macros come from `--config FILE`, else from the input, e
 
 It ends with 0 when all is right, 1 when something is wrong, lost or did not run, 2 when the input could not be read. Rows go to the screen only and to no log; treat that screen as Splunk data.
 
+<a id="splunk-site-probe"></a>
 ### The site probe
 
 `python -m rosetta.gateways.splunk --site-probe [--receipt FILE]` in the gateway pod tests the configuration against Splunk. It prints one line for each check and one line with details of the server that may hold site names, so keep it at the site. Exit codes: 0 no check failed, 1 one failed, 2 configuration, 3 unexpected.
