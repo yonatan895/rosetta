@@ -360,6 +360,8 @@ class ZosmfSession:
         """(the rows that have a name, how many have none, whether more may follow)."""
         items, more = self._rows(what, path, rows, {"X-IBM-Max-Items": str(rows), "X-IBM-Attributes": "base", **(headers or {})})
         named = [item for item in items if isinstance(item, dict) and isinstance(item.get(key), str)]
+        if items and not named:
+            raise self._unusable(what, field=key, rows=len(items))
         if len(named) < len(items):
             self._unclear(what, field=key, rows=len(items) - len(named))
         return named, len(items) - len(named), more
@@ -493,7 +495,8 @@ class ZosmfSession:
     # ---- jobs
 
     def _job_rows(self, **query: str) -> tuple[list[dict[str, Any]], int, bool]:
-        """(the rows of the jobs that were asked for, how many rows name no job, whether the list may be cut)."""
+        """(the rows of the jobs that were asked for, how many rows name no job, whether the list may be cut).
+        No row of theirs is an absence only when the list was whole and every row was read."""
         document, cut = self._rows("jobs", f"/zosmf/restjobs/jobs?{urllib.parse.urlencode({**query, 'max-jobs': JOBS_MAX})}", JOBS_MAX)
         rows = [row for row in document if isinstance(row, dict) and all(_JOB_WORD.fullmatch(_text(row, name)) for name in ("jobname", "jobid", "owner"))]
         unread = len(document) - len(rows)
@@ -502,7 +505,7 @@ class ZosmfSession:
         fitting = [row for row in rows if all(
             query.get(asked, "*") in ("*", held := _text(row, name)) or (name == "jobid" and same_batch_job(held, query[asked]))
             for asked, name in (("prefix", "jobname"), ("jobid", "jobid"), ("owner", "owner")))]
-        if cut and not fitting:
+        if (cut or unread) and not fitting:  # the job may be among those that are missing or not readable
             raise self._unusable("jobs", field="rows", rows=len(document))
         return fitting, unread, cut
 
@@ -525,15 +528,13 @@ class ZosmfSession:
         """A job by its number, in the form asked for and then in the other one (JOB00123, J0000123)."""
         number = batch_job_number(job_id)
         forms = [job_id] if number is None else dict.fromkeys([job_id, f"JOB{number:05d}", f"J{number:07d}"])
-        unread, cut = 0, False
         for form in forms:
             if len(form) > 8:
                 continue
-            rows, more_unread, more_cut = self._job_rows(owner="*", jobid=form)
-            unread, cut = unread + more_unread, cut or more_cut
+            rows, unread, cut = self._job_rows(owner="*", jobid=form)
             if rows:
                 return rows, unread, cut
-        return [], unread, cut
+        return [], 0, False  # each list was whole
 
     def list_jobs(
         self, *, job_name: str | None = None, owner: str | None = None, job_id: str | None = None,
@@ -546,9 +547,9 @@ class ZosmfSession:
         return JobListing(unread, cut)
 
     def describe_job(self, job_id: str) -> JobDetail:
-        rows, unread, _ = self._by_number(job_id)
+        rows, _, _ = self._by_number(job_id)
         if not rows:
-            raise UpstreamError("the job's row could not be read") if unread else SourceNotFound("no such job")
+            raise SourceNotFound("no such job")
         job = self._record(rows[0])
         self._names[job.job_id] = (job.name, job.job_id)
         files, cut = self._rows("job files", f"{_job_path(job.name, job.job_id)}/files", JOBS_MAX)
@@ -556,9 +557,9 @@ class ZosmfSession:
             SpoolFileInfo(row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None)
             for row in files if isinstance(row, dict) and type(row.get("id")) is int and _JOB_WORD.fullmatch(_text(row, "ddname")))
         if len(found) < len(files):
-            self._unclear("job files", field="id or ddname", rows=len(files) - len(found))
             if not found:
-                raise UpstreamError("no row of the job's files could be read")
+                raise self._unusable("job files", field="id or ddname", rows=len(files))
+            self._unclear("job files", field="id or ddname", rows=len(files) - len(found))
         return JobDetail(job, found, server_limit=cut or len(found) < len(files))
 
     def stream_spool(

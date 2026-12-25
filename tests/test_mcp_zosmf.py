@@ -349,8 +349,7 @@ def test_an_answer_that_is_not_understood_is_no_absence_and_is_said_by_numbers(u
     z, service = up(faults={fault})
     assert _words(_ask(service)) == "upstream_error: z/OS request failed"
     said = capsys.readouterr().err
-    says = "z/OSMF answer not understood" if fault == "no_name" else "no usable answer from z/OSMF"
-    assert f"mcp bridge: {says}: {line}\n" in said
+    assert f"mcp bridge: no usable answer from z/OSMF: {line}\n" in said
     assert not any(word in said for word in ("PROD", "READER", PASSWORD, "token1", "FTP"))
     assert len(z.requests) == 2, "nothing is followed and nothing asked twice"
 
@@ -467,7 +466,7 @@ def test_an_answer_is_taken_only_when_it_proves_itself(wired, capsys, operation:
     bodies = {"right": right, "empty": b"", "html": b"<html>Please log in</html>", "report": report, "half": right[: len(right) // 2],
               "other shape": b'{"other": [1]}'}
     if not text and asked != "info":
-        bodies["no rows"] = _right(asked, [])
+        bodies |= {"no rows": _right(asked, []), "rows without a name": _right(asked, [{"other": 1}, "A.LIB"])}
     if items:
         bodies |= {"more": _right(asked, moreRows=True), "count": _right(asked, returnedRows=9), "total": _right(asked, totalRows=9),
                    "no rows but more": _right(asked, [], moreRows=True), "no rows but a count": _right(asked, [], returnedRows=3)}
@@ -541,9 +540,11 @@ def test_a_data_set_is_read_only_when_its_entry_says_that_it_is_on_disk(up, faul
     assert not any("/ds/" in path for _, path, _ in z.requests)
 
 
-def test_a_job_whose_row_cannot_be_read_is_no_absence(up) -> None:
+def test_a_job_whose_row_cannot_be_read_is_no_absence(up, wired) -> None:
+    beside = wired(_JOB, {"jobs": _wire(200, _KINDS[0], _right("jobs", [*_ROWS["jobs"], {"jobid": "JOB00124"}]))})
+    assert "PAY JOB00123" in _words(beside) and beside["structuredContent"]["unread_lines"] == 1
     _, service = up(faults={"no_name"})
-    assert _ask(service, "job_status", job_id="JOB00123")["structuredContent"]["unread_lines"] == 1
+    assert _words(_ask(service, "job_status", job_id="JOB00123")).startswith("upstream_error: ")
     assert _words(_ask(service, "jes_spool_read", job_id="JOB00123", ddname="JESMSGLG")).startswith("upstream_error: ")
 
 
