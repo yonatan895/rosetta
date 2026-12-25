@@ -266,7 +266,7 @@ async def replay_case(app: Any, case: Mapping[str, Any], rating: Mapping[str, An
         done.notes.append(NO_EXCERPTS)
     outputs.append(await ask(SEARCHED, question))
     if part.prompt_sha256 is not None and any(
-            o is not None and o.prompt is not None and text_digest(o.prompt.messages[0].content) != part.prompt_sha256
+            o is not None and o.prompt is not None and text_digest(o.prompt.system_text) != part.prompt_sha256
             for o in outputs):
         done.notes.append(PROMPT_CHANGED)
     return done

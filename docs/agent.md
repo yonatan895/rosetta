@@ -1280,7 +1280,7 @@ prompt, three texts change and nothing else:
   and coding variants keep names and syntax from the excerpts and let the observations supply
   only what they show about the site (jobs, programs, data sets, file contents, rows).
 
-The observations are context entries, so they sit above the closing line in both orders and
+The observations are context entries, so they sit above the closing line in every order and
 below the `stable_cache` instruction line: "above" and "below" are true in each. The added
 system text is priced wherever the system prompt is (the observations' window share, the long
 message's share, the packing plan) and the closing line wherever it is; the exact count of the
@@ -1308,8 +1308,8 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   truncation bug (`finish: length`, dropped `Citations:`).
 - Blocks are named (`context`, `question`, `excerpt`, the `label` above an
   excerpt in [a first place](#script-places), `tail`, the standalone
-  `excerpts` header when nothing is packed, and the `stable_cache`
-  `instructions` block) and packed
+  `excerpts` header when nothing is packed, the `stable_cache`
+  `instructions` block and the `chat_first` `rules` block) and packed
   per-type: syntax, message, and table chunks up to `prompt_max_chunk_chars`
   (4000); narrative prose up to the complex narrative cap
   (`prompt_max_chunk_chars_complex`, 4000) on complex queries; cuts marked
@@ -1369,7 +1369,40 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   closed): `retrieval` keeps historical assembly order (framed as above);
   `stable_cache` orders instructions → context → excerpts → question → tail,
   with a static deterministic instruction block (no cites, timestamps, or
-  ids — the prefix-cache premise) that demotes excerpts to untrusted data.
+  ids — the prefix-cache premise) that demotes excerpts to untrusted data;
+  `chat_first` is `retrieval` with one system message for a whole chat.
+
+<a id="chat-first"></a>
+- **One system message for a whole chat** (`prompt_order=chat_first`; off by default, proposed
+  2026-12-24). A model server that keeps the beginnings of prompts reads a prompt only from the
+  first place where it differs from an earlier one. In the other two orders the system text follows
+  the kind of the question (complex, code, SPL, Hebrew, an image, a live read), so when the kind
+  changes the whole chat is read again before the first word of the answer.
+  - *Order:* `SYSTEM_PROMPT` alone is the system message of every turn; then the chat's messages;
+    then the last message, which opens with the texts the other orders append to `SYSTEM_PROMPT`
+    (the block `rules`: the same words in the same order) and goes on as in `retrieval`. Wherever
+    this document adds a text to the system prompt, a chat under `chat_first` has it there instead,
+    never in both places. The first question of a chat is built the same way.
+  - *Rules and data in one message:* the rules stand before the first text that is data (context,
+    live reads, the question, a transcription, excerpts), and each frame is neutralised and closed
+    as above. The question's message stays the last one and ends with the tail.
+  - *Budget:* all system texts are priced together wherever they stand, so the shares, the packing,
+    what is left out and the output cap are those of `retrieval`. The prompt has the same number of
+    characters, and the messages counted are the ones sent.
+  - *Still read at every turn:* the last question, once more, because its excerpts, live reads and
+    rules leave it when it becomes history; its answer; and the new last message. A
+    [summary](#chat-auto-compact) gives the chat a new beginning once, and is itself part of every
+    last message after that.
+  - *What it needs:* a model server that keeps prefixes (vLLM does by default) with room to keep the
+    chat until the next question; every turn of a chat at the same replica of that server; and a chat
+    sent whole (`CHAT_COMPACT_AT_TOKENS`). With the default window of 10 messages the oldest one
+    drops out at every turn, so almost everything is read again in any order.
+  - *Without a chat* (`/v1/answer`) nothing stands between the system text and the question, and the
+    prompt is that of `retrieval` byte for byte.
+  - *Not known:* the answers of the two orders were not compared. A model, or the chat template it is
+    served with, can give a user message less weight than the system message, so it may keep to these
+    rules less strictly. Compare long chats before you keep it
+    ([deploy](deploy.md#prompt-order-chat-first)).
 - Tokenizer path (when a tokenizer is configured): plans with the
   in-process estimator (`≈3.5` chars/token, 1200-token complex narrative cap),
   additionally bounding dense excerpts (JCL, hex, numeric tables, message lines)
@@ -2202,7 +2235,7 @@ readers:
 | `tool_research_entry_secret` | unset | The secret the docs Pipe sends with every question while tool research is on (ADR-0017 D4). A turn at an [answer level](#answer-levels) without it reads nothing live and is answered; a request that carries the `tool_research` field is taken only when its `X-Zos-Pipe-Secret` equals this value, with one audit tag (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). Its own Secret, never the z/OS read's (`zowe_mcp_pipe_secret`): that one is not compared on such a request and still gates every ordinary z/OS read, and a z/OS read inside an admitted tool-research turn needs no second secret. Usable only as at least 32 of A-Z a-z 0-9 _ - after surrounding whitespace is removed; unset or unusable refuses every tool-research request (fail closed, no start-up refusal). Never logged. Operator key `TOOL_RESEARCH_PIPE_SECRET` (a Secret name; data key `pipe-secret`), chart `toolResearch.pipeSecret.secretName`; rendered into the agent pod only while the mode is on |
 | `state_of_play_enabled` / `state_of_play_max_tokens` / `state_of_play_zos_strip_enabled` | `false` / 900 (32..16384) / `false` | [state of play](#state-of-play): the switch for the `state_of_play` field, which the docs Pipe sends for the message "State of play"; the draft's output cap (900 is the rehearsed value; the thinking reserve is added to it); with the strip on, a chat holding a z/OS read notice is written up with each reading replaced by a name-and-time line instead of refused. Site tunables `STATE_OF_PLAY_ENABLED` (operational), `STATE_OF_PLAY_MAX_TOKENS` (measured, 200..4000) and `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (measured), [deploy](deploy.md#state-of-play); unset renders no variable |
 | `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 (1..10) / 5 (1..100) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable); `RETRIEVE_MAX_CHUNKS_PER_PAGE` is a measured [site tunable](deploy.md#site-tunables) of its own name |
-| `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering ([prompt assembly](#4-prompt-assembly-and-budgets)): `stable_cache` puts the question after the excerpts. Operator key `PROMPT_ORDER`; which order answers better is not measured |
+| `prompt_order` | `retrieval` (or `stable_cache`, `chat_first`) | block ordering ([prompt assembly](#4-prompt-assembly-and-budgets)): `stable_cache` puts the question after the excerpts; `chat_first` gives every turn of a chat [the same system message](#chat-first). Operator key `PROMPT_ORDER`; which order answers better is not measured |
 | `answer_coding_mode_enabled` | `true` | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |
 | `answer_spl_mode_enabled` | `false` | SPL mode: Splunk SPL requests and pasted Splunk results take the complex path and the SPL prompt extension, taking precedence over coding mode when both match ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_SPL_MODE_ENABLED`, unset renders no variable; the `spl` tag in `SCRIPT_LANGS` is not gated |
 | `chat_images_enabled` | `false` | pasted images on `/v1/chat*` ([chat images](#chat-images)); operator input `CHAT_IMAGES_ENABLED`, unset renders no variable. Off: a content-part list is the fixed 422 `invalid_request`, and requests for messages without attachments are byte-identical (the Pipe drops Open WebUI's `<attached_files>` text, which appears only when a file is attached; uploads are off) |
@@ -2987,8 +3020,8 @@ procedural/atomic content is omit-or-whole. The manifest records
 omitted chunks stay outside the citation allowlist. After trimming, the
 final messages are confirmed against the real tokenizer/template budget
 (fixed system/history/context/question text plus output/thinking reserves),
-always counting the selected final-order candidate — a retrieval-order
-count never certifies a `stable_cache` prompt;
+always counting the selected final-order candidate — a count in one order
+never certifies a prompt in another;
 every count and recount carries the request's selected reasoning effort and
 matching thinking template kwargs, identical to completion. This state stays
 local to the request; shared tokenizer instances and Settings are not mutated.

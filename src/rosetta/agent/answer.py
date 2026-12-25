@@ -62,7 +62,7 @@ from rosetta.agent.user_message import (
     fit_message,
     uncounted_prompt_tokens,
 )
-from rosetta.config import Settings, bearer_auth_headers
+from rosetta.config import PromptOrder, Settings, bearer_auth_headers
 from rosetta.ingest.chunk import (
     UNIT_ATOMIC,
     UNIT_PROSE,
@@ -933,8 +933,8 @@ SYSTEM_PROMPT_SPL_EXTENSION = (
 
 # User-message blocks (name, text), the seam ordering and prefix caching build on: "context",
 # "question", one "excerpt" per packed chunk, after its "label" when it holds a first place of a
-# request for a script, "tail" (citation instruction), and "excerpts" (the header alone, only when
-# nothing was packed).
+# request for a script, "tail" (citation instruction), "excerpts" (the header alone, only when
+# nothing was packed), and "rules" (chat_first: the system texts of this turn).
 PromptBlock = tuple[str, str]
 
 # stable_cache static block: fully deterministic so it extends the cacheable prefix; the tail
@@ -1331,6 +1331,8 @@ class PreparedPrompt:
 
     messages: list[ChatMessage]
     evidence: PromptEvidence
+    # Every system text of the turn as one, wherever `prompt_order` places its parts.
+    system_text: str
     budget_verified: bool = False
     supplied: tuple[SuppliedExcerpt, ...] = ()
     prompt_tokens: int | None = None
@@ -1842,15 +1844,16 @@ def order_prompt_blocks(
     instructions: str = STABLE_CACHE_INSTRUCTIONS,
 ) -> list[PromptBlock]:
     """Pure block ordering: every policy frames excerpts in escaped delimiters and keeps the block
-    multiset. "retrieval" keeps assembly order; "stable_cache" prepends `instructions`, then
-    context, excerpts, question, tail. Unknown policies fail closed."""
+    multiset. "retrieval" and "chat_first" keep assembly order, in which the rules of a chat_first
+    turn come first; "stable_cache" prepends `instructions`, then context, excerpts, question,
+    tail. Unknown policies fail closed."""
     framed = [
         (name, f"{EXCERPT_OPEN}\n{neutralize_frames(text)}\n{EXCERPT_CLOSE}")
         if name == "excerpt"
         else (name, text)
         for name, text in blocks
     ]
-    if policy == "retrieval":
+    if policy in ("retrieval", "chat_first"):
         ordered = framed
     elif policy == "stable_cache":
         head = [block for block in framed if block[0] in ("context", "excerpts", "label", "excerpt")]
@@ -1863,7 +1866,7 @@ def order_prompt_blocks(
             ("tail", tail),
         ]
     else:
-        raise ValueError(f"unknown prompt order policy: {policy!r}; known: retrieval, stable_cache")
+        raise ValueError(f"unknown prompt order policy: {policy!r}; known: retrieval, stable_cache, chat_first")
     expected = sorted(name for name, _ in blocks)
     if policy == "stable_cache":
         expected = sorted([*expected, "instructions"])
@@ -1879,10 +1882,12 @@ def _assemble_blocks(
     question_text: str,
     packed: list[PackedExcerpt],
     tail_part: str,
+    rules: str = "",
 ) -> list[PromptBlock]:
     """Core-order blocks; the section header rides on the first excerpt (or stands alone as
-    "excerpts"), so the "\\n\\n" join is the message the estimator prices."""
-    blocks: list[PromptBlock] = []
+    "excerpts"), so the "\\n\\n" join is the message the estimator prices. `rules` stand before
+    every text that is data."""
+    blocks: list[PromptBlock] = [("rules", rules)] if rules else []
     if context_entries:
         blocks.append(("context", "\n\n".join(context_entries)))
     blocks.append(("question", question_text))
@@ -1942,7 +1947,7 @@ def build_messages(
     complexity: str | None = None,
     tokenizer: Tokenizer | None = None,
     settings: Settings | None = None,
-    order: Literal["retrieval", "stable_cache"] = "retrieval",
+    order: PromptOrder = "retrieval",
     *,
     reasoning_effort: str | None = None,
     temperature: float | None = None,
@@ -2100,7 +2105,7 @@ def _build_prompt(
     complexity: str | None = None,
     tokenizer: Tokenizer | None = None,
     settings: Settings | None = None,
-    order: Literal["retrieval", "stable_cache"] = "retrieval",
+    order: PromptOrder = "retrieval",
     *,
     history: list[ChatMessage] | None = None,
     reasoning_effort: str | None = None,
@@ -2362,6 +2367,14 @@ def _build_prompt(
             context_entries.insert(0, entry)
             parts = [*context_entries, question_text]
 
+    # PROMPT_ORDER=chat_first (docs/agent.md#chat-first): a chat's system message is the same text in every
+    # turn, and what this turn adds to it opens the last message. The line ends around the moved part become
+    # the blank line between two blocks, and it is priced as `system_content` everywhere, so no plan and no
+    # count changes. Without a chat nothing stands between the two, so the prompt stays as it is.
+    system_message, rules = system_content, ""
+    if is_chat and order == "chat_first":
+        system_message, rules = SYSTEM_PROMPT, system_content.removeprefix(SYSTEM_PROMPT).strip("\n")
+
     packed: list[PackedExcerpt] = []
     requested = _requested_identifiers(search_text)
 
@@ -2450,12 +2463,12 @@ def _build_prompt(
 
     def candidate() -> list[ChatMessage]:
         content = _user_content(
-            _assemble_blocks(context_entries, question_text, packed, tail_part),
+            _assemble_blocks(context_entries, question_text, packed, tail_part, rules),
             order,
             instructions,
         )
         return [
-            ChatMessage(role="system", content=system_content),
+            ChatMessage(role="system", content=system_message),
             *(m for turn in older_turns for m in turn),
             *antecedent,
             ImageChatMessage(role="user", content=content, image_urls=image_urls)
@@ -2642,6 +2655,7 @@ def _build_prompt(
     return PreparedPrompt(
         messages=final,
         evidence=_prompt_evidence(packed, len(hits)),
+        system_text=system_content,
         budget_verified=budget_verified,
         supplied=_supplied_excerpts(
             packed,
@@ -3511,7 +3525,7 @@ def build_chat_messages(
     complexity: str | None = None,
     tokenizer: Tokenizer | None = None,
     settings: Settings | None = None,
-    order: Literal["retrieval", "stable_cache"] = "retrieval",
+    order: PromptOrder = "retrieval",
     *,
     reasoning_effort: str | None = None,
     temperature: float | None = None,

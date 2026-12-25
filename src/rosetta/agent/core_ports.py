@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
 
 from rosetta.agent.answer import PreparedPrompt
-from rosetta.config import Settings
+from rosetta.config import PromptOrder, Settings
 from rosetta.ports import ChatMessage, ChatResult, Tokenizer, TokenUsage
 from rosetta.retrieve.filed import NamedIdentifier, Verdict
 from rosetta.retrieve.filters import QueryIdentifiers
@@ -125,7 +125,7 @@ class PromptBuilder[T](Protocol):
         max_context_chars: int, max_chunk_chars: int,
         max_chunk_chars_narrative: int | None, splunk_context_max_chars: int,
         complexity: str, tokenizer: Tokenizer | None, settings: Settings,
-        order: Literal["retrieval", "stable_cache"],
+        order: PromptOrder,
         reasoning_effort: str | None = None,
         temperature: float | None = None,
         # Chat only, and only when the search differs from the message's own

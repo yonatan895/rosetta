@@ -9,6 +9,7 @@ import inspect
 import json
 import re
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import httpx2
@@ -783,7 +784,7 @@ def _prepared_prompt(
 ) -> PreparedPrompt:
     messages = [ChatMessage(role="user", content=content)] if isinstance(content, str) else content
     return PreparedPrompt(
-        messages=messages, evidence=PromptEvidence(),
+        messages=messages, evidence=PromptEvidence(), system_text="",
         budget_verified=verified, prompt_tokens=prompt_tokens,
     )
 
@@ -2528,6 +2529,21 @@ async def test_core_chat_coding_turn_gets_the_coding_prompt(order, stream):
     assert "strictly" not in messages[-1][1]
     assert effort == _settings().llm_reasoning_effort_complex
     assert output.complexity == "complex"
+
+
+@pytest.mark.anyio
+async def test_with_chat_first_every_prompt_of_a_chat_begins_with_the_one_before_whatever_is_asked():
+    """What a model server that keeps the beginnings of prompts can use again: all but the last message."""
+    llm, chat = CoreFakeLLM(), []
+    deps = _deps(_settings(prompt_order="chat_first"), llm, lambda *_a, **_kw: ([_hit()], "nl", {}))
+    for question in ("What does IEA500I mean?", _CODING_REQUEST, "How do I diagnose and recover from it?",
+                     "What does IEB700I mean?"):
+        chat.append(ChatMessage(role="user", content=question))
+        output = await execute_answer_core(AnswerCoreInput(query=question, messages=list(chat), is_chat=True), deps)
+        chat.append(ChatMessage(role="assistant", content=output.answer))
+    prompts = [[(m.role, m.content) for m in call["messages"]] for call in llm.calls]
+    assert ["Protocol" in prompt[-1][1].partition("Question:")[0] for prompt in prompts] == [False, True, True, False]
+    assert all(after[:len(before) - 1] == before[:-1] for before, after in pairwise(prompts))
 
 
 @pytest.mark.anyio
