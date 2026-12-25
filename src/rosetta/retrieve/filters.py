@@ -57,6 +57,23 @@ _REASON_CODE_RE = re.compile(
 )
 
 
+# How a dump and the job log write completion codes: "SYSTEM COMPLETION CODE=0C4", "COMPLETION CODE - SYSTEM=0C4
+# USER=0000", "USER COMPLETION CODE=4038". The shared pattern reads a bare code only behind blanks.
+_DUMP_CODE_RE = re.compile(
+    r"(?<!\w)(?:user\s+completion\s+code\s*[=:]\s*(?P<user>\d{4})"
+    r"|completion\s+code[\s:-]+system\s*=\s*(?P<system>[0-9A-F]{3})(?:[\s,]+user\s*=\s*(?P<beside>\d{4}))?"
+    r"|(?:abend(?:\s+code)?|(?:completion|system)\s+code)\s*[=:]\s*(?P<code>(?=[A-F]{0,2}\d)[0-9A-F]{3}))(?!\w)",
+    re.IGNORECASE,
+)
+# What a step that did not abend reports.
+_NO_ABEND = frozenset({"000", "U0000"})
+
+
+def _dump_codes(match: re.Match[str]) -> str:
+    system, user = match["system"] or match["code"], match["user"] or match["beside"]
+    return (f" abend {system} " if system else "") + (f" U{user} " if user else "")
+
+
 # Job steps are often numbered (S010, S020), and S010 also reads as completion code 010. What shows that
 # such a name is a step's: its place in JCL or in a message of the system, or a word for a step before it.
 # After a word only a name of digits: "it fails in the last step S0C4" names the code.
@@ -102,9 +119,11 @@ def without_step_names(text: str) -> str:
 
 
 def find_query_system_codes(text: str) -> list[str]:
-    """Completion codes a question or a pasted message names, its reason codes, return codes and the
-    names of its job steps left out."""
-    return find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", without_step_names(text)))
+    """Completion codes a question or a pasted message names, also as a dump writes them; its reason codes,
+    return codes and the names of its job steps are left out."""
+    text = _DUMP_CODE_RE.sub(_dump_codes, without_step_names(text))
+    codes = find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", text))
+    return [code for code in codes if code not in _NO_ABEND]
 
 
 # Names of the member shape that number something else, by what public z/OS naming calls them:

@@ -157,7 +157,10 @@ def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
     ("abend 878 RC=X'010' with reason codes X'010', X'014' and X'018', abended with reason code X'01C'", ["878"]),
     (("//PAYJOB JOB 1,RESTART=S011\n//S020 EXEC PGM=SORT,COND=(4,LT,S012)\n//S013.SYSUT1 DD DSN=PAY.S014.DATA\n// EXEC P,PARM.S015=A\n"
       "// IF (S016.RC = 8 | S020.ABENDCC = S0C7) THEN\nWhy do I get S0C4 when S020 runs?"), ["0C4", "0C7"]),
-    ("IEF450I PAYJOB S020 - ABEND=S0C4 U0000 TIME=10.10\nIEC141I 013-18,IGG0191B,PAYJOB,S030,SYSUT1,0A80\nS020 ABEND=S0C4", ["0C4", "U0000"]),
+    (("IEF450I PAYJOB S020 - ABEND=S0C4 U0000 TIME=10.10\nIEC141I 013-18,IGG0191B,PAYJOB,S030,SYSUT1,0A80\nS020 ABEND=S0C4\n"
+      "IEF472I PAYJOB S020 - COMPLETION CODE - SYSTEM=0C1 USER=0000 REASON=00000001\nIEA995I SYMPTOM DUMP OUTPUT\n"
+      " SYSTEM COMPLETION CODE=0C7  REASON CODE=00000021\n USER COMPLETION CODE=4038\nabend code: 0D1, ABEND: ADD A CARD"),
+     ["0C1", "0C4", "0C7", "0D1", "U4038"]),
     ("PAYJOB step S020 abended with S0C7, so steps S030, S040 and S050 did not run. בשלב S060 הכול תקין, גם the S070 step", ["0C7"]),
     ("S0C1,S0C4,S0C7 step COPY, the last step SB37\n//S013 EXEC PGM=A ended with abend S013, dump in PAY.SD37.DUMP", ["013", "0C1", "0C4", "0C7", "B37"]),
 ], ids=["its own value", "the completion code beside it", "before an abend", "of an abend", "a list that ends in an abend",
