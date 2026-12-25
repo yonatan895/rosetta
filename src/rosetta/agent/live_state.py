@@ -313,36 +313,16 @@ def _audit(
     log.info(json.dumps(record))
 
 
-def audit_manuals_search(
-    request_id: str, audit_tag: str, *, step: int, degraded: str | None
+def audit_call(
+    request_id: str, audit_tag: str, source: str, tool: str, *, step: int, degraded: str | None,
+    byte_count: int = 0, names: tuple[str, ...] = (),
 ) -> None:
-    """The audit record of one model-written manuals search of a tool-research turn
-    (ADR-0017 D4): step, source, tool, outcome and the tag. It names no target and holds no
-    text: the query is never recorded."""
-    _audit(request_id, "live", ["manuals_search"], 0, degraded, audit_tag=audit_tag,
-           step=step, source="manuals")
-
-
-def audit_splunk_search(
-    request_id: str, audit_tag: str, *, step: int, template: str, byte_count: int,
-    degraded: str | None, tool: str = "splunk_search",
-) -> None:
-    """The audit record of one Splunk search of a tool-research turn (ADR-0017 D4): step,
-    source, tool, the template's name, outcome, bytes and the tag. Parameter values stay out:
-    they are in the gateway's own records under its rules, and no row is ever recorded."""
-    _audit(request_id, "live", [tool], byte_count, degraded, targets=(template,),
-           audit_tag=audit_tag, step=step, source="splunk")
-
-
-def audit_gitlab_read(
-    request_id: str, audit_tag: str, *, step: int, tool: str, byte_count: int,
-    degraded: str | None,
-) -> None:
-    """The audit record of one GitLab read of a tool-research turn (ADR-0017 D4): step, source,
-    tool, outcome, bytes and the tag. No argument value (project, path, ref, job): those are in
-    the gateway's own records under its rules, and no text is ever recorded."""
-    _audit(request_id, "live", [tool], byte_count, degraded, audit_tag=audit_tag, step=step,
-           source="gitlab")
+    """The audit record of one call of a tool-research turn that does not go to z/OS (ADR-0017 D4): step,
+    source, tool, outcome, bytes and the tag, and of a Splunk search the name of its template (of a
+    general one its form, source, fields and times). No query, argument or parameter value: a gateway
+    keeps those in its own records under its rules. No row or text is ever recorded."""
+    _audit(request_id, "live", [tool], byte_count, degraded, targets=names, audit_tag=audit_tag,
+           step=step, source=source)
 
 
 # Docs-path read gate (ADR-0012 D3): a read needs the docs Pipe's secret and one

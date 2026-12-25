@@ -3630,18 +3630,17 @@ frame, the audit record),
 search, ADR-0013 D3), `live_state.entry_tag` (the mode's secret and
 tag), `app.require_tool_research` (entry), `app._mode_catalogue` (the tools an
 admitted turn may use),
-`app._start_tool_catalogue` (catalogue), `app._attach_tool_research` (the
-search call in the request's own scope, its failure mapping, the hit merge) and
+`app._start_tool_catalogue` (catalogue), `app._attach_tool_research` (the audited call of
+each source, the search call in the request's own scope, its failure mapping, the hit merge) and
 `app._StepFrames` (the steps a stream states as they start and end),
 `agent/splunk_tool.py` (the Splunk search's templates as offered, parameter grammar,
 canonical target, observation, frame and ledger line), `agent/splunk_gateway.py` (one search
-and the codes it can end with), `app._splunk_search` (the audited call),
+and the codes it can end with),
 `agent/gitlab_tool.py` (the GitLab reads' argument check against the gateway's listed schema,
 path grammar, canonical target, bounds, observation, frame and ledger line),
 `agent/gitlab_gateway.py` (one read and the codes it can end with), `agent/gateway_client.py`
 (the one client of both gateways), `agent/source_result.py` ([what every source call
-states](#source-result)),
-`app._gitlab_read` (the audited call) and `agent/earlier_reads.py` (the earlier-reads
+states](#source-result)) and `agent/earlier_reads.py` (the earlier-reads
 list: what history it reads and the grammar it accepts).
 
 Off, or on a request without `tool_research: true`, prompts, responses, log
