@@ -4839,7 +4839,8 @@ async def _draft_tests(
 ) -> job_orders.Call | str:
     """The proposal with tests that the model of the chat wrote from the request alone, or the answer where none can be used. Code reads
     and checks them; the user sees them all and agrees to them, or not."""
-    settings, last, fault = own.settings, "", ""
+    settings, last = own.settings, ""
+    fault: Exception | None = None
     for _ in range(program_orders.DRAFTS_MAX):
         prompt = draft.prompt(last, fault)
         last, _ended = await _whole_text(
@@ -4849,7 +4850,7 @@ async def _draft_tests(
         try:
             return draft.with_tests(last)
         except program_orders.NOT_USABLE as exc:
-            fault = str(exc)
+            fault = exc
     return program_orders.no_tests(fault)
 
 

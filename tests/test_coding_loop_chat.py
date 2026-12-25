@@ -105,9 +105,9 @@ class Gateway:
         self.server.server_close()
 
 
-def block(tmp_path, **changes):
+def block(tmp_path, path="programs.sqlite3", **changes):
     return BLOCK | {"job_card": STATEMENT, "programs": {
-        "path": str(tmp_path / "programs.sqlite3"), "prefix": PREFIX, "tasks_a_day": 10, "keep_days": 30} | changes}
+        "path": str(tmp_path / path), "prefix": PREFIX, "tasks_a_day": 10, "keep_days": 30} | changes}
 
 
 @pytest.fixture
@@ -215,7 +215,7 @@ def test_tests_that_cannot_judge_a_program_are_refused_and_nothing_waits_for_a_y
 def test_a_model_that_writes_no_usable_tests_is_asked_twice_and_the_form_is_shown(chat):
     chat.drafts = ["Sure!"]
     text = chat.says(f"new program on SYSA\n{REQUEST}")
-    assert text.startswith("Nothing was proposed. The model wrote no tests that can be used: Your last answer held no fenced code block")
+    assert text.startswith("Nothing was proposed. The model wrote no tests that can be used: its answer did not hold all of them in one code block. Send")
     assert chat.steps == [("planning", "started"), ("planning", "done")] and len(chat.asked) == 2 and chat.site.sent == []
     # The form that is shown is one that can be used.
     form = text.partition("```text\n")[2].removesuffix("\n```")
@@ -373,10 +373,14 @@ def test_the_self_test_of_the_jobs_tries_the_store_and_the_model_too(gateway, tm
     system.close()
 
 
-@pytest.mark.parametrize("chat", [{"path": "/dev/null/programs.sqlite3"}], indirect=True)
-def test_a_store_that_cannot_be_used_is_told_and_holds_up_no_job(chat):
+@pytest.mark.parametrize("chat", [{"path": "claim/programs.sqlite3"}], indirect=True)
+def test_a_store_that_cannot_be_used_holds_up_no_job_and_is_used_as_soon_as_it_can_be(chat, tmp_path):
     assert {chat.says(order) for order in ORDERS} == {texts.NO_STORE.format(system="SYSA")}
     assert "SYSA" in chat.says("jobs on SYSA") and chat.site.system.logons == 1
+    (tmp_path / "claim").mkdir()
+    chat.says(MINE)
+    chat.says(f"agree {CODE}")
+    chat.until("passes the 2 agreed tests")  # the worker had failed too, and does not wait its minute
 
 
 @pytest.mark.parametrize("status, end", [(200, None), (500, "stop")])
@@ -425,7 +429,7 @@ class Pod:
             "PYTHONPATH": str(Path(app_mod.__file__).parents[2]), "MCP_BRIDGE_AUTH_TOKEN": "t" * 32, "MCP_SYSTEMS": "SYSA",
             "MCP_FTP_HOST": "127.0.0.1", "MCP_FTP_PORT": str(system.port), "MCP_FTP_USER": "demojob", "MCP_FTP_PASSWORD": "s3cret",
             "MCP_FTP_TRANSPORT_MODE": "plain", "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_FTP_TIMEOUT_S": "2",
-            "MCP_FTP_LOGON_STATE_FILE": str(tmp_path / "logons"), "MCP_JOBS": json.dumps(block(tmp_path, path=str(tmp_path / "pod.sqlite3"))),
+            "MCP_FTP_LOGON_STATE_FILE": str(tmp_path / "logons"), "MCP_JOBS": json.dumps(block(tmp_path, "pod.sqlite3")),
             **{name: os.environ[name] for name in ("LLM_BASE_URL", "LLM_MODEL_REASONING", "LLM_API_KEY")}}
 
     def post(self, path, **sent):

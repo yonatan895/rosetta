@@ -72,6 +72,7 @@ NO_TESTS: Final = (
     "Nothing was proposed. The model wrote no tests that can be used: {fault}. Send your message again, or add tests of your own under "
     "it, in this form:"
 )
+NO_BLOCK: Final = "its answer did not hold all of them in one code block"
 DRAFTED: Final = (
     "A model wrote these tests from your request. Check each output line by line: the program is corrected until it gives exactly that, "
     "right or wrong."
@@ -101,8 +102,8 @@ class Draft:
     owner: str
     request: str
 
-    def prompt(self, last: str = "", fault: str = "") -> Prompt:
-        return for_tests(self.request, last, fault)
+    def prompt(self, last: str = "", fault: Exception | None = None) -> Prompt:
+        return for_tests(self.request, last, str(fault or ""))
 
     def with_tests(self, answer: str) -> job_orders.Call:
         """The proposal with the tests of the model's answer. One of `NOT_USABLE` says what is wrong with them."""
@@ -173,9 +174,9 @@ def prepare(found: Order, systems: Sequence[str], owner: str) -> job_orders.Call
     return job_orders.Call(system, {"action": "program-propose", "owner": owner, "text": found.text})
 
 
-def no_tests(fault: str) -> str:
-    """The answer where the model wrote none that can be used."""
-    return "\n\n".join([NO_TESTS.format(fault=fault.rstrip(".")), _FORM])
+def no_tests(fault: Exception | None) -> str:
+    """The answer where the model wrote none that can be used. The text of `NoProgram` speaks to the model."""
+    return "\n\n".join([NO_TESTS.format(fault=NO_BLOCK if isinstance(fault, NoProgram) else fault), _FORM])
 
 
 def answer(call: job_orders.Call, reply: Mapping[str, Any]) -> str:

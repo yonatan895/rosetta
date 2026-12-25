@@ -4,7 +4,8 @@ That process has the only password of the system, its count of refused logons an
 and no service of its own. The chat's orders come over `POST /jobs` like those for jobs. They read and write the store alone, so each is
 answered at once and does nothing twice when it is sent twice; what follows from a yes is the thread's to do.
 
-A fault of the store, the model or the loop ends no other work of the process: it is logged, and tried again after a minute.
+A fault of the store, the model or the loop ends no other work of the process: it is logged, and tried again after a minute or at the
+next yes.
 """
 
 from __future__ import annotations
@@ -196,7 +197,12 @@ class Programs:
                 log(f"system={self.system} programs: another process works on the store, so this one waits")
             except Exception as exc:  # noqa: BLE001 - the next try goes on from what is stored
                 log(f"system={self.system} programs: the work broke off: error={type(exc).__name__} at {place(exc)}")
-            time.sleep(IDLE_S)
+            self._rest()
+
+    def _rest(self) -> None:
+        """A minute, or until the next yes. What was stored before the clearing is found by the look that follows it."""
+        self._agreed.wait(IDLE_S)
+        self._agreed.clear()
 
     def _work(self) -> None:
         store = self._opened()
@@ -207,10 +213,9 @@ class Programs:
                     self._cleaned = time.monotonic()  # first, so that a cleaning that fails keeps no program waiting
                     done = loop.clean(within_s=CLEAN_S)
                     log(f"system={self.system} programs: daily cleaning deleted={store.purge()} nothing_left={done}")
-                self._agreed.clear()
                 while loop.work_once():
                     pass
-                self._agreed.wait(IDLE_S)
+                self._rest()
 
 
 def programs_of(system: JobSystem, held: Mapping[str, Any], connect: Callable[[JobSystem], JobConnection]) -> Programs:
