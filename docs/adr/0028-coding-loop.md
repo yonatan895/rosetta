@@ -60,15 +60,22 @@
     its own runs left. What ended tasks left is looked after between tasks, each minute while a job may still go on, and by the daily
     cleaning.
 12. **Nothing that one task leaves or does changes another one:** not what is told of it, not how it goes on, not whether it may start.
-    There is one exception and one wait.
-    - The exception: data sets whose deletion was tried after their run had ended, and failed. When 5 tasks have left such, no new one
+    There are two exceptions and one wait.
+    - The first exception: data sets whose deletion was tried after their run had ended, and failed. When 5 tasks have left such, no new one
       starts, and the refusal names the data sets. They are named in the log and in their task's sentence, and after 24 hours an operator
       is asked for.
+    - The second exception: two tasks that hold back the same input, with at least one line. While a run of the one with that input
+      may still have data sets on the system, the other one's finding does not say what its program wrote, because the program could
+      have read the input there. Its user and the model read instead: "What the program wrote is not shown, because input of a test
+      that is held back may still be on the system." They are still told which test failed, how it failed and what was agreed. The
+      model has less to correct the program with, so the task can end differently. This lasts until all data sets of that run are
+      deleted: about a minute after its job has ended, or, if one cannot be deleted, until an operator deletes it. An input without a line holds nothing back and has no such effect; one
+      blank line is a line.
     - The wait: there is one worker, so tasks run one after another. A run that may still go on and holds something keeps the place of its
       own ended task, so only its user waits for it.
     - What a program wrote is left out of the finding while an input that is held back in this task may still be on the system, from a run
-      of this task or of another one with the same held-back input. Whether two versions had the same fault is decided from the whole fault,
-      which is never told.
+      of this task or of another one with the same held-back input, or while a run of this task may have left an argument that is held back.
+      Whether two versions had the same fault is decided from the whole fault, which is never told.
 13. **No limit of ours on names, libraries or commands in a program.** The security product decides. A refused access is a finding
     like any other. The prompt gives hints.
 14. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are

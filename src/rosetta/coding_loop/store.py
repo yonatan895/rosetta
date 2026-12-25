@@ -470,7 +470,7 @@ class Work:
         self._write("UPDATE version SET finding = ?, score = ? WHERE task = ? AND n = ?", finding, score, task_id, version)
 
     def add_run(self, task_id: str, version: int, test: int, *, held: str | None) -> None:
-        """`held` names the content of the input of a test that is held back."""
+        """`held` names the content of the input of a test that is held back, where it has a line."""
         # The third character is a letter, so that no id reads as a job's number, J and seven digits.
         letters, chars = string.ascii_uppercase, string.ascii_uppercase + string.digits
         run_id = f"J{secrets.choice(chars)}{secrets.choice(letters)}{''.join(secrets.choice(chars) for _ in range(5))}"
@@ -544,12 +544,15 @@ class Work:
         return self._store.leftovers()
 
     def held_input_left(self, task: Task, run_id: str) -> bool:
-        """Whether another run than this one may still have input on the system that is held back in this task: its own, or that of a
-        task with the same content."""
-        held = {test.content for test in task.agreement.tests if not test.shown}
+        """Whether another run than this one may still have on the system what is held back in this task: an input with these lines, of its
+        own or of another task, or an argument of its own, which the program can have written down."""
+        tests = task.agreement.tests
+        held = {test.content for test in tests if not test.shown} - {None}
         with self._store._lock:
-            rows = self._store._db.execute("SELECT held FROM run WHERE there AND id <> ? AND held IS NOT NULL", (run_id,)).fetchall()
-        return any(row["held"] in held for row in rows)
+            rows = self._store._db.execute("SELECT task, test, held FROM run WHERE there AND id <> ? AND (held IS NOT NULL OR task = ?)",
+                                           (run_id, task.id)).fetchall()
+        return any(row["held"] in held or (row["task"] == task.id and not tests[row["test"]].shown and tests[row["test"]].argument != "")
+                   for row in rows)
 
     def _write(self, sql: str, *values: Any) -> int:
         with self._store._writing() as db:

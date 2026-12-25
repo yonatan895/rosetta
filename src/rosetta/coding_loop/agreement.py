@@ -55,9 +55,10 @@ class AgreedTest:
     not_compared: tuple[NotCompared, ...] = ()
 
     @property
-    def content(self) -> str:
-        """Names the content of the input, so that two can be compared without it."""
-        return checksum(json.dumps(self.input))
+    def content(self) -> str | None:
+        """Names the content of the input, so that two can be compared without it. None without a line: then its data set holds nothing,
+        and it is the same for everybody. One blank line is a record, so it has a name."""
+        return checksum(json.dumps(self.input)) if self.input else None
 
     def compared(self, line: str, number: int) -> str:
         """The line as it is compared: without trailing blanks, and blank where it is not compared."""

@@ -672,6 +672,26 @@ def test_input_that_is_held_back_and_could_not_be_deleted_does_not_reach_the_mod
     assert not [prompt for prompt in model.prompts if "7700177" in prompt.user + prompt.system] and done.end is End.PASSES
 
 
+@pytest.mark.parametrize("held_input, told", [((), True), (("",), False)], ids=["no line", "one blank line"])
+def test_only_an_input_with_lines_is_kept_from_another_task(world, zos, held_input, told):
+    """Without a line there is nothing to hold back, and it is the same for everybody. One blank line is a record like any other."""
+    tests = (SHOWN, replace(HELD, input=held_input, output=("0",)))
+    sticking(zos, 1)
+    first, _ = world.play("SUM", tests=tests)
+    assert [one.run for one in first.left] == [zos.ours[1]]
+    _, model = world.play("RC 8", "SUM", tests=tests, owner="bob")
+    assert ("IRX0006I Error" in model.prompts[1].user, "is not shown, because input" in model.prompts[1].user) == (told, not told)
+
+
+@pytest.mark.parametrize("argument, told", [("", True), ("7700177", False)])
+def test_an_argument_that_is_held_back_without_input_is_kept_from_its_own_task(world, zos, argument, told):
+    """An earlier version of the program can have written it to a data set that is still there."""
+    sticking(zos, 1)
+    held = replace(HELD, input=(), output=("0",), argument=argument)
+    _, model = world.play("7 IF HELD BACK", "RC 8", "SUM", tests=(SHOWN, held))
+    assert ("IRX0006I Error" in model.prompts[2].user, "is not shown, because input" in model.prompts[2].user) == (told, not told)
+
+
 @program("SUM-2")
 def _(step):
     step.out(sum(step.numbers) - 2)
@@ -1259,7 +1279,7 @@ def test_the_sentence_at_the_end_follows_from_what_is_stored_whatever_came_when(
 # Several users at once
 
 
-PASS_OR_FAIL = ("SUM", "SUM-1", "SUM-2", "CONST 6", "7 IF HELD BACK", "RC 3", "RC 8", "ABEND")
+PASS_OR_FAIL = ("SUM", "SUM-1", "SUM-2", "CONST 6", "CONST 6", "7 IF HELD BACK", "RC 3", "RC 8", "ABEND")
 
 
 class Plan:
@@ -1268,10 +1288,12 @@ class Plan:
     def __init__(self, rng, n):
         self.owner, self.n = rng.choice(["ana", "bob", "eve"]), n
         self.answers = [rng.choice(PASS_OR_FAIL) for _ in range(rng.randint(1, 4))]
-        self.tests = (SHOWN, AgreedTest("B", (str(100 + n), "1"), (str(101 + n),), shown=False))
+        self.held = rng.choice(["own", "none", "none", "equal", "equal"])  # the input that is held back: this task's alone, no line, one of several tasks
+        held_input, total = {"own": ((str(100 + n), "1"), 101 + n), "none": ((), 0), "equal": (("50", "1"), 51)}[self.held]
+        self.tests = (SHOWN, AgreedTest("B", held_input, (str(total),), shown=False))
         self.stop = rng.choice([None, None, rng.randint(1, 25)])
         self.goes_on = rng.choice([None, None, rng.randint(1, 4)])
-        self.stuck = rng.choice([None, rng.randint(1, 4)])
+        self.stuck = rng.choice([None, 2, 2, rng.randint(1, 4)])  # the second run is often the first one of the test that is held back
         self.lost = range(at := rng.randint(1, 60), at + rng.choice([0, 1, 1, 2, 9]))
         self.no_reply = rng.choice([None, None, None, rng.randint(1, 4)])
 
@@ -1362,7 +1384,8 @@ class Users:
         done = world.store.task(plan.owner, task.id)
         names = {run.id: f"run {n}" for n, run in enumerate(done.runs)} | {run.number: "number" for run in done.runs if run.number}
         text = re.sub(r"\bJ\w{7}\b", lambda found: names[found[0]], told_end(done))
-        return (done.end, done.why, text, done.versions, [run.evidence for run in done.runs], [prompt.user for prompt in model.prompts])
+        return (done.end, done.why, text, done.versions, [(run.version, run.test, run.evidence) for run in done.runs],
+                [prompt.user for prompt in model.prompts])
 
     # What is true of the system, whatever the store says
 
@@ -1377,8 +1400,24 @@ class Users:
         return self.zos.stuck - set(self.zos.going) - blind
 
 
+def told_less(alone, together, tests):
+    """The task alone, but where the other one was told less of the same run, with that finding. How often that was."""
+    end, why, text, versions, runs, prompts = alone
+    count = 0
+    for n, (version, other) in enumerate(zip(versions, together[3], strict=True)):
+        less = [found.text for at, test, evidence in runs if at == version.n and tests[test].shown and evidence
+                if (found := compare(tests[test], evidence, quiet=True))]
+        if version.finding != other.finding and other.finding in less:
+            count += 1
+            text = text.replace(version.finding, other.finding)
+            versions = (*versions[:n], replace(version, finding=other.finding), *versions[n + 1:])
+            prompts = [prompt.replace(version.finding, other.finding) if at == n + 1 else prompt for at, prompt in enumerate(prompts)]
+    return (end, why, text, versions, runs, prompts), count
+
+
 def play_users(seed, tmp_path, zos, route):
-    """How many tasks were played, and how many yeses each reason refused."""
+    """How many tasks were played, how many yeses each reason refused, how many findings told less because of another task, and how
+    many tasks were told all beside an input without a line that another one left."""
     rng = random.Random(seed)
     zos.reset()
     users, seen, refused = Users(tmp_path / "all", zos, route, rng), [], collections.Counter()
@@ -1403,7 +1442,11 @@ def play_users(seed, tmp_path, zos, route):
             zos.stuck.clear()
             users.turn()
             assert users.world.store.agree(plan.owner, task.id, task.checksum) is Yes.STARTED, seed
-        seen.append((plan, users.turn(plan, task, careless=True)))
+        inputs = [lines for name, (_, lines) in zos.data.items() if name.endswith(".IN")]
+        same_left = any(users.runs[run].held == "equal" for run in users.runs if f".{run}." in " ".join(zos.data))
+        seen.append((plan, same_left, users.turn(plan, task, careless=True)))
+        if plan.held == "none" and [] in inputs:  # and yet the model is told what the program wrote
+            refused["told all"] += any(re.search('It wrote with SAY|of OUT is "', prompt) for prompt in seen[-1][2][-1])
         for run in list(zos.going):
             if rng.random() < 0.5:
                 zos.finish(run)
@@ -1411,19 +1454,24 @@ def play_users(seed, tmp_path, zos, route):
         if rng.random() < 0.5:
             users.turn(careless=True)
     assert once(zos)
-    for plan, together in seen:
+    for plan, same_left, together in seen:
         zos.reset()
         alone = Users(tmp_path / f"{plan.n}", zos, route)
         task = alone.propose(plan)
         assert alone.world.store.agree(plan.owner, task.id, task.checksum) is Yes.STARTED
-        assert alone.turn(plan, task) == together, (seed, plan.n, vars(plan))
+        by_itself = alone.turn(plan, task)
+        if plan.held == "equal" and same_left:
+            by_itself, less = told_less(by_itself, together, plan.tests)  # the exception that the record of decisions names
+            refused["told less"] += less
+        assert by_itself == together, (seed, plan.n, vars(plan))
     return len(seen), refused
 
 
 def test_what_other_users_do_changes_nothing_of_a_task_but_when_it_starts(tmp_path, zos, world):
-    """Tasks of three users with stops, jobs that go on, lost connections and inputs that cannot be deleted, against each task alone."""
+    """Tasks of three users with stops, jobs that go on, lost connections and inputs that cannot be deleted, against each task alone. Only
+    a task that holds back the same lines as one that left something can be told less of what its program wrote."""
     played, refused = 0, collections.Counter()
-    for seed in range(5):
+    for seed in (2, 10, 16, 27, 35):  # in these, both refusals, the exception and an empty input that is left all happen
         tasks, said = play_users(seed, tmp_path / f"{seed}", zos, world.route)
         played, refused = played + tasks, refused + said
-    assert played == 36 and {Yes.TOO_MANY_LEFT, Yes.RUN_GOES_ON} <= refused.keys()
+    assert played == 37 and {Yes.TOO_MANY_LEFT, Yes.RUN_GOES_ON} <= refused.keys() and refused["told less"] and refused["told all"]
