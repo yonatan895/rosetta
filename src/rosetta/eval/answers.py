@@ -112,7 +112,6 @@ from rosetta.config import Settings, load_settings
 from rosetta.eval.citation_classes import CitationCapture
 from rosetta.eval.datasets import (
     DatasetError,
-    VenueError,  # noqa: F401 — compatibility export
     load_golden_records_with_identity,
     require_rc_for_collection,
     require_tuning_golden,
