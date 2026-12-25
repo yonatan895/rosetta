@@ -52,6 +52,10 @@ class TooLong(UpstreamError):
     """A file is longer than what is read of one, and another look would find the same."""
 
 
+class NotShown(UpstreamError):
+    """The system answers, and does not let a file of the job's output be read that it lists."""
+
+
 @dataclass(frozen=True, slots=True)
 class Trial:
     """What a run is to run: a program in its language, with the input and the argument of one test."""
@@ -243,7 +247,10 @@ class RunSession:
     def job_file(self, job: SpoolJob, file: int, keep: int | None = None) -> list[str]:
         """The first `keep` lines of one output file, by its number, or all."""
         only = replace(job, files={"": file})
-        return _first(lambda on_line: self._at().each_spool_line(only, "", on_line, _READ_MAX_BYTES), keep)
+        try:
+            return _first(lambda on_line: self._at().each_spool_line(only, "", on_line, _READ_MAX_BYTES), keep)
+        except SourceNotFound as exc:
+            raise NotShown("a file of the job's output could not be read") from exc
 
     def printed(self, job: SpoolJob, file: int, keep: int) -> list[str]:
         """`job_file` of one that only adds to a finding. Where the system answers and this file still cannot be read, a line says so, and

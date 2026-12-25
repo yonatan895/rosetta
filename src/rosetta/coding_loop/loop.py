@@ -19,7 +19,7 @@ from rosetta.coding_loop.answer import NoProgram, block_of, records
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
-from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
+from rosetta.coding_loop.runs import NotReady, NotShown, RunJobs, RunSession, Trial
 from rosetta.coding_loop.standing import standing
 from rosetta.coding_loop.store import LOST_S, Damaged, End, Run, Task, Version, Why, Work
 from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
@@ -226,7 +226,7 @@ class Loop:
         that, also when the worker comes back much later: what the job left may be there."""
         trial = _trial(task, task.version(run.version), run.test)
         evidence: Evidence | None = None
-        tries = 0
+        tries = hidden = 0
         while evidence is None:
             over = self._over(task)
             try:
@@ -241,8 +241,9 @@ class Loop:
                 log(f"coding task={task.id} run={run.id} not read yet: error={type(exc).__name__}")
                 self._failed += 1
                 tries += over is not None
-                if tries >= TRIES:
-                    evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NOT_REACHED)
+                hidden = hidden + 1 if isinstance(exc, NotShown) else 0  # in a row: no later look will see it either
+                if TRIES in (tries, hidden):
+                    evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT if hidden else Unknown.NOT_REACHED)
                 else:
                     self._pause()
         self._work.evidence(run.id, evidence)

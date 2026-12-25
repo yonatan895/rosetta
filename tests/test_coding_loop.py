@@ -1555,15 +1555,18 @@ def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_
         assert told_try(done.runs[0], first, "SYSA", ()).endswith("The JOB statement asks for them, so something on that system leaves them out") is not tells
 
 
-@pytest.mark.parametrize("breaks, line", [(False, "(this file could not be read)"), (True, "0")], ids=["alone", "with its connection"])
-def test_a_file_of_the_program_that_cannot_be_read_costs_its_lines_alone(tmp_path, zos, breaks, line):
+@pytest.mark.parametrize("file, breaks, found", [
+    (6, False, (Ran.ENDED, 12, None, ("GO SYSPRINT:", "(this file could not be read)"))), (6, True, (Ran.ENDED, 12, None, ("GO SYSPRINT:", "0"))),
+    (1, False, (Ran.NOT_KNOWN, None, Unknown.NO_OUTPUT, ()))], ids=["the program's", "the program's, with the connection", "the log"])
+def test_a_file_that_cannot_be_read_is_told_as_that_and_not_as_a_lost_connection(tmp_path, zos, file, breaks, found):
     if breaks:  # then the next look reads it
-        zos.on["RETR JOB00001.6"] = lambda: setattr(zos, "fault", (len(zos.commands), "before"))
+        zos.on[f"RETR JOB00001.{file}"] = lambda: setattr(zos, "fault", (len(zos.commands), "before"))
     else:
-        zos.replies["RETR JOB00001.6"] = "550 No spool files available"
-    done, _ = World(tmp_path / "w", zos, "spool").play("PRINTS, ENDS 12")
+        zos.replies[f"RETR JOB00001.{file}"] = "550 No spool files available"
+    world = World(tmp_path / "w", zos, "spool")
+    done, _ = world.play("PRINTS, ENDS 12")
     first = done.runs[0].evidence
-    assert (first.ran, first.return_code, first.said[:2]) == (Ran.ENDED, 12, ("GO SYSPRINT:", line))
+    assert (first.ran, first.return_code, first.unknown, first.said[:2]) == found and world.clock.ticks < 10 * 60
 
 
 def test_a_step_of_a_procedure_writes_nothing_for_the_frame_over_zosmf_either(tmp_path, zos, made, start_zosmf):  # noqa: F811

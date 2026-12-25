@@ -48,8 +48,8 @@
    later steps ran. On the spool it is the one in the job's log, and of a program of several steps the highest, those of its procedures
    included, also when two of them have one name or one has none. A program can write such a line there too. In the job log MVS puts a sign
    before it, and in the file of the system's messages the system's own line comes after it. So the system must write its own (decision 9).
-   If there are no codes all the same, or if the log is longer than 2 MiB, the run is "not known", and the texts name that. The same holds
-   after an operator's cancel. A program that used up the time of the whole job ended abnormally. If only the mark of the program's start is
+   If there are no codes all the same, or if the log is longer than 2 MiB or cannot be read, the run is "not known", and the texts name
+   that. The same holds after an operator's cancel. A program that used up the time of the whole job ended abnormally. If only the mark of the program's start is
    missing, the task ends with the words that there is no sign of that start. A file of the program's own that cannot be read costs its
    lines in the finding, and no more.
    Decisions 6 and 7 are two proofs, for a connection that states no return code of a step. The loop, the store and the
