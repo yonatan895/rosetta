@@ -20,6 +20,7 @@ from rosetta.ingest.representation import (
 )
 from rosetta.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
+from tests.helpers_ingest_local import hash_settings as _settings
 
 # These tests cover the builder against a fixed collection (tests/helpers_builder.py).
 pytestmark = pytest.mark.usefixtures("staging_builder")
@@ -27,24 +28,6 @@ pytestmark = pytest.mark.usefixtures("staging_builder")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RULES = "testrules12345678"
-
-
-def _settings(**overrides):
-    base = {
-        "_env_file": None,
-        "embed_mode": "hash",
-        "embed_model": None,
-        "embed_model_revision": "",
-        "dense_dim": None,
-        "contextual_embed_enabled": False,
-        "context_llm_model": None,
-        "context_max_chars": 500,
-        "bm25_model": "Qdrant/bm25",
-        "bm25_weights_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",
-        "dense_query_prefix": "Q:",
-    }
-    base.update(overrides)
-    return Settings(**base)
 
 
 def test_build_manifest_literal():
