@@ -3339,7 +3339,7 @@ With read whole on, an answer whose excerpts come from a short procedure or a li
 
 A Markdown file whose title is directly followed by a heading without text, and that by a heading of the same or a higher level, is never read whole: ingest puts two of its sections on one page, and their order cannot be proven. For the same reason the chunks of two sections with one name can stand in the wrong order when they meet on one page of a PDF listed as a library.
 
-**Time.** The stage ends after `READ_WHOLE_BUDGET_S`, or after half of the time the request has left when that is less. After a timeout or a failed read the excerpts stay as the search found them.
+**Time.** The stage ends after `READ_WHOLE_BUDGET_S`, or after half of the time the request has left when that is less. After a timeout or a failed read the excerpts stay as the search found them. In the trace the reads are a child span `answer.read_whole` with `rag.read_whole_parents`; the [trace contract](metric-contract.md#trace-contract-openobserve-service-rosetta-agent) has the counts.
 
 **What the user sees.** When the hits came from at least one such document, the agent writes this line before the answer (proposed): `Documents read whole: {read} of {found}; too long: {too_long}; not read in time: {unread}; not found or incomplete: {missing}.` Each document counts once:
 
@@ -3711,7 +3711,9 @@ Symbols get their values from `EXEC`, `PROC`, `SET` and, when one system is mean
 
 For a problem whose cause is not known, an investigation makes many reads, keeps a log of the possible causes and ends with a report. It is off while `INVESTIGATION_READS` is 0; [deploy](deploy.md#investigation) owns the key, the time and the load. `agent/investigate.py` runs a round, and `investigation_texts.py` holds every word of it.
 
-**Start.** A tool-research turn with a live source and no image is a round when its message starts with the word `investigate`, then the question. `more` or `continue`, alone or with a colon and the user's words, starts the next round when the answer above opens with a log. Of the [answer levels](#answer-levels) only High makes rounds. At the others the message is an ordinary question; the response has `investigation_needs_high: true`, and the user reads "This was answered as an ordinary question: an investigation needs Rosetta – High."
+**Start.** A tool-research turn with a live source and no image is a round when its message starts with the word `investigate`, then the question. `more` or `continue`, alone or with a colon and the user's words, starts the next round when the answer above opens with a log.
+
+**Only High.** Of the [answer levels](#answer-levels) only High makes rounds. At the others the message is an ordinary question. When this user could have started the round at High, the response has `investigation_needs_high: true` and the user reads "This was answered as an ordinary question: an investigation needs Rosetta – High."
 
 **A round** goes in steps: one planning call, then up to 3 reads, one after another. Each is an ordinary read of tool research with all its checks. The round ends when the model has nothing more to ask, or at a limit: the key, 20 z/OS reads, 20 model calls, the limits of the other sources, or the turn's deadline less the answer reserve. The step, call and stage limits of an ordinary tool-research turn do not count.
 
@@ -3754,7 +3756,7 @@ Refusals (422) come before any model call, in this order; `false` is an ordinary
 - how much was read: `Read: all N messages of this chat.`, or `Read: messages F to N of this chat. Messages 1 to F-1 did not fit and were not read.`, and which earlier drafts were left out;
 - the manual pages that earlier answers cited, "carried over, not re-checked". They come only from the citation list that the agent itself put at the end of an answer, never from a person's message or a quoted list. A line that is no well-formed citation is dropped.
 
-`verification_state` is `unverified_draft`, or `generation_incomplete` when the model was cut off or wrote nothing. Hits, citations and evidence are empty. The log has one `chat` line with `mode: "state_of_play"` and counts, never text.
+`verification_state` is `unverified_draft`, or `generation_incomplete` when the model was cut off or wrote nothing. Hits, citations and evidence are empty. The log has one `chat` line with `mode: "state_of_play"` and counts, never text: `messages_supplied`, `messages_read`, `messages_left_out_size`, `messages_left_out_drafts`, `zos_readings_replaced`, `citations_carried`, `citations_dropped` and `chars`.
 
 **Chats with live readings.** By default a chat is refused when any message holds the exact marker `[z/OS observation]`, because a draft can reach people who may not read that data set. With `STATE_OF_PLAY_ZOS_STRIP_ENABLED=true` an answer that read a data set is replaced before the model call by `A z/OS reading was taken out here: <name>, read at <time>.` (proposed), and the user reads how many were. What later answers quoted from the reading is **not** taken out; [deploy](deploy.md#state-of-play) says when that is acceptable.
 
@@ -4657,6 +4659,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 - **No recall.** With `ZOS_READ_DATASET_ATTRIBUTES=true`, and always where the security product decides, the bridge looks at the data set's entry first. It reads nothing that is not proven to be on disk (`not_online`), has an undefined record format (`not_text`) or is a library named without a member (`is_library`, proposed).
 - **Size.** A read keeps the start of the text. A job log keeps its first quarter and its last three quarters, with a mark where the middle is missing ([limits](deploy.md#limits-file)).
 - **Errors** have a fixed message and a code, never text of z/OS.
+- **Start-up.** The agent asks the bridge for its list of tools. The log line `zowe_mcp_unreachable` means that there was no list, an empty one, or one with a tool that this release does not know. The agent starts all the same.
 
 Sessions, times, logon stop and name forms: [deploy](deploy.md#zos-session-cap).
 
