@@ -302,7 +302,8 @@ Not stored of a PDF:
 
 - running heads, feet and page numbers ([section 3](#3-chrome-stripping-chromepy));
 - sections titled Notices, Trademarks, Copyright, Bibliography, Index or Reader's comments, wherever
-  they stand;
+  they stand. The whole title counts, alone or after an appendix or chapter number: "Defining an
+  alternate index" is a topic and is kept;
 - Contents, Figures, Tables and Summary of changes within the first 15 % of the pages (at least 2);
 - a printed index, when the outline has an `Index` with at least three letter headings and its pages
   read as index lines. In doubt the text is stored. Known loss: a short list on the last index page
