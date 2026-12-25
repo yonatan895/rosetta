@@ -300,7 +300,8 @@ def test_two_users_at_once_see_their_own_programs_only(chat, gateway):
     chat.says(f"agree {CODE}")
     assert waiting.wait(20)
     assert "its work begins after 1 other that came first." in chat.says(f"agree {code}", "b")
-    assert "waits for its turn, after 1 other." in chat.says("status of my programs", "b")
+    listed = chat.says("status of my programs", "b")
+    assert "waits for its turn  Sum up the numbers in IN." in listed and "waits for its turn, after 1 other." in listed
     assert "1 of 8 answers of the model" in chat.says("status of my programs")
     # Bob knows the code of the first program, and it opens nothing to them.
     for order in ("result of program {}", "agree {}", "stop program {}"):

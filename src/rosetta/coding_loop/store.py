@@ -214,6 +214,7 @@ class Listed:
     code: str
     created: float
     state: str
+    started: float | None
     end: End | None
     request: str
 
@@ -367,10 +368,10 @@ class TaskStore:
     def newest(self, owner: str, most: int) -> tuple[Listed, ...]:
         """This user's tasks and proposals, the newest first."""
         with self._lock:
-            rows = self._db.execute("SELECT agreement, checksum, state, created, result FROM task WHERE owner = ?"
+            rows = self._db.execute("SELECT agreement, checksum, state, created, started, result FROM task WHERE owner = ?"
                                     " ORDER BY coalesce(agreed, created) DESC, rowid DESC LIMIT ?", (owner, most)).fetchall()
-        return tuple(Listed(row["checksum"][:CODE_CHARS], row["created"], row["state"], End(row["result"]) if row["result"] else None,
-                            Agreement.from_text(row["agreement"]).request) for row in rows)
+        return tuple(Listed(row["checksum"][:CODE_CHARS], row["created"], row["state"], row["started"],
+                            End(row["result"]) if row["result"] else None, Agreement.from_text(row["agreement"]).request) for row in rows)
 
     def before(self, task_id: str) -> int:
         """How many tasks at work, of whomever, have their turn before this one."""

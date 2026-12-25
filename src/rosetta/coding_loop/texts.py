@@ -135,7 +135,8 @@ def told_list(listed: Sequence[Listed]) -> list[str]:
     """One line for each of a user's programs: its code, when it was proposed (UTC), how far it is, and how its request begins."""
     lines = []
     for one in listed:
-        state = {"proposed": "waits for your yes", "working": "at work"}.get(one.state) or _ENDS[one.end]
+        working = "waits for its turn" if one.started is None else "at work"
+        state = {"proposed": "waits for your yes", "working": working}.get(one.state) or _ENDS[one.end]
         said = " ".join(one.request.split())
         lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {state:<18}  "
                      + (said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."))
