@@ -2452,8 +2452,8 @@ bound, so concurrent turns never share one.
 - `word_search_only`, present and true only on a `retrieval` call that had no vector for the question
   ([word search only](#word-search-only)); `rerank_failed`, the same on one whose reranker failed
   ([rerank failed](#rerank-failed)).
-- `outcome`: `ok`, `empty` (completed with nothing of the source's own), `refused` (a rule
-  denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
+- `outcome`: `ok`, `empty` (completed with nothing of the source's own, such as a z/OS library
+  named without a member), `refused` (a rule denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
   (the stage budget or the turn stopped it), `error`, `fallback`, and `unfinished` for a call
   still running when the turn ended (it adds nothing afterwards). A model call the agent's own
   timer stops (the stage budget, the length retry's own time) is `cancelled`, not `timeout`.

@@ -496,8 +496,8 @@ class ToolCall:
 
 def observation_outcome(observation: object) -> str:
     """A source call's outcome class: `ok` with text of the source's own, `empty` when it
-    completed without any (a member list matching nothing, an empty file or search),
-    `refused` (denied by a rule), `timeout`, else `unavailable`."""
+    completed without any (a member list matching nothing, an empty file or search, a library
+    named without a member), `refused` (denied by a rule), `timeout`, else `unavailable`."""
     if bool(getattr(observation, "has_content", False)):
         brought = getattr(observation, "brought_text", None)
         try:
@@ -509,7 +509,7 @@ def observation_outcome(observation: object) -> str:
         return "timeout"
     if outcome in ("denied", "refused"):
         return "refused"
-    if outcome in ("not_found", "empty"):
+    if outcome in ("not_found", "no_target", "empty"):
         return "empty"
     return "unavailable"
 
