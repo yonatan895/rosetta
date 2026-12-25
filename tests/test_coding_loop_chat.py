@@ -62,6 +62,7 @@ REQUEST = "Add the numbers in IN."
 MINE = "\n".join(proposal.write(Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30)))
 CODE = Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30).code
 DRAFT = "Here are the tests.\n```\n" + MINE.partition("tests:\n")[2] + "\n```"
+GOES_ON = [f"result of program {CODE} on SYSA", f"stop program {CODE} on SYSA"]  # what fits while it is at work
 
 
 @pytest.fixture(autouse=True)
@@ -232,11 +233,15 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert (drafted, proposed, form) == (program_orders.DRAFTED, texts.PROPOSED, f"```text\n{MINE}\n```")
     assert "test B, held back" in form and "at most 6 versions, 40 jobs and 8 answers of the model, within 30 minutes" in limits
     assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
+    assert chat.final["orders"] == [f"agree {CODE} on SYSA"]
     # A model that may read all of this starts nothing, and neither does a word that names no code.
     assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
-    assert system.jobs == [] and gateway.calls == []
+    assert system.jobs == [] and gateway.calls == [] and chat.final["orders"] == [f"agree {CODE} on SYSA"]
+    assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and "orders" not in chat.final  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
+    assert chat.final["orders"] == GOES_ON
     done = chat.until("passes the 2 agreed tests")
+    assert "orders" not in chat.final
     mark, end, means, _, program, _, evidence, _, agreed = done.split("\n\n", 8)
     assert agreed == f"```text\n{MINE}\n```"
     assert re.fullmatch(r"\[z/OS observation\] SYSA:programs: read from z/OS, acquired_at 20[-0-9T:]+Z, outcome: complete\.", mark)
@@ -318,10 +323,12 @@ def test_a_running_program_is_stopped_and_only_one_of_a_user_is_at_work(chat, ga
     chat.says(MINE)
     chat.says(f"agree {CODE} on SYSA")
     chat.until("1 of 40 jobs")
+    assert chat.final["orders"] == GOES_ON
     code = program_orders._OFFERED.search(chat.says(other))[1]
     assert chat.says(code).startswith("Not started: another one of your programs is at work on SYSA, and 1 at a time is allowed.")
+    assert chat.final["orders"] == [code]  # it still waits for the yes
     stopped = chat.says("stop program on SYSA")
-    assert stopped == texts.STOPPED.format(system="SYSA", code=CODE)
+    assert stopped == texts.STOPPED.format(system="SYSA", code=CODE) and chat.final["orders"] == GOES_ON[:1]
     ended = chat.until("Stopped on request.", f"result of program {CODE}")
     assert "may still run on SYSA until its own time limit" in ended and len(system.jobs) == 1
     assert chat.says("stop program") == texts.NOT_STOPPED.format(system="SYSA")

@@ -135,17 +135,20 @@ DAMAGED = "What is stored of this program is not what was proposed, so it is not
 NOT_STOPPED = ("None of your programs is at work on {system}, so there was nothing to stop. To stop one of another user, name its code: "
                "`programs on {system}` lists them.")
 NOT_AT_WORK = "No program with the code {code} is at work on {system}, so there was nothing to stop."
+_SHOWS_END = " `result of program {code} on {system}` shows how it ended."
 STOPPED = ("The work on program {code} stops. No further job is sent for it. One that is on {system} already goes on until its own end, and "
-           "its data sets are deleted then.")
+           "its data sets are deleted then." + _SHOWS_END)
 NO_STORE = ("The service on {system} cannot read or write what it keeps of programs, so nothing was started or changed. Its log has the "
             "reason for an operator.")
 _ASK = "Nothing comes by itself. Ask with `status of my programs on {system}` or `result of program {code} on {system}`."
+_TO_STOP = " To stop it, write `stop program {code} on {system}`."
+_STEER = " Ask again with `result of program {code} on {system}`." + _TO_STOP
 _YES: dict[Yes, str] = {
     Yes.STARTED: "You agreed to program {code}, and its work begins{after}. It takes up to {minutes} minutes. " + _ASK
-                 + " To stop it, write `stop program on {system}`.",
+                 + _TO_STOP,
     Yes.ALREADY: "You agreed to program {code} before, so nothing was started again.",
     Yes.TOO_MANY_NOW: "Not started: another one of your programs is at work on {system}, and {at_a_time} at a time is allowed. Wait for its "
-                      "end, or write `stop program on {system}`.",
+                      "end, or write `stop program on {system}`. Then write `agree {code} on {system}` again.",
     Yes.TOO_MANY_TODAY: "Not started: you had {a_day} programs written on {system} in the last 24 hours, and no more are allowed.",
     Yes.UNKNOWN: "Not started: no proposal with the code {code} waits for your yes on {system}. Your {proposals} newest ones wait, for {days} "
                  "days. Propose it again, and agree to the code that you see then.",
@@ -189,15 +192,16 @@ _ENDS: dict[End | None, str] = {End.PASSES: "passes its tests", End.STOPPED: "st
 
 
 def told_progress(task: Task, before: int, now: float) -> str:
-    """How far a task at work is."""
+    """How far a task at work is, and how to steer it."""
     agreement, code = task.agreement, task.agreement.code
     if task.stop:
-        return f"The work on program {code} stops, as was asked. It ends with its present step."
+        return f"The work on program {code} stops, as was asked. It ends with its present step." + _SHOWS_END.format(code=code, system=agreement.system)
+    steer = _STEER.format(code=code, system=agreement.system)
     if task.started is None:
-        return f"Program {code} waits for its turn" + (f", after {before} other{'' if before == 1 else 's'}." if before else ".")
+        return f"Program {code} waits for its turn" + (f", after {before} other{'' if before == 1 else 's'}." if before else ".") + steer
     left = max(0, math.ceil(agreement.minutes - (now - task.started) / 60))
     return (f"Program {code} is at work. So far: {len(task.versions)} of {agreement.rounds} versions, {task.jobs} of {agreement.jobs} jobs, "
-            f"{task.calls} of {agreement.model_calls} answers of the model. Minutes left: {left} of {agreement.minutes}.")
+            f"{task.calls} of {agreement.model_calls} answers of the model. Minutes left: {left} of {agreement.minutes}." + steer)
 
 
 def told_left_over(leftovers: Sequence[Leftover], system: str) -> str:

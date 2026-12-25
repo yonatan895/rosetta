@@ -4766,16 +4766,16 @@ async def _job_stream(
     if isinstance(order, job_orders.Call):
         kind = "planning" if order.about_program else "job"
         yield format_openai_progress(chat_id, llm_model, step, kind, "started")
-        text = await _order_job(owner, order)
+        text, orders = await _order_job(owner, order)
         yield format_openai_progress(chat_id, llm_model, step, kind, "done")
     else:
-        text = order
+        text, orders = order, job_orders.offered(order)
         log.info(json_log(request_id, "job_order", outcome="answered"))
     owner.answer_begins()
     owner.stream_terminal = True
     yield format_openai_chunk(chat_id, llm_model, delta_content=text)
     _record_endpoint(owner.request, "chat", "ok", owner.started, hits=0)
-    yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=job_orders.final_fields())
+    yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=job_orders.final_fields(orders))
     yield format_openai_done()
 
 
@@ -4799,13 +4799,15 @@ async def _draft_tests(
     return program_orders.no_tests(fault)
 
 
-async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
+async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> tuple[str, list[str]]:
+    """The answer to an order, and the orders that it offers."""
     settings, client = _settings_of(None), zowe_mcp
     left = owner.remaining()
     within_s = JOB_WITHIN_S if left is None else min(JOB_WITHIN_S, left - JOB_REPLY_S - 2.0)
     action = call.request["action"]
     sends = action in ("assemble", "disassemble")
     outcome, reply = "not_sent", {}
+    orders: list[str] = []
     if settings.zowe_mcp_dry_run:
         text = job_orders.DRY_RUN
     elif not isinstance(client, SystemsZoweMCP) or within_s < JOB_WITHIN_MIN_S:
@@ -4815,6 +4817,7 @@ async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
             reply = await asyncio.to_thread(client.order_job, call.system, call.request, within_s)
             outcome = "answered"
             text = program_orders.answer(call, reply) if call.about_program else job_orders.answer(call, reply, utc_now())
+            orders = job_orders.offered(program_orders.sentences(reply) if call.about_program else reply["text"], call.system)
         except ZoweMCPError as exc:
             outcome = exc.code
             if call.about_program:
@@ -4827,7 +4830,7 @@ async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> str:
         owner.request.state.request_id, "job_order", outcome=outcome, order=action, system=call.system,
         job=reply.get("id") or call.request.get("id"), submitted=reply.get("submitted"),
         audit_tag=entry_tag("zos_read", settings, headers) or entry_tag("tool_research", settings, headers)))
-    return text
+    return text, orders
 
 
 def require_state_of_play(req: ChatRequest) -> bool:
