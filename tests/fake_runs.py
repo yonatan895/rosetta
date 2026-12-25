@@ -20,8 +20,9 @@ LANGUAGES = [{"name": "awk", "title": "AWK", "about": "- awk -f, with the input 
              {"name": "sh", "title": "SH", "about": "- sh, with the same input and output. The argument is $1."}]
 NOT_HERE = {"name": "hlasm", "title": "HLASM", "about": "- for the form of a file only: this stand-in has no assembler."}
 TOGETHER = "The files of a goal lie beside each other. A sh file starts an awk file with: awk -f NAME"
-# The first step makes a folder that must be new, so a second start of the same id starts nothing.
-_JOB = """mkdir begun || exit
+# The first step makes a file that must be new, so a second start of the same id starts nothing. Not a folder: the mkdir of some systems lets two
+# through that come at the same moment.
+_JOB = """(set -C; : > begun) 2> /dev/null || exit
 echo "$ID" >> "$CONSOLE"
 "$@" < in > out 2> said
 echo $? > code.part; mv code.part code"""

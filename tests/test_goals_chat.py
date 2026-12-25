@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import Iterator
@@ -89,6 +90,33 @@ def rig(tools, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Rig]
             return httpx2.Response(reply.status_code, content=reply.content)
         monkeypatch.setattr(goal_orders, "client", lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(forward)))
         yield made[0]
+
+
+def test_strangers_and_faults_get_fixed_words(caplog: pytest.LogCaptureFixture) -> None:
+    class Broken:
+        async def run(self) -> None:
+            await asyncio.Event().wait()
+
+        async def tidy(self) -> None:
+            raise RuntimeError(SECRET)
+
+        async def end(self, tasks: list[asyncio.Task[None]]) -> None:
+            tasks[0].cancel()
+
+        def order(self, _order: object) -> None:
+            raise RuntimeError(SECRET)
+
+    @asynccontextmanager
+    async def working():  # type: ignore[no-untyped-def]
+        yield Broken()
+
+    with TestClient(create_app(working, TOKEN), raise_server_exceptions=False) as service:
+        def ask(token: str = TOKEN, **more: str) -> httpx2.Response:
+            return service.post("/orders", json={"action": "result", "owner": "a" * 64, **more}, headers={"Authorization": f"Bearer {token}"})
+        replies = [ask("x"), ask(owner=SECRET), ask(), service.get("/healthz")]
+    assert [(one.status_code, one.json()["code"]) for one in replies] == [
+        (401, "unauthorized"), (422, "invalid_request"), (500, "internal_error"), (503, "not_working")]
+    assert SECRET not in caplog.text + "".join(one.text for one in replies)
 
 
 def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools, rig: Rig) -> None:  # noqa: F811

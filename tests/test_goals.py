@@ -84,7 +84,8 @@ def test_when_only_a_held_back_test_fails_twice_the_user_says_who_is_wrong(tmp_p
                                second=[expects_too_much]))
     assert rig.play(new, agree) == ["proposes", "doubts"]
     found = rig.order("result")
-    assert f"|{SECRET} 3" in said(found, "form") and f"{SECRET} 2" in said(found, "data") and "passed all" not in said(found)
+    assert f"|{SECRET} 3" in said(found, "form") and "passed all" not in said(found)
+    assert said(found).count(f'line 2 of OUT is "{SECRET} 2", and "{SECRET} 3" was agreed') == 1 and "is held back the program" not in said(found)
     assert SECRET not in "".join(rig.model.sent) and len([text for text in of(rig.rows(), "message") if "held-back test failed" in text["content"]]) == 1
     assert "at least one held-back test must stay" not in said(rig.order("agree", rig.proposed(), "Blank lines")), "here the last one may go"
     assert rig.play(lambda rig: None) == ["passed"]
@@ -250,6 +251,18 @@ def test_reads_are_made_with_the_groups_of_the_last_order(tmp_path: Path) -> Non
     assert rig.play(new) == ["not_finished"]
     assert "KEYS" in tool_texts(rig)[0] and tool_texts(rig)[1] == texts.NO_RIGHT
     assert len(rig.sources.clients.zowe.asked) == 1 and "No right." in said(rig.order("result"))  # type: ignore[union-attr]
+
+
+def test_a_gateway_that_starts_later_than_the_worker_is_asked_again(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")), **zos(lambda: ""), tool_research_enabled=True, tool_research_tools="dataset_read",
+              request_deadline_s=1200)
+    offers = [(rig.sources.clients, ("dataset_read",)), (LiveClients(), ())]
+
+    async def listed() -> tuple[LiveClients, tuple[str, ...]]:
+        return offers.pop()
+    rig.sources.catalogue, rig.sources.listed = (), listed
+    rig.play(new, answer("And now?"), answer("And now?"))
+    assert ["dataset_read" in sent for sent in rig.model.offered] == [False, True, True] and offers == []
 
 
 def test_a_refused_logon_ends_the_task_and_is_not_tried_again(tmp_path: Path) -> None:

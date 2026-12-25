@@ -82,6 +82,7 @@ class Script:
         self.sent: list[str] = []  # in the conversation, not to the second writer
         self.heard: list[str] = []  # by the second writer
         self.may: list[bool] = []
+        self.offered: list[list[str]] = []  # the names of the tools with each request
 
     silent_since: float | None = None
 
@@ -94,6 +95,7 @@ class Script:
             return Reply({"content": self.second.pop(0) if len(self.second) > 1 else self.second[0]}, answer_tokens=10)
         self.sent.append(json.dumps(messages))
         self.may.append(may_call)
+        self.offered.append([tool["function"]["name"] for tool in tools])
         if messages[-1]["content"] == texts.HANDOVER:
             return Reply({"content": "MY NOTE"})
         found = self.lines[min(self.said(messages), len(self.lines) - 1)]

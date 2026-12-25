@@ -29,7 +29,7 @@ from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log
 from rosetta.goals.model import GoalModel
 from rosetta.goals.place import Place
-from rosetta.goals.reads import Sources, manuals
+from rosetta.goals.reads import Listed, Sources, manuals
 from rosetta.goals.worker import Order, Worker
 from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.tool_names import SOURCES as SOURCE_TOOLS
@@ -102,12 +102,15 @@ async def reading(settings: Settings, client: httpx2.AsyncClient) -> AsyncIterat
     zowe = build_zowe_mcp(settings)
     splunk = SplunkGateway(settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or "") if "splunk" in wanted else None
     gitlab = GitLabGateway(settings.tool_research_gitlab_url or "", settings.tool_research_gitlab_secret or "") if "gitlab" in wanted else None
-    offers = await live_reads.start_splunk_offers(settings, splunk) if splunk else None
-    schemas = await live_reads.start_gitlab_schemas(gitlab) if gitlab else None
-    catalogue = await asyncio.to_thread(live_reads.start_tool_catalogue, settings, zowe, offers, schemas)
+
+    async def listed() -> Listed:
+        offers = await live_reads.start_splunk_offers(settings, splunk) if splunk else None
+        schemas = await live_reads.start_gitlab_schemas(gitlab) if gitlab else None
+        return (live_reads.LiveClients(zowe, splunk, offers or (), gitlab, schemas),
+                await asyncio.to_thread(live_reads.start_tool_catalogue, settings, zowe, offers, schemas))
+
     try:
-        yield Sources(settings, live_reads.LiveClients(zowe, splunk, offers or (), gitlab, schemas), catalogue,
-                      manuals(client, settings.goals_search_url) if settings.goals_search_url else None)
+        yield Sources(settings, *await listed(), manuals(client, settings.goals_search_url) if settings.goals_search_url else None, listed)
     finally:
         if zowe is not None:
             zowe.close()

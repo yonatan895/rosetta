@@ -244,6 +244,7 @@ class Worker:
             self._changed.set()
 
     async def _turn(self, task: str) -> None:
+        await self.sources.complete()
         rows = self.log.rows(task)
         system, proposal = rows[0].body["system"], agreed(rows)
         limits = replace(self.limits, **dict(proposal.limits)) if proposal else self.limits

@@ -68,7 +68,10 @@ def manuals(client: httpx2.AsyncClient, url: str, sleep: Callable[[float], Await
     return search
 
 
-@dataclass(frozen=True)
+type Listed = tuple[LiveClients, tuple[str, ...]]  # what the gateways offer, and the tools that this gives
+
+
+@dataclass
 class Sources:
     """What this worker can read for anybody. The places bound the reads of one source at a time, over all tasks."""
 
@@ -76,7 +79,14 @@ class Sources:
     clients: LiveClients
     catalogue: tuple[str, ...]
     search: Search | None
+    listed: Callable[[], Awaitable[Listed]] | None = None
     _places: dict[str, asyncio.Semaphore] = field(default_factory=dict)
+
+    async def complete(self) -> None:
+        """Ask the gateways again while a tool that the operator listed is missing: one that starts beside this process answers later."""
+        wanted = self.settings.tool_research_tool_names() if self.settings.tool_research_enabled else ()
+        if self.listed and not set(wanted) <= set(self.catalogue):
+            self.clients, self.catalogue = await self.listed()
 
     def place(self, source: str) -> asyncio.Semaphore:
         return self._places.setdefault(source, asyncio.Semaphore(max(1, SOURCES[source].in_flight(self.settings))))

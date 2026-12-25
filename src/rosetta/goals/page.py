@@ -6,8 +6,8 @@ stands first.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -120,7 +120,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = F
     elif state == "passed" and proposal:
         _result(out, rows, proposal, told)
     if state in ("doubts", "not_finished", "paused", "stopped"):
-        _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told)
+        _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told, tests=state != "doubts")
     _ways(out, code, state, rows, owns)
     return out
 
@@ -200,14 +200,14 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     out.block("model", told)
 
 
-def _so_far(out: Page, rows: Sequence[Row], proposal: Proposal | None, why: str, told: str) -> None:
+def _so_far(out: Page, rows: Sequence[Row], proposal: Proposal | None, why: str, told: str, tests: bool) -> None:
     if why or told:
         out.say(texts.LAST_WORDS)
         out.block("model", why)
         out.block("model", told)
     if proposal is None or not files(rows, proposal):
         return
-    if agreed(rows):
+    if tests and agreed(rows):
         out.say(texts.TESTS_NOW)
         out.block("form", "\n".join(_outcomes(rows, proposal)))
     out.say(texts.FILES_NOW)
@@ -244,10 +244,11 @@ def _writers(rows: Sequence[Row], proposal: Proposal) -> str:
 
 
 def _why(rows: Sequence[Row], case: Case, proposal: Proposal) -> str:
-    """What the newest run of an agreed test showed. The user sees it of a held-back test too."""
+    """What the newest run of an agreed test showed. The user sees of a held-back test what the model sees of a shown one."""
     ended = {body["id"]: body for body in of(rows, "ran")}
     run = next((ended[job["id"]] for job in reversed(of(rows, "job")) if job["test"] == case.test.name and job["id"] in ended), None)
-    return judged(case, Found.from_row(run), "It wrote", proposal.system)[1] if run else ""
+    seen = replace(case, test=replace(case.test, shown=True))
+    return judged(seen, Found.from_row(run), "It wrote", proposal.system)[1] if run else ""
 
 
 def _reads(rows: Sequence[Row]) -> list[str]:
@@ -280,7 +281,3 @@ def _ended(evidence: Evidence | None) -> str:
 
 def _names(cases: Collection[Case]) -> str:
     return ", ".join(case.test.name for case in cases)
-
-
-def as_json(out: Page) -> Mapping[str, Any]:
-    return {"parts": out.parts, "orders": out.orders, "task": out.task}
