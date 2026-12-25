@@ -2080,8 +2080,8 @@ To keep them, run
 after each `airgap:deploy`. The pod restarts, and a prompt that came due meanwhile runs at once.
 
 **Patch policy.** The maintainer brings in a new Open WebUI release about monthly
-([ADR-0007](adr/0007-open-webui-docs-front-end.md), P1). When a published High or Critical advisory for the
-running version has no fixed release after 14 days, switch the pages off as below until one is deployed.
+([ADR-0007](adr/0007-open-webui-docs-front-end.md), P1). When a published High or Critical advisory affects the
+running version and no qualified import has fixed it after 14 days, switch the pages off as below until one is deployed.
 
 **Rollback (K1).** `OPENWEBUI_ENABLED=false` and `airgap:deploy` remove the pages. The claim
 `rag-openwebui-data` stays, and nothing purges it meanwhile. To retire the pages for good delete it:
