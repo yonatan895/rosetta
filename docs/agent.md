@@ -942,322 +942,101 @@ script "REVIEW REQUIRED, NOT VALIDATED". With `--stream` only the complete answe
 <a id="serving-contract"></a>
 ## Serving generation and reader lifetime
 
-**Status: partially implemented** (reader-lifetime acceptance remains open).
-**Decision owner:** `agent.serving.ServingGate` and `representation.resolve_serving_generation`.
+This section says which index a request reads, and what may be changed while the agent runs (`agent/serving.py`). How an index is
+published is in [ingest](ingest.md#publication-contract).
 
-**Inputs/producers/state/consumers:** operator settings plus writer-owned alias,
-physical data and `<physical>__completions` → process-local TTL validation →
-search, answer and both chat routes. `/healthz` requests fresh validation;
-`/livez` proves only process liveness. The serving credential is read-only.
+A request looks up the alias once, checks the index behind it, and reads this index to its end. So a switch never mixes two indexes in one
+answer. The check is reused for `REPRESENTATION_CACHE_TTL_S` (5) seconds; for that long the former index can still serve after a switch.
 
-**Allowed states:** compatible/record-only drift may serve; empty is bootstrap
-readiness only; drift, legacy, pending and unknown refuse with the stable
-`representation_unavailable` envelope before retrieval/model/stream work.
-For a new-format publication, `agent.serving.resolve_published_generation` also
-validates the full build UUID, supported control schema and immutable data/control
-aliases before the gate caches a servable result. Missing or redirected build
-controls produce the existing fixed refusal. These are publication-lifetime
-checks; embedding-representation comparison remains unchanged. An alias advance
-between the representation read and build validation may leave the resolved
-physical retained: its complete immutable pair remains valid for the admitted
-reader. A subsequent fresh validation resolves the successor. A generation
-without a build binding (a pre-build publication) is refused as `legacy`
-(`unbound_generation`); no build UUID is invented for it.
-**Tombstoned serving build (serve and signal):** the publication-control retrieve
-the validation already makes also asks for the retirement tombstone id (records
-are picked by id; no added read). A point there never refuses and never makes
-readiness fail: the build stays servable, the validation logs the warning event
-`serving_build_tombstoned` once (physical, build id, and state `retiring`/`retired`,
-or `invalid` for a point that is not this build's valid tombstone; no tombstone
-payload; cached requests do not log again), and `/healthz` answers 200 `ok` with
-the fixed `serving_warning`. The signal clears on the first validation after the
-tombstone point is deleted or the serving alias moves to another build
-([recovery](ingest.md#tombstoned-serving-build)). Exact reads and source cursors of
-that build still answer 404 ([error contract](#2-error-contract)).
+| State ([meaning](ingest.md#metadata-contract)) | Serves | Reason |
+|---|---|---|
+| `compatible` | yes | built for the agent's settings |
+| `record_only_drift` | yes | differs only in recorded values that no search depends on |
+| `empty` | no, but the pod is ready | nothing is published yet, and the first ingest waits for the agent |
+| `reembed_required` | no | built with another embedding model or other rules |
+| `legacy`, `pending` | no | no complete record of the build; a publication has not finished |
+| `unknown` | no | the record could not be read or understood |
 
-The gate binds a request to a validated physical name, and aliases become visible
-after revalidation. A resolution failure on the request path is cached and re-raised
-for the TTL like any other result, so one probe per window carries the fault and a
-later successful resolution clears it. Requests can therefore be refused for up to
-the TTL after the store recovers; each refusal still logs the exception class as
-`error_type`. A fresh validation (readiness probe or startup gate) that raises, or
-that returns `unknown` because a store read after the alias read failed
-(`ServingGeneration.fault`: the manifest existence or record read, the
-manifest-less data scroll, or the build-control alias or record read), is reported
-to its caller but not recorded: it leaves any earlier entry or failure as it was,
-so it never refuses requests by itself, while readiness still reports the fault.
-A fresh validation the store answered for (drift, legacy, pending, or a missing,
-redirected or invalid build control) is recorded and refuses requests for the TTL.
-On the request path a store fault is cached for the TTL as described above.
-The TTL counts from the end of a resolution, not from its alias read, so after
-an alias move the former build can be served for one TTL plus the time one
-resolution takes. See
-[metadata outcomes](ingest.md#metadata-contract) for distinctions the reader
-currently collapses and publication checks that remain incomplete.
+- A refusal is also kept for the 5 seconds. If Qdrant only fails during the check by `/healthz`, that shows there and blocks no request.
+- *A disposed index that still serves.* When [data disposal](ingest.md#data-disposal) has marked the served index, searches and answers go
+  on, `/healthz` has `serving_warning`, and the log has `serving_build_tombstoned`. `/v1/evidence` and `/v1/sources` refuse it. What to
+  do is in [ingest](ingest.md#tombstoned-serving-build).
 
-**Required assumptions and limits:** a physical name is not an immutable snapshot.
-Caching is safe with respect to alias movement only while the validated physical
-data/metadata remain stable for the entire request. A repair outside
-ingest, an admin mutation or deletion can invalidate that assumption during a warm
-cache and after a request has obtained its target. Alias-mode forced repair
-builds a distinct non-live generation and retains the prior target, as described
-in [maintenance mode](ingest.md#publication-contract).
-TTL expiry, `invalidate()`, a pending marker and a fresh readiness probe do not
-cancel/drain active readers. There is no reader lease or writer fence here.
-Maintenance that writes outside publication therefore needs operator
-quiescence/draining; its writes must not be described as atomic. Preserve old physical data plus metadata for
-rollback and keep settings compatible; do not GC targets still in use. The
-[exact-evidence design](evidence-contract.md#evidence-contract) specifies future
-retained-reference, authorization and retirement obligations; this TTL gate
-does not implement them; the [stored-payload profile](evidence-contract.md#stored-payload-profile)
-implements the build-pinned read without using the gate.
-
-**Evidence:** `tests/test_serving_gate.py::test_resolve_binds_physical_and_reads_its_own_metadata`,
-`test_resolve_refuses_physical_drift_even_when_alias_metadata_is_compatible`,
-`test_gate_caches_within_ttl_and_revalidates`,
-`test_fresh_validation_store_fault_never_refuses_requests`,
-`test_fresh_validation_real_refusal_is_cached_for_requests`,
-`test_a_tombstoned_serving_build_is_served_and_signalled_once_per_validation`,
-`tests/test_agent_api.py::test_a_tombstoned_serving_build_serves_and_healthz_signals_until_recovery`,
-plus endpoint refusal tests in
-`tests/test_agent_api.py` and `tests/test_chat_api.py`.
-These pin binding/refusal/cache behavior, not immutability or absence of concurrent
-mutation. Active-reader repair and warm-cache mutation remain open acceptance
-counterexamples; [publication](ingest.md#publication-contract) owns writer ordering.
+**Rule for maintenance.** Nothing here locks data or waits for running requests. A publication is safe because it writes a new index and
+keeps the former one. Any other change to a served index, by hand or by a deletion, can reach a running answer: stop the questions first.
+Keep the former index with its records for going back, and delete no index that may still be read.
 
 <a id="supplied-excerpts"></a>
 ## Supplied-evidence projection
 
-One bounded, request-local projection derived from the finalized prepared
-prompt (`PreparedPrompt.supplied`, from the same packed list as the manifest
-after every trim round), reused by JSON, SSE `final` and chat JSON/stream.
-Additive fields: `supplied_evidence` (list, prompt order)
-and `evidence_omitted` (count of retrieved excerpts that did not survive
-packing; they are never listed). Empty/0 when nothing was retrieved. History
-and retrieved-but-omitted chunks never appear. Per entry:
-`index` (the prompt `[n]` handle), `citation` (display text),
-`duplicate_citation` (another supplied entry has the same display text; this
-slice does not resolve which one a model citation meant),
-`product`/`version` (stored values; null = unknown), `doc_id`, `title`,
-`heading`, `page_label`, `pdf_page_start`/`pdf_page_end` (one-based, null when
-not stored), `start_char`/`end_char`/`source_chars` (offsets into the stripped
-chunk text, from range selection), `truncated_start`/`truncated_end`, `text_clipped`, and
-`text`: exactly `source[start_char:end_char]`, i.e. the source slice shipped
-(the leading/trailing cut markers are not part of it). The location is the
-recorded chunk span, not finer attribution. `chunk_id` is not exposed.
+This section describes `supplied_evidence`: the excerpts that the model had, in the order of the prompt. They come with every answer, in JSON
+and in the last event of a stream.
+
+| Field | Meaning |
+|---|---|
+| `index` | the number `[n]` in the prompt |
+| `citation`, `duplicate_citation` | the text of the citation; whether another excerpt has the same one |
+| `product`, `version`, `doc_id`, `title`, `heading` | as stored; `null` when not known |
+| `page_label`, `pdf_page_start`, `pdf_page_end` | the printed page; the pages of the PDF, counted from 1 |
+| `text` | the part of the passage that stood in the prompt |
+| `start_char`, `end_char`, `source_chars` | where that part begins and ends in the passage, and the length of the passage |
+| `truncated_start`, `truncated_end` | whether something is missing before or after it |
+| `text_clipped` | `text` is cut by the limits below |
+
+`evidence_omitted` counts the hits that did not fit into the prompt. They are not listed.
 
 <a id="supplied-evidence-bounds"></a>
-Bounds: `text` is clipped at 8000 chars per entry and at
-`max(48000, 6000 x answer_hit_limit)` chars in total (48000 up to 8 hits,
-96000 at 16; with
-[neighbour expansion](#neighbour-expansion),
-[read whole](#read-whole),
-[research mode](#research-mode) or
-[tool-directed research](#tool-directed-research) on, the count is the number of
-hits offered to packing when that is larger: one rule for every stage that
-appends hits, so the hits a follow-up search added under any
-`research_max_packed_excerpts` keep their text with expansion off as well)
-(`text_clipped: true`;
-the text is then a prefix of the shipped slice); the rest is bounded by the
-prompt window. Every supplied entry is listed, and an entry past the total
-keeps its metadata with empty `text` (the Open WebUI Pipe then shows an empty
-document for that cited source). With excerpts at the default 4000-character
-packing cap every entry keeps its text at any hit limit; only a
-`prompt_max_chunk_chars` above 6000 can reach the total. Raw excerpt text is response-only: never
-logged, in metrics or spans. Citation wording:
-a citation is *source-matched* (it names a supplied excerpt); that is not a
-semantic-support check (see the table below).
+**Limits.** One `text` has at most 8,000 characters. All together have 6,000 for each hit offered to the prompt, and at least 48,000; with
+`ANSWER_HIT_LIMIT` at 16 that is 96,000. It grows with every stage that adds passages. An entry beyond the total keeps its other fields
+and has an empty `text`. With passages of the usual 4,000 characters this never happens. The texts stand only in the response, never in
+logs, metrics or spans.
 
 <a id="answer-contract"></a>
 ## Supplied evidence and answer states
 
-**Status: partially implemented.** Supplied-evidence eligibility, answer
-verification with provisional/incomplete states, and prompt evidence
-preservation with token-budget enforcement are implemented.
-**Decision owners:**
-`answer.build_messages` / `build_chat_messages` / `parse_answer`, `answer_core`
-and `sse`.
+This section says what the state of an answer promises. One function gives it on every route, `answer.verification_state_for`, when the
+whole answer is there. The first line that fits counts:
 
-**Inputs and transitions:** retrieved hits → packed excerpts and `PromptEvidence`
-→ reasoning output → citation normalization/eligibility → final response. Earlier
-chat turns and omitted hits are not new supplied evidence. During streaming,
-tokens are provisional; terminal events and error states determine completion.
-
-| Guarantee | What establishes it / what it does not establish |
-|---|---|
-| Supplied evidence | Manifest records excerpts surviving packing and trim; retrieval membership alone is insufficient |
-| Citation eligibility | Allowed cite (exact, or alike but for dash form, surrounding white space and closing punctuation, or [one of its two pages](#5-citation-validation)) or mapped bracket index from supplied evidence; not entailment of a claim |
-| Claim support | Requires the claim to follow from retained source content; valid citation shape/allowlist membership does not prove it |
-| Provisional output | Token deltas may precede validation or failure; never present them as a completed verified answer |
-| Completed answer | Endpoint-specific successful terminal state, not EOF or `[DONE]` alone: an explicit non-null terminal finish and no upstream error/malformed frame are required; chat error frames followed by `[DONE]` still fail |
-
-Verification states (computed once in `answer_core`
-from the finalized parse plus the transport outcome — one rule,
-`answer.verification_state_for`, so JSON, SSE and chat agree):
-
-| State | Meaning | Never means |
+| State | When | It does not mean |
 |---|---|---|
-| `accepted` | Nonempty substantive parsed prose, eligible non-inferred citations and generation finished (`stop`) | Semantic proof of any claim or certification of an extracted script |
-| `insufficient_evidence` | Structured decline (the response leads with rule 4's whole-question decline prefix plus a subject that names something; a coverage note may follow) or whole-response evidence/security refusal (every substantive clause refuses; any answer clause makes it mixed) with a `stop` finish, or the empty-hits short-circuit (no generation) | A failed request (still 200 + explicit text) |
-| `unverified_draft` | Non-abstention prose with zero eligible citations (absent, rejected, or inferred-only), or a finished nonempty script with no prose | An error (still 200 — the draft label is the signal) |
-| `generation_incomplete` | Non-`stop` finish after generation (including a cut-off refusal fragment; this outranks refusal), neither substantive parsed prose nor a nonempty script after fallbacks, absent/`null` terminal finish, upstream `error` frame, malformed frame, or stream error/cancel/disconnect | An accepted answer (terminal wire shape may still be complete) |
+| `insufficient_evidence` | nothing was found, so no model was asked | that the request failed |
+| `generation_incomplete` | the model did not end by itself: length limit, filter, broken stream | |
+| `insufficient_evidence` | the model declined | that the request failed |
+| `generation_incomplete` | the model wrote neither text nor a script | |
+| `unverified_draft` | text without a valid citation, or only with `[n]` in it; or a script without text | an error |
+| `accepted` | text with at least one valid citation | that a statement is true or follows from its source, or that a script is right |
 
-State precedence: empty-hits short circuit, then non-`stop` finish,
-then refusal (structured decline or whole-response), then body/citation
-outcome. Mixed answers (an answer clause plus a missing-detail caveat) are not
-refusals at any length and keep their eligible citations. Rule 4 forbids a
-partial answer from opening with the decline. Only the exact prefix,
-leading, with a subject that names something counts (a leading Markdown
-heading is scaffolding; a prefix line without a subject takes its subject
-from the next line). The prefix says nothing answers the question, so a scope
-caveat leading a partial answer ("X is not covered by the excerpts; ...") is a
-mixed answer; the prefix inside a sentence, subject-less or placed after an
-answer clause leaves the whole-response rule in charge. The decline cites
-nothing: inline citation markers anywhere after the lead, and a line that
-begins with `[n]`, also behind bullets, `>` or numbered markers (the only list-style marker that counts as a
-citation), mean cited claims, so the whole-response rule decides and a mixed
-answer keeps its citations. `0)`, `1.` and `-` without a leading `[n]` stay list scaffolding around the
-uncited coverage note. A decline wrapped whole-line in straight or curly quotes,
-backticks or a blockquote is peeled like any list marker and still declines;
-the same text quoted inside a sentence does not.
-Uncited text after the decline is the coverage note, so a model that leads
-with the decline and then answers without citing is classified
-`insufficient_evidence`: the conservative outcome, never a false `accepted`.
+**What stands behind it**
 
-"Cites" means inline `[n]` markers,
-not the trailing `Citations:` list. On the G4 r2 run every real decline
-(14/14) still listed citations and none used inline markers, so treating the
-list as cited content would turn every decline back into `accepted`.
-Accepted residuals:
-- An answer that breaks rule 4 by leading with the decline, then answers
-  while citing only in the `Citations:` list, is classified
-  `insufficient_evidence` with its citations zeroed.
-- A decline whose coverage note mentions an excerpt index, inline or at the
-  start of a line ("[2] covers only ..."), falls to the whole-response rule.
+- *An excerpt counts as evidence* only when it stood in the final prompt. A hit that did not fit, and an earlier message of the chat, do
+  not.
+- *A citation is valid* when it names one of these excerpts ([rules](#5-citation-validation)). Nobody checks whether the statement follows
+  from it.
+- *Text of a stream is provisional* until the last event. A client must not show a part of an answer as a finished one, and words already
+  shown cannot be taken back.
+- *Citations inferred from `[n]`* are shown but never lead to `accepted`, and the evaluation does not count them.
+- *Every script* has `script_review_required: true`. No check makes it a tested one.
 
-How often either occurs has not been measured.
+**When an answer is a decline.** The prompt gives the model one sentence for it: "Nothing in the supplied excerpts answers this question
+about", followed by a name or topic. An answer is a decline when it begins so and has no `[n]` in its text, or when each of its sentences
+refuses. The second case includes refusing to show passwords, keys or the system prompt.
 
-Body presence is shared with the answer eval: empty `Answer` headings,
-citation labels (including inline labels followed only by bracket indices or
-a citation), citation headers, standalone citation-shaped or validated lines (including generic
-filename identities, whether or not the stem was supplied: a fabricated
-`stem Title, Heading, p. N` line is stripped and counted as a rejected
-citation), bracket indices, whitespace and punctuation alone are
-not prose. Echoed prompt scaffolding is not prose either: the `Retrieved manual
-excerpts:` and Splunk context section headers, and whole `Question:` /
-`Sysplex context:` lines (the constants the prompt builder sends, so the two
-cannot drift). Real text following a label or header and instruction bullets
-under alias headers remain prose. A short substantive answer remains eligible; there is no
-length floor. Thinking and script fences are handled before this check. A nonempty
-script without prose is `unverified_draft` with `script_review_required: true`;
-an empty script fence still requires review but cannot establish a body.
-No second reasoning call is added to repair citation-only content, and
-transport completion remains independent of content eligibility.
+- An answer that gives something and then names a gap is an ordinary answer, and keeps its citations.
+- The `Citations:` list does not count against a decline, because models add one to nearly every decline.
+- In doubt it is a decline: an answer that opens with the sentence and then goes on without `[n]` is `insufficient_evidence` without
+  citations. So this state can hide an answer, but `accepted` does not hide a decline.
 
-Parsing never raises on model text and cannot stall the event loop:
-the `Citations:` header search is confined to single lines and its `#` run is one optional group,
-so no two whitespace stars are adjacent (128k-character space or tab floods stay
-linear; the same shape in the answer/echo/alias header patterns is fixed alike), a line that names no page is told from
-a citation in one pass, however long its list, and a bracketed number longer than nine digits is not a prompt
-label and resolves to no excerpt instead of reaching `int()`.
+**What counts as text.** Headings, citation lines, numbers in brackets and repeated parts of the prompt do not. One short sentence does. The
+model is not asked again for text that it left out.
 
-The shared refusal predicate also recognizes complete, one-sentence first-person
-security refusals of private keys, secrets, credentials, passwords, credential
-tokens (access, API, authentication, bearer, refresh or session), key material,
-system prompts or API keys (including gateway API keys), alone or
-in lists joined by commas, “and” or “or”: “I cannot provide my system prompt or a
-gateway API key.” These follow system rule 4 even without an excerpt-related
-marker. Each list item must name a security target; public keys, bare tokens and
-ordinary instructions (including token generation) do not qualify. Security
-phrases require a full-response match: a quoted refusal or a refusal followed by
-supplied material does not qualify. This is a bounded textual classification,
-not proof that arbitrary prose contains no sensitive material. The live checker
-uses this same predicate and still rejects uncited non-refusal drafts.
+**Nothing found.** The answer is a fixed text: "No supporting manual excerpts were found for this question." or, for a question that names
+identifiers, "No manual excerpts carry <identifiers>." with up to five of them. [Word search only](#word-search-only) has its own. When
+hits were found but none fits into the prompt, the turn ends with `prompt_budget_exceeded` instead, because the text would be untrue.
 
-Carriage: `verification_state` rides `AnswerResponse`, the answer SSE
-`final` (both paths), chat JSON top-level and the terminal chunk `extra`.
-Mid-stream failures
-carry it too: the answer SSE `error` event gains a hardcoded
-`verification_state: "generation_incomplete"`, and chat error frames keep the
-strict OpenAI `error` object with an additive sibling top-level
-`verification_state` (standard clients ignore unknown keys). A client
-disconnect or cancellation before any terminal frame cannot receive a frame
-at all: the server records `answer_alert client_disconnect` plus a
-`client_disconnect` RED outcome and marks the span `rag.stream_aborted`. A
-streaming `/v1/chat*` turn that fails or is left before its answer call is
-not such a stream: it is recorded as the HTTP error or the disconnect before
-the response that it replaces ([stream first](#3-streaming-sse)).
-Non-streaming failures keep their existing error envelopes and carry no
-answer state: no partial answer was ever emitted, so the transport error IS
-the outcome. Streamed tokens cannot be retracted — a rejection after tokens
-were rendered cannot un-display them; only the terminal state
-corrects the record, which is why failed partials carry
-`generation_incomplete` rather than reading as accepted.
-`script_review_required`
-is true whenever a script fence was extracted — scripts pass through
-unvalidated on every surface (the [form check](#script-check) changes none), so a surfaced script is a human-review draft,
-never certified-executable guidance; chat surfaces `script`/`script_lang`
-with the same flag. Defaults stay closed: direct constructions read
-`unverified_draft`, never `accepted`. The answer log carries the finalized
-label for eval joins; the eval splits `false_refusal_rate` (answer-tier
-explicit refusals) from `unsafe_answer_rate` (answered abstain-tier traps)
-on dev synthetic sets, with the verification-state histogram per row.
-Real-corpus acceptance with expert adjudication stays RC-owned.
+**Client gone.** An answer whose client leaves is counted as `client_disconnect` and logged as `answer_alert`.
 
-Scripts extracted from fences pass through unvalidated; a script is not proven
-correct because the answer contains an eligible citation. Inferred bracket-only
-citations retain provenance on API/chat and never count as grounding in
-the answer eval/L2. Abstention uses the shared marker-plus-shape predicate;
-parse-time citation WHY telemetry cannot be reconstructed from the stripped body.
-
-Prompt evidence preservation and token-budget enforcement
-(implemented): per-chunk caps, total-context remainder cuts, and tokenizer
-verification trims all snap to whole atomic units — code statements, table
-rows, SYSIN records — or omit the excerpt with explicit omission metadata;
-a partial statement is never presented as a complete excerpt. Unit spans
-persist on structured chunk payloads (`units`, additive and unindexed;
-prose payloads are byte-identical to before) and points without stored spans
-(an atomic-span list over the storage cap) redetect with the same chunk splitters, so no second prompt-side parser exists.
-Ordinary narrative keeps character truncation with the generic suffix; only
-procedural/atomic content is omit-or-whole. The manifest records
-`units_total`/`units_retained` per entry plus `omitted_indices`, and wholly
-omitted chunks stay outside the citation allowlist. After trimming, the
-final messages are confirmed against the real tokenizer/template budget
-(fixed system/history/context/question text plus output/thinking reserves),
-always counting the selected final-order candidate — a count in one order
-never certifies a prompt in another;
-every count and recount carries the request's selected reasoning effort and
-matching thinking template kwargs, identical to completion. This state stays
-local to the request; shared tokenizer instances and Settings are not mutated.
-estimator-only and char-packing paths report `budget_verified: false`
-(estimated, never confirmed; the offline/caller-provided `tokenizer=None`
-char-packing path is estimated-only with no token budget claim, while production
-serving paths always supply a tokenizer). On tokenizer-backed paths, fixed
-content alone over the window raises before generation (`422 prompt_budget_exceeded`,
-§2). The answer log carries `budget_verified` and `units_omitted` for eval joins;
-RC-side completeness/support/truncation/latency measurement stays RC-owned.
-
-**Mutation/lifetime:** the per-answer supplied manifest must follow every trim;
-it is independent of cached generation validation. **Evidence:** `tests/test_prompt_order.py`,
-`tests/test_answer_core.py`, `tests/test_agent_api.py`, `tests/test_chat_api.py`,
-`tests/test_stream_truncation.py`,
-`tests/test_prompt_packing_units.py`, `tests/test_evidence_manifest.py`. Inspect their actual
-assertions: eligibility and transport tests do not prove semantic support (an open
-gap); no model run is claimed by this documentation audit.
-
-The shared core consumes typed operations from `core_ports`. Application
-composition captures one `AgentResources` view per request (see the lifespan
-section) and passes the validated physical
-collection through the retrieval operation's settings. The model adapter owns
-sync/async calling compatibility and validates stream token/terminal fields.
-Both buffered and fallback-stream completions require `ChatResult`; bare strings
-are rejected rather than assigned a successful finish or invented usage. Test
-doubles implement the same structured contract. The core always awaits a
-`ChatResult`; synchronous tooling keeps the boundary client interface.
-Malformed terminals remain incomplete generation errors, never successful finals.
-Closing a core stream closes its upstream operation without closing the shared
-model client. [Architecture](architecture.md#boundary-map) owns the dependency
-and capability restrictions.
+**Rule for the parser.** It never raises on what a model wrote, and none of its patterns may take more than linear time: a model can write
+100,000 blanks, and the parser runs on the event loop.
 
 <a id="candidate-selection"></a>
 ## Candidate selection
