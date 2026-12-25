@@ -1,8 +1,9 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """The tools of tool research by name, each with the source whose permission, limits and slots it
 uses (ADR-0017 D3). A new name is a new decision record. What the agent knows of each stands in
-agent/tools.py. Standard library only, Python 3.9 and nothing of the package, so that a script of
-the bastion can load this file by its path.
+agent/tools.py. Standard library only, Python 3.9 and nothing of the package: the bastion loads this
+file by its path (scripts/airgap/tunables.py), and `operator_keys.py --write` writes the names from it
+into the chart, its schema, common.sh and airgap.env.example.
 """
 
 from __future__ import annotations
@@ -24,8 +25,14 @@ SOURCES: Mapping[str, str] = MappingProxyType({
     "dataset_lines": "zos",
 })
 JOB_TOOLS = ("job_status", "jes_spool_read")
-# As the refusals name them: the tools that read data sets, then those that read jobs.
-ZOS_TOOLS = tuple(sorted((tool for tool, source in SOURCES.items() if source == "zos"), key=JOB_TOOLS.__contains__))
+
+
+def of(source: str) -> tuple[str, ...]:
+    """The source's tools as the refusals name them: those of z/OS that read data sets before those that read jobs."""
+    return tuple(sorted((tool for tool, its in SOURCES.items() if its == source), key=JOB_TOOLS.__contains__))
+
+
+ZOS_TOOLS = of("zos")
 
 
 def listed(names: Iterable[str], word: str = "and") -> str:

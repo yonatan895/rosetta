@@ -128,8 +128,12 @@ def copy_rule_modules(tree: Path) -> None:
 # settings. A checkout has all of them; a test that builds only a part of one takes them from here.
 MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
                       "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py",
-                      "src/rosetta/levels.py", "src/rosetta/limits.py",
+                      "src/rosetta/levels.py", "src/rosetta/limits.py", "src/rosetta/tool_names.py",
                       "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py")
+# What `operator_keys.py --check` compares with the registry; `--write` rewrites the generated parts.
+CHECKED_FILES = ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example", "tests/fixtures/extension-surface.json",
+                 "charts/rosetta/values.schema.json", "charts/rosetta/templates/_helpers.tpl", "scripts/airgap/models.schema.json",
+                 "models.yaml.example", "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md")
 
 
 def copy_repo_files(tree: Path, *paths: str) -> None:
