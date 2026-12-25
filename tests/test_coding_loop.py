@@ -12,7 +12,6 @@ import random
 import re
 import signal
 import sqlite3
-import sys
 import types
 from dataclasses import replace
 from pathlib import Path
@@ -38,7 +37,7 @@ from rosetta.coding_loop.evidence import (
 )
 from rosetta.coding_loop.frame import Frame
 from rosetta.coding_loop.language import Language
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import Loop
 from rosetta.coding_loop.marks import DataSetMarks, SpoolMarks
@@ -1325,9 +1324,9 @@ def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos)
 
 @pytest.fixture
 def made(monkeypatch):
-    """MADE is a language of the table, with its module."""
+    """MADE is a language of both tables."""
     monkeypatch.setitem(LANGUAGES, "made", ("data_sets", "spool"))
-    monkeypatch.setitem(sys.modules, "rosetta.coding_loop.languages.made", types.SimpleNamespace(LANGUAGE=MADE))
+    monkeypatch.setitem(KNOWN, "made", MADE)
 
 
 # How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
@@ -1425,6 +1424,7 @@ def test_the_steps_of_a_language_that_do_not_fit_are_an_error_at_the_start(tmp_p
 
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
     """What a language needs stands in its record, so that a correction of the loop or of the frame is right for all."""
+    assert KNOWN.keys() == LANGUAGES.keys()
     loop = Path(loops.__file__).parent
     named = re.compile(rf"(?<![\w.])(?:{'|'.join(LANGUAGES)})\b", re.IGNORECASE)
     for path in (*sorted(loop.glob("*.py")), loop.parent / "agent" / "program_orders.py"):
