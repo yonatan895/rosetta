@@ -374,6 +374,12 @@ the question after the excerpts; `chat_first` is described [below](#chat-first).
 - Only the excerpts left in the final prompt may be [cited](#5-citation-validation). Earlier answers of a chat are
   conversation, not evidence. The example citation in the closing instruction is an invented one.
 
+<a id="listing-titles"></a>
+**A page break inside a listing** (proposed 2026-12-25). Manuals print the chapter's title, often with the topic's, at the foot
+of a page. The stored text keeps both, so a program that runs over a page break holds them, and a model copies what it is shown.
+Between lines of code the model is therefore not shown the title of the passage's chapter, nor the topic's title beside it. A
+topic's title alone stays, because it can be a statement. Stored text, search, citations and positions do not change.
+
 **The budget.** A prompt may take `LLM_MAX_MODEL_LEN` less `LLM_RESERVED_OUTPUT_TOKENS`, less the thinking reserve for the
 question's [complexity](#query-complexity), less 128 tokens. A larger reserve therefore leaves less room for excerpts and chat.
 
