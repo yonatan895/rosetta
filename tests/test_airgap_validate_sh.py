@@ -3158,7 +3158,8 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     # it; the others are what validate prints and the names and switch value the shell reads itself.
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
      ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
-      "member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); tool names are not shown")),
+      "member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
+      "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); tool names are not shown")),
     ({"TOOL_RESEARCH_PIPE_SECRET": "zos-pipe"},
      ("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, ZOS_READ_PIPE_SECRET, "
       "ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the entry's secret has its own Secret, rotation and "

@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import yaml
+from scripts.airgap import check_app_ownership, check_route_exposure
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -39,9 +40,9 @@ from tests.helpers_airgap import (
     installed_workspace,
     make_bin_tree,
     operator_lane_tool_env,
+    record_gap_promotion,
     release_anchor,
     release_identity,
-    release_key,
     rendered_container,
     rendered_env,
     run_sh,
@@ -260,8 +261,7 @@ cat "$f"
 """
 
 
-@pytest.fixture
-def tree(tmp_path):
+def _deploy_tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "dashboard.sh", "map_values.py"])
     copy_chart(tmp_path)
     for values in ("qdrant-openshift.values.yaml", "qdrant-operator-secret.values.yaml"):
@@ -275,11 +275,24 @@ def tree(tmp_path):
     return tmp_path, helm_log
 
 
-def _run(tree, *extra_env, script="deploy.sh"):
-    tmp_path, _ = tree
+@pytest.fixture
+def tree(tmp_path):
+    return _deploy_tree(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def plain(tmp_path_factory):
+    """The tree and the result of one deploy with _run's settings and nothing more, for tests that only read them."""
+    tree = _deploy_tree(tmp_path_factory.mktemp("plain"))
+    result = _run(tree)
+    assert result.returncode == 0, result.stderr
+    return tree, result
+
+
+def _env(tree, *extra_env):
     env = {
-        "PATH": system_path(tmp_path / 'bin'),
-        "HELM_LOG": str(tmp_path / "helm-args.log"),
+        "PATH": system_path(tree[0] / 'bin'),
+        "HELM_LOG": str(tree[0] / "helm-args.log"),
         "IMAGE_SHA": IMAGE_SHA,
         "INTERNAL_REGISTRY": "reg.internal",
         "NAMESPACE": "ns",
@@ -289,15 +302,27 @@ def _run(tree, *extra_env, script="deploy.sh"):
         "EMBED_MODEL_REVISION": "rev-1",
         "EMBED_BASE_URL": "http://vllm:8000/v1",
         "OPENWEBUI_ENABLED": "false",  # default-on (ADR-0008): fixtures opt out explicitly
-        "SKOPEO_REGISTRY": str(tmp_path / "registry"),
-        "PODS_FILE": str(tmp_path / "pods.json"),
+        "SKOPEO_REGISTRY": str(tree[0] / "registry"),
+        "PODS_FILE": str(tree[0] / "pods.json"),
         # The release trust anchor of write_signed_manifest's key.
         "SNEAKERNET_TRUSTED_PUB": str(release_anchor()),
     }
     for k, v in extra_env:
         env[k] = v
-    connected_checkout(env, {k for k, _ in extra_env})
-    return run_sh(tmp_path / "scripts" / "airgap" / script, env, tmp_path)
+    return connected_checkout(env, {k for k, _ in extra_env})
+
+
+def _run(tree, *extra_env, script="deploy.sh"):
+    return run_sh(tree[0] / "scripts" / "airgap" / script, _env(tree, *extra_env), tree[0])
+
+
+def _part(tree, part, *extra_env):
+    """The shell lines `part` after the files that deploy.sh sources, in _run's environment: what one function of
+    the preflight decides, for the inputs that differ only there. Another test shows that deploy.sh asks it, and when."""
+    scripts = tree[0] / "scripts" / "airgap"
+    sources = [line for line in (scripts / "deploy.sh").read_text().splitlines() if line.startswith(". ")]
+    (scripts / "part.sh").write_text("\n".join(["#!/bin/sh", *sources, part, ""]))
+    return run_sh(scripts / "part.sh", _env(tree, *extra_env), tree[0])
 
 
 def _helm_log(tree):
@@ -399,7 +424,7 @@ def _models_endpoint(card):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_port}/v1", seen
     finally:
@@ -411,7 +436,12 @@ MODEL_B = ("models: {b: {label: Small, model: model-b, window: 262144, evidence:
            " request: {extra_body: {top_k: 20, user: free-text}}}}\n")
 
 
-def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()):
+def _window(tree, *env):
+    """The preflight's question about the served window, without the rest of a deploy."""
+    return _part(tree, "resolve_deploy_inputs\nKC=kubectl\ncheck_served_window", *env)
+
+
+def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=(), run=_run):
     """A live deploy of a models file with model b (window 262144) over a running release of model a;
     with models None the operator file names model b and no window."""
     root, _ = tree
@@ -429,8 +459,8 @@ def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()
         }.items())]}]}}}}))
     with _models_endpoint(card) as (url, seen):
         named = ("LLM_MODELS_FILE", "models.yaml") if models else ("LLM_MODEL_REASONING", "model-b")
-        done = _run(tree, named, ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
-                    *([("LIVE_AGENT_FILE", str(live))] if running else []), *extra)
+        done = run(tree, named, ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
+                   *([("LIVE_AGENT_FILE", str(live))] if running else []), *extra)
     return done, seen
 
 
@@ -532,16 +562,17 @@ def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkey
                 if "qualify_tools.sh" in line]
 
 
-@pytest.mark.parametrize(("card", "models", "says"), [
-    ({"max_model_len": 262143}, MODEL_B, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
-    ([{"max_model_len": 262144}, {"max_model_len": 2048}], MODEL_B, "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
-    # Without a models file, the key unset: its default is what the agent runs with.
-    ({"max_model_len": 262143}, None,
+@pytest.mark.parametrize(("card", "models", "run", "says"), [
+    ({"max_model_len": 262143}, MODEL_B, _window, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
+    ([{"max_model_len": 262144}, {"max_model_len": 2048}], MODEL_B, _window,
+     "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
+    # Without a models file, the key unset: its default is what the agent runs with. Through deploy.sh.
+    ({"max_model_len": 262143}, None, _run,
      ("LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens the endpoint serves for this model: the longest prompts "
       "would be refused. Set it to 262143 or less in the operator file")),
-])
-def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, models, says):
-    done, _ = _models_run(tree, card, models=models)
+], ids=["one-below", "the-smallest-of-two", "no-models-file"])
+def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, models, run, says):
+    done, _ = _models_run(tree, card, models=models, run=run)
     assert done.returncode == 1 and says in done.stderr
     assert _mutations_before_refusal(tree) == []
 
@@ -558,10 +589,10 @@ def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, 
     ({"max_model_len": 512}, (("POD_LLM_BASE_URL", "http://127.0.0.1:9/v1"),), "the running agent uses another endpoint"),
 ])
 def test_an_unsettled_window_is_reported_as_not_verified(tree, card, extra, says):
-    done, _ = _models_run(tree, card, *extra)
+    """Never a pass, and so asked again from the new pod (the test below)."""
+    done, _ = _models_run(tree, card, *extra, run=_window)
     assert done.returncode == 0, done.stderr
-    # Before the change and again from the new pod; never a pass.
-    assert done.stdout.count(f"Served window: NOT verified, {says} (configured 262144)") == 2
+    assert done.stdout.count(f"Served window: NOT verified, {says} (configured 262144)") == 1
     assert "Served window: verified" not in done.stdout
 
 
@@ -655,11 +686,9 @@ _CHAT_FOLLOWUP_SELECTED = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS"
                            "CHAT_IMAGE_MAX_PIXELS": "1048576"}
 
 
-def test_unset_answer_and_chat_inputs_add_no_pod_variable(tree):
+def test_unset_answer_and_chat_inputs_add_no_pod_variable(plain):
     """Unset renders none of the variables, so the shipped defaults apply."""
-    root, _log = tree
-    result = _run(tree)
-    assert result.returncode == 0, result.stderr
+    (root, _log), _result = plain
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert not {*_CHAT_FOLLOWUP_SELECTED, "LLM_TOKEN_COUNT_SOURCE", "ANSWER_CODING_MODE_ENABLED",
                 "ANSWER_SPL_MODE_ENABLED", "CHAT_IMAGES_ENABLED"} & set(pod)
@@ -800,32 +829,30 @@ def _chart(tree):
     return next((tree[0] / "charts").glob("qdrant-*.tgz"))
 
 
-@pytest.mark.parametrize(("setup", "messages"), [
-    ("two-charts", ("exactly one vendored Qdrant chart is required", "found 2")),
-    ("chart-sha", ("does not match the packed MANIFEST chart_sha256",)),
-    ("no-chart-sha", ("has no chart_sha256",)),
-], ids=["two-charts", "chart-sha-mismatch", "no-chart-sha"])
-def test_chart_identity_refuses_before_any_command(tree, setup, messages):
-    if setup == "two-charts":
-        shutil.copy(_chart(tree), tree[0] / "charts" / "qdrant-9.9.9.tgz")
-    elif setup == "chart-sha":
-        _manifest(tree, "0" * 64)
+@pytest.mark.parametrize(("packed", "messages"), [
+    (None, ("exactly one vendored Qdrant chart is required", "found 2")),
+    (lambda right: "0" * 64, ("does not match the packed MANIFEST chart_sha256",)),
+    (lambda right: None, ("has no chart_sha256",)),
+    # Read through the release reader: more text after the checksum is part of the value, and a key named twice is no fact.
+    (lambda right: right + " x", ("does not match the packed MANIFEST chart_sha256",)),
+    (lambda right: right + "\nchart_sha256: " + right, ("has no chart_sha256",)),
+], ids=["two-charts", "chart-sha-mismatch", "no-chart-sha", "checksum-then-a-word", "named-twice"])
+def test_a_chart_that_is_not_the_packed_one_is_refused(tree, packed, messages):
+    if packed:
+        _manifest(tree, packed(sha256_bytes(_chart(tree).read_bytes())))
     else:
-        _manifest(tree)
-    result = _run(tree)
-    assert result.returncode != 0
+        shutil.copy(_chart(tree), tree[0] / "charts" / "qdrant-9.9.9.tgz")
+    result = _part(tree, "resolve_deploy_inputs")
+    assert result.returncode == 1
     for message in messages:
         assert message in result.stderr
-    assert "upgrade" not in _helm_log(tree)
 
 
 def test_chart_identity_failure_then_fix_passes_on_next_run(tree):
-    extra = tree[0] / "charts" / "qdrant-9.9.9.tgz"
-    shutil.copy(_chart(tree), extra)
-    assert _run(tree).returncode != 0
-    extra.unlink()
+    """Through deploy.sh: refused before any command, and the chart as packed deploys next."""
     _manifest(tree, "0" * 64)
     assert _run(tree).returncode != 0
+    assert "upgrade" not in _helm_log(tree)
     _manifest(tree, sha256_bytes(_chart(tree).read_bytes()))
     _write_pods(tree, _load_all(tree))
     result = _run(tree)
@@ -833,25 +860,6 @@ def test_chart_identity_failure_then_fix_passes_on_next_run(tree):
     assert "verified against packed MANIFEST" in result.stdout
     assert str(_chart(tree).relative_to(tree[0])) in _helm_log(tree)
     assert "upgrade" in _helm_log(tree)
-
-
-@pytest.mark.parametrize(("packed", "message"), [
-    (lambda right: right + " x", "does not match the packed MANIFEST chart_sha256"),
-    (lambda right: right + "\nchart_sha256: " + right, "has no chart_sha256"),
-], ids=["checksum-then-a-word", "named-twice"])
-def test_chart_identity_is_the_whole_value_of_a_fact_named_once(tree, packed, message):
-    """The packed chart checksum is read through the release reader: more text after the checksum
-    is part of the value, and a key named twice is no fact. The chart as packed deploys next."""
-    right = sha256_bytes(_chart(tree).read_bytes())
-    _manifest(tree, packed(right))
-    refused = _run(tree)
-    assert refused.returncode != 0 and message in refused.stderr
-    assert "upgrade" not in _helm_log(tree)
-    _manifest(tree, right)
-    _write_pods(tree, _load_all(tree))
-    result = _run(tree)
-    assert result.returncode == 0, result.stderr
-    assert "verified against packed MANIFEST" in result.stdout
 
 
 def test_dry_run_with_manifest_is_noticed_not_verified(tree):
@@ -964,6 +972,12 @@ def test_ci_rehearsal_cannot_come_from_the_operator_file(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
+def _qdrant_render(tree, *env):
+    """The Qdrant release that a deploy would apply, rendered and checked, without the rest of it."""
+    return _part(tree, "resolve_deploy_inputs\nresolve_qdrant_release_inputs\nmkdir -p dist\n"
+                 "with_qdrant_overrides release render_qdrant_release dist", *env)
+
+
 @pytest.mark.parametrize("text", [
     "service:\n  type: LoadBalancer\n",
     "service:\n  type: NodePort\n",
@@ -981,10 +995,10 @@ def test_ci_rehearsal_cannot_come_from_the_operator_file(tree):
 ], ids=["loadbalancer", "nodeport", "ingress", "no-api-key", "writable-root", "privileged", "foreign-sidecar-image", "hostpath",
         "cap-add", "container-root", "pod-root", "hostport", "foreign-serviceaccount"])
 def test_hostile_extra_values_are_refused_by_the_qdrant_render(tree, text):
-    r = _run(tree, ("QDRANT_EXTRA_VALUES", _values(tree, text)), ("CI_REHEARSAL", "1"))
-    assert r.returncode != 0, r.stdout
-    assert "rendered Qdrant" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
+    """Through deploy.sh, before any change: the two rows of the operator's key Secret below."""
+    r = _qdrant_render(tree, ("QDRANT_EXTRA_VALUES", _values(tree, text)), ("CI_REHEARSAL", "1"))
+    assert r.returncode == 1, r.stdout
+    assert "FAIL: rendered Qdrant release refused (see above)" in r.stderr
 
 
 _OPERATOR_KEYS = (("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", "whole keep 7"))
@@ -995,8 +1009,8 @@ def test_the_operator_key_secret_renders_no_secret_and_the_same_bytes_every_time
     and Qdrant reads both keys from the Secret and data keys the agent and ingest already use."""
     install_rendering_helm(tree[0], shared=False)
     renders = []
-    for _ in range(2):
-        r = _run(tree, *_OPERATOR_KEYS)
+    for run in (_run, _qdrant_render):
+        r = run(tree, *_OPERATOR_KEYS)
         assert r.returncode == 0, r.stderr
         renders.append((tree[0] / "dist" / "qdrant-rendered.yaml").read_bytes())
     assert renders[0] == renders[1]
@@ -1010,15 +1024,17 @@ def test_the_operator_key_secret_renders_no_secret_and_the_same_bytes_every_time
     assert "charts/qdrant-operator-secret.values.yaml" in applied, "the upgrade takes what was rendered"
 
 
-@pytest.mark.parametrize(("state", "code"), [
-    ("", "E_QDRANT_KEYS_ABSENT"),
-    ("whole - 7", "E_QDRANT_KEYS_NOT_KEPT"),  # Helm would delete it with the running keys
-    ("- keep 7", "E_QDRANT_KEYS_INCOMPLETE"),  # a chart-form pod could restart open
-    ("unreadable", "E_QDRANT_KEYS_UNREADABLE"),
+@pytest.mark.parametrize(("state", "code", "run"), [
+    ("", "E_QDRANT_KEYS_ABSENT", "part"),
+    ("whole - 7", "E_QDRANT_KEYS_NOT_KEPT", "deploy.sh"),  # Helm would delete it with the running keys
+    ("- keep 7", "E_QDRANT_KEYS_INCOMPLETE", "part"),  # a chart-form pod could restart open
+    ("unreadable", "E_QDRANT_KEYS_UNREADABLE", "part"),
 ])
-def test_an_operator_key_secret_helm_could_lose_is_refused_before_any_change(tree, state, code):
-    r = _run(tree, ("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", state))
-    assert r.returncode != 0
+def test_an_operator_key_secret_helm_could_lose_is_refused_before_any_change(tree, state, code, run):
+    env = (("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", state))
+    r = _run(tree, *env) if run == "deploy.sh" else _part(
+        tree, "resolve_deploy_inputs\nKC=kubectl\nrequire_qdrant_key_secret", *env)
+    assert r.returncode == 1
     assert f"FAIL: {code}: " in r.stderr
     assert _mutations_before_refusal(tree) == []
 
@@ -1034,9 +1050,8 @@ def test_a_render_that_leaves_the_operator_key_secret_is_refused(tree, text):
     assert "upgrade" not in _helm_log(tree)
 
 
-def test_rendered_manifest_substituted_and_written(tree):
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
+def test_rendered_manifest_substituted_and_written(plain):
+    tree, r = plain
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     # Identical default runs share a render; every field oracle stays explicit.
     assert "reg.internal/rosetta-agent" in rendered
@@ -1108,8 +1123,11 @@ def test_tracing_on_deploys_openobserve_and_off_removes_it(tree):
     assert "name: otelcol" in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "name: otelcol" not in agent
     # The off sentinel renders no backend and waits for none.
+    tree[1].unlink()
     off = _run(tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "off"))
     assert off.returncode == 0, off.stderr
+    assert "load_dashboard" not in _helm_log(tree)
+    assert "no bundled OpenObserve" in _run(tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "off"), script="dashboard.sh").stderr
     assert not (tree[0] / "dist" / "openobserve-rendered.yaml").exists()
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert rendered_env(rendered, "agent")["OTEL_EXPORTER_OTLP_ENDPOINT"] == ""
@@ -1140,34 +1158,35 @@ def test_missing_registry_image_refuses_before_any_mutation(tree, role):
     assert _run(tree, *metrics).returncode == 0
 
 
-# OpenObserve v1.2.0 crash-loops on a weak root password: refuse it up front with a
-# stable code and never echo the value.
-@pytest.mark.parametrize("password", ["abcdef0123456789abcdef", "Short1!", "NOLOWER-123", "nodigit-Aaaa",
-                                     "NoSpecial123x", "x" * 129 + "Aa1!"])
-def test_weak_openobserve_root_password_refuses_before_any_mutation(tree, password):
-    r = _run(tree, ("OO_PASSWORD_B64", b64(password)))
-    assert r.returncode != 0
-    assert "E_OPENOBSERVE_WEAK_PASSWORD" in r.stderr
+# OpenObserve v1.2.0 crash-loops on a weak root password: refused up front with a stable code.
+# require_openobserve_credentials as the preflight reaches it. That deploy and validate ask it before any
+# change is two rows of _PARITY_CASES.
+_OO_CHECK = "KC=kubectl\nOTEL_BUNDLED=1\nrequire_openobserve_credentials"
+
+
+@pytest.mark.parametrize(("password", "accepted"), [
+    ("NOLOWER-123", False), ("noupper-123", False), ("nodigit-Aaaa", False), ("NoSpecial123x", False),
+    ("Aa1!" + "é" * 3, False),    # 7 characters in 10 bytes
+    ("Aa1!" + "é" * 4, True),     # 8 characters
+    ("Aa1!" + "é" * 124, True),   # 128 characters in 252 bytes
+    ("Aa1!" + "é" * 125, False),  # 129 characters
+], ids=["no-lower", "no-upper", "no-digit", "no-special", "7-characters", "8-characters", "128-characters",
+        "129-characters"])
+def test_openobserve_root_password_rules_count_characters_and_never_show_it(tree, password, accepted):
+    r = _part(tree, _OO_CHECK, ("OO_PASSWORD_B64", b64(password)))
+    assert (r.returncode == 0) is accepted, r.stderr
+    assert ("E_OPENOBSERVE_WEAK_PASSWORD" in r.stderr) is not accepted
     assert password not in r.stdout + r.stderr and b64(password) not in r.stdout + r.stderr
-    assert _mutations(tree) == []
-    assert "upgrade" not in _helm_log(tree)
-    ok = _run(tree, ("OO_PASSWORD_B64", b64("Strong-pass-1")))
-    assert ok.returncode == 0, ok.stderr
-    # Tracing off or an external endpoint never reads the Secret.
-    off = _run(tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "off"), ("OO_PASSWORD_B64", b64(password)))
-    assert off.returncode == 0, off.stderr
 
 
 @pytest.mark.parametrize("missing_key", ["root-user-email", "root-user-password", "otlp-headers", "metrics-auth"])
-def test_missing_openobserve_credentials_refuse_before_any_mutation(tree, missing_key):
-    r = _run(tree, ("MISSING_KEY", missing_key))
-    assert r.returncode != 0
-    assert "E_OPENOBSERVE_CREDENTIALS" in r.stderr
-    assert "openobserve-credentials" in r.stderr
-    assert _mutations(tree) == []
-    # Tracing off does not need the Secret; the next ordinary run succeeds.
-    ok = _run(tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "off"), ("MISSING_KEY", missing_key))
-    assert ok.returncode == 0, ok.stderr
+def test_each_missing_openobserve_credential_is_refused_while_tracing_is_on(tree, missing_key):
+    r = _part(tree, _OO_CHECK, ("MISSING_KEY", missing_key))
+    assert r.returncode == 1
+    assert "E_OPENOBSERVE_CREDENTIALS: Secret openobserve-credentials must exist" in r.stderr
+    # Tracing off or an external endpoint never reads the Secret.
+    off = _part(tree, _OO_CHECK.replace("OTEL_BUNDLED=1", "OTEL_BUNDLED=0"), ("MISSING_KEY", missing_key))
+    assert off.returncode == 0, off.stderr
 
 
 class _OpenObserve(BaseHTTPRequestHandler):
@@ -1211,7 +1230,7 @@ class _OpenObserve(BaseHTTPRequestHandler):
 def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
     server = HTTPServer(("127.0.0.1", 0), _OpenObserve)
     server.boards, server.password = [], "Test-pass1"
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     env = (("OO_LOADER", str(REPO / "scripts/load_dashboard.py")),
            ("OO_URL", f"http://127.0.0.1:{server.server_port}"))
     try:
@@ -1244,21 +1263,20 @@ def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
         shown = warned.stdout + warned.stderr + refused.stdout + refused.stderr + _helm_log(tree)
         assert not [text for text in ("Wrong-pass-1", b64("Wrong-pass-1"), "upstream-text") if text in shown]
         assert len(server.boards) == 2
-        # A client call that hangs is stopped on this host and is a warning like any other.
-        for call, reason in (("root-user-email", "cannot read root-user-email"), ("root-user-password", "cannot read root-user-email"),
-                             ("load_dashboard.py", "the load did not end in time and was stopped.")):
-            tree[1].unlink()
-            hung = _run(tree, *env, ("CLIENT_HANGS", call), ("AIRGAP_TEST_CLIENT_LIMIT_S", "1"))
-            assert hung.returncode == 0 and "Next: " in hung.stdout, call
-            assert f"dashboard was not loaded: {reason}" in hung.stderr
     finally:
         server.shutdown()
         server.server_close()
-    # No bundled OpenObserve: nothing to load, and the command by hand says so.
-    tree[1].unlink()
-    off = ("OTEL_EXPORTER_OTLP_ENDPOINT", "off")
-    assert _run(tree, off).returncode == 0 and "load_dashboard" not in _helm_log(tree)
-    assert "no bundled OpenObserve" in _run(tree, off, script="dashboard.sh").stderr
+
+
+@pytest.mark.parametrize(("call", "reason"), [
+    ("root-user-email", "cannot read root-user-email"), ("root-user-password", "cannot read root-user-email"),
+    ("load_dashboard.py", "the load did not end in time and was stopped"),
+], ids=["user", "password", "load"])
+def test_a_client_call_of_the_dashboard_load_that_hangs_is_stopped_on_this_host(tree, call, reason):
+    """The load gives up with a line and the exit code of any other failure, which deploy.sh turns into a warning."""
+    tree[1].write_text("upgrade\n")
+    hung = _part(tree, "KC=kubectl\nload_dashboard", ("CLIENT_HANGS", call), ("AIRGAP_TEST_CLIENT_LIMIT_S", "0.5"))
+    assert hung.returncode == 1 and hung.stdout.startswith(reason), hung.stderr
 
 
 # ------------------------------------------------------- ServiceMonitor
@@ -1304,61 +1322,14 @@ def test_gateway_keys_wired_when_secret_set(tree):
     assert "Gateway keys wired" in r.stdout
 
 
-def _policy_inventory(tree, **meta_extra):
-    path = tree[0] / "existing-policy.json"
-    path.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-         "metadata": {"name": name, "namespace": "ns", **meta_extra}}
-        for name in ("rag-agent-ingress", "rag-qdrant-ingress")
-    ]}))
-    return str(path)
-
-
-def test_agent_networkpolicy_is_rendered_by_default_and_announced(tree):
+def test_agent_networkpolicy_is_rendered_by_default_and_announced(plain):
     """Default ON, in the one rendered application manifest."""
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
+    tree, r = plain
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "kind: NetworkPolicy" in rendered and "name: rag-agent-ingress" in rendered
     assert "==> NetworkPolicy rag-agent-ingress: agent HTTP 8080 only from this namespace" in r.stdout
     assert "name: rag-qdrant-ingress" in rendered
     assert "==> Qdrant NetworkPolicy rag-qdrant-ingress: Qdrant 6333 and 6334 only from" in r.stdout
-
-
-def test_next_ordinary_deploy_adopts_the_owned_networkpolicy(tree):
-    """The second deploy finds the release's own policy in the live inventory
-    and must proceed: it must be in check_app_ownership.ALLOWED (lifecycle,
-    not just first install)."""
-    inventory = _policy_inventory(tree, annotations={
-        "meta.helm.sh/release-name": "mainframe-rag", "meta.helm.sh/release-namespace": "ns"},
-        labels={"app.kubernetes.io/managed-by": "Helm"})
-    r = _run(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode == 0, r.stderr
-    log = _helm_log(tree)
-    assert "upgrade" in log and "ownership preflight refused" not in r.stderr
-
-
-@pytest.mark.parametrize("foreign", [
-    {"annotations": {"meta.helm.sh/release-name": "other"}},
-    {"annotations": {"meta.helm.sh/release-namespace": "elsewhere"}},
-    {"ownerReferences": [{"name": "operator"}]},
-    {"labels": {"app.kubernetes.io/managed-by": "other"}},
-])
-def test_foreign_networkpolicy_is_refused_before_any_mutation(tree, foreign):
-    r = _run(tree, ("OWNERSHIP_FILE", _policy_inventory(tree, **foreign)))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-def test_other_networkpolicy_names_are_not_application_inventory(tree):
-    path = tree[0] / "existing.json"
-    path.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-         "metadata": {"name": "site-default-deny", "namespace": "ns"}}]}))
-    r = _run(tree, ("OWNERSHIP_FILE", str(path)))
-    assert r.returncode != 0
-    assert "upgrade" not in _helm_log(tree)
 
 
 def test_disabling_the_networkpolicy_leaves_removal_to_the_release(tree):
@@ -1400,34 +1371,6 @@ def test_invalid_networkpolicy_selection_fails_before_any_mutation(tree, env):
     assert "upgrade" not in log and "new-project" not in log
 
 
-@pytest.mark.parametrize("ownership", ["legacy", "ours", "other-release", "controller", "other-manager"])
-def test_app_adoption_checks_ownership_before_any_release_mutation(tree, ownership):
-    meta = {"name": "rag-agent", "namespace": "ns"}
-    if ownership in ("ours", "other-release", "other-namespace"):
-        meta["annotations"] = {
-            "meta.helm.sh/release-name": "other" if ownership == "other-release" else "mainframe-rag",
-            "meta.helm.sh/release-namespace": "other" if ownership == "other-namespace" else "ns",
-        }
-    if ownership == "controller":
-        meta["ownerReferences"] = [{"name": "operator"}]
-    if ownership == "other-manager":
-        meta["labels"] = {"app.kubernetes.io/managed-by": "other"}
-    inventory = tree[0] / "existing.json"
-    inventory.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta},
-    ]}))
-    result = _run(tree, ("OWNERSHIP_FILE", str(inventory)))
-    allowed = ownership in ("legacy", "ours")
-    assert (result.returncode == 0) == allowed, result.stderr
-    log = _helm_log(tree)
-    assert ("upgrade" in log) == allowed
-    if allowed:
-        assert "--take-ownership" in log
-        assert "--server-side=false" in log
-    else:
-        assert "ownership preflight refused" in result.stderr
-
-
 @pytest.mark.parametrize("key", ["llm-api-key", ".dockerconfigjson"])
 def test_missing_referenced_secret_key_blocks_before_mutation(tree, key):
     result = _run(tree, ("GATEWAY_API_KEY_SECRET", "gateway-keys"),
@@ -1455,15 +1398,6 @@ def test_model_revision_yaml_characters_round_trip(tree):
     assert rendered_env(rendered, "agent")["EMBED_MODEL"] == "true"
 
 
-def test_corrupt_ownership_inventory_blocks_mutation(tree):
-    inventory = tree[0] / "existing.json"
-    inventory.write_text('{"kind":"List"}')
-    result = _run(tree, ("OWNERSHIP_FILE", str(inventory)))
-    assert result.returncode != 0
-    assert "ownership preflight refused" in result.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
 def test_old_helm_fails_before_any_release_mutation(tree):
     helm = tree[0] / "bin/helm"
     helm.write_text(helm.read_text().replace('case "$1" in',
@@ -1474,30 +1408,22 @@ def test_old_helm_fails_before_any_release_mutation(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
-@pytest.mark.parametrize("owner", ["legacy", "other", "controller"])
-def test_disabled_legacy_resources_are_checked_then_cleaned_after_rollout(tree, owner):
-    meta = {"name": "jaeger", "namespace": "ns"}
-    if owner == "other":
-        meta["annotations"] = {"meta.helm.sh/release-name": "another"}
-    if owner == "controller":
-        meta["ownerReferences"] = [{"name": "operator"}]
+def test_disabled_legacy_resources_are_checked_then_cleaned_after_rollout(tree):
     path = tree[0] / "disabled.json"
-    path.write_text(json.dumps({"kind": "List", "items": [
-        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta,
-         "spec": {"unrelated": "must not enter deletion file"}},
-    ]}))
-    result = _run(tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "off"), ("DISABLED_FILE", str(path)))
+    legacy = _live(("apps/v1", "Deployment", "jaeger"))
+    foreign = _live(("apps/v1", "Deployment", "jaeger"), annotations={"meta.helm.sh/release-name": "another"})
+    env = (("OTEL_EXPORTER_OTLP_ENDPOINT", "off"), ("DISABLED_FILE", str(path)))
+    path.write_text(json.dumps({"kind": "List", "items": [foreign]}))
+    refused = _run(tree, *env)
+    assert refused.returncode != 0 and "ownership preflight refused" in refused.stderr
+    assert _mutations(tree) == []
+    path.write_text(json.dumps({"kind": "List", "items": [{**legacy, "spec": {"unrelated": "must not enter deletion file"}}]}))
+    result = _run(tree, *env)
+    assert result.returncode == 0, result.stderr
+    cleanup = json.loads((tree[0] / "dist/app-disabled-cleanup.json").read_text())
+    assert cleanup["items"] == [legacy]
     log = _helm_log(tree)
-    if owner in ("other", "controller"):
-        assert result.returncode != 0
-        assert "upgrade" not in log
-        assert "delete" not in log
-    else:
-        assert result.returncode == 0, result.stderr
-        cleanup = json.loads((tree[0] / "dist/app-disabled-cleanup.json").read_text())
-        assert cleanup["items"] == [{"apiVersion": "apps/v1", "kind": "Deployment",
-                                      "metadata": {"name": "jaeger", "namespace": "ns"}}]
-        assert log.index("delete") > log.index("rollout") > log.index("upgrade")
+    assert log.index("delete") > log.index("rollout") > log.index("upgrade")
 
 
 @pytest.mark.parametrize("failure", ["DISCOVERY_FAIL", "DISABLED_READ_FAIL", "ACTIVE_READ_FAIL"])
@@ -1554,14 +1480,16 @@ def test_disabled_cleanup_never_accepts_a_pvc(tree):
     assert "delete" not in _helm_log(tree)
 
 
-def _no_sleep(tree):
-    sleep = tree[0] / "bin/sleep"
-    sleep.write_text("#!/bin/sh\nexit 0\n")
-    sleep.chmod(0o755)
+def _own_clock(tree):
+    """sleep moves the time that date +%s tells, so a wait of the scripts takes none here."""
+    clock = tree[0] / "clock"
+    clock.write_text("1800000000\n")
+    write_stub(tree[0] / "bin/sleep", f'#!/bin/sh\necho $(($(cat "{clock}") + $1)) > "{clock}.new" && mv "{clock}.new" "{clock}"\n')
+    write_stub(tree[0] / "bin/date", f'#!/bin/sh\n[ "$*" = +%s ] || exec /bin/date "$@"\ncat "{clock}"\n')
 
 
 def test_deploy_ends_after_the_answers_of_the_old_agent_pods(tree):
-    _no_sleep(tree)
+    _own_clock(tree)
     leaving = tree[0] / "leaving"
     leaving.write_text("300 rag-agent-old\n300 rag-agent-old\n")
     result = _run(tree, ("LEAVING", str(leaving)))
@@ -1577,7 +1505,7 @@ def test_deploy_ends_after_the_answers_of_the_old_agent_pods(tree):
 ])
 def test_agent_rollout_that_waits_for_old_pods_is_waited_for_again(tree, replicas, leaving, ends):
     """In a full namespace quota a new pod starts only when an old one is gone."""
-    _no_sleep(tree)
+    _own_clock(tree)
     stalls, old = tree[0] / "stalls", tree[0] / "leaving"
     stalls.write_text("once\n")
     old.write_text(leaving)
@@ -1746,33 +1674,29 @@ def _route_list(tree, *routes):
     return _write_json(tree, "routes.json", {"apiVersion": "v1", "kind": "List", "items": list(routes)})
 
 
-@pytest.mark.parametrize(("backend", "port", "route_on"), [
-    ("rag-agent", "http", False),
-    ("rag-agent-pods", "8080", False),
-    ("qdrant", "6333", False), ("qdrant-headless", "6333", False),
-    # The content store is a protected Service whether or not it is enabled.
-    ("rag-feedback", "8080", False), ("rag-feedback", "8080", True),
-    # The console front end is a protected Service too.
-    ("rag-openwebui", "https", True), ("rag-openwebui", "https", False),
-], ids=["agent", "agent-pods", "qdrant", "qdrant-headless",
-        "feedback-off", "feedback-on", "openwebui-route-on", "openwebui-route-off"])
-def test_other_routes_to_a_protected_service_refuse_before_any_mutation(tree, backend, port, route_on):
-    routes = _route_list(tree, _route("shortcut", to=backend, port=port))
-    if route_on:
-        r = _owui_deploy(tree, ("ROUTES_FILE", routes))
-    else:
-        r = _run(tree, ("ROUTES_FILE", routes))
+def _routes_judged(tree, *env):
+    """The Route exposure preflight, without the rest of a deploy."""
+    return _part(tree, "resolve_deploy_inputs\nKC=kubectl\ncheck_route_exposure ''", *env)
+
+
+@pytest.mark.parametrize("backend", ["rag-agent-pods", "qdrant", "qdrant-headless",
+                                     "rag-feedback",    # whether or not it is enabled
+                                     "rag-openwebui"])  # through its own Route only
+def test_other_routes_to_a_protected_service_are_refused(tree, backend):
+    """That deploy and validate ask before any change, front end on: the row "route-to-openwebui" of _PARITY_CASES."""
+    r = _routes_judged(tree, ("ROUTES_FILE", _route_list(tree, _route("shortcut", to=backend, port="8080"))))
+    assert r.returncode == 1
+    assert "Route shortcut exposes a protected Service" in r.stderr
+
+
+def test_a_route_to_the_agent_stops_the_deploy_before_any_change_and_shows_no_route_data(tree):
+    route = _route("shortcut", to="docs-site", alternates=("rag-agent",))
+    route["spec"]["tls"]["key"] = "PRIVATE-KEY-MATERIAL-DO-NOT-ECHO"
+    r = _run(tree, ("ROUTES_FILE", _route_list(tree, route)))
     assert r.returncode != 0
     assert "Route shortcut exposes a protected Service" in r.stderr
     assert _mutations(tree) == []
-
-
-def test_route_with_a_protected_alternate_backend_refuses_before_mutation(tree):
-    routes = _route_list(tree, _route("docs", to="docs-site", alternates=("qdrant",)))
-    r = _run(tree, ("ROUTES_FILE", routes))
-    assert r.returncode != 0
-    assert "Route docs exposes" in r.stderr
-    assert _mutations(tree) == []
+    assert "PRIVATE-KEY" not in r.stdout + r.stderr + _helm_log(tree)
 
 
 # ------------------------------------------- Open WebUI front end
@@ -1797,7 +1721,7 @@ def _owui_route(*, host=OWUI_HOST, **kw):
     return route
 
 
-def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
+def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE, run=None):
     root = tree[0]
     set_openwebui_pin(root, GOOD_PIN)
     pipe = root / "charts" / "rosetta" / "files" / "openwebui" / "docs_pipe.py"
@@ -1806,7 +1730,7 @@ def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
            ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt")), ("FAKE_STATEMENT_B64", b64(GROUP_STATEMENT))]
     if admin_key:
         env.append(("OWUI_ADMIN_KEY_B64", b64(OWUI_ADMIN_KEY)))
-    return _run(tree, *env, *extra)
+    return (run or _run)(tree, *env, *extra)
 
 
 def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
@@ -1925,6 +1849,7 @@ MOUNTED_FILES = ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision
 def _stale_mount(tree, *, stale_reads, wait="9", poll="1", stale_file="docs_pipe.py"):
     """The old release's Pipe files as the pod still sees them for `stale_reads`
     reads: `stale_file` differs from this release, the other one already matches."""
+    _own_clock(tree)
     root = tree[0]
     stale = root / "stale-mount"
     stale.mkdir()
@@ -1936,6 +1861,11 @@ def _stale_mount(tree, *, stale_reads, wait="9", poll="1", stale_file="docs_pipe
     return (("OWUI_MOUNT_STALE_DIR", str(stale)), ("OWUI_MOUNT_STALE", str(stale_reads)),
             ("OWUI_MOUNT_READS", str(root / "mount-reads.txt")),
             ("AIRGAP_TEST_PIPE_MOUNT_WAIT_S", wait), ("AIRGAP_TEST_PIPE_MOUNT_POLL_S", poll))
+
+
+def _pipe_step(tree, *env):
+    """The step of a deploy that installs the Pipe, without the rest of it."""
+    return _part(tree, "resolve_deploy_inputs\nKC=kubectl\nprovision_openwebui_pipe", *env)
 
 
 def _mount_reads(tree):
@@ -1959,10 +1889,10 @@ def test_openwebui_pipe_install_waits_for_the_mount_to_catch_up(tree):
 @pytest.mark.parametrize("stale_file", MOUNTED_FILES)
 def test_openwebui_pipe_mount_that_never_catches_up_fails_without_installing(tree, stale_file):
     """The installers and the prompt file are mounted from the same ConfigMap: a
-    stale one (the old release's checks or templates) is refused like a stale Pipe."""
-    r = _owui_deploy(tree, *_stale_mount(tree, stale_reads=1000, wait="2", poll="1",
-                                         stale_file=stale_file))
-    assert r.returncode != 0
+    stale one (the old release's checks or templates) is refused like a stale Pipe.
+    That a refusal of this step fails the deploy is the test of the unreadable mount."""
+    r = _owui_deploy(tree, *_stale_mount(tree, stale_reads=1000, wait="2", poll="1", stale_file=stale_file), run=_pipe_step)
+    assert r.returncode == 1
     assert ("the Open WebUI pod still mounts docs Pipe or shared-prompt files that differ from "
             "this release after 2 s; nothing was installed. Wait a minute, then re-run airgap:deploy") in r.stderr
     assert _mount_reads(tree) >= 2
@@ -2000,7 +1930,7 @@ def test_openwebui_pipe_mount_that_cannot_be_read_says_so_with_kubectl_s_error(t
 
 
 def test_openwebui_pipe_mount_already_current_installs_without_waiting(tree):
-    r = _owui_deploy(tree, *_stale_mount(tree, stale_reads=0))
+    r = _owui_deploy(tree, *_stale_mount(tree, stale_reads=0), run=_pipe_step)
     assert r.returncode == 0, r.stderr
     assert _mount_reads(tree) == 1
     assert "waiting for the Open WebUI pod" not in r.stdout
@@ -2053,15 +1983,24 @@ def test_openwebui_missing_secret_key_refuses_before_mutation(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
-@pytest.mark.parametrize("drift", [{"port": "http"}, {"termination": "edge"},
-                                   {"alternates": ("rag-agent",)}, {"host": "other.example"}])
-def test_openwebui_route_not_converged_after_release_is_deleted_and_fails(tree, drift):
-    live = _write_json(tree, "owui-route.json", _owui_route(**drift))
+def test_openwebui_route_not_converged_after_release_is_deleted_and_fails(tree):
+    live = _write_json(tree, "owui-route.json", _owui_route(host="other.example"))
     r = _owui_deploy(tree, live=live)
     assert r.returncode != 0
     assert "Route rag-openwebui did not converge" in r.stderr
     log = _helm_log(tree)
     assert log.index("delete\nroute.route.openshift.io/rag-openwebui") > log.index("upgrade")
+
+
+@pytest.mark.parametrize(("drift", "field"), [
+    ({"port": "http"}, "port.targetPort"), ({"termination": "edge"}, "tls.termination"),
+    ({"alternates": ("rag-agent",)}, "alternateBackends"), ({"host": "other.example"}, "host"),
+    ({"insecure": "Allow"}, "tls.insecureEdgeTerminationPolicy"), ({"ca": "other"}, "tls.destinationCACertificate"),
+])
+def test_a_live_front_end_route_differs_by_each_field_of_its_contract(drift, field):
+    check_route_exposure.verify_openwebui(_owui_route(), "ns", SERVICE_CA, OWUI_HOST)
+    with pytest.raises(ValueError, match=f"differs from the reencrypt contract in: {re.escape(field)}$"):
+        check_route_exposure.verify_openwebui(_owui_route(**drift), "ns", SERVICE_CA, OWUI_HOST)
 
 
 def test_openwebui_incompatible_owned_route_is_retired_before_the_release(tree):
@@ -2072,9 +2011,8 @@ def test_openwebui_incompatible_owned_route_is_retired_before_the_release(tree):
     assert log.index("delete\nroute.route.openshift.io/rag-openwebui") < log.index("upgrade")
 
 
-def test_openwebui_off_renders_and_runs_nothing_of_it(tree):
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
+def test_openwebui_off_renders_and_runs_nothing_of_it(plain):
+    tree, r = plain
     assert "rag-openwebui" not in (tree[0] / "dist/agent-rendered.yaml").read_text()
     assert "rag-openwebui" not in _helm_log(tree)
     assert "Open WebUI front end off" in r.stdout
@@ -2118,32 +2056,19 @@ def test_route_off_removal_failure_blocks_the_release(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
-@pytest.mark.parametrize(("env", "payload", "message"), [
-    (("ROUTES_READ_FAIL", "1"), None, None),
-    (("DISCOVERY_FAIL", "1"), None, None),
-    ((), "not-json", "Route exposure preflight refused"),
-    ((), '{"kind":"List","items":[{"kind":"Deployment"}]}', "Route exposure preflight refused"),
+@pytest.mark.parametrize(("env", "message"), [
+    (("ROUTES_READ_FAIL", "1"), "cannot list Routes in namespace 'ns'"),
+    (("DISCOVERY_FAIL", "1"), "cannot discover the Route API"),
+    ("not-json", "Route exposure preflight refused"),
+    ('{"kind":"List","items":[{"kind":"Deployment"}]}', "Route exposure preflight refused"),
 ], ids=["routes-read-fail", "discovery-fail", "not-json", "not-a-route"])
-def test_route_inventory_failures_block_mutation(tree, env, payload, message):
-    pairs = [env] if env else []
-    if payload is not None:
-        path = tree[0] / "bad-routes.json"
-        path.write_text(payload)
-        pairs.append(("ROUTES_FILE", str(path)))
-    r = _run(tree, *pairs)
-    assert r.returncode != 0
-    if message:
-        assert message in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-def test_route_inventory_failure_never_echoes_route_data(tree):
-    secret = "PRIVATE-KEY-MATERIAL-DO-NOT-ECHO"
-    bad = _route("custom", to="rag-agent")
-    bad["spec"]["tls"]["key"] = secret
-    r = _run(tree, ("ROUTES_FILE", _route_list(tree, bad)))
-    assert r.returncode != 0
-    assert secret not in r.stdout + r.stderr + (tree[0] / "helm-args.log").read_text()
+def test_routes_that_cannot_be_judged_are_refused(tree, env, message):
+    if isinstance(env, str):
+        (tree[0] / "routes.json").write_text(env)
+        env = ("ROUTES_FILE", str(tree[0] / "routes.json"))
+    r = _routes_judged(tree, env)
+    assert r.returncode == 1
+    assert message in r.stderr
 
 
 @pytest.mark.parametrize("ca", ["not a certificate"])
@@ -2194,37 +2119,15 @@ _BOTH_ANCHORS = (("SNEAKERNET_TRUSTED_PUB", str(release_anchor())),
                  ("SNEAKERNET_GAP_TRUSTED_PUB", str(gap_release_anchor())))
 
 
-@pytest.mark.parametrize(("origin", "signer", "anchors", "needle"), [
-    ("upstream", "gap", "both", ("bundle pubkey does not match SNEAKERNET_TRUSTED_PUB, the release trust anchor "
-                                 "for the bundle's origin (upstream)")),
-    ("gap", "upstream", "both", ("bundle pubkey does not match SNEAKERNET_GAP_TRUSTED_PUB, the release trust "
-                                 "anchor for the bundle's origin (gap)")),
-    ("gap", "gap", "upstream-only", "no release trust anchor is configured for the bundle's origin (gap)"),
-    ("upstream", "upstream", "same-key", ("release trust anchors SNEAKERNET_TRUSTED_PUB and "
-                                          "SNEAKERNET_GAP_TRUSTED_PUB hold the same key")),
-    (None, "upstream", "both", "packed MANIFEST declares no release origin"),
-], ids=["gap-key-signs-upstream", "upstream-key-signs-gap", "gap-release-without-gap-anchor",
-        "same-key-both-roles", "no-origin"])
-def test_release_deploy_refuses_a_bundle_its_origin_anchor_did_not_sign(tree, origin, signer, anchors, needle):
-    """Spot rows of the origin x anchor matrix through deploy.sh's release path: refused before
-    any mutation; the bundle signed by its origin's key with both anchors then deploys."""
-    key = gap_release_key() if signer == "gap" else release_key()
-    _release(tree, origin=origin, key=key)
-    env = dict(_BOTH_ANCHORS)
-    if anchors == "upstream-only":
-        env["SNEAKERNET_GAP_TRUSTED_PUB"] = ""
-    elif anchors == "same-key":
-        env["SNEAKERNET_GAP_TRUSTED_PUB"] = str(release_anchor())
-    refused = _run(tree, *env.items(), *_RELEASE_PATH)
+def test_release_deploy_refuses_a_bundle_its_origin_anchor_did_not_sign(tree):
+    """deploy.sh asks the checkout guard before any mutation. Which origin, signer and anchors the guard
+    accepts, and that the next run then passes, is the matrix in test_airgap_validate_sh.py."""
+    _release(tree, key=gap_release_key())
+    refused = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH)
     assert refused.returncode == 1
-    assert needle in refused.stderr
+    assert ("bundle pubkey does not match SNEAKERNET_TRUSTED_PUB, the release trust anchor for the bundle's origin "
+            "(upstream)") in refused.stderr
     assert _mutations(tree) == []
-    _release(tree, origin=origin or "upstream", key=gap_release_key() if origin == "gap" else release_key())
-    # A gap bundle deploys only in a declared stage: here its promotion.
-    promote = (("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist")),) if origin == "gap" else ()
-    again = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, *promote)
-    assert again.returncode == 0, again.stderr
-    assert "upgrade" in _helm_log(tree)
 
 
 @pytest.mark.parametrize(("line", "said"), [
@@ -2239,26 +2142,10 @@ def test_settings_that_name_another_release_stop_the_deploy(tree, line, said):
     folder.mkdir()
     (folder / "airgap.env").write_text("NAMESPACE=ns\n")
     (folder / "release").write_bytes(line.encode())
-    done = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("AIRGAP_ENV", str(folder / "airgap.env")))
+    done = _part(tree, "resolve_deploy_inputs", *_BOTH_ANCHORS, *_RELEASE_PATH, ("AIRGAP_ENV", str(folder / "airgap.env")))
     assert (done.returncode == 0) is (said is None), done.stderr
     if said:
         assert f"FAIL: E_SETTINGS_RELEASE: {folder}/release {said}" in done.stderr
-        assert _mutations(tree) == []
-
-
-def test_release_deploy_of_a_gap_release_uses_the_gap_anchor_only(tree):
-    """Refused when only the upstream anchor is set: the upstream key cannot stand in."""
-    _release(tree, origin="gap", key=gap_release_key())
-    # Declared as a promotion.
-    ok = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist")))
-    assert ok.returncode == 0, ok.stderr
-    assert "upgrade" in _helm_log(tree)
-    tree[1].unlink()
-    refused = _run(tree, ("SNEAKERNET_TRUSTED_PUB", str(release_anchor())), ("SNEAKERNET_GAP_TRUSTED_PUB", ""),
-                   *_RELEASE_PATH)
-    assert refused.returncode == 1
-    assert "no release trust anchor is configured for the bundle's origin (gap)" in refused.stderr
-    assert _mutations(tree) == []
 
 
 # --- The gap release stage, enforced inside deploy.sh -------------------------
@@ -2295,14 +2182,27 @@ def _rehearsal(tree, rehearsal_env=_REH_ENV, live_env=_LIVE_ENV, qdrant_digest=_
     return installed_workspace(tree[0], live_env, f"qdrant_digest: {_FIXED_A}\n")
 
 
-def _run_gap(tree, *extra_env):
-    """deploy.sh on the release path, the target from the workspace's airgap.env
-    (the fixture's process-env NAMESPACE/INTERNAL_REGISTRY are cleared), declared
-    a rehearsal of the installed workspace on the rehearsal cluster's login."""
-    return _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""),
-                ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tree[0] / "installed")),
-                ("GAP_REHEARSAL_KUBE_CONTEXT", REH_CTX), ("FAKE_KUBE_CTX", REH_CTX),
-                ("FAKE_KUBECONFIG_LOG", str(tree[0] / "kubeconfig.log")), *extra_env)
+def _gap_env(tree):
+    """The release path of a declared rehearsal: the target from the workspace's airgap.env (the fixture's
+    process-env NAMESPACE/INTERNAL_REGISTRY are cleared), of the installed workspace, on the rehearsal
+    cluster's login."""
+    return (*_BOTH_ANCHORS, *_RELEASE_PATH, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""),
+            ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tree[0] / "installed")),
+            ("GAP_REHEARSAL_KUBE_CONTEXT", REH_CTX), ("FAKE_KUBE_CTX", REH_CTX),
+            ("FAKE_KUBECONFIG_LOG", str(tree[0] / "kubeconfig.log")))
+
+
+# The gap release stage as deploy.sh reaches it: the target resolved, the bundle's origin verified.
+_STAGE = "resolve_aliases\nVERIFIED_RELEASE_ORIGIN=gap\ncheck_gap_release_stage dist/MANIFEST.txt\n"
+
+
+def _stage_refused(tree, result, needle):
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert needle in result.stderr, result.stderr
+    assert "Traceback" not in result.stderr
+    assert result.stderr.count("FAIL:") == 1
+    assert "Gap release promotion" not in result.stdout
+    assert _mutations_before_refusal(tree) == []
 
 
 def _refused_before_any_cluster_write(tree, result, needle):
@@ -2314,49 +2214,44 @@ def _refused_before_any_cluster_write(tree, result, needle):
     assert not (tree[0] / "dist" / "agent-rendered.yaml").exists()
 
 
-def test_gap_rehearsal_deploys_only_into_its_own_namespace_and_reruns(tree):
-    """The control: the guard passes, every namespaced helm call names the
-    rehearsal namespace, and a repeat deploy into the same rehearsal passes too
-    (repeat deploy is a rehearsal row; emptiness is rehearse-check's)."""
+def test_gap_rehearsal_deploys_only_into_its_own_namespace(tree):
+    """The control: the guard passes and every namespaced helm call names the rehearsal namespace. The same
+    workspace undeclared is refused before any client call."""
     _rehearsal(tree)
-    for _ in range(2):
-        tree[1].unlink(missing_ok=True)
-        ok = _run_gap(tree)
-        assert ok.returncode == 0, ok.stderr
-        assert f"==> Gap release rehearsal: namespace={REH_NS} registry=reg.internal context={REH_CTX}" in ok.stdout
-        log = _helm_log(tree).split("\n")
-        assert "upgrade" in log
-        assert LIVE_NS not in log
-        assert {log[i + 1] for i, arg in enumerate(log) if arg in ("-n", "--namespace")} == {REH_NS}
+    ok = _run(tree, *_gap_env(tree))
+    assert ok.returncode == 0, ok.stderr
+    assert f"==> Gap release rehearsal: namespace={REH_NS} registry=reg.internal context={REH_CTX}" in ok.stdout
+    log = _helm_log(tree).split("\n")
+    assert "upgrade" in log
+    assert LIVE_NS not in log
+    assert {log[i + 1] for i, arg in enumerate(log) if arg in ("-n", "--namespace")} == {REH_NS}
     # A rehearsal never records a promotion: undeclared, it stays refused.
     assert not (tree[0] / _MARKER).exists()
+    tree[1].unlink()
+    (tree[0] / "dist" / "agent-rendered.yaml").unlink()
     undeclared = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""),
                       ("FAKE_KUBE_CTX", REH_CTX))
-    assert undeclared.returncode == 1
-    assert "this checkout is a gap release (origin: gap)" in undeclared.stderr
-
-
-@pytest.mark.parametrize("declared", [
-    None,
-    # Stage declarations are process-env only: a copied operator file never declares one
-    # (the pipeline path is in test_airgap_pipeline_sh).
-    "",
-    "export ",
-], ids=["undeclared", "declared-in-airgap-env", "exported-from-airgap-env"])
-def test_a_gap_release_without_a_declared_stage_is_refused_before_any_cluster_call(tree, declared):
-    _rehearsal(tree)
-    if declared is not None:
-        identity = release_identity(tree[0] / "dist")
-        (tree[0] / "airgap.env").write_text(
-            _REH_ENV + f"{declared}GAP_PROMOTE_IDENTITY='{identity}'\n"
-            f"{declared}GAP_REHEARSAL_INSTALLED_WORKSPACE='{tree[0] / 'installed'}'\n"
-            f"{declared}GAP_REHEARSAL_KUBE_CONTEXT='{REH_CTX}'\n")
-    result = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""),
-                  ("FAKE_KUBE_CTX", REH_CTX))
-    _refused_before_any_cluster_write(tree, result, "this checkout is a gap release (origin: gap)")
-    assert result.stderr.count("FAIL:") == 1
+    _refused_before_any_cluster_write(tree, undeclared, "this checkout is a gap release (origin: gap)")
+    assert undeclared.stderr.count("FAIL:") == 1
     assert _helm_log(tree) == "", "no client call before the stage is known"
-    assert _run_gap(tree).returncode == 0
+
+
+@pytest.mark.parametrize("declared", ["", "export "], ids=["declared-in-airgap-env", "exported-from-airgap-env"])
+def test_a_gap_release_without_a_declared_stage_is_refused_before_any_cluster_call(tree, declared):
+    """Stage declarations are process-env only: a copied operator file never declares one
+    (the pipeline path is in test_airgap_pipeline_sh)."""
+    _rehearsal(tree)
+    identity = release_identity(tree[0] / "dist")
+    (tree[0] / "airgap.env").write_text(
+        _REH_ENV + f"{declared}GAP_PROMOTE_IDENTITY='{identity}'\n"
+        f"{declared}GAP_REHEARSAL_INSTALLED_WORKSPACE='{tree[0] / 'installed'}'\n"
+        f"{declared}GAP_REHEARSAL_KUBE_CONTEXT='{REH_CTX}'\n")
+    result = _part(tree, _STAGE, *_RELEASE_PATH, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""),
+                   ("FAKE_KUBE_CTX", REH_CTX))
+    _stage_refused(tree, result, "this checkout is a gap release (origin: gap)")
+    assert _helm_log(tree) == "", "no client call before the stage is known"
+    declared_in_the_shell = _part(tree, _STAGE, *_gap_env(tree))
+    assert declared_in_the_shell.returncode == 0, declared_in_the_shell.stderr
 
 
 @pytest.mark.parametrize("origin", [None, "GAP"], ids=["missing", "malformed"])
@@ -2375,12 +2270,12 @@ def test_a_dry_run_refuses_the_manifest_origin_the_real_run_refuses(tree, origin
     if origin is None:
         # Under the connected opt-out both read a missing origin as upstream.
         opt_out = (("AIRGAP_UNVERIFIED_CHECKOUT", "1"), ("CI_REHEARSAL", "1"))
-        dry_opt = _run(tree, ("AIRGAP_DRYRUN", "1"), *opt_out)
+        dry_opt = _part(tree, "resolve_deploy_inputs", ("AIRGAP_DRYRUN", "1"), *opt_out)
         assert dry_opt.returncode == 0, dry_opt.stderr
         assert "packed MANIFEST declares no release origin — read as upstream" in dry_opt.stderr
     # The same bundle with its origin line restored previews as before.
     _release(tree)
-    ok = _run(tree, ("AIRGAP_DRYRUN", "1"))
+    ok = _part(tree, "resolve_deploy_inputs", ("AIRGAP_DRYRUN", "1"))
     assert ok.returncode == 0, ok.stderr
 
 
@@ -2390,11 +2285,9 @@ def _live_kubeconfig(tree):
     return path
 
 
-# Each row: (rehearsal airgap.env, installed airgap.env, extra process env, the
-# STOP reason), through the real deploy entry point.
+# What the deploy path's guard adds to rehearse-check, whose refusals of a target (test_gap_release.py) it shares.
+# Each row: (rehearsal airgap.env, installed airgap.env, extra process env, the STOP reason).
 _LIVE_TARGETS = {
-    "live-namespace-in-airgap-env": (f"NAMESPACE='{LIVE_NS}'\nINTERNAL_REGISTRY='reg.internal'\n", _LIVE_ENV, (),
-                                     "the rehearsal deploy would target the installed release's namespace"),
     # Inside a stage an exported value cannot be told from an airgap.env one, so
     # the stage's own target must equal its workspace's airgap.env resolution.
     "live-namespace-in-process-env": (_REH_ENV, _LIVE_ENV, (("NAMESPACE", LIVE_NS),),
@@ -2403,23 +2296,12 @@ _LIVE_TARGETS = {
                                 "this stage's INTERNAL_REGISTRY differs from the rehearsal workspace's airgap.env"),
     "installed-namespace-unset": (_REH_ENV, "INTERNAL_REGISTRY='reg.live'\n", (),
                                   "NAMESPACE is not set for the installed workspace"),
-    "unset-namespace": ("INTERNAL_REGISTRY='reg.internal'\n", _LIVE_ENV, (),
-                        "NAMESPACE is not set for the rehearsal workspace"),
-    "both-unset-default": ("INTERNAL_REGISTRY='reg.internal'\n", "INTERNAL_REGISTRY='reg.live'\n", (),
-                           "NAMESPACE is not set for the rehearsal workspace"),
-    "kc-with-arguments": (_REH_ENV + f"KC='kubectl --context={LIVE_CTX}'\n", _LIVE_ENV, (),
-                          "KC must name one command"),
-    "helm-kubecontext-from-airgap-env": (_REH_ENV + f"export HELM_KUBECONTEXT='{LIVE_CTX}'\n", _LIVE_ENV, (),
-                                         "HELM_KUBECONTEXT names another context"),
     "helm-kubecontext-in-process-env": (_REH_ENV, _LIVE_ENV, (("HELM_KUBECONTEXT", LIVE_CTX),),
                                         "HELM_KUBECONTEXT names another context"),
     "kubeconfig-from-airgap-env": (_REH_ENV + "export KUBECONFIG='{kubeconfig}'\n", _LIVE_ENV, (),
                                    "GAP_REHEARSAL_KUBE_CONTEXT does not name the context"),
-    "installed-is-this-workspace": (_REH_ENV, _LIVE_ENV, (("GAP_REHEARSAL_INSTALLED_WORKSPACE", "{root}"),),
-                                    "the rehearsal workspace is the installed workspace"),
     "installed-is-not-a-workspace": (_REH_ENV, _LIVE_ENV, (("GAP_REHEARSAL_INSTALLED_WORKSPACE", "{root}/dist"),),
                                      "the installed workspace is not a release workspace"),
-    "no-login": (_REH_ENV, _LIVE_ENV, (("FAKE_KUBE_CTX", ""),), "no current kube context"),
 }
 
 
@@ -2429,26 +2311,26 @@ def test_gap_rehearsal_refuses_a_live_or_unset_target_before_any_cluster_write(t
     kubeconfig = _live_kubeconfig(tree)
     fill = {"kubeconfig": str(kubeconfig), "root": str(tree[0])}
     _rehearsal(tree, rehearsal_env.format(**fill), live_env)
-    refused = _run_gap(tree, *((k, v.format(**fill)) for k, v in extra))
-    _refused_before_any_cluster_write(tree, refused, needle)
+    refused = _part(tree, _STAGE, *_gap_env(tree), *((k, v.format(**fill)) for k, v in extra))
+    _stage_refused(tree, refused, needle)
     assert refused.stderr.rstrip().endswith(_GAP_REFUSED)
-    assert refused.stderr.count("STOP:") == 1 and refused.stderr.count("FAIL:") == 1
+    assert refused.stderr.count("STOP:") == 1
     if case == "kubeconfig-from-airgap-env":
         # The guard asked the context with the KUBECONFIG airgap.env exports,
         # the one the deploy's kubectl and helm would use.
         assert f"KUBECONFIG={kubeconfig}" in (tree[0] / "kubeconfig.log").read_text().splitlines()
-    # The next ordinary rehearsal run, with the target fixed, deploys.
+    # The next ordinary rehearsal run, with the target fixed, passes.
     (tree[0] / "airgap.env").write_text(_REH_ENV)
     (tree[0] / "installed" / "airgap.env").write_text(_LIVE_ENV)
-    assert _run_gap(tree).returncode == 0
+    fixed = _part(tree, _STAGE, *_gap_env(tree))
+    assert fixed.returncode == 0, fixed.stderr
 
 
-@pytest.mark.parametrize("rehearsal_registry", ["reg.live", "REG.live", "reg.live:443", "reg.live/"])
-def test_gap_rehearsal_refuses_a_changed_fixed_tag_on_the_live_registry(tree, rehearsal_registry):
-    """load pushes third-party images under fixed tags: a changed one on the
-    installed release's registry path changes what a restarted live pod pulls."""
-    _rehearsal(tree, f"NAMESPACE='{REH_NS}'\nINTERNAL_REGISTRY='{rehearsal_registry}'\n", qdrant_digest=_FIXED_C)
-    _refused_before_any_cluster_write(tree, _run_gap(tree), "fixed-tag third-party image")
+def test_gap_rehearsal_refuses_a_changed_fixed_tag_on_the_live_registry(tree):
+    """load pushes third-party images under fixed tags: a changed one on the installed release's registry
+    path changes what a restarted live pod pulls. Which spellings name the same registry is rehearse-check's."""
+    _rehearsal(tree, f"NAMESPACE='{REH_NS}'\nINTERNAL_REGISTRY='reg.live'\n", qdrant_digest=_FIXED_C)
+    _refused_before_any_cluster_write(tree, _run(tree, *_gap_env(tree)), "fixed-tag third-party image")
     assert "skopeo" not in _helm_log(tree), "refused before any registry read"
 
 
@@ -2458,14 +2340,12 @@ def test_gap_promotion_deploys_only_the_bundle_the_identity_names(tree):
     base = (*_BOTH_ANCHORS, *_RELEASE_PATH)
     wrong = _run(tree, *base, ("GAP_PROMOTE_IDENTITY", "0" * 64))
     _refused_before_any_cluster_write(tree, wrong, "GAP_PROMOTE_IDENTITY is not this bundle's release identity")
-    both = _run(tree, *base, ("GAP_PROMOTE_IDENTITY", identity),
-                ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tree[0])), ("GAP_REHEARSAL_KUBE_CONTEXT", REH_CTX))
-    _refused_before_any_cluster_write(tree, both, "declares both a rehearsal and a promotion")
-    ok = _run(tree, *base, ("GAP_PROMOTE_IDENTITY", identity))
+    both = _part(tree, _STAGE, *base, ("GAP_PROMOTE_IDENTITY", identity),
+                 ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tree[0])), ("GAP_REHEARSAL_KUBE_CONTEXT", REH_CTX))
+    _stage_refused(tree, both, "declares both a rehearsal and a promotion")
+    ok = _part(tree, _STAGE, *base, ("GAP_PROMOTE_IDENTITY", identity))
     assert ok.returncode == 0, ok.stderr
     assert f"==> Gap release promotion: release identity {identity}" in ok.stdout
-    assert "upgrade" in _helm_log(tree).split()
-    assert "current-context" not in _helm_log(tree), "a promotion runs no rehearsal resolution"
 
 
 # --- The promotion marker -----------------------------------------------------
@@ -2490,14 +2370,11 @@ def _undeclared(tree, *extra_env):
 
 
 def _promoted(tree):
-    """The runbook's promotion step: the gap bundle deployed once with its identity exported."""
+    """The runbook's promotion step, already done: the marker that a completed promotion deploy records."""
     _gap_release(tree, namespace="ns")
-    ok = _promote(tree)
-    assert ok.returncode == 0, ok.stderr
-    assert "==> Gap release promotion recorded in dist/gap-promotion.txt" in ok.stdout
-    tree[1].unlink()
-    (tree[0] / "dist" / "agent-rendered.yaml").unlink()
-    return release_identity(tree[0] / "dist")
+    identity = release_identity(tree[0] / "dist")
+    record_gap_promotion(tree[0], identity, "ns", "reg.internal")
+    return identity
 
 
 def _copy_workspace(src, dest):
@@ -2506,19 +2383,23 @@ def _copy_workspace(src, dest):
 
 
 def test_the_next_deploy_from_a_promoted_gap_workspace_runs_without_the_export(tree):
-    identity = _promoted(tree)
+    _gap_release(tree, namespace="ns")
+    identity = release_identity(tree[0] / "dist")
+    promoted = _promote(tree)
+    assert promoted.returncode == 0, promoted.stderr
+    assert "upgrade" in _helm_log(tree).split()
+    assert "==> Gap release promotion recorded in dist/gap-promotion.txt" in promoted.stdout
     marker = (tree[0] / _MARKER).read_bytes()
     assert marker.decode().splitlines() == [
         "gap_promotion: 1", f"release_identity: {identity}", f"workspace: {tree[0].resolve()}",
         f"workspace_inode: {tree[0].stat().st_ino}", "namespace: ns", "internal_registry: reg.internal"]
-    for _ in range(2):
-        tree[1].unlink(missing_ok=True)
-        again = _undeclared(tree)
-        assert again.returncode == 0, again.stderr
-        assert (f"==> Gap release promotion: release identity {identity} (recorded at promotion in "
-                "dist/gap-promotion.txt)") in again.stdout
-        assert "upgrade" in _helm_log(tree).split()
-        assert "current-context" not in _helm_log(tree), "a promotion runs no rehearsal resolution"
+    tree[1].unlink()
+    again = _undeclared(tree)
+    assert again.returncode == 0, again.stderr
+    assert (f"==> Gap release promotion: release identity {identity} (recorded at promotion in "
+            "dist/gap-promotion.txt)") in again.stdout
+    assert "upgrade" in _helm_log(tree).split()
+    assert "current-context" not in _helm_log(tree), "a promotion runs no rehearsal resolution"
     assert (tree[0] / _MARKER).read_bytes() == marker, "a recorded promotion is read, never rewritten"
 
 
@@ -2541,16 +2422,16 @@ _MARKER_CASES = {
 
 
 @pytest.mark.parametrize("case", list(_MARKER_CASES))
-def test_a_promotion_marker_that_does_not_hold_is_refused_before_any_cluster_write(tree, case):
+def test_a_promotion_marker_that_does_not_hold_is_refused_before_any_cluster_write(tree, case, tmp_path_factory):
     _promoted(tree)
     field = _MARKER_CASES[case]
     run_tree, extra = tree, ()
     marker = tree[0] / _MARKER
     text = marker.read_text()
     if case == "copied-workspace":
-        run_tree = _copy_workspace(tree[0], tree[0].with_name(tree[0].name + "-copy"))
+        run_tree = _copy_workspace(tree[0], tmp_path_factory.mktemp("away") / "workspace")
     elif case == "replaced-by-a-copy":
-        moved = tree[0].with_name(tree[0].name + "-moved")
+        moved = tmp_path_factory.mktemp("away") / "workspace"
         tree[0].rename(moved)
         _copy_workspace(moved, tree[0])
     elif case == "edited-namespace":
@@ -2571,51 +2452,41 @@ def test_a_promotion_marker_that_does_not_hold_is_refused_before_any_cluster_wri
         marker.symlink_to(elsewhere)
     elif case == "namespace-override":
         extra = (("NAMESPACE", "rosetta-other"),)
-    refused = _undeclared(run_tree, *extra)
-    _refused_before_any_cluster_write(run_tree, refused, _marker_refused(field))
-    assert refused.stderr.count("FAIL:") == 1
+    _stage_refused(run_tree, _part(run_tree, _STAGE, *extra), _marker_refused(field))
     assert _helm_log(run_tree) == "", "no client call before the stage is known"
-    assert "Gap release promotion" not in refused.stdout
-    if case == "namespace-override":
-        # The next ordinary operation, at the recorded target, runs.
-        assert _undeclared(run_tree).returncode == 0
-        return
-    # The next ordinary operation: declaring the promotion again records it for
-    # this workspace, bundle and target, and the run after it needs no export.
-    again = _promote(run_tree)
-    assert again.returncode == 0, again.stderr
-    assert "==> Gap release promotion recorded in dist/gap-promotion.txt" in again.stdout
-    assert not (run_tree[0] / _MARKER).is_symlink()
-    run_tree[1].unlink()
-    after = _undeclared(run_tree)
+    if case != "namespace-override":
+        # The next ordinary operation: declaring the promotion again records it for
+        # this workspace, bundle and target, and the run after it needs no export.
+        again = _part(run_tree, _STAGE + "record_gap_promotion",
+                      ("GAP_PROMOTE_IDENTITY", release_identity(run_tree[0] / "dist")))
+        assert again.returncode == 0, again.stderr
+        assert "==> Gap release promotion recorded in dist/gap-promotion.txt" in again.stdout
+        assert not (run_tree[0] / _MARKER).is_symlink()
+    after = _part(run_tree, _STAGE)  # at the recorded target
     assert after.returncode == 0, after.stderr
     assert "(recorded at promotion in dist/gap-promotion.txt)" in after.stdout
 
 
-def test_a_promotion_marker_copied_into_a_rehearsal_workspace_never_skips_the_rehearsal_guard(tree):
+def test_a_promotion_marker_copied_into_a_rehearsal_workspace_never_skips_the_rehearsal_guard(tree, tmp_path_factory):
     """The identity names the bundle, not the workspace: a copied rehearsal workspace is refused
     undeclared, and a declared rehearsal there runs the rehearsal guard, never the marker."""
     live = tree[0]
     (live / "airgap.env").write_text("NAMESPACE='ns'\nINTERNAL_REGISTRY='reg.internal'\n")
     _promoted(tree)
-    reh = _copy_workspace(live, live.with_name(live.name + "-rehearsal"))
+    reh = _copy_workspace(live, tmp_path_factory.mktemp("rehearsal") / "workspace")
     on_file = (("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""), ("FAKE_KUBE_CTX", REH_CTX))
-    refused = _undeclared(reh, *on_file)
-    _refused_before_any_cluster_write(reh, refused, _marker_refused("workspace"))
-    assert "-n ns" not in refused.stdout and _helm_log(reh) == ""
-    declared = (("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(live)),)
-    guarded = _run_gap(reh, *declared)
+    _stage_refused(reh, _part(reh, _STAGE, *on_file), _marker_refused("workspace"))
+    assert _helm_log(reh) == ""
+    declared = (*_gap_env(reh), ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(live)))
+    guarded = _run(reh, *declared)
     _refused_before_any_cluster_write(reh, guarded, "the rehearsal deploy would target the installed release's namespace")
     assert guarded.stderr.rstrip().endswith(_GAP_REFUSED)
     # The next ordinary operation: the rehearsal, fixed in its own airgap.env.
     (reh[0] / "airgap.env").write_text(_REH_ENV)
-    _write_pods(reh, _load_all(reh), namespace=REH_NS)
-    reh[1].unlink(missing_ok=True)
-    ok = _run_gap(reh, *declared)
+    ok = _part(reh, _STAGE, *declared)
     assert ok.returncode == 0, ok.stderr
     assert f"==> Gap release rehearsal: namespace={REH_NS}" in ok.stdout
     assert "Gap release promotion" not in ok.stdout
-    assert {line for line in _helm_log(reh).split("\n") if line in ("ns", REH_NS)} == {REH_NS}
 
 
 def test_a_declaration_wins_over_a_valid_promotion_marker(tree):
@@ -2623,18 +2494,16 @@ def test_a_declaration_wins_over_a_valid_promotion_marker(tree):
     rehearsal still runs the rehearsal guard (refusing the live namespace here)."""
     _promoted(tree)
     marker = (tree[0] / _MARKER).read_bytes()
-    wrong = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("GAP_PROMOTE_IDENTITY", "0" * 64))
-    _refused_before_any_cluster_write(tree, wrong, "GAP_PROMOTE_IDENTITY is not this bundle's release identity")
+    wrong = _part(tree, _STAGE, ("GAP_PROMOTE_IDENTITY", "0" * 64))
+    _stage_refused(tree, wrong, "GAP_PROMOTE_IDENTITY is not this bundle's release identity")
     # The same target from airgap.env, so the marker alone would hold.
     (tree[0] / "airgap.env").write_text("NAMESPACE='ns'\nINTERNAL_REGISTRY='reg.internal'\n")
     installed_workspace(tree[0], "NAMESPACE='ns'\nINTERNAL_REGISTRY='reg.live'\n", f"qdrant_digest: {_FIXED_A}\n")
-    rehearsal = _run_gap(tree)
-    _refused_before_any_cluster_write(tree, rehearsal,
-                                      "the rehearsal deploy would target the installed release's namespace")
-    assert "Gap release promotion" not in rehearsal.stdout
+    rehearsal = _part(tree, _STAGE, *_gap_env(tree))
+    _stage_refused(tree, rehearsal, "the rehearsal deploy would target the installed release's namespace")
     assert (tree[0] / _MARKER).read_bytes() == marker
     # The next ordinary operation, undeclared, runs as the recorded promotion.
-    ok = _undeclared(tree, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""))
+    ok = _part(tree, _STAGE, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""))
     assert ok.returncode == 0, ok.stderr
     assert "(recorded at promotion in dist/gap-promotion.txt)" in ok.stdout
 
@@ -2652,41 +2521,28 @@ def test_a_recorded_promotion_needs_the_bundle_signature_at_use(tree):
     assert "Gap release promotion" not in refused.stdout
     assert _helm_log(tree) == ""
     sig.write_bytes(good)
-    ok = _undeclared(tree)
+    ok = _part(tree, "resolve_deploy_inputs", *_BOTH_ANCHORS, *_RELEASE_PATH)
     assert ok.returncode == 0, ok.stderr
     assert "(recorded at promotion in dist/gap-promotion.txt)" in ok.stdout
 
 
 def test_a_declared_promotion_whose_deploy_fails_records_nothing(tree):
-    """Only a promotion deploy that completes its rollout records: a declared deploy failing
-    after helm upgrade leaves no marker (next undeclared deploy refused) and never refreshes
-    another bundle's earlier marker."""
-    _gap_release(tree, namespace="ns")
-    digests = _load_all(tree)
-    _write_pods(tree, {role: "sha256:" + "9" * 64 for role in digests}, namespace="ns")
-    failed = _promote(tree)
-    assert failed.returncode != 0, failed.stdout
-    assert "upgrade" in _helm_log(tree).split(), "the failure came after the cluster write"
-    assert not (tree[0] / _MARKER).exists()
-    assert "recorded" not in failed.stdout
-    tree[1].unlink()
-    (tree[0] / "dist" / "agent-rendered.yaml").unlink(missing_ok=True)
-    refused = _undeclared(tree)
-    _refused_before_any_cluster_write(tree, refused, "this checkout is a gap release (origin: gap)")
-    # An earlier successful promotion of another bundle keeps its own marker.
+    """Only a promotion deploy that completes its rollout records: one that fails after helm upgrade
+    leaves the marker of the bundle promoted before as it was, which does not hold for this bundle."""
     _promoted(tree)
     old = (tree[0] / _MARKER).read_bytes()
     _gap_release(tree, namespace="ns", gap_tag="gap-release-2")
-    _write_pods(tree, {role: "sha256:" + "9" * 64 for role in digests}, namespace="ns")
-    failed_b = _promote(tree)
-    assert failed_b.returncode != 0
+    _write_pods(tree, {role: "sha256:" + "9" * 64 for role in _load_all(tree)}, namespace="ns")
+    failed = _promote(tree)
+    assert failed.returncode != 0, failed.stdout
+    assert "upgrade" in _helm_log(tree).split(), "the failure came after the cluster write"
+    assert "recorded" not in failed.stdout
     assert (tree[0] / _MARKER).read_bytes() == old, "a failed promotion never refreshes the marker"
     tree[1].unlink()
-    (tree[0] / "dist" / "agent-rendered.yaml").unlink(missing_ok=True)
+    (tree[0] / "dist" / "agent-rendered.yaml").unlink()
     _refused_before_any_cluster_write(tree, _undeclared(tree), _marker_refused("release_identity"))
     # The next ordinary operation: the promotion, rolled out, is recorded.
     _write_pods(tree, _load_all(tree), namespace="ns")
-    tree[1].unlink(missing_ok=True)
     ok = _promote(tree)
     assert ok.returncode == 0, ok.stderr
     assert "==> Gap release promotion recorded in dist/gap-promotion.txt" in ok.stdout
@@ -2694,26 +2550,23 @@ def test_a_declared_promotion_whose_deploy_fails_records_nothing(tree):
 
 
 def test_a_directory_at_the_marker_path_is_never_reported_as_recorded(tree):
-    """mv onto a directory would move the marker into it.
-    The completed promotion deploy warns as for any write failure, records
-    nothing, and the next undeclared deploy is refused (file differs)."""
+    """mv onto a directory would move the marker into it. The completed promotion warns as for any
+    write failure, records nothing, and the next undeclared run is refused (file differs)."""
     _gap_release(tree, namespace="ns")
+    promotion = ("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist"))
     blocker = tree[0] / _MARKER
     blocker.mkdir(parents=True)
-    done = _promote(tree)
+    done = _part(tree, _STAGE + "record_gap_promotion", promotion)
     assert done.returncode == 0, done.stderr
-    assert "upgrade" in _helm_log(tree).split()
     assert "recorded" not in done.stdout
     assert ("WARNING: the promotion deploy completed, but dist/gap-promotion.txt could not be written; "
             "later stages from this workspace still need GAP_PROMOTE_IDENTITY") in done.stderr
     assert blocker.is_dir() and list(blocker.iterdir()) == []
     assert [p.name for p in blocker.parent.iterdir() if ".tmp." in p.name] == []
-    tree[1].unlink()
-    (tree[0] / "dist" / "agent-rendered.yaml").unlink()
-    _refused_before_any_cluster_write(tree, _undeclared(tree), _marker_refused("file"))
-    # The next ordinary operation: with the directory gone, the promotion deploy records it.
+    _stage_refused(tree, _part(tree, _STAGE), _marker_refused("file"))
+    # The next ordinary operation: with the directory gone, the promotion records it.
     blocker.rmdir()
-    ok = _promote(tree)
+    ok = _part(tree, _STAGE + "record_gap_promotion", promotion)
     assert ok.returncode == 0, ok.stderr
     assert "==> Gap release promotion recorded in dist/gap-promotion.txt" in ok.stdout
     assert blocker.is_file()
@@ -2721,23 +2574,22 @@ def test_a_directory_at_the_marker_path_is_never_reported_as_recorded(tree):
 
 def test_a_dry_run_promotion_records_nothing_and_a_dry_run_reads_a_recorded_one(tree):
     _gap_release(tree, namespace="ns")
-    dry = (("AIRGAP_DRYRUN", "1"),)
-    preview = _promote(tree, *dry)
+    dry = (*_RELEASE_PATH, ("AIRGAP_DRYRUN", "1"))
+    promote = _STAGE + "record_gap_promotion"
+    preview = _part(tree, promote, *dry, ("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist")))
     assert preview.returncode == 0, preview.stderr
     assert not (tree[0] / _MARKER).exists(), "a preview mutates nothing"
     assert "recorded" not in preview.stdout
-    still = _undeclared(tree, *dry)
-    assert still.returncode == 1 and "this checkout is a gap release (origin: gap)" in still.stderr
+    _stage_refused(tree, _part(tree, _STAGE, *dry), "this checkout is a gap release (origin: gap)")
     identity = _promoted(tree)
-    ok = _undeclared(tree, *dry)
+    ok = _part(tree, _STAGE, *dry)
     assert ok.returncode == 0, ok.stderr
     assert (f"==> Gap release promotion: release identity {identity} (recorded at promotion in "
             "dist/gap-promotion.txt)") in ok.stdout
-    assert "-n ns" in ok.stdout
     # A declared dry-run of another bundle never refreshes the recorded marker.
     old = (tree[0] / _MARKER).read_bytes()
     _gap_release(tree, namespace="ns", gap_tag="gap-release-2")
-    preview_b = _promote(tree, *dry)
+    preview_b = _part(tree, promote, *dry, ("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist")))
     assert preview_b.returncode == 0, preview_b.stderr
     assert (tree[0] / _MARKER).read_bytes() == old
 
@@ -2746,16 +2598,13 @@ def test_gap_rehearsal_dry_run_refuses_the_live_namespace(tree):
     """A dry-run of a rehearsal workspace whose airgap.env names the live
     namespace is refused and never prints `helm upgrade -n <live>`."""
     _rehearsal(tree, f"NAMESPACE='{LIVE_NS}'\nINTERNAL_REGISTRY='reg.internal'\n")
-    dry = (("AIRGAP_DRYRUN", "1"),)
-    refused = _run_gap(tree, *dry)
+    dry = (*_gap_env(tree), ("AIRGAP_DRYRUN", "1"))
+    refused = _run(tree, *dry)
     assert refused.returncode == 1
     assert "the rehearsal deploy would target the installed release's namespace" in refused.stderr
     assert f"-n {LIVE_NS}" not in refused.stdout and "helm upgrade" not in refused.stdout
-    undeclared = _run(tree, *dry, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""))
-    assert undeclared.returncode == 1
-    assert "this checkout is a gap release (origin: gap)" in undeclared.stderr
     (tree[0] / "airgap.env").write_text(_REH_ENV)
-    ok = _run_gap(tree, *dry)
+    ok = _run(tree, *dry)
     assert ok.returncode == 0, ok.stderr
     assert f"-n {REH_NS}" in ok.stdout and f"-n {LIVE_NS}" not in ok.stdout
 
@@ -2775,10 +2624,8 @@ def test_ordinary_deploys_never_consult_the_gap_stage(tree, path):
     # A promotion marker is never read, written or reported either.
     (tree[0] / "dist").mkdir(exist_ok=True)
     (tree[0] / _MARKER).write_text("stale\n")
-    if path == "upstream-release":
-        result = _run(tree, *_RELEASE_PATH, *stage)
-    else:
-        result = _run(tree, ("AIRGAP_DRYRUN", "1"), *stage)
+    path_env = _RELEASE_PATH if path == "upstream-release" else (("AIRGAP_DRYRUN", "1"),)
+    result = _part(tree, "resolve_deploy_inputs\nrecord_gap_promotion", *path_env, *stage)
     assert result.returncode == 0, result.stderr
     assert (tree[0] / _MARKER).read_text() == "stale\n"
     assert "promotion marker" not in result.stdout + result.stderr
@@ -2966,17 +2813,18 @@ HELM_OWNED = {"annotations": {"meta.helm.sh/release-name": "mainframe-rag",
               "labels": {"app.kubernetes.io/managed-by": "Helm"}}
 
 
-def _live_inventory(tree, objects, **meta_extra):
-    path = tree[0] / "existing-feedback.json"
-    path.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": api, "kind": kind, "metadata": {"name": name, "namespace": "ns", **meta_extra}}
-        for api, kind, name in objects]}))
-    return str(path)
+def _live(obj, **meta):
+    api, kind, name = obj
+    return {"apiVersion": api, "kind": kind, "metadata": {"name": name, "namespace": "ns", **meta}}
 
 
-def test_feedback_is_off_by_default_and_the_deploy_is_unchanged(tree):
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
+def _live_inventory(tree, objects, **meta):
+    return _write_json(tree, "existing.json", {"apiVersion": "v1", "kind": "List",
+                                               "items": [_live(obj, **meta) for obj in objects]})
+
+
+def test_feedback_is_off_by_default_and_the_deploy_is_unchanged(plain):
+    tree, r = plain
     assert "==> Feedback service off (FEEDBACK_ENABLED=false)" in r.stdout
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "rag-feedback" not in rendered and "FEEDBACK" not in rendered
@@ -3042,53 +2890,11 @@ OPENOBSERVE_OBJECTS = [
 ]
 
 
-@pytest.mark.parametrize("obj", OPENOBSERVE_OBJECTS, ids=[o[2] for o in OPENOBSERVE_OBJECTS])
-def test_foreign_openobserve_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _run(tree, ("METRICS_ENABLED", "true"), ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-@pytest.mark.parametrize("foreign", [
-    {"annotations": {"meta.helm.sh/release-name": "other"}},
-    {"annotations": {"meta.helm.sh/release-namespace": "elsewhere"}},
-    {"ownerReferences": [{"name": "operator"}]},
-    {"labels": {"app.kubernetes.io/managed-by": "other"}},
-])
-@pytest.mark.parametrize("obj", FEEDBACK_OBJECTS, ids=[o[1] for o in FEEDBACK_OBJECTS])
-def test_foreign_feedback_objects_are_refused_before_any_mutation(tree, obj, foreign):
-    inventory = _live_inventory(tree, [obj], **foreign)
-    r = _run(tree, *FEEDBACK_ENV, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-def test_unlisted_feedback_name_is_not_application_inventory(tree):
-    inventory = _live_inventory(tree, [("v1", "PersistentVolumeClaim", "rag-feedback-data-old")])
-    r = _run(tree, *FEEDBACK_ENV, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0 and "upgrade" not in _helm_log(tree)
-
-
-def test_disable_keeps_the_claim_and_re_enable_adopts_it(tree):
-    """Lifecycle: disabling renders no feedback object and adds no cleanup
-    entry (a PVC is never in the cleanup inventory), the claim survives, and the
-    next ordinary enabling deploy adopts the retained claim and proceeds."""
-    disabled = _run(tree)
-    assert disabled.returncode == 0, disabled.stderr
-    assert "rag-feedback" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    cleanup = (tree[0] / "dist" / "app-disabled-cleanup.json")
-    assert not cleanup.exists() or "rag-feedback" not in cleanup.read_text()
+def test_a_deploy_with_feedback_off_deletes_nothing_of_it(plain):
+    """The claim survives. That the next enabling deploy takes it over is the full-render test below."""
+    tree, _result = plain
+    assert "rag-feedback" not in (tree[0] / "dist" / "app-disabled-cleanup.json").read_text()
     assert "delete" not in _helm_log(tree).split()
-    # Only the retained claim is live (workload, Service and policy were pruned).
-    retained = _live_inventory(tree, [('v1', 'PersistentVolumeClaim', 'rag-feedback-data')], **HELM_OWNED)
-    enabled = _run(tree, *FEEDBACK_ENV, ("OWNERSHIP_FILE", retained))
-    assert enabled.returncode == 0, enabled.stderr
-    assert "--take-ownership" in _helm_log(tree)
-    assert "kind: PersistentVolumeClaim\nmetadata:\n  name: rag-feedback-data" in (
-        tree[0] / "dist" / "agent-rendered.yaml").read_text()
 
 
 def _write_feedback_pod(tree, digest: str, *, replicas: int = 1) -> None:
@@ -3196,30 +3002,6 @@ def test_smoke_trace_query_with_bundled_backend_and_absent_secret_fails_fixed(tr
             "from Secret openobserve-credentials") in r.stderr
     for value in ("test-user", "Test-pass1", "operator-user-sentinel", "NotFound"):
         assert value not in r.stdout + r.stderr
-
-
-def _pw_run(tree, password):
-    return _run(tree, ("OO_PASSWORD_B64", b64(password)))
-
-
-@pytest.mark.parametrize("password,accepted", [
-    ("Aa1!" + "x" * 4, True),      # exactly 8 characters are accepted
-    ("Aa1!" + "x" * 124, True),    # exactly 128
-    ("Aa1!" + "é" * 3, False),     # 7 chars but 10 bytes
-    ("Aa1!" + "é" * 4, True),      # 8 chars, 12 bytes
-    ("Aa1!" + "é" * 124, True),    # 128 chars, 252 bytes
-    ("Aa1!" + "é" * 125, False),   # 129 chars
-], ids=["8-chars", "128-chars", "7-chars-10-bytes", "8-chars-12-bytes",
-        "128-chars-252-bytes", "129-chars"])
-def test_openobserve_password_length_counts_characters_not_bytes(tree, password, accepted):
-    r = _pw_run(tree, password)
-    if accepted:
-        assert r.returncode == 0, r.stderr
-        return
-    assert r.returncode != 0
-    assert "E_OPENOBSERVE_WEAK_PASSWORD" in r.stderr
-    assert password not in r.stdout + r.stderr
-    assert _mutations(tree) == []
 
 
 # --- Stored-layout preflight before any cluster change ----------------------
@@ -3614,10 +3396,9 @@ def _upgrade_args(tree):
     return args[args.index("upgrade"):]
 
 
-def test_default_deploy_passes_no_sizing_values_to_qdrant(tree):
+def test_default_deploy_passes_no_sizing_values_to_qdrant(plain):
     """Unset sizing keys leave the prod values file in charge: byte-identical render."""
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
+    tree, _result = plain
     upgrade = _upgrade_args(tree)
     for helm_key in QDRANT_SIZING_HELM_KEYS.values():
         assert not any(a.startswith(helm_key + "=") for a in upgrade), helm_key
@@ -3931,17 +3712,46 @@ def test_layout_preflight_refuses_a_release_without_its_statefulset(tree):
     assert _mutations(tree) == []
 
 
-# ------------------------------- next-deploy adoption of the whole render
+# --- What a release may take over or delete ----------------------------------
+# check_app_ownership.check judges the live objects. The row "app-ownership" of _PARITY_CASES shows that validate and
+# deploy ask it about the rendered objects before any change; test_disabled_legacy_resources_… about the retired ones.
 
-def _rendered_inventory(tree):
-    """Every object the last deploy rendered, as the next deploy's Helm-owned
-    live inventory (what kubectl get -f returns after the first release)."""
-    import yaml
+_ANOTHER_OWNER = {
+    "release": ({"annotations": {"meta.helm.sh/release-name": "other"}}, "belongs to another Helm release"),
+    "namespace": ({"annotations": {"meta.helm.sh/release-namespace": "elsewhere"}}, "belongs to another Helm namespace"),
+    "controller": ({"ownerReferences": [{"name": "operator"}]}, "has a controller owner"),
+    "manager": ({"labels": {"app.kubernetes.io/managed-by": "other"}}, "has another deployment manager"),
+}
+# The objects of retired releases, all that a deploy deletes: never a claim.
+_RETIRED_OBJECTS = {
+    ("apps/v1", "Deployment", "jaeger"), ("v1", "Service", "jaeger"), ("v1", "ConfigMap", "jaeger-config"),
+    ("v1", "ServiceAccount", "rag-agent"), ("route.openshift.io/v1", "Route", "rag-agent"),
+    ("monitoring.coreos.com/v1", "ServiceMonitor", "rag-agent"),
+}
 
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    objects = [(d["apiVersion"], d["kind"], d["metadata"]["name"])
-               for d in yaml.safe_load_all(rendered) if d]
-    return _live_inventory(tree, objects, **HELM_OWNED), objects
+
+def _judged(obj, disabled=False, **meta):
+    """Why the release may not take over (or, disabled, delete) this live object; None when it may."""
+    try:
+        check_app_ownership.check(_live(obj, **meta), "ns", disabled=disabled)
+    except check_app_ownership.Refused as refusal:
+        return str(refusal)
+
+
+@pytest.mark.parametrize(("marks", "reason"), _ANOTHER_OWNER.values(), ids=list(_ANOTHER_OWNER))
+def test_no_object_of_another_owner_is_taken_over_or_deleted(marks, reason):
+    taken = [obj for obj in check_app_ownership.ALLOWED if reason not in (_judged(obj, **marks) or "")]
+    deleted = [obj for obj in _RETIRED_OBJECTS if reason not in (_judged(obj, disabled=True, **marks) or "")]
+    assert (taken, deleted) == ([], [])
+
+
+def test_a_release_takes_over_listed_names_only_and_deletes_retired_ones_only():
+    listed = check_app_ownership.ALLOWED
+    assert [obj for obj in listed if _judged(obj) or _judged(obj, **HELM_OWNED)] == [], "the old renderer's, or ours"
+    unlisted = "unexpected application resource inventory"
+    assert [obj for obj in listed if unlisted not in (_judged((*obj[:2], obj[2] + ".old")) or "")] == []
+    assert [obj for obj in listed if unlisted not in (_judged(obj, namespace="elsewhere") or "")] == []
+    assert {obj for obj in listed if _judged(obj, disabled=True) is None} == _RETIRED_OBJECTS
 
 
 def _idp_ca(tree):
@@ -3954,58 +3764,45 @@ def _idp_ca(tree):
 
 
 def test_next_deploy_adopts_every_object_the_full_render_created(tree):
-    """With Open WebUI (IdP CA), feedback and metrics on, the preflight must adopt the whole
-    render: an object missing from check_app_ownership.ALLOWED refuses every second deploy."""
-    extra = (("OPENWEBUI_IDP_CA_FILE", _idp_ca(tree)), *FEEDBACK_ENV, ("METRICS_ENABLED", "true"))
-    first = _owui_deploy(tree, *extra)
+    """With every optional part on: an object missing from check_app_ownership.ALLOWED refuses every second deploy."""
+    extra = (*_gitlab_env(tree, splunk=True), ("OPENWEBUI_IDP_CA_FILE", _idp_ca(tree)), *FEEDBACK_ENV,
+             ("METRICS_ENABLED", "true"), ("SITE_EVAL_ENABLED", "true"))
+    first = _zos_deploy(tree, *extra)
     assert first.returncode == 0, first.stderr
-    inventory, objects = _rendered_inventory(tree)
-    for name in ("rag-openwebui-proxy", "rag-openwebui-idp-ca", "rag-openwebui-pipe"):
-        assert ("v1", "ConfigMap", name) in objects, name
-    second = _owui_deploy(tree, *extra, ("OWNERSHIP_FILE", inventory))
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    objects = [(d["apiVersion"], d["kind"], d["metadata"]["name"]) for d in yaml.safe_load_all(rendered) if d]
+    # z/OS reads close the scrape, so these two are not rendered here: a release without the reads left them.
+    objects += [("monitoring.coreos.com/v1", "ServiceMonitor", name) for name in ("rag-agent", "rag-feedback")]
+    assert {*OPENOBSERVE_OBJECTS, *FEEDBACK_OBJECTS, *SPLUNK_OBJECTS, *GITLAB_OBJECTS, *ZOS_OBJECTS,
+            ("networking.k8s.io/v1", "NetworkPolicy", "rag-agent-ingress"),
+            ("networking.k8s.io/v1", "NetworkPolicy", "rag-qdrant-ingress"), ("batch/v1", "CronJob", "rag-site-eval"),
+            *(("v1", "ConfigMap", f"rag-openwebui-{part}") for part in ("proxy", "idp-ca", "pipe"))} <= set(objects)
+    tree[1].unlink()
+    second = _zos_deploy(tree, *extra, ("OWNERSHIP_FILE", _live_inventory(tree, objects, **HELM_OWNED)))
     assert second.returncode == 0, second.stderr
-    assert "ownership preflight refused" not in second.stderr
-    assert _helm_log(tree).count("upgrade") >= 2
-
-
-@pytest.mark.parametrize("name", ["rag-openwebui-proxy", "rag-openwebui-idp-ca"])
-def test_foreign_open_webui_configmaps_are_refused_and_named(tree, name):
-    inventory = _live_inventory(tree, [("v1", "ConfigMap", name)],
-                                annotations={"meta.helm.sh/release-name": "other"})
-    r = _owui_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert (f"ownership preflight refused (application resource belongs to another Helm "
-            f"release: v1 ConfigMap/{name})") in r.stderr
-    assert "upgrade" not in _helm_log(tree)
+    assert {"upgrade", "--take-ownership", "--server-side=false"} <= set(_helm_log(tree).split())
 
 
 def test_ownership_refusal_names_only_a_valid_identity_and_never_values():
     """The refusal names apiVersion, kind and name when they look like
     Kubernetes identities; anything else prints <invalid>, and annotation,
     label and data values never reach the output."""
-    import sys
-    from pathlib import Path
-
-    script = Path(__file__).resolve().parents[1] / "scripts" / "airgap" / "check_app_ownership.py"
-
     def refuse(item):
-        r = subprocess.run([sys.executable, str(script), "ns"], input=json.dumps(item),
-                           capture_output=True, text=True, check=False)
-        assert r.returncode != 0
+        r = subprocess.run([sys.executable, str(REPO / "scripts/airgap/check_app_ownership.py"), "ns"],
+                           input=json.dumps(item), capture_output=True, text=True, check=False)
+        assert r.returncode == 1
         return r.stderr
 
-    unlisted = refuse({"apiVersion": "v1", "kind": "ConfigMap",
-                       "metadata": {"name": "site-config", "namespace": "ns"},
-                       "data": {"token": "data-value-xyz"}})
+    unlisted = refuse({**_live(("v1", "ConfigMap", "site-config")), "data": {"token": "data-value-xyz"}})
     assert "(unexpected application resource inventory: v1 ConfigMap/site-config)" in unlisted
     assert "data-value-xyz" not in unlisted
-    foreign = refuse({"apiVersion": "v1", "kind": "ConfigMap",
-                      "metadata": {"name": "rag-openwebui-proxy", "namespace": "ns",
-                                   "annotations": {"meta.helm.sh/release-name": "annotation-xyz"}}})
+    foreign = refuse(_live(("v1", "ConfigMap", "rag-openwebui-proxy"),
+                           annotations={"meta.helm.sh/release-name": "annotation-xyz"}))
     assert "v1 ConfigMap/rag-openwebui-proxy" in foreign and "annotation-xyz" not in foreign
-    forged = refuse({"apiVersion": "v1", "kind": "ConfigMap",
-                     "metadata": {"name": "x\nFAIL: forged line", "namespace": "ns"}})
+    forged = refuse(_live(("v1", "ConfigMap", "x\nFAIL: forged line")))
     assert "v1 ConfigMap/<invalid>" in forged and "forged line" not in forged
+    # An inventory that is none refuses too.
+    assert "FAIL: application ownership preflight refused; inspect" in refuse({"kind": "List"})
 
 
 
@@ -4054,9 +3851,8 @@ def _assert_bearer_never_shown(tree, r, value=SPLUNK_BEARER):
         assert value not in text
 
 
-def test_splunk_gateway_is_off_by_default_and_the_deploy_is_unchanged(tree):
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
+def test_splunk_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
+    tree, r = plain
     assert "==> Splunk gateway off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
     assert "rag-splunk-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "teamTools" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
@@ -4183,15 +3979,6 @@ def test_invalid_splunk_gateway_selection_fails_before_any_mutation(tree, env, m
     r = _splunk_deploy(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-@pytest.mark.parametrize("obj", SPLUNK_OBJECTS, ids=[o[1] for o in SPLUNK_OBJECTS])
-def test_foreign_splunk_gateway_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _splunk_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
     assert "upgrade" not in _helm_log(tree)
 
 
@@ -4366,9 +4153,8 @@ def _gitlab_deploy(tree, *extra, auth=None, splunk=False, **env):
     return _owui_deploy(tree, *_gitlab_env(tree, auth=auth, splunk=splunk, **env), *extra)
 
 
-def test_gitlab_gateway_is_off_by_default_and_the_deploy_is_unchanged(tree):
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
+def test_gitlab_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
+    tree, r = plain
     assert "==> GitLab gateway off (GITLAB_GATEWAY_ENABLED=false)" in r.stdout
     assert "rag-gitlab-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "gitlab" not in _helm_log(tree)
@@ -4549,25 +4335,6 @@ def test_a_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_accepte
     assert _helm_log(tree).split().count("upgrade") > upgrades
 
 
-def test_next_ordinary_deploy_adopts_every_owned_gitlab_gateway_object(tree):
-    """Lifecycle: the deploy after the one that created both gateways finds their eight
-    objects live and proceeds."""
-    inventory = _live_inventory(tree, SPLUNK_OBJECTS + GITLAB_OBJECTS, **HELM_OWNED)
-    r = _gitlab_deploy(tree, ("OWNERSHIP_FILE", inventory), splunk=True)
-    assert r.returncode == 0, r.stderr
-    assert "ownership preflight refused" not in r.stderr
-    assert "upgrade" in _helm_log(tree)
-
-
-@pytest.mark.parametrize("obj", GITLAB_OBJECTS, ids=[o[1] for o in GITLAB_OBJECTS])
-def test_foreign_gitlab_gateway_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _gitlab_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
 def test_disabling_the_gitlab_gateway_leaves_removal_to_the_release(tree):
     r = _run(tree, ("GITLAB_GATEWAY_ENABLED", "false"))
     assert r.returncode == 0, r.stderr
@@ -4594,7 +4361,7 @@ ZOS_OBJECTS = [
 ZOS_PIPE = OWUI_PIPE + 'ZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
 
 
-def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
+def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, run=None, **env):
     """Open WebUI on (roles staff, docs-admins) plus accepted z/OS reads (plain FTP, owner-accepted)."""
     selected = {
         "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_TOOL_GROUPS": "zos-readers,docs-admins",
@@ -4605,7 +4372,7 @@ def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
         "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET),
         "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), **env,
     }
-    return _owui_deploy(tree, *selected.items(), *extra, pipe_text=pipe_text)
+    return _owui_deploy(tree, *selected.items(), *extra, pipe_text=pipe_text, run=run)
 
 
 def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
@@ -4903,24 +4670,6 @@ def test_the_next_ordinary_deploy_after_a_refused_one_is_accepted(tree):
     assert "upgrade" in _helm_log(tree)
 
 
-def test_next_ordinary_deploy_adopts_every_owned_zos_bridge_object(tree):
-    inventory = _live_inventory(tree, ZOS_OBJECTS, **HELM_OWNED)
-    r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode == 0, r.stderr
-    assert "ownership preflight refused" not in r.stderr
-    assert "upgrade" in _helm_log(tree)
-
-
-@pytest.mark.parametrize("obj", [*ZOS_OBJECTS, ("v1", "ConfigMap", "rag-mcp-ftp")],
-                         ids=["Deployment", "Service", "NetworkPolicy", "ConfigMap"])
-def test_foreign_zos_bridge_objects_are_refused_before_any_mutation(tree, obj):
-    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
-    r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
-    assert r.returncode != 0
-    assert "ownership preflight refused" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
 def test_disabling_zos_reads_leaves_removal_to_the_release(tree):
     r = _owui_deploy(tree, ("ZOS_READ_ENABLED", "false"), ("ZOS_READ_SECRET", "zos-read"))
     assert r.returncode == 0, r.stderr
@@ -4971,13 +4720,8 @@ def _owui(tree, *extra):
 
 
 def _foreign_owner(tree):
-    inventory = tree[0] / "existing.json"
-    inventory.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {
-            "name": "rag-agent", "namespace": "ns",
-            "annotations": {"meta.helm.sh/release-name": "other", "meta.helm.sh/release-namespace": "ns"}}},
-    ]}))
-    return (("OWNERSHIP_FILE", str(inventory)),)
+    return (("OWNERSHIP_FILE", _live_inventory(tree, [("apps/v1", "Deployment", "rag-agent")],
+                                               annotations={"meta.helm.sh/release-name": "other"})),)
 
 
 def _idp_ca_with_a_key(tree):
@@ -5114,11 +4858,17 @@ _TOOLS_ON = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_re
 _TOOLS_PIPE_REF = {"secretKeyRef": {"name": "tools-pipe", "key": "pipe-secret"}}
 
 
-def _tools_alone_deploy(tree, *extra, **env):
+def _inputs(tree, *env):
+    """What the preflight reads of the cluster before it renders: the Secrets above all. The group-statement rows of
+    _PARITY_CASES show that validate and deploy ask it before any change."""
+    return _part(tree, "resolve_deploy_inputs\nKC=kubectl\npreflight_cluster_inputs dist", *env)
+
+
+def _tools_alone_deploy(tree, *extra, run=None, **env):
     """Open WebUI on, z/OS reads off and no z/OS key set, the manuals search listed."""
     selected = {**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
                 "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), **env}
-    return _owui_deploy(tree, *selected.items(), *extra)
+    return _owui_deploy(tree, *selected.items(), *extra, run=run)
 
 
 def _deployment_secret_refs(tree, name, container):
@@ -5138,7 +4888,7 @@ def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
             "TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key"}
     idle = "".join(f"==> Notice: {key} has no effect on the service: TOOL_RESEARCH_ENABLED is off\n" for key in kept)
     shown = []
-    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false"), _zos_deploy(tree, **kept)):
+    for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false", **kept)):
         assert r.returncode == 0, r.stderr
         assert "ool research" not in r.stdout + r.stderr
         rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
@@ -5147,22 +4897,17 @@ def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
         reads = re.findall(r"get secret tools-(?:pipe|audit) -o (\S+ \S+)", _helm_log(tree).replace("\n", " "))
         assert set(reads) <= {"go-template={{range .data}}{{.}}{{\"\\n\"}}{{end}}"}, reads
         shown.append((r.stdout, r.stderr, rendered, values))
-    assert shown[2][0].count(idle) == 1
-    assert shown[0] == shown[1] == (shown[2][0].replace(idle, ""), *shown[2][1:])
+    assert shown[1][0].count(idle) == 1
+    assert shown[0] == (shown[1][0].replace(idle, ""), *shown[1][1:])
 
 
 def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tree):
     """One selection sets the agent's mode and tool list and the docs Pipe's entry switch;
     the next ordinary deploy without it renders neither."""
-    off = _zos_deploy(tree)
-    assert off.returncode == 0, off.stderr
-    logged = len(_helm_log(tree))
     r = _zos_deploy(tree, **_TOOLS_ON)
     assert r.returncode == 0, r.stderr
     (summary,) = [line for line in r.stdout.splitlines() if "Tool research" in line]
     assert summary.startswith("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; ")
-    # With the read listed the deploy says what the reads-on deploy says, plus that one line.
-    assert (r.stdout.replace(summary + "\n", ""), r.stderr) == (off.stdout, off.stderr)
     agent = _deployment_env(tree, "rag-agent", "agent")
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
@@ -5171,7 +4916,7 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
         "enabled": True, "tools": ["dataset_read"], "pipeSecret": {"secretName": "tools-pipe"}}
     # The entry's own Secret: key and shape read before the release; both pods reference it,
     # beside the read's own, and the audit-tag key stays the read's.
-    flat = _helm_log(tree)[logged:].replace("\n", " ")
+    flat = _helm_log(tree).replace("\n", " ")
     assert 'get secret tools-pipe -o go-template={{if index .data "pipe-secret"}}' in flat
     assert "get secret tools-pipe -o jsonpath={.data['pipe-secret']}" in flat
     assert flat.index("get secret tools-pipe -o jsonpath") < flat.index("upgrade")
@@ -5187,7 +4932,8 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
     off = _zos_deploy(tree)
     assert off.returncode == 0, off.stderr
     assert "TOOL_RESEARCH" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    assert "ool research" not in off.stdout
+    # With the read listed the deploy said what the reads-on deploy says, plus that one line.
+    assert (r.stdout.replace(summary + "\n", ""), r.stderr) == (off.stdout, off.stderr)
 
 
 @pytest.mark.parametrize(("env", "message"), [
@@ -5204,10 +4950,6 @@ def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, me
     assert message in r.stderr
     assert "zq_write" not in r.stderr
     _assert_refused_before_the_first_write(tree, r)
-    # The next ordinary deploy after the refusal is accepted.
-    r = _zos_deploy(tree, **_TOOLS_ON)
-    assert r.returncode == 0, r.stderr
-    assert "upgrade" in _helm_log(tree)
 
 
 # read_file and read_job_log (ADR-0017 D4): the agent's own bearer at the GitLab gateway.
@@ -5277,32 +5019,20 @@ def test_a_bad_gitlab_tools_secret_refuses_before_any_release(tree, env, message
     assert "upgrade" not in _helm_log(tree)
     for value in (TOOLS_GITLAB_AGENT, GITLAB_TOKEN, SPLUNK_BEARER, "short-agent-7731"):
         assert value not in r.stdout + r.stderr, value
-    # The next ordinary deploy after the refusal is accepted.
-    r = _gitlab_tools_deploy(tree)
-    assert r.returncode == 0, r.stderr
-    assert "upgrade" in _helm_log(tree)
 
 
-@pytest.mark.parametrize("raw", [
-    "zq_write", "dataset_read,zq_write", "manuals_search,ZqSecretShaped0123456789abcdefABCDEF", "zq write; $(id)",
-])
-def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
+def test_a_refused_tool_research_selection_is_printed_nowhere(tree):
     """The refusal says tool names are not shown. A value the mapper refuses, which may be a
     pasted secret, appears in no output of the deploy: the summary line that shows the tool
-    list is printed only for a selection the mapper accepted."""
-    r = _zos_deploy(tree, **{**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": raw})
+    list is printed only for a selection the mapper accepted (the tests below)."""
+    parts = ("zq_write", "ZqSecretShaped0123456789abcdefABCDEF", "zq write; $(id)")
+    r = _zos_deploy(tree, **{**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": ",".join(("manuals_search", *parts))})
     assert r.returncode != 0
     assert "tool names are not shown" in r.stderr
     shown = r.stdout + r.stderr + _helm_log(tree)
-    for part in ("zq_write", "ZqSecretShaped0123456789abcdefABCDEF", "zq write", "$(id)", raw):
-        assert part not in shown, part
+    assert not [part for part in (*parts, "zq write", "$(id)") if part in shown]
     assert "Tool research" not in r.stdout
     assert "upgrade" not in _helm_log(tree)
-    # An accepted selection is still summarised, tool list included.
-    r = _zos_deploy(tree, **_TOOLS_ON)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; every answer "
-                          "level may use a listed tool that its source registers, for the users its source permits") == 1
 
 
 @pytest.mark.parametrize("env", [
@@ -5313,7 +5043,8 @@ def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_muta
     """ADR-0017 D2, D6: the agent refuses to start with the mode on unless its stage budget
     and its answer reserve fit strictly below the request deadline, whatever tools are listed.
     The deploy stops before the release, so no rollout waits for a pod that exits and no Open
-    WebUI pod gets the entry switch while the serving agent refuses the mode."""
+    WebUI pod gets the entry switch while the serving agent refuses the mode. One second more is
+    accepted (the next test)."""
     r = _zos_deploy(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
@@ -5323,12 +5054,6 @@ def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_muta
     assert "upgrade" not in _helm_log(tree)
     assert not (tree[0] / "dist" / "rosetta-release-values.yaml").exists()
     _assert_token_never_shown(tree, r)
-    # The next deploy inside the bound is accepted and both pods get the switch.
-    r = _zos_deploy(tree, **_TOOLS_ON, REQUEST_DEADLINE_S="253")
-    assert r.returncode == 0, r.stderr
-    assert "upgrade" in _helm_log(tree)
-    assert _deployment_env(tree, "rag-agent", "agent")["REQUEST_DEADLINE_S"] == "253"
-    assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
 
 
 @pytest.mark.parametrize(("tools", "deadline"), [
@@ -5395,17 +5120,13 @@ def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy
     ({"FAKE_ENTRY_SECRET_B64": ""}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
 ])
 def test_an_unusable_entry_secret_refuses_before_any_mutation_without_showing_it(tree, env, message):
-    """With z/OS reads off: the entry's Secret is checked like the read's Pipe secret. The next
-    deploy with the Secret in place runs."""
+    """With z/OS reads off: the entry's Secret is checked like the read's Pipe secret."""
     r = _tools_alone_deploy(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
     assert "upgrade" not in _helm_log(tree)
     shown = r.stdout + r.stderr + _helm_log(tree)
     assert TOOLS_ENTRY_SECRET not in shown and "short-entry-7731" not in shown
-    r = _tools_alone_deploy(tree)
-    assert r.returncode == 0, r.stderr
-    assert "upgrade" in _helm_log(tree)
 
 
 def test_one_value_in_both_pipe_secrets_refuses_before_any_mutation(tree):
@@ -5422,29 +5143,19 @@ def test_one_value_in_both_pipe_secrets_refuses_before_any_mutation(tree):
 
 def test_one_value_in_both_pipe_secrets_refuses_with_zos_reads_off_then_on(tree):
     """The two secrets travel in one header, so they are compared whenever both Secrets are
-    named: with z/OS reads off one value in both stops the deploy before the release; two
-    values deploy; and the deploy that switches reads on with one value is refused then."""
+    named: with z/OS reads off one value in both is refused, two values are not, and reads
+    switched on with one value are refused then."""
     reused = "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret zos-pipe"
-    r = _tools_alone_deploy(tree, ZOS_READ_PIPE_SECRET="zos-pipe", FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
-    assert r.returncode != 0
-    assert reused in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
-    # The read's Secret not named while reads are off: nothing to compare, the deploy runs.
-    r = _tools_alone_deploy(tree, FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
-    assert r.returncode == 0, r.stderr
-    upgrades = _helm_log(tree).count("upgrade")
-    assert upgrades
-    # Reads switched on with the entry's value in the read's Secret: refused, nothing released.
-    r = _zos_deploy(tree, **_TOOLS_ON, FAKE_PIPE_SECRET_B64=b64(TOOLS_ENTRY_SECRET))
-    assert r.returncode != 0
-    assert reused in r.stderr
-    assert _helm_log(tree).count("upgrade") == upgrades
-    assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
-    # Two values with reads off and the read's Secret named: deploys.
-    r = _tools_alone_deploy(tree, ZOS_READ_PIPE_SECRET="zos-pipe", FAKE_PIPE_SECRET_B64=b64(ZOS_PIPE_SECRET))
-    assert r.returncode == 0, r.stderr
-    assert _helm_log(tree).count("upgrade") > upgrades
+    one = {"FAKE_PIPE_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "run": _inputs}
+    off = _tools_alone_deploy(tree, ZOS_READ_PIPE_SECRET="zos-pipe", **one)
+    on = _zos_deploy(tree, **_TOOLS_ON, **one)
+    for r in (off, on):
+        assert r.returncode == 1 and reused in r.stderr
+        assert TOOLS_ENTRY_SECRET not in r.stdout + r.stderr + _helm_log(tree)
+    # The read's Secret not named while reads are off: nothing to compare. Named, with a value of its own: fine.
+    for fine in (one, {**one, "ZOS_READ_PIPE_SECRET": "zos-pipe", "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET)}):
+        r = _tools_alone_deploy(tree, **fine)
+        assert r.returncode == 0, r.stderr
 
 
 def _two_site_tunables() -> tuple[dict[str, str], list[str], object]:

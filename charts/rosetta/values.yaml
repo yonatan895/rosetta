@@ -457,8 +457,8 @@ toolResearch:
     # to the second below route.timeoutSeconds (decided 2026-12-10), and renders with
     # any tool list.
     pacedCheck: false
-  # read_file and read_job_log: the agent as the GitLab gateway's second caller
-  # (ADR-0017 D4). Rendered only while either tool is listed.
+  # The GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4).
+  # Rendered only while one of them is listed.
   gitlab:
     # The agent's own bearer Secret, data key agent-secret (>= 32 chars of
     # A-Za-z0-9_-); both rag-agent and rag-gitlab-gateway reference it. Never

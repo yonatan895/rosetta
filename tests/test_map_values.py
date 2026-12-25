@@ -3327,7 +3327,8 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
+                   "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
@@ -4185,14 +4186,15 @@ def test_splunk_search_deploy_refusals_mirror_the_charts(tmp_path, env, want):
         assert value not in str(refused.value), value
 
 
-# --- read_file and read_job_log: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+# --- the GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
 
 _GITLAB_TOOL = {
     "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log",
     "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
     "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
 }
-_GITLAB_REMOVE = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+_GITLAB_NAMED = "read_file, read_job_log, search_code, list_repository_tree, list_pipelines or list_pipeline_jobs"
+_GITLAB_REMOVE = f"or remove {_GITLAB_NAMED.replace(' or ', ' and ')} from TOOL_RESEARCH_TOOLS"
 _GITLAB_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
                  f"guard (c)); change it, {_GITLAB_REMOVE}")
 _GITLAB_TOOL_SHOWN_NEVER = ("tools-gitlab", "gitlab-gw", "staff", "docs-admins", "Tools_GitLab")
@@ -4238,8 +4240,7 @@ def _source_deploy_decisions(tmp_path) -> dict:
         "manuals": ((), False),
         "splunk": (((splunk_off, "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true"),
                     (splunk_unpaced, SPLUNK_TOOL_D6)), True),
-        "gitlab": (((gitlab_off, ("TOOL_RESEARCH_TOOLS names read_file or read_job_log without "
-                                  "GITLAB_GATEWAY_ENABLED=true")),), True),
+        "gitlab": (((gitlab_off, f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without GITLAB_GATEWAY_ENABLED=true"),), True),
     }
 
 
@@ -4304,18 +4305,18 @@ def test_gitlab_reads_write_the_agents_own_secret_whenever_set():
 
 
 @pytest.mark.parametrize(("env", "want"), [
-    pytest.param({"GITLAB_GATEWAY_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search,read_job_log"},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without GITLAB_GATEWAY_ENABLED=true: the tools "
+    pytest.param({"GITLAB_GATEWAY_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search,search_code"},
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without GITLAB_GATEWAY_ENABLED=true: the tools "
                  "read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
                  f"GITLAB_GATEWAY_ENABLED=true, {_GITLAB_REMOVE}", id="the gateway off, one read listed"),
     pytest.param({"AGENT_NETWORK_POLICY": "false"},
-                 f"TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY=false: {_GITLAB_PATHS}",
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} with AGENT_NETWORK_POLICY=false: {_GITLAB_PATHS}",
                  id="the agent NetworkPolicy off"),
     pytest.param({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "staff"},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES "
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES "
                  f"set: {_GITLAB_PATHS}", id="another namespace admitted to the agent"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": None},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without TOOL_RESEARCH_GITLAB_SECRET: the agent "
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without TOOL_RESEARCH_GITLAB_SECRET: the agent "
                  "calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create "
                  f"the Secret (key agent-secret) and set it, {_GITLAB_REMOVE}", id="no agent Secret"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": "gitlab-gw"},
@@ -4323,7 +4324,7 @@ def test_gitlab_reads_write_the_agents_own_secret_whenever_set():
                  "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's "
                  "gateway secret has its own Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
     pytest.param({"OPENWEBUI_OIDC_ALLOWED_ROLES": " , "},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without OPENWEBUI_OIDC_ALLOWED_ROLES: no listed "
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without OPENWEBUI_OIDC_ALLOWED_ROLES: no listed "
                  "sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in "
                  f"roles, {_GITLAB_REMOVE}", id="no sign-in role"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": "Tools_GitLab", "TOOL_RESEARCH_TOOLS": "manuals_search"},
@@ -4369,7 +4370,7 @@ _NO_LITELLM_CIDRS = ("{}_GATEWAY_ENABLED=true (bearer mode) but required inputs 
 
 
 @pytest.mark.parametrize(("on", "env"), [
-    pytest.param("gitlab", {**_GITLAB_TOOL, "TOOL_RESEARCH_TOOLS": "read_job_log"}, id="gitlab"),
+    pytest.param("gitlab", {**_GITLAB_TOOL, "TOOL_RESEARCH_TOOLS": "list_pipelines"}, id="gitlab"),
     pytest.param("splunk", {**_SPLUNK_TOOL, "TOOL_RESEARCH_TOOLS": "splunk_search", "ROUTE_TIMEOUT_S": "600",
                             "TOOL_RESEARCH_DEADLINE_S": "301"}, id="splunk"),
 ])

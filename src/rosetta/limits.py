@@ -313,7 +313,8 @@ LIMITS: tuple[Limit, ...] = (
         _own("reads.planner_chars", "agent"),
         ("src/rosetta/agent/answer_tools.py:PLAN_OBSERVATION_CHARS",),
         "Characters of each live read that the model sees while it chooses the next read.",
-        ("Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. How much "
+        ("Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. Of a "
+         "GitLab search or list only the rows that fit are taken, and the model can ask for the next ones. How much "
          "of the result the answer uses is a limit of its own, reads.window_share."),
         ("With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, "
          "so each step becomes slower."),
