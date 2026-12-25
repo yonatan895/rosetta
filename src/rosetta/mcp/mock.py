@@ -24,6 +24,7 @@ from rosetta.mcp.backend import (
     DatasetListing,
     JobDetail,
     JobListing,
+    JobNotListed,
     JobRecord,
     MemberListing,
     SourceNotFound,
@@ -436,7 +437,7 @@ class MockZosBackend:
         self.calls.append(("describe_job", job_id))
         self._maybe_raise("describe_job")
         if job_id not in self._job_details:
-            raise SourceNotFound("no such job")
+            raise JobNotListed("no such job")
         return self._job_details[job_id]
 
     def stream_spool(

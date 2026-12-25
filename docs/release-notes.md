@@ -4247,3 +4247,20 @@ For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security produ
 - You do nothing. With the key off, and at sites that keep a list of data sets, nothing changes.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job (proposed 2026-12-24)
+
+For sites with tool research or investigations on. No key is added.
+
+- **Splunk templates.** The model sometimes writes a template's name where the tool's name belongs. The request was refused as an unknown
+  tool. Now it runs as that template's search, with the same groups, templates, limits and checks of the values. Any other unknown name is still refused.
+- **Libraries.** A read of a library without a member said "was not found, or the z/OS user may not read it". Where the bridge has looked at the data
+  set's entry (`ZOS_READ_DATASET_ATTRIBUTES=true`, or no list of data sets), it now says "this is a library, so one member of it must be named". There is no further logon, and it
+  is no refused name. Elsewhere the text is as before.
+- **Job logs that are gone.** Where the security product decides about jobs, the log of a job that JES does not list now reads "JES lists no job with
+  this number for the z/OS user; its output is most likely no longer on the spool". It no longer brings an investigation closer to its end after two refused names. A name that z/OS
+  refuses still does, and a refused logon still ends it at once.
+- **Unchanged:** the bridge still counts such a job log among a person's 4 refused names in 15 minutes.
+- You do nothing. The bridge and the agent come from the same release.
+
+Nothing is removed from the extension surface.

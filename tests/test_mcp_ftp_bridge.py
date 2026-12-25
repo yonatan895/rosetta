@@ -591,7 +591,8 @@ class _Host:
 
         def connect(_cfg: FTPConfig) -> FakeFTP:
             fake = FakeFTP()
-            entry = [DS_HEADER, f"CPDLB1 2026/11/11      1         2  FB      80  3120  PO  {library}"]
+            kind = "PS" if library in self.files else "PO"
+            entry = [DS_HEADER, f"CPDLB1 2026/11/11      1         2  FB      80  3120  {kind}  {library}"]
             fake.mvs_lists = {f"'{library}'": entry if library in held else ftplib.error_perm("550 refused")}
             fake.files = {f"'{file}'": b"TEXT" for file in self.files}
             fake.commands = self.sent
@@ -612,6 +613,8 @@ class _Host:
 
 REFUSED = "not_readable: the target was not found, or the z/OS user may not read it"
 HELD = "names_held: too many names were refused; no new name is sent for up to 15 minutes"
+IS_LIBRARY = "is_library: the data set is a library; name one member of it"
+NOT_ON_SPOOL = "not_on_spool: JES lists no such job for the z/OS user"
 
 
 def test_without_a_list_an_exact_name_is_the_security_products_to_decide() -> None:
@@ -624,6 +627,21 @@ def test_without_a_list_an_exact_name_is_the_security_products_to_decide() -> No
     for bad in ("PAY.*", "'PAY.PARMLIB'", "PAY.PARMLIB(IEA%)", "PAY.GDG(-1)", "/etc/passwd"):
         assert host.read(bad) == "invalid_params: invalid target or parameters"
     assert len(host.sent) == sent
+
+
+def test_a_library_without_a_member_is_said_to_be_one_where_its_entry_was_read() -> None:
+    """In the one session of the read, with no RETR, and it takes nothing of the person's refused names."""
+    host = _Host("PAY.PARMLIB(IEASYS00)")
+    for search in ({}, {"find": ["AB"]}) * 3:
+        host.sent.clear()
+        assert host.read("PAY.PARMLIB", **search) == IS_LIBRARY
+        assert host.sent == ["LIST 'PAY.PARMLIB'", "QUIT"]
+    assert host.read("PAY.PARMLIB(IEASYS00)") == "read"
+    # Without a look at the entry the one reply of the server says no more than it did.
+    fake = FakeFTP()
+    listed = bridge.dataset_read(_session(fake, dataset_allowlist=("PAY.PARMLIB",)), "PAY.PARMLIB")
+    assert listed["content"][0]["text"] == "not_found: no such dataset, member, path, job, or spool file"
+    assert not any(command.startswith("LIST") for command in fake.commands)
 
 
 def test_a_refused_name_is_not_sent_again_for_ten_minutes() -> None:
@@ -1287,7 +1305,8 @@ def test_refused_job_logs_count_as_refused_names_whatever_the_filters_said(refus
             return server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]["content"][0]["text"]
 
         texts = [ask(job) for job in jobs]
-        assert texts == [f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}" if refused else REFUSED] * 4 + [HELD] * 4
+        said = NOT_ON_SPOOL if answer.startswith(b"250") else REFUSED
+        assert texts == [f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}" if refused else said] * 4 + [HELD] * 4
         assert [c for c in srv.received_commands if c.startswith("LIST")] == [f"LIST {job}" for job in jobs[:4]]
 
 
@@ -4969,13 +4988,13 @@ def test_dataset_read_with_attributes_issues_retr_only_for_an_entry_confirmed_on
         assert reply["result"]["isError"] is True and fakes[0].commands == ["LIST 'USER.JCL'", "QUIT"]
 
 
-@pytest.mark.parametrize(("args", "name", "retr"), [
-    ({"dataset": "SYS1.PARMLIB"}, "SYS1.PARMLIB", "RETR 'SYS1.PARMLIB'"),
-    ({"dataset": "USER.JCL", "member": "JOBCARD"}, "USER.JCL", "RETR 'USER.JCL(JOBCARD)'"),
+@pytest.mark.parametrize(("args", "name", "retr", "kind"), [
+    ({"dataset": "SYS1.PARMLIB"}, "SYS1.PARMLIB", "RETR 'SYS1.PARMLIB'", "PS"),
+    ({"dataset": "USER.JCL", "member": "JOBCARD"}, "USER.JCL", "RETR 'USER.JCL(JOBCARD)'", "PO"),
 ])
 def test_dataset_read_with_attributes_describes_the_exact_name_then_reads_the_same_text(
-        args: dict, name: str, retr: str) -> None:
-    entry = [DS_HEADER_UNIT, f"CPDLB1 3390   2026/11/11  1    2  FB      80  3120  PO  {name}"]
+        args: dict, name: str, retr: str, kind: str) -> None:
+    entry = [DS_HEADER_UNIT, f"CPDLB1 3390   2026/11/11  1    2  FB      80  3120  {kind}  {name}"]
     files = {retr.split(" ", 1)[1]: b"LINE1\nPASSWORD(abc)\n"}
     off, off_fakes = _bridge_call("dataset_read", args, _ml_config(), lists={f"'{name}'": entry}, files=files)
     on, on_fakes = _bridge_call("dataset_read", args, _ml_config(dataset_attributes=True),
@@ -4984,7 +5003,7 @@ def test_dataset_read_with_attributes_describes_the_exact_name_then_reads_the_sa
     assert "structuredContent" not in off["result"]
     assert on_fakes[0].commands == [f"LIST '{name}'", *off_fakes[0].commands]
     assert on["result"]["content"] == off["result"]["content"]
-    assert on["result"]["structuredContent"] == {"attributes": LIB_ATTRIBUTES}
+    assert on["result"]["structuredContent"] == {"attributes": LIB_ATTRIBUTES | {"dsorg": kind}}
 
 
 @pytest.mark.parametrize(("row", "code", "message"), [
@@ -5305,7 +5324,8 @@ def test_the_name_forms_reach_every_name_bearing_command(forms: dict, wire: list
                   enabled_tools=("dataset_read", "member_list"), dataset_attributes=True, **forms)
 
     def entry(name: str) -> list[str]:
-        return [DS_HEADER, f"MRKVOL 2026/11/11      1         2  FB      80  3120  PO  {name}"]
+        kind = "PS" if name == "TEAM.SEQ" else "PO"
+        return [DS_HEADER, f"MRKVOL 2026/11/11      1         2  FB      80  3120  {kind}  {name}"]
 
     sent: list[FakeFTP] = []
 
@@ -5949,10 +5969,11 @@ def test_zos_backend_seam_has_no_ftplib_imports_and_is_read_only() -> None:
         "job = backend.JobRecord('PAYROLL', 'JOB00123', 'READER', 'OUTPUT', 'RC=0000')\n"
         "detail = backend.JobDetail(job, (backend.SpoolFileInfo(2, 'JESMSGLG', 12),))\n"
         "online = backend.DatasetAttributes('online', 'FB', 80, 3120, 'PO')\n"
+        "flat = backend.DatasetAttributes('online', 'FB', 80, 3120, 'PS')\n"
         "listing = backend.MemberListing('statistics', (backend.MemberRow('JOBCARD', '2026/12/01 10:00', 5),), 2, 0, False)\n"
         "mock = MockZosBackend(\n"
         "    datasets={'SYS1.PARMLIB': b'OK\\r\\n'},\n"
-        "    attributes={'SYS1.PARMLIB': online, 'USER.JCL': online},\n"
+        "    attributes={'SYS1.PARMLIB': flat, 'USER.JCL': online},\n"
         "    listings={'USER.JCL': listing}, jobs=(job,),\n"
         "    job_details={'JOB00123': detail}, spools={('JOB00123', '2'): b'LOG LINE\\r\\n'},\n"
         ")\n"
@@ -6022,6 +6043,7 @@ def test_mock_zos_backend_satisfies_shared_policy_screening_windowing_and_framin
     from rosetta.mcp.mock import MockZosBackend
 
     online_po = DatasetAttributes("online", "FB", 80, 3120, "PO")
+    flat = DatasetAttributes("online", "FB", 80, 3120, "PS")
     load_lib = DatasetAttributes("online", "U", None, 32760, "PO")
     migrated = DatasetAttributes("not_online")
     listing = MemberListing(
@@ -6058,11 +6080,11 @@ def test_mock_zos_backend_satisfies_shared_policy_screening_windowing_and_framin
             "BIG.DATA": b"Z" * 500,
         },
         attributes={
-            "SYS1.PARMLIB": online_po,
+            "SYS1.PARMLIB": flat,
             "USER.JCL": online_po,
             "USER.LOADLIB": load_lib,
             "USER.MIGRATED": migrated,
-            "BIG.DATA": online_po,
+            "BIG.DATA": flat,
         },
         listings={"USER.JCL": listing},
         uss_files={"/etc/profile": b"PATH=/bin\r\npassword=USS_SECRET_1\r\n"},

@@ -45,6 +45,7 @@ from rosetta.mcp.backend import (
     DirectoryBackend,
     JesUnavailable,
     JobFiltersNotSet,
+    JobNotListed,
     JobRecord,
     LogonFailed,
     MemberListing,
@@ -130,7 +131,7 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
-    "not_in_code_page",
+    "not_in_code_page", "is_library", "not_on_spool",
 ]
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
@@ -146,6 +147,12 @@ NOT_ONLINE: Final = "not_online"
 # Without a list of its own the bridge says what the server's one reply can mean, and no more.
 NOT_READABLE: Final = "not_readable"
 NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
+# Of a read whose data set entry the bridge looked at, and of a job log without a list of the bridge's own
+# (both proposed 2026-12-24): what the source established, where one word for all would hide it.
+IS_LIBRARY: Final = "is_library"
+IS_LIBRARY_MESSAGE = "the data set is a library; name one member of it"
+NOT_ON_SPOOL: Final = "not_on_spool"
+NOT_ON_SPOOL_MESSAGE = "JES lists no such job for the z/OS user"
 NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
 NOT_IN_CODE_PAGE_MESSAGE = (
@@ -166,6 +173,7 @@ RECFM_VALUES: frozenset[str] = frozenset({
 })
 DSORG_VALUES: frozenset[str] = frozenset({"PS", "PO", "PO-E", "HFS"})
 RECORD_SIZE_MAX = 32767
+LIBRARY_DSORGS: frozenset[str] = frozenset({"PO", "PO-E"})
 UNDEFINED_RECFM: frozenset[str] = frozenset({"U", "UA", "UM"})
 
 # Fixed lines inside a member listing (model-visible; counts are the only variable part).
@@ -1279,13 +1287,15 @@ def _tool_result(
 
 
 class ToolError(dict[str, Any]):
-    """An error result. Its attributes stay in the bridge: the code, and whether the source refused the
-    name (`ZosBackendError.name_refused`), which `send_unlisted` counts."""
+    """An error result. Its attributes stay in the bridge, for `send_unlisted`: the code, whether the
+    source refused the name (`ZosBackendError.name_refused`), which it counts, and whether JES listed no
+    such job."""
 
-    def __init__(self, code: ErrorCode, message: str, *, name_refused: bool = False) -> None:
+    def __init__(self, code: ErrorCode, message: str, *, name_refused: bool = False, no_job: bool = False) -> None:
         super().__init__(content=[{"type": "text", "text": f"{code}: {message}"}], isError=True)
         self.code = code
         self.name_refused = name_refused
+        self.no_job = no_job
 
 
 def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
@@ -1294,7 +1304,8 @@ def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
 
 def _failure(exc: Exception) -> dict[str, Any]:
     """The error result of a call that failed at the source."""
-    return ToolError(*_classify_error(exc), name_refused=isinstance(exc, ZosBackendError) and exc.name_refused)
+    return ToolError(*_classify_error(exc), name_refused=isinstance(exc, ZosBackendError) and exc.name_refused,
+                     no_job=isinstance(exc, JobNotListed))
 
 
 def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
@@ -1532,7 +1543,8 @@ def send_unlisted(
     config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]]
 ) -> dict[str, Any]:
     """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
-    remembered; a new name past a limit is `names_held` and nothing is sent."""
+    remembered; a new name past a limit is `names_held` and nothing is sent. A job that JES does not
+    list is counted like a refusal and reads as `not_on_spool`."""
     verdict, charge = config.refused_names.ask(name, caller)
     if verdict == "repeated":
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
@@ -1547,6 +1559,8 @@ def send_unlisted(
     finally:
         config.refused_names.settle(name, charge, refused=refused, read=read)
     if isinstance(result, ToolError) and result.code == NOT_FOUND:
+        if result.no_job:
+            return _tool_error(NOT_ON_SPOOL, NOT_ON_SPOOL_MESSAGE)
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
     return result
 
@@ -1567,7 +1581,8 @@ def dataset_read(
     ``backend.describe_dataset`` by default) is read first and returned closed-form in
     ``structuredContent``. The read fails closed: content is read only when the entry
     confirms the data set on disk; any other entry is ``not_online``, one of undefined
-    record format ``not_text``, both before any content read. With no list of names of its
+    record format ``not_text``, a library without a member ``is_library``, all before any
+    content read. With no list of names of its
     own the bridge always looks first: any name can be asked for then, and a read of a
     migrated data set would recall it."""
     cfg = _resolve_config(backend, config)
@@ -1579,7 +1594,7 @@ def dataset_read(
 
     canonical = canonical_dataset_name(dsn, mem)
     try:
-        attributes, refused = entry_for_read(cfg, directory if directory is not None else backend, dsn)
+        attributes, refused = entry_for_read(cfg, directory if directory is not None else backend, dsn, mem)
         if refused is not None:
             return refused
         read = backend.read_dataset(dsn, mem, max_bytes=cfg.max_bytes)
@@ -1598,10 +1613,11 @@ def dataset_read(
 
 
 def entry_for_read(
-    config: FTPConfig, directory: DirectoryBackend, dsn: str
+    config: FTPConfig, directory: DirectoryBackend, dsn: str, member: str | None
 ) -> tuple[dict[str, str | int] | None, dict[str, Any] | None]:
     """(the entry when the bridge looks at it, the refusal when its content may not be read): the one
-    rule on recalls and undefined records, for every operation that reads a data set's content."""
+    rule on recalls, undefined records and libraries named without a member, for every operation that
+    reads a data set's content."""
     if not (config.dataset_attributes or DATASETS in config.security_product_decides):
         return None, None
     attributes = _attributes_for_read(directory, dsn)
@@ -1609,6 +1625,8 @@ def entry_for_read(
         return attributes, _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
     if attributes["recfm"] in UNDEFINED_RECFM:
         return attributes, _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
+    if member is None and attributes["dsorg"] in LIBRARY_DSORGS:
+        return attributes, _tool_error(IS_LIBRARY, IS_LIBRARY_MESSAGE)
     return attributes, None
 
 
