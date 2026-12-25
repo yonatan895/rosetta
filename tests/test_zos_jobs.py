@@ -417,6 +417,24 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
                                 f"Ask: result of {report.job_id}.")
 
 
+CUT = "+250-JESENTRYLIMIT of 2 reached. Additional entries not displayed\r\n250 List completed successfully."
+NOT_HIS = "200 User DEMOJOB is not authorized to filter on JESJOBNAME, JESJOBNAME remains DEMOJOB*"
+
+
+@pytest.mark.parametrize("name, replies, found", [
+    ("DEMO9A1B", {}, (["JOB00007", "JOB00009"], True)), ("DEMO9A1C", {}, ([], True)), ("DEMO9A1B", {"LIST": CUT}, (["JOB00007", "JOB00009"], False)),
+    ("DEMO9A1B", {"SITE JESJOBNAME=DEMO*": NOT_HIS, "SITE JESJOBNAME=DEMO9A1B": NOT_HIS}, ([], False)), ("DEMO9A1D", {}, (["JOB00011"], False)),
+], ids=["all", "none", "the list was cut", "a name that the user may not ask for", "a row that cannot be read"])
+def test_the_jobs_of_a_name_are_all_of_them_only_when_the_server_says_so(zos, user, name, replies, found):
+    zos.spool = {"JOB00007": OnSpool(name="DEMO9A1B"), "JOB00008": OnSpool(name="DEMO0001"), "JOB00009": OnSpool(status="INPUT", name="DEMO9A1B"),
+                 "JOB00010": OnSpool(name="DEMO9A1D"), "JOB00011": OnSpool(name="DEMO9A1D")}
+    zos.spool["JOB00010"].listed = lambda number: [JOB_HEADER, f"DEMO9A1D {number}          OUTPUT A        RC=0000"]  # no owner
+    zos.replies = replies
+    with contextlib.closing(JobSession.open(service(zos, user)._system)) as session:
+        assert session.named(name) == found
+        assert replies or session.spool_job("JOB00008", "DEMO0001").ended  # a job of another name is found as before
+
+
 # The calls of the library's own functions after a job was sent, until the caller has its result.
 STEPS = {"data_sets": 107, "spool": 107}
 
