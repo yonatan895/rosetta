@@ -30,6 +30,7 @@ from rosetta.gateways.common import (
     ToolOutput,
     UpstreamClient,
     UpstreamResponse,
+    auth_mode,
     clean_text,
     configure_gateway_logging,
     create_gateway_app,
@@ -63,7 +64,6 @@ log = logging.getLogger("gateway.splunk")
 AUTH_MODE_ENV: Final = "SPLUNK_AUTH_MODE"
 BEARER_SECRET_ENV: Final = "SPLUNK_GATEWAY_BEARER_SECRET"
 TOKEN_ENV: Final = "SPLUNK_MCP_TOKEN"
-AUTH_MODES: Final = ("oidc", "bearer")
 CLIENT_INFO: Final = {"name": "mainframe-rag-splunk-gateway", "version": "0.1.0"}
 
 # MCP versions spoken, the first preferred. Not 2025-11-25 (a stream may close
@@ -1288,13 +1288,6 @@ class Gateway:
     step_end: Template | None = None
 
 
-def auth_mode(environ: Mapping[str, str]) -> str:
-    mode = environ.get(AUTH_MODE_ENV, "oidc").strip().lower() or "oidc"
-    if mode not in AUTH_MODES:
-        raise GatewayConfigError(f"{AUTH_MODE_ENV} must be oidc or bearer")
-    return mode
-
-
 def build_gateway(
     environ: Mapping[str, str] | None = None,
     *,
@@ -1305,7 +1298,7 @@ def build_gateway(
     `transport` (a fake Splunk MCP Server) and `jwks`; nothing here touches
     the network."""
     env = os.environ if environ is None else environ
-    mode = auth_mode(env)
+    mode = auth_mode(env, AUTH_MODE_ENV)
     config = load_config(
         GATEWAY,
         env,

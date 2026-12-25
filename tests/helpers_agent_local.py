@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import TruncatedStreamError
 from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.config import Settings
 from rosetta.retrieve.query import SearchHit
 
 _FALLBACK = FallbackTokenizer()
@@ -160,3 +161,20 @@ def truncation_after_token(reason: int = 1) -> StreamStubLLM:
         ({"type": "token", "delta": "Partial ", "token": "Partial ", "ttft_ms": 12},),
         TruncatedStreamError(reason),
     )
+
+
+def model_settings(**overrides) -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_base_url="http://llm.internal/v1",
+        llm_model_reasoning="test-reasoning-model",
+        embed_mode="hash",
+        allow_hash_mode=True,
+        **overrides,
+    )
+
+
+def recording_root():
+    from opentelemetry.sdk.trace import TracerProvider
+
+    return TracerProvider().get_tracer("test").start_span("root")

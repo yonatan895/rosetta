@@ -3005,7 +3005,7 @@ The contract is [several z/OS systems](../agent.md#several-zos-systems).
 
 ## Proposed amendment (2026-12-24): a template's name in the tool's place
 
-- **Status:** proposed, pending the maintainer. Built; no key and no new prompt bytes.
+- **Status:** accepted by the maintainer 2026-12-25. Built; no key and no new prompt bytes.
 - **D1, D3.** `{"tool": "<template>", "args": {<its parameters>}}` is read as `splunk_search` with that template and those parameters, when the search is in the
   request's catalogue and the template among those this reader is offered. The step then goes through the one check of a planned step, as if it had been written in full.
 - **Why this is no repair of a reply.** The template's name says which search is meant, and nothing in the arguments is changed, added or left out. A tool's name is always the

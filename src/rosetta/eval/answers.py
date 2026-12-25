@@ -112,7 +112,6 @@ from rosetta.config import Settings, load_settings
 from rosetta.eval.citation_classes import CitationCapture
 from rosetta.eval.datasets import (
     DatasetError,
-    VenueError,  # noqa: F401 — compatibility export
     load_golden_records_with_identity,
     require_rc_for_collection,
     require_tuning_golden,
@@ -1028,12 +1027,6 @@ def _fetch_pool(client: Any, query: str, limit: int = 8) -> list[dict[str, Any]]
         return None
 
 
-def chat_answer_body(content: str, terminal: dict[str, Any]) -> str | None:
-    """The judged answer body of a chat stream (see `chat_answer_parts`)."""
-    parts = chat_answer_parts(content, terminal)
-    return None if parts is None else parts[0]
-
-
 def chat_model_text(content: str, citations: list[str]) -> str:
     """The model's raw output of a chat stream: its deltas without the validated
     `**Citations:**` list the agent appends after them, its excerpt numbers as it wrote them."""
@@ -1063,7 +1056,7 @@ def chat_answer_parts(content: str, terminal: dict[str, Any]) -> tuple[str, str 
             return None
         entries.append(EvidenceEntry(
             prompt_index=index, chunk_id="", doc_id=doc_id, cite=cite, truncated=False,
-            included_chars=0, source_chars=0, est_tokens=0,
+            included_chars=0, source_chars=0,
         ))
     content = chat_model_text(content, citations)
     if not entries:

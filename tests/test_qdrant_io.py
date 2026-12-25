@@ -306,11 +306,12 @@ def test_a_chunk_built_outside_the_chunker_stores_no_reading_position():
 
 
 def test_physical_page_span_round_trips_payload_to_citation():
-    from rosetta.agent.cites import valid_citations
+    from rosetta.agent.answer import parse_answer
     from rosetta.ingest.chunk import make_chunks
     from rosetta.ingest.ibm_pdf import ParsedDoc
     from rosetta.ingest.qdrant_io import upsert_chunks
     from rosetta.retrieve.query import _to_hit
+    from tests.fakes import make_evidence
 
     class UpsertRecordingClient(RecordingClient):
         def __init__(self):
@@ -333,7 +334,8 @@ def test_physical_page_span_round_trips_payload_to_citation():
         (point,) = client.upserted_points
         assert (point.payload["page_start"], point.payload["page_end"]) == (0, 2)
         hit = _to_hit(models.ScoredPoint(id=str(point.id), version=1, score=1.0, payload=point.payload), 1.0)
-        assert valid_citations(f"Answer.\n\nCitations:\n- {hit.cite}\n", {hit.cite}) == [hit.cite]
+        copied = parse_answer(f"Answer.\n\nCitations:\n- {hit.cite}\n", make_evidence([hit.cite]))
+        assert copied.citations == [hit.cite]
         return hit.cite
 
     assert cite_for(["", "", ""]) == "WX10-0001-00 Widget Guide, Chapter 1. Widgets, p. PDF 1–3"

@@ -35,7 +35,6 @@ from tests.helpers_airgap import (
 
 REGISTRY = REPO / "scripts" / "airgap" / "operator_keys.py"
 CONFIG_TOOL = REPO / "scripts" / "airgap" / "config_tool.py"
-CONFIG_SH = REPO / "scripts" / "airgap" / "config.sh"
 
 
 def _run_isolated_py(script: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -822,8 +821,8 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
 
     common = tmp_path / "scripts/airgap/common.sh"
     before = common.read_text(encoding="utf-8")
-    assert before.count(" TRACE_TIMEOUT ") == 1  # only in OPERATOR_ENV_KEYS
-    common.write_text(before.replace(" TRACE_TIMEOUT ", " "), encoding="utf-8")
+    assert before.count("\nTRACE_TIMEOUT\n") == 1  # only in OPERATOR_ENV_KEYS
+    common.write_text(before.replace("\nTRACE_TIMEOUT\n", "\n"), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("OPERATOR_ENV_KEYS" in f and "TRACE_TIMEOUT" in f for f in findings)
 
@@ -1606,7 +1605,7 @@ models:
     ("    modes: [live_tools]", "must be one of research, coding"),
     ("    tools: manuals_search", "line 5: models.big.tools (LLM_TOOLS) must be a list"),
     (f"    tools: [{SUPPLIED}]", "must be one of dataset_read, manuals_search"),
-    ("#" + "x" * 65536, "larger than 65536 bytes"),
+    pytest.param("#" + "x" * 65536, "larger than 65536 bytes", id="too-large"),
 ])
 def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, says):
     done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", f"{MODEL_A}{line}\n")
@@ -1792,12 +1791,12 @@ def test_a_misspelt_preset_stops_with_the_list_of_names(tmp_path):
 ], ids=["none", "two", "one model"])
 def test_a_stage_that_a_stage_started_holds_the_preset_and_says_what_is_overridden(tmp_path, operator, models, says):
     """validate and deploy print the line through this function, by themselves and below pipeline or apply."""
-    make_bin_tree(tmp_path, ["common.sh"])
+    make_bin_tree(tmp_path, ["common.sh", "preflight.sh"])
     (tmp_path / "airgap.env").write_text(f"SETTINGS_PRESET=recommended\n{operator}", encoding="utf-8")
     if models:
         (tmp_path / "models.yaml").write_text(models, encoding="utf-8")
     stage = tmp_path / "scripts" / "airgap" / "probe.sh"
-    stage.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nexport_operator_env\n'
+    stage.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/preflight.sh"\nexport_operator_env\n'
                      '[ -z "${OUTER:-}" ] || OUTER="" exec sh scripts/airgap/probe.sh\ndescribe_tunables "==> "\n',
                      encoding="utf-8")
     done = run_sh(stage, {"PATH": system_path(tmp_path / "bin"), "OUTER": "1"}, tmp_path)

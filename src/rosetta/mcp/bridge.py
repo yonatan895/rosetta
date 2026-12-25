@@ -76,7 +76,6 @@ from rosetta.mcp.name_forms import (
     MEMBER_FORM_ENV,
     NameForms,
     check_form,
-    render,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
 from rosetta.zos_names import (
@@ -143,14 +142,13 @@ JES_UNAVAILABLE: Final = "jes_unavailable"
 TIMEOUT: Final = "timeout"
 UPSTREAM_ERROR: Final = "upstream_error"
 INVALID_PARAMS: Final = "invalid_params"
-NOT_CONFIGURED: Final = "not_configured"
 NOT_TEXT: Final = "not_text"
 NOT_ONLINE: Final = "not_online"
 # Without a list of its own the bridge says what the server's one reply can mean, and no more.
 NOT_READABLE: Final = "not_readable"
 NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
 # Of a read whose data set entry the bridge looked at, and of a job log without a list of the bridge's own
-# (both proposed 2026-12-24): what the source established, where one word for all would hide it.
+# (both accepted 2026-12-25): what the source established, where one word for all would hide it.
 IS_LIBRARY: Final = "is_library"
 IS_LIBRARY_MESSAGE = "the data set is a library; name one member of it"
 NOT_ON_SPOOL: Final = "not_on_spool"
@@ -278,11 +276,6 @@ _OPEN_LIST_RE = re.compile(
     r"(?:(?:[^\n]{0,1000}[-+,][ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n|[^\n]{0,1000}\n(?=// {13}\S)))"
     rf"{{1,{VALUE_CARDS}}}"
 )
-
-# Compatibility aliases pointing to the typed backend errors in `backend.py`.
-_JesUnavailable = JesUnavailable
-_LogonFailed = LogonFailed
-_TlsVerificationError = TlsError
 
 
 class _CallerLeft(TimeoutError):
@@ -577,11 +570,6 @@ class FTPConfig:
             return codecs.lookup(f"cp{int(number):03d}").name
         except LookupError:
             return "ascii"
-
-    def wire_name(self, dsn: str, member: str | None = None) -> str:
-        """A validated data set or member name in its configured fixed wire form (`auto` has no
-        single form: it raises; commands go through `name_forms`)."""
-        return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
 # One refused logon stops all further ones. A password that went out and whose answer was not recorded
@@ -1373,9 +1361,6 @@ def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
     return UPSTREAM_ERROR, "FTP request failed"
 
 
-_classify_ftp_error = _classify_error
-
-
 def _resolve_config(backend: Any, config: FTPConfig | None) -> FTPConfig:
     if config is not None:
         return config
@@ -2152,25 +2137,11 @@ def jes_spool_read(
 # Importing `rosetta.mcp.bridge` never loads `ftplib` or `rosetta.mcp.ftp_backend`.
 _FTP_COMPAT_EXPORTS: frozenset[str] = frozenset({
     "FTPSession",
-    "FtpDirectory",
-    "FtpZosBackend",
-    "NameCommand",
-    "SESSION_STAGES",
     "TEXT_FORMAT_SITES",
     "TransportProbeResult",
-    "_capped_retr",
-    "_is_level2_header",
-    "_jes_mode",
-    "_parse_job_line",
-    "_parse_spool_table_line",
-    "_pin_text_format",
-    "build_verified_tls_context",
     "connect",
-    "connect_backend",
     "ftp_directory",
     "probe_transport",
-    "retr_name",
-    "site_reply",
 })
 
 
@@ -2201,7 +2172,6 @@ __all__ = [
     "LISTING_ORDER_LINE",
     "LISTING_TOOLS",
     "LOGON_FAILED",
-    "NOT_CONFIGURED",
     "NOT_FOUND",
     "NOT_ONLINE",
     "NOT_ONLINE_MESSAGE",

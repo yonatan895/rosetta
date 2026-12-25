@@ -657,7 +657,7 @@ def main(argv: list[str] | None = None) -> int:
 
     errors, warnings = check_config(os.environ, env_file=env_file)
     if args.warn_only:
-        # validate.sh reports these once, by refuse_unknown_keys and describe_tunables (common.sh).
+        # validate.sh reports these once, by refuse_unknown_keys (common.sh) and describe_tunables (preflight.sh).
         unknown, notice = unknown_keys(env_file) if env_file else ({}, "")
         own = {*unknown.values(), notice, *operator_keys.keys_without_effect(os.environ)}
         errors, warnings = ([msg for msg in found if msg not in own] for found in (errors, warnings))

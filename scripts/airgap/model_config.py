@@ -2154,9 +2154,8 @@ def validate_operator_booleans(values: Mapping[str, str]) -> None:
         parse_strict_bool(name, values.get(name, ""), False)
 
 
-def yaml_json_string(text: str) -> str:
-    """`text` as a JSON string YAML reads back byte-exact: ASCII only, surrogate pairs in YAML's
-    8-digit form (the chart's YAML reader refuses JSON's pairs) and DEL escaped; else json.dumps."""
+def _yaml_escapes(encoded: str) -> str:
+    """ASCII JSON with each surrogate pair in YAML's 8-digit form: the chart's YAML reader refuses JSON's."""
 
     def pair(match: re.Match[str]) -> str:
         if match.group(1) is None:
@@ -2164,8 +2163,12 @@ def yaml_json_string(text: str) -> str:
         high, low = int(match.group(1), 16), int(match.group(2), 16)
         return f"\\U{0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00):08X}"
 
-    quoted = re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair, json.dumps(text, ensure_ascii=True))
-    return quoted.replace("\x7f", "\\u007f")
+    return re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair, encoded)
+
+
+def yaml_json_string(text: str) -> str:
+    """`text` as a JSON string YAML reads back byte-exact (`_yaml_escapes`), DEL escaped too."""
+    return _yaml_escapes(json.dumps(text, ensure_ascii=True)).replace("\x7f", "\\u007f")
 
 
 class JsonObject(dict):
@@ -2174,15 +2177,7 @@ class JsonObject(dict):
 
     def flow(self) -> str:
         """ASCII JSON with each surrogate-pair escape in YAML's 8-digit form."""
-
-        def pair(match: re.Match[str]) -> str:
-            if match.group(1) is None:
-                return match.group(0)  # an escaped backslash, kept as is
-            high, low = int(match.group(1), 16), int(match.group(2), 16)
-            return f"\\U{0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00):08X}"
-
-        return re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair,
-                      json.dumps(self, ensure_ascii=True))
+        return _yaml_escapes(json.dumps(self, ensure_ascii=True))
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -2748,7 +2743,6 @@ def main(argv: list[str] | None = None) -> int:
         if args == ["--qdrant-sizing"]:
             require_no_retired_keys(os.environ)
             print("\n".join(qdrant_sizing(os.environ)))
-            return 0
             return 0
         validate_operator_booleans(os.environ)
         network_policy(os.environ)

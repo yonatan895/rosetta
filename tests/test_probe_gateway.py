@@ -606,11 +606,12 @@ def test_argument_probe_fails_only_when_the_baseline_does_not_complete(monkeypat
     assert "127.0.0.1" not in "".join(lines)
 
 
-def test_argument_probe_requires_a_reasoning_model(monkeypatch, capsys):
+@pytest.mark.parametrize("probe", ["--probe-args", "--probe-count"])
+def test_a_probe_requires_a_reasoning_model(monkeypatch, capsys, probe):
     _env(monkeypatch, LLM_MODEL_REASONING=None, GATEWAY_PROBE_MAX_TOKENS=None)
     fake = FakeGateway([])
     monkeypatch.setattr(probe_mod, "httpx2", fake)
-    assert main(["--probe-args"]) == 1
+    assert main([probe]) == 1
     assert "not configured" in capsys.readouterr().out and fake.calls == []
 
 
@@ -774,14 +775,6 @@ def test_count_probe_reports_a_transport_error_by_type_only(monkeypatch, capsys)
     rc = main(["--probe-count"])
     out = capsys.readouterr().out
     assert rc == 1 and "PRIVATE" not in out and "COUNT PROBE FAILED" in out
-
-
-def test_count_probe_requires_a_reasoning_model(monkeypatch, capsys):
-    _env(monkeypatch, LLM_MODEL_REASONING=None, GATEWAY_PROBE_MAX_TOKENS=None)
-    fake = FakeGateway([])
-    monkeypatch.setattr(probe_mod, "httpx2", fake)
-    assert main(["--probe-count"]) == 1
-    assert "not configured" in capsys.readouterr().out and fake.calls == []
 
 
 @pytest.mark.parametrize("argv", [

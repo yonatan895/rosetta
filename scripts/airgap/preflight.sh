@@ -272,6 +272,19 @@ check_site_eval_arms() {
     python3 -I -B scripts/airgap/site_eval_arms.py || exit 1
 }
 
+# Site tunables (scripts/airgap/tunables.py): the set keys as KEY=value and the measured
+# ones away from their default, then the changed limits and the settings preset, each line after prefix $1. Prints
+# nothing while none is set, so an unset key changes no script output; a refused value is printed nowhere.
+describe_tunables() {
+    export_operator_env
+    python3 -I scripts/airgap/tunables.py --describe "$1" || exit 1
+    # Each operator key that is set and changes nothing (docs/deploy.md#no-effect): said, never a reason to stop.
+    python3 -I scripts/airgap/operator_keys.py --no-effect "$1Notice: " || true
+    [ -z "${AIRGAP_LIMITS:-}" ] || python3 -I -B scripts/airgap/limits_file.py --describe "$1" || exit 1
+    [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --describe "$1" || exit 1
+    [ -z "${SETTINGS_PRESET:-}" ] || python3 -I -B scripts/airgap/presets.py --describe "$1" || exit 1
+}
+
 # Release values (map_values.py owns their refusals), helm lint and render checks.
 # Writes $1/rosetta-release-values.yaml, $1/app-helm-render/, $1/agent-rendered.yaml.
 preflight_render() {
@@ -330,11 +343,8 @@ with_qdrant_overrides() {
             --set-string "persistence.storageClassName=$STORAGE_CLASS" \
             --set-string "snapshotPersistence.storageClassName=$SNAPSHOT_STORAGE_CLASS"
     fi
-    # Site sizing keys (validated by validate_helm_inputs); unset keys add nothing.
-    # The size check renders on when this fails, as it always has; the release refuses.
-    _sizing=$(python3 scripts/airgap/model_config.py --qdrant-sizing) || [ "$_qo_scope" = sizes ] ||
-        die "invalid Qdrant sizing"
-    for _assignment in $_sizing; do
+    # Site sizing keys, as validate_helm_inputs checked them; unset keys add nothing.
+    for _assignment in $_QDRANT_SIZING; do
         set -- "$@" --set-string "$_assignment"
     done
     [ -z "$QDRANT_EXTRA_VALUES" ] || set -- "$@" -f "$QDRANT_EXTRA_VALUES"
@@ -347,7 +357,7 @@ with_qdrant_overrides() {
             set -- "$@" --set "imagePullSecrets=null"
         fi
     fi
-    unset _qo_scope _sizing _assignment
+    unset _qo_scope _assignment
     "$@"
 }
 

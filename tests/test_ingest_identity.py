@@ -25,6 +25,7 @@ from rosetta.ingest.identity import (
     prescan_doc_ids,
     source_rev_key,
 )
+from tests.helpers_logging import stderr_actions as _stderr_actions
 
 
 def _write_text_pdf(path: Path, lines: list[str]) -> Path:
@@ -42,20 +43,6 @@ def _write_text_pdf(path: Path, lines: list[str]) -> Path:
     doc.save(path)
     doc.close()
     return path
-
-
-def _stderr_actions(capsys) -> list[dict]:
-    actions = []
-    for line in capsys.readouterr().err.splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and "action" in obj:
-            actions.append(obj)
-    return actions
 
 
 def test_label_normalization_and_revision_key_identity():

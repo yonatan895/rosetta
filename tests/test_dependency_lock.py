@@ -34,15 +34,7 @@ from tests.helpers_image_inventory import (
     write_docker_archive,
     write_image,
 )
-
-
-def _report(items):
-    return {
-        "version": "1", "pip_version": "26.2.2",
-        "environment": {"python_version": "3.14", "platform_python_implementation": "CPython",
-                        "sys_platform": "linux", "platform_machine": "x86_64"},
-        "install": items,
-    }
+from tests.helpers_image_inventory import pip_report as _report
 
 
 @pytest.fixture
@@ -452,11 +444,6 @@ class _StallingWheelServer:
     @property
     def url(self):
         return f'http://127.0.0.1:{self.server.server_port}/wheel'
-
-
-def _single_wheel_entry(content):
-    return {'wheel': 'x-1-py3-none-any.whl', 'sha256': hashlib.sha256(content).hexdigest(),
-            'url': 'https://files.pythonhosted.org/packages/x-1-py3-none-any.whl'}
 
 
 def _redirect_acquire(locked, monkeypatch, server_url, timeout=0.3, deadline=120):
