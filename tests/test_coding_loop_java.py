@@ -284,12 +284,12 @@ SUM = "s=0; while read n; do s=$((s + ${n:-0})); done; echo $s"
 
 
 def test_a_program_is_corrected_from_the_compilers_and_its_own_words_until_it_passes(world, zos, unix):  # noqa: F811
-    done, model = world.play(answer(*adds("fault", "// ")), answer(*adds("echo 5; echo at Adds.main >&2; exit 1")), answer(*adds(SUM)))
+    done, model = world.play(answer(*adds("fault", "// ")), answer(*adds("echo 5; printf '\\tat Adds.main\\n' >&2; exit 1")), answer(*adds(SUM)))
     assert (done.end, done.best, done.jobs) == (End.PASSES, 3, 4) and once(zos) and set(zos.data) == {OTHERS} and unix.left() == []
     got = "none of 0, 4, 8, 12, 16 and 20" if world.route == "data_sets" else "1"
     assert [version.finding for version in done.versions] == [
         "Test A: the system refused the program, so it did not run to its end.\nThe system said:\n  Line 3: cannot find symbol, symbol: class [Var]",
-        f"Test A: the return code is {got}, and 0 was agreed.\nIt wrote to System.err:\n  at Adds.main", ""]
+        f"Test A: the return code is {got}, and 0 was agreed.\nIt wrote to System.err:\n  \tat Adds.main", ""]
     assert "```java\n// Java\n" in model.prompts[1].user and language("java").how in model.prompts[0].system
 
 

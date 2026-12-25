@@ -22,7 +22,7 @@ You write the tests for one {{title}} program on z/OS. The program is written la
 corrects them and agrees to them. Then the program is run once for each test, and its output is compared with yours, line by line.
 
 What is known of the program:
-- It reads DD IN, records of up to {RECORD_CHARS} characters, and writes its result to DD OUT, lines of up to {OUTPUT_CHARS} characters.
+- Its input is records of up to {RECORD_CHARS} characters. Its output is lines of up to {OUTPUT_CHARS} characters.
 - It may get one argument, of up to {ARGUMENT_CHARS_MAX} characters.
 - Its return code is one of {", ".join(map(str, RETURN_CODES))}.
 

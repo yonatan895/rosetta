@@ -235,6 +235,11 @@ case "$*" in
 
   *'get deployments,statefulsets,replicasets,pods -o json'*)
     [ -z "${{PODS_FILE:-}}" ] || cat "$PODS_FILE" ;;
+  # A z/OS bridge that stopped its logons, and the time its Secret was written.
+  *'get pods -l app=rag-mcp-ftp '*) [ -z "${{ZOS_PODS_FILE:-}}" ] || cat "$ZOS_PODS_FILE" ;;
+  *' exec pod/rag-mcp-ftp-'*) echo True ;;
+  *' --show-managed-fields '*) echo 2026-12-24T09:00:00Z ;;
+  *' apply -f -') cat > "${{APPLIED:-/dev/null}}" ;;
   *'get secret openobserve-credentials '*'jsonpath='*)
     [ "${{OO_SECRET_ABSENT:-}}" != 1 ] || {{ echo 'Error from server (NotFound): secret "openobserve-credentials" not found' >&2; exit 1; }}
     case "$*" in *root-user-email*) printf 'dGVzdC11c2Vy' ;; *) printf '%s' "${{OO_PASSWORD_B64:-VGVzdC1wYXNzMQ==}}" ;; esac ;;
@@ -262,7 +267,7 @@ cat "$f"
 
 
 def _deploy_tree(tmp_path):
-    make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "dashboard.sh", "map_values.py"])
+    make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "dashboard.sh", "map_values.py", "logon_stops.py"])
     copy_chart(tmp_path)
     for values in ("qdrant-openshift.values.yaml", "qdrant-operator-secret.values.yaml"):
         shutil.copy(REPO / "charts" / values, tmp_path / "charts")
@@ -1456,10 +1461,12 @@ def test_other_servicemonitor_read_error_still_blocks_mutations(tree):
 
 
 def test_readable_owned_leftover_servicemonitor_is_still_cleaned(tree):
-    path = tree[0] / "sm.json"
-    path.write_text(json.dumps({"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
-                                "metadata": {"name": "rag-agent", "namespace": "ns"}}))
-    result = _run(tree, ("SM_FILE", str(path)))
+    monitor = {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor", "metadata": {"name": "rag-agent", "namespace": "ns"}}
+    others = {**monitor, "metadata": {**monitor["metadata"], "labels": {"app.kubernetes.io/managed-by": "other"}}}
+    refused = _run(tree, ("SM_FILE", _write_json(tree, "sm.json", others)))
+    assert refused.returncode != 0 and "ownership preflight refused" in refused.stderr
+    assert _mutations(tree) == []
+    result = _run(tree, ("SM_FILE", _write_json(tree, "sm.json", monitor)))
     assert result.returncode == 0, result.stderr
     cleanup = json.loads((tree[0] / "dist/app-disabled-cleanup.json").read_text())
     assert {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
@@ -1513,6 +1520,23 @@ def test_agent_rollout_that_waits_for_old_pods_is_waited_for_again(tree, replica
     assert (result.returncode != 0) is bool(ends), result.stderr
     assert ("rollout of deploy/rag-agent did not succeed within 300s" in result.stderr) is bool(ends)
     assert ("The agent rollout goes on: old pods finish" in result.stdout) is bool(leaving)
+
+
+def test_a_refused_logon_is_kept_before_the_release_removes_its_pod(tree):
+    """Reads are off, so the release takes the bridge away, and with it the only count of refused logons."""
+    pods = _write_json(tree, "zos-pods.json", {"items": [{
+        "metadata": {"name": "rag-mcp-ftp-1", "labels": {"app": "rag-mcp-ftp"}},
+        "status": {"phase": "Running", "startTime": "2026-12-24T10:00:00Z"},
+        "spec": {"containers": [{"name": "bridge", "env": [{"name": "MCP_FTP_PASSWORD", "valueFrom": {
+            "secretKeyRef": {"name": "zos-user", "key": "ftp-password"}}}]}]}}]})
+    kept = tree[0] / "kept.json"
+    result = _run(tree, ("ZOS_PODS_FILE", pods), ("APPLIED", str(kept)))
+    assert result.returncode == 0, result.stderr
+    record = json.loads(kept.read_text())
+    assert (record["kind"], record["metadata"]["name"]) == ("ConfigMap", "rag-zos-logon-stops")
+    assert "zos-user" in json.dumps(record["data"])
+    log = _helm_log(tree).splitlines()
+    assert log.index("apply") < log.index("upgrade")
 
 
 def test_legacy_cleanup_waits_for_successful_rollouts(tree):
@@ -2002,6 +2026,16 @@ def test_openwebui_route_not_converged_after_release_is_deleted_and_fails(tree):
     assert "Route rag-openwebui did not converge" in r.stderr
     log = _helm_log(tree)
     assert log.index("delete\nroute.route.openshift.io/rag-openwebui") > log.index("upgrade")
+
+
+def test_another_owners_route_that_does_not_fit_is_left_alone_after_the_release(tree):
+    """The same Route as above, but not ours: it is not deleted. That test shows when a deploy asks this."""
+    route = _owui_route(host="other.example")
+    route["metadata"]["labels"] = {"app.kubernetes.io/managed-by": "other"}
+    r = _owui_deploy(tree, live=_write_json(tree, "owui-route.json", route), run=lambda tree, *env: _part(
+        tree, "resolve_deploy_inputs\nKC=kubectl\nverify_openwebui_route ''", *env))
+    assert r.returncode != 0 and "Route rag-openwebui ownership is not established" in r.stderr
+    assert "delete" not in _helm_log(tree)
 
 
 @pytest.mark.parametrize(("drift", "field"), [

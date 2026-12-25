@@ -218,8 +218,8 @@ def told_run_goes_on(runs: Sequence[Run], system: str) -> str:
             f"takes longer than {_LOST_H} hours, an operator should look at the job.")
 
 
-def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str]) -> str:
-    """For the operator: why the run of the self-test, whose program copies its input, was not good."""
+def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, errs: bool = False) -> str:
+    """For the operator: why the run of the self-test was not good. Its program copies its input, or `errs`: it has a fault to be seen."""
     if seen.ran is Ran.ELSEWHERE:
         return (f"its job {_named(run)} came to the system {seen.system}, and `sysname` says {sysname}, so it did not start the program. If "
                 f"{seen.system} is the right one, set `sysname` to it. If not, let `job_card` name {sysname}")
@@ -230,6 +230,11 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str]) -> str
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
     if seen.ran is Ran.NOT_STARTED and seen.said:
         return f"its job {_named(run)} ended before its program started. {seen.said[0]}"
+    if errs:
+        return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
+                "pass its tests, so leave the language out of `languages`")
+    if seen.ran is Ran.REFUSED and seen.return_code is not None:
+        return f"its job {_named(run)} ended, and the system refused a part of its program: {' '.join(line.strip() for line in seen.said)}"
     return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
 
 
@@ -266,7 +271,7 @@ def evidence(task: Task, version: Version) -> list[str]:
         elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.ELSEWHERE, Ran.NOT_STARTED):
             told = "no result"
         elif seen.ran is Ran.REFUSED:
-            told = "refused by the system"
+            told = "refused by the system" if seen.return_code is None else "ended, a part of it refused by the system"
         elif seen.ran is Ran.ABNORMAL:
             told = f"ended abnormally{f', code {seen.code}' if seen.code else ''}"
         else:

@@ -2710,12 +2710,13 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language.
+   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and a CLIST with
+   a fault, which must be seen.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: a list of `rexx`, `hlasm`, `jcl` and `java`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `jcl` and `java`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
 | `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
@@ -2728,9 +2729,9 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
-- **Java** needs more of the user of the jobs: a UID that is not 0, a default group with a GID, and `java_directory` for it alone, best a small file system. The 64-bit SDK
-  needs a MEMLIMIT of about 1200 MB. The self-test says whether access, directory or SDK is missing. Tried so far: the shell commands with a Java 8 for Linux (OpenJ9) and the
-  REXX under MVS 3.8; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
+- **Java** needs more of the jobs' user: a UID that is not 0, a default group with a GID, and `java_directory` for it alone, best a small file system. The 64-bit SDK needs a
+  MEMLIMIT of about 1200 MB. The self-test says whether access, directory or SDK is missing. Tried so far: the shell commands with a Java 8 for Linux (OpenJ9), and the REXX
+  with stand-ins under MVS 3.8; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
 - **Over [z/OSMF](#zosmf-jobs) too** (proposed 2026-12-25), and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program

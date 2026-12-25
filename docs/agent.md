@@ -2114,7 +2114,7 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 | A user writes | What happens |
 |---|---|
-| `new rexx program on SYST`, or `hlasm`, `jcl` or `java` in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `new rexx program on SYST`, or `clist`, `hlasm`, `jcl` or `java` in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
 | `agree CODE on SYST` | the work begins |
 | `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
 | `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run; for JCL also how to run it in a job of your own |

@@ -1699,7 +1699,11 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
          "the smoke found nothing ingested: its search proved nothing", f"smoke in {live}", 12),
         ("smoke-fails", 3, smoke(_SMOKE_REPORT, 1),
          "airgap:smoke from the base release's workspace failed after the rollback", f"smoke in {live}", 12),
-        # After the rollback the same release must deploy again: a redeploy the cluster does not apply.
+        # After the rollback the same release must deploy again. A replayed promotion records nothing, so
+        # the release refuses this deploy, and the summary ends before it.
+        ("unrecorded", 3, {}, "FAIL: this checkout is a gap release (origin: gap): it runs only as a declared rehearsal",
+         "airgap:deploy asked", 14),
+        # A redeploy the cluster does not apply.
         ("not-redeployed", 4, shows(4, live, base_sha),
          f"the running image is not app-agent-{sha}.tar: the config digests differ",
          f"registry manifest {digests[base_sha]}", 15),

@@ -28,6 +28,7 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     # start a symbol.
     "PGM": MVS_MEMBER,
     "PARM": r"[ -%(-~]{0,100}",
+    "ARGUMENT": r"[ -%(-~]{0,40}",
     "NONCE": r"[0-9A-F]{16}",
     "SYSNAME": ZOS_SYSTEM,
     # In a text for the z/OS UNIX shell, where none of these characters has a meaning of its own.

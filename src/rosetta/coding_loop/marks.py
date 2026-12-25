@@ -45,7 +45,8 @@ class Proof(Protocol):
     program and input are still what was written (`at.changed`), else it is `Ran.CHANGED`; and the output was read to its end or to
     `OUTPUT_LINES_KEPT` lines, never to fewer. Only after an abnormal end it may be missing: no output passes then. For a program that did not
     run, or not to its end, it asks the language whether the system refused it: then it is `Ran.REFUSED` with what was said. For one that did
-    not start it asks what the system lacks (`Language.lacks`), and for one that ended what the job left on that (`Language.ended`). One test
+    not start it asks what the system lacks (`Language.lacks`). For one that ended with a return code it asks whether the system refused a part
+    of it (`Language.refused_part`): then it is that too, with the code. And it asks what the job left on the end (`Language.ended`). One test
     puts every proof to them, with every language."""
 
     @property
@@ -94,9 +95,10 @@ class _Left:
     def data_set(self, kind: str) -> Sequence[str]:
         return self.at.data_set(self.run, kind, OUTPUT_LINES_KEPT) if kind in self.at.kinds(self.run) else ()
 
-    def refused(self) -> Evidence | None:
-        said = tuple(self.trial.language.refused(self))
-        return Evidence(Ran.REFUSED, said=said[:SAID_LINES_KEPT]) if said else None
+    def refused(self, code: int | None = None) -> Evidence | None:
+        """What the system said against the program, or against a part of one that ended with this code."""
+        said = tuple((self.trial.language.refused if code is None else self.trial.language.refused_part)(self))
+        return Evidence(Ran.REFUSED, code, said=said[:SAID_LINES_KEPT]) if said else None
 
 
 class DataSetMarks:
@@ -126,8 +128,10 @@ class DataSetMarks:
             return _RECORDS
         if not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial):
             return Evidence(Ran.CHANGED)
-        ended = _CODES[told]
-        said = (*trial.language.ended(_Left(at, run, trial), ended), *at.data_set(run, "SAID", SAID_LINES_KEPT))
+        ended, left = _CODES[told], _Left(at, run, trial)
+        if ended is not None and (refused := left.refused(ended)):
+            return refused
+        said = (*trial.language.ended(left, ended), *at.data_set(run, "SAID", SAID_LINES_KEPT))
         return Evidence(Ran.ENDED if ended is not None else Ran.ABNORMAL, ended, tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)), said[:SAID_LINES_KEPT])
 
     def ended(self, at: RunSession, run: Run) -> bool:
@@ -210,6 +214,8 @@ class SpoolMarks:
         # A file without a line can be missing from the list, so one that is not there has none.
         output, wrote = ([line for lines in written(step) for line in lines] for step in ("OUTC", "SAIDC"))
         code = None if abend else max(step.code or 0 for step in own)
+        if code is not None and (refused := left.refused(code)):
+            return refused
         said = [*trial.language.ended(left, code), *wrote]
         said += _printed(at, job, [step for step in own if step.name not in around], SAID_LINES_KEPT - len(said))
         return Evidence(Ran.ABNORMAL if abend else Ran.ENDED, code, tuple(output), tuple(said[:SAID_LINES_KEPT]), abend)

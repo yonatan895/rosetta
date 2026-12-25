@@ -489,6 +489,24 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
     assert told["ok"] and told["text"].endswith("\na run of a MADE program: ok, on SYSA\na run of a REXX program: ok, on SYSA"), told["text"]
 
 
+@pytest.mark.parametrize("does, says, copied, seen", [
+    ("COPIES", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", "ok, on SYSA"),
+    ("SUM", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", (
+        "failed: its job J00T0000, JOB00002, ended without the copy that its program should make. Its log may say why"), "ok, on SYSA"),
+    ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
+        "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
+        "could pass its tests, so leave the language out of `languages`"))])
+def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
+    """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
+    system, clist = Mainframe(), language("clist")
+    monkeypatch.setitem(PROGRAMS, clist.copies[1], PROGRAMS[does])
+    monkeypatch.setitem(PROGRAMS, clist.errs[1], lambda step: step.said(says) or 0)
+    told = connector(system, tmp_path, block(tmp_path, languages=["clist"]))[1]("self-test").json()
+    system.close()
+    assert told["text"].endswith(f"\na run of a CLIST program: {copied}\na fault in a CLIST program is seen: {seen}")
+    assert told["ok"] is (copied == seen)
+
+
 def elsewhere(system):
     system.system = "SYSB"
 
