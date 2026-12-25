@@ -374,8 +374,8 @@ such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env`
 ### Secrets that a deploy expects
 
 You create these Secrets; `airgap.env` holds only their names. A deploy checks that each key exists and never prints
-it. Unless tracing or Open WebUI is off, it also needs `openobserve-credentials` and the Secret named by
-`OPENWEBUI_SECRET` ([steps](install_and_ops.md#43-configure-environment--pre-flight-validation)).
+it. With tracing on it also needs `openobserve-credentials`, with Open WebUI the Secret named by `OPENWEBUI_SECRET`
+([steps](install_and_ops.md#43-configure-environment--pre-flight-validation)).
 
 | Setting | Keys in the Secret or ConfigMap |
 |---|---|
@@ -3025,7 +3025,7 @@ the file needs the settings in `airgap.env` again. A text such as `no` or `1.5` 
 <a id="served-window"></a>
 **The served window.** Validate and deploy ask the model server how long its window is, from inside the running agent
 pod. If `window` (or `LLM_MAX_MODEL_LEN`) is larger, they stop before any change. On a first install, or with another
-model address, only the new pod can ask: the deploy then fails at its end; correct the value and deploy again.
+model address, only the new pod can ask: a wrong value then fails the deploy at its end. Correct it and deploy again.
 
 `Served window: NOT verified` with a reason means that nobody answered or that the server does not say: check the
 window yourself. LiteLLM's own figure (`max_input_tokens`) is only printed: it can be that of a public model with the
