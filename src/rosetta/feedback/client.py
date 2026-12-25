@@ -67,7 +67,7 @@ class FeedbackClient:
             record = await self._queue.get()
             try:
                 record = await asyncio.to_thread(screened_record, record)
-                response = await self._client.post(f"{self._base}/v1/answers", json=record.model_dump(),
+                response = await self._client.post(f"{self._base}/v1/answers", json=record.sent(),
                                                    headers=self._headers)
                 if response.status_code == 201:
                     body = _json_object(response)

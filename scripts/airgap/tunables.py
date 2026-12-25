@@ -515,6 +515,18 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="no false finding in the site's own scripts, and the maintainer's approval of "
                           "its texts",
             review_by="2027-02-01"),
+    Tunable("ANSWER_SCRIPT_PLACES_ENABLED", "bool", False, _AGENT, "measured",
+            "In a request to write a new script, a name (a step, an abend code) no longer narrows the search, "
+            "and the first excerpts are kept for up to two sections of the site's guidance, one whole script "
+            "from its shelf of approved scripts (at most 12000 characters, 145 full lines of 80 columns; a "
+            "longer one is never sent, one with blank lines seldom) and one whole example from a manual, in place "
+            "of the last ones. A request to change pasted code gets the guidance only, a question about a script nothing. Does "
+            "nothing with ANSWER_CODING_MODE_ENABLED=false. No model call and no new ingest "
+            "(docs/deploy.md#script-places).",
+            lifecycle="rollout",
+            exit_evidence="a comparison of coding answers with and without it on the site's own requests, with "
+                          "guidance and approved scripts ingested: graduate to the default or retire the key",
+            review_by=_PAIRED_REVIEW_BY),
     # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
     Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",
             "An answer prompt holding a live observation (z/OS, Splunk, GitLab) states the excerpts and "
@@ -685,14 +697,20 @@ TUNABLES: tuple[Tunable, ...] = (
             "line naming what was read and when, and what later answers quoted stays. Premise: every "
             "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play).",
             lifecycle="switch"),
-    # What the feedback store also keeps (ADR-0005, live and failed turns); the notice the chart shows
-    # Open WebUI's users names it from the switch. model_config.feedback_config refuses it without the
-    # store.
+    # What the feedback store also keeps (ADR-0005, live and failed turns; replay of rated answers); the
+    # notice the chart shows Open WebUI's users names it from the switch. model_config.feedback_config
+    # refuses each without the store.
     Tunable("FEEDBACK_LIVE_AND_FAILED_ENABLED", "bool", False, _AGENT, "operational",
             "The feedback store also keeps answers that used z/OS, Splunk or GitLab, with the list of "
             "reads and never their text, and questions that ended in an error; both for at most 90 days. "
             "Records are screened for passwords first, and Open WebUI tells its users. Needs "
             "FEEDBACK_ENABLED=true (docs/deploy.md#feedback-live-and-failed).",
+            lifecycle="switch"),
+    Tunable("FEEDBACK_REPLAY_ENABLED", "bool", False, _AGENT, "operational",
+            "The feedback store also keeps, with each answer, the earlier messages of its chat and which "
+            "excerpts the model was given, so that a badly rated question can be asked again after a "
+            "change. Kept only when all earlier answers of the chat are proven to be Rosetta's own and without "
+            "z/OS, Splunk or GitLab. Open WebUI tells its users. Needs FEEDBACK_ENABLED=true (docs/deploy.md#feedback-replay).",
             lifecycle="switch"),
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",
@@ -1355,7 +1373,7 @@ MODELS_ENV = "AIRGAP_MODELS"
 # Operator keys other than tunables that the Task bridge does not carry.
 FILE_ONLY_KEYS: tuple[str, ...] = (
     "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT",
-    "SITE_MAP_FILE", "LIMITS_FILE", LONG_ANSWER_KEY)
+    "SITE_MAP_FILE", "LIMITS_FILE", "ZOS_SYSTEMS_FILE", LONG_ANSWER_KEY)
 
 
 def refuse_task_variables(names: str) -> None:

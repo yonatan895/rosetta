@@ -26,7 +26,11 @@ ROLE_TARGETS = {
     "gitlab_gateway": ("Deployment", "rag-gitlab-gateway", "gateway"),
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge"),
 }
+# One role for each connector of a systems file: zos_bridge.ID runs in Deployment rag-mcp-ftp-ID.
+CONNECTOR = re.compile(r"zos_bridge\.([a-z](?:[a-z0-9-]{0,14}[a-z0-9])?)")
 REVISION = "deployment.kubernetes.io/revision"
+# A pod that has ended (evicted, completed) stays listed and runs nothing; its controller starts another.
+ENDED = ("Succeeded", "Failed")
 
 
 def repository(image: str) -> str:
@@ -49,7 +53,9 @@ def check(document: dict, expected: dict[str, tuple[str, str]], namespace: str,
     problems: list[str] = []
     targets: dict[tuple[str, str], dict[tuple[str, str], tuple[str, str]]] = {}
     for role, image in expected.items():
-        kind, name, container = ROLE_TARGETS[role]
+        connector = CONNECTOR.fullmatch(role)
+        kind, name, container = (("Deployment", f"rag-mcp-ftp-{connector.group(1)}", "bridge") if connector
+                                 else ROLE_TARGETS[role])
         targets.setdefault((kind, name or qdrant_release), {})[("containers", container)] = image
     for (kind, name), required in targets.items():
         workloads = [item for item in items if item.get("kind") == kind
@@ -105,7 +111,8 @@ def check(document: dict, expected: dict[str, tuple[str, str]], namespace: str,
                 continue
         pods = [item for item in items if item.get("kind") == "Pod"
                 and controlled_by(item, pod_kind, pod_uid)
-                and not item["metadata"].get("deletionTimestamp")]
+                and not item["metadata"].get("deletionTimestamp")
+                and item.get("status", {}).get("phase") not in ENDED]
         current = []
         for pod in pods:
             pod_labels = pod["metadata"].get("labels", {})
@@ -144,7 +151,7 @@ def main(argv: list[str]) -> int:
     for arg in argv[2:]:
         role, _, image = arg.partition("=")
         repo, _, digest = image.partition("@")
-        if role not in ROLE_TARGETS or role in expected or not repo or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        if not (role in ROLE_TARGETS or CONNECTOR.fullmatch(role)) or role in expected or not repo or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             print("FAIL: arguments must be unique ROLE=REPOSITORY@sha256:DIGEST", file=sys.stderr)
             return 2
         expected[role] = (repo, digest)

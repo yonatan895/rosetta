@@ -415,9 +415,11 @@ MODEL_B = ("models: {b: {label: Small, model: model-b, window: 262144, evidence:
 
 
 def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()):
-    """A live deploy of a models file with model b (window 262144) over a running release of model a."""
+    """A live deploy of a models file with model b (window 262144) over a running release of model a;
+    with models None the operator file names model b and no window."""
     root, _ = tree
-    (root / "models.yaml").write_text(models)
+    if models:
+        (root / "models.yaml").write_text(models)
     live = root / "live-agent.json"
     live.write_text(json.dumps({"spec": {"template": {"spec": {"containers": [{"name": "agent", "env": [
         {"name": "LLM_API_KEY", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
@@ -429,7 +431,8 @@ def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()
             **({"LLM_MODELS": json.dumps({"keys": [], "models": live_models})} if live_models else {}),
         }.items())]}]}}}}))
     with _models_endpoint(card) as (url, seen):
-        done = _run(tree, ("LLM_MODELS_FILE", "models.yaml"), ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
+        named = ("LLM_MODELS_FILE", "models.yaml") if models else ("LLM_MODEL_REASONING", "model-b")
+        done = _run(tree, named, ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
                     *([("LIVE_AGENT_FILE", str(live))] if running else []), *extra)
     return done, seen
 
@@ -523,12 +526,16 @@ def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkey
                 if "qualify_tools.sh" in line]
 
 
-@pytest.mark.parametrize(("card", "says"), [
-    ({"max_model_len": 262143}, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
-    ([{"max_model_len": 262144}, {"max_model_len": 2048}], "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
+@pytest.mark.parametrize(("card", "models", "says"), [
+    ({"max_model_len": 262143}, MODEL_B, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
+    ([{"max_model_len": 262144}, {"max_model_len": 2048}], MODEL_B, "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
+    # Without a models file, the key unset: its default is what the agent runs with.
+    ({"max_model_len": 262143}, None,
+     ("LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens the endpoint serves for this model: the longest prompts "
+      "would be refused. Set it to 262143 or less in the operator file")),
 ])
-def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, says):
-    done, _ = _models_run(tree, card)
+def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, models, says):
+    done, _ = _models_run(tree, card, models=models)
     assert done.returncode == 1 and says in done.stderr
     assert _mutations_before_refusal(tree) == []
 
@@ -550,6 +557,13 @@ def test_an_unsettled_window_is_reported_as_not_verified(tree, card, extra, says
     # Before the change and again from the new pod; never a pass.
     assert done.stdout.count(f"Served window: NOT verified, {says} (configured 262144)") == 2
     assert "Served window: verified" not in done.stdout
+
+
+def test_without_a_models_file_a_window_the_endpoint_does_not_state_is_a_notice(tree):
+    done, _ = _models_run(tree, {}, models=None)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("Served window: NOT verified, the endpoint reports no window (configured 262144)") == 2
+    assert "Model settings of this release" not in done.stdout
 
 
 def test_an_endpoint_that_only_drips_is_given_up_after_one_time_limit():
@@ -1398,16 +1412,20 @@ def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
     env = (("OO_LOADER", str(REPO / "scripts/load_dashboard.py")),
            ("OO_URL", f"http://127.0.0.1:{server.server_port}"))
     try:
-        first = _run(tree, *env, ("OPENOBSERVE_RETENTION_DAYS", "30"))
+        first = _run(tree, *env, ("OPENOBSERVE_RETENTION_DAYS", "30"), ("METRICS_ENABLED", "true"))
         assert first.returncode == 0 and '"Model performance": created' in first.stdout, first.stderr
         assert "OpenObserve keeps traces and metrics for 30 days (OPENOBSERVE_RETENTION_DAYS); older data is deleted" in first.stdout
         # A person moves it to a folder of the team, edits it and keeps a copy under another title.
         (board,) = server.boards
-        shipped = board["body"]
+        shipped = json.loads((REPO / "scripts/dashboards/model_performance.json").read_text())
+        # The panel on the feedback store's clean-up comes only where the collector reads that service.
+        purge = [panel["id"] for panel in shipped["tabs"][0]["panels"] if "rag_feedback_purge" in str(panel["queries"])]
+        assert len(purge) == 1 and purge[0] not in str(board["body"])
+        assert len(board["body"]["tabs"][0]["panels"]) == len(shipped["tabs"][0]["panels"]) - 1
         board.update(folder_id="team", hash="7", body={"edited": True})
         copy = {**board, "title": "Model performance (ours)", "dashboard_id": "copy"}
         server.boards.append(dict(copy))
-        by_hand = _run(tree, *env, script="dashboard.sh")
+        by_hand = _run(tree, *env, ("FEEDBACK_ENABLED", "true"), ("METRICS_ENABLED", "true"), script="dashboard.sh")
         assert by_hand.returncode == 0 and "updated in place" in by_hand.stdout, by_hand.stderr
         assert server.boards == [{**board, "folder_id": "team",
                                   "body": {**shipped, "dashboardId": board["dashboard_id"]}}, copy]
@@ -4862,7 +4880,10 @@ def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
     assert "==> z/OS reads off (ZOS_READ_ENABLED=false)" in r.stdout
     assert "rag-mcp-ftp" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "zosRead" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
+    # One question alone: whether a bridge that runs from before had its logon refused.
     log = _helm_log(tree)
+    assert log.count("app=rag-mcp-ftp") == 1
+    log = log.replace("app=rag-mcp-ftp", "")
     assert "rag-mcp-ftp" not in log and "bridge-token" not in log and "pipe-secret" not in log
     assert "rag-group-statement" not in log  # with every live source off its Secret is not asked for
 

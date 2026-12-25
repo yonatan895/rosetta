@@ -116,13 +116,24 @@ select_release_images() {
     LATE_IMAGES=""
     [ "$SPLUNK_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES splunk_gateway"
     [ "$GITLAB_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES gitlab_gateway"
-    [ "$ZOS_READ_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES zos_bridge"
+    [ "$ZOS_READ_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES$(zos_bridge_roles)"
 }
 
-# $1 = a role of LATE_IMAGES: whether this release runs it.
+# The z/OS bridge's role, or one for each connector of the systems file: zos_bridge.ID.
+zos_bridge_roles() {
+    if [ -z "${AIRGAP_SYSTEMS:-}" ]; then
+        printf ' zos_bridge'
+    else
+        zos_connectors | sed 's/^rag-mcp-ftp-\([^ ]*\).*/ zos_bridge.\1/' | tr -d '\n'
+    fi
+}
+
+# $1 = a role of LATE_IMAGES, or "zos_bridge." for any connector of the systems file: whether this
+# release runs it.
 release_runs() {
     case " $LATE_IMAGES " in
         *" $1 "*) return 0 ;;
+        *" zos_bridge."*) [ "$1" != zos_bridge. ] || return 0 ;;
     esac
     return 1
 }
@@ -150,7 +161,7 @@ verify_running_images() {
     for _vp_role in "$@"; do
         # These workloads run the agent image, bound to their own workload.
         _vp_src=$_vp_role
-        case "$_vp_role" in feedback|splunk_gateway|gitlab_gateway|zos_bridge) _vp_src=agent ;; esac
+        case "$_vp_role" in feedback|splunk_gateway|gitlab_gateway|zos_bridge|zos_bridge.*) _vp_src=agent ;; esac
         _vp_upper=$(printf '%s' "$_vp_src" | tr 'a-z' 'A-Z')
         eval "_vp_digest=\${IMAGE_DIGEST_${_vp_upper}:-}"
         [ -n "$_vp_digest" ] || die "internal: no verified digest for $_vp_role"

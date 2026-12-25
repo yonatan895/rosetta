@@ -18,11 +18,12 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import limits_file, tunables
+    from scripts.airgap import limits_file, systems_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
     import limits_file  # type: ignore[no-redef]
+    import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
 REASONING_INTEGER_FIELDS = {
@@ -337,8 +338,8 @@ def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
 # bearer token; size and retention are the operator's data decisions.
 FEEDBACK_DEFAULT_STORAGE_SIZE = "10Gi"
 FEEDBACK_DEFAULT_RETENTION_DAYS = 180  # ADR-0005; Settings bounds 1..3650
-# A site tunable (tunables.py) of the agent, which starts only with the store on.
-LIVE_AND_FAILED_KEY = "FEEDBACK_LIVE_AND_FAILED_ENABLED"
+# Site tunables (tunables.py) of the agent, which starts with one only with the store on.
+STORE_ADDITIONS = ("FEEDBACK_LIVE_AND_FAILED_ENABLED", "FEEDBACK_REPLAY_ENABLED")
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 _QUANTITY = re.compile(r"[1-9][0-9]*(?:Mi|Gi|Ti)")
 
@@ -361,9 +362,10 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
             raise ValueError("FEEDBACK_RETENTION_DAYS must be an integer from 1 to 3650")
         days = int(raw_days)
     if not enabled:
-        raw = values.get(LIVE_AND_FAILED_KEY, "")
-        if raw and tunables.BY_NAME[LIVE_AND_FAILED_KEY].parse(raw):
-            raise ValueError(f"{LIVE_AND_FAILED_KEY}=true needs FEEDBACK_ENABLED=true")
+        for key in STORE_ADDITIONS:
+            raw = values.get(key, "")
+            if raw and tunables.BY_NAME[key].parse(raw):
+                raise ValueError(f"{key}=true needs FEEDBACK_ENABLED=true")
         return None
     if not secret:
         raise ValueError("FEEDBACK_SECRET is required when FEEDBACK_ENABLED=true "
@@ -1110,7 +1112,38 @@ def zos_security_product_decides(values: Mapping[str, str]) -> list[str]:
 
 
 def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `zosRead` values, or None while z/OS reads are off. Shapes are checked whenever a
+    """The chart's `zosRead` values, or None while z/OS reads are off. With a systems file
+    (docs/deploy.md#systems-file) each entry is judged by the rules of a site with one system, and what
+    differs between entries is written under `connectors`."""
+    entries = systems_file.connectors(values)
+    if not entries:
+        return _zos_read_one(values)
+    held = systems_file.resolved(values)
+    others = {values[key]: key for key in values if key.endswith("_SECRET") and values[key]}
+    shared: dict[str, object] | None = None
+    connectors = []
+    for entry in entries:
+        own = {**values, **entry["settings"]}
+        try:
+            one = _zos_read_one(own)
+            for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET"):
+                if own[key] in others:
+                    raise ValueError(f"{key} is the Secret of {others[own[key]]}: it must have its own")
+        except ValueError as exc:
+            raise ValueError(f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(str(exc))}") from None
+        if one is None:
+            continue
+        connectors.append({"id": entry["id"], "systems": entry["systems"],
+                           "groups": own[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
+                           **{key: one.pop(key) for key in ("secretName", "bridgeToken", "ftp")}})
+        shared = one
+    if shared is None:
+        return None
+    return {**shared, "defaultSystem": held["default"], "connectors": connectors}
+
+
+def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The `zosRead` values of one z/OS user. Shapes are checked whenever a
     key is set; required keys, the refusals and the CA file only when enabled. Off writes nothing,
     so an existing deployment renders what it did."""
     enabled = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)

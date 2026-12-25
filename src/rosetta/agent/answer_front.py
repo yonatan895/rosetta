@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from rosetta.agent import chat_topic
-from rosetta.agent.answer import names_identifier
+from rosetta.agent.answer import names_subject
 from rosetta.agent.answer_expand import POSITION_FIELD
 from rosetta.agent.core_ports import StoredChunkReader
 from rosetta.config import Settings
@@ -79,7 +79,7 @@ def named_document(texts: Iterable[str | None]) -> NamedDocument | None:
         if not text:
             continue
         rest = _NUMBER_RE.sub(" ", text)
-        if names_identifier(rest):
+        if names_subject(rest):
             return None
         doc_ids.update(parse_query(text).doc_ids)
         numbers.update("-".join(m.group(1).upper().split("-")[:2]) for m in _NUMBER_RE.finditer(text))

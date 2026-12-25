@@ -1,6 +1,6 @@
 # One change at a time in a namespace (docs/deploy.md#change-lock). Sourced after common.sh and
 # one_shot_job.sh by the commands that change what is served: deploy.sh, ingest.sh, retire_legacy.sh,
-# pipeline.sh and apply.sh. They need KC and NAMESPACE.
+# pipeline.sh, apply.sh and generations.sh with --execute. They need KC and NAMESPACE.
 #
 # The lock is a ConfigMap, because its creation succeeds for one caller only, from whatever host.
 # It names who holds it and is removed when the command ends; nothing removes another's lock. An
@@ -34,7 +34,8 @@ take_change_lock() {
     [ -n "$CHANGE_LOCK_UID" ] || refuse_held_lock "$1"
     unset _cl_who _cl_host
     export ROSETTA_CHANGE_LOCK="$CHANGE_LOCK_UID"
-    [ "$1" = airgap:ingest ] || refuse_unfinished_ingest "$1"
+    # These two look at job/ingest themselves; a disposal then still brings back an agent it had stopped.
+    case "$1" in airgap:ingest|airgap:generations) ;; *) refuse_unfinished_ingest "$1" ;; esac
 }
 
 refuse_held_lock() {

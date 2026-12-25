@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Coroutine, Sequence
 from functools import lru_cache
 from itertools import zip_longest
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
@@ -240,6 +240,9 @@ def format_citation(
     return cite
 
 
+type ScriptPlace = Literal["guidance", "shelf", "example"]
+
+
 class SearchHit(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -275,6 +278,25 @@ class SearchHit(BaseModel):
     # The question's identifiers this hit's stored chunk carries; read only with
     # ANSWER_SELECT_IDENTIFIERS_ENABLED on. Private: never dumped.
     _carried: frozenset[str] = PrivateAttr(default=frozenset())
+
+    # Why a request for a script holds this hit among its first places
+    # (ANSWER_SCRIPT_PLACES_ENABLED), "" for every other hit. Private: never dumped.
+    _placed_as: ScriptPlace | Literal[""] = PrivateAttr(default="")
+
+    def placed_as(self) -> ScriptPlace | Literal[""]:
+        return self._placed_as
+
+    # The stored passages a placed hit was joined from; () for one stored passage. Private: never dumped.
+    _parts: tuple[str, ...] = PrivateAttr(default=())
+
+    def parts(self) -> tuple[str, ...]:
+        return self._parts or (self.chunk_id,)
+
+    def as_placed(self, kind: ScriptPlace, parts: tuple[str, ...] = ()) -> SearchHit:
+        """A copy of this hit marked with the kind of first place it takes."""
+        copy = self.model_copy()
+        copy._placed_as, copy._parts = kind, parts
+        return copy
 
     def carried(self) -> frozenset[str]:
         return self._carried
@@ -1151,6 +1173,10 @@ def _query_filters(
     return flt, ((alternatives, (fallback_flt,)) if alternatives else ((fallback_flt,),))
 
 
+def _no_identifiers(query: str) -> QueryIdentifiers:
+    return QueryIdentifiers()
+
+
 def _fills_identifier_places(
     settings: Settings | None, query: str, identifiers: QueryIdentifiers
 ) -> bool:
@@ -1436,6 +1462,38 @@ def _prefetched_entries(
     return entries
 
 
+async def _code_entries(
+    client: BatchReader,
+    collection: str,
+    leg_vecs: Sequence[_LegVectors],
+    identifiers: QueryIdentifiers,
+    product: str | None,
+    version: str | None,
+    prefetch_limit: int,
+    dense_params: models.SearchParams | None,
+    payload_fields: Sequence[str],
+) -> dict[str, list[SearchHit]]:
+    """What the question finds without the names of a member's shape beside its completion codes, by the
+    code (docs/retrieval.md section 2): such a name is as often a job or step, and keeps the search from
+    the code's entry. Any failure is one text-free warning and no entry."""
+    flt = build_filter(identifiers.model_copy(update={"members": []}), product, version)
+    try:
+        pools = await _prefetch_leg_points(client, collection, leg_vecs, flt, (), prefetch_limit, dense_params,
+                                           tuple(dict.fromkeys((*payload_fields, "system_codes"))))
+    except Exception as exc:  # noqa: BLE001 - any failure leaves the ordinary search
+        log.warning(json_log("retrieve", "code_entry_fallback", error=error_type(exc)))
+        return {}
+    entries: dict[str, list[SearchHit]] = {}
+    for code in identifiers.system_codes:
+        dense, sparse = (
+            [p for p in _in_turns(legs, lambda p: str(p.id)) if code in ((p.payload or {}).get("system_codes") or ())]
+            for legs in ([pool.dense for pool in pools], [pool.sparse for pool in pools])
+        )
+        if dense or sparse:
+            entries[code] = rrf_fuse(dense, sparse, RRF_WEIGHTS_IDENTIFIER, limit=prefetch_limit)
+    return entries
+
+
 async def _printed_form_entries(
     client: BatchReader,
     embedder: Embedder,
@@ -1490,8 +1548,13 @@ async def async_search(
     reranker: Reranker | None = None,
     question_vectors: list[list[float]] | None = None,
     fused_when_rerank_fails: bool = False,
+    names_in_text: bool = False,
 ) -> tuple[list[SearchHit], str, dict[str, int]]:
     """Async: returns (hits, query_kind, timing_ms). Filters applied inside prefetch.
+
+    With `names_in_text` (a request for a script, section 7i) the identifiers the query names are
+    words of it: no filter, weight or order comes from them. A message number's own entry is still
+    looked up (section 7h).
 
     A caller that scores further passages against the same question passes a list as
     `question_vectors` and finds in it each leg's dense vector, or nothing when the search ran
@@ -1505,7 +1568,8 @@ async def async_search(
     Dense and sparse prefetch queries execute concurrently in a single HTTP
     batch call via query_batch_points.
     When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
-    identifiers = parse_query(query)
+    parse = _no_identifiers if names_in_text else parse_query
+    identifiers = parse(query)
     fill_identifiers = _fills_identifier_places(settings, query, identifiers)
     flt, retry_flts = _query_filters(identifiers, product, version)
     payload_fields = retrieve_payload_fields(settings)
@@ -1651,6 +1715,11 @@ async def async_search(
                 leg_vecs[0][0], _dense_search_params(settings), payload_fields,
             ) if sought else {}
             entries = _prefetched_entries(numbers, identifiers, prefetched) | entries
+            if identifiers.system_codes and identifiers.members and not identifiers.message_ids:
+                entries |= await _code_entries(
+                    reader, collection, leg_vecs, identifiers, product, version, prefetch_limit,
+                    _dense_search_params(settings), payload_fields,
+                )
             timings["qdrant_ms"] = int((time.monotonic() - t0) * 1000)
 
         weights, k, max_per_page, max_per_doc = _ranking_params(settings, identifiers.has_identifiers)
@@ -1660,14 +1729,14 @@ async def async_search(
         else:
             # Per-leg ranking text, shared constraint filter.
             leg_weights = [
-                _ranking_params(settings, parse_query(sub).has_identifiers)[0]
+                _ranking_params(settings, parse(sub).has_identifiers)[0]
                 for sub in sub_queries
             ]
         # Entry-headed ranking follows each leg's own ranking text, like the weights.
         leg_entry_ids = (
             [identifiers.message_ids]
             if split_mode == "single"
-            else [parse_query(sub).message_ids for sub in sub_queries]
+            else [parse(sub).message_ids for sub in sub_queries]
         )
 
         scorer = active_reranker if rerank_active else None
@@ -1771,7 +1840,7 @@ async def async_search(
                 str(p.id): carried_identifiers(p.payload or {}, identifiers)
                 for dense, sparse in pools for p in (*dense, *sparse)
             }
-            # What the lookup of section 7h found carries the number the question asks for.
+            # What the lookup of section 7h or of a completion code found carries what the question asks for.
             for asked, found in entries.items():
                 for hit in found:
                     carried[hit.chunk_id] = carried.get(hit.chunk_id, frozenset()) | {asked}
@@ -1816,8 +1885,8 @@ async def async_search(
             else:
                 fused = await _ranked(leg_dense_points, leg_sparse_points)
             if entries:
-                # The dotted-name rule's order: what opens with a number as asked and these first, in
-                # turn, at most half the places.
+                # The dotted-name rule's order: what opens with a number as asked, and the entries of numbers
+                # and completion codes, first, in turn, at most half the places.
                 as_asked = [n.asked for n in numbers]
                 opening = [hit for hit in fused if entry_headed(hit.text, as_asked)]
                 fused = _phrase_candidates(

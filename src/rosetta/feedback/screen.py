@@ -16,7 +16,13 @@ import json
 import time
 
 from rosetta.agent.chat_compact import without_credentials
-from rosetta.feedback.store import COMMENT_MAX_CHARS, AnswerRecord, Rating
+from rosetta.feedback.store import (
+    COMMENT_MAX_CHARS,
+    REPLAY_MAX_CHARS,
+    AnswerRecord,
+    Rating,
+    ReplayPart,
+)
 from rosetta.gateways.common import clean_text
 from rosetta.mcp.logon_screen import redact_logons, redact_operands
 
@@ -42,6 +48,29 @@ def screened(text: str) -> str:
     return _without_passwords(text)  # whole: a password may run on over a line end
 
 
+def screened_replay(part: ReplayPart) -> ReplayPart:
+    """The part with the chat's messages screened. They are many texts and share one limit
+    of processor time. A part that cannot be screened, or that the marks made too long, says so in place
+    of its content; the record itself is kept."""
+    started = time.thread_time()
+
+    def own(text: str | None) -> str | None:
+        if text is None:
+            return None
+        text = screened(text)
+        if time.thread_time() - started > SCREEN_MAX_CPU_S:
+            raise ScreenTooSlow
+        return text
+
+    try:
+        done = part.model_copy(update={
+            "history": [m.model_copy(update={"content": own(m.content)}) for m in part.history],
+            "product": own(part.product), "version": own(part.version)})
+    except Exception:  # noqa: BLE001 — whatever stopped the screen, the text is not sent
+        return ReplayPart(not_kept="not_screened")
+    return done if done.chars() <= REPLAY_MAX_CHARS else ReplayPart(not_kept="too_long")
+
+
 def screened_record(record: AnswerRecord) -> AnswerRecord:
     """The record with what a person or the model wrote screened. Citations are the manuals' own;
     of its telemetry only the list of reads holds a name a person may have chosen."""
@@ -53,6 +82,7 @@ def screened_record(record: AnswerRecord) -> AnswerRecord:
         "query": screened(record.query), "answer": screened(record.answer),
         "script": None if record.script is None else screened(record.script),
         "telemetry": telemetry,
+        "replay": None if record.replay is None else screened_replay(record.replay),
     })
 
 

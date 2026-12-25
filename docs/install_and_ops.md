@@ -574,7 +574,7 @@ default per-leg keys.
 
 | Role | URL key | Model key | Notes |
 |---|---|---|---|
-| Reasoning (answer and chat) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less, because nothing in the request path can read the served window through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
+| Reasoning (answer and chat) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less. A deploy stops when the endpoint states a smaller window ([served window](deploy.md#served-window)); many gateways state none, and nothing in the request path can read it through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
 | Embed (`/v1/search`, ingest) | `EMBED_BASE_URL` (defaults to `GATEWAY_BASE_URL`) | `EMBED_MODEL` + `DENSE_DIM` + `EMBED_MODEL_REVISION` | `DENSE_DIM` is required and fail-closed: it must equal the served native dim (4096 for Qwen3-Embedding-8B). Collections are created at that width; a mismatch against an existing collection refuses with `DimMismatchError`. `EMBED_MODEL_REVISION` is the operator-declared immutable model/config revision (a gateway alias is mutable and a dimension is not an identity): blank/whitespace-only values fail pre-flight and refuse agent/ingest startup, and a revision change requires a deliberate `--reingest` migration. Auth: `embed-api-key` from the same Secret; the ingest Job reads it too. |
 | Rerank (optional, default off) | `RERANK_BASE_URL` (defaults to `GATEWAY_BASE_URL`, then `EMBED_BASE_URL`) | `RERANK_MODEL` | Served via a vLLM pooling server (`--runner pooling`, `/v1/score`; TEI `/v1/rerank` fallback). Use the platform gateway rerank leg and its model ID; do not configure a direct-backend consumer shortcut. Lifespan logs a loud warning (never a refusal) when the endpoint is unreachable at startup. Auth: `rerank-api-key` from the same Secret. Leg order: run `probe_gateway.py` below to decide — `score_first` whenever the score leg answers (even on a gateway exposing both legs), `rerank_first` only when the score leg is unavailable. |
 
@@ -871,7 +871,9 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    succeeds). With `METRICS_ENABLED=true` the service's
    `rag_feedback_purge_total{outcome="truncated"}` rises after the first purge
    (about 30 s after the pod starts); `deferred` or `error` series that keep
-   growing mean expired text may still be on the volume.
+   growing mean expired text may still be on the volume. With the bundled OpenObserve
+   the dashboard "Model performance" has a panel for it, "Clean-up of saved questions and answers"
+   ([what it shows](observability.md#model-performance-dashboard)).
 4. Disabling (`FEEDBACK_ENABLED=false`) removes the workload but **keeps the
    claim and its content, and nothing purges while it is off**. To retire the
    feature for good, delete the claim yourself: `oc -n "$NAMESPACE" delete pvc
@@ -879,6 +881,7 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    and answer text and must expire within the retention window.
 5. Rotating the token: replace the Secret value, then restart both sides:
    `oc -n "$NAMESPACE" rollout restart statefulset/rag-feedback deployment/rag-agent`.
+   The bundled metrics collector needs no restart: it reads the new value within a few minutes.
 
 #### Exporting and importing feedback records (ADR-0005)
 
@@ -900,9 +903,11 @@ upload it.
   It leaves out the records of [live and failed turns](deploy.md#feedback-live-and-failed) and says how many. For a
   backup, or the team's own analysis, add `--with-live-and-failed`; such a file never goes to the coding agents' machine
   and is deleted within those records' 90 days.
-  It reads one snapshot and closes the store before writing. Exporting at the
-  instant the scheduled purge fires can add one `deferred` purge count; the
-  retry ladder converges.
+  It reads and writes one record at a time, so its memory does not grow with the
+  store. It holds the answers recorded when it started, less any that the purge
+  removes meanwhile, with their ratings of that moment. A file without its last
+  line, the trailer, is incomplete (import refuses it with `no_trailer`): export again. While it lists the
+  answers, a purge that fires can add one `deferred` count; the retry ladder converges.
 - **Import into an empty store** (a new claim or a Postgres-move rehearsal): the
   target must not be served. Copy the file into a pod that mounts the claim
   with the service stopped, then run `... exchange import --in FILE --db
@@ -920,6 +925,38 @@ upload it.
   retention window (`expired` in the counts) are removed by the first purge
   after restart (about 30 s).
 - Stdout of import is counts only. Delete the file and any copy afterwards.
+- **Earlier chat messages** ([kept for a replay](deploy.md#feedback-replay)) are left out too, and the export says for how many
+  answers. For a backup add `--with-replay`; such a file never goes to the coding agents' machine.
+
+<a id="replay-rated-answers"></a>
+#### Asking badly rated questions again (ADR-0005)
+
+After a change of model, settings, release or index, this shows whether the answers that people rated bad are different now.
+It needs `exec` on the namespace and at least two model answers for each case, more with a research level, candidate selection or
+an answer that is asked again for its length. They are paid with the agent's own model key. Each case is asked with the excerpts of then, which tests
+the model and its instructions alone, and with its own search. To have the chat and the excerpts of then, set
+[`FEEDBACK_REPLAY_ENABLED=true`](deploy.md#feedback-replay) before people rate.
+
+1. The report, without any text, for the newest 20 answers rated bad:
+
+   ```sh
+   sh scripts/airgap/replay_rated.sh
+   ```
+
+   `LIMIT=50` takes more, `CASE=<answer reference>` takes one, whatever its rating. In the table, `as then` counts the sources that were supplied
+   then too, and `right document` says where the document that the rating's comment names stands now. A note says when something could
+   not be compared, for example after an index rebuild.
+2. The old and new answers side by side, for one person to judge, on the terminal or in a new private file:
+
+   ```sh
+   ANSWERS=screen CASE=<answer reference> sh scripts/airgap/replay_rated.sh
+   ANSWERS="$HOME/replay.txt" sh scripts/airgap/replay_rated.sh
+   ```
+
+   The file holds questions and answers: read it, then delete it (`shred -u FILE`). Never paste, attach or upload it.
+3. Judge by reading. A model does not judge, and a case does not become an evaluation question by itself.
+
+Nothing is stored by this, and z/OS, Splunk and GitLab are not read.
 
 <a id="compare-configurations"></a>
 #### Comparing two configurations on live questions
@@ -1187,6 +1224,12 @@ Rules for the three converted sources:
   depth they are read from the text and can change with it. Keep the vendor
   markers `ibm`, `bmc`, `ca-`, `broadcom`, `precisely` and `red-hat` out of
   folder and file names below the root: they set the vendor label.
+- <a id="approved-scripts"></a>**Approved scripts** (accepted 2026-12-25): one Markdown document for each script, in
+  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` or `site/scripts-c/<date>/`. The title says
+  what the script does, in the words that a request would use; one `##` heading in other words and the script in a fenced block follow. Keep the
+  document within 12,000 characters (145 lines of 80 columns): a longer one is found by a question but never placed first. Use
+  comment lines instead of blank lines and leave no blanks at the end of a line, in all four languages: a script is sent only when its
+  text in the index is shown to be that of the file ([script places](deploy.md#script-places)).
 - **Licensing:** site library contents (MACLIB, MODGEN, SAMPLIB, PROCLIB) are
   licensed with the site's z/OS, and internal documents and shop code belong to
   the site. Convert, store and ingest them inside the gap only. They never go
@@ -3567,7 +3610,8 @@ Refusals (the Job log line starts `FAIL:` and ends `nothing changed`, or
 deleted build cannot come back from the cluster, and going back to it refuses
 with `E_REPOINT_TARGET: the build aliases of <collection> name another
 collection; nothing changed`. An interrupted disposal is finished by running
-the same `--execute` command again.
+the same `--execute` command again; after one that was killed outright, first remove its
+[change lock](deploy.md#change-lock) with the command that the refusal shows.
 
 **Not removed by this path:** the build's control collection (completion
 markers and the source catalog: document ids, titles, revisions, checksums,

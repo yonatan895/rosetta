@@ -133,10 +133,10 @@ done' "$1/scripts/airgap/gap-rehearsal" "$1/scripts/airgap/common.sh" "$SETTING_
         die "the settings of $1 could not be resolved by its own common.sh"
 }
 
-# models_file <workspace>: the installed release's models and limits files, which its airgap.env may
-# name (LLM_MODELS_FILE, LIMITS_FILE), beside that workspace's own airgap.env.
+# models_file <workspace>: the installed release's models, limits and systems files, which its airgap.env
+# may name (LLM_MODELS_FILE, LIMITS_FILE, ZOS_SYSTEMS_FILE), beside that workspace's own airgap.env.
 models_file() {
-    for _gr_models in "$INSTALLED"/models*.yaml "$INSTALLED"/limits*.yaml; do
+    for _gr_models in "$INSTALLED"/models*.yaml "$INSTALLED"/limits*.yaml "$INSTALLED"/systems*.yaml; do
         [ ! -f "$_gr_models" ] || cp "$_gr_models" "$1/"
     done
 }

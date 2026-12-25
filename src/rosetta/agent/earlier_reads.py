@@ -16,7 +16,8 @@ error drops the whole list for the turn, which then goes on as with the key off.
 rendered line the prompt's neutraliser would change is not listed, so what is parsed is what is
 shown. Read text, an answer's prose, planning replies and manuals searches are never taken. The
 list authorises nothing: a target named in it is validated by the loop exactly as a
-target the model writes from nowhere (allowlists, ceilings, argument screens, trap screen).
+target the user names (allowlists, ceilings, argument screens, trap screen). Where the site's security
+product decides alone, a listed z/OS target counts as named, as the list's heading says (`zos_targets`).
 
 Because the parse pins the ledger's wording, a changed ledger line breaks this grammar; the
 round-trip tests in tests/test_earlier_reads.py drive every writer and fail on such a change."""
@@ -47,6 +48,7 @@ from rosetta.agent.splunk_tool import SiteOffer, SplunkOffer
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
+from rosetta.zos_names import ZOS_SYSTEM, split_system
 
 log = logging.getLogger(__name__)
 
@@ -108,7 +110,8 @@ _ZOS_LINES: Final = re.compile(
     r"|(?P<read_part>truncated) \(lines: (?:[0-9]+ to [0-9]+|none)\)\. Only part of the data set was read\.))",
     re.ASCII,
 )
-_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<lines>lines of )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}", re.ASCII)
+_THERE_ONLY: Final = re.escape(live_state.THERE_ONLY).replace(re.escape("{system}"), ZOS_SYSTEM)
+_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<lines>lines of )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}(?P<there>{_THERE_ONLY})?", re.ASCII)
 _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
@@ -168,6 +171,14 @@ def dated_lines(reads: Sequence[EarlierRead], now: str) -> tuple[str, ...]:
     return (*lines, EARLIER_READS_NOW.format(now=now)) if lines else ()
 
 
+def zos_targets(reads: Sequence[EarlierRead]) -> tuple[str, ...]:
+    """The data sets and libraries the listed reads name, each with its system where the site has several.
+    Of a pattern its first qualifier alone: the rest was the model's own choice when it was asked for
+    (`answer_tools.dataset_named`). A Splunk or GitLab target is a request's arguments and names none."""
+    return tuple(read.target.partition(".")[0] if read.tool == live_state.ZosDatasetList.tool else read.target
+                 for read in reads if read.source == "zos")
+
+
 def _failed_ok(match: re.Match[str], table: Mapping[str, tuple[str, str]]) -> bool:
     """A failed read's outcome, code and fixed text are one row of its source's table."""
     row = table.get(match.group("code"))
@@ -179,6 +190,7 @@ def _zos_tool(target: str) -> str | None:
     a pattern, else None."""
     if not (target.isascii() and target.isprintable()):
         return None
+    target = split_system(target)[1]
     if live_state.exact_dataset_name(target):
         return live_state.ZosObservation.tool
     library, paren, rest = target.partition("(")
@@ -290,7 +302,7 @@ def parse_line(
             return _shown(EarlierRead("zos", tool, target, outcome, match.group("at")))
     match = _ZOS_LINES.fullmatch(line)
     if match is not None:
-        if not live_state.exact_dataset_name(match.group("target")):
+        if not live_state.exact_dataset_name(split_system(match.group("target"))[1]):
             return None
         outcome = next(filter(None, match.group("whole", "outcome", "read_whole", "read_part")))
         return _shown(EarlierRead("zos", live_state.ZosLines.tool, match.group("target"), outcome,
@@ -300,7 +312,9 @@ def parse_line(
         tool, target = _zos_named(match.group("target"))
         if match.group("lines"):
             tool = live_state.ZosLines.tool if tool == live_state.ZosObservation.tool else None
-        if tool is None or not _failed_ok(match, live_state._OUTCOMES):
+        system = split_system(target)[0] if match.group("outcome") == "not_found" else ""
+        if tool is None or not _failed_ok(match, live_state._OUTCOMES) or (match.group("there") or "") != (
+                live_state.THERE_ONLY.format(system=system) if system else ""):
             return None
         return _shown(EarlierRead("zos", tool, target, match.group("outcome"), match.group("at")))
     match = _SPLUNK_READ.fullmatch(line)
@@ -382,14 +396,15 @@ def answer_reads(
 def earlier_reads(
     history: Sequence[ChatMessage], settings: Settings, catalogue: Collection[str],
     splunk_offers: Sequence[SplunkOffer] = (),
-    gitlab_schemas: Mapping[str, Mapping[str, object]] | None = None,
+    gitlab_schemas: Mapping[str, Mapping[str, object]] | None = None, systems: Collection[str] = ("",),
 ) -> tuple[EarlierRead, ...]:
     """The earlier reads a planning prompt lists, oldest first: from the assistant messages in
     the answer's history window, each read whose tool is in this request's `catalogue` (and
     whose Splunk template is among `splunk_offers`, whose GitLab target passes
     `gitlab_schemas`), each target once at its latest statement, the newest at most
     `tool_research_earlier_reads_max` (never more than MAX_EARLIER_READS). Empty with the key
-    off. Never raises: any error empties the list and logs one line naming the error's type."""
+    off. `systems` are the turn's z/OS systems at a site with several: a read of another one, or of a time when
+    the site had one, is not listed. Never raises: any error empties the list and logs one line naming the error's type."""
     if not settings.tool_research_earlier_reads_enabled:
         return ()
     try:
@@ -399,7 +414,7 @@ def earlier_reads(
                 found.extend(answer_reads(message.content, splunk_offers, gitlab_schemas))
         latest: dict[tuple[str, str], EarlierRead] = {}
         for read in found:
-            if read.tool in catalogue:
+            if read.tool in catalogue and (read.source != "zos" or split_system(read.target)[0] in systems):
                 latest.pop((read.tool, read.target), None)
                 latest[(read.tool, read.target)] = read
         kept = list(latest.values())

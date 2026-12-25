@@ -4094,3 +4094,191 @@ Nothing is removed from the extension surface.
 - The rule: [retrieval](retrieval.md#printed-forms).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A completion code is found beside a step, job or member name
+
+- A question such as `abend S0C4 in STEP01` now gets the passages that explain the code first. Until now the search
+  looked for passages that fit the code and the name together, and the explanation of the code was often missing.
+- This replaces the sentence of 2026-12-22 that a question with a member beside a code is searched as before.
+- The other places are filled as before. `abend S0C4 after a change of IEASYSxx` gets the explanation of the code and the
+  passages on the member; the code takes at most half the places.
+- You do nothing: there is no key, and the index is not rebuilt.
+- Only a question that names a completion code beside such a name, and no message, costs one more read of Qdrant. If that
+  read fails, the answer is the one of before, and the agent's log has one warning, `code_entry_fallback`.
+- The rule: [retrieval](retrieval.md#2-prefetch-and-filters).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Data set names and codes in a question are read as they are written
+
+- With z/OS reads on, a data set name in backticks or in a pasted DD statement (`DSN=`) is now read; a name with a generation after it, `NAME (-1)`, is refused instead of reading `NAME`.
+- `RSN X'008'` and `return code X'008'` are no longer searched as completion code 008; `abended with return code X'0C4'` still is one.
+- A question with a four-digit abend, such as `abend 4038`, now gets the same choice of passages as a question without a code, because the search reads no code in it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Small traps for operators removed
+
+- **The context window is checked without a models file too.** `airgap:validate` and `airgap:deploy` ask the model server for
+  its window and stop before any change when `LLM_MAX_MODEL_LEN` (unset: 262144) is larger. A server that does not state its
+  window gives the line `Served window: NOT verified` and stops nothing ([served window](deploy.md#served-window)).
+- **An evicted pod no longer stops a deploy, prove or a disposal.** A pod that has ended stays in the list, but runs nothing. Only
+  pods that run or are to run are now compared with the release's images. A pod that waits with a wrong image is still refused.
+- **A changed chat purge script restarts Open WebUI.** Until now the old script ran on until something else restarted the pod.
+  **The Open WebUI pod restarts once with this upgrade,** also when nothing else about it changed.
+- **A killed ingest no longer leaves copies of manuals behind for good.** They stayed on the `ingest-work` volume. The next ingest
+  removes them and writes `parse_leftovers_removed` with their number to the Job log; it never touches those of an ingest that
+  is running. You do nothing, and no new ingest is needed for it.
+- **The alert for the feedback purge.** The one suggested in two documents fired after every restart of the feedback service. If you
+  copied it, replace it with the three in [purge alerts](observability.md#purge-alerts).
+- **A disposal and a deploy no longer run at the same time.** `generations.sh dispose` and `dispose-snapshots` with `--execute` now
+  take the [change lock](deploy.md#change-lock) that deploy and ingest use: the second one stops with `E_CHANGE_RUNNING` and changes
+  nothing. The login needs get, create and delete on ConfigMaps, as for a deploy. After a disposal that was killed outright,
+  remove its lock with the command in that message, then run the same disposal again: only then does the agent come back.
+  A Job that runs on after its command has stopped holds no lock: wait until it has ended before you deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 An order for a script is read as one, whatever its wording
+
+- "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Metal C function int f(...) that
+  ...", "REXX: a small exec that ..." and "Sort this by column 1. JCL please." were not. They are now, in the chat and in
+  `/v1/answer`. The message must order a new script, say what it must do, and ask nothing.
+- What changes for such a message: it gets the instructions for code, as "Write a ..." does, so the answer has another style. The
+  settings for hard questions apply to it too (`LLM_REASONING_EFFORT_COMPLEX` and the like); by default they are the same as for any
+  other question. Where the script check is on, it checks these answers too. No instruction text changed.
+- A question stays a question: "Do I need JCL to define a GDG base?", "JCL to COBOL symbol passing". So does a report: "JCL to sort a
+  file ends with ICE046A", "Our exec reads DD INPUT and returns 8". Beside a message identifier or a completion code the message must
+  say more of what the script does; "Write a ..." does not have to.
+- An instruction to an operator stays a question too: "Delete a job from the output queue", "I need steps to recover a catalog".
+- Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
+  "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with
+  "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
+- Where the first places of a request for a script are on: a request that names two languages, in its words or by the code in it, gets no
+  approved script, no example and no guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec", and also
+  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX. Name only the language you want.
+- Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
+- There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
+  also for "Write a ...", and with it the script check.
+- To see it: ask "JCL to copy a data set". It is now handled as "Write JCL to copy a data set" is.
+- The rule: [agent](agent.md#script-wanted).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 The dashboard shows whether saved questions and answers are still deleted
+
+- **Who this is for:** sites with `FEEDBACK_ENABLED=true`, `METRICS_ENABLED=true` and the bundled OpenObserve. For all others nothing changes, except that with
+  metrics on, the line about the feedback service in `airgap:validate` and `airgap:deploy` now also names platform monitoring, which could reach it before too.
+- The feedback service deletes saved questions and answers when their time is over. Until now a site that has only the bundled
+  OpenObserve was not told when that stopped working. The collector now reads the service's own counts, and the dashboard "Model performance" has one
+  more panel at the end, "Clean-up of saved questions and answers: hours since it last worked". Up to about 25 is normal. Above 48,
+  old ones may still be stored: see `oc -n "$NAMESPACE" logs statefulset/rag-feedback`.
+- You do nothing, and there is no key. The deploy replaces the collector pod once. That pod now mounts the token of `FEEDBACK_SECRET`, and the
+  policy `rag-feedback-ingress` admits it on port 8080 ([network](deploy.md#feedback-service)).
+- OpenObserve cannot send an alert. A site with platform monitoring can set up
+  [three rules](observability.md#purge-alerts) there; the panel's own query does not work on it. The rules do not find a
+  clean-up that keeps failing while the pod restarts more often than every two hours: only the panel shows that.
+- To go back, deploy the earlier release.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A z/OS job is not called absent when the search for it was refused
+
+For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and for `member_list`. No key is added.
+
+- **Refused filters.** When the read-only z/OS user may not search by owner, job name or status, z/OS keeps its old filter and
+  still answers with the code for success. Rosetta then searched only that user's own jobs and could answer "No matching jobs."
+  about a job that exists. Jobs that z/OS lists and that fit the question are now shown, under the line "This list may be
+  incomplete, because z/OS did not confirm the filter: JESOWNER.". With no such job the question ends as `jes_unavailable`; in the
+  chat, "the z/OS JES interface is unavailable". A job asked for by its number is still found where the user may see it. The
+  bridge's log has the line `mcp bridge: job filters not confirmed: JESOWNER`, with the names of the filters.
+- **No job matches.** When z/OS says so, the answer is "No matching jobs.". It was a failure or a timeout before.
+- **Member lists.** When lines of a library's directory could not be read and no member can be shown, the list says "No matching
+  member is shown." and how many lines were left out. It said "No member matches." before.
+- To see it: run the site probe with `--job-id`. Its new line `zos.jes_filters` reads `fail` when the user may not search; the
+  z/OS team decides whether it should ([deploy](deploy.md#tool-research-job-tools)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Several z/OS systems, off by default
+
+- **New: `ZOS_SYSTEMS_FILE`.** A site that reads more than one z/OS system names them in one file, with one entry for each z/OS service
+  user. Each entry gets a connector of its own: its own password, token, network rule, groups and stop after a refused logon. One that
+  is down or refused does not stop the others. Start with `docs/systems.example.yaml` and the [procedure](deploy.md#systems-file).
+- **You do nothing if you read one system.** Without the key the rendered objects, the prompts and the answers are the same as before.
+- **What users see with the file.** Every z/OS name carries its system, as in `SYSA:OPS.PROCLIB(PAY)`. If the question names no system, the answer says which one was
+  read and why, or asks which one is meant. Users see only the systems open to their groups.
+- **What may be read is decided by the security product alone.** The file takes no lists of names. A hint tells the model what to prefer and
+  never refuses a read.
+- **Users can paste a name as an answer shows it,** `SYSA:OPS.PROCLIB(PAY)`, in any case and in quotes.
+- **In a long chat** the system named last is kept when old messages are summarised or left out. A chat with a summary from an earlier release asks once which system is meant.
+- **Deploy checks for a stopped logon first:** a new pod would send a password again that z/OS has refused. The check covers the way back to the single-system keys, and it
+  still knows of the refusal after reads were turned off or an entry was left out. A moved pod may still try once more ([logon stop](deploy.md#zos-logon-stop)). With the
+  single-system keys only, a deploy goes on as before and prints a notice.
+- To turn it off: remove `ZOS_SYSTEMS_FILE`, set the single-system keys again, move the file away, and deploy. If deploy refuses because z/OS had refused a logon, correct the password first.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Badly rated questions can be asked again after a change
+
+- **One command shows what a change did to the answers people rated bad.** `sh scripts/airgap/replay_rated.sh` asks them again on the
+  running build, once with the excerpts of then and once with a new search, and prints a table without any text. With `ANSWERS=screen` or
+  `ANSWERS=<new file>` it also shows the old and new answers for a person to judge
+  ([runbook](install_and_ops.md#replay-rated-answers)).
+- **Off by default.** `FEEDBACK_REPLAY_ENABLED` (default false, needs `FEEDBACK_ENABLED=true`) keeps with each answer the earlier messages of
+  its chat and which excerpts the model was given. While it is off, records, prompts and the rendered manifests are as before; the command works,
+  but asks each question without its chat and only with a new search.
+- **Never kept:** temporary chats, and any chat whose earlier answers are not all proven to be Rosetta's own and without z/OS, Splunk or
+  GitLab. The command says so for such a case and asks the question alone.
+- **Exports of a large store** no longer need memory in proportion to it: records are read and written one by one beside the
+  running service, and the scheduled purge is not held up. An export that ends early has no last line, and an import refuses it.
+- **Users are told:** with the key on, the notice in Open WebUI has one more sentence.
+- To see it: turn the key on, deploy, ask a question and a follow-up, rate the second answer Bad, then run the command.
+- **Exports:** an ordinary export leaves the chat messages out and says so; add `--with-replay` for a backup.
+- **Going back** to an earlier release: take the key out of `airgap.env` first. The store opens there as it is.
+- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A data set that an earlier answer read can be read again
+
+For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security product alone decides which data sets are read. No key is added.
+
+- **What was wrong.** The planner was told that a data set in the list of earlier reads counts as named in the question. The check of its
+  choice did not count it, so a follow-up that did not repeat the name often ended with "the model asked for a read with arguments that are
+  not permitted". This showed most in long chats, after older messages were summarised.
+- **Now** a data set or library in that list counts as named, with any member of it. Of a pattern in the list
+  only the first qualifier counts. With several z/OS systems it counts only on the system it
+  was read on. Text that only looks like the list adds no name, and the list still names no job.
+- **What may be read** is decided as before by the bridge and the security product.
+- You do nothing. With the key off, and at sites that keep a list of data sets, nothing changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A request for a script starts from your own rules and examples (off by default)
+
+- **New key:** `ANSWER_SCRIPT_PLACES_ENABLED` (`false`, measured). With it on, a message that asks for a new script in JCL,
+  REXX, HLASM or C is no longer searched like a question: a step name or an abend code in it does not narrow the search. A question
+  about a script that exists ("Why does my JCL end with S0C4?") is answered as before, and "Rewrite this JCL so that ..." with the
+  code in the message gets your guidance only.
+- The first excerpts are then up to two sections of your guidance (`house/guidance/<date>/`), one of your approved scripts
+  (`site/scripts-jcl/<date>/` and the same for `rexx`, `hlasm` and `c`) and one whole example from a manual. They replace the last
+  excerpts. Without these folders only the manual example is placed. The prompt says which excerpts these are: the model is told to
+  follow the guidance for how a script is written, to keep the structure of the approved script and to use the manual example for
+  syntax only.
+- An approved script is sent whole or not at all: at most 12,000 characters, which is 145 lines of 80 columns. Use comment
+  lines instead of blank lines and leave no blanks at the end of a line: a script is sent only when its text is shown to be that of the
+  file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
+- The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
+  you turn the key on.
+- Known limits: a request that names two languages, or one beside code in another, gets no approved script, no example and no guidance for
+  a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert this job to
+  REXX". A job or a step counts as JCL and an exec as REXX. A language that is ruled out and is the only one named ("REXX is no option.
+  Write a script") can still be taken for the one you want. Name only the language you want.
+- To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
+  ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
+- With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
+  counts every setting that shapes an answer.
+- To go back, remove the key and deploy.
+
+Nothing is removed from the extension surface.

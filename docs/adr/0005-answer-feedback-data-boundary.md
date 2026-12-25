@@ -44,6 +44,9 @@
   `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store also holds answers of turns
   that read z/OS, Splunk or GitLab, answers in chats that hold such a reading, and turns
   that ended in an error. See "Live and failed turns" below.)*
+  *(Amendment, accepted 2026-12-25; off by default: with
+  `FEEDBACK_REPLAY_ENABLED` a record also holds the chat its answer was made from. See "Replay of
+  rated answers" at the end.)*
 - **Consequences / rules:**
   - No observability backend choice (the SigNoz/ClickHouse or OpenObserve
     qualification) may ingest question, answer, excerpt or
@@ -188,3 +191,64 @@
     and failed turns as kept only while they are, and it goes when the store is switched off.
 
   Records stored before are not screened; they expire with the window.
+- **Amendment (accepted 2026-12-25; off by default): replay of rated answers.**
+  - *Status:* accepted by the maintainer 2026-12-25. Built, and switched off as shipped.
+  - *Why:* a bad rating says that an answer was wrong, not whether a later build does better. To ask
+    the question again fairly, one needs what the model was given then.
+  - *What is stored.* With `FEEDBACK_REPLAY_ENABLED` (default off, needs `FEEDBACK_ENABLED`) each answer
+    record gains one part, `replay`, with exactly these fields:
+
+    | Field | Holds |
+    |---|---|
+    | `history` | the earlier messages of the chat as they stood in the prompt (role, text) |
+    | `excerpts` | for each supplied excerpt: chunk id, SHA-256 of its text, first and last character used, and the kind of first place it held in a request for a script (guidance, approved script or example); never its text |
+    | `product`, `version`, `reasoning_effort`, `temperature`, `research_mode`, `tool_research` | what the request asked for |
+    | `prompt_sha256` | the digest of the instructions to the model |
+    | `not_kept` | why the part holds none of the above: `live_source`, `image`, `splunk_context`, `origin_unknown`, `too_long` or `not_screened` |
+
+    The model, the answer level, the release and the corpus build were already in the record. Beside the part the
+    store keeps `chat`, a SHA-256 of the whole chat up to and with this answer, which no export holds.
+  - *Bound:* at most 64,000 characters of chat and 1,000 excerpts. A part that would hold more keeps
+    only `too_long`; nothing is cut.
+  - *Live sources:* a turn that used z/OS, Splunk or GitLab, or whose chat holds such a reading, keeps only
+    `live_source`, also when live turns are recorded. A failed turn has no part.
+  - *A chat is kept only when its origin is proven; otherwise the part holds only `origin_unknown`.* Open WebUI
+    sends the earlier answers back as text, which does not say who wrote it: one can come from another model of the
+    same chat, such as one that reads Splunk, or quote a reading whose turn the docs Pipe dropped to fit its limit.
+    *Proof:* the chat before the question must be, message for message, the chat of an answer that the store holds, with that
+    answer. That one was held to the same rule, and so on back to the first question. An answer that used a live source
+    or a caller's telemetry text is never such a base, nor is one that is not recorded, was changed since, or was purged.
+    *What it costs:* a chat of Rosetta's own answers is kept in full. From the first answer of another model, edited answer,
+    image, error or live read on, the rest of that chat is not kept; nor is a chat once the Pipe drops its oldest
+    turns, or from its first summary on. A chat that began before the key was on is not kept.
+    *What stays:* the question itself, as every record holds it. The excerpt ids go with the chat, since without it
+    the prompt of then cannot be built again.
+    *What it does not prove:* text of such a source that a person pastes into a question is stored with that question, as before.
+  - *The rules of the question and the answer hold for the part:* temporary and unstated chats are not
+    recorded; its texts pass the password screens, and one that cannot be screened keeps only
+    `not_screened`; the purge removes it with its answer. A message can so stay longer than its own
+    record: until the window of the last answer in whose chat it stood has passed.
+  - *Readers:* those of the record, the project team, by commands in the store's pod. The model provider
+    of the running build sees the chat again when a case is asked again.
+  - *Model key:* asking again uses the agent's own model key, the site's (`LLM_API_KEY`, or that of the case's model in the models
+    file). It never uses a user's own key or a department's, so the cost is the site's, also for a question that was asked with such a key.
+  - *Export:* an export leaves the parts out unless its operator asks for them, and says how many. One that
+    holds them never goes to the coding agents' machine.
+  - *Asking again:* an operator command reads the cases from the store and answers them in the agent's pod,
+    from the excerpts of then and with a search of its own. It records nothing and reads no live
+    source. Its report holds no text. The old and new answers are shown only on the operator's
+    terminal or in a new private file outside any git work tree, which the operator deletes. A person
+    judges; no model does, and no case enters an evaluation set.
+  - *Users are told* by one more sentence of the notice in Open WebUI while the key is on.
+  - *Store and going back:* the parts lie in a table of their own, made with the first part. The store's
+    schema number stays 1, so the release before opens the store, leaves the table alone, and its
+    purge removes a part with its answer. An export with parts has format version 2, which that
+    release refuses.
+- **Amends (accepted 2026-12-25): the bundled collector reads the purge counts.**
+  Where the feedback service, metrics and the bundled OpenObserve are all on, the ingress policy also
+  admits the collector's pod (`app: otelcol`) on 8080, and that pod mounts the service token as a file.
+  *Reason:* a site without platform monitoring is otherwise never told that saved questions and answers
+  are no longer deleted.
+  *Consequence:* the service has one token, so whoever holds it can also store records and ratings and
+  start a purge. No route returns stored text. The collector sends the token only to `rag-feedback:8080`.
+  *Not chosen:* a `/metrics` without a token, and a second token for it (one more Secret key at every site).

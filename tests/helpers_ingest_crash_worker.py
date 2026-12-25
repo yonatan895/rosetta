@@ -200,15 +200,21 @@ HANG_PARSE_DIR_ENV = "TEST_HANG_PARSE_DIR"
 
 
 def hanging_parse_one(task):
-    """Spawn-worker stand-in for run_ingest._parse_one: blocks forever for a listed stem (only a
-    signal ends it) and parses everything else for real."""
+    """Spawn-worker stand-in for run_ingest._parse_one: with its private copy written, blocks forever
+    for a listed stem (only a signal ends it) and parses everything else for real."""
     from rosetta.ingest import run_ingest
 
-    if Path(task.path).stem in os.environ.get(HANG_PARSE_STEMS_ENV, "").split(","):
+    copy = run_ingest.private_verified_copy
+
+    def copy_and_hang(*args):
+        copy(*args)
         marker = Path(os.environ[HANG_PARSE_DIR_ENV]) / f"{os.getpid()}.parsing"
         marker.write_text(task.path)
         while True:
             time.sleep(60)
+
+    if Path(task.path).stem in os.environ.get(HANG_PARSE_STEMS_ENV, "").split(","):
+        run_ingest.private_verified_copy = copy_and_hang
     return run_ingest._parse_one(task)
 
 

@@ -101,9 +101,28 @@ http://openobserve:5080/api/default
 {{- if $enabled -}}true{{- end -}}
 {{- end -}}
 
+{{/* The collector reads the purge counts of the feedback service only where both are deployed. */}}
+{{- define "rosetta.feedbackCollected" -}}
+{{- if and (include "rosetta.otelcolEnabled" .) (include "rosetta.feedbackEnabled" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/* One more scrape job of the configuration below, in its indentation. A helper of its own: the pod
+annotation hashes that text, so scripts/ci/chart_options.py may put no mark inside it. */}}
+{{- define "rosetta.otelcolFeedbackJob" }}
+        - job_name: rag-feedback
+          scrape_interval: 60s
+          metrics_path: /metrics
+          authorization:
+            type: Bearer
+            credentials_file: /etc/rag-feedback/service-token
+          static_configs:
+            - targets: ["rag-feedback:8080"]
+{{- end -}}
+
 {{/* The collector's configuration; its pod carries the checksum, since the collector reads it only at start.
 Every agent pod is a target of its own: one DNS answer of Service rag-agent-pods holds them all, so the
-collector needs no right on the Kubernetes API. */}}
+collector needs no right on the Kubernetes API. The feedback service's token is named here as a file
+only: the collector reads that file at every scrape, so a new token needs no restart of it. */}}
 {{- define "rosetta.otelcolConfig" -}}
 receivers:
   prometheus:
@@ -117,6 +136,7 @@ receivers:
               type: A
               port: 8080
               refresh_interval: 15s
+        {{- if include "rosetta.feedbackCollected" . }}{{ include "rosetta.otelcolFeedbackJob" . }}{{ end }}
 exporters:
   otlp_http:
     endpoint: http://openobserve:5080/api/default
@@ -169,7 +189,8 @@ true
 What Open WebUI's users are told while the feedback store is on (ADR-0005): a JSON list of one
 banner, else an empty one. The days are the store's own: its general window, and at most 90 for live
 and failed turns (LIVE_AND_FAILED_DAYS in feedback/store.py), which it names as kept only while they
-are. The browser remembers a dismissal by id, so another window or that switch shows it again.
+are, and the earlier messages of a chat, while those are kept for a replay. The browser remembers a
+dismissal by id, so another window or either switch shows it again.
 */}}
 {{- define "rosetta.conversationNotice" -}}
 {{- $banners := list -}}
@@ -185,6 +206,10 @@ are. The browser remembers a dismissal by id, so another window or that switch s
 {{- if gt $days $own -}}
 {{- $kept = printf ": for %s, or %d days when z/OS, Splunk or GitLab was used or an error came instead of an answer." $span $own -}}
 {{- end -}}
+{{- end -}}
+{{- if eq (toString (dig "agent" "FEEDBACK_REPLAY_ENABLED" false (.Values.tunables | default dict))) "true" -}}
+{{- $id = printf "%s-chat" $id -}}
+{{- $kept = printf "%s The earlier messages of a chat are saved again with each new question in it." $kept -}}
 {{- end -}}
 {{- $banners = list (dict "id" $id "type" "info" "content" (printf "Your questions, the answers and your ratings are saved and read by the project team to improve the assistant%s Temporary chats are not saved. Do not paste passwords." $kept) "dismissible" true "timestamp" 1798000000) -}}
 {{- end -}}
@@ -667,9 +692,45 @@ never values. Admin roles are checked too: an admin role alone signs a user in.
 */}}
 {{- define "rosetta.zosBridgeCaPath" -}}/etc/rosetta/mcp-ftp{{- end -}}
 
-{{- define "rosetta.zosReadEnabled" -}}
+{{/*
+The z/OS connectors as a JSON list: zosRead itself for a site with one z/OS user, else each entry of
+zosRead.connectors laid over it. `name` names the objects.
+*/}}
+{{- define "rosetta.zosConnectors" -}}
 {{- $z := .Values.zosRead | default dict -}}
-{{- if $z.enabled -}}
+{{- $out := list -}}
+{{- range $z.connectors | default list -}}
+{{- $out = append $out (mergeOverwrite (deepCopy (omit $z "connectors")) (deepCopy .) (dict "name" (printf "rag-mcp-ftp-%s" .id))) -}}
+{{- end -}}
+{{- if not $out -}}
+{{- $out = list (merge (dict "name" "rag-mcp-ftp") (deepCopy $z)) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- define "rosetta.zosReadEnabled" -}}
+{{- if (.Values.zosRead | default dict).enabled -}}
+{{- $root := . -}}
+{{- $seen := list -}}
+{{- /* Every rule below holds for each connector. */ -}}
+{{- range $z := include "rosetta.zosConnectors" $root | fromJsonArray -}}
+{{- with $root -}}
+{{- if $z.id -}}
+{{- if or (not $z.systems) (not $z.groups) -}}
+{{- fail "zosRead.connectors: each entry must name its systems and the groups that may use it" -}}
+{{- end -}}
+{{- $names := list (printf "connector %s" $z.id) (printf "Secret %s" $z.secretName) (printf "Secret %s" ($z.bridgeToken | default dict).secretName) -}}
+{{- range $z.systems }}{{ $names = append $names (printf "system %s" .) }}{{ end -}}
+{{- range $names -}}
+{{- if has . $seen -}}
+{{- fail "zosRead.connectors: a name, a system or a Secret stands twice: each z/OS user and each token has a Secret of its own, and one connector speaks for a system" -}}
+{{- end -}}
+{{- $seen = append $seen . -}}
+{{- end -}}
+{{- if ne (join "," ($z.securityProductDecides | default list | sortAlpha)) "datasets,jobs" -}}
+{{- fail "zosRead.connectors needs zosRead.securityProductDecides [datasets, jobs]: with several systems the security product's profile of each z/OS user alone decides what is read" -}}
+{{- end -}}
+{{- end -}}
 {{- $guard := "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
 {{- if not .Values.networkPolicy.enabled -}}
 {{- fail (printf "zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): %s" $guard) -}}
@@ -787,6 +848,8 @@ operator said so, never through an empty list, and never beside a list of the sa
 {{- if $timeoutOk }}{{- $timeoutOk = gt (float64 $rawTimeout) (float64 8.0) -}}{{- end -}}
 {{- if not $timeoutOk -}}
 {{- fail "zosRead.enabled=true refused: MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call (ADR-0012 D6)" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 true

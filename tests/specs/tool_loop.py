@@ -67,6 +67,7 @@ STOPS: dict[str, tuple[str, bool]] = {
     "invalid_arguments": ("reply", True),
     "path_with_space": ("reply", True),
     "repeated_action": ("reply", True),
+    "system_not_known": ("reply", True),
     "screen_unsearchable": ("reply", True),
     "screen_trap": ("reply", True),
     "screen_too_long": ("reply", True),
@@ -94,7 +95,8 @@ def _struck(cfg: Config, s: State) -> State:
 
 
 # Endings this model never produces (see the header): their example tests stay.
-NOT_MODELLED = frozenset({"plan_length", "path_with_space", "screen_unsearchable", "screen_too_long"})
+NOT_MODELLED = frozenset({"plan_length", "path_with_space", "screen_unsearchable", "screen_too_long",
+                          "system_not_known"})
 
 
 @dataclass(frozen=True)

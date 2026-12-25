@@ -1,0 +1,21 @@
+# z/OS reads from several systems: one connector for each service user, from a systems file.
+LLM_BASE_URL=https://gateway.example.invalid/v1
+LLM_MODEL_REASONING=reasoner
+OPENWEBUI_ENABLED=true
+OPENWEBUI_SECRET=docs-secrets
+OPENWEBUI_HOST=docs.example.invalid
+OPENWEBUI_OIDC_PROVIDER_URL=https://idp.example.invalid/.well-known/openid-configuration
+OPENWEBUI_OIDC_CLIENT_ID=docs
+OPENWEBUI_OIDC_ALLOWED_ROLES=staff
+OPENWEBUI_OIDC_ADMIN_ROLES=docs-admins
+OPENWEBUI_IDP_EGRESS_CIDRS=192.0.2.0/28
+ZOS_READ_ENABLED=true
+ZOS_SYSTEMS_FILE=systems-options.yaml
+ZOS_READ_PIPE_SECRET=zos-pipe
+ZOS_READ_AUDIT_SECRET=zos-audit
+ZOS_READ_ENABLED_TOOLS=dataset_read,member_list,job_status
+TOOL_RESEARCH_ENABLED=true
+TOOL_RESEARCH_GUIDANCE_ENABLED=true
+SITE_MAP_FILE=site-map-options.yaml
+TOOL_RESEARCH_TOOLS=dataset_read,member_list,job_status
+TOOL_RESEARCH_PIPE_SECRET=tools-pipe

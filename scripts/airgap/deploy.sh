@@ -93,6 +93,7 @@ if [ "${OPENWEBUI_ROUTE_INCOMPATIBLE:-0}" = "1" ]; then
         die "cannot remove incompatible owned Route rag-openwebui before the release"
 fi
 
+keep_stopped_logons
 [ -n "${ARGOCD_PROJECT:-}" ] || echo "==> Helm: Qdrant from the vendored chart with PROD values"
 # "$@" is the chart overrides (with_qdrant_overrides, preflight.sh). Whatever the values
 # files and flags produced, the Qdrant render must be private and hardened
@@ -210,7 +211,7 @@ else
     wait_old_agent_pods
     # Asked again from the new pod when the preflight could not settle it (a first install, or
     # another endpoint). A window that is too large then fails a release that is already deployed.
-    [ -z "${LLM_MODELS_FILE:-}" ] || [ "$SERVED_WINDOW" = verified ] || check_served_window
+    [ "$SERVED_WINDOW" = verified ] || check_served_window
     if [ "$OTEL_BUNDLED" = "1" ]; then
         wait_rollout "deploy/openobserve" 120
         [ "$OTEL_COLLECTOR" != "1" ] || wait_rollout "deploy/otelcol" 120
@@ -280,6 +281,23 @@ if release_runs gitlab_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
 fi
 # The z/OS bridge connects per call, never at start: not Ready is a pod or config
 # fault (a refused setting exits 2 with a fixed line).
+if release_runs zos_bridge. && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    # Every connector is asked before a failure is told, so that one does not hide another.
+    _wait=$(at_least_rollout_wait 180)
+    _not_ready=""
+    while read -r _zc_name _zc_user _zc_token; do
+        $KC -n "$NAMESPACE" rollout status "deploy/$_zc_name" --timeout="${_wait}s" </dev/null && continue
+        _not_ready="$_not_ready $_zc_name"
+        echo "==> Diagnostic: $_zc_name start-up (the 'mcp bridge:' line names the setting)" >&2
+        $KC -n "$NAMESPACE" logs "deploy/$_zc_name" --tail=20 2>/dev/null </dev/null || true
+    done <<EOF
+$(zos_connectors)
+EOF
+    [ -z "$_not_ready" ] ||
+        die "z/OS connectors not Ready within ${_wait}s:$_not_ready; the rest of the release is deployed, and the other systems can be read. Correct the entry in $ZOS_SYSTEMS_FILE (docs/deploy.md#systems-file) and re-run airgap:deploy, or write enabled: false under it"
+    # shellcheck disable=SC2046
+    verify_running_images $(zos_bridge_roles)
+fi
 if release_runs zos_bridge && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     _wait=$(at_least_rollout_wait 180)
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout="${_wait}s"; then

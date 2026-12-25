@@ -10,6 +10,8 @@ z/OS user may not read look the same, and each counts against the limits the cha
 (mcp/refused_names.py): the run therefore stops after `REFUSED_MAX` of them, at the first other
 fault, and says where to go on. The limit itself is unchanged, and a library that was listed
 costs the chats no count afterwards. Printed are places in the file and systems, never a name.
+At a site with several z/OS systems (docs/deploy.md#systems-file) each library is asked for through the
+connector of its system, which counts on its own; a system without a connector is named and passed over.
 Exit codes: 0 all given, 1 something is not, 2 nothing could be checked, 3 stopped early."""
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from collections.abc import Callable, Iterator
 
 from rosetta.config import Settings
 from rosetta.site_map import SiteMap
+from rosetta.zos_names import on_system, split_system
+from rosetta.zos_systems import ZosSystems
 
 REFUSED_MAX = 2
 # This command's own caller tag: its count is not a user's.
@@ -34,24 +38,26 @@ SAYS = {
 }
 
 
-def places(site: SiteMap, only: str = "") -> Iterator[tuple[str, str]]:
-    """(place in the file, exact library name) once per different library, in the file's order."""
-    seen: set[str] = set()
+def places(site: SiteMap, only: str = "", systems: ZosSystems | None = None) -> Iterator[tuple[str, str]]:
+    """(place in the file, exact library name) once per different library, in the file's order; with several
+    systems once per connector, the name on its system."""
+    seen: set[tuple[str, str]] = set()
     for system in site.systems:
-        if only and system.name != only:
+        connector = systems.connector_of(system.name) if systems else None
+        if only and system.name != only or systems and connector is None:
             continue
         found = [(f"roles.{role.name} on {system.name}, library {index}", name)
                  for role in site.roles for index, name in enumerate(site.libraries(role, system), start=1)]
         found += [(f"facts on {system.name}", name.partition("(")[0]) for name, _ in site.facts_names(system)[:1]]
         for place, name in found:
-            if name not in seen:
-                seen.add(name)
-                yield place, name
+            if (key := (connector.id if connector else "", name)) not in seen:
+                seen.add(key)
+                yield place, on_system(system.name if connector else "", name)
 
 
 def check(
     site: SiteMap, listed: Callable[[str], str | None] | None, *, only: str = "", start: int = 1,
-    say: Callable[[str], None] = print,
+    say: Callable[[str], None] = print, systems: ZosSystems | None = None,
 ) -> int:
     """`listed` lists one library and returns the outcome's code, None when it was given; without it
     only the file is checked."""
@@ -59,7 +65,10 @@ def check(
     for problem in site.problems():
         bad = True
         say(f"NOT USABLE  {problem}")
-    todo = list(places(site, only))
+    for system in site.systems if systems else ():
+        if systems and systems.connector_of(system.name) is None and only in ("", system.name):
+            say(f"NOT ASKED   {system.name}: no connector of the systems file speaks for it")
+    todo = list(places(site, only, systems))
     if listed is None:
         say(f"{len(todo)} different libraries; --read asks z/OS for each once")
         return 1 if bad else 0
@@ -99,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         print("--system is no system of the map", file=sys.stderr)
         return 2
     if not args.read:
-        return check(site, None, only=args.system)
+        return check(site, None, only=args.system, systems=settings.several_systems())
     from rosetta.agent.live_state import list_named, listing_target
     from rosetta.agent.zowe_mcp import ZoweMCPError, build_zowe_mcp
 
@@ -114,13 +123,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     def listed(name: str) -> str | None:
-        target = listing_target(name)
+        system, library = split_system(name)
+        target = listing_target(library)
         assert target is not None  # the map holds only names of this grammar
+        target = on_system(system, target)
         return list_named(settings, bridge, "site-map-check", "member_list", target, CALLER, step=0, max_rows=1,
                           max_chars=200).code
 
     try:
-        return check(site, listed, only=args.system, start=args.start)
+        return check(site, listed, only=args.system, start=args.start, systems=settings.several_systems())
     finally:
         bridge.close()
 

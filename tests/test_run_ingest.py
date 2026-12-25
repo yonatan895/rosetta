@@ -455,7 +455,8 @@ def _wait_until(predicate, seconds: float, what: str) -> None:
 
 @pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs Linux /proc")
 def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path):
-    """The exit status stays death by SIGTERM and the ledger keeps exactly what was recorded."""
+    """The exit status stays death by SIGTERM and the ledger keeps exactly what was recorded. The private
+    copies of the killed workers stay behind: a run beside a live one leaves them, the next one removes them."""
     import contextlib
     import signal
     import subprocess
@@ -476,8 +477,16 @@ def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path)
     markers.mkdir()
     progress = tmp_path / "inventory.jsonl"
     args = ["--src", str(corpus), "--progress", str(progress), "--workers", "3", "--dry-run"]
-    env = {**os.environ, "PYTHONPATH": str(repo / "src"),
-           HANG_PARSE_STEMS_ENV: ",".join(sorted(slow)), HANG_PARSE_DIR_ENV: str(markers)}
+    scratch = tmp_path / "parse-tmp"
+    plain = {**os.environ, "PYTHONPATH": str(repo / "src"), "INGEST_PARSE_TMP_DIR": str(scratch)}
+    env = {**plain, HANG_PARSE_STEMS_ENV: ",".join(sorted(slow)), HANG_PARSE_DIR_ENV: str(markers)}
+
+    def copies() -> set[str]:
+        return {path.stem for path in scratch.rglob("*.pdf")}
+
+    def ingest(*arguments):
+        return subprocess.run([sys.executable, "-m", "rosetta.ingest.run_ingest", *arguments],
+                              cwd=repo, env=plain, capture_output=True, text=True, timeout=300, check=False)
 
     def recorded() -> dict[str, str]:
         if not progress.exists():
@@ -501,6 +510,9 @@ def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path)
         busy = {int(m.name.split(".")[0]) for m in markers.iterdir()}
         assert busy <= tree and len(tree) >= 4, (busy, tree)  # 3 workers + resource tracker
         ledger = progress.read_bytes()
+        beside = ingest("--src", str(corpus), "--progress", str(tmp_path / "other.jsonl"), "--dry-run")
+        assert beside.returncode == 0, beside.stderr[-2000:]
+        assert copies() == slow
 
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=30) == -signal.SIGTERM, log.read_text()
@@ -512,13 +524,12 @@ def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path)
             os.killpg(process.pid, signal.SIGKILL)
         process.wait(timeout=10)
 
-    rerun = subprocess.run(
-        [sys.executable, "-m", "rosetta.ingest.run_ingest", *args],
-        cwd=repo, env={**os.environ, "PYTHONPATH": str(repo / "src")},
-        capture_output=True, text=True, timeout=300, check=False,
-    )
+    assert copies() == slow
+    (scratch / "kept").mkdir()  # not a private copy
+    rerun = ingest(*args)
     assert rerun.returncode == 0, rerun.stderr[-2000:]
     assert recorded() == dict.fromkeys(stems, "dry")
+    assert [path.name for path in scratch.iterdir()] == ["kept"]
 
 
 def test_sigterm_inside_a_spawn_stops_workers_only_after_it_returns(monkeypatch):

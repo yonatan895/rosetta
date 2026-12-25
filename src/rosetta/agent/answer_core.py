@@ -32,6 +32,7 @@ from rosetta.agent import (
     identifier_lookups,
     not_filed,
     script_findings,
+    script_places,
     turn_record,
 )
 from rosetta.agent.answer import (
@@ -70,6 +71,7 @@ from rosetta.agent.core_ports import (
     PromptBuilder,
     RetrievalResult,
     Retriever,
+    ScriptPlaces,
     StoredChunkReader,
 )
 from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, as_written
@@ -77,6 +79,7 @@ from rosetta.agent.images import TurnImages, image_count
 from rosetta.agent.investigate import Report
 from rosetta.agent.investigation_log import in_history as without_log
 from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.script_request import ScriptRequest, script_request
 from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
@@ -150,6 +153,9 @@ class AnswerCoreInput:
     zos: ZosObservation | None = None
     # Fixed line opening a follow-up's answer in an observation-bearing chat.
     answer_notice: str | None = None
+    # What follows the notice of this turn's one z/OS read at a site with several systems: which system
+    # and why, and the site's hints on the name (rosetta/zos_systems.py).
+    system_note: str = ""
     # Per-request tool-research opt-in (ADR-0017, streaming /v1/chat* only), the texts the
     # turn searched, and the stage's ledger once it ran (it then replaces `zos`).
     tool_research: bool = False
@@ -194,6 +200,8 @@ class AnswerCoreDeps:
     lookup: IdentifierLookup | None = None
     # Whether the index holds an identifier (ANSWER_NOT_FILED_ENABLED); None: nothing is claimed.
     filed: FiledReader | None = None
+    # The first places of a request for a script (ANSWER_SCRIPT_PLACES_ENABLED); None: none are kept.
+    script_places: ScriptPlaces | None = None
 
 
 def _query_complexity(deps: AnswerCoreDeps, search_text: str) -> str:
@@ -252,11 +260,13 @@ type FollowUpMode = Literal["literal", "anchored"]
 @dataclass(frozen=True)
 class SearchPlan:
     """What one turn searches: `query` always, `anchor` (an earlier user message) in
-    `anchored` mode; `mode` is the text-free span label."""
+    `anchored` mode; `mode` is the text-free span label. `script`: the script the message asks for
+    (ANSWER_SCRIPT_PLACES_ENABLED); for a new one both are searched as text."""
 
     mode: FollowUpMode
     query: str
     anchor: str | None = None
+    script: ScriptRequest | None = None
 
     @property
     def search_text(self) -> str:
@@ -333,6 +343,10 @@ async def plan_search(
     mode: FollowUpMode = "anchored" if anchor is not None else "literal"
     if parent_span is not None and input_data.is_chat and len(input_data.messages or []) > 1:
         parent_span.set_attribute("rag.followup_mode", mode)
+    message = _coding_text(input_data)
+    if (deps.settings.answer_script_places_enabled and coding_mode_applies(message, deps.settings)
+            and not spl_mode_applies(message, deps.settings)):
+        return SearchPlan(mode, query, anchor, script_request(message, marker_prefixes(deps.settings)))
     return SearchPlan(mode, query, anchor)
 
 
@@ -362,17 +376,17 @@ async def _retrieve_legs(
     plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps, limit: int | None,
 ) -> tuple[RetrievalResult, RetrievalResult | None]:
     """A plan's searches, unfused, run concurrently; either leg failing fails the turn."""
+    # Optional keywords are passed only when they apply, so other calls keep their exact set.
+    extra: dict[str, Any] = {} if limit is None else {"limit": limit}
+    if plan.script is not None and plan.script.kind == "new":
+        extra["names_in_text"] = True
+
     async def _run_leg(query: str) -> RetrievalResult:
         with turn_record.tool_call("retrieval") as call:
-            if limit is None:
-                found = await deps.retrieve(
-                    query, product=source.product, version=source.version, settings=deps.settings,
-                )
-            else:
-                found = await deps.retrieve(
-                    query, product=source.product, version=source.version, settings=deps.settings,
-                    limit=limit,
-                )
+            found = await deps.retrieve(
+                query, product=source.product,
+                version=source.version, settings=deps.settings, **extra,
+            )
             call.found(found)
             return found
 
@@ -421,7 +435,8 @@ async def retrieve_for_answer(
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
     identifier lookups, the not-filed lookup, neighbour expansion, the near passages, the document
-    front, then read whole, each behind its flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
+    front, then read whole, each behind its flag; the first places of a request for a script stand
+    in front of what they leave. No failure of selection or of a stage after it fails the turn (a research follow-up search
     failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
     stream) is handed to research mode's stage; `deadline_left` (the request's remaining
     seconds) bounds read whole."""
@@ -457,6 +472,10 @@ async def retrieve_for_answer(
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
         found = replace(found, hits=hits, window_added=expanded.window_added)
+    placed: list[SearchHit] = []
+    if plan.script is not None and deps.script_places is not None:
+        found, placed = await _keep_script_places(
+            plan, plan.script, source, deps.script_places, deps.settings, found, parent_span)
     if deps.settings.answer_near_tokens:
         with start_as_current_span(
             tracer, "answer.near", kind=SpanKind.CLIENT, context=ctx,
@@ -495,7 +514,31 @@ async def retrieve_for_answer(
         if parent_span is not None and whole is not None:
             parent_span.set_attributes(whole.span_attributes())
         found = replace(found, hits=hits, read_whole=whole)
-    return found
+    return replace(found, hits=script_places.in_front(placed, found.hits)) if placed else found
+
+
+async def _keep_script_places(
+    plan: SearchPlan, request: ScriptRequest, source: AnswerCoreInput, read: ScriptPlaces,
+    settings: Settings, found: RetrievalResult, parent_span: trace.Span | None,
+) -> tuple[RetrievalResult, list[SearchHit]]:
+    """`found` without as many of its last excerpts as the first places of a request for a script take,
+    and those places: no later stage reads on from them. A failed read leaves the excerpts as they are."""
+    with turn_record.tool_call("script_places") as call:
+        try:
+            async with asyncio.timeout(settings.evidence_timeout_s):
+                read_places = await read(
+                    plan.search_text, request=request, product=source.product,
+                    version=source.version, settings=settings)
+        except Exception as exc:  # noqa: BLE001 — an optional stage must not fail the answer
+            log.warning("script places failed (%s); packing the excerpts unchanged", error_type(exc))
+            call.set(outcome="fallback", items=0)
+            return found, []
+        places, kept = script_places.in_first_places(read_places, found.hits)
+        call.set(outcome="ok" if places else "empty", items=len(places))
+    counts = script_places.place_counts(places)
+    if parent_span is not None:
+        parent_span.set_attributes({f"rag.{name}": count for name, count in counts.items()})
+    return replace(found, hits=kept, timings={**found.timings, **counts}), places
 
 
 async def _look_up_filed(
@@ -677,6 +720,10 @@ class AnswerCoreOutput:
     # A change request answered with the previous answer's code (docs/agent.md#same-code): the
     # transports say so above the answer (SAME_CODE_LINE). Never parsed or stored as text.
     same_code: bool = False
+    # What the turn was answered from, for its replay part alone (agent/replay_part.py): its input, and
+    # the prompt the kept answer was asked with, None when no model was asked. Never in a response or a log.
+    asked: AnswerCoreInput | None = None
+    prompt: PreparedPrompt | None = None
 
 
 class CoreToken(TypedDict):
@@ -1092,7 +1139,7 @@ def _read_notice(
     if input_data.answer_notice is not None and not zos.has_content:
         # A marked chat stays marked when this turn's own read brought no text.
         notice = f"{input_data.answer_notice}\n\n{notice}"
-    return notice, zos.fields(omitted)
+    return "\n\n".join(filter(None, (notice, input_data.system_note))), zos.fields(omitted)
 
 
 def _with_notice(
@@ -1484,7 +1531,8 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
+                         input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
                 _not_filed_line(input_data), _lookup_line(input_data, hits, ()))), None,
         )}
@@ -1508,7 +1556,8 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
+                         input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
                 _not_filed_line(input_data), _lookup_line(input_data, [], ()))), None,
         )}
@@ -1593,6 +1642,8 @@ async def execute_answer_core_stream(
     if streamed is not None and (rest := streamed.close()):
         yield {"type": "token", "delta": rest, "ttft_ms": None}
     llm_ms = int((time.monotonic() - t0) * 1000)
+    timings = script_places.counts_in_prompt(
+        hits, {entry.chunk_id for entry in prepared.evidence.entries}, timings)
     output = _finalize_answer(
         call.text,
         prepared,
@@ -1618,6 +1669,7 @@ async def execute_answer_core_stream(
         # The scripts stand as the model wrote them; the section comes after the whole text.
         yield {"type": "token", "delta": f"\n\n{found.section}", "ttft_ms": None}
         output = replace(output, answer=f"{output.answer}\n\n{found.section}".lstrip("\n"), script_check=found)
+    output = replace(output, asked=input_data, prompt=prepared)
     if buffered:
         # Of the prompt that was answered; a stream has already shown its own.
         notice, zos_facts = _answer_notice(input_data, prepared, hits)

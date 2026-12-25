@@ -192,11 +192,12 @@ before it) and starts no ingest. The first installation, and a release that need
   that release's workspace with that release's settings.
 
 <a id="change-lock"></a>
-**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline and `apply.sh` take one lock, ConfigMap
-`rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
+**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline, `apply.sh` and `generations.sh` with `--execute` take one
+lock, ConfigMap `rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
 that process still exists on this host. The scripts never remove another's lock: when a command was killed outright, the message has the one line that
 does. An ingest gives the lock back as soon as its Job exists; until that Job has ended, the others stop with `E_INGEST_RUNNING`. The login
-needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `generations.sh`, `qdrant_keys.sh` and changes made with `oc`.
+needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `qdrant_keys.sh`, changes made with `oc`, and the
+Job of a disposal that runs on after its launcher has stopped.
 
 A deploy that was killed can leave Helm's record "pending", and Helm then refuses every later one. validate and deploy now name that record and
 the command that removes it (`E_HELM_PENDING`). They also compare `EMBED_MODEL`, `EMBED_MODEL_REVISION` and `DENSE_DIM` with the live
@@ -304,7 +305,7 @@ What worked while `sh` ran the file and is now refused, with the change to make:
 | `readonly A=x`, `set -a`, `. other.env`, a function or a command | `A=x`; copy the other file's lines; take the rest out |
 
 <a id="settings-folder"></a>**Settings in git.** A namespace's settings can live in the site's own GitLab project, one folder each:
-`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml` and `site-map*.yaml` files it names (they are read beside it), and
+`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml`, `site-map*.yaml` and `systems*.yaml` files it names (they are read beside it), and
 `release`, a file with one line: the release commit (the `sha:` line of `MANIFEST.txt`; `#` comments are allowed). Run the
 commands from the release's workspace, with `AIRGAP_ENV` naming the file in a separate checkout of that project. Nobody has to
 use this: an `airgap.env` in the workspace works as before.
@@ -816,7 +817,8 @@ Compatibility and lifecycle decisions:
     chart value; the chart renders no Secret). `validate.sh` and `deploy.sh` check
     that the key exists, without reading it, before any mutation. Rotation:
     replace the Secret value, then restart the StatefulSet and the agent
-    Deployment; a mismatch shows as agent `feedback_record status=401` warnings
+    Deployment (the bundled collector reads the new value by itself within a few minutes); a
+    mismatch shows as agent `feedback_record status=401` warnings
     and `rag.feedback.records{outcome="failed"}`, never as an answer failure.
   - **Network.** Policies are additive and a pod selected by none is open to the
     namespace network, so the content store has its own policy. Data peer: pods
@@ -825,7 +827,9 @@ Compatibility and lifecycle decisions:
     `METRICS_ENABLED=true` the monitoring namespaces (same two selectors as the
     agent policy) may also reach 8080; `/metrics` and every data route still
     require the bearer token, and the chart ServiceMonitor `rag-feedback`
-    (same decision as the agent's) scrapes with that token. Because the bearer
+    (same decision as the agent's) scrapes with that token. With the bundled
+    [metrics collector](#trace-backend) on, its pod (`app: otelcol`) may reach 8080 too and
+    holds the token as a mounted file. Because the bearer
     token would otherwise be the only control, `FEEDBACK_ENABLED=true` with
     `AGENT_NETWORK_POLICY=false` is refused before any mutation (and by the chart
     at render). Egress is untouched: a site that default-denies egress must allow
@@ -834,14 +838,15 @@ Compatibility and lifecycle decisions:
     (`FEEDBACK_RETENTION_DAYS`, default 180, 1..3650): 30 s after start, then
     every 24 h, with `wal_truncated: false` and errors retried at 60/300/900 s
     then hourly ([agent.md](agent.md#answer-feedback)). Outcomes are on the
-    bearer-protected `/metrics`; the suggested alert
-    (`time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`)
-    is platform-owned and not shipped.
+    bearer-protected `/metrics`; the [suggested alerts](observability.md#purge-alerts)
+    are platform-owned and not shipped. With the bundled OpenObserve and `METRICS_ENABLED=true`,
+    a panel of the [dashboard](observability.md#model-performance-dashboard) shows the hours since the last purge that worked.
     <a id="feedback-notice"></a>
   - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
     read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
-    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept. A user can dismiss it; it returns
-    when a number of days or that key changes. Switching the store off and deploying restarts Open WebUI without it; an open page
+    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept, and the
+    [earlier messages of a chat](#feedback-replay) while they are. A user can dismiss it; it returns
+    when a number of days or one of those keys changes. Switching the store off and deploying restarts Open WebUI without it; an open page
     shows it until it is reloaded. Every record and comment is also
     [screened for passwords](agent.md#saved-text-screening) before it is stored; there is no key for either.
     <a id="feedback-live-and-failed"></a>
@@ -858,6 +863,22 @@ Compatibility and lifecycle decisions:
     - *Going back to a release without the key:* it opens the store and treats these records as ordinary ones, kept for the general
       window, exported and counted. Set `FEEDBACK_RETENTION_DAYS=90` or less while on it, and give
       nobody outside the team an export made there.
+    <a id="feedback-replay"></a>
+  - **Asking rated questions again (default off).** `FEEDBACK_REPLAY_ENABLED=true` in `airgap.env`, a
+    [site tunable](#site-tunables) of the agent, also keeps with each answer the earlier messages of its chat and which excerpts the
+    model was given ([what is stored](agent.md#replay-part)). Without `FEEDBACK_ENABLED=true` it is refused by validate, the mapper and the
+    agent's start-up (`FEEDBACK_REPLAY_ENABLED=true needs FEEDBACK_ENABLED=true`).
+    - *What it is for:* after a change, `scripts/airgap/replay_rated.sh` asks the badly rated questions again and shows
+      what differs ([runbook](install_and_ops.md#replay-rated-answers)). Answers recorded before the key was on can be asked again too, without their chat.
+    - *Space:* up to 64,000 characters of chat for each answer, usually far less. A long chat is stored again with every answer in it.
+    - *Kept only when proven harmless:* a chat whose earlier answers are all Rosetta's own and used no z/OS, Splunk or GitLab. After an answer
+      of another Open WebUI model, an edited answer, an image, an error or a summary, or once the chat is so long that its oldest messages are
+      not sent, the record says `origin_unknown` and holds no chat. So do chats that began before the key was on.
+    - *Users are told:* with the key on, the [notice](#feedback-notice) has one more sentence.
+    - *Cost:* the command uses the agent's own model key, never a user's or a department's.
+    - *Memory:* the command starts a second agent process in an agent pod while it runs. Run it at a quiet time.
+    - *Going back to a release without the key:* take the key out of `airgap.env`. That release opens the store, does not show the kept
+      chats, and removes them with their answers. Its exports do not hold them and do not say so.
   - **Lifecycle.** The pod runs the same image as the agent, so every release
     restarts it; records sent meanwhile are dropped and counted and ratings
     return `feedback_unavailable` (ADR-0005). The deploy waits for
@@ -1898,7 +1919,8 @@ cannot schedule on one node — proven).
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
   auto-created `ingest-work` RWO scratch PVC (sized by `INGEST_WORK_SIZE`,
   default 100Gi, never deleted). Parse workers also put their private
-  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`):
+  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`; what a killed
+  ingest leaves there, the next one removes):
   size `INGEST_WORK_SIZE` for the existing scratch plus about
   `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
   to 0, unbounded). A full volume fails only the affected document with
@@ -2018,7 +2040,7 @@ cannot schedule on one node — proven).
     `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
     scales it to 0, waits up to 600 s (longer where the pods' [own time to end](#agent-shutdown)
     needs it) until no `app=rag-agent` pod is left
-    (terminating ones included), renders the Job again with
+    (terminating ones included, evicted ones not: no container of them runs), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
     still held at 0 on the proven image, and creates the Job suspended
     (`spec.suspend: true`, so it has no pod). It then checks the Deployment
@@ -2045,9 +2067,9 @@ cannot schedule on one node — proven).
     record leaves it (the record is stale); one that finds another image
     keeps the hold and the record. While a `job/generations` this run did
     not create (or could not confirm as its own) has not finished, the exit
-    leaves the agent held with its record and exits 1, as a rerun does: a
-    second launcher started beside a running one refuses its create, deletes
-    nothing and leaves the first run's hold in place. This
+    leaves the agent held with its record and exits 1, as a rerun does. The
+    [change lock](#change-lock) is held from before the first change until after the restore, so a
+    second launcher, a deploy or an ingest started beside a running one stops and changes nothing. This
     runs on success, on a refusal, on the 3600 s wait timing out, on any
     failure after the trap is armed and on INT, TERM, HUP or PIPE (a stdout
     reader that went away) of the script; a second Ctrl-C does not cut the
@@ -2058,8 +2080,9 @@ cannot schedule on one node — proven).
     unreadable), the agent stays at 0 with its record and the script exits 1
     with the delete command, as a rerun does while that Job is unfinished. A failed restore exits
     non-zero with the exact patch to run and keeps the record. A killed
-    script (`kill -9`, a lost bastion) leaves the agent at 0 and the record
-    in the cluster: a rerun of the same command refuses while that
+    script (`kill -9`, a lost bastion) leaves the agent at 0, and the record and the change lock
+    in the cluster: a rerun of the same command first stops with `E_CHANGE_RUNNING` until that lock is
+    removed as its message says, then refuses while that
     `job/generations` is unfinished and leaves the agent down (the Job may
     still delete), and after it has ended finishes the disposal and restores
     the recorded count; a recorded count is never overwritten by the 0 it
@@ -2926,8 +2949,8 @@ Implemented, as one chain bound to the signed MANIFEST:
    using controller UIDs, selectors, the current Deployment ReplicaSet revision
    or StatefulSet update revision. It requires every desired replica's regular
    and applicable init-container repository and `imageID`, including completed
-   init containers; unrelated Jobs and terminating old Pods cannot supply or
-   invalidate this evidence. The deployer needs namespace-scoped list access to
+   init containers; unrelated Jobs, terminating old Pods and Pods that have ended (evicted,
+   completed) cannot supply or invalidate this evidence. The deployer needs namespace-scoped list access to
    Deployments, StatefulSets, ReplicaSets and Pods. Missing workload/controller/status, a wrong
    repository, digest or replica count fails the deploy
    before the legacy-resource cleanup. Residual: between the read-back and the
@@ -3074,7 +3097,10 @@ stateless `otelcol-contrib` Deployment (no PVC, nothing listens, same hardening)
 `/metrics` on port 8080 of every agent pod every 15s and forwards over OTLP/HTTP to
 `http://openobserve:5080/api/default` with `Authorization` from `metrics-auth`.
 It finds the pods with a name lookup every 15 s: the headless `Service/rag-agent-pods` answers with the
-address of each one, so the collector has no token and no right on the Kubernetes API.
+address of each one, so the collector needs no right on the Kubernetes API.
+- **The feedback service** ([when it is on](#feedback-service)) is read too, every 60 s, for its purge counts (`service_instance_id="rag-feedback:8080"`). The
+  collector's pod mounts key `service-token` of `FEEDBACK_SECRET` as a file and reads it at every scrape; the ConfigMap
+  names only the path. A wrong token shows as `401 Unauthorized` in the collector's log.
 - **One instance per pod.** Every series carries `service_instance_id="<pod address>:8080"`. Sum over it
   after `rate()`, never before: `sum by (outcome) (rate(rag_requests_total[5m]))`. Series stored by a release
   that scraped through `Service/rag-agent` carry `rag-agent:8080` and mix the pods; do not compare across that upgrade.
@@ -3087,7 +3113,7 @@ address of each one, so the collector has no token and no right on the Kubernete
   refused before a deploy.
 - The collector pod carries a checksum of its configuration, so a deploy that changes it replaces the pod.
 
-`NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080 and cluster DNS
+`NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080, the feedback service 8080 when it is on, and cluster DNS
 (`openshift-dns`, `kube-system`), never the internet. `metrics.collector.enabled=false` skips it
 (platform forwarding); `true` without metrics and the bundled backend fails the render.
 
@@ -3679,7 +3705,7 @@ default **30 days**. An explicit null fails the render.
   lives on is left unshared: its link stops working and its share grants go), every row that
   references a deleted chat by `chat_id`, and file records with their uploads. Deletion runs with `secure_delete`;
   the sidecar then truncates the WAL and runs `VACUUM`, so the text is gone from the claim's
-  files. Users may also delete their own chats.
+  files. Users may also delete their own chats. A release with a changed purge script restarts the pod.
 - An unexpected table layout or a timestamp that is not epoch seconds refuses to delete
   anything. A busy database or a failed vacuum is a failed run. Each run logs one line of counts.
   Failures are retried after 5 minutes and counted in `rag-openwebui-data/.mainframe-rag-purge.json`
@@ -3998,6 +4024,52 @@ cited chunks' own stored header; no model call or other read is added. The
 line is only as good as the header: run the book check before ingest
 ([install and ops](install_and_ops.md), "The site book check"). Going back:
 remove the line and re-run `airgap:deploy`.
+
+<a id="script-places"></a>
+**The first places of a request for a script** (accepted 2026-12-25). Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_SCRIPT_PLACES_ENABLED` (`true`/`false`, default `false`). Unset renders no
+variable: manifests, release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** Only for a message that asks for a new script, such as "Write a JCL job that ...". A name in the message (a step, a
+  member, an abend code) no longer narrows the search. The first excerpts are kept for up to two sections of your own guidance,
+  one of your approved scripts and one whole example from a manual. They replace the last excerpts, so the number of
+  excerpts does not grow. The prompt says which excerpts they are and what each kind is for: the guidance is followed for how a
+  script is written, the approved script keeps its structure, the example serves for syntax only
+  ([agent contract](agent.md#script-places)).
+- **What it leaves alone.** A question about a script that exists ("Why does my JCL end with S0C4?", "Fix this job") is answered as
+  with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
+  without a folder, such as COBOL, PL/I, CLIST or SQL, gets only the guidance that names no language. With
+  `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
+- **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
+  guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
+  this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
+  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A new script in no named language beside code
+  ("Write a script that runs this") gets the same. Name only the language you want, and put code between lines of three backticks: outside
+  them a word in the code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
+  and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
+  called from REXX" and "Write a CSECT that C programs call", and that of the code in `תכתוב שני צעדים שמריצים את זה`. Guidance and an
+  approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
+- **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
+  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
+  scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
+  example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
+- **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
+  script may follow. Put only scripts on the shelf that a
+  reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
+  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
+  comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
+  keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
+  that was found is not sent, the agent's log has one line,
+  `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
+  for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
+  with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
+  are checked in the same way.
+- **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
+- **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
+  your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ..." and name one
+  language: other wordings may not be read as a request for a script, and then nothing changes. `script_guidance`, `script_shelf` and
+  `script_example` in the response show how many excerpts of each kind the prompt had.
+- **What is not measured.** The answers of a model. Measured is only what stands among the excerpts.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
 
 <a id="script-check"></a>
 **The form check of scripts.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
@@ -4502,7 +4574,10 @@ release value or script output changes, whatever the keys below hold.
   server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
   take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
-  id. `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
+  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; accepted 2026-12-25), the read-only id may not
+  change the filters in `settings`: a question by name and owner then shows only the jobs that z/OS still lists, as a list that
+  may be incomplete, or reads `unavailable`; ask by the job id. The security product decides that (RACF: READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX`
+  and `ISFCMD.DSP.*` in class `SDSF`). `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
   log on this server; when it does not, keep `jes_spool_read` off. Its `job_id_form` (`JOB+5`,
   `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
   job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
@@ -4717,7 +4792,9 @@ answer read without the user typing its name. Names and outcomes only: no earlie
 which a follow-up still has to read again. The list authorises nothing: the tool list, the
 ceilings and each source's allowlist decide every read as before
 ([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
-GitLab projects this request offers are listed. The cost is a longer planning prompt on
+GitLab projects this request offers are listed. Where the security product alone decides which
+data sets are read, a listed data set counts as named by the user, so the planner may ask for it,
+or for another member of that library, again (accepted 2026-12-25). The cost is a longer planning prompt on
 follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
 per planning step: when the prompt with the list does not fit, the prompt without it is counted
 and sent, and that count is never started once the stage budget is spent. With
@@ -5207,7 +5284,7 @@ groups whose members may use the source. It is the only place that says so.
 
 | Source, when it is on | Key |
 |---|---|
-| `ZOS_READ_ENABLED=true` | `ZOS_TOOL_GROUPS` |
+| `ZOS_READ_ENABLED=true` | `ZOS_TOOL_GROUPS`, or `groups` of each entry of the [systems file](#systems-file) |
 | `SPLUNK_GATEWAY_ENABLED=true` | `SPLUNK_TOOL_GROUPS` |
 | `GITLAB_GATEWAY_ENABLED=true` | `GITLAB_TOOL_GROUPS` |
 
@@ -6209,6 +6286,21 @@ What this release sends without a good logon in between must stay fewer than tha
 | `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
+With a [systems file](#systems-file) each connector has its own user, count and stop (`rag-mcp-ftp-NAME`), and one stopped connector stops no other. A pod
+is replaced, never run beside its successor (`Recreate`, 1 replica). Only while an entry gets another name, or a site moves between the
+single keys and the file, do an old and a new pod hold one password for a moment.
+
+*The check before a deploy* (accepted 2026-12-25). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
+whatever settings made it: from file to file, from the file to the single keys and back, with an older operator file or release that has this check. They refuse (`E_ZOS_LOGON_STOPPED`) when
+one has stopped its logons, its Secret was not written since that pod started, and a new pod would hold that password, also under another Secret's name.
+- *A pod that goes away* (reads off, `enabled: false`, an entry taken out): the deploy keeps the Secret's name and the time in the ConfigMap `rag-zos-logon-stops`,
+  so the refusal still comes when the entry or the reads come back. Writing the Secret clears it. If the password was right and the security team resumed
+  the user, delete that ConfigMap.
+- *What refuses nothing:* a connector that does not answer, or a list or Secret that cannot be read. Each is named. A site that only uses the single keys gets a notice and
+  the deploy goes on as before.
+- *What the check does not see:* a pod that the cluster moves or that you restart by hand (a moved pod may try a refused password once more), and the
+  scripts of a release from before the check. Before you go back to one, correct the password first.
+
 A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
 while the limit is that low, set `ZOS_READ_ENABLED=false` until the password is corrected.
 
@@ -6287,6 +6379,50 @@ the [name forms](#zos-name-forms) are `auto` (which may send up to four commands
 form), set the lists, or set both name forms, before you use this mode.
 After the security team corrects a permission, clear the 10-minute memory with
 `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`.
+
+<a id="systems-file"></a>
+**Several z/OS systems: one connector for each z/OS user** (accepted 2026-12-25,
+[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems)).
+Off without the file; a site that sets only the `ZOS_*` keys above renders and answers as before.
+
+1. Copy `docs/systems.example.yaml` to `systems.yaml` beside `airgap.env` and write one entry for each z/OS service user.
+   Systems that share their catalog and their security database can stand in one entry; each system stands in one entry only.
+2. Create two Secrets for each entry, as in [the bridge's list](#zos-read-deploy): the z/OS user (`ftp-user`, `ftp-password`) and
+   the connector's own token (`bridge-token`). The file holds their names, never a value. The docs Pipe's secret and audit
+   key stay one for the deployment.
+3. In `airgap.env` set `ZOS_SYSTEMS_FILE=systems.yaml` and remove the keys that the file replaces: `ZOS_READ_SECRET`,
+   `ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_TOOL_GROUPS`, the four name lists and the `ZOS_FTP_*` keys of the table. Both together are refused.
+4. Run `airgap:validate`, then `airgap:deploy`. Both print the file's name, its SHA-256 and one line for each connector.
+5. Run the [site probe](#zos-read-deploy) once in each connector's pod (`deploy/rag-mcp-ftp-prod` and so on).
+
+| Field of an entry | Rule of | |
+|---|---|---|
+| `systems` | | 1 to 16 names of 1 to 8 characters, as users write them |
+| `groups` | `ZOS_TOOL_GROUPS` | 1 to 8 Open WebUI groups that may use this connector; every admin role must be in every entry. All entries together name at most 8 different groups |
+| `user_secret`, `token_secret` | `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET` | a Secret of its own each; one that stands twice, or two that hold one password or one token, are refused |
+| `ftp.host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form`, `max_sessions` | the `ZOS_FTP_*` key of that name | as for a site with one system |
+| `hints` | | up to 12, each a `name` (44 characters) and what the site `says` of it (160) |
+| `enabled` | | `false` leaves the connector out of the next deploy and touches no other |
+
+- **What is read is decided on z/OS alone.** No entry takes a list of names, libraries or jobs: each connector works as with
+  [`security-product`](#zos-no-lists), so read there first what each z/OS user needs and must not have. A hint tells the model what
+  to prefer and may be repeated in the answer. It refuses nothing, and **everybody in the entry's groups can see it**.
+- **One list of systems.** With a [site map](#site-map) the names here must be names of the map, and the map states the
+  default system; other names, symbols and libraries stay there. Without a map `default_system` may stand here.
+- **What users see.** A user is offered only the systems of connectors that permit one of the user's groups. Every name in an answer carries its
+  system (`SYSA:OPS.PROCLIB(PAY)`), and a name that was not found was not found on that system. Without a system in the question the
+  [agent decides or asks](agent.md#several-zos-systems).
+- **What each entry renders:** `Deployment`, `Service` and `NetworkPolicy` `rag-mcp-ftp-NAME` (and the CA's `ConfigMap`). The rule admits
+  that connector to DNS and its own `host_ip` only. All pods keep the label `app: rag-mcp-ftp`, so one `EgressIP` on it gives them all one source address;
+  for an address of its own use the label `zos-connector: NAME` as well.
+- **One that is down stops no other.** The agent starts without it, and deploy, which waits for each, names those that are not Ready and leaves the rest running.
+- **Moving between the single keys and the file,** in either direction, starts new pods. The [check](#zos-logon-stop) refuses it while a logon is stopped.
+- **Long chats.** The summary of a long chat, and the docs Pipe when it leaves old messages out (`RAG_ZOS_SYSTEMS=true` on the Open WebUI pod, set by the chart), carry the system that the user named last.
+  A summary from before this release, or from before the file, does not: the next question that names no system is asked back once.
+- **While a deploy runs** (accepted 2026-12-25) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
+  Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
+  pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
+- **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,
@@ -6974,14 +7110,17 @@ Without the key nothing here applies.
   ingest, generations, smoke, the evaluations and the retirement job. A per-user install does not count.
 
 `airgap:validate` and `airgap:deploy` print the model's settings and what they change against
-the running agent (of `extra_body` only the field names, since it takes free text), and check the
-window. A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
+the running agent (of `extra_body` only the field names, since it takes free text).
+
+<a id="served-window"></a>**The served window.** With a models file and without one, both check the
+window (`window` here, else `LLM_MAX_MODEL_LEN` or its default). A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
 decides: below `window` it stops the deploy before any change. LiteLLM's `max_input_tokens` never
 does, because LiteLLM can fill it from its table of public models when the alias has a public name;
 one below `window` is printed for the operator to look at. That, no such field, no answer within
 10 seconds, another endpoint than the running agent's, no agent yet and a dry run are reported as
 `Served window: NOT verified` with the reason, never as a pass. A live deploy then asks once more
 from the new pod; a window found too large there fails the deploy after the release is in place.
+With `LLM_MODEL_REASONING` empty there is no model to ask about.
 
 **Several models.** One agent serves them all ([agent](agent.md#served-models)); limits towards z/OS,
 Splunk and GitLab stay single. Users do not choose among models: Open WebUI shows three [answer levels](#owui-answer-levels), and

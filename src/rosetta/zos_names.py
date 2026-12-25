@@ -20,6 +20,24 @@ MVS_NAME_RE = re.compile(
 )
 MVS_DSN_MAX = 44
 
+# The name of a z/OS system, and what a site with several puts before each z/OS target it reads
+# (docs/agent.md#several-zos-systems): `SYSA:OPS.PROCLIB(PAYJOB)`. No data set name, pattern or job id
+# holds a colon, so the prefix is told from a name without knowing whether the site has several.
+ZOS_SYSTEM = r"[A-Z0-9#$@]{1,8}"
+_ON_SYSTEM_RE = re.compile(rf"({ZOS_SYSTEM}):(.+)", re.DOTALL)
+
+
+def on_system(system: str, target: str) -> str:
+    """A target on a system, as every log, ledger and citation names it; the target alone without one."""
+    return f"{system}:{target}" if system else target
+
+
+def split_system(target: str) -> tuple[str, str]:
+    """The system and the target of `on_system`; the system is empty where none is named."""
+    match = _ON_SYSTEM_RE.fullmatch(target)
+    return (match[1], match[2]) if match else ("", target)
+
+
 # A pattern of data set names (ADR-0012 D2 as amended 2026-12-24): the first qualifier is written
 # out, and each later one holds `*` (any characters of it) and `%` (one character), or is `**` alone
 # (any number of qualifiers), as the FTP server reads them.

@@ -675,6 +675,12 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(causes=_CAUSES, reads=[_read("LAB1.SECRET(PAY)"), _read(_NIGHT)]), _THIRD, _ANSWER,
         zowe_mcp_security_product_decides="datasets")
     assert ran.reads == [_NIGHT] and "its name stands in no text that is held" in ran.prompts[1]
+    # What the log of the round before says was read counts as named, with any member of its library.
+    first = await _investigate(_reply(causes=_CAUSES, reads=[_read("LAB2.CNTL(A)")]), _reply(), texts={"LAB2.CNTL(A)": _zos("LAB2.CNTL(A)", "X=1")})
+    ran = await _investigate(
+        _reply(reads=[_read("LAB2.CNTL(B)")]), _reply(), message="more", zowe_mcp_security_product_decides="datasets",
+        before=[ChatMessage(role="user", content="investigate Why?"), ChatMessage(role="assistant", content=first.log)])
+    assert first.reads == ["LAB2.CNTL(A)"] and ran.reads == ["LAB2.CNTL(B)"]
 
 
 @pytest.mark.anyio

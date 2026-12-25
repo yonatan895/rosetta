@@ -1,0 +1,16 @@
+# The systems file of the option set that names ZOS_SYSTEMS_FILE. Its site map states the default system.
+connectors:
+  prod:
+    systems: [SYSA, SYSB]
+    groups: [staff, docs-admins]
+    user_secret: zos-user-prod
+    token_secret: zos-token-prod
+    ftp: {host: sysa.example.invalid, host_ip: 192.0.2.34, passive_ports: 50000-50100, transport: ftps, ca_file: scripts/ci/chart-options/ca.pem}
+    hints:
+      - {name: OPS.SHARED.PROCLIB, says: "shared with SYST, prefer the libraries of SYSA"}
+  test:
+    systems: [SYST]
+    groups: [testers, docs-admins]
+    user_secret: zos-user-test
+    token_secret: zos-token-test
+    ftp: {host: 192.0.2.35, passive_ports: 50000-50100, transport: plain, plain_accepted: true}

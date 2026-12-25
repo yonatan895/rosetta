@@ -124,7 +124,7 @@ ZOS_TAKEN_OUT_MANY = (
 # The agent's own read notice (live_state.ZosObservation.ledger_line), read strictly: a dataset
 # name, an ISO time, a text-bearing outcome. It stands only where the agent writes it: as the
 # first paragraph of an answer, alone, or numbered under the tool-research ledger's header.
-_NAME = r"[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+(?:\([A-Z#$@][A-Z0-9#$@]{0,7}\))?"
+_NAME = r"(?:[A-Z0-9#$@]{1,8}:)?[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+(?:\([A-Z#$@][A-Z0-9#$@]{0,7}\))?"
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})"
 _READING_LINE = re.compile(
     re.escape(ZOS_OBSERVATION_MARKER)

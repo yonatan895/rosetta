@@ -132,6 +132,116 @@ preflight_argocd() {
     unset _al_live
 }
 
+# Before any change, the one check for every way a z/OS connector pod can be replaced (deploy.sh and validate.sh are
+# the only ones that lead to a new pod): no pod may start with a password that z/OS has refused. The count of refused logons
+# lives in the pod, so a new pod does not know of it. Asked are the running pods, whatever settings made them, and what an
+# earlier deploy kept of pods that are gone (keep_stopped_logons). A pod that does not answer is told of and refuses nothing.
+# A site that has only ever used the single-system keys is told and not refused.
+ZOS_LOGON_STOPS=rag-zos-logon-stops
+STOPPED_LOGONS=""  # "SECRET SINCE KIND" of each password that is still refused
+refuse_stopped_logons() {
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _sl_pods=$($KC -n "$NAMESPACE" get pods -l app=rag-mcp-ftp --request-timeout=30s -o json 2>/dev/null |
+        python3 -I scripts/airgap/logon_stops.py pods) || {
+        [ "${ZOS_READ_ENABLED:-false}" != "true" ] ||
+            echo "==> Notice: the running z/OS connectors could not be listed, so whether z/OS refused a logon could not be checked"
+        return 0
+    }
+    if _sl_kept=$($KC -n "$NAMESPACE" get configmap "$ZOS_LOGON_STOPS" --ignore-not-found --request-timeout=30s -o json 2>/dev/null) &&
+        _sl_kept=$(printf '%s' "$_sl_kept" | python3 -I scripts/airgap/logon_stops.py kept); then :; else
+        _sl_kept=""
+        [ "${ZOS_READ_ENABLED:-false}" != "true" ] ||
+            echo "==> Notice: ConfigMap $ZOS_LOGON_STOPS could not be read, so whether z/OS refused a logon of a connector that is gone could not be checked"
+    fi
+    _sl_good=" "
+    while read -r _sl_pod _sl_secret _sl_started _sl_kind; do
+        [ -n "$_sl_pod" ] || continue
+        if [ "$_sl_pod" = - ]; then
+            # A pod that runs with this Secret and has not stopped keeps a count of its own.
+            case "$_sl_good" in *" $_sl_secret "*) continue ;; esac
+        else
+            _sl_open=$($KC -n "$NAMESPACE" exec "pod/$_sl_pod" -c bridge --request-timeout=30s -- python3 -I -c \
+                'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:8081/healthz", timeout=5))["logon_breaker_open"])' \
+                2>/dev/null </dev/null) || _sl_open=unknown
+            case "$_sl_open" in
+                False) _sl_good="$_sl_good$_sl_secret "
+                       continue ;;
+                True) ;;
+                *) echo "==> Notice: connector pod $_sl_pod did not answer, so whether z/OS refused its logon could not be checked"
+                   continue ;;
+            esac
+        fi
+        _sl_rc=0
+        # Nothing at all means that the Secret is gone, and its password with it.
+        if _sl_written=$($KC -n "$NAMESPACE" get secret "$_sl_secret" --ignore-not-found --show-managed-fields --request-timeout=30s \
+            -o 'jsonpath={.metadata.creationTimestamp} {.metadata.managedFields[*].time}' 2>/dev/null </dev/null); then
+            [ -n "$_sl_written" ] || continue
+            printf '%s' "$_sl_written" | python3 -I scripts/airgap/logon_stops.py unchanged "$_sl_started" || _sl_rc=$?
+        else
+            _sl_rc=2
+        fi
+        [ "$_sl_rc" != 1 ] || continue
+        STOPPED_LOGONS="$STOPPED_LOGONS$_sl_secret $_sl_started $_sl_kind
+"
+        if [ "$_sl_rc" != 0 ]; then
+            if [ "$_sl_pod" = - ]; then
+                echo "==> Notice: z/OS refused a logon with Secret $_sl_secret before, and the Secret could not be read, so whether its password was corrected could not be checked"
+            else
+                echo "==> Notice: connector pod $_sl_pod stopped its z/OS logons, and Secret $_sl_secret could not be read, so whether its password was corrected could not be checked"
+            fi
+            continue
+        fi
+        while read -r _sl_name _sl_user _sl_token; do
+            [ -n "$_sl_name" ] || continue
+            [ "$_sl_user" = "$_sl_secret" ] || {
+                secret_values_equal "$_sl_user" ftp-user "$_sl_secret" ftp-user </dev/null &&
+                    secret_values_equal "$_sl_user" ftp-password "$_sl_secret" ftp-password </dev/null
+            } || continue
+            _refuse_stopped_logon
+        done <<EOF
+$(zos_password_holders)
+EOF
+    done <<EOF
+$_sl_pods
+$_sl_kept
+EOF
+    unset _sl_pods _sl_pod _sl_secret _sl_started _sl_kind _sl_open _sl_written _sl_good _sl_rc _sl_name _sl_user _sl_token
+}
+
+# "WORKLOAD USER_SECRET" of each pod that this release starts with a z/OS password.
+zos_password_holders() {
+    [ "${ZOS_READ_ENABLED:-false}" = "true" ] || return 0
+    if [ -n "${AIRGAP_SYSTEMS:-}" ]; then zos_connectors; else echo "rag-mcp-ftp ${ZOS_READ_SECRET:-}"; fi
+}
+
+_refuse_stopped_logon() {
+    _sl_who="the z/OS bridge (ZOS_READ_SECRET=$_sl_user)"
+    _sl_else="set ZOS_READ_ENABLED=false to deploy the rest"
+    if [ -n "${AIRGAP_SYSTEMS:-}" ]; then
+        _sl_who="${_sl_name#rag-mcp-ftp-} of $ZOS_SYSTEMS_FILE"
+        _sl_else="write enabled: false under that connector to deploy the others"
+    elif [ "$_sl_kind" = single ]; then
+        echo "==> Notice: z/OS refused the logons of the bridge, and Secret $_sl_secret was not changed since: a new bridge pod sends that password once more. Correct it first (docs/deploy.md#zos-logon-stop)"
+        return 0
+    fi
+    [ "$_sl_pod" = - ] ||
+        die "E_ZOS_LOGON_STOPPED: pod $_sl_pod stopped its z/OS logons, and Secret $_sl_secret was not changed since that pod started, so $_sl_who would send a password again that z/OS may have refused. Nothing was changed. Correct the password in the Secret (docs/deploy.md#zos-logon-stop), or $_sl_else"
+    die "E_ZOS_LOGON_STOPPED: a connector that is gone had stopped its z/OS logons, and its Secret $_sl_secret was not changed since, so $_sl_who would send a password again that z/OS may have refused. Nothing was changed. Correct the password in the Secret (docs/deploy.md#zos-logon-stop), or $_sl_else. If the password is right and the user was corrected on z/OS instead, delete the record of it: $KC -n $NAMESPACE delete configmap $ZOS_LOGON_STOPS"
+}
+
+# Right before the release changes: what refuse_stopped_logons found is kept, because this deploy may remove the pod that
+# knows it (reads off, enabled: false, an entry taken out). Secret names and times, never a value.
+keep_stopped_logons() {
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    if [ -z "$STOPPED_LOGONS" ]; then
+        [ -z "${_sl_kept:-}" ] || $KC -n "$NAMESPACE" delete configmap "$ZOS_LOGON_STOPS" --ignore-not-found >/dev/null || true
+        return 0
+    fi
+    printf '%s' "$STOPPED_LOGONS" | python3 -I scripts/airgap/logon_stops.py keep "$ZOS_LOGON_STOPS" |
+        $KC -n "$NAMESPACE" apply -f - >/dev/null ||
+        echo "==> Notice: z/OS refused a logon, and that could not be kept in ConfigMap $ZOS_LOGON_STOPS: correct the password in Secret $(printf '%s' "$STOPPED_LOGONS" | sed 's/ .*//' | sort -u | tr '\n' ' ')before a connector uses it again"
+}
+
 # Cluster inputs read before the render; saves the namespace service CA (destination
 # CA of the Open WebUI reencrypt Route) as $1/namespace-service-ca.crt.
 preflight_cluster_inputs() {
@@ -140,6 +250,7 @@ preflight_cluster_inputs() {
     require_splunk_gateway_secrets
     require_gitlab_gateway_secrets
     require_zos_read_secrets
+    refuse_stopped_logons
     require_tool_research_secrets
     require_group_statement_secret
     require_department_keys
@@ -295,8 +406,8 @@ check_qdrant_volume_sizes() {
     unset _live _sts _rel _qv_dir
 }
 
-# With a models file only: the release's model settings, what changes against the running
-# agent, and the served window. Read-only; reads $1/agent-rendered.yaml.
+# With a models file only: the release's model settings and what changes against the running
+# agent. Read-only; reads $1/agent-rendered.yaml.
 preflight_models_file() {
     [ -n "${LLM_MODELS_FILE:-}" ] || return 0
     _mp_live=""
@@ -307,25 +418,25 @@ preflight_models_file() {
     echo "==> Model settings of this release"
     printf '%s' "$_mp_live" | python3 scripts/airgap/models_report.py settings "$1/agent-rendered.yaml" || exit 1
     unset _mp_live
-    check_served_window
 }
 
 # The window the endpoint reports for each model, asked from the running agent pod: a configured
 # window above it refuses; no answer to that question is "NOT verified", never a pass. Sets
-# SERVED_WINDOW to "verified" when that is the answer for every model.
+# SERVED_WINDOW to "verified" when that is the answer for every model. No model: nothing to ask.
 check_served_window() {
     SERVED_WINDOW=""
+    [ -n "${LLM_MODEL_REASONING:-}" ] || return 0
     _sw_lines=""
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         _sw_base=$(printf '%s' "$LLM_BASE_URL" | sha256sum | awk '{print $1}')
-        _sw_asked=$(python3 scripts/airgap/models_report.py asked) || exit 1
+        _sw_asked=$(export_operator_env; python3 scripts/airgap/models_report.py asked) || exit 1
         eval "set -- $_sw_asked"
         _sw_lines=$($KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- python3 -I - \
             "$_sw_base" "$@" < scripts/airgap/served_window.py 2>/dev/null) || _sw_lines=""
         [ -z "$_sw_lines" ] || printf '%s\n' "$_sw_lines" | grep -qv '^verified ' || SERVED_WINDOW=verified
     fi
     _sw_rc=0
-    _sw_text=$(python3 scripts/airgap/models_report.py window "$_sw_lines") || _sw_rc=$?
+    _sw_text=$(export_operator_env; python3 scripts/airgap/models_report.py window "$_sw_lines") || _sw_rc=$?
     [ "$_sw_rc" != 3 ] || die "$_sw_text"
     [ "$_sw_rc" = 0 ] || exit 1
     echo "    $_sw_text"
@@ -416,5 +527,6 @@ PY
 
     check_qdrant_volume_sizes "$_pf_dir"
     preflight_models_file "$_pf_dir"
+    check_served_window
     unset _pf_dir
 }

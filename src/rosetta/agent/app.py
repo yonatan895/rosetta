@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Final, Literal, cast
+from typing import Annotated, Final, Literal, cast
 
 import anyio
 import httpx2
@@ -84,7 +84,6 @@ from rosetta.agent.answer_core import (
     AnswerCoreInput,
     AnswerCoreOutput,
     LLMChatError,
-    SearchPlan,
     client_history,
     execute_answer_core,
     execute_answer_core_stream,
@@ -116,7 +115,7 @@ from rosetta.agent.chat_turn import (
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
-from rosetta.agent.earlier_reads import dated_lines, earlier_reads
+from rosetta.agent.earlier_reads import dated_lines, earlier_reads, zos_targets
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -174,8 +173,10 @@ from rosetta.agent.not_filed import NOT_FILED_COUNTS
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.read_list import ReadList
 from rosetta.agent.reading_age import Readings, chat_readings
+from rosetta.agent.replay_part import ChatOrigin, chat_origin, replay_part, shown_answer
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
+from rosetta.agent.script_places import SCRIPT_COUNTS
 from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
@@ -276,6 +277,9 @@ from rosetta.tracing import (
 )
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import data_set_of
+from rosetta.zos_names import on_system
+from rosetta.zos_systems import TurnSystems, from_summary, named_last, read_question
+from rosetta.zos_systems import choose as choose_systems
 
 log = logging.getLogger("agent")
 
@@ -410,6 +414,9 @@ class TurnFacts:
     question: str = field(repr=False)
     # What the caller stated of the chat (_chat_mark); None on /v1/answer, which has no chat.
     chat: ChatMark | None
+    # The digests of the chat as sent (agent/replay_part.py), for the feedback record alone; None without
+    # a chat and with FEEDBACK_REPLAY_ENABLED off.
+    origin: ChatOrigin | None = field(repr=False)
     # The source whose observation the chat carries from an earlier turn (_observed_before).
     observed_before: Literal["zos", "other"] | None
     tools: _ToolEntry
@@ -465,6 +472,11 @@ class _RequestSpan:
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
         self.earlier_readings: Readings | None = None
+        # The z/OS systems the turn may read, at a site with several (_turn_systems).
+        self.zos_systems: TurnSystems | None = None
+        # The user's messages of the chat, and what stands for those no longer in it (ChatRequest.said_before).
+        self.said_before: tuple[str | None, ...] = ()
+        self.said: tuple[str, ...] = ()
         self.stage_counts: dict[str, object] = {}
 
     def remaining(self) -> float | None:
@@ -1334,6 +1346,22 @@ def _has_live_tool(names: Sequence[str]) -> bool:
     return any(SOURCE_TOOLS[name] in LIVE_SOURCES for name in names)
 
 
+def _turn_systems(
+    owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, question: str,
+) -> tuple[TurnSystems | None, str]:
+    """The z/OS systems this turn may read, None at a site with one, and the user's text that names what to
+    read (rosetta/zos_systems.py). They are chosen once a turn from the user's own messages, the user's proven
+    groups and the site map."""
+    config = settings.several_systems()
+    if config is None:
+        return None, question
+    said = tuple(m.content for m in core_input.messages or [] if m.role == "user") or (question,)
+    site = settings.site_map()
+    if owner.zos_systems is None:
+        owner.zos_systems = choose_systems(config, site, facts.groups, (*owner.said_before, *(owner.said or said)))
+    return owner.zos_systems, read_question(config, site, said)
+
+
 async def _attach_zos_observation(
     owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, question: str, *,
     step: int | None = None, timeout_s: float | None = None,
@@ -1347,7 +1375,10 @@ async def _attach_zos_observation(
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
     as `unavailable`; at zero or less no read is made. `on_step` (a stream) is told when a
     read of a named dataset starts and when it ends, and nothing when no read is made. The turn's
-    gate decided whether the caller may ask (`_ToolEntry.tag`); the user's groups are asked here."""
+    gate decided whether the caller may ask (`_ToolEntry.tag`); the user's groups are asked here. At a site
+    with several z/OS systems the read goes to the one system the turn is about; with several or none it is
+    not made: an ordinary answer then opens with the question which system is meant, and a tool-research
+    turn leaves the choice among several to its planner."""
     settings, tag = _settings_of(facts.model), facts.tools.tag
     if tag is None or not _permitted(owner, facts.groups, "zos", tag):
         return
@@ -1359,7 +1390,16 @@ async def _attach_zos_observation(
     if (core_input.hits or unseeded) and (timeout_s is None or timeout_s > 0):
         # The target runs the trap screen over the whole message (seconds at the body limit with
         # the Hebrew shapes on): once per read, in a worker thread like the read itself.
+        systems, question = await asyncio.to_thread(_turn_systems, owner, core_input, facts, question)
         target = await asyncio.to_thread(docs_question_target, question, settings=settings)
+        if systems is not None and not systems.only:
+            if target is not None:
+                systems.wanted = True
+                if step is None:
+                    core_input.answer_notice = "\n\n".join(filter(None, (core_input.answer_notice, systems.question())))
+            return
+        system = systems.only if systems is not None else ""
+        target = target and on_system(system, target)
         say = on_step if target is not None else None
         if say is not None:
             say("read", "started")
@@ -1370,6 +1410,7 @@ async def _attach_zos_observation(
             # An ordinary turn makes the call exactly as before tool research existed.
             observe = observe_docs_question if step is None and timeout_s is None else partial(
                 observe_docs_question, step=step, timeout_s=timeout_s)
+            observe = partial(observe, system=system) if system else observe
             reading = asyncio.to_thread(
                 observe, settings, zowe_mcp, owner.request.state.request_id, question, tag,
             )
@@ -1389,6 +1430,8 @@ async def _attach_zos_observation(
         if observation is not None:
             owner.live_read = True
             core_input.zos = observation
+            if systems is not None:
+                core_input.system_note = systems.closing([observation.target])
 
 
 async def _attach_tool_research(
@@ -1411,6 +1454,8 @@ async def _attach_tool_research(
     tag, catalogue = facts.tools.tag, facts.tools.catalogue
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
+    systems, _ = await asyncio.to_thread(_turn_systems, owner, core_input, facts, core_input.query) \
+        if any(SOURCE_TOOLS[name] == "zos" for name in catalogue) else (None, "")
     if facts.level is not None and facts.level.plan_steps is not None:
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
@@ -1485,8 +1530,19 @@ async def _attach_tool_research(
             step0=core_input.zos, catalogue=catalogue, read=read, search=search, deps=deps,
             parent_span=owner.span, deadline_left=owner.remaining, on_step=on_step,
             splunk_offers=splunk_offers, gitlab_schemas=gitlab_schemas, in_flight=tool_reads_in_flight, said=said,
+            systems=systems,
         )
     else:
+        # The history's own reads, names only, once per turn; nothing with the key off. Only
+        # reads this request could name itself: its tools, offered templates and schemas
+        # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+        listed_reads = earlier_reads(
+            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
+            settings, catalogue,
+            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+            gitlab_schemas=gitlab_schemas,
+            systems=("",) if systems is None else systems.systems,
+        )
         ledger = await run_tool_research(
             searched=core_input.searched_texts,
             hits=core_input.hits or [],
@@ -1501,20 +1557,15 @@ async def _attach_tool_research(
             splunk_offers=splunk_offers,
             gitlab_schemas=gitlab_schemas,
             in_flight=tool_reads_in_flight,
-            # The history's own reads, names only, once per turn; nothing with the key off. Only
-            # reads this request could name itself: its tools, offered templates and schemas
-            # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
-            earlier=dated_lines(earlier_reads(
-                [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
-                settings, catalogue,
-                splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
-                gitlab_schemas=gitlab_schemas,
-            ), utc_now()),
+            earlier=dated_lines(listed_reads, utc_now()),
+            earlier_names=zos_targets(listed_reads),
             said=said,
+            systems=systems,
         )
     # At an answer level nobody asked for the stage: one that read nothing leaves an ordinary turn,
     # which keeps the excerpts its searches found and says nothing of them. A round was asked for.
-    if facts.level is None or ledger.observations or ledger.site is not None or ledger.investigation is not None:
+    if (facts.level is None or ledger.observations or ledger.site is not None or ledger.opening
+            or ledger.investigation is not None):
         core_input.tool_ledger = ledger
     core_input.zos = None
     if ledger.searches:
@@ -1642,7 +1693,7 @@ def _same_code_fields(output: AnswerCoreOutput) -> dict:
     return {"same_code": True} if output.same_code else {}
 
 
-def _stage_fields(owner: _RequestSpan) -> dict:
+def _stage_fields(owner: _RequestSpan, output: AnswerCoreOutput) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
     selection call, the chunks the reading window, the near passages and the document front added, the documents
@@ -1650,8 +1701,10 @@ def _stage_fields(owner: _RequestSpan) -> dict:
     identifier question, the hits placed after those that carry an identifier the question
     names, the selection call its key let an identifier question make; and the fixed reason
     label of a selection call that fell back. Each key only when its stage ran (or fell back),
-    so a turn where none did keeps its response keys."""
-    return {key: value for key, value in owner.stage_counts.items() if isinstance(value, int | str)}
+    so a turn where none did keeps its response keys. The first places of a request for a script are
+    those of the prompt that was answered."""
+    return {key: value for key, value in owner.stage_counts.items() if isinstance(value, int | str)} | {
+        key: output.timings[key] for key in SCRIPT_COUNTS if key in output.timings}
 
 
 def _json_with(response: Response | None, body: BaseModel, extra: dict):
@@ -1746,10 +1799,12 @@ def _record_failed_turn(owner: _RequestSpan, outcome: str | None) -> None:
 
 
 def _record_feedback(
-    owner: _RequestSpan, facts: TurnFacts, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
+    owner: _RequestSpan, facts: TurnFacts, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict,
+    shown: Callable[[], str] | None = None,
 ) -> None:
     """Hand one finalized answer to the feedback client; best-effort, never slows or fails it. An
-    answer that used a live source is kept only by the key, as a record of its own class."""
+    answer that used a live source is kept only by the key, as a record of its own class. `shown`: a
+    chat's answer as its client will send it back."""
     client = feedback
     owner.answered = True
     if client is None:
@@ -1769,11 +1824,18 @@ def _record_feedback(
         if live:
             telemetry |= {RECORD_CLASS_KEY: "live", "earlier_read": facts.observed_before is not None,
                           "reads": owner.reads.text()}
+        part = (replay_part(output, live=live, at_level=facts.level is not None)
+                if settings.feedback_replay_enabled else None)
+        origin = facts.origin
+        # A later turn may build on this answer unless it used what is never kept.
+        clean = part is not None and part.not_kept in (None, "too_long")
         client.submit(AnswerRecord(
             request_id=request_id, endpoint=endpoint, query=facts.question, answer=output.answer,
             script=output.script, citations=list(output.citations),
             supplied=[excerpt.citation for excerpt in output.supplied],
             telemetry=telemetry, finalized_at=time.time(),
+            replay=part, chat_before="" if origin is None else origin.before,
+            chat_after=origin.answered(shown()) if clean and origin is not None and shown is not None else None,
         ))
     except Exception as exc:  # noqa: BLE001 — best-effort by contract
         log.warning(json_log(request_id, "feedback_record", error=error_type(exc)))
@@ -2238,6 +2300,17 @@ class AnswerResponse(BaseModel):
     rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class LeftOut(BaseModel):
+    """The user's messages that the docs Pipe left out of a chat that is too long, at a site with several z/OS
+    systems (docs/agent.md#several-zos-systems): as they are, oldest first, and whether that is all of them.
+    Read for the choice of the system alone: never in a prompt, a search, a record or a log."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    said: list[Annotated[str, Field(max_length=8000)]] = Field(max_length=8000, repr=False)
+    complete: StrictBool
+
+
 class ChatRequest(BoundedRequestText):
     model_config = ConfigDict(extra="forbid")
 
@@ -2275,10 +2348,12 @@ class ChatRequest(BoundedRequestText):
     # A temporary chat's turn, stated by the docs Pipe (docs/agent.md#temporary-chats): never
     # recorded. Null and false are absent.
     temporary_chat: StrictBool | None = None
+    left_out: LeftOut | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
     # The chat with its summary applied (docs/agent.md#chat-auto-compact).
     _history: chat_compact.History = PrivateAttr(default=chat_compact.History([]))
+    _origin: ChatOrigin | None = PrivateAttr(default=None)
 
     @field_validator("state_of_play", mode="before")
     @classmethod
@@ -2304,6 +2379,18 @@ class ChatRequest(BoundedRequestText):
     def history(self) -> chat_compact.History:
         return self._history
 
+    def said_before(self) -> tuple[str | None, ...]:
+        """What is known of the user's messages that are no longer in `messages`, oldest first, for the choice
+        of a z/OS system (`zos_systems.choose`): the summary's own line, then those the docs
+        Pipe left out. None stands for messages of which nothing is known."""
+        summary = self._history.summary
+        return (*(() if summary is None else (from_summary(chat_compact.split_text(summary)[1].system),)),
+                *(() if self.left_out is None else (*(() if self.left_out.complete else (None,)), *self.left_out.said)))
+
+    @property
+    def origin(self) -> ChatOrigin | None:
+        return self._origin
+
     @model_validator(mode="after")
     def _one_effort_selector(self) -> ChatRequest:
         if self.reasoning_depth is not None and self.reasoning_effort is not None:
@@ -2321,6 +2408,8 @@ class ChatRequest(BoundedRequestText):
         # a state of play reads the whole chat, so it keeps the messages a summary covers.
         at = 0 if self.state_of_play else named_settings(self.model_id, self.level).chat_compact_at_tokens
         self._history = chat_compact.read_history(self.messages, at=at)
+        if settings.feedback_replay_enabled:
+            self._origin = chat_origin(self.messages, self._history.summary)
         self.messages = client_history(self._history.messages)
         return self
 
@@ -3633,7 +3722,7 @@ def _answer_final_frames(
         )
         return
 
-    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner),
+    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner, output),
              **_limited_fields(timings)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
@@ -3680,7 +3769,7 @@ async def _answer_response(
     bound, build = await serving_settings(model)
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
-        chat=None, observed_before=None, tools=_NO_TOOLS, level=None, research_mode=False,
+        chat=None, origin=None, observed_before=None, tools=_NO_TOOLS, level=None, research_mode=False,
     )
     owner.facts, owner.record_endpoint = facts, "answer_stream" if is_stream else "answer"
     llm_model = bound.require_reasoning_model()
@@ -3692,10 +3781,9 @@ async def _answer_response(
         # not created as current: the SSE generator outlives this block).
         with use_span(root_span, end_on_exit=False):
             # One literal search of the derived query, then the answer-path stage owner.
+            search_input = AnswerCoreInput(query=req.query, product=req.product, version=req.version)
             found = await retrieve_for_answer(
-                SearchPlan("literal", derive_retrieval_query(req.query, bound)),
-                AnswerCoreInput(query=req.query, product=req.product, version=req.version),
-                deps, root_span, deadline_left=owner.remaining,
+                await plan_search(search_input, deps), search_input, deps, root_span, deadline_left=owner.remaining,
             )
             hits, kind, timings = found.hits, found.kind, found.timings
     except Exception as exc:
@@ -3737,7 +3825,7 @@ async def _answer_response(
             request_id=request_id,
             answer=output.answer + _cut_off_text(output),
             **_answer_metadata(output),
-        ), _stage_fields(owner))
+        ), _stage_fields(owner, output))
 
     headers = {
         "Cache-Control": "no-cache",
@@ -3919,16 +4007,17 @@ def _chat_final_frames(
     llm_model: str,
     output: AnswerCoreOutput,
     images: TurnImages | None = None,
+    streamed: str = "",
 ) -> Iterator[str]:
     """The terminal OpenAI chunks of a chat stream (citations, finish with metadata, [DONE]),
-    with their side effects in fixed order."""
+    with their side effects in fixed order. `streamed`: the answer's text sent before them."""
     root_span = owner.span
     request_id = owner.request.state.request_id
     # An answer written from observations alone streamed its text already: it ends as an answer.
     if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner, facts, output),
-                      **_research_fields(owner), **_stage_fields(owner), **_reading_fields(owner),
+                      **_research_fields(owner), **_stage_fields(owner, output), **_reading_fields(owner),
                       **_needs_high_fields(facts)}
         if images is not None:
             extra_meta.update(images.final_fields())
@@ -3937,20 +4026,25 @@ def _chat_final_frames(
         log.info(json_log(request_id, "chat", query_kind=kind, hits=0, stream=True,
                           **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat_stream", output, _with_image_fields(
-            _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images))
+            _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images),
+            lambda: shown_answer(streamed + output.answer, ""))
         yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=extra_meta)
         yield format_openai_done()
         return
 
     if cut_off := _cut_off_text(output):
         # After the model's text and before the citations, so the last delta stays the list.
+        streamed += cut_off
         yield format_openai_chunk(chat_id, llm_model, delta_content=cut_off)
     if output.excerpt_numbers:
+        streamed += numbers_text(output.excerpt_numbers)
         yield format_openai_chunk(chat_id, llm_model, delta_content=numbers_text(output.excerpt_numbers))
+    cites_delta = ""
     if output.citations:
         if settings.answer_currency_line_enabled and (
                 lines := currency_lines(output.citations, output.hits)):
             # its own delta before the list, so a client still reads the last delta as that list
+            streamed += currency_text(lines)
             yield format_openai_chunk(chat_id, llm_model, delta_content=currency_text(lines))
         cites_delta = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
         yield format_openai_chunk(chat_id, llm_model, delta_content=cites_delta)
@@ -3958,7 +4052,7 @@ def _chat_final_frames(
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
-                  **_stage_fields(owner), **_reading_fields(owner),
+                  **_stage_fields(owner, output), **_reading_fields(owner),
                   **_omitted_fields(output, _settings_of(facts.model)),
                   **_same_code_fields(output), **_needs_high_fields(facts)}
     if images is not None:
@@ -3967,7 +4061,7 @@ def _chat_final_frames(
     fields = _with_image_fields(
         _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images)
     log.info(json_log(request_id, "chat", **fields))
-    _record_feedback(owner, facts, "chat_stream", output, fields)
+    _record_feedback(owner, facts, "chat_stream", output, fields, lambda: shown_answer(streamed, cites_delta))
     yield format_openai_chunk(
         chat_id, llm_model, finish_reason=output.finish_reason, extra=extra_meta
     )
@@ -4369,10 +4463,16 @@ async def _chat_stream(
     kind, timings = core_input.query_kind or "unknown", core_input.timings or {}
     images = core_input.images
     answered: list[AnswerCoreOutput] = []
+    streamed: list[str] = []
+
+    def token_frame(delta: str) -> str:
+        streamed.append(delta)
+        return format_openai_chunk(chat_id, llm_model, delta_content=delta)
 
     def final_frames(output: AnswerCoreOutput) -> Iterator[str]:
         answered.append(output)
-        return _chat_final_frames(owner, facts, chat_id, kind, timings, llm_model, output, images)
+        return _chat_final_frames(
+            owner, facts, chat_id, kind, timings, llm_model, output, images, "".join(streamed))
 
     done = format_openai_done()
     answer = _stream_answer_core(
@@ -4383,7 +4483,7 @@ async def _chat_stream(
         action="chat_stream",
         kind=kind,
         hit_count=len(core_input.hits or []),
-        token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
+        token_frame=token_frame,
         final_frames=final_frames,
         error_frames=lambda code, message: (
             format_openai_error(code, message, owner.supplied), format_openai_done()
@@ -4451,6 +4551,15 @@ def _compaction_due(
     )
 
 
+def _named_last(owner: _RequestSpan, covered: Sequence[ChatMessage]) -> str:
+    """What the summary of these messages states of the z/OS system named last, "" at a site with one."""
+    config = settings.several_systems()
+    if config is None or owner.facts is None:
+        return ""
+    return named_last(config, settings.site_map(), owner.facts.groups,
+                      (*owner.said_before, *(m.content for m in covered if m.role == "user")))
+
+
 async def _write_summary(
     owner: _RequestSpan, due: chat_compact.Plan, deps: AnswerCoreDeps, until: float,
 ) -> chat_compact.Outcome:
@@ -4461,7 +4570,7 @@ async def _write_summary(
     with use_span(owner.span, end_on_exit=False):
         outcome = await chat_compact.write_summary(
             due, turn_record.named("chat_compact", deps.llm.chat), deps.settings,
-            lambda: until - time.monotonic())
+            lambda: until - time.monotonic(), partial(_named_last, owner))
     log.info(json_log(owner.request.state.request_id, "chat_compact",
                       elapsed_ms=int((time.monotonic() - started) * 1000), **outcome.log_fields(),
                       **({"model_id": deps.settings.llm_model_id} if deps.settings.llm_model_id else {})))
@@ -4507,6 +4616,8 @@ async def _chat_response(
         return _state_of_play_response(req, owner, model, groups, effort)
     require_research_mode(req.research_mode, settings)
     observed = _observed_before(req.messages, req.history.summary)
+    owner.said_before = req.said_before()
+    owner.said = tuple(m.content for m in req.messages if m.role == "user")
     tools = (require_tool_research(owner, req, model, groups) if level is None
              else level_tools(owner, req, level, model, groups, observed))
     if tools.research and settings.tool_research_deadline_s > 0:
@@ -4519,7 +4630,7 @@ async def _chat_response(
     earlier_round: Literal["other"] | None = "other" if start is not None and start.state.round > 1 else None
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=local.build,
-        question=local.turn.query, chat=_chat_mark(owner.request, req),
+        question=local.turn.query, chat=_chat_mark(owner.request, req), origin=req.origin,
         observed_before=observed or earlier_round, tools=tools, level=level,
         # High without the tool stage has research mode's: a turn never runs both.
         research_mode=bool(req.research_mode) if level is None else (
@@ -4569,7 +4680,7 @@ async def _chat_response(
             log.info(json_log(request_id, "chat", query_kind=kind, hits=0,
                               **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat", output, _with_image_fields(
-            _output_log_fields(facts, output, kind, timings, started, stream=False), images))
+            _output_log_fields(facts, output, kind, timings, started, stream=False), images), lambda: output.answer)
         return _chat_json(images, ChatCompletionsResponse(
             id=f"chatcmpl-{request_id}",
             created=int(time.time()),
@@ -4584,7 +4695,7 @@ async def _chat_response(
             usage=TokenUsage(),
             hits=[],
             **_answer_metadata(output),
-        ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner)})
+        ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner, output)})
 
     content = output.answer
     # parse_answer moves script fences into `script`; buffered chat clients read only content,
@@ -4605,7 +4716,7 @@ async def _chat_response(
         fields = _with_image_fields(
             _output_log_fields(facts, output, kind, timings, started, stream=False), images)
         log.info(json_log(request_id, "chat", **fields))
-        _record_feedback(owner, facts, "chat", output, fields)
+        _record_feedback(owner, facts, "chat", output, fields, lambda: content)
     _record_answered(owner, "chat", kind, output, llm_model)
     if ((due := _compaction_due(req, output, deps.settings)) is not None
             and (seconds := _summary_seconds(owner, own_period=False)) is not None):
@@ -4625,7 +4736,7 @@ async def _chat_response(
         usage=output.usage,
         hits=output.hits,
         **_answer_metadata(output),
-    ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
+    ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner, output),
         **_reading_fields(owner), **_omitted_fields(output, deps.settings),
         **_same_code_fields(output)})
 
