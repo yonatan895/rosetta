@@ -154,6 +154,12 @@ fixes land only there. It proves every condition again and upgrades a copy of th
 advisory that affects the pinned version is out for 14 days without a qualified import, the front end is switched off
 (K1).
 
+**A notice judged (proposed 2026-12-26):** GHSA-p369-m483-pcw7, Critical, published on 2026-12-17, names the pinned 0.13.4
+and is fixed in 0.13.5. By its own text it concerns only an installation with a terminal server connected. The chart
+connects none, the list of E1 refuses the paths that use or set up one, and the network rule of R2 lets the pod reach
+none. So the front end stays on after 2026-12-31 without an import, until one of these facts or the pin changes. The
+eleven other notices that name 0.13.4 are Medium or Low (2026-12-26).
+
 ### K1. One switch turns it off
 
 The volume is kept and the agent is not touched. A database that a newer version has converted comes back only from the
