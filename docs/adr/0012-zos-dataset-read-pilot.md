@@ -66,13 +66,13 @@ rule](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted
 
 | What a missing list opens | What bounds it |
 |---|---|
-| A model, or a text in a manual, proposes a name | It must stand in the question, in a text read in this turn, or in the list of earlier reads that the planner was shown |
+| A model, or a text in a manual, proposes a name | It must stand in the question or in a text read in this turn. For a data set the list of earlier reads that the planner was shown counts too |
 | Repeated refusals suspend the shared user | A refused name is not sent again for 10 minutes. After 4 refused names of one person, or 12 of all, in 15 minutes no new name is sent. Names read lately keep working |
 | The reply tells whether a data set exists | "Absent" and "not permitted" are one answer, `not_readable` |
-| A load library or an archived data set is read | The bridge looks at the data set's entry first |
+| A load library or an archived data set is read | The bridge always looks at the data set's entry first, whatever `ZOS_READ_DATASET_ATTRIBUTES` says |
 
 A restart clears the counts, and the numbers were chosen without knowing a site's own limit. Where that is lower, the
-site keeps the lists.
+site lowers them in the [limits file](../deploy.md#limits-file) or keeps the lists.
 
 *Refused:* an empty list that means "no list" (a lost line would widen); one limit for the whole bridge (one person's
 typing errors would stop everybody); a separate switch (one more key that can contradict the list).
@@ -81,7 +81,8 @@ typing errors would stop everybody); a separate switch (one more key that can co
 
 - `job_status` takes one exact job id, or a job name with its owner. No pattern such as `PAY*`.
 - `jes_spool_read` reads `JESMSGLG` or `JESYSMSG` of one job. `JESJCL`, `SYSPRINT` and `SYSOUT` are excluded: they may
-  hold more than the premise of D3 covers, and they are long. It may name the file instead of its number (proposed).
+  hold more than the premise of D3 covers, and they are long. A caller may give the file's name instead of the number
+  that JES gave it (proposed).
 - A job is checked against the site's prefixes of job names and owners, by what JES itself lists, before its log is
   read; or the security product decides, as above.
 - What a list left out is counted and said, and the result is then a part (2026-12-23). A completion that the bridge
@@ -99,10 +100,11 @@ not listed, so an archived one is not read.
 
 - **Premise:** whoever may read a library may read its directory. The written approval of D8 is obtained again before a
   site adds it.
-- With `ZOS_READ_DATASET_ATTRIBUTES` (off) a read looks at the data set's entry first, and reads only what is on disk
-  and is text. Otherwise a load library comes back as unreadable characters.
+- With `ZOS_READ_DATASET_ATTRIBUTES` (off) a read looks at the data set's entry first, also where the lists decide, and
+  reads only what is on disk and is text. Otherwise a load library comes back as unreadable characters.
 
-It replaces the exclusion of 2026-11-21, which was to be looked at again after the first dry run.
+It would replace the exclusion of 2026-11-21, which holds until the maintainer agrees and was to be looked at again
+after the first dry run.
 
 <a id="amendment-proposed-2026-12-24-data-set-names-by-a-pattern"></a>
 #### Data set names by a pattern
@@ -116,7 +118,8 @@ A user who asks for a member of "our PARMLIB" gives no whole name, and the names
    list is sent.
 3. Lines, time and size are bounded, and a list that was cut says so. A first qualifier that owns many thousands of data
    sets is also much work for z/OS; a narrower pattern is the remedy.
-4. A list that z/OS refuses counts as one refused name, because the reply may mean "not permitted".
+4. Where the security product decides, a list that z/OS refuses counts as one refused name, because the reply may mean
+   "not permitted".
 
 | Who decides | Names shown | What else can be learned |
 |---|---|---|
@@ -129,8 +132,10 @@ such names keeps the lists, or leaves `dataset_list` off.
 *Refused:* a wildcard in `dataset_read` (one read could mean many data sets); a list with recall on (it must not start
 tape work); FTP's list of names only (it shows neither kind nor place, and is one more command to permit); hiding how
 many names were left out (the model would take a short list for all there is); a key for the bounds (the [limits
-file](../deploy.md#limits-file) has them). *Later:* if names are confidential for a permitted group, the second mode
-needs a list of first qualifiers.
+file](../deploy.md#limits-file) has them).
+
+*Later:* if names are confidential for a permitted group, a site where the security product decides needs a list of
+first qualifiers.
 
 <a id="amendment-proposed-2026-12-24-the-lines-of-a-long-data-set"></a>
 #### The lines of a long data set
@@ -144,7 +149,7 @@ read could reach it. `dataset_lines` (2026-12-24) can.
    recall.
 3. Each search reads from line 1 and keeps only what it shows. FTP documents no way to begin a text transfer in the
    middle of a data set.
-4. Its bounds are those of a job log, which reads as much.
+4. It looks through 16 MiB or for 8 seconds at most by default, as for a job log, which reads as much.
 5. What was not looked at is never "not found". Absence is said only after a search from the first line to the end, and
    never where the bridge cannot judge it, for example because code pages hold a character in different places.
 6. The lines are screened together with those around them, so a search does not tell whether a guess at a hidden value
@@ -173,12 +178,13 @@ read, a new decision is needed.
 - **(a) Review.** The site checks the premise again, and records it, whenever the groups, the lists, the job prefixes or
   the z/OS user's permissions change. A person who leaves the team is also demoted or deleted in Open WebUI.
 - **(b) Groups.** Only members of `ZOS_TOOL_GROUPS` cause a read, and every admin role must be in that key (proposed,
-  ADR-0017 G11). It replaces the rule that every role that may sign in must be approved for z/OS.
+  ADR-0017 G11). With a systems file the groups stand in each entry instead, and E3 must hold for each z/OS user. It
+  replaces the rule that every role that may sign in must be approved for z/OS.
 - **(c) No other way to the agent.** Reads are refused while the agent's network rule is off or admits other namespaces.
   No Route reaches the agent ([ADR-0018](0018-retire-operator-console.md)). While reads are on, the platform's
   monitoring does not reach the agent, because the port with the metrics also serves the chat (2026-11-28); inside the
-  namespace they stay available. Open WebUI admins are bound by the premise and by the site's rule not to share chats
-  that hold a read.
+  namespace they stay available. A port of their own could let it back; there is none yet.
+- Open WebUI admins are bound by the premise and by the site's rule not to share chats that hold a read.
 - **(d) Audit tag.** All people share one z/OS user and one address, so z/OS's own records cannot tell them apart. The
   docs Pipe therefore sends a keyed hash of the Open WebUI user ID. The agent logs it with the request, tool, name,
   outcome and size. It permits nothing. Without a usable key or a user ID the Pipe sends no question at all.
@@ -198,6 +204,8 @@ Where the control lies, and how the bridge is reached (last changed 2026-12-25).
 - **z/OS decides.** The site gives the user read access to what the groups may read and nothing wider, and no right to
   submit a job or to write over FTP. It records that before the pilot. The bridge's fixed set of commands and its lists
   are a second line of defence, not the control.
+- **One exception:** the user of a connector with a `jobs` block (ADR-0027) may submit, and write under one path. That
+  its read tools use neither rests on the bridge's code alone.
 - **Before the job tools** the site (1) blocks job submission over FTP for this user (RACF example: `JESJOBS` profiles
   and the `FTCHKCMD` exit), and (2) sets `JESINTERFACELEVEL=2` with rules that open only the spool of the approved job
   names and owners (RACF example: `JESSPOOL` profiles, never `JESSPOOL *`).
@@ -238,7 +246,8 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
    which groups may use a connector.
 3. An entry may name several systems when they share a catalog and a security database. A system stands in one entry
    only.
-4. The connector's tools only read. Jobs on a test system take a second way that the tools cannot reach (ADR-0027).
+4. The connector's tools only read. Jobs on a test system take a second way that the tools cannot reach, and their user
+   needs more rights than reading (ADR-0027).
 5. Every name carries its system, from the check of a request to the audit line (`SYSA:SYS1.PARMLIB(IEASYS00)`). "Not
    found" is said of that system only.
 6. A call names its system, and a connector refuses a call for another one before any logon.
@@ -259,7 +268,7 @@ How a password and a text cross the network (last changed 2026-12-24).
 
 - **Plain FTP** needs the site security owner's written acceptance before the first live read. The remaining risk: the
   user's password and the text that is read cross the network in clear text. What bounds it: the user only reads, and
-  only what every person of the groups may read; it is bound to the bridge's address; it cannot submit or write; the
+  only what every person of the groups may read (more with a `jobs` block, D4); it is bound to the bridge's address; the
   site changes the password regularly.
 - **FTPS,** where the site has TLS, checks the certificate against the site's authority and the host's name. A check
   that fails ends the call.
@@ -277,7 +286,7 @@ default is `ftp`.
 2. TLS always, with authority and name checked. There is no plain mode and no switch for one, and a redirect is not
    followed.
 3. One logon serves all calls of the process. The password goes to the logon address and into no other request, log or
-   error. The stop of D9 counts both connections together.
+   error. Every answer without a token, except 503, stops further logons, and D9 counts both connections together.
 4. Nothing is recalled from migration.
 5. An answer counts only when it proves itself, by its status, kind of content and documented shape. Doubt is a failed
    request, never "not found". A text whose end is not proven is shown as cut.
@@ -299,16 +308,19 @@ What happens to a text of z/OS (last changed 2026-12-23).
   where a log was cut.
 - **Framed** as data that nobody vouches for, with a mark of its own. It never supports a citation of a manual. Every
   outcome other than a complete read is stated in the answer.
-- **Where it may live:** in the prompt, and in the user's Open WebUI chat for up to 30 days (ADR-0007 S1 to S4). Never
-  in Qdrant, logs, traces or the feedback store, and nothing is cached across requests.
+- **Where it may live:** in the prompt, and in the user's Open WebUI chat until that chat is purged, by default 30 days
+  after its last change (ADR-0007 S1 to S4). Never in Qdrant, logs, traces or the feedback store, and nothing is cached
+  across requests.
 - **What people do with it.** The rule binds what product code writes. A person may take a [state-of-play
   draft](../agent.md#state-of-play) to the site's repository, and it may quote an earlier answer (2026-12-10). The mode
   refuses a chat that holds a read, unless `STATE_OF_PLAY_ZOS_STRIP_ENABLED` is on. Its condition: every reader of that
   repository may read the permitted libraries.
 - **Ratings.** A turn that read z/OS, or whose chat holds a read, writes no answer record and shows no answer reference.
-  All other turns keep both. With `FEEDBACK_LIVE_AND_FAILED_ENABLED` (off, 2026-12-23) such a turn does write a record
-  with its answer. What was read still never enters the store, and the default export leaves these records out
-  ([ADR-0005](0005-answer-feedback-data-boundary.md)).
+  All other turns keep both. For the turns without a record, improvement rests on telemetry without content and on cases
+  that people write from their chats.
+- **With `FEEDBACK_LIVE_AND_FAILED_ENABLED`** (off, 2026-12-23) such a turn does write a record with its answer, and an
+  answer can quote what was read. The reading itself still never enters the store. The default export, the only one for
+  the coding agents' machine, leaves these records out ([ADR-0005](0005-answer-feedback-data-boundary.md)).
 
 *Refused:* ratings off for everybody during the pilot; keeping such ratings inside the cluster only (7C), or exporting
 them (7B, a change of ADR-0011). The last two may come back when ratings lead to cases that can be replayed.
@@ -329,9 +341,10 @@ What a site does before anybody reads (last changed 2026-12-25). The steps are i
   platform team gives the address, the security team binds the user to it, and the firewall is opened.
 - **(c) Order:** the probe that does not log on, the site check, a dry run that plans and reads nothing, then one live
   read of a permitted member on a test system. Only IDs, outcome and size are recorded.
-- **(d) The site check** logs on once at most in each run, so that it cannot get the user suspended. It writes nothing
-  on z/OS, and its receipt holds no text, name or address. Exit code 0: no check failed; 1: one failed; 2: refused to
-  start; 3: stopped by an unexpected error, with the finished checks kept.
+- **(d) The site check** logs on at most once in each run and never tries again by itself, because every refused logon
+  counts towards a suspension of the user. Run it again only after the cause is fixed. It writes nothing on z/OS, and
+  its receipt holds no text, name or address. Exit code 0: no check failed; 1: one failed; 2: refused to start; 3:
+  stopped by an unexpected error, with the finished checks kept.
 
 | Check | What it shows |
 |---|---|
@@ -340,11 +353,13 @@ What a site does before anybody reads (last changed 2026-12-25). The steps are i
 | `zos.stat_sbdataconn`, `zos.dataset_read_ascii` | the code page for `ZOS_FTP_ENCODING`, and that a read gives readable text |
 | `zos.jes_filters`, `zos.jes_interface_level2`, `zos.jes_spool_mapping` | the job filters are in force, JES lists at level 2, and a listed log is that log |
 
-The job tools wait until the last two pass and the site has recorded the blocks of D4.
+The job tools wait until `zos.jes_interface_level2` and `zos.jes_spool_mapping` pass and the site has recorded both
+steps of D4.
 
 **What only the first use at a site shows,** because the books do not say it: how the entry of a migrated data set
 looks, and that listing it recalls nothing; the reply when nothing fits a pattern; how much text arrives in the time for
-one read; whether line numbers agree with ISPF for a data set with carriage control.
+one read, and whether a long job log arrives with its first and last lines; whether JES lists a log's size in bytes;
+whether line numbers agree with ISPF for a data set with carriage control.
 
 <a id="amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons"></a>
 ### D9. A refused logon stops all logons
@@ -372,7 +387,7 @@ somebody acted, and that person can start the logons); a digest of the password,
 itself (a short password can be found from its digest).
 
 An investigation (ADR-0017 S50) ends at the first refused logon, for all its sources, and after two refused names in
-libraries that it had not read (2026-12-24).
+libraries that it had not read (2026-12-24). With several connectors only the refusal of the last one ends it.
 
 ## Guarantees
 
@@ -382,8 +397,8 @@ What holds, what it rests on, and who can change that.
 |---|---|---|
 | G1. Only what the site permits is read, by its exact name | D2: the lists, or the security product; the checks of a name's form | the operator; the security team; for a listed library also whoever can add a member to it on z/OS |
 | G2. Nobody gets what they could not read themselves | E3 and D3 (b), (c) and (e); the bearer; the user's scope and its binding to one address | the identity team, the operator, cluster admins, the security team. After a group is taken away an open session lasts up to 8 hours |
-| G3. These operations write and submit nothing | the site's rules for the z/OS user; the bridge's fixed commands are not the control | the site's security owner; a release |
-| G4. What was read stays out of logs, telemetry, Qdrant and exports | D6, as far as product code writes them | a release; a person may commit a draft that quotes an answer |
+| G3. These operations write and submit nothing | the site's rules for the z/OS user; the bridge's fixed commands are not the control. With a `jobs` block that user may write and submit, and only the bridge's code holds | the site's security owner; a release |
+| G4. What was read stays out of logs, telemetry, Qdrant, the feedback store and the export for the coding agents' machine | D6, as far as product code writes them. With `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store holds answers that may quote a read | a release; a person may commit a draft that quotes an answer |
 | G5. The bridge has one source address and uses passive mode | the `EgressIP`, the network rule, the firewall. With node addresses (proposed): the permitted nodes | cluster admins, namespace admins, the site's network and security teams |
 | With several systems: an answer never reads on another system than the one it names | D4, items 5 and 6 | the operator, with an entry whose host is not the system it names |
 | With several systems: one that a user's groups do not permit is shown neither by name nor by content | the [choice of the systems](../agent.md#several-zos-systems) from the user's groups | the operator, with a hint, which all groups of its entry see |
@@ -400,17 +415,18 @@ What holds, what it rests on, and who can change that.
 | ADR-0003, reactivation gate | | D8 states it for this pilot |
 | ADR-0011, matrix and shared credentials, z/OS | a shared credential does not qualify | E3, for this pilot only. Improvement agents still get nothing |
 | ADR-0005 | chats hold questions, answers, excerpts and Team models' tool output; every answer is recorded | chats may also hold z/OS text; D6 says which turns are recorded |
-| [ADR-0007](0007-open-webui-docs-front-end.md) V2 and R3 | the Pipe takes no user, and users are anonymous to the agent | the Pipe reads the user ID only to make the audit tag. That is safe only while E3 holds |
+| [ADR-0007](0007-open-webui-docs-front-end.md) V2 and R3 | the Pipe takes no user, and users are anonymous to the agent | the Pipe reads the user ID to make the audit tag, and for the user's groups (ADR-0017 G10). That is safe only while E3 holds |
 
 ADR-0003 decisions 1, 4, 5, 7 and 9 stand. ADR-0017 changes D1, D3 and D6 for its own stage.
 
-The draft's seven open points were decided on 2026-11-21 as the draft recommended: 1 in D3(d), 2 and the source address
-(Option A) in D4, 3 in D2 (the members of a library), 4 in D2 and D7, 5 in D5, 6 in D3(c), 7 in D6.
+The draft's seven open points were decided on 2026-11-21, all but 4 and 7 as the draft recommended: 1 in D3(d), 2 and
+the source address (Option A) in D4, 3 in D2 (the members of a library), 4 in D2 and D7, 5 in D5, 6 in D3(c), 7 in D6.
 
 ## Later
 
-- **Each person's own access** through PassTickets stays the aim. It needs groups and an audience in the user's token,
-  and a set-up in the security product. First check how the site's product treats a PassTicket that is used twice.
+- **Each person's own access** through PassTickets stays the aim; they also shorten the time in which a captured
+  password is of use. It needs groups and an audience in the user's token, a set-up in the security product and, for a
+  Team model, a change of ADR-0003. First check how the site's product treats a PassTicket that is used twice or late.
 - **FTPS or AT-TLS at the site;** the pilot then moves to verified FTPS.
 
 ## Consequences
@@ -418,6 +434,7 @@ The draft's seven open points were decided on 2026-11-21 as the draft recommende
 - People get answers that quote the site's own members beside the manuals.
 - The pilot rests on a premise that the repository cannot check. Its guards catch only groups that are missing and ways
   to the agent that are open.
-- A site provides: the address and the user's binding to it, four Secrets (z/OS user, bearer, audit key, Pipe secret),
-  the certificate authority when FTPS is used, the lists or the word `security-product`, the groups, the code page and
-  the accepted transport.
+- A site provides: the address and the user's binding to it; the Secrets for the z/OS user, the bearer, the audit key,
+  the Pipe's secret and the statement of the groups (with a systems file the first two for each entry); the certificate
+  authority when FTPS is used; the lists or the word `security-product`; the groups, the code page and the accepted
+  transport.
