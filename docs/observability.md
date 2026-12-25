@@ -78,6 +78,9 @@ The agent and the MCP services continue a caller's trace from the W3C headers `t
 characters is dropped before it is parsed, because the parser gets very slow on long ones; the trace still joins. A `traceparent` over 512
 characters starts a new trace. Header contents are never logged.
 
+The metric library keeps at most 2000 label combinations for one metric and folds further ones into one series marked
+`otel.metric.overflow`. The agent's labels are closed lists and stay far below that.
+
 ## Backend status
 
 - **Traces:** OpenObserve only, in development, CI and production.
