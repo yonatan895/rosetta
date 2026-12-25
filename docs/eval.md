@@ -1,425 +1,139 @@
 # Evaluation, harness, and benchmark reference
 
-Retrieval scoring and measured execution are owned by
-`rosetta.eval.retrieval`: `evaluate` constructs the configured clients,
-measures each selected query and reports query failures; `collect_rows` uses
-the caller's clients for L1 and propagates query failures. The retrieval CLI, simulator gate and
-promotion harness consume the canonical operations directly. Client imports occur when an
-operation is called. CLI handling, label drafting, simulator lifecycle and
-snapshot/restore orchestration remain in their operational scripts.
+How to measure search, answers and speed, which run may decide what, and what nobody may tune on.
 
-Answer-tier measurement is owned by `rosetta.eval.answers`: deterministic
-sampling, request-attributed `AnswerCapture`, structural judging, aggregation,
-and report writing share that import identity with L2. The supported
-`python -m rosetta.eval.answers` command calls `main(argv)` in a prepared
-installation. Supply explicit `--golden`, `--out`, and `--summary` paths outside
-a workspace; default datasets remain relative to the working directory and
-missing files fail without acquisition. Venue guards apply before live work.
+The code is the package `rosetta.eval`; the files in `scripts/` add command lines, venues and exit codes.
+`python -m rosetta.eval.<name>` needs an installed package or `PYTHONPATH=src`, and outside a checkout explicit
+`--golden`, `--out` and `--summary` paths. Rules for every run:
 
-L2 judge prompts, citation mapping, label parsing and judge-call parameters live in
-`rosetta.eval.judging`; the judge's evidence (which passages, the window bound, the cut
-marker and the rule's recorded identity) lives in `rosetta.eval.judge_evidence`. L2 orchestration and
-L4 repeated quality gates remain distinct; both consume the canonical labels.
-L2 row enrichment, request-attributed alert capture, aggregation, structural
-verdicts and measured execution live in `rosetta.eval.answer_tier`.
-L4 imports this runner directly. Importing the measurement package does not
-start the app or connect to model/storage services. L2's CLI retains dataset/venue resolution and
-output/manifest composition. The synthetic HTTP runner test covers per-run search
-caching, judge-leg order/eligibility, request attribution, cleanup and the next run.
+- `VENUE` is `dev` unless you set it. The holdout, the release set and the collection `real_manuals` need
+  `VENUE=rc`, and the two frozen sets must match their digest file. Never tune on them
+  ([section 7](#7-golden-corpus-discipline)).
+- A gate that was skipped or could not be applied is not a pass.
+- A baseline changes only in a pull request of its own, never to make another change pass.
+- Reports hold questions and answers: keep them out of git. Only `--export` files are free of text.
 
-L4 threshold validation, repeat aggregation, quality verdicts and recorded
-reports are owned by `rosetta.eval.quality`, with explicit inputs and
-paths. `scripts/harness_l4.py` retains live repeat execution, CLI defaults,
-venue checks and the explicit record-versus-check operation. It consumes the
-quality owner directly; moving ownership does not change
-rate thresholds, structural failure gates, sampling or repeat counts.
-
-Seeded bootstrap intervals are owned by `rosetta.eval.statistics`.
-The promotion policy imports that owner directly.
-
-Pure promotion verdicts and their metric/floor constants are owned by
-`rosetta.eval.promotion`. The harness calls that owner; baseline persistence,
-snapshots and CLI execution stay in `scripts/harness.py`.
-
-Multi-turn condensation A/B measurement is owned by `rosetta.eval.chat`,
-using the shared dataset and retrieval scorers. `python -m rosetta.eval.chat`
-runs its `main` in a prepared installation.  Outside a workspace, supply explicit golden/output paths; the default
-`evals/golden.jsonl` stays relative to the working directory. Importing the module does not
-execute a session.
-
-Reusable concurrent HTTP load measurement, Server-Timing parsing, percentiles
-and optional GPU observations are owned by `rosetta.eval.load`. The L3
-harness, ingestion benchmark and load integration tier consume that owner.
-`scripts/loadtest.py` retains CLI dispatch and baseline persistence, including
-reserved CI-baseline protection.
-The `eval:load` Task delegates endpoint, worker-count, duration and absent-URL
-defaults to this CLI: search, eight workers, 30 seconds and
-`http://127.0.0.1:8080`. Explicit `AGENT_URL` values (including empty) are
-transported literally; CLI Task inputs override ambient values. `PY` still
-selects the base interpreter and no model-mode or venue defaults are exported.
-Relative URLs retain the existing diagnostic behavior: request errors
-appear in the report; an ordinary run without baseline export still exits zero.
-Query load and ingestion benchmark workloads remain distinct. L3 verdicts and
-report formatting live in `rosetta.eval.performance`.
-Its `default_baseline_path(workspace_root, embed_mode)` takes explicit inputs;
-the CLI supplies its existing workspace root and reads `EMBED_MODE` on each
-invocation. This replaces the script's import-time `EMBED_MODE` and
-`DEFAULT_L3_BASELINE` snapshots. Missing, empty and non-vllm modes keep the hash
-filename, case-insensitive vllm keeps its dedicated filename, and explicit
-`--baseline` still takes precedence. Environment capture, baseline persistence
-and live load orchestration remain operational script concerns.
-Both L3 Task commands delegate baseline defaults to this Python operation.
-`HARNESS_L3_BASELINE` supplies an explicit override only when present (CLI
-Task input wins over ambient input); an explicitly empty override remains an
-empty `--baseline` argument and does not fall back to the mode default.
-Case-insensitive mode selection therefore agrees between Task and direct
-Python. Gate runs never record baselines; recording remains explicit.
-
-Rendering and comparison of recorded retrieval/benchmark JSON are owned by
-`rosetta.eval.reports`. The L1 gate imports this renderer directly;
-`python -m rosetta.eval.reports` runs its `main` in a prepared installation.
-The renderer consumes supplied files and never reruns evaluation.
-Explicit report/baseline/output paths remain authoritative. The opt-in
-`--bundle-dir DIR` selects the existing Task defaults: `DIR/eval-report.json`
-and `evals/baseline.json`, or `DIR/bench-report.json` and
-`benchmarks/baseline.json`. These report baselines are fixed, never selected by
-embedding mode. Render subcommands with HTML format also default output to
-`DIR/<family>-report.html`; comparison subcommands keep stdout unless `--out`
-is supplied. Python prepares the HTML bundle and output parent and prints the
-written path once.
-
-Without `--bundle-dir`, the renderer still requires `--report`, or both `--base`
-and `--current` for comparison; a render baseline remains optional and HTML
-still goes to stdout unless `--out` is given. Task transports only nonempty
-path overrides: explicit empty overrides restore defaults even over ambient
-values. Direct empty Path arguments still refuse rather than defaulting.
-For compatibility, an empty `BUNDLE_DIR` retains root-relative default reads
-for text/compare and is refused for HTML directory preparation. With a distinct output path, input JSON bytes remain unchanged; explicit
-output aliases retain the existing writer behavior. Missing/corrupt inputs
-fail before an existing output is replaced.
-
-No compatibility delegates exist: `scripts/venue`,
-`scripts/bootstrap_ci`, `scripts/harness_l1`, `scripts/eval_answers`,
-`scripts/eval_chat` and `scripts/render_report` are absent. Known callers and Task
-dispatch use the package owners above; those script commands/imports, including
-`_AnswerCapture`, do not exist. Direct module commands require a
-prepared editable or wheel installation. The eight module Tasks (answers, chat,
-and six report operations) bind `PYTHONPATH=src` at the checkout root, selecting
-this checkout's canonical modules even with a foreign editable installation or
-inherited `PYTHONPATH`. Dependencies still require preparation; help names
-follow the module.
-
-Retained retrieval/harness/load scripts own operational composition and no
-longer provide compatibility-only helper exports. Import measurement and
-policy helpers from their package owners above.
-
-Owner: this file. Test-writing rules: `docs/testing.md`. Live ladder:
-`docs/live-stack.md`. Design overview: `docs/architecture.md` §5.
-
-> One fact, one owner — this file owns eval internals. Code is named by
-> module and script, never by line number.
+How to write tests: [testing.md](testing.md). How to start the stack: [live-stack.md](live-stack.md).
 
 <a id="tier-map"></a>
 ## 1. Tier map
 
-Each tier answers a different question; baselines, venues, and gates never
-mix (see `testing.md` harness invariants):
+Which tool answers which question. Baselines and venues of different rows are never compared.
 
-| Tier | Script | Question | Venue |
-|---|---|---|---|
-| L1 gate | `gate_l1.py` | Does retrieval regress this PR? | CPU hash mode, ephemeral simulator, runtime synthetic corpus; required PR check |
-| Retrieval eval | `eval_retrieval.py` | How accurate is retrieval on real data? | Live Qdrant, golden or holdout |
-| Paraphrase | `eval_retrieval.py --golden evals/paraphrase.jsonl` | Do semantic changes move non-verbatim queries? | Dedicated collection, manual runbook |
-| Section probes | `eval_retrieval.py --golden evals/sections.jsonl`; record-replay §6.1 | Does retrieval reach the right section of the right manual, not only the right manual? | Real-corpus collections only (no synthetic pages exist for it); dev-only, never part of golden/holdout |
-| Answer eval | `python -m rosetta.eval.answers` | Are answers grounded and abstentions honest? | Live GPU stack, in-process client |
-| Page-image A/B | `python -m rosetta.eval.page_image_arm` | Does a rendered page image on a packed table/syntax hit improve the answer? | Running agent + image-capable reasoning model + local corpus copy; stand-in is a relative signal, the site run decides |
-| Layered harness | `harness.py` + `harness_l2/l3/l4.py` (`eval.retrieval` owns L1, `eval.quality` owns L4) | Promote to release candidacy? | Snapshot-pinned live index (RC only) |
-| Bench | `benchmark.py` | Do resources/latencies regress? | CI runner env, mock LLM |
-| Load | `loadtest.py` / `test_load_tier.py` | Do absolute contracts hold under concurrency? | Sim composition + real uvicorn agent |
-| Release acceptance | `eval_acceptance.py` | Does the production profile meet the pre-registered absolute criteria on the independent SME set? | `VENUE=rc`, sha-pinned `release_set.jsonl`, adjudicated outcomes; stand-in or proposed criteria never certify (§11) |
-| Corpus hygiene | `verify_golden.py` / `build_golden_corpus.py` | Is the golden set sound? | Live collection facts |
-| Tool qualification | `python -m rosetta.eval.tool_qualification` ([below](#tool-research-qualification)) | Does this deployment's model use the tool-research tools inside the bounds, and stop and refuse as it must? | An agent pod on a development or site namespace (in-process agent, fixture sources, the deployment's model); the unit lane with a scripted model |
+| Tool | Question | Needs |
+|---|---|---|
+| [L1 gate](#l1-gate), `eval:gate-l1` | Does this change make search worse? | nothing: hash mode, a throwaway Qdrant, drawn PDFs; required on every pull request |
+| [Retrieval eval](#retrieval-eval), `eval:retrieval`, `eval:holdout` | How good is search on a real index? | a running Qdrant |
+| [Paraphrase](#paraphrase), `eval:paraphrase` | Does search find a page whose words the question does not use? | a collection of its own |
+| Section probes, `eval_retrieval.py --golden evals/sections.jsonl` | Does search reach the right section, not only the right manual? | the real corpus |
+| [Answer eval](#answer-eval), `eval:answers` | Are answers grounded, and are traps declined? | a running agent with its models |
+| Multi-turn A/B, `eval:chat` | Does adding the previous question to the search help a follow-up? 12 sessions by default; evidence, no gate | a running index with its embedding model |
+| [Site evaluation](#at-a-site) and [scheduled runs](#scheduled-evaluation-at-a-site) | Is a setting or an index better for this site? | the site's agent |
+| [Tool qualification](#tool-research-qualification) | Can this model use the research tools? | an agent pod |
+| [Page-image A/B](#page-image-ab) | Does a page image improve answers about tables and syntax? | an agent whose model reads images, and the PDFs |
+| [Layered harness](#layered-harness), `eval:harness:*` | May this build become a release candidate? | a pinned index |
+| [Bench and load](#benchmarks), `eval:bench`, `eval:load` | Do time and memory grow? | the CI runner; a running agent |
+| [Release acceptance](#release-acceptance) | Does the product reach the agreed level on an independent set? | `VENUE=rc`, expert outcomes |
+| [Golden set](#golden-corpus), `eval:verify-golden` | Do the expectations match the index? | a running Qdrant |
 
-Supporting cast: `eval.reports` (text/md/HTML renders and comparators),
-`eval.statistics` (paired-bootstrap CIs), `qdrant_sim.py` + `qdrant_pin.py`
-(the only docker-lifecycle and pin-parse owners), `query_demo.py`
-(inspection, never eval), `mock_vllm.py` (deterministic stand-in, §9),
-`make_synthetic_pdf.py` (runtime-only fixture factory),
-`smoke_search.py` (in-cluster smoke: limit 8, `--min-hits 1`, substring
-`--expect` over lowercased cite/heading/text).
+Helpers: `rosetta.eval.reports` (tasks `eval:report`, `eval:html`, `eval:compare` and `eval:bench-*`) renders and compares
+report files; `scripts/query_demo.py` asks one question by hand; `scripts/smoke_search.py` checks a deployed
+agent for one expected string.
 
-**Dev venue provenance** — the shared dev collections are synthetic and
-rebuildable; never delete one without regenerating it in the same
-session. `mainframe_manuals` is the combined golden + holdout venue:
-regenerate in ONE pass (`gate_l1.generate_synthetic_golden_corpus` over
-`golden.jsonl` + `holdout.jsonl` concatenated — 28 doc_ids are shared, so
-separate passes would clobber each other's pages), then `run_ingest
---reingest` with a fresh `--progress` file (`--reingest` bypasses
-inventory and Qdrant sha skips; doc_ids are stable across chunking
-changes, so delete-first is unnecessary). `paraphrase-manuals` is the
-`paraphrase.jsonl` venue, same rebuild. Point counts and class mixes follow
-the current entries and chunking rules; do not copy them between sessions.
-`real_manuals` (the preserved real-corpus collection) is NOT managed here:
-never delete, re-ingest, or gate against it from dev workflows. Its sampled
-mix is mostly narrative, with little message/syntax/table — and the dev
-venues hold no syntax/table chunks at all, so the per-type BM25 boost
-(default 1.0) cannot be measured outside the real corpus; it was measured on
-real-corpus record-replay pools and stays off (see `retrieval.md` §4 for the verdict and
-reopen gate).
+**Shared development collections** hold drawn text and can be rebuilt; do not delete one without rebuilding it.
+`mainframe_manuals` comes from the dev set and the holdout together: draw the pages of both in one pass
+(`generate_synthetic_golden_corpus` in `scripts/gate_l1.py`), because they share documents, then run
+`run_ingest --reingest` with a new `--progress` file. `paraphrase-manuals` is made the same way from
+`evals/paraphrase.jsonl`. `real_manuals` is kept: never delete it, ingest into it or gate on it from
+development.
 
 <a id="retrieval-eval"></a>
 ## 2. Retrieval eval (`eval_retrieval.py`)
 
-Runs real `retrieve_search(limit=8)` — the 8 gives recall@5 headroom —
-over a live collection and scores doc-level against the golden entries.
-Retrieval always runs the comparative split, activating
-multi-path retrieval for comparative queries with the per-side document merge
-(`interleave_split_hits`, `retrieval.md` §3b).
+Asks every golden question of a live collection, 8 hits deep, through the search that the agent uses, and
+compares the scores with a recorded baseline.
 
-- **Relevance:** doc id in `expected_doc_ids`, plus the heading substring
-  (case-folded) when the entry sets one. Answer entries must set expected
-  docs; abstain entries must not, and stay out of recall/MRR denominators
-  (their top-5 scores are recorded for calibration instead).
-- **Graded gain:** +1 doc hit, +1 heading match, +1 page match. nDCG@8 is
-  per-doc deduped (best chunk per doc wins — otherwise N chunks of one doc
-  push DCG past IDCG, which is meaningless) against the entry's own ideal.
-- **Per-query:** recall@1/3/5/8, MRR (`1/rank`), `page_hit@5`
-  (doc-restricted, diagnostic only — never a gate). Per-query exceptions
-  (`HTTPError`, `RuntimeError`, `OSError`, `ValueError`) count as failures
-  and the run continues.
-- **Traps:** `must_not` violations are collected inside the top-5 window
-  (`MUST_NOT_WINDOW=5`) with the sibling allowance (a chunk co-carrying the
-  query's own message id is the same documented page, not a violation).
-- **Aggregation:** means (3 decimals), identifier-vs-NL kind split,
-  per-class blocks, abstain top-score stats, `must_not` checked/violations,
-  page stats.
-- **Gates (ratios vs the mode-keyed baseline):** recall@1 ≥ 0.90,
-  recall@5/8 ≥ 0.95, MRR ≥ 0.95, nDCG@8 ≥ 0.95. Identifier recall@1 and
-  `message_id`-class recall@1 are no-drop gates: exactly 1.0 on the
-  synthetic venue (where the recorded baseline is saturated), and "not
-  below the recorded baseline" on a real-corpus instrument
-  (`baseline._meta.collection` in `venue.RC_ONLY_COLLECTIONS`)
-  where the baseline itself is below 1.0 — plus the absolute invariant:
-  `must_not.violations == 0` regardless of baseline.
-- **Gate coverage:** an applied gate requires positive total and
-  eligible scored counts, finite required metrics, and the zero-violation
-  invariant. Every class with a positive baseline `n` must be observed; a
-  positive baseline `scored` requires scored observations. Non-null baseline
-  class metrics require finite current values, without introducing new
-  per-class quality thresholds. Intentionally unscored abstention classes keep
-  null recall/MRR and remain outside those denominators; their presence and
-  trap checks still count. Missing required scores, NaN/Infinity, and empty or
-  abstention-only scoring fail with exit **1**.
-- **Skip semantics:** missing `--check` files and collection or embedding-mode
-  mismatches exit **2**. A supplied baseline must select at least one finite
-  relative or identifier comparison metric; empty, metadata-only, all-null,
-  and report-only policies cannot certify a requested gate (exit **2** with
-  an explicit unavailable-rule reason, unless scoring already failed).
-  Sparse policies and zero-valued comparison metrics remain valid; the pure
-  `check_baseline` helper retains its absolute-only use with `{}`.
-  A skipped gate is not a pass. Direct retrieval CLI JSON reports and run
-  manifests record `gate.status` (`passed`, `failed`, `skipped`, or
-  `not_requested`); the text summary labels the verdict. Exit 0 means a green
-  applied gate or explicitly non-certifying diagnostics (`--no-check`, or no
-  mode-keyed baseline recorded yet). Baselines lacking a metric do not invent
-  a threshold for it. The existing baseline identity covers collection/mode;
-  it does not attest exact platform weights or semantic model acceptance.
-- **Retrieval input selection:** `eval.datasets.default_retrieval_paths`
-  owns the workspace-relative dataset/baseline pair for `--suite dev` (default)
-  or `--suite paraphrase`.
-  It uses the current invocation's normalized Settings
-  mode: vllm selects the `-vllm` baseline; other modes select the hash-family
-  filename. An explicitly empty mode remains empty, without promising a usable
-  model backend. Explicit `--golden`, `--check PATH`, and
-  `--update-baseline PATH` remain authoritative.
-  A bare `--check` requires the selected default baseline (missing means exit 2);
-  a bare `--update-baseline` explicitly records that default. A run with query
-  failures is never recorded: the script prints
-  `FAIL: refusing to record a baseline from a run with query failures (N failed)`
-  and leaves the baseline untouched, while the report, summary and run manifest
-  still record the failed run and its failures decide the exit code (1).
-  Every report carries `representation`: the serving gate's own verdict on the
-  configured collection (`agent.serving.resolve_published_generation`:
-  representation contract and immutable publication). A servable run is
-  measured through the validated physical, exactly as the agent binds requests.
-  A non-servable run (for example a different `EMBED_MODEL_REVISION` than the
-  collection was built with) still prints trend numbers with a warning, but a
-  requested gate is skipped with exit 2 and `--update-baseline` refuses (exit 2);
-  `scripts/gate_l1.py` fails the same way, and the chat eval
-  (`rosetta.eval.chat`) records and binds to the same verdict. Omitting both
-  retains the legacy implicit check only when the default exists.
-  Task `eval:retrieval`, `eval:paraphrase`, and `eval:baseline` pass suite and
-  operation intent to this owner, so Task and Settings agree for
-  mixed-case/space-padded vllm, including the baseline a run records. Task does not read `EVAL_BASELINE`/`PARAPHRASE_BASELINE`;
-  explicit paths use the Python CLI.
-- **`--check` cannot be combined with `--update-baseline`, `--no-check`,
-  or `--label-draft`.** Conflicting modes fail before accessing the venue. Baselines
-  record `_meta` (size, collection, mode, timestamp) plus the gated metrics;
-  `must_not`/failures/per-query are intentionally omitted (the zero-gate is
-  absolute).
+- **A hit counts** when its document is expected and, if the entry names a heading, the heading holds that
+  string. The report gives recall at 1, 3, 5 and 8, MRR, nDCG@8 (one hit per document; a matching heading and
+  page add to it), and `page_hit@5`, which is never gated.
+- **Traps** (`expected_behavior: abstain`) stay out of recall and MRR. A forbidden document or message id among
+  the first five hits is a violation, unless the same chunk also carries the id that was asked for.
+- **The gate**, against the baseline: recall@1 at least 0.90 of it; recall@5, recall@8, MRR and nDCG@8 at least
+  0.95. Recall@1 of identifiers and of `message_id` rows must be 1.0; on `real_manuals` it may not fall below the
+  baseline. No violation and no failed query is allowed, and no class of the baseline may be missing.
+- **The index must be servable.** The run reads the generation that the agent would serve. If the agent would
+  refuse it (for example another `EMBED_MODEL_REVISION`), numbers are printed for information only.
+
+| Option | Effect |
+|---|---|
+| `--suite dev`, `--suite paraphrase` | picks the question set and its baseline: `evals/baseline[-paraphrase][-vllm].json` by `EMBED_MODE` |
+| `--golden`, `--check PATH`, `--update-baseline PATH` | other files |
+| `--check`, `--no-check` | require the gate; measure only |
+| `--update-baseline` | records; refused after a failed query or on an index that cannot be served |
+| `--label-draft` with `--docs` | drafts rows for a person to edit ([section 7](#7-golden-corpus-discipline)) |
+
+**Exit codes:** 0 gate passed, or none asked for; 1 regression or failed query; 2 the gate could not be applied
+or the call was refused. `gate.status` in the report says `passed`, `failed`, `skipped` or `not_requested`.
 
 <a id="l1-gate"></a>
 ## 3. L1 gate (`gate_l1.py`)
 
-The required PR check: starts an ephemeral Qdrant simulator, generates one
-synthetic PDF per unique expected doc id (cover page + one page per entry,
-verbatim `Identifier:`/`Term:`/`Syntax construct:` lines, plus a
-generic distractor for abstains), ingests with `--workers 1` in
-`EMBED_MODE=hash` + `ALLOW_HASH_MODE=true`, evaluates, renders the delta
-table, and cleans up (drops the `gate-l1-<pid>` collection, removes the
-temp dir, stops sims it started unless `--keep-sim`). An existing server
-via `QDRANT_SIM_URL`/`QDRANT_URL` is reused; the environment is restored
-afterward.
+The required check of every pull request: it draws one PDF per expected document, ingests them in hash mode into
+a throwaway Qdrant and applies the gate of section 2 to `evals/baseline.json`. It measures ranking logic, not
+meaning.
 
-Fails on regressions **or** any query failure. `--update-baseline` records
-the run as the baseline only when it had no query failures; otherwise it
-prints `ERROR: --update-baseline refused: N query failures occurred; baseline
-file left unchanged: PATH`, leaves the baseline untouched, still writes
-`--out`/`--summary`/`--delta` and the report on stdout, and exits 1 (the
-same contract as `eval_retrieval.py` above). `--rerank`
-flips reranking on for A/B runs (leg order stays `RERANK_ENDPOINT_ORDER`, default
-`score_first` — there is no gate flag for the order, by design:
-the gate forces hash mode, so leg-order numbers there would compare stub
-legs; gateway-order A/Bs run the same gate with the env var set, after
-`probe_gateway.py` recommends it). The paraphrase branch builds pages from
-`answer_text` without echoing the query (see §6).
+It exits 1 on a regression or a failed query and 2 when the gate cannot be applied (baseline missing or of
+another mode, or the question set does not match its digest). `--rerank` switches reranking on for a comparison,
+`--keep-sim` keeps the Qdrant it started, `QDRANT_SIM_URL` uses one that runs. `--update-baseline` records, but
+never after a failed query.
 
 <a id="layered-harness"></a>
 ## 4. Layered harness (`harness.py`, `harness_l2/l3/l4.py`)
 
-Release-candidate promotion gate, never a PR gate. Fingerprint, restore, or
-pin a Qdrant snapshot; run L1; deliver a `merge` / `hold` / `baseline`
-verdict.
+Decides whether a build may become a release candidate; never a pull-request check. Each layer has its own
+committed reference, recorded only by its record task.
 
-- **Snapshot semantics:** the pin is count + server-assigned name — a cheap
-  drift guard, **not** a content pin. Same count with different vectors
-  passes silently (known limit). `never` skips unconditionally (bypassing
-  even the drift check); `always` restores the recorded snapshot or fails
-  (a gate never pins live state); `drift` restores only on exact
-  name-and-count match. Re-adoption creates a new snapshot and prunes
-  strays. Restore verifies the post-restore point count.
-- **Mode-keyed venues:** `benchmarks/harness-vllm.json` (vllm venue: **dev
-  golden set only**, 127 entries, over the snapshot-pinned G4 corpus
-  `colab_manuals_qwen3_8b_4096_ced400a7` — 234,610 pts, Qwen3-Embedding-8B dim
-  4096; re-recorded 2026-10-23, see the §10 row; a frozen record since
-  [ADR-0019](adr/0019-retire-colab-pipeline.md),
-  not runnable off-site, its successor recorded at the site; a gate run
-  that adds the holdout under `VENUE=rc` does not match its entry set) and `benchmarks/harness.json`
-  (hash venue: **dev golden set only**, `evals/golden.jsonl`, over the
-  snapshot-pinned synthetic hash corpus; re-recorded 2026-10-22, see the §10 row). Python selects both the
-  mode baseline and this dataset default for Task and direct invocations.
-  The harness-specific
-  `resolve_harness_golden_paths` uses the normalized Settings mode: hash
-  defaults to dev golden only even under RC, while vllm uses the ordinary
-  venue-controlled set. Explicit Python `--golden`
-  and `--baseline` remain authoritative; holdout still requires RC and its
-  approved pin. The Task commands do not read `HARNESS_BASELINE`. Venue architecture:
-  harness ↔ real
-  (`real_manuals` promotion signal with discriminating power) alongside
-  holdout ↔ real (`real_manuals` via `sh scripts/tools/run-task.sh eval:holdout` — the honest
-  real-corpus semantic gate); the synthetic dev venue (`mainframe_manuals`,
-  214 pts) currently has no vLLM harness pin, so a synthetic `harness-gate`
-  fails closed until one is re-recorded. The holdout runs only under vllm
-  mode — inside the vllm harness (real venue) and as `sh scripts/tools/run-task.sh eval:holdout`
-  against `real_manuals` (the semantic gate). The hash harness stays dev-only:
-  the synthetic hash venue's sibling pages carry near-identical
-  query text by corpus design ("deliberate lexical competitors"). Both venues: collection + hash-vs-vllm pairing is
-  operator env (the baseline pins the snapshot, not the collection name).
-- **Verdict:** zero trap failures AND no per-class regression beyond the
-  baseline floor (default 0.05) in recall@1, recall@5 or MRR AND at least one
-  primary metric (recall@5, MRR) improving with a paired-bootstrap 95% CI
-  excluding zero (2000 resamples, seeded). Pure parity refactors hold by
-  design. recall@1 takes part only in the per-class regression check,
-  and only where the baseline class block records it: a baseline without the
-  key (or with a null) reads as missing, never as 0. It is deliberately not a
-  paired-CI primary metric: that would let a first-rank gain promote while
-  recall@5 and MRR are flat, and would hold every baseline recorded before
-  the key ("no paired values"), so the primary metrics stay recall@5 and MRR.
-- **L1 metrics:** `L1_LIMIT=8` (the gate's own cutoff; the answer path's
-  default retrieval depth is 16);
-  recall@1/@5/@8, MRR@8, shared nDCG@8 helper (no @3 here, unlike the
-  eval); abstain rows contribute traps only; trap precision divides by all
-  rows. recall@1 is reported per class, overall and per query and is
-  compared per class where the baseline records it (see Verdict).
-  `benchmarks/harness.json` (re-recorded 2026-10-22) and
-  `benchmarks/harness-vllm.json` (re-recorded 2026-10-23) both record it, so
-  both are gated on it per class.
-- **L2 (answer tier):** reuses the answer-eval runner and adds citation
-  precision/recall over exact cite-string joins (precision averages cited
-  rows, recall counts zero-cite rows at 0; unmapped citations fail the
-  row), a temp-0 NLI faithfulness judge over the cited evidence
-  (entailed/neutral/contradiction; unparseable output is a structural
-  fail; the evidence bound is under [Claim-level support](#claim-level-support)), truncation joined from `answer_alert` log lines by request id, and
-  syntax-pattern checks. The judge runs at an explicit low reasoning effort:
-  with the server-default effort the model put its chain-of-thought
-  in the content channel on long answers and the JSON label never appeared,
-  failing rows as judge infra errors. Only structural fails gate; rates are
-  trend data. The L1-pinned-collection rule is operator discipline
-  (unenforced in code). With neighbour expansion on, L2 and L4 read the
-  streamed `final` and ground a cited neighbour by its recorded provenance
-  ([expand arm](#expand-arm)); with it off the buffered request is
-  unchanged. The sibling `/v1/search` pool behind the citation join,
-  `hit_doc_ids`, `gold_retrieved` and answer completeness asks for
-  `answer_hit_limit` hits, read from the settings the in-process app
-  answers with, whether expansion is on or off; every L2 metrics block and L4 summary records it as
-  `pool_depth`, and a new L4 reference stores it in `_meta.pool_depth`
-  (report-only, never gated). A record without `pool_depth`, or a reference
-  without `_meta.pool_depth`, used a fixed pool of 8, so a cited retrieved hit ranked
-  past 8 failed its row there; its rows and rates are not directly
-  comparable with ones recorded at the answer's depth. The summary also
-  carries the acceptance shape: `by_verification_state` (served state per judged row; `unknown`
-  means a pre-state response, never a fabricated state), `state_mismatches`
-  (rows whose entry opted into `expected_verification_state`), and
-  `faithfulness_by_class` (entailment per query class, so procedure and
-  version-sensitive support read apart from the aggregate) — all
-  report-only.
-- **L3 (perf tier):** per-stage p50/p95 from `Server-Timing` plus TTFT
-  (requires `LLM_STREAM=true` on the agent) and `nvidia-smi` VRAM under
-  concurrent load, against dedicated mode-keyed baselines — never the CI
-  bench file. Gates fail closed on env mismatch (5 keys: `cpu_count`,
-  `embed_mode`, `qdrant_image`, `gpu_name`, `concurrency`), demand zero
-  errors and zero missing timings, and cap stage p95 at 3× baseline.
-  `CONCURRENCY`/`DURATION`/`REQUEST_TIMEOUT` Task inputs shape the load
-  (recorded in `_meta.env`); a slow reasoning model under concurrency needs
-  `REQUEST_TIMEOUT` above the 30s default or every request is a client-side
-  error, not a latency sample.   `benchmarks/harness-l3-vllm.json` is
-  recorded (2026-09-11, RC stand-in host, `_meta.env` pins the tier) and
-  `benchmarks/harness-l3.json` (hash) was recorded 2026-09-12 against
-  `real_manuals_hash` — a hash-vector mirror of `real_manuals` (same
-  435057 ids and payload, vectors rebuilt with the production hash
-  builders; the 256-vs-1024 dim gap means hash can never query the vLLM
-  collection). The hash leg isolates agent/LLM/Qdrant perf from the embed
-  server (search p95 75ms vs 163ms vllm at record time); the CI bench
-  still owns CPU-mode perf trends.
-- **L4 (answer-quality gate):** `harness_l4.py` runs the L2 runner
-  (`run_l2(..., relevance_enabled=True)`, one judging path) K times
-  (`--repeats`, default 3) over the same deterministic sample and adds the
-  answer-relevance judge (relevant/partial/irrelevant, no excerpts, no
-  citation markers; unparseable output is a structural fail). Structural
-  fails, request errors, and judge-infra errors fail in **any** repeat;
-  per-metric means are compared against `evals/harness-l4-thresholds.json`
-  with `_meta.tolerance`: at/better than the reference passes, inside the
-  band holds and writes a human-review queue (`--queue`), outside fails.
-  Gating strictly enforces 9 metrics defined in `GATED_METRICS`: `grounded_rate`,
-  `citation_precision`, `citation_recall`, `truncation_rate`, `syntax_compliance`,
-  `faithfulness.entailed`, `faithfulness.contradiction`, `relevance.relevant`,
-  and `relevance.irrelevant`. Note that `answer_completeness` is excluded
-  from gating (it is reported only as observational trend data in run summaries),
-  as are the state aggregates (`by_verification_state` summed across
-  repeats and `state_mismatches`) — the threshold file's key set stays exact,
-  so recording a reference can never silently adopt them.
-  The default tolerance is 0.15 — ~2.3σ of the 3-repeat mean at N=24
-  (measured: a 0.05 band flagged run-to-run sampling noise as rate
-  regressions); raise N to tighten it, and treat sub-band movement as
-  trend data, not a verdict.
-  An uncomputed metric fails rather than vanishing. The reference records
-  the venue/embed mode/reasoning model and the gate refuses (exit 2) when
-  the live tier differs; record it with `sh scripts/tools/run-task.sh eval:harness:l4-record`
-  (dedicated PR). RC-only, never a PR gate.
-- Harness clients use a hardcoded 60s Qdrant timeout (distinct from the
-  eval's settings timeout). Bootstrap CIs use linear-interpolated
-  percentiles — note the load-tier percentile below is nearest-rank, so
-  cross-tier "p95" values are incomparable by construction.
+| Layer | Question | Passes when | Reference |
+|---|---|---|---|
+| L1 `eval:harness:gate` | Is search better? | verdict `merge` | `benchmarks/harness.json` (hash), `harness-vllm.json` |
+| L2 `eval:harness:l2` | Do answers hold together? | no structural failure | none; rates are for information |
+| L3 `eval:harness:l3` | Is the agent fast enough? | p95 at most 3 times the baseline, no error | `benchmarks/harness-l3[-vllm].json` |
+| L4 `eval:harness:l4` | Are answers as good as before? | 9 rates within 0.15 | `evals/harness-l4-thresholds.json` |
+
+**L1.** `merge` needs no trap failure, no class more than 0.05 lower in recall@1, recall@5 or MRR, and a gain in
+recall@5 or MRR whose 95 % interval lies above zero. A change that is meant to change nothing therefore gets
+`hold`. Exit 0 is `merge` or `baseline`, 1 `hold` or a missing or mismatched reference, 2 a refused question set.
+
+- The reference pins the index by snapshot name and point count. That catches drift, not changed vectors.
+  `RESTORE=drift` (default) restores when they differ, `always` every time, `never` not at all.
+- `eval:harness:baseline` makes a new pin and deletes the other snapshots of that collection.
+- `harness.json` covers the dev set over the drawn corpus. `harness-vllm.json` is a frozen record that can no
+  longer be run here ([ADR-0019](adr/0019-retire-colab-pipeline.md)); its successor is recorded at a site.
+
+**L2** asks 24 questions (`N`) with the server's default temperature. A row fails like in
+[section 5](#answer-eval), and also when it cites something that a search as deep as `ANSWER_HIT_LIMIT` did not
+return ([neighbour excerpts](agent.md#neighbour-expansion) excepted), when a required syntax pattern is missing,
+or when the judge gives no usable label. The judge is the served reasoning model
+([what it reads](#claim-level-support)).
+
+**L3** loads a running agent (`AGENT_URL`, `CONCURRENCY` 8, `DURATION` 30, `REQUEST_TIMEOUT` 30 seconds).
+
+- The agent needs `LLM_STREAM=true` for the time to first token. A slow model needs a longer
+  `REQUEST_TIMEOUT`, or every request counts as an error.
+- It fails on any request error, on missing stage times, and when processor count, GPU, `EMBED_MODE`, Qdrant
+  image or concurrency differ from the baseline. Without a baseline it also exits 1.
+
+**L4** repeats L2 three times (`REPEATS`) and adds a judge for relevance. Mean rates inside the tolerance but
+below the reference give `hold` and write a review queue; outside it they `fail`.
+
+- Gated: `grounded_rate`, `citation_precision`, `citation_recall`, `truncation_rate`, `syntax_compliance`, the
+  judged shares `entailed` and `contradiction`, `relevant` and `irrelevant`.
+- With 24 questions and three repeats, smaller movements than 0.15 are noise. Ask more questions to see less.
+- Exit 0 pass, 1 hold or fail, 2 no usable reference, or one of another venue, embedding mode or model.
+- The committed reference is older than today's judge rule and evidence depth. Record a new one
+  (`eval:harness:l4-record`) before you use L4 as a gate.
+
+Percentiles of L3 and of the harness intervals are computed differently: do not compare a p95 across layers.
 
 <a id="answer-eval"></a>
 ## 5. Answer eval (`python -m rosetta.eval.answers`)
