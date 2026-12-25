@@ -59,6 +59,7 @@ from rosetta import levels, limits
 from rosetta.agent import (
     caller_key,
     chat_compact,
+    goal_orders,
     job_orders,
     live_reads,
     my_tasks,
@@ -4623,8 +4624,9 @@ JOB_WITHIN_S = 45.0
 JOB_WITHIN_MIN_S = 10.0
 
 
-# What an order for a z/OS test system leads to: one call of a connector, several at once, a model that writes tests first, or a text.
-type _Ordered = job_orders.Call | tuple[job_orders.Call, ...] | program_orders.Draft | str
+# What an order for a z/OS test system leads to: one call of a connector or of the worker of the goals, several at once, a model that
+# writes tests first, or a text.
+type _Ordered = job_orders.Call | goal_orders.Order | tuple[job_orders.Call | goal_orders.Order, ...] | program_orders.Draft | str
 
 
 def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], settings: Settings) -> _Ordered | None:
@@ -4642,17 +4644,20 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
         return None
     programs = systems.programs
     if (listed := my_tasks.order(newest.content, permitted, programs, tag or "")) is not None:
-        return listed
-    order: job_orders.Call | program_orders.Draft | str | None = None
+        return (*listed, goal_orders.Order("mine", tag or "", tuple(sorted(groups)))) if settings.goals_url else listed
+    order: job_orders.Call | goal_orders.Order | program_orders.Draft | str | None = None
     allowed, refusal = permitted, program_orders.NOT_OPEN
     if programs:
         allowed = tuple(one for one in permitted if one in programs)
-        order = program_orders.order(newest.content, before, {one: programs[one] for one in allowed}, tag or "")
+        if settings.goals_url:
+            order = goal_orders.order(newest.content, before, allowed, tag or "", groups)
+        if order is None:
+            order = program_orders.order(newest.content, before, {one: programs[one] for one in allowed}, tag or "")
     if order is None:
         allowed, refusal = permitted, job_orders.NOT_OPEN
         found = job_orders.read(newest.content, permitted)
         order = job_orders.prepare(found, before, permitted) if isinstance(found, job_orders.Order) else found
-    if order is None or allowed:
+    if order is None or allowed or isinstance(order, goal_orders.Order):
         return order
     log.info(json_log(owner.request.state.request_id, "tool_permission", outcome="refused", source="zos_jobs",
                       reason="not_from_the_pipe" if tag is None else "not_in_group" if groups else "no_groups", audit_tag=tag))
@@ -4687,9 +4692,10 @@ async def _job_stream(
         text, orders = order, job_orders.offered(order)
         log.info(json_log(request_id, "job_order", outcome="answered"))
     else:
-        kind = "read" if isinstance(order, tuple) else "planning" if order.about_program else "job"
+        kind = "read" if isinstance(order, tuple) else "planning" if isinstance(order, goal_orders.Order) or order.about_program else "job"
         yield format_openai_progress(chat_id, llm_model, step, kind, "started")
-        text, orders = await (_my_tasks(owner, order) if isinstance(order, tuple) else _order_job(owner, order))
+        text, orders = await (_my_tasks(owner, order) if isinstance(order, tuple) else _order_goal(owner, order)
+                              if isinstance(order, goal_orders.Order) else _order_job(owner, order))
         yield format_openai_progress(chat_id, llm_model, step, kind, "done")
     owner.answer_begins()
     owner.stream_terminal = True
@@ -4719,9 +4725,19 @@ async def _draft_tests(
     return program_orders.no_tests(fault)
 
 
-async def _my_tasks(owner: _RequestSpan, calls: tuple[job_orders.Call, ...]) -> tuple[str, list[str]]:
-    replies = await asyncio.gather(*(_ask_connector(owner, call) for call in calls))
-    return my_tasks.answer(list(zip(calls, replies, strict=True)), (), utc_now())
+async def _my_tasks(owner: _RequestSpan, asked: tuple[job_orders.Call | goal_orders.Order, ...]) -> tuple[str, list[str]]:
+    calls = [one for one in asked if isinstance(one, job_orders.Call)]
+    replies, goals = await asyncio.gather(
+        asyncio.gather(*(_ask_connector(owner, call) for call in calls)),
+        asyncio.gather(*(goal_orders.mine(_settings_of(None), one) for one in asked if isinstance(one, goal_orders.Order))))
+    return my_tasks.answer(list(zip(calls, replies, strict=True)), goals[0] if goals else (), utc_now())
+
+
+async def _order_goal(owner: _RequestSpan, order: goal_orders.Order) -> tuple[str, list[str]]:
+    reply = await goal_orders.ask(_settings_of(None), order)
+    log.info(json_log(owner.request.state.request_id, "goal_order", outcome="answered" if reply is not None else "no_answer",
+                      order=order.action, task=((reply or {}).get("task") or {}).get("code") or order.code, audit_tag=order.owner))
+    return goal_orders.answer(order, reply, utc_now())
 
 
 async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> tuple[str, list[str]]:

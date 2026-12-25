@@ -78,15 +78,15 @@ def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], g
     jobs.sort(key=lambda one: one.at, reverse=True)
     parts = ["\n".join(marks)] if marks else []
     if mine:
-        parts += [YOURS, _table(mine, _HEADS)]
+        parts += [YOURS, table(mine, _HEADS)]
     elif not unread:
         parts.append(NONE)
     if jobs:
-        parts += [JOBS, _table(jobs, _HEADS[:-1])]
+        parts += [JOBS, table(jobs, _HEADS[:-1])]
     return "\n\n".join([*parts, *notes, *dict.fromkeys(unread)]), [one.order for one in mine[:OFFERED_MOST]]
 
 
-def _table(rows: Sequence[Mine], heads: Sequence[str]) -> str:
+def table(rows: Sequence[Mine], heads: Sequence[str]) -> str:
     lines = [heads, ["---"] * len(heads)] + [
         [f"{datetime.fromtimestamp(one.at, UTC):%Y-%m-%d %H:%M}", f"{one.what} on {one.system}", one.state, f"`{one.order}`", _as_it_stands(one.about)]
         for one in rows]

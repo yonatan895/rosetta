@@ -1,0 +1,124 @@
+"""Orders about tasks in the chat (docs/agent.md#goals): which message is one, and a goal from the chat through the worker and back."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx2
+import pytest
+from starlette.testclient import TestClient
+
+from rosetta.agent import app as app_mod
+from rosetta.agent import goal_orders, program_orders
+from rosetta.goals.service import create_app
+from rosetta.ports import ChatMessage
+from tests.helpers_goals import GOAL, SECRET, SYSTEMS, WAY, Rig, Script
+from tests.test_chat_api import (  # noqa: F401  (fixtures)
+    _chat_payload,
+    _permit,
+    _post_as,
+    _shown,
+    chat_client,
+    tools,
+    zos,
+)
+
+CODE = "1a2b3c4d"
+OFFER = f"- To agree to exactly this: `agree {CODE}`"
+TOKEN = "t" * 32
+
+
+def order(*what: str) -> goal_orders.Order:
+    action, system, code, text = (*what, "", "", "")[:4]
+    return goal_orders.Order(action, "me", ("ops",), system, code, text)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("message", "found"), [
+    ("New task on SYSA\nCount the keys.\n\nLeave out empty lines.", order("new", "SYSA", "", "Count the keys.\n\nLeave out empty lines.")),
+    ("new task on sysa: count the `keys`", order("new", "SYSA", "", "count the `keys")),
+    ("new task\nCount the keys.", order("new", "SYSA", "", "Count the keys.")),
+    ("new task on SYSB: count", program_orders.NOT_THERE.format(system="SYSB", systems="SYSA")),
+    ("new task on SYSA", goal_orders.NO_GOAL.format(system="SYSA") + "\n\n" + program_orders.FORM),
+    ("new task on the board is mine", None),
+    (f"agree {CODE.upper()}", order("agree", "", CODE)),
+    (f"Agree {CODE} without Blank lines.", order("agree", "", CODE, "Blank lines")),
+    (f"agree {CODE} on SYSA", None),  # a program of the other kind
+    ("Yes, go ahead", None),
+    ("yes", program_orders.SAY_THE_CODE.format(line=f"agree {CODE}")),
+    (f"answer task {CODE}: yes, it has 'one'.\nAnd two.", order("answer", "", CODE, "yes, it has 'one'.\nAnd two.")),
+    (f"what is the status of task {CODE} on SYSA?", None),
+    (f"status of task {CODE} on SYSA", order("result", "", CODE)),
+    (f"please stop my task {CODE}.", order("stop", "", CODE)),
+    (f"delete task {CODE}", order("delete", "", CODE)),
+    ("tasks on SYSA", order("list", "SYSA")),
+    ("tasks on SYSB", None),
+    (f"stop task {CODE}\nand tell me why it failed", goal_orders.NOT_ALONE.format(example=f"stop task {CODE}")),
+])
+def test_what_a_message_orders(message: str, found: object) -> None:
+    before = [ChatMessage(role="assistant", content=OFFER)]
+    assert goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) == found
+
+
+def test_who_may_order_nowhere_can_only_ask_about_a_task(tmp_path: Path) -> None:
+    def said(message: str, owner: str = "me") -> object:
+        return goal_orders.order(message, [], [], owner, {"ops"})
+    assert said("new task on SYSA: count") == program_orders.NOT_OPEN and said("new task: count") is None
+    assert said(f"stop task {CODE}") == order("stop", "", CODE), "the worker knows whose task it is"
+    assert said(f"stop task {CODE}", owner="") == program_orders.NOT_OPEN, "but not without the user's tag"
+
+
+@pytest.fixture
+def rig(tools, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Rig]:  # noqa: F811
+    made: list[Rig] = []
+
+    @asynccontextmanager
+    async def working():  # type: ignore[no-untyped-def]
+        made.append(Rig(tmp_path, Script(*WAY)))  # its log is of the thread that works
+        yield made[0].worker
+
+    for name, value in {"zos_systems": json.dumps(SYSTEMS), "goals_url": "http://goals", "goals_token": TOKEN}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    _permit(monkeypatch, zos="ops")
+    with TestClient(create_app(working, TOKEN)) as service:
+        def forward(request: httpx2.Request) -> httpx2.Response:
+            reply = service.post(request.url.path, content=request.content, headers=dict(request.headers))
+            return httpx2.Response(reply.status_code, content=reply.content)
+        monkeypatch.setattr(goal_orders, "client", lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(forward)))
+        yield made[0]
+
+
+def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools, rig: Rig) -> None:  # noqa: F811
+    history: list[dict[str, str]] = []
+
+    def say(message: str, groups: tuple[str, ...] = ("ops",)) -> tuple[str, list[str]]:
+        response, prompts = _post_as(tools, list(groups), _chat_payload(message, history=history))
+        assert prompts == []
+        text, final = _shown(response, True)
+        assert final["job"] is True and final["citations"] == []
+        history.extend([{"role": "user", "content": message}, {"role": "assistant", "content": text}])
+        return text, final.get("orders", [])
+
+    def until(state: str) -> tuple[str, list[str]]:
+        for _ in range(400):
+            if state in (found := say(f"status of task {code}"))[0]:
+                return found
+            time.sleep(0.01)
+        raise AssertionError(found[0])
+
+    orders = say(f"new task on SYSA\n{GOAL}")[1]
+    code = orders[0].split()[-1]
+    assert orders == [f"result of task {code}", f"stop task {code}"]
+    text, orders = until("waits for your yes")
+    assert text.startswith("[z/OS observation] SYSA:tasks: read from z/OS") and SECRET in text and "> I propose this." in text
+    assert orders[0].startswith("agree ") and orders[1:] == [f"stop task {code}"] and not rig.stand.started()
+    assert say("yes")[0] == program_orders.SAY_THE_CODE.format(line=orders[0])
+    assert say("status of my tasks")[1] == [f"result of task {code}"]
+    say(orders[0])
+    text, orders = until("passed all agreed tests")
+    assert "```awk\nNF {" in text and "```sh\necho REPORT KEYS" in text and orders == []
+    assert f"`result of task {code}`" in say("tasks on SYSA")[0] and len(rig.stand.started()) == 8
+    assert "stopped on request" in say(f"stop task {code}", groups=("others",))[0], "whatever groups its owner has now"

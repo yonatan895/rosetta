@@ -53,7 +53,7 @@ _WORDS: Final[Mapping[Action, str]] = {
     "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
-_YES: Final = re.compile(r"(?:YES|I AGREE|AGREED?|OK|OKAY|GO(?: AHEAD)?|START(?: IT)?|DO IT)")
+YES: Final = re.compile(r"(?:YES|I AGREE|AGREED?|OK|OKAY|GO(?: AHEAD)?|START(?: IT)?|DO IT)")
 _OFFERED: Final = re.compile(rf"write: `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
 
 # proposed 2026-12-24, as every text below
@@ -89,7 +89,7 @@ DRAFTED: Final = (
 )
 NOT_REACHED: Final = "The connector of {system} could not be reached or did not take this, so nothing was done. Send it again."
 NO_ANSWER: Final = "The connector of {system} was lost after it had this. It may have been done. Send it again: nothing is done twice."
-_FORM: Final = job_orders.fenced(("tests:", *proposal.EXAMPLE))
+FORM: Final = job_orders.fenced(("tests:", *proposal.EXAMPLE))
 
 
 @dataclass(frozen=True)
@@ -150,7 +150,7 @@ def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order
     orders = [one for line in said if (one := _read_line(line)) is not None]
     if len(said) == 1 and orders:
         return orders[0]
-    if len(said) == 1 and _YES.fullmatch(said[0]):
+    if len(said) == 1 and YES.fullmatch(said[0]):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
         offered = _OFFERED.search(last)
         return SAY_THE_CODE.format(line=offered[1]) if offered else None
@@ -186,7 +186,7 @@ def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Dra
     try:
         request, tests = proposal.read(found.text)
         if not request:
-            return "\n\n".join([NO_REQUEST.format(line=found.written(system)), _FORM])
+            return "\n\n".join([NO_REQUEST.format(line=found.written(system)), FORM])
         check_request(request)
     except NotUsable as fault:
         return NOT_PROPOSED.format(fault=fault)
@@ -197,7 +197,7 @@ def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Dra
 
 def no_tests(fault: Exception | None) -> str:
     """The answer where the model wrote none that can be used. The text of `NoProgram` speaks to the model."""
-    return "\n\n".join([NO_TESTS.format(fault=NO_BLOCK if isinstance(fault, NoProgram) else fault), _FORM])
+    return "\n\n".join([NO_TESTS.format(fault=NO_BLOCK if isinstance(fault, NoProgram) else fault), FORM])
 
 
 def sentences(reply: Mapping[str, Any]) -> str:
@@ -215,7 +215,10 @@ def answer(call: job_orders.Call, reply: Mapping[str, Any]) -> str:
         parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what="programs", at=at))
     if call.ordered and any(kind == "form" for kind, _ in given):
         parts.append(call.ordered)
-    for kind, lines in given:
-        shown = [neutralize_observation_lines(line) for line in lines]
-        parts.append("\n\n".join(shown) if kind == "say" else job_orders.fenced(shown, "text" if kind in ("form", "data") else kind))
+    parts += [block(kind, [neutralize_observation_lines(line) for line in lines]) for kind, lines in given]
     return "\n\n".join(parts)
+
+
+def block(kind: str, lines: Sequence[str]) -> str:
+    """Our sentences ("say") as they are; everything else in a code block: a form, data, or a text in the language that `kind` names."""
+    return "\n\n".join(lines) if kind == "say" else job_orders.fenced(lines, "text" if kind in ("form", "data") else kind)
