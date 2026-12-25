@@ -6,6 +6,7 @@ it does not fit, and authorises nothing."""
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 from dataclasses import replace
@@ -25,7 +26,7 @@ from rosetta.agent import (
 )
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import EarlierRead, answer_reads, parse_line
-from rosetta.agent.gitlab_tool import GitLabObservation
+from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
 from rosetta.agent.live_state import ZosDatasetList, ZosListing, ZosObservation
 from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.splunk_tool import SplunkObservation
@@ -53,6 +54,9 @@ _SCHEMAS = {name: {"type": "object", "additionalProperties": False, "required": 
                    "properties": {"project": {"type": "string"}, "file_path": {"type": "string"},
                                   "ref": {"type": "string"}, "job_id": {"type": "integer", "minimum": 1}}}
             for name in gitlab_tool.TOOLS}
+
+
+_listing_on = functools.cache(lambda: _settings(**_ON))
 
 
 def _parse(line: str) -> EarlierRead | None:
@@ -153,16 +157,17 @@ def test_every_line_a_writer_emits_parses_back_to_exactly_its_reads_fields():
         if isinstance(obs, ZosObservation | SplunkObservation) or obs.has_content:  # type: ignore[union-attr]
             line = obs.ledger_line(omitted)  # type: ignore[union-attr]
             assert _parse(line) == _fields(obs, omitted), line
-    # The same lines numbered under the ledger's header, in call order, among the searches and
-    # the stop sentence the list never takes; a GitLab read without text names no target.
+    # The same lines numbered under the ledger's header, in call order, among the searches, a GitLab
+    # list and the stop sentence the list never takes; a GitLab read without text names no target.
     calls = [obs for obs, _ in made]
     cuts = [omitted for obs, omitted in made if obs.has_content]  # type: ignore[attr-defined]
     for start in range(0, len(calls), 12):
         chunk = calls[start:start + 12]
         chunk_cuts = tuple(c for obs, c in made[start:start + 12] if obs.has_content)  # type: ignore[attr-defined]
         searched = [*chunk[:2], answer_tools.ManualsSearch(2, "complete", 5, 2),
-                    answer_tools.ManualsSearch(2, "unavailable"), *chunk[2:]]
-        text = _ledger(*searched, stop="source_call_limit", omitted=chunk_cuts)
+                    answer_tools.ManualsSearch(2, "unavailable"), *chunk[2:],
+                    GitLabRows("search_code", 'project=grp/proj text="A"', "complete", None, _AT, "{}", 2, rows=1)]
+        text = _ledger(*searched, stop="source_call_limit", omitted=(*chunk_cuts, 0))
         want = [_fields(obs, c) for obs, c in made[start:start + 12]
                 if not (isinstance(obs, GitLabObservation) and not obs.has_content)]
         assert _answer(text + "\n\nThe answer.") == want
@@ -341,7 +346,7 @@ def test_mutated_writer_lines_never_raise_and_list_only_what_they_show(data):
     assert read is None or answer_tools._neutralize(read.line()) == read.line()
     text = f"{answer_tools.LEDGER_HEADER}\n1. {line}\n\nAnswer."
     assert isinstance(_answer(text), list)
-    _listed([ChatMessage(role="assistant", content=text)], _settings(**_ON))
+    _listed([ChatMessage(role="assistant", content=text)], _listing_on())
 
 
 def test_the_entry_point_never_raises_and_says_only_the_errors_type(monkeypatch, caplog):

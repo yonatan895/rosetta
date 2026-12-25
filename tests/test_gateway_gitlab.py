@@ -1782,17 +1782,23 @@ def _tools(app: object, headers: dict[str, str]) -> dict[str, dict[str, object]]
 
 
 @pytest.mark.parametrize("mode", ["bearer", "oidc"])
-def test_the_agent_caller_is_served_two_reads_with_exact_arguments_beside_either_mode(
+def test_the_agent_caller_is_served_six_tools_with_exact_arguments_beside_either_mode(
     tmp_path: Path, mode: str, caplog: pytest.LogCaptureFixture,
 ):
-    """Kills: the agent offered the team's tools (a search or a listing), read_job_log's tail
-    left to the model, or the agent's secret replacing the caller mode."""
+    """Kills: the agent offered another of the team's tools (issues, merge requests, diffs, notes, commits),
+    read_job_log's tail or a list of a whole tree left to the model, or the agent's secret replacing the
+    caller mode."""
     fake = FakeGitLab()
     gateway = _agent_gateway(tmp_path, fake, mode)
     listed = _tools(gateway.app, _agent_headers())
-    assert list(listed) == ["read_file", "read_job_log"]
-    assert set(listed["read_job_log"]["properties"]) == {"project", "job_id"}  # type: ignore[arg-type]
-    assert set(listed["read_file"]["properties"]) == {"project", "file_path", "ref"}  # type: ignore[arg-type]
+    assert {name: set(schema["properties"]) for name, schema in listed.items()} == {  # type: ignore[call-overload]
+        "read_file": {"project", "file_path", "ref"},
+        "read_job_log": {"project", "job_id"},
+        "search_code": {"project", "query", "ref", "start"},
+        "list_repository_tree": {"project", "path", "ref", "start"},
+        "list_pipelines": {"project", "ref", "status", "start"},
+        "list_pipeline_jobs": {"project", "pipeline_id", "start"},
+    }
     team = {"Authorization": f"Bearer {BEARER if mode == 'bearer' else _user_token()}"}
     assert len(_tools(gateway.app, team)) == 15
     caplog.set_level(logging.INFO)
@@ -1802,10 +1808,11 @@ def test_the_agent_caller_is_served_two_reads_with_exact_arguments_beside_either
     assert (line["sub"], line["sub_hash"], line["decision"]) == (
         "service:rag-agent", common.tag_hash(TAG), "ok")
     refused = _post(gateway.app, [_call("read_job_log", project="team/app", job_id=41, tail_bytes=1024),
-                                  _call("search_code", project="team/app", query="x")], _agent_headers())
-    assert _error(refused[0].json()["result"])["code"] == "invalid_arguments"
-    assert refused[1].json()["error"]["message"] == "unknown tool"
-    assert fake.paths().count("/api/v4/projects/7/jobs/41/trace") == 1
+                                  _call("list_repository_tree", project="team/app", recursive=True),
+                                  _call("list_issues", project="team/app")], _agent_headers())
+    assert [_error(reply.json()["result"])["code"] for reply in refused[:2]] == ["invalid_arguments"] * 2
+    assert refused[2].json()["error"]["message"] == "unknown tool"
+    assert [path for path in fake.paths() if "/projects/7/" in path] == ["/api/v4/projects/7/jobs/41/trace"]
 
 
 def test_the_agent_never_reads_untagged_and_its_secret_is_its_own(tmp_path: Path):

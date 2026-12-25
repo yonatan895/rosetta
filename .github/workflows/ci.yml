@@ -83,11 +83,11 @@ jobs:
   unit:
     needs: select
     if: contains(fromJSON(needs.select.outputs.lanes), 'unit_tests')
-    name: unit (${{ matrix.shard }}/8)
+    name: unit (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     env:
       TASK_CONTRACTS_REQUIRE_RUNNER: "1"
     runs-on: ubuntu-26.04
@@ -129,9 +129,9 @@ jobs:
         run: python scripts/agent_doctor.py --python "$(command -v python)"
       - name: Run unit shard
         run: >-
-          python scripts/ci_evidence.py --lane unit_tests --job-name 'unit (${{ matrix.shard }}/8)'
+          python scripts/ci_evidence.py --lane unit_tests --job-name 'unit (${{ matrix.shard }}/4)'
           --output "$RUNNER_TEMP/evidence-unit-${{ matrix.shard }}" --junit "$RUNNER_TEMP/unit-${{ matrix.shard }}.xml"
-          --unit-shard=${{ matrix.shard }} --unit-shards=8 --unit-durations tests/unit-durations.json --unit-processes 4
+          --unit-shard=${{ matrix.shard }} --unit-shards=4 --unit-durations tests/unit-durations.json --unit-processes 4
       # The tests may not cost more than tests/suite-ceiling.json allows, and no shard may hold many new slow ones.
       - name: Check the suite ceiling
         if: ${{ !cancelled() }}
@@ -194,7 +194,7 @@ jobs:
     timeout-minutes: 2
     permissions: {}
     steps:
-      - name: Require all eight unit shards and the process models
+      - name: Require every unit shard and the process models
         env:
           SELECT_RESULT: ${{ needs.select.result }}
           UNIT_REQUIRED: ${{ contains(fromJSON(needs.select.outputs.lanes || '[]'), 'unit_tests') }}
@@ -411,10 +411,10 @@ jobs:
           if-no-files-found: error
 
   # Follows ubuntu-latest (every other job pins ubuntu-26.04) so an image move shows up first.
-  # Non-blocking: `runner-canary` must never be a required check.
+  # Non-blocking: `runner-canary` must never be a required check. The nightly run is enough to see a move.
   runner-canary:
     needs: select
-    if: contains(fromJSON(needs.select.outputs.lanes), 'unit_tests')
+    if: github.event_name != 'pull_request' && contains(fromJSON(needs.select.outputs.lanes), 'unit_tests')
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 15

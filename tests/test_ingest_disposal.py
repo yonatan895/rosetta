@@ -1176,21 +1176,6 @@ def test_a_build_an_alias_names_after_the_plan_keeps_its_collections(tmp_path, c
 # --- the real entry point ---------------------------------------------------------
 
 
-def _module(tmp_path, *argv):
-    """Under -m the module is __main__: a refusal raised by code that imported a second copy
-    of it must still reach the handlers."""
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[1]
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("QDRANT_", "INGEST_"))}
-    env.update(PYTHONPATH=str(root / "src"), QDRANT_COLLECTION=ALIAS, QDRANT_URL="http://127.0.0.1:9")
-    return subprocess.run([sys.executable, "-m", "rosetta.ingest.generations", *argv], cwd=tmp_path, env=env,
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
-
-
 @pytest.mark.parametrize(("argv", "code"), [
     (("dispose", "--build-id", G1, "--execute", "--plan-digest", "0" * 64, "--readers-stopped", STOPPED),
      "E_RECOVERY_REF_REQUIRED"),
@@ -1206,16 +1191,35 @@ def _module(tmp_path, *argv):
     (("dispose-unpublished", "--collection", f"{ALIAS}__gen{'0a' * 14}", "--execute"), "E_PLAN_DIGEST"),
     (("list", "--keep", "0"), "E_KEEP_FLOOR"),
 ])
-def test_the_module_run_with_dash_m_reports_each_refusal_with_its_own_code_and_exit_4(tmp_path, argv, code):
-    path = progress(tmp_path)
-    full = list(argv)
+def test_each_refusal_has_its_own_code_and_exit_4_before_anything_is_read(tmp_path, capsys, argv, code):
+    store = Store()
+    store.unreachable = {0}
     if argv[0] != "list":
-        full[1:1] = ["--progress", str(path)]
-    result = _module(tmp_path, *full)
+        argv = (argv[0], "--progress", str(progress(tmp_path)), *argv[1:])
+    rc, lines = drun(store, tmp_path, *argv)
+    assert rc == gen.EXIT_REFUSED and lines == []
+    assert capsys.readouterr().err.startswith(f"FAIL: {code}:")
+
+
+def test_a_refusal_raised_in_another_module_keeps_its_code_and_exit_4_under_dash_m(tmp_path):
+    """Under -m the module is __main__: a refusal raised by code that imported a second copy
+    of it must still reach the handlers."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("QDRANT_", "INGEST_"))}
+    env.update(PYTHONPATH=str(root / "src"), QDRANT_COLLECTION=ALIAS, QDRANT_URL="http://127.0.0.1:9")
+    result = subprocess.run(
+        [sys.executable, "-m", "rosetta.ingest.generations", "dispose", "--progress", str(progress(tmp_path)),
+         "--build-id", G1, "--plan-digest", "xyz"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
     assert result.returncode == gen.EXIT_REFUSED, result.stderr
     # One refusal; a library may print warnings before or after it.
     refusals = [line for line in result.stderr.splitlines() if line.startswith("FAIL: ")]
-    assert len(refusals) == 1 and refusals[0].startswith(f"FAIL: {code}:"), result.stderr
+    assert len(refusals) == 1 and refusals[0].startswith("FAIL: E_PLAN_DIGEST:"), result.stderr
     assert "E_QDRANT_UNREADABLE" not in result.stderr
 
 

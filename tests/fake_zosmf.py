@@ -142,8 +142,8 @@ class Zosmf:
     """The server. `faults` names what goes wrong; the lists hold what reached it."""
 
     def __init__(self, style: str = "book", *, password: str = PASSWORD, logon: tuple[int, int, int] | None = None,
-                 faults: set[str] | None = None) -> None:
-        self.style, self.password, self.faults = style, password, set(faults or ())
+                 faults: set[str] | None = None, slow_s: float = 0.3) -> None:
+        self.style, self.password, self.faults, self.slow_s = style, password, set(faults or ()), slow_s
         self.logon = logon  # (status, returnCode, reasonCode) of every logon, whatever its password
         self.sets, self.jobs = world()
         self.logons = 0
@@ -160,6 +160,7 @@ class Zosmf:
         self.waiting: list[Job] = []
         self.breaks = (0, "")  # (number of a request, before | half | after): its answer does not come, comes by half, does not come though the work is done
         self.instead: dict[str, tuple[bool, int, object]] = {}  # by method and service: whether the work is done, and what is answered instead
+        self.go = threading.Event()  # what the fault "held" waits for
         self.lock = threading.Lock()
 
     def start(self, tls: ssl.SSLContext) -> int:
@@ -298,7 +299,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return None
         if "logon_slow" in z.faults:
-            time.sleep(1.0)
+            time.sleep(z.slow_s)
         if z.logon or not good:
             status, code, reason = z.logon or (401, 8, 1)  # BOOK: 8/1 password or permission, 8/12 expired, 8/28 revoked
             return self._json(status, {"returnCode": code, "reasonCode": reason, "message": "Login failed for READER."},
@@ -328,7 +329,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return None
         if "slow" in z.faults:
-            time.sleep(1.0)
+            time.sleep(z.slow_s)
+        if "held" in z.faults:
+            z.go.wait(10)
         if "moved" in z.faults:
             return self._send(302, Location=f"https://localhost:{self.server.server_port}/zosmf/elsewhere")
         if "bare_404" in z.faults:  # SEEN: what the web server under z/OSMF says of a service that is not there
