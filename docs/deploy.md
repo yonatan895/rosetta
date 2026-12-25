@@ -2703,8 +2703,8 @@ them, or a limit ends the work. What users write and read is in [the agent's con
    Its profile is the only fence: [what to check](adr/0028-coding-loop.md#what-rests-on-the-sites-profile-alone).
 3. **Choose where their data sets go.** Without `prefix` that is the jobs' prefix and `.RUNS`, which needs no further right. A path of its own, with create, read,
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
-4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
-   line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
+4. **Write `//*MAIN SYSTEM=SYST,FAILURE=CANCEL` behind the JOB statement in `job_card`,** with the name in `sysname`. A job that comes to another system starts no program. No program may run
+   twice, and JES3 starts a job without `FAILURE=CANCEL` again after a system failure. JES2 does not go by the line: name the system [on the JOB statement](../src/rosetta/zos_jobs/templates/job-statement.example) and choose a job class that is not restarted.
    With `results: spool` it must say `MSGLEVEL=(1,1)`, or the deployment refuses it: the return codes are read from the job's log.
    With `jcl` in `languages` let it say `TIME` too: the steps of such a program have no limit of their own.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.

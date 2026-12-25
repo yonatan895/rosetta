@@ -88,7 +88,7 @@ JOBS = _BEFORE + "    jobs:\n" + _BLOCK.replace("    #  ", "     ")
     ("job_prefix: DEMO ", "job_prefix: LONGER ", "job_prefix", "must be the first one to four characters of a job name"),
     ("MACLIB, ", "MACLIB(X), ", "macro_libraries", "connectors.test.jobs.macro_libraries must hold data set names"),
     ("results: data_sets", "results: tape", "results", "connectors.test.jobs.results must be one of: data_sets, spool"),
-    ("        // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
+    ("        // MSGLEVEL=(1,1),TIME=(1,0)", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
     ("[SYST]", "[SYST, SYSU]", "enabled: true", "must set system: this entry speaks for several, and jobs run on one of them"),
     ("enabled: true", "enabled: true\n      system: SYSA", "system: SYSA", "jobs.system must be one of the systems of this entry"),
 ], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "results", "job-card", "which-system", "another-system"])
@@ -106,9 +106,9 @@ def _refused_at(folder, text, block, old, new, at, says):
     assert str(refused.value).startswith(f"systems.yaml line {line}: ") and says in str(refused.value)
 
 
-# The programs block in it switched on too, with the line that its JOB statement then needs.
+# The programs block in it switched on too.
 PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("      #   ", "        ").replace(
-    "SYSTEM=SYST\n", "SYSTEM=SYST\n        //*MAIN FAILURE=CANCEL\n").replace("\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
+    "\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
 
 
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
@@ -173,7 +173,7 @@ def test_a_mistake_in_the_description_of_a_language_is_told_with_its_line_and_wh
 
 
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
-    ("//*MAIN FAILURE=CANCEL", "//*MAIN CLASS=X", "//*MAIN", "jobs.job_card: job statement, line 3: "),
+    ("SYSTEM=SYST,FAILURE=CANCEL", "SYSTEM=SYST", "//*MAIN", "jobs.job_card: job statement, line 3: "),
     ("max_sessions: 2", "max_sessions: 1", "enabled: true", "needs ftp.max_sessions of 2 or more, or none"),
     ("key_secret: zos-programs-key", "key_secret: zos-user-prod", "", "is the Secret of connectors.prod.user_secret"),
 ], ids=["may-run-twice", "one-session", "a-users-secret"])
@@ -371,9 +371,15 @@ def test_the_paths_that_java_needs_reach_the_service_and_are_shown_to_the_operat
 
 
 def test_an_operator_whose_programs_could_come_to_any_system_is_told(tmp_path):
-    for text, told in ((PROGRAMS, False), (PROGRAMS.replace(",SYSTEM=SYST", ""), True), (JOBS.replace(",SYSTEM=SYST", ""), False)):
-        notes = [line for line in systems_file.describe(_selected(tmp_path, text)) if "NOTE: job_card names no system. If another one than SYST can" in line]
-        assert bool(notes) is told
+    another = "NOTE: SYSTEM= in job_card says {}, and these jobs are for {}. If that is not the same system, they run on the wrong one"
+    for text, told in ((PROGRAMS, []), (PROGRAMS.replace("SYSTEM=SYST,", ""), ["NOTE: job_card names no system. If another one than SYST can"]),
+                       (JOBS, []), (JOBS.replace("SYSTEM=SYST,", ""), []),
+                       # A block copied from the next system, and a name for the users that is not the system's own.
+                       (JOBS.replace("SYSTEM=SYST,", "SYSTEM=SYSA,"), [another.format("SYSA", "SYST")]),
+                       (PROGRAMS.replace("sysname: SYST ", "sysname: TST1 "), [another.format("SYST", "TST1")]),
+                       (PROGRAMS.replace("sysname: SYST ", "sysname: TST1 ").replace("SYSTEM=SYST,", "SYSTEM=(TST1,TST2),"), [])):
+        notes = [line.strip() for line in systems_file.describe(_selected(tmp_path, text)) if " job_card " in line]
+        assert len(notes) == len(told) and all(note.startswith(start) for note, start in zip(notes, told, strict=True))
 
 
 @pytest.mark.parametrize(("text", "over", "says"), [

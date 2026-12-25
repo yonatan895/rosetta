@@ -40,13 +40,14 @@ connectors:
     #   prefix: DEMO.WORK               # the service writes here and nowhere else
     #   volume: WORK01
     #   job_prefix: DEMO                # one to four characters; the rest of a job's name differs from job to job
-    #   job_card: |                     # your JOB statement (src/rosetta/zos_jobs/templates/job-statement.example)
+    #   job_card: |                     # your JOB statement; for JES2 with SYSTEM= on it (src/rosetta/zos_jobs/templates/job-statement.example)
     #     //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X,
-    #     // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST
+    #     // MSGLEVEL=(1,1),TIME=(1,0)
+    #     //*MAIN SYSTEM=SYST,FAILURE=CANCEL
     #   macro_libraries: [SYS1.MACLIB, SYS1.MODGEN]
     #   volume_hints: {SHR001: shared with SYSA}
     #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
-    #   #   enabled: true               # job_card then needs the line //*MAIN FAILURE=CANCEL
+    #   #   enabled: true               # job_card then needs FAILURE=CANCEL on //*MAIN
     #   #   languages: [rexx]           # in which they may be written: rexx, clist, hlasm, cobol, java, and with results: spool also jcl
     #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
     #   #   sysname: SYST               # the system's own name, as D SYMBOLS shows it in &SYSNAME.: on another one a job starts no program
