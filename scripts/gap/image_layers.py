@@ -121,10 +121,6 @@ class ImagePlan:
     def config_digest(self) -> str:
         return _sha256(self.config_raw)
 
-    def member_names(self) -> frozenset[str]:
-        digests = {self.manifest_digest, self.config_digest, *self.layers}
-        return frozenset({"oci-layout", "index.json", *("blobs/sha256/" + d[7:] for d in digests)})
-
 
 def _sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
