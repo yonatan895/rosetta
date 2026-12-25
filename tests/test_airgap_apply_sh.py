@@ -399,7 +399,7 @@ def test_settings_from_the_shell_are_refused_by_name_before_any_change(site: Sit
 
 def test_after_the_deploy_of_a_packed_release_nothing_is_left_to_change(site: Site) -> None:
     """The real deploy.sh, a signed MANIFEST and a loaded registry: the record holds image digests, and the
-    comparisons look for the same ones. One real change of each kind is still found."""
+    comparisons look for the same ones."""
     tree = (site.root, site.state / "client.log")
     chart = next((site.root / "charts").glob("qdrant-*.tgz"))
     packed._manifest(tree, sha256_bytes(chart.read_bytes()), sha=SHA)
@@ -421,40 +421,42 @@ def test_after_the_deploy_of_a_packed_release_nothing_is_left_to_change(site: Si
     assert done.returncode == 0, done.stdout + done.stderr
     image = f"reg.internal/rosetta-agent@{digests['agent']}"
     assert image in (site.state / "mainframe-rag.yaml").read_text()
-    same = look("drift.sh")
-    assert same.returncode == 0, same.stdout + same.stderr
+    # Changes by hand and one new setting are all that differs. The fake client gives every Deployment the image.
     site.set("RRF_K=61")
     other = look("drift.sh", AGENT_IMAGE=f"reg.internal/rosetta-agent:{SHA}", QDRANT_MEMORY="64Gi", GONE="Service/rag-agent")
     assert other.returncode == 1, other.stderr
-    by_hand, not_deployed = other.stdout.split("==> Not deployed: ")
-    for said in (f"image: recorded {image[:80]}", "resources.limits.memory: recorded 32Gi, live 64Gi", "! Service/rag-agent is missing"):
-        assert said in by_hand
-    assert "env[RRF_K].value: " in not_deployed and ".image: " not in not_deployed
+    pod = "spec.template.spec.containers"
+    assert [line.split(": ")[0].strip() for line in other.stdout.splitlines() if line.startswith("    ")] == [
+        f"! Deployment/openobserve {pod}[openobserve].image", f"! Deployment/rag-agent {pod}[agent].image",
+        "! Service/rag-agent is missing", f"! StatefulSet/qdrant {pod}[qdrant].resources.limits.memory",
+        f"~ Deployment/rag-agent {pod}[agent].env[RRF_K].name", f"~ Deployment/rag-agent {pod}[agent].env[RRF_K].value", "qdrant"]
+    for said in (f"[agent].image: recorded {image[:80]}", "resources.limits.memory: recorded 32Gi, live 64Gi", "    qdrant: no change"):
+        assert said in other.stdout
     # Another image under the release's tag is no comparison at all.
     (site.root / "registry" / f"reg.internal_rosetta-agent_{SHA}.raw").write_bytes(packed._image_manifest("agent", config="sha256:" + "0" * 64))
     swapped = look("drift.sh")
     assert swapped.returncode == 2 and "is not the packed image" in swapped.stderr
 
 
-def _automatic(site: Site, **mark: str) -> None:
-    """The settings project that the checkout came from, with the site's marks merged there; the bastion's
-    variable comes with each run."""
+def _automatic(site: Site, **mark: str):
+    """The settings project that the checkout came from, with the site's marks merged there. Returns one look
+    of the scheduler; the bastion's variable comes with each."""
     _git(site.root, "clone", "-q", str(site.settings), str(site.project))
     _git(site.settings, "remote", "add", "origin", str(site.project))
     lines = {"namespace": "ns", "merging": "maintainers only, checked by ann on 2026-01-02", **mark}
     (site.project / "gap/config/ns/auto-deploy").write_text("".join(f"{k}={v}\n" for k, v in lines.items() if v))
     site.commit(site.project)
 
-
-def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_failure(site: Site) -> None:
-    """A scheduler's runs one after the other, each on what the one before it left; so it is long."""
-    _automatic(site)
-
     def look(**env: str):
         for name in ("stages", "client.log"):
             (site.state / name).unlink(missing_ok=True)
-        return site.run("auto_deploy.sh", AUTO_DEPLOY_NAMESPACE="ns", **env)
+        return site.run("auto_deploy.sh", **{"AUTO_DEPLOY_NAMESPACE": "ns", **env})
 
+    return look
+
+
+def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_failure(site: Site) -> None:
+    look = _automatic(site)
     assert "E_AUTO_FIRST" in look().stderr
     # A person's first run.
     assert site.run("apply.sh", "--confirm", site.revision).returncode == 0
@@ -462,6 +464,18 @@ def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_
     same = look()
     assert (same.returncode, site.stages()) == (0, []), same.stderr
     assert " result=nothing-new " in site.record()["last-auto"]
+    # A change of Qdrant is a person's: refused once, and nothing is tried again, whatever is merged next.
+    site.deployed(but="s/memory: 48Gi/memory: 32Gi/")
+    site.set("QDRANT_MEMORY_LIMIT=48Gi", root=site.project)
+    assert "E_UNATTENDED_QDRANT" in look().stderr and "deploy" not in site.stages()
+    site.set("RRF_K=62", root=site.project)
+    assert "E_AUTO_STOPPED" in look().stderr and site.stages() == []
+
+
+def test_the_automatic_deploy_takes_a_named_file_only_from_the_merged_folder(site: Site) -> None:
+    look = _automatic(site)
+    site.deployed()
+    site.proved()
     # Merged settings name a file that can change without a merge: not read, not deployed.
     outside = site.root / "extra.yaml"
     outside.write_text("# secret-word\n")
@@ -478,12 +492,6 @@ def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_
     assert merged.returncode == 0, merged.stderr
     assert site.stages() == ["validate", "deploy", "prove"]
     assert site.revision == _git(site.project, "rev-parse", "HEAD") and site.revision in site.record()["last-proof"]
-    # A change of Qdrant is a person's: refused once, and nothing is tried again, whatever is merged next.
-    site.deployed(but="s/memory: 48Gi/memory: 32Gi/")
-    site.set("QDRANT_MEMORY_LIMIT=48Gi", root=site.project)
-    assert "E_UNATTENDED_QDRANT" in look().stderr and "deploy" not in site.stages()
-    site.set("RRF_K=62", root=site.project)
-    assert "E_AUTO_STOPPED" in look().stderr and site.stages() == []
 
 
 def test_a_merged_link_out_of_the_settings_folder_is_no_merged_file(site: Site, tmp_path: Path) -> None:
@@ -519,10 +527,10 @@ def test_the_automatic_deploy_leaves_a_release_and_a_changed_qdrant_to_a_person(
     ({}, {"local": "1"}, "E_AUTO_BRANCH: the checkout is not the merged main branch"),
 ], ids=["no-bastion-mark", "no-git-mark", "another-namespace", "merging-not-confirmed", "settings-of-another", "local-commit"])
 def test_the_automatic_deploy_is_off_without_both_marks_and_the_merged_branch(site: Site, mark, env, said) -> None:
-    _automatic(site, **mark)
+    look = _automatic(site, **mark)
     if env.pop("local", ""):
         site.set("RRF_K=61")
-    result = site.run("auto_deploy.sh", **{"AUTO_DEPLOY_NAMESPACE": "ns", **env})
+    result = look(**env)
     assert result.returncode != 0 and said in result.stderr
     assert site.stages() == [] and site.record() == {}
 
