@@ -4131,6 +4131,8 @@ def _require_embed_legs(
     anchor and split paths; not an image turn's reads), checked
     as the embedder checks its leg, with the 422, record and log line of the buffered route."""
     settings = local.deps.settings
+    if settings.embed_max_input_chars <= 0:
+        return
     prefix = settings.dense_query_prefix
     source = AnswerCoreInput(
         query=local.turn.query, messages=local.turn.messages, splunk_context=splunk_context,
