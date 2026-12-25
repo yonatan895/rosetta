@@ -21,10 +21,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from rosetta.agent.answer_core import AnswerCoreDeps
-from rosetta.agent.answer_tools import Observation, run_tool_research
-from rosetta.agent.live_state import ZosListing, ZosObservation
+from rosetta.agent.answer_tools import run_tool_research
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.source_result import SourceRead
-from rosetta.agent.tool_guidance import DATASET_TOOLS
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult
 from rosetta.retrieve.query import SearchHit
@@ -58,7 +58,7 @@ async def first_read(question: Mapping[str, Any], settings: Settings, model: Any
 
     async def read(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         until.first = until.first or asked.shown
-        kind = ZosListing if asked.tool == "member_list" else ZosObservation
+        kind = cast(type[ZosObservation], TOOLS[asked.tool].kind)
         return kind(target=asked.key, outcome="complete", code=None, acquired_at="2026-01-01T00:00:00Z", body="NOTED\n")
 
     async def search(*args: Any, **options: Any) -> Any:

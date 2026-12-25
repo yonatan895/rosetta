@@ -313,7 +313,7 @@ def _seen(text: str, args: dict[str, Any], monkeypatch: Any, **over: Any) -> liv
         answer_tools.Action("tool", tool="dataset_lines", args={"dataset": LISTING, **args}), ("dataset_lines",))
     assert not isinstance(asked, str), asked
     bridge_client = _Bridge(text, **over)
-    seen = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), bridge_client, "req-1", asked, "tag", step=1)
+    seen = live_state.read_named(_settings(tool_research_tools="dataset_lines"), bridge_client, "req-1", live_state.ZosLines, asked, "tag", step=1)
     assert bridge_client.asked == [{"dataset": LISTING, **args}]
     return seen
 
@@ -379,7 +379,7 @@ async def test_a_cut_read_is_followed_by_a_search_and_each_counts_as_one_zos_rea
     cut = live_state.ZosObservation(target=LISTING, outcome="truncated", code="byte_cap", acquired_at=_AT, body="FILLER\n" * 50)
     find = {"dataset": LISTING, "find": ['QTFIND "X"', "qtfind"]}
     asked = live_state.lines_request(find)
-    found = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), _Bridge(text), "r", asked, "tag", step=2)
+    found = live_state.read_named(_settings(tool_research_tools="dataset_lines"), _Bridge(text), "r", live_state.ZosLines, asked, "tag", step=2)
     replies = [json.dumps({"tool": "dataset_read", "args": {"dataset": LISTING}}),
                json.dumps({"tool": "dataset_lines", "args": find}), '{"done": true}']
     for ceiling in (2, 1):
@@ -397,7 +397,7 @@ async def test_a_text_the_code_page_does_not_hold_costs_no_zos_read(guided: bool
     settings = _settings(tool_research_tools="dataset_read,dataset_lines", tool_research_max_zos_calls=1,
                          tool_research_guidance_enabled=guided)
     asked = live_state.lines_request({"dataset": LISTING, "find": [_HEBREW]})
-    refused = live_state.read_named_lines(settings, _Bridge("X"), "r", asked, "tag", step=1)
+    refused = live_state.read_named(settings, _Bridge("X"), "r", live_state.ZosLines, asked, "tag", step=1)
     says = "a text to look for has characters that the bridge's code page does not hold, so nothing was looked through"
     assert refused.ledger_line().endswith(f"outcome: denied (not_in_code_page): {says}.")
     reads = Reads({asked.key: refused})

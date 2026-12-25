@@ -4425,3 +4425,19 @@ Pods of other namespaces no longer reach OpenObserve on port 5080. Traces, metri
 up. `AGENT_NETWORK_POLICY=false` lifts the rule. [Going back](install_and_ops.md#going-back) as usual.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A command that cannot reach Qdrant keeps its own exit code (proposed 2026-12-25)
+
+When Qdrant is away, a short command such as the listing of generations could rarely end with exit code 134 instead of its own, or
+with a library's warning behind its message. It now keeps both. The library's version warnings no longer appear: a release brings
+client and server together, and deploy checks the image.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 The names of the live tools stand in one file
+
+You do nothing: keys, defaults, refusals and rendered objects are as before. For the GitLab fork:
+`src/rosetta/tool_names.py` runs on the bastion, so it is on the protected list
+(`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+Nothing is removed from the extension surface.

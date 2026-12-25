@@ -57,11 +57,12 @@ Observed facts (source inspection and package metadata, 2 October 2026):
   were not fetched (no network) and are the authority to read.
 - Import sites (re-inspected 28 November 2026): the ingest path
   (`rosetta/ingest/ibm_pdf.py`, `ingest/run_ingest.py`), two scripts
-  (`scripts/gate_l1.py`, `scripts/make_synthetic_pdf.py`) and three operator-run
+  (`scripts/gate_l1.py`, `scripts/make_synthetic_pdf.py`) and four operator-run
   offline tools: `rosetta/tools/text_to_pdf.py`,
   `rosetta/tools/text_check.py` (added 9 December 2026: it opens no PDF
   and loads PyMuPDF only through `ingest/ibm_pdf.py`, whose document record and
-  sanitiser the text-document reader shares) and
+  sanitiser the text-document reader shares), `rosetta/tools/approved_scripts.py`
+  (added 25 December 2026, the same way) and
   `rosetta/eval/page_image_arm.py`. That last module imports PyMuPDF only
   inside its `_pymupdf` helper, which two functions call: `render_page_png`
   (page rendering) and `renderer_available`, an importability check that runs

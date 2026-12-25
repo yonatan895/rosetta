@@ -111,7 +111,8 @@ one line that says so, and no licence text. This is a summary of [the dated
 record](records/2026-10-02-licence-owner-decisions.md#pymupdf-decision-record).
 
 - **Decided by the maintainer: AGPL-3.0**, for the ingest Job and tools that an operator runs offline from a shell
-  (`text_to_pdf`, `text_check`, `page_image_arm`). The basis: unmodified, internal, not offered to users over a network.
+  (`text_to_pdf`, `text_check`, `approved_scripts`, `page_image_arm`). The basis: unmodified, internal, not offered to users
+  over a network.
 - **It is an explicit exception** to waiting for the legal owner's confirmation.
 - **It is withdrawn** when the legal owner refuses, or when PyMuPDF is modified, passed on outside the organisation or can be
   reached over a network. A release then needs a new decision or the Artifex licence.
