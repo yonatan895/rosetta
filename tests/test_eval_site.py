@@ -1085,19 +1085,6 @@ def test_single_turn_run_is_unchanged_by_the_two_turn_mode(site_eval):
     assert "turn" not in report["results"][0] and len(_chat_bodies(calls)) == 1
 
 
-@pytest.mark.parametrize("extra", [
-    pytest.param(["--stream", "--turns", "2", "--arm", "a"], id="answer-endpoint"),
-    pytest.param(["--endpoint", "chat", "--stream", "--turns", "2"], id="no-arm"),
-    pytest.param(["--endpoint", "chat", "--stream", "--arm", "a"], id="arm-alone"),
-    pytest.param(["--endpoint", "chat", "--stream", "--turns", "2", "--arm", "Off Arm"],
-                 id="bad-arm"),
-])
-def test_two_turn_flags_are_refused_when_inconsistent(site_eval, extra):
-    with pytest.raises(SystemExit) as exc:
-        site_eval(lambda r: pytest.fail("no request"), [_entry()], extra)
-    assert exc.value.code == 2
-
-
 def test_two_turn_needs_the_pipe_in_the_evaluator_checkout(tmp_path, monkeypatch, capsys):
     """Refused before any agent request (exit 2)."""
     import httpx2
@@ -1502,18 +1489,6 @@ def test_kind_export_carries_no_question_answer_gold_or_follow_up_text(site_eval
     assert len(data["rows"]) == 2 * (2 + 2 + 2 + 1 + 1)
     assert len(data["params"]["restate_follow_ups_sha256"]) == 64
     assert len(data["params"]["switch_pairs_sha256"]) == 64
-
-
-@pytest.mark.parametrize("extra", [
-    pytest.param(["--endpoint", "chat", "--stream", "--follow-up", "all"], id="kind-alone"),
-    pytest.param([*TWO_TURN, "--prior-cap", "4000"], id="cap-alone"),
-    pytest.param([*TWO_TURN, "--follow-up", "anaphoric,other"], id="bad-kind"),
-    pytest.param([*KINDS, "--prior-cap", "100"], id="cap-range"),
-])
-def test_follow_up_flags_are_refused_when_inconsistent(site_eval, extra):
-    with pytest.raises(SystemExit) as exc:
-        site_eval(lambda r: pytest.fail("no request"), [_entry()], extra)
-    assert exc.value.code == 2
 
 
 def test_kind_health_failure_records_openers_with_the_kind_keys(site_eval):
@@ -2048,11 +2023,20 @@ def test_image_arm_health_failure_rows_carry_the_image_keys(site_eval):
 
 
 @pytest.mark.parametrize("extra", [
-    ["--stream", "--image-arm", "image"],
-    ["--endpoint", "chat", "--stream", "--turns", "2", "--arm", "a", "--image-arm", "image"],
-    ["--endpoint", "chat", "--stream", "--image-arm", "photo"],
+    pytest.param(["--stream", "--turns", "2", "--arm", "a"], id="two-turn-answer-endpoint"),
+    pytest.param(["--endpoint", "chat", "--stream", "--turns", "2"], id="two-turn-no-arm"),
+    pytest.param(["--endpoint", "chat", "--stream", "--arm", "a"], id="arm-alone"),
+    pytest.param(["--endpoint", "chat", "--stream", "--turns", "2", "--arm", "Off Arm"], id="bad-arm"),
+    pytest.param(["--endpoint", "chat", "--stream", "--follow-up", "all"], id="kind-alone"),
+    pytest.param([*TWO_TURN, "--prior-cap", "4000"], id="cap-alone"),
+    pytest.param([*TWO_TURN, "--follow-up", "anaphoric,other"], id="bad-kind"),
+    pytest.param([*KINDS, "--prior-cap", "100"], id="cap-range"),
+    pytest.param(["--stream", "--image-arm", "image"], id="image-answer-endpoint"),
+    pytest.param(["--endpoint", "chat", "--stream", "--turns", "2", "--arm", "a", "--image-arm", "image"],
+                 id="image-two-turn"),
+    pytest.param(["--endpoint", "chat", "--stream", "--image-arm", "photo"], id="bad-image-arm"),
 ])
-def test_image_arm_flags_are_refused_when_inconsistent(site_eval, extra):
+def test_inconsistent_flags_are_refused_before_any_request(site_eval, extra):
     with pytest.raises(SystemExit) as exc:
         site_eval(lambda r: pytest.fail("no request"), [_entry()], extra)
     assert exc.value.code == 2
