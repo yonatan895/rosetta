@@ -35,7 +35,7 @@ def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:
     bad = []
     for p in paths:
         text = p.read_text(encoding="utf-8")
-        for node in ast.walk(ast.parse(text)) if "litellm" in text else ():
+        for node in ast.walk(ast.parse(text)) if re.search(r"\b(?:import|from)\b(?:.|\\\n)*?\blitellm", text) else ():
             imported = (
                 [a.name for a in node.names]
                 if isinstance(node, ast.Import)
@@ -90,14 +90,16 @@ def test_litellm_is_only_imported_by_the_gateway_only_hooks():
 ORT_OPT_OUT = "ORT_DISABLE_TELEMETRY"
 
 
-@pytest.mark.parametrize("ambient", [None, "0", ""], ids=["unset", "set-to-0", "set-empty"])
-@pytest.mark.parametrize(
-    "first_import", ["rosetta.agent.app", "rosetta.ingest.run_ingest", "tests.conftest"])
+@pytest.mark.parametrize(("first_import", "ambient"), [
+    ("rosetta", None), ("rosetta", "0"), ("rosetta", ""), ("tests.conftest", "0")])
 def test_processes_that_load_the_embedding_runtime_leave_no_usage_files(tmp_path, first_import, ambient):
-    """The agent and ingest images start by importing their module and pytest by importing the
-    conftest; the first sparse embedding imports fastembed. onnxruntime loads with them and, unless
-    its opt-out is already in force, writes a device id and a usage-event queue under HOME that
-    longer-lived processes send. The opt-out is forced, so no ambient value brings the files back."""
+    """The agent and ingest images start by importing a module of the package, so the package itself comes
+    first, and pytest by importing the conftest; the first sparse embedding imports fastembed. onnxruntime
+    loads with them and, unless its opt-out is already in force, writes a device id and a usage-event queue
+    under HOME that longer-lived processes send. The opt-out is forced, so no ambient value brings the files
+    back, and nothing else in the package touches it."""
+    assert [path.relative_to(ROOT).as_posix() for path in (ROOT / "src").rglob("*.py")
+            if ORT_OPT_OUT in path.read_text(encoding="utf-8")] == ["src/rosetta/__init__.py"]
     home = tmp_path / "home"
     home.mkdir()
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin",
@@ -327,7 +329,17 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
 }
 
 
+# What every citation holds. Each starts with fixed letters, so a search of a whole file costs little.
+CITATION_HINTS = tuple(map(re.compile, (r"#\d{3}", r"ssues?[ /]\d", r"pull/\d", r"PRs? \d")))
+
+
+def _may_cite(text: str) -> bool:
+    return any(hint.search(text) for hint in CITATION_HINTS)
+
+
 def _citation_spans(line: str) -> list[re.Match[str]]:
+    if not _may_cite(line):
+        return []
     spared = [m.span() for p in NOT_CITATION for m in p.finditer(line)]
     return [m for m in CITATION.finditer(line)
             if not any(a <= m.start() and m.end() <= b for a, b in spared)]
@@ -366,7 +378,7 @@ def _citation_violations(root: Path) -> list[str]:
         except (UnicodeDecodeError, FileNotFoundError):
             continue
         used: collections.Counter[str] = collections.Counter()
-        for number, line in enumerate(text.splitlines(), 1):
+        for number, line in enumerate(text.splitlines() if _may_cite(text) else (), 1):
             found = _citation_spans(line)
             if not found or any(p == path and rx.search(line) for p, rx in lines):
                 continue
