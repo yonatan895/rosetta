@@ -1252,7 +1252,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
         "rosetta.agent.plan_memory",   # what the planner sees and notes (no call of its own)
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
-        "rosetta.config", "rosetta.logs", "rosetta.ports",
+        "rosetta.config", "rosetta.logs", "rosetta.ports", "rosetta.tool_names",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
         "rosetta.zos_lines",   # the grammar of the search inside a data set (no call of its own)
         "rosetta.zos_names", "rosetta.zos_systems",   # a name with its system; the systems a turn may read (no call)
@@ -2357,6 +2357,21 @@ def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_pack
     assert hashlib.sha256(blob.encode()).hexdigest() == (
         "7bc76eb9fb2e8a99249ada6ea9fb64b01a70f951a3d4078b60b163a38bbc4d81")
     assert f"\n1. {_SEARCH_PLANNED.format(5, 3)}\n" in blob and "in the answer" not in blob
+
+
+# The first 16 digits of the SHA-256 of what a prompt says of each tool: its line, and the text after a refused request.
+_TOOL_TEXTS_SHA256 = {
+    "dataset_read": "349c28e36cc10b67", "member_list": "2d2a13ed1d3645d6", "dataset_list": "90eed3cea58a7a5e",
+    "dataset_lines": "a738796b735cc686", "job_status": "52801f0e671546a7", "jes_spool_read": "3fe6a46b42a53756",
+    "splunk_search": "85982de699ed6596", "splunk_explore": "7bdebc23f5be7fe7", "read_file": "a88b560eac463ada",
+    "read_job_log": "bd56b759db8fe0d1", "manuals_search": "5ccfe1ed296e5ddb"}
+
+
+def test_every_tool_keeps_its_prompt_bytes_and_has_its_name_in_the_turn_record():
+    """A changed byte is a changed prompt, and a tool that the turn record cannot name is recorded as another."""
+    texts = {name: f"{tool.line}\0{tool.usage}" for name, tool in TOOLS.items()}
+    assert {name: hashlib.sha256(text.encode()).hexdigest()[:16] for name, text in texts.items()} == _TOOL_TEXTS_SHA256
+    assert set(TOOLS) <= turn_record.TOOL_NAMES
 
 
 async def test_the_planning_prompt_offers_the_search_and_shows_what_it_brought():

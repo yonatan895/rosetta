@@ -999,7 +999,6 @@ def observe_docs_question(
 # id and the file's DD name. The bridge's grammars (mcp/bridge.py) are applied unchanged, with no
 # trimming or case-folding; the bridge checks the job against its jobname and owner prefix lists
 # again, and the DD of a job log against its own two.
-JOB_TOOLS: tuple[str, ...] = ("job_status", "jes_spool_read")
 JOB_LOG_DDS: tuple[str, ...] = ("JESMSGLG", "JESYSMSG")
 _EXACT_JOB_ID_RE = re.compile(BATCH_JOB_ID)
 _JES_NAME_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")

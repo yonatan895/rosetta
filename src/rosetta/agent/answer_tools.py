@@ -52,7 +52,7 @@ from rosetta.agent.follow import (
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import GitLabObservation
-from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
@@ -91,6 +91,7 @@ from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
+from rosetta.tool_names import JOB_TOOLS
 from rosetta.tracing import bind_module_tracer, start_as_current_span
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import names_apart, split_system

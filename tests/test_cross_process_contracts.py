@@ -245,7 +245,7 @@ def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkey
     assert bridge_cfg.spool_stream_max_s == model_config.ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT
     assert agent_timeout_s == model_config.ZOS_AGENT_TIMEOUT_DEFAULT_S
 
-    assert zowe_mcp.ALLOWLIST == bridge.CLOSED_TOOLS
+    assert sorted(zowe_mcp.ALLOWLIST) == sorted(bridge.CLOSED_TOOLS)
 
 
 _ZOS_READS = {tool: TOOLS[tool].check(args, (), {}) for tool, args in {
