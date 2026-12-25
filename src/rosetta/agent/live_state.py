@@ -29,8 +29,8 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
-    Read,
     Shortfall,
+    SourceRead,
     SourceResult,
     screened,
     stated,
@@ -882,38 +882,38 @@ def member_prefix(prefix: object) -> str | None:
 # The checks of the z/OS tools' arguments (ADR-0017 D3): the read they ask for, None for anything else.
 # Nothing is trimmed, unquoted or case-folded, and no other argument may stand beside the tool's own. The
 # bridge checks each name against its own lists again.
-def dataset_request(args: Mapping[str, Any], *_: object) -> Read | None:
+def dataset_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """The text of one exact data set or member name."""
     name = args.get("dataset")
-    return Read("dataset_read", name, {"dataset": name}, name) if len(args) == 1 and exact_dataset_name(name) else None
+    return SourceRead("dataset_read", name, {"dataset": name}, name) if len(args) == 1 and exact_dataset_name(name) else None
 
 
-def library_request(args: Mapping[str, Any], *_: object) -> Read | None:
+def library_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """The members of one exact library, which names no member: `LIB(*)`, or `LIB(PFX*)` for those that
     begin with a prefix, also given as the pattern it is (`member_prefix`)."""
     library, prefix = args.get("library"), member_prefix(args.get("prefix", "*"))
     if prefix is None or not set(args) <= {"library", "prefix"} or not exact_dataset_name(library) or "(" in library:
         return None
     name = f"{library}({prefix}*)"
-    return Read("member_list", name, {"library": library, **({"prefix": prefix} if prefix else {})}, name)
+    return SourceRead("member_list", name, {"library": library, **({"prefix": prefix} if prefix else {})}, name)
 
 
-def pattern_request(args: Mapping[str, Any], *_: object) -> Read | None:
+def pattern_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """The data sets of one pattern (`zos_names.dataset_pattern`), upper case as written."""
     pattern = args.get("pattern")
     if len(args) != 1 or not isinstance(pattern, str) or dataset_pattern(pattern) != pattern:
         return None
-    return Read("dataset_list", pattern, {"pattern": pattern}, pattern)
+    return SourceRead("dataset_list", pattern, {"pattern": pattern}, pattern)
 
 
-def lines_request(args: Mapping[str, Any], *_: object) -> Read | None:
+def lines_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """The lines of one exact name that hold 1 to 3 plain texts, those from a first line on, or both
     (`zos_lines.lines_wanted`). What is looked for is the model's text: only the name is shown."""
     name, wanted = args.get("dataset"), lines_wanted(args.get("find"), args.get("from_line"))
     if wanted is None or not exact_dataset_name(name) or not set(args) <= {"dataset", "find", "from_line"}:
         return None
     given = wanted.arguments()
-    return Read(LINES_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"dataset": name, **given}, name)
+    return SourceRead(LINES_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"dataset": name, **given}, name)
 
 
 def listing_from_result(
@@ -987,7 +987,7 @@ def list_named(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    read: Read,
+    read: SourceRead,
     audit_tag: str,
     *,
     step: int,
@@ -1042,7 +1042,7 @@ def read_named_dataset(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    read: Read,
+    read: SourceRead,
     audit_tag: str,
     *,
     step: int,
@@ -1109,23 +1109,23 @@ def _exact(pattern: re.Pattern[str], value: object) -> bool:
     return isinstance(value, str) and value.isascii() and pattern.fullmatch(value) is not None
 
 
-def job_request(args: Mapping[str, Any], *_: object) -> Read | None:
+def job_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """The status of one job by its exact id (`JOBnnnnn` or `Jnnnnnnn`), or by its exact name and owner,
     `NAME/OWNER`."""
     if set(args) == {"job_id"} and _exact(_EXACT_JOB_ID_RE, args["job_id"]):
-        return Read("job_status", args["job_id"], {"job_id": args["job_id"]}, args["job_id"])
+        return SourceRead("job_status", args["job_id"], {"job_id": args["job_id"]}, args["job_id"])
     if set(args) != {"job_name", "owner"} or not all(_exact(_JES_NAME_RE, value) for value in args.values()):
         return None
     name = f"{args['job_name']}/{args['owner']}"
-    return Read("job_status", name, {"job_name": args["job_name"], "owner": args["owner"]}, name)
+    return SourceRead("job_status", name, {"job_name": args["job_name"], "owner": args["owner"]}, name)
 
 
-def spool_request(args: Mapping[str, Any], *_: object) -> Read | None:
+def spool_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """One of the two log files of the job with this exact id: `JOBnnnnn(JESMSGLG)`."""
     if set(args) != {"job_id", "ddname"} or not _exact(_EXACT_JOB_ID_RE, args["job_id"]) or args["ddname"] not in JOB_LOG_DDS:
         return None
     name = f"{args['job_id']}({args['ddname']})"
-    return Read("jes_spool_read", name, {"job_id": args["job_id"], "ddname": args["ddname"]}, name)
+    return SourceRead("jes_spool_read", name, {"job_id": args["job_id"], "ddname": args["ddname"]}, name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1235,7 +1235,7 @@ def read_named_lines(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    read: Read,
+    read: SourceRead,
     audit_tag: str,
     *,
     step: int,
@@ -1255,7 +1255,7 @@ _KINDS: Mapping[str, type[ZosObservation]] = {
     kind.tool: kind for kind in (ZosObservation, ZosListing, ZosDatasetList, ZosJobStatus, ZosJobLog, ZosLines)}
 
 
-def cut_short(read: Read) -> ZosObservation:
+def cut_short(read: SourceRead) -> ZosObservation:
     """The observation of a z/OS call the caller stopped waiting for: `unavailable` (`timeout`),
     no text."""
     return _failed(_KINDS[read.tool], read.shown, "timeout")
@@ -1265,7 +1265,7 @@ def read_named_job(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    read: Read,
+    read: SourceRead,
     audit_tag: str,
     *,
     step: int,

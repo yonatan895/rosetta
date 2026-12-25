@@ -24,7 +24,7 @@ import pytest
 from rosetta.agent import answer_tools, read_findings, splunk_explore, splunk_tool, tool_guidance
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import MAX_LINE_CHARS, parse_line
-from rosetta.agent.source_result import Read
+from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_gateway import search
 from rosetta.gateways import splunk, splunk_compose, splunk_draft
 from rosetta.gateways.config_file import GatewayConfigError
@@ -844,7 +844,7 @@ async def test_a_refused_request_is_corrected_from_the_gateways_own_reason(tmp_p
     wide = {"form": "top", "source": "messages", "by": ["msg"], "earliest": "-7d"}
     model = ScriptedModel(_asked(wide), _asked({**wide, "earliest": "-16h"}), '{"done": true}')
 
-    async def read(asked: Read, step: int, timeout_s: float) -> Any:
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> Any:
         return await search(client, offers, asked, TAG, timeout_s)  # type: ignore[arg-type]
 
     settings = _splunk_settings(tool_research_tools=",".join(BOTH), zowe_mcp_enabled=False,

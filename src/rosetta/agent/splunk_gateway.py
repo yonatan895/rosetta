@@ -8,7 +8,7 @@ from typing import ClassVar
 
 from rosetta.agent import splunk_explore
 from rosetta.agent.gateway_client import GatewayCallError, GatewayClient
-from rosetta.agent.source_result import Read, utc_now
+from rosetta.agent.source_result import SourceRead, utc_now
 from rosetta.agent.splunk_tool import (
     OUTCOME_CODES,
     SiteOffer,
@@ -27,7 +27,7 @@ class SplunkGateway(GatewayClient):
 
 
 async def search(
-    gateway: SplunkGateway | None, offers: Sequence[SplunkOffer], read: Read, tag: str,
+    gateway: SplunkGateway | None, offers: Sequence[SplunkOffer], read: SourceRead, tag: str,
     timeout_s: float, *, investigation: bool = False,
 ) -> SplunkObservation:
     """One checked search through the gateway with the user's audit tag, as an observation. A template
@@ -51,7 +51,7 @@ async def search(
 
 
 async def _explore(
-    gateway: SplunkGateway | None, read: Read, tag: str, timeout_s: float, *, investigation: bool,
+    gateway: SplunkGateway | None, read: SourceRead, tag: str, timeout_s: float, *, investigation: bool,
 ) -> SplunkObservation:
     """One general search: its request, as the gateway's one argument."""
     if gateway is None:

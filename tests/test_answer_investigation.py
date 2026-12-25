@@ -58,7 +58,7 @@ from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
 from rosetta.agent.read_findings import UNKNOWN
 from rosetta.agent.read_parts import REDACTED, source_line
 from rosetta.agent.reading_age import chat_readings
-from rosetta.agent.source_result import Read, SourceResult
+from rosetta.agent.source_result import SourceRead, SourceResult
 from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
 from rosetta.agent.tool_groups import NOT_PERMITTED_NOTICE
 from rosetta.agent.user_message import PastedIdentifier
@@ -91,7 +91,7 @@ def _zos(target, body, outcome="complete", code=None):
 
 def _planned(seen):
     """The plan of a read that brought this: named before its result, but for GitLab's."""
-    return Planned(Read(seen.tool, seen.target, shown="" if isinstance(seen, GitLabObservation) else seen.target))
+    return Planned(SourceRead(seen.tool, seen.target, shown="" if isinstance(seen, GitLabObservation) else seen.target))
 
 
 def _read(name, **rules_out):
@@ -166,7 +166,7 @@ def _set_test(**changes):
     (lambda s, v: v["claims"][0].update(notes=[2, 99]), ("likely", ("statement_without_line",))),
     (lambda s, v: v.update(claims="none"), ("likely", ("statement_without_line",))),
     (_set_test(observation=_zos("LAB1.INCLUDE(*)", LISTING, "truncated", "cut")), ("likely", ("no_test",))),
-    (_set_test(planned=Planned(Read("member_list", "LAB1.INCLUDE(*)", shown="LAB1.INCLUDE(*)"))), ("likely", ("no_test",))),
+    (_set_test(planned=Planned(SourceRead("member_list", "LAB1.INCLUDE(*)", shown="LAB1.INCLUDE(*)"))), ("likely", ("no_test",))),
     (lambda s, v: s.shown_in_part.add(4), ("likely", ("no_test",))),
     (lambda s, v: s.causes.update(A=Cause("a full spool volume")), ("likely", ("no_test",))),
     (lambda s, v: s.notes.__setitem__(2, replace(s.notes[2], letter="B", side="against")),
@@ -418,8 +418,8 @@ def test_a_read_is_named_as_the_ledger_names_it_and_a_gitlab_read_only_once_text
     """A project, a path and a search's values are the model's own text: a GitLab read shows its name
     beside its outcome when GitLab returned the text, never its ref, and a search shows no value."""
     state = Investigation("q")
-    named = Read("read_file", "project=lab/batch file=jcl/a:complete,b.jcl ref=secretref")
-    other = Read("read_file", "project=secret/one file=secret.jcl")
+    named = SourceRead("read_file", "project=lab/batch file=jcl/a:complete,b.jcl ref=secretref")
+    other = SourceRead("read_file", "project=secret/one file=secret.jcl")
     logons = SiteOffer("failed-logons", "", (SiteParam("user", "identifier", False),), 86400, 9)
     search = splunk_tool.template_request({"template": logons.name, "parameters": {
         "earliest": "-24h", "latest": "now", "user": "SECRET1"}}, (logons,))
@@ -763,7 +763,7 @@ def _spool(lines):
 
 def _job_log(text):
     framed = f"<tool-output tool=read_job_log>\n{json.dumps({'text': text, 'truncated': False})}\n</tool-output>"
-    return gitlab_tool.observation_from_result(Read("read_job_log", "project=t/a job=5"), {"content": [{"type": "text", "text": framed}]})
+    return gitlab_tool.observation_from_result(SourceRead("read_job_log", "project=t/a job=5"), {"content": [{"type": "text", "text": framed}]})
 
 
 @pytest.mark.parametrize(("seen", "line", "holds", "where"), [
