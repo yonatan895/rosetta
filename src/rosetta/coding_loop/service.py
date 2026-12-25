@@ -164,8 +164,9 @@ class Programs:
         parts: list[Part] = [("say", [texts.told_end(task)] + ([] if found else [texts.MEANS]))]
         if found:
             parts += [("say", [texts.FOUND.format(n=version.n)]), ("data", found.split("\n"))]
-        parts += [("say", [texts.PROGRAM.format(n=version.n)]), (language(task.agreement.language).tag, version.program.split("\n")),
-                  ("say", [texts.RUNS]), ("form", texts.evidence(task, version)), *agreed]
+        spoken = language(task.agreement.language)
+        parts += [("say", [texts.PROGRAM.format(n=version.n)]), (spoken.tag, version.program.split("\n")),
+                  *([("say", [spoken.use])] if spoken.use else []), ("say", [texts.RUNS]), ("form", texts.evidence(task, version)), *agreed]
         # All of it was read from the system by then.
         return {"parts": parts, "at": f"{datetime.fromtimestamp(task.ended, UTC):%Y-%m-%dT%H:%M:%SZ}"}
 

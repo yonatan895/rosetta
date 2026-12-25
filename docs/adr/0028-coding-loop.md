@@ -75,6 +75,11 @@
    long as the job. The finding on a refused program holds the errors of the step that failed, each with the program's own line where it is
    known; for one inside a macro that is the line that called it. After an abnormal end the system's dump is a data set of the run, with
    results on the spool too. From its head come the code, which nothing else tells with data sets, and the statement that failed.
+   In JCL (proposed 2026-12-25) a program is steps that stand between those of the job, so its end can be proven from the log only. Refused
+   before any job is what would end the job around it, change it or hide its end: a JOB, JOBLIB, JCLLIB, INCLUDE or JES statement, a line with
+   `//` alone, data or an `IF` without an end, and a step without a name of its own. No rule names a program, a data set or a library.
+   What the system says against a statement, before the job or at a step, is a finding with the program's own line. A data set that is
+   not there is such a case.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
    configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
@@ -87,7 +92,7 @@
    that cannot be read from the agreed system, the run is "not known" (decision 5). A comparison after the run would come too late.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.
-11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Once the run's evidence is stored they
+11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD, in JCL from a symbol. Once the run's evidence is stored they
     are deleted: the program and the input first, so that a job that still waits or is started again finds nothing to run, and the rest
     when neither is left or the job is known to have ended. Only paths of ids in the store are deleted. A task at work touches only what
     its own runs left. What ended tasks left is looked after between tasks, each minute while a job may still go on, and by the daily
@@ -171,16 +176,16 @@ the site a second user and a right to submit for it.
 ## What rests on the site's profile alone
 
 Everything a program may read, write, delete, submit or command. ADR-0027 lists what to check. Added by this loop: the user's programs
-are not known beforehand, so the profile is the only fence. Processor time and output are limited for each step by the job; storage under
-the prefix, and what further jobs use, by the site.
+are not known beforehand, so the profile is the only fence. Processor time and output are limited for each step by the job, the time of a
+program in JCL by `TIME` of the JOB statement alone; storage under the prefix, and what further jobs use, by the site.
 
 ## What only a z/OS system can show
 
 The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
 file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
-writes into the job's log; the forms of the assembler's listing, the binder's messages and a dump, which the tests take from IBM's
-books; and the points that ADR-0027 names.
+writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the list of a job's statements and the
+messages on them, which the tests take from IBM's books; and the points that ADR-0027 names.
 
 ## Rejected
 

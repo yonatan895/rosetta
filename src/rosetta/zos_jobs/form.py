@@ -32,7 +32,7 @@ KEPT_DEFAULT = {"data_sets": 20, "spool": 60}
 KEPT_MAX = 200
 # The languages of the programs that a model writes (ADR-0028), each with the `results` by which the end of such a program can be proven.
 # `rosetta/coding_loop/languages/` has a module for each.
-LANGUAGES = {"rexx": ("data_sets", "spool"), "hlasm": ("data_sets", "spool")}
+LANGUAGES = {"rexx": ("data_sets", "spool"), "hlasm": ("data_sets", "spool"), "jcl": ("spool",)}
 # Of these programs: for each user, and in days.
 TASKS_A_DAY_MAX = 1000
 KEEP_DAYS_MAX = 3650

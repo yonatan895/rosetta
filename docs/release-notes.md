@@ -4496,3 +4496,10 @@ Nothing is removed from the extension surface.
 - Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this. Without `hlasm` in the list no such program runs.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write JCL programs too, off by default (proposed 2026-12-25)
+
+- With `jcl` in `languages` a user writes "new jcl program on SYST" for one step or more. It is corrected from JCL errors, missing data sets and return codes.
+- It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.

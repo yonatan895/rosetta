@@ -7,6 +7,7 @@ import collections
 import contextlib
 import ftplib
 import functools
+import itertools
 import json
 import os
 import random
@@ -108,12 +109,6 @@ MADE = Language(
     refused=lambda left: [line for line in left.data_set("NOTES") if "ERROR" in line], how="- As a stand-in runs it.",
     wrote="It wrote to SYSPRINT", copies=("*", "COPIES"),
     ended=lambda left, code: [f"{code} IN {left.program[1]}", *(f"{step.name}: {step.abend or step.code}" for step in left.steps)] if code != 0 else [])
-# One whose programs are steps themselves. A step names a program of these tests in its PARM, or calls a procedure whose one step calls
-# another procedure: that step has the name of the first one, and a program of these tests RUNS in the second.
-STEPS = replace(MADE, name="steps", title="STEPS", tag="steps", makes={}, steps="@BEGUN@\n//* @PARM@\n//*PROGRAM\n",
-                refused=lambda left: [line.partition(" - ")[2] for line in left.log("JESYSMSG") if "NOT FOUND" in line],
-                ended=lambda left, code: [f"{step.name}: {step.abend or step.code}" for step in left.steps],
-                copies=("//ONLY     EXEC PGM=PROGRAM,PARM='COPIES'",))
 
 
 class JclError(Exception):
@@ -306,7 +301,11 @@ class Mainframe(Zos):
     def execute(self, lines, number):
         job = self.spool[number] = SpooledJob(lines)
         try:
-            self.steps(lines, job)
+            if wrong := [line.split()[0] for line in job.jcl if "DSNN=" in line]:
+                job.console.append(f"IEFC452I {job.name} - JOB NOT RUN - JCL ERROR")
+                job.log += [" STMT NO. MESSAGE", *(f"{at:>10} IEFC630I UNIDENTIFIED KEYWORD ON THE DD STATEMENT" for at in wrong)]
+            else:
+                self.steps(lines, job)
         except JclError:
             job.console.append(f"13:05:117 IEF453I {job.name} - JOB FAILED - JCL ERROR - TIME=13.05.11")
         if not self.tells and not any("ABEND" in line for line in job.console):
@@ -330,20 +329,21 @@ class Mainframe(Zos):
 
     def steps(self, lines, job):
         codes, abended, over, data = {}, False, False, self.data if self.shares else {}
-        for name, operands, dds in parsed(lines):
+        for name, operands, dds, asked in parsed(lines):
             condition = re.search(r"COND=(EVEN|ONLY|\((?:\([^()]*\)|[^()])*\))", operands)
             condition = condition[1] if condition else ""
             tests = [(int(code), op, step) for code, op, step in re.findall(r"\((\d+),(\w\w),(\w+)\)", condition)]
             assert len(tests) + ("EVEN" in condition) <= 8
             bypassed = condition == "ONLY" and not abended or abended and not re.search("EVEN|ONLY", condition) or any(
                 step in codes and {"EQ": code == codes[step], "NE": code != codes[step], "LT": code < codes[step]}[op]
-                for code, op, step in tests)
+                for code, op, step in tests) or any(codes.get(step) != int(code) for step, code in asked)
             if bypassed or over:
                 job.over("IEF272I", name, "STEP WAS NOT EXECUTED.")
                 continue
             for ddname, dd in dds.items():
                 if dd.name and (dd.name in data or dd.name.startswith("SYS1.")) == dd.new:
                     job.log.append(f"IEF253I {job.name} {name} {ddname} - DUPLICATE NAME" if dd.new else f"IEF212I {job.name} {name} {ddname} - DATA SET NOT FOUND")
+                    job.over("IEF272I", name, "STEP WAS NOT EXECUTED.")
                     raise JclError
             own = re.match(r"(?:PGM=PROGRAM,PARM|(\w+),RUNS)='(.*?)'", operands)  # a step of a program that is steps itself
             if own or name == "GO":
@@ -409,8 +409,8 @@ class Dd(collections.namedtuple("Dd", "name new lines")):
 
 
 def parsed(lines):
-    """(step, operands, DDs by name) in order; a library stands for its one member."""
-    steps, at = [], next(at for at, line in enumerate(lines) if " EXEC " in line)
+    """(step, operands, DDs by name, the tests of the IF statements around it) in order; a library stands for its one member."""
+    steps, symbols, asked, at = [], {}, [], next(at for at, line in enumerate(lines) if " EXEC " in line)
     while at < len(lines):
         if lines[at].startswith("//*"):
             at += 1
@@ -422,10 +422,18 @@ def parsed(lines):
             at += 1
             operands += lines[at][2:].strip()
         at += 1
+        operands = re.sub(r"(?<!&)&(\w+)\.?", lambda symbol: symbols[symbol[1]], operands)
         if kind == "EXEC":
-            steps.append((label, operands, {}))
+            steps.append((label, operands, {}, asked))
+        elif kind == "SET":
+            symbols[operands.partition("=")[0]] = operands.partition("=")[2].strip("'")
+        elif kind == "IF":
+            asked = [*asked, re.fullmatch(r"\((\w+)\.RC = (\d+)\) THEN", operands).groups()]
+        elif kind == "ENDIF":
+            asked = asked[:-1]
+        if kind != "DD":
+            assert kind in ("EXEC", "SET", "IF", "ENDIF", "EXPORT"), lines[at - 1]
             continue
-        assert kind == "DD", lines[at - 1]
         data = None
         if operands == "*":
             end = lines.index("/*", at)
@@ -436,13 +444,16 @@ def parsed(lines):
 
 class SpooledJob:
     """The output of a job. `console` is what the operator sees of it, in the form of JES2 or of JES3, `log` the system's messages on its
-    steps, and `files` are all, each with the step that wrote it and the step of its procedure."""
+    steps, and `jcl` its statements, with a number before each and none before a line that goes on. `files` are all, each with the step that
+    wrote it and the step of its procedure."""
 
     def __init__(self, jcl):
         self.name = jcl[0][2:].split()[0]
         self.status, self.console, self.log = "OUTPUT", ["J E S  J O B  L O G"], []
-        self.files = [("JESMSGLG", self.console, "JES2"), ("JESJCL", [line for line in jcl if line.startswith("//")], "JES2"),
-                      ("JESYSMSG", self.log, "JES2")]
+        number = itertools.count(1)
+        self.jcl = [f"{next(number) if re.match(r'//[^ *]* +(?:JOB|EXEC|DD|SET|IF|ENDIF|EXPORT) *', line) else '':>9} {line}"
+                    for line in jcl if line.startswith("//")]
+        self.files = [("JESMSGLG", self.console, "JES2"), ("JESJCL", self.jcl, "JES2"), ("JESYSMSG", self.log, "JES2")]
 
     def over(self, number, step, text):
         """The system's message on the end of a step, and the one by which the step is over. A step need not have a name."""
@@ -1453,15 +1464,26 @@ def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos)
 
 @pytest.fixture
 def made(monkeypatch):
-    """MADE and STEPS are languages of both tables."""
-    for one, routes in ((MADE, ("data_sets", "spool")), (STEPS, ("spool",))):
-        monkeypatch.setitem(LANGUAGES, one.name, routes)
-        monkeypatch.setitem(KNOWN, one.name, one)
+    """MADE is a language of both tables."""
+    monkeypatch.setitem(LANGUAGES, "made", ("data_sets", "spool"))
+    monkeypatch.setitem(KNOWN, "made", MADE)
+
+
+MISSING = "//NONE     DD DISP=SHR,DSN=DEMO.NONE"
+
+
+def in_jcl(name):
+    """A program of these tests as a step, with the data sets of its run. One that is refused names a data set that is not there."""
+    return (f"//ONLY     EXEC PGM=PROGRAM,PARM='{name}'", "//IN       DD DSN=&IN,DISP=SHR", "//OUT      DD DSN=&OUT,DISP=OLD",
+            *([MISSING] if name == "REFUSED" else []))
 
 
 # How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
-WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "hlasm": (lambda name: ("* HLASM", name), "REFUSED"),
+WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "hlasm": (lambda name: ("* HLASM", name), "REFUSED"), "jcl": (in_jcl, "REFUSED"),
            "made": (lambda name: ("* MADE", name), "REFUSED")}
+# What a language says first of an end, by the return code: MADE of one that was not good, JCL of every one.
+SAYS = {("made", 3): "{code} IN {name}", ("made", None): "{code} IN {name}", ("jcl", 0): "Every step ended with 0.",
+        ("jcl", 3): "ONLY: return code 3", ("jcl", None): "ONLY: abnormal end, code S322"}
 PROOFS = {"data_sets": DataSetMarks, "spool": SpoolMarks, "stated": Stated, "data_sets over z/OSMF": DataSetMarks, "spool over z/OSMF": SpoolMarks}
 CASES = {
     "ended": ("SUM", Ran.ENDED, 0, 1), "long output": ("FILLS", Ran.ENDED, 0, OUTPUT_LINES_KEPT), "another code": ("RC 3", Ran.ENDED, 3, 1),
@@ -1493,14 +1515,14 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
             run = replace(run, **another[proof])
         found = at.look(run, trial) or Evidence(None)
     assert (found.ran, found.return_code, len(found.output)) == (ran, ANOTHER_CODE if code == 3 and proof is DataSetMarks else code, lines)
-    asked = spoken == "made" and ran in (Ran.ENDED, Ran.ABNORMAL) and code != 0  # what MADE says of an end that was not good
+    says = SAYS.get((spoken, code)) if ran in (Ran.ENDED, Ran.ABNORMAL) else None
     told = ran is Ran.REFUSED or spoken == "hlasm" and ran is Ran.ABNORMAL  # why it has no dump
-    assert found.said[:1] == (f"{found.return_code} IN {name}",) if asked else bool(found.said) is told
+    assert found.said[:1] == (says.format(code=found.return_code, name=name),) if says else bool(found.said) is told
 
 
 def look(world, *steps):
-    """What is seen of one run of a program that is these steps."""
-    trial = Trial(STEPS, steps, "", SHOWN.input)
+    """What is seen of one run of a program that is these steps. A step names a program of these tests, or calls the procedure CALLS."""
+    trial = Trial(language("jcl"), steps, "", SHOWN.input)
     with world.runs().session(60) as at:
         run = Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
         at.write(run, trial)
@@ -1508,26 +1530,31 @@ def look(world, *steps):
 
 
 FIRST, SECOND = "//FIRST    EXEC PGM=PROGRAM,PARM='{}'", "//SECOND   EXEC PGM=PROGRAM,PARM='{}'"
-MISSING = "//NONE     DD DISP=SHR,DSN=DEMO.NONE"
+OTHERS_WELL = "Every other step ended with 0."
+NOT_FOUND = ("Line 3: //NONE     DD DISP=SHR,DSN=DEMO.NONE", "  IEF212I SECOND NONE - DATA SET NOT FOUND")
 
 
 @pytest.mark.parametrize("steps, ends, ran, code, lines, said", [
-    (("//FIRST    EXEC OUTC,RUNS='RC 3'", "//SECOND   EXEC OUTC,RUNS='SUM'"), {}, Ran.ENDED, 3, 1, ("OUTC: 3", "OUTC: 0")),
-    ((FIRST.format("RC 3"), FIRST.format("SUM")), {}, Ran.ENDED, 3, 1, ("FIRST: 3", "FIRST: 0")),
-    ((FIRST.format("ABEND"), FIRST.format("SUM") + ",COND=EVEN"), {}, Ran.ABNORMAL, None, 1, ("FIRST: S322", "FIRST: 0")),
-    (("//         EXEC PGM=PROGRAM,PARM='RC 3'", SECOND.format("SUM")), {}, Ran.ENDED, 3, 1, (": 3", "SECOND: 0")),
+    (("//FIRST    EXEC OUTC,RUNS='RC 3'", "//SECOND   EXEC OUTC,RUNS='SUM'"), {}, Ran.ENDED, 3, 1, ("OUTC.LINK: return code 3", OTHERS_WELL)),
+    ((FIRST.format("RC 3"), FIRST.format("SUM")), {}, Ran.ENDED, 3, 1, ("FIRST: return code 3", OTHERS_WELL)),
+    ((FIRST.format("ABEND"), FIRST.format("SUM") + ",COND=EVEN"), {}, Ran.ABNORMAL, None, 1, ("FIRST: abnormal end, code S322", OTHERS_WELL)),
+    (("//         EXEC PGM=PROGRAM,PARM='RC 3'", SECOND.format("SUM")), {}, Ran.ENDED, 3, 1, ("a step without a name: return code 3", OTHERS_WELL)),
     (("//SAIDC    EXEC PGM=PROGRAM,PARM='RC 3'", SECOND.format("SUM")), {}, Ran.NOT_KNOWN, None, 0, ()),
     (("//FIRST    EXEC OUTC,RUNS='SUM'",), {"OUTC": 12}, Ran.NOT_KNOWN, None, 0, ()),
     (("//FIRST    EXEC INNER,RUNS='SAYS 0, ENDS 8'", "//SECOND   EXEC OUTC,RUNS='SAYS 0, ENDS 8'"), {}, Ran.ENDED, 8, 1,
-     ("INNER: 8", "OUTC: 8", "INNER LINK JESYSMSG:", *as_the_system("DEMOAAAA", 0), "INNER LINK JESJCL:", "//NOTHING", "INNER LINK SYSUT2:", "7")),
-    ((FIRST.format("SUM") + ",COND=(0,EQ,BEGUN)", SECOND.format("SUM") + ",COND=ONLY"), {}, Ran.ENDED, 0, 0, ("FIRST: None", "SECOND: None")),
+     ("INNER.LINK: return code 8", "OUTC.LINK: return code 8",
+      "INNER.LINK JESYSMSG:", *as_the_system("DEMOAAAA", 0), "INNER.LINK JESJCL:", "//NOTHING", "INNER.LINK SYSUT2:", "7")),
+    ((FIRST.format("SUM") + ",COND=(0,EQ,BEGUN)", SECOND.format("SUM") + ",COND=ONLY"), {}, Ran.ENDED, 0, 0, ("FIRST: not run", "SECOND: not run")),
     ((FIRST.format("PRINTS, ENDS 0"), SECOND.format("PRINTS, ENDS 12")), {}, Ran.ENDED, 12, 0,
-     ("FIRST: 0", "SECOND: 12", "SECOND SYSPRINT:", *map(str, range(18)), "FIRST SYSPRINT:", *map(str, range(18)))),
-    ((FIRST.format("SUM"), SECOND.format("SUM"), MISSING), {}, Ran.REFUSED, None, 0, ("DATA SET NOT FOUND",)),
-    ((FIRST.format("ABEND"), SECOND.format("SUM") + ",COND=EVEN", MISSING), {}, Ran.ABNORMAL, None, 0, ("FIRST: S322",)),
-    ((FIRST.format("TAKES ALL TIME"), SECOND.format("SUM") + ",COND=EVEN"), {}, Ran.ABNORMAL, None, 0, ("FIRST: S322", "SECOND: None")),
+     ("SECOND: return code 12", OTHERS_WELL,
+      "SECOND SYSPRINT:", *map(str, range(18)), "FIRST SYSPRINT:", *map(str, range(18)))),
+    ((FIRST.format("SUM"), SECOND.format("SUM"), MISSING), {}, Ran.REFUSED, None, 0, NOT_FOUND),
+    ((FIRST.format("ABEND"), SECOND.format("SUM") + ",COND=EVEN", MISSING), {}, Ran.ABNORMAL, None, 0,
+     ("FIRST: abnormal end, code S322", "SECOND: not run", *NOT_FOUND)),
+    ((FIRST.format("TAKES ALL TIME"), SECOND.format("SUM") + ",COND=EVEN"), {}, Ran.ABNORMAL, None, 0,
+     ("FIRST: abnormal end, code S322", "SECOND: not run")),
     ((FIRST.format("SUM"), SECOND.format("IS CANCELLED")), {}, Ran.NOT_KNOWN, None, 0, ()),
-    ((FIRST.format("SUM") + ",COND=(0,NE,BEGUN)",), {"BEGUN": 4}, Ran.NOT_KNOWN, None, 0, ()),
+    ((FIRST.format("SUM"),), {"BEGUN": 4}, Ran.NOT_KNOWN, None, 0, ()),
     ((FIRST.format("SUM"),), {"OUTC": 12}, Ran.NOT_KNOWN, None, 0, ()),
     ((FIRST.format("SUM"),), {"SAIDC": 12}, Ran.NOT_KNOWN, None, 0, ()),
 ], ids=["a procedure that a procedure calls, twice", "two steps of one name", "one of them ended abnormally", "a step without a name",
@@ -1535,9 +1562,9 @@ MISSING = "//NONE     DD DISP=SHR,DSN=DEMO.NONE"
         "none ran, by their own conditions", "the one that failed is told first", "refused at a later step",
         "an abnormal end before that", "the job's time was over", "cancelled", "the frame did not start it", "its output was not copied",
         "what it wrote was not copied"])
-def test_the_end_of_a_program_of_several_steps_is_told_from_all_of_them(tmp_path, zos, made, steps, ends, ran, code, lines, said):
+def test_the_end_of_a_program_of_several_steps_is_told_from_all_of_them(tmp_path, zos, steps, ends, ran, code, lines, said):
     zos.ends = ends
-    found = look(World(tmp_path / "w", zos, "spool", language="steps"), *steps)
+    found = look(World(tmp_path / "w", zos, "spool", language="jcl"), *steps)
     assert (found.ran, found.return_code, len(found.output), found.said) == (ran, code, lines, said)
 
 
@@ -1570,9 +1597,9 @@ def test_a_file_that_cannot_be_read_is_told_as_that_and_not_as_a_lost_connection
 
 
 def test_a_step_of_a_procedure_writes_nothing_for_the_frame_over_zosmf_either(tmp_path, zos, made, start_zosmf):  # noqa: F811
-    world = World(tmp_path / "w", zos, "spool", language="steps", zosmf=behind_zosmf(zos, start_zosmf)[1])
+    world = World(tmp_path / "w", zos, "spool", language="jcl", zosmf=behind_zosmf(zos, start_zosmf)[1])
     found = look(world, "//SECOND   EXEC OUTC,RUNS='SAYS 0, ENDS 8'")
-    assert (found.ran, found.return_code, len(found.output)) == (Ran.ENDED, 8, 1)
+    assert (found.ran, found.return_code, len(found.output), found.said[0]) == (Ran.ENDED, 8, 1, "OUTC.LINK: return code 8")
 
 
 def test_a_task_over_zosmf_finds_the_jobs_whose_numbers_did_not_come_and_leaves_nothing(tmp_path, zos, made, start_zosmf, monkeypatch):  # noqa: F811
@@ -1636,12 +1663,13 @@ def test_a_language_is_refused_where_the_end_of_its_programs_cannot_be_proven(mo
 
 
 def test_a_program_that_is_steps_itself_stands_unchanged_in_its_place(tmp_path, zos):
-    own = replace(MADE, makes={}, steps="@BEGUN@\n//         SET ARG='@PARM@'\n//         SET IN=@WORK@.@ID@.IN\n//*PROGRAM\n")
-    program = ("//STEP1    EXEC PGM=IEFBR14", "//A@WORK@  DD DUMMY")
-    jcl = RunJobs(World(tmp_path / "w", zos).runs().system, None, PREFIX, "SYSA", [own]).jcl("J00A0000", "0" * 16, Trial(own, program, ""))
-    at = jcl.index("//         SET IN=DEMO.WORK.J00A0000.IN")
-    assert tuple(jcl[at + 1:at + 3]) == program and jcl[at + 3].startswith("//AB ")
-    assert jcl[jcl.index("//BEGUN    EXEC PGM=IEBGENER,TIME=(0,5),") + 2] == "//             (0,NE,OUT0),(0,NE,SAID0))"  # nothing had to be made
+    program = ("//STEP1    EXEC PGM=IEFBR14,PARM='&ARG'", "//A@WORK@  DD DUMMY")
+    jcl = World(tmp_path / "w", zos, "spool", language="jcl").runs().jcl("J00A0000", "0" * 16, Trial(language("jcl"), program, "", argument="A b(c)"))
+    at = jcl.index("//BEGUN    EXEC PGM=IEBGENER,TIME=(0,5),")
+    assert jcl[at + 2] == "//             (0,NE,OUT0),(0,NE,SAID0))"  # nothing had to be made
+    assert jcl[jcl.index("/*", at) + 1:jcl.index("//SAIDC    EXEC PGM=IEBGENER,TIME=(0,5),")] == [
+        "//         EXPORT SYMLIST=(IN,OUT,PATH,ARG)", "//         SET IN='DEMO.WORK.J00A0000.IN'", "//         SET OUT='DEMO.WORK.J00A0000.OUT'",
+        "//         SET PATH='DEMO.WORK.J00A0000'", "//         SET ARG='A b(c)'", "//         IF (BEGUN.RC = 0) THEN", *program, "//         ENDIF"]
 
 
 @pytest.mark.parametrize("wrong", [

@@ -77,6 +77,10 @@ class _Left:
         return self.at.path(self.run.id)
 
     @property
+    def job(self) -> str:
+        return self.at.job_name(self.run)
+
+    @property
     def program(self) -> Sequence[str]:
         return self.trial.program
 
@@ -220,8 +224,9 @@ def _printed(at: RunSession, job: SpoolJob, own: Sequence[Step], room: int) -> l
     left at most, and the last one all."""
     worst: dict[str, float] = {}
     for one in own:
-        worst[one.name] = max(worst.get(one.name, 0), math.inf if one.abend else one.code or 0)
-    files = [(step, f"{within} {name}".strip(), file) for (step, within, name), found in job.by_step.items() if step in worst for file in found]
+        worst[one.label] = max(worst.get(one.label, 0), math.inf if one.abend else one.code or 0)
+    files = [(label, name, file) for (step, within, name), found in job.by_step.items()
+             if (label := Step(step, within=within).label) in worst for file in found]
     files.sort(key=lambda file: -worst[file[0]])
     lines: list[str] = []
     for n, (step, name, file) in enumerate(files, 1):

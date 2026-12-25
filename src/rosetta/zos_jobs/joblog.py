@@ -9,8 +9,8 @@ says that the step is over.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
 
 # Before a message of the system stands at most a print control character and, in the job log, the time. JES2 writes the number of the job
 # behind it, and JES3 tenths of a second (JES3 Messages, "JES3 Messages (IAT) format").
@@ -31,13 +31,20 @@ CANCELLED = frozenset({"S122", "S222"})
 class Step:
     """One step: its return code, or how it ended abnormally (S and a system code, U and a user code). Neither: it was
     not run. `listed`: the system's list of jobs said it, and not the job's log. `within`: the step of a procedure, where `name` is
-    the step that calls it. A step without a name has "" there."""
+    the step that calls it. A step without a name has "" there. `said`: the lines of the log from the end of the step before to that of
+    this one."""
 
     name: str
     code: int | None = None
     abend: str | None = None
     listed: bool = False
     within: str | None = None
+    said: Sequence[str] = field(default=(), compare=False, repr=False)
+
+    @property
+    def label(self) -> str:
+        """Its name as JCL refers to it: that of the calling step first."""
+        return ".".join(filter(None, (self.name, self.within))) or "a step without a name"
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,18 +74,20 @@ def read_ends(lines: Iterable[str], job_name: str) -> JobLog:
     ends: list[Step] = []
     told: list[Step] = []  # what is told of a step's end before the system says that the step is over
     abends: list[Step] = []  # those of the job log, which the file of the system's messages has too
+    said, ended = list[str](), 0  # the lines since the step before was over, and how many of them stand before the last end
     jcl_error = False
     for line in lines:
+        said.append(line)
         jcl_error = jcl_error or _JCL_ERROR_RE.match(line) is not None
         if _OVER_RE.match(line):
-            ends += told[-1:]
-            told = []
+            ends += [replace(step, said=said) for step in told[-1:]]
+            told, said, ended = [], [], 0
         for form in (_CODE_RE, _NOT_RUN_RE, _ABEND_RE, _COMPLETION_RE):
             found = form.match(line)
             if found is None or found["job"] != job_name:
                 continue
             *within, name = found["names"].split() or [""]
-            step = Step(name, within=within[0] if within else None)
+            step, ended = Step(name, within=within[0] if within else None, said=said[ended:]), len(said)
             if form is _CODE_RE:
                 step = replace(step, code=int(found["code"]))
             elif form is not _NOT_RUN_RE and (found["system"] or found["user"]):
