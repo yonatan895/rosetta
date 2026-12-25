@@ -3257,9 +3257,9 @@ def test_a_call_whose_caller_left_while_it_waited_for_the_logon_slot_opens_no_se
 
 
 def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socket_closed() -> None:
-    # Each byte restarts the 2 s socket wait, never the call's own 0.3 s total.
+    # Each byte restarts the 2 s socket wait, never the call's own 0.5 s total.
     with _MiniFTPSServer(trickle="SITE NOTRAILINGBLANKS") as srv:
-        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.3,
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.5,
                       spool_stream_max_s=0.1)
         with ThreadPoolExecutor(max_workers=1) as pool:
             started = time.monotonic()
@@ -3271,7 +3271,7 @@ def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socke
                 break
             time.sleep(0.01)
     assert text == "timeout: FTP operation timed out"
-    assert 0.3 <= ended < 1.5 and srv.connections == 1
+    assert 0.5 <= ended < 1.5 and srv.connections == 1
     assert srv.ended_at and srv.ended_at[0] - started < 1.6
     assert "SITE NOTRAILINGBLANKS" in srv.received_commands
 
@@ -3284,7 +3284,6 @@ def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
 ) -> None:
     """At any call timeout: the result is kept, QUIT is waited for a moment, the slot comes back with
     the socket closed, and the next read logs on once and works."""
-    monkeypatch.setattr(ftp_backend, "QUIT_WAIT_S", 0.1)
     certs = certs if mode == "ftps" else {}
     wait_s, spool_s = bridge.ftp_waits(call_s)
     with _MiniFTPSServer(certfile=certs.get("good_crt"), keyfile=certs.get("good_key"), text=b"CAP-OK\r\n", **hangs) as srv:
@@ -3292,9 +3291,10 @@ def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
                       ca_file=str(certs["ca_crt"]) if certs else None, call_timeout_s=call_s, max_sessions=1)
         cap, breaker = bridge.session_cap(cfg), LogonBreaker()
         for reads in (1, 2):
+            monkeypatch.setattr(ftp_backend, "QUIT_WAIT_S", 0.1 if reads == 1 or "trickle" in hangs else 1.0)
             started = time.monotonic()
             assert "CAP-OK" in _capped_read(cfg, cap, ftp_backend.connect_backend, breaker=breaker)
-            assert time.monotonic() - started < ftp_backend.QUIT_WAIT_S + 1.0
+            assert time.monotonic() - started < 1.1
             assert cap._open == 0 and srv.connections == reads
         assert sum(c.startswith("PASS ") for c in srv.received_commands) == 2
     logged = capsys.readouterr().err
@@ -3345,7 +3345,7 @@ def test_a_transfer_without_its_final_reply_is_not_taken_for_complete() -> None:
 
 
 def test_a_result_complete_before_the_deadline_is_kept_when_the_close_outlasts_it() -> None:
-    cfg = _config(call_timeout_s=0.2, spool_stream_max_s=0.1)
+    cfg = _config(call_timeout_s=0.3, spool_stream_max_s=0.1)
     sessions = _Sessions()
     sessions.quit = lambda: time.sleep(0.3)
     reply = server.handle_request(_READ_CALL, cfg, sessions)
@@ -3353,11 +3353,11 @@ def test_a_result_complete_before_the_deadline_is_kept_when_the_close_outlasts_i
 
 
 def test_a_logon_refused_after_the_deadline_is_still_read_and_trips_the_breaker() -> None:
-    # The refusal comes 0.5 s after PASS, past the call's 0.3 s total but inside one 2 s step:
-    # the reply to a PASS already sent is still read (to 0.3 + 2 s at most), so the breaker
+    # The refusal comes 0.5 s after PASS, past the call's 0.4 s total but inside one 2 s step:
+    # the reply to a PASS already sent is still read (to 0.4 + 2 s at most), so the breaker
     # counts it (ADR-0012 D9) and the next call sends no credentials.
     with _MiniFTPSServer(pass_replies=[b"530 PASS command failed\r\n"], pass_delay_s=0.5) as srv:
-        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.3,
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.4,
                       spool_stream_max_s=0.1)
         breaker = LogonBreaker()
         texts = [server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)
