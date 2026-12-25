@@ -339,7 +339,10 @@ A test earns its place:
    only the maintainer raises one. Every GitHub unit job also refuses more than
    40 seconds of new tests that the record does not know. To record a green run:
    `gh run download RUN -p 'evidence-unit-*' -D DIR`, then
-   `python scripts/suite_ceiling.py refresh DIR`.
+   `python scripts/suite_ceiling.py refresh DIR`. The same file limits the
+   documents: the bytes of `docs/` per 100 bytes of code, without release notes
+   and dated records. A cut of documents lowers that number with
+   `python scripts/suite_ceiling.py refresh`, and only the maintainer raises it.
 
 Read-only contracts assert that nothing was written. Tests of tools use temporary trees and stand-ins for programs. An old
 green run is no evidence for today's code ([review and handoff](agent-workflow.md#review-handoff)).

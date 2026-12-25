@@ -2,11 +2,12 @@
 
 - **Status:** accepted 2026-12-03, last amended 2026-12-25. The stage and each of its tools are off until a site
   switches them on. A part marked (proposed) is built and waits for the maintainer; where it names a key, it is off
-  until a site sets that key. A date without another word is the day on which the maintainer accepted that part. R1 to
-  R5 are accepted in principle (2026-12-19), with the wording of R2; the rest of their text is not. The texts of S14,
-  S19 to S30 and S46 to S56, for a missing identifier and for the chat summary were accepted with these parts, S19 and
-  S46 word for word. So were the wording of the ledger (D7) and, on 2026-12-22, the sentences on the usual window in D3
-  and in S13, point 10. This shorter wording changes no decision (proposed).
+  until a site sets that key. A date without another word is the day on which the maintainer accepted that part.
+  - R1 to R5 are accepted in principle (2026-12-19), with the wording of R2; the rest of their text is not.
+  - The texts of S14, S19 to S30 and S46 to S56, for a missing identifier and for the chat summary were accepted with
+    these parts, S19 and S46 word for word. So were the wording of the ledger (D7) and, on 2026-12-22, the sentences on
+    the usual window in D3 and in S13, point 10.
+  - This shorter wording changes no decision (proposed).
 - **Numbers:** D1 to D10 are the decisions, G1 to G8 their guarantees. Numbers with F, R, S and T, and G9 to G21, came
   with later amendments and stand under the decision that they change.
 - **Owners:** what a turn does, its states and codes: [agent.md](../agent.md#tool-directed-research). Settings and the
