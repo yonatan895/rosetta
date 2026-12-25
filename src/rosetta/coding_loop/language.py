@@ -75,3 +75,7 @@ class Language:
     # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
     ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain
+    region: str = "64M"  # of the step GO
+    # Asked when a program did not start and nothing was said against it: what the system lacks for every program of this language, in a
+    # sentence for a person, without its full stop. It ends the task and counts against no version. Empty when the job found no such thing.
+    lacks: Callable[[Left], str] = lambda left: ""

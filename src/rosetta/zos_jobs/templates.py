@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
+from rosetta.zos_jobs.form import UNIX_PATH
 from rosetta.zos_jobs.jobstatement import JCL_LAST_COLUMN
 from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, ZOS_SYSTEM
 
@@ -29,10 +30,14 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     "PARM": r"[ -%(-~]{0,100}",
     "NONCE": r"[0-9A-F]{16}",
     "SYSNAME": ZOS_SYSTEM,
+    # In a text for the z/OS UNIX shell, where none of these characters has a meaning of its own.
+    "START": r"[A-Za-z][A-Za-z0-9_]{0,59}",
+    "JAVA_SDK": UNIX_PATH,
+    "JAVA_DIRECTORY": UNIX_PATH,
 }.items()}
 _LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS")} | {
     "FAILED": re.compile(rf"\([0-9]{{1,4}},LT,{MVS_MEMBER}\)")}
-_PLACE_RE = re.compile(r"@([A-Z]+)@")
+_PLACE_RE = re.compile(r"@([A-Z_]+)@")
 FINISHED = "ROSETTA DONE @ID@"
 RETURN_CODE_0 = "ROSETTA OK @ID@"  # written by a step that runs only after return code 0
 _OTHER_SYSOUT_RE = re.compile(r"\bSYSOUT=(?!\*)")

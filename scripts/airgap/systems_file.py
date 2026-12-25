@@ -94,11 +94,12 @@ _JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
 _JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
 # The fields of the programs block in it (ADR-0028) besides enabled and the two lists; `prefix` is that of the jobs with one qualifier
-# more where none is set.
-_PROGRAMS: dict[str, tuple[Mapping[str, object], str | int]] = {
+# more where none is set. The paths that a language needs have no default, and are there only where they are set.
+_PROGRAMS: dict[str, tuple[Mapping[str, object], str | int | None]] = {
     "key_secret": (_TEXT, ""), "sysname": (_TEXT, ""), "prefix": (_TEXT, ""),
     "tasks_a_day": ({"type": "integer", "minimum": 1, "maximum": job_form.TASKS_A_DAY_MAX}, 10),
-    "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30)}
+    "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30),
+    **dict.fromkeys(job_form.PATHS, (_TEXT, None))}
 _RUNS, _GATEWAY_IPS_MAX = ".RUNS", 4
 _VOLUME = re.compile(r"[A-Z0-9#$@]{1,6}")
 _NARROWS = re.compile(r"(?:allow|permit|dataset|data_set|librar|prefix|job_?name|member)")
@@ -141,7 +142,8 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
     """A programs block (docs/deploy.md#zos-programs), judged by the rules of the service that runs them, also while it is off."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
-    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()} | {"languages": [], "gateway_ip": []}
+    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items() if default is not None} | {
+        "languages": [], "gateway_ip": []}
     lines = {}
     for key, value in models_file.fields(node, where):
         name, place = key.text, f"{where}.{key.text}"
@@ -164,7 +166,8 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
     held["prefix"] = held["prefix"] or jobs["prefix"] + _RUNS
     try:
         job_form.check_programs(results=jobs["results"], **{
-            name: held[name] for name in ("prefix", "sysname", "languages", "tasks_a_day", "keep_days")})
+            name: held[name] for name in ("prefix", "sysname", "languages", "tasks_a_day", "keep_days")},
+            paths={name: held[name] for name in job_form.PATHS if name in held})
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
     return held
@@ -417,7 +420,8 @@ def describe(values: Mapping[str, str]) -> list[str]:
                 lines.append("    programs that a model writes: " + (
                     f"ON in {', '.join(programs['languages'])} for the same groups, who see, stop and delete each other's; at most {programs['tasks_a_day']} a day for each user, "
                     f"kept {programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
-                    f"{programs['key_secret']}" if on else "off (enabled: false)"))
+                    f"{programs['key_secret']}{''.join(f'; {name} {programs[name]}' for name in job_form.PATHS if name in programs)}"
+                    if on else "off (enabled: false)"))
                 if on and not jobstatement.JobStatement.parse(jobs["job_card"]).names_system:
                     lines.append(f"    NOTE: job_card names no system. If another one than {programs['sysname']} can take its jobs, it starts "
                                  "no program there and the user's task ends. Name it with SYSTEM=, SYSAFF= or SCHENV= on the JOB "

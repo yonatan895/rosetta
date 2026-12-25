@@ -47,12 +47,14 @@ connectors:
     #   volume_hints: {SHR001: shared with SYSA}
     #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
     #   #   enabled: true               # job_card then needs the line //*MAIN FAILURE=CANCEL
-    #   #   languages: [rexx]           # in which they may be written: rexx, hlasm, and with results: spool also jcl
+    #   #   languages: [rexx]           # in which they may be written: rexx, hlasm, java, and with results: spool also jcl
     #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
     #   #   sysname: SYST               # the system's own name, as D SYMBOLS shows it in &SYSNAME.: on another one a job starts no program
     #   #   gateway_ip: 192.0.2.40      # the address behind the host name in LLM_BASE_URL, or a list such as [192.0.2.40, 192.0.2.41]
     #   #   prefix: DEMO.RUNS           # of their data sets; without it, the prefix above with .RUNS
     #   #   tasks_a_day: 10             # for each user
     #   #   keep_days: 30
+    #   #   # java_sdk: /usr/lpp/java/J8.0_64 # with java: the SDK, and a directory in which the user of the jobs may make others
+    #   #   # java_directory: /u/rosetta
     # connection: zosmf               # reads and jobs over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}

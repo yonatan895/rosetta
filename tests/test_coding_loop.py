@@ -86,6 +86,7 @@ STATEMENT = "//@JOB@ JOB (1),'@ID@',CLASS=A,MSGCLASS=X,MSGLEVEL=(1,1)\n//*MAIN S
 SHOWN = AgreedTest("A", ("1", "2", "3"), ("6",))
 HELD = AgreedTest("B", ("40", "", "2"), ("42",), shown=False)
 OTHERS = f"{PREFIX}.D26357.J7KAAAAA.SRC"
+UNIX_PATHS = {"java_sdk": "/usr/lpp/java/J8.0_64", "java_directory": "/u/rosetta"}
 # What the run job asks its system. The stand-in does what a REXX interpreter does with this text, and with no other.
 WHERE = ["PARSE ARG AGREED ID NONCE", "HERE = STRIP(MVSVAR('SYSNAME'))", "QUEUE 'ROSETTA WHERE' ID NONCE HERE",
          "'EXECIO 1 DISKW SYSUT2 (FINIS'", "IF RC = 0 & HERE == AGREED THEN EXIT 0", "EXIT 8"]
@@ -263,8 +264,15 @@ def assembled(source, name):
     return [f"** ASMA057E Undefined operation code - {source[1]}", f"** ASMA435I Record 2 in {name} on volume: WORK01"] if bad else [], 8 if bad else 4
 
 
-# By its program, what a step reads that makes a program ready, what it makes, and what it says.
-MAKERS = {"ASMA90": ("SYSIN", "SYSLIN", assembled), "IEWBLINK": ("SYSLIN", "SYSLMOD", lambda source, name: ([], 4))}
+def compiled(source, name):
+    """What the shell writes of a Java program, and its exit status. What it makes stays in z/OS UNIX."""
+    if source[1] == "LACKS":
+        return ["ROSETTA ACCESS"], 8
+    return (["Adds.java:2: error: ';' expected", source[1], "       ^", "1 error"], 8) if source[1].startswith("REFUSED") else ([], 0)
+
+
+# By its program or its own name, what a step reads that makes a program ready, what it makes, and what it says.
+MAKERS = {"ASMA90": ("SYSIN", "SYSLIN", assembled), "IEWBLINK": ("SYSLIN", "SYSLMOD", lambda source, name: ([], 4)), "JAVAC": ("IN", "", compiled)}
 
 
 class Mainframe(Zos):
@@ -348,8 +356,10 @@ class Mainframe(Zos):
             own = re.match(r"(?:PGM=PROGRAM,PARM|(\w+),RUNS)='(.*?)'", operands)  # a step of a program that is steps itself
             if own or name == "GO":
                 # The system names a step of a procedure with the step that calls it, and that one need not stand in the job's text.
-                known, tested = (f"LINK {own[1]}" if own[1] else name, own[2]) if own else (name, data[(dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1])
-                path, argument = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}", re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'|$", operands)[1]
+                path, argument = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}", re.search(r"PARM='(?:%?PROGRAM ?|JAVA ?)?(.*?)'|$", operands)[1]
+                # A program that a shell starts is no member of a library.
+                known, tested = (f"LINK {own[1]}" if own[1] else name, own[2]) if own else (
+                    name, data[f"{path}.SRC" if "SH" in dds else (dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1])
                 step = Step(self, path, argument, data, " ".join(reversed(known.split())))
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)|$", operands)[1]))
                 code = PROGRAMS[tested](step)
@@ -368,12 +378,12 @@ class Mainframe(Zos):
                 job.abend(name, codes.pop(name))
                 abended = True
                 continue
-            if ways := MAKERS.get(re.search(r"PGM=(\w+)", operands)[1]):
+            if ways := MAKERS.get(re.search(r"PGM=(\w+)", operands)[1]) or MAKERS.get(name):
                 given, wanted, says = ways
                 source = data[dds[given].name][1]
                 said, codes[name] = says(source, dds[given].name)
-                data[dds["SYSPRINT"].name] = ("WORK01", said)
-                if codes[name] <= 4:
+                data[(dds.get("SYSPRINT") or dds["OUT"]).name] = ("WORK01", said)
+                if wanted and codes[name] <= 4:
                     data[dds[wanted].name] = ("WORK01", list(source))
                 job.tell(name, codes[name])
                 continue
@@ -550,7 +560,7 @@ class World:
         return RunJobs(JobSystem(
             name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=JOBS_PREFIX, volume="WORK01", job_prefix="DEMO",
             job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
-            results=self.route), connect, PREFIX, "SYSA", [language(self.language)])
+            results=self.route), connect, PREFIX, "SYSA", [language(self.language)], paths=UNIX_PATHS)
 
     def play(self, *answers, owner="ana", **task):
         task_id = self.task(owner, **task)
@@ -1480,7 +1490,7 @@ def in_jcl(name):
 
 # How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
 WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "hlasm": (lambda name: ("* HLASM", name), "REFUSED"), "jcl": (in_jcl, "REFUSED"),
-           "made": (lambda name: ("* MADE", name), "REFUSED")}
+           "made": (lambda name: ("* MADE", name), "REFUSED"), "java": (lambda name: ("// Java", name, "public class Adds {}"), "REFUSED")}
 # What a language says first of an end, by the return code: MADE of one that was not good, JCL of every one.
 SAYS = {("made", 3): "{code} IN {name}", ("made", None): "{code} IN {name}", ("jcl", 0): "Every step ended with 0.",
         ("jcl", 3): "ONLY: return code 3", ("jcl", None): "ONLY: abnormal end, code S322"}
@@ -1489,19 +1499,20 @@ CASES = {
     "ended": ("SUM", Ran.ENDED, 0, 1), "long output": ("FILLS", Ran.ENDED, 0, OUTPUT_LINES_KEPT), "another code": ("RC 3", Ran.ENDED, 3, 1),
     "abnormal end": ("ABEND", Ran.ABNORMAL, None, 1), "changed input": ("OVERWRITES ITS INPUT", Ran.CHANGED, None, 0),
     "refused": (None, Ran.REFUSED, None, 0), "no end yet": ("SUM", None, None, 0), "another run": ("SUM", Ran.NOT_KNOWN, None, 0),
-    "another system": ("SUM", Ran.ELSEWHERE, None, 0), "a step before it broke off": ("SUM", Ran.NOT_STARTED, None, 0)}
+    "another system": ("SUM", Ran.ELSEWHERE, None, 0), "a step before it broke off": ("SUM", Ran.NOT_STARTED, None, 0),
+    "the system lacks something": ("LACKS", Ran.NOT_STARTED, None, 0)}
 
 
 @pytest.mark.parametrize("spoken, route, case", [
     (spoken, route, case) for spoken, routes in (LANGUAGES | {"made": tuple(PROOFS)}).items() for route in routes for case in CASES
-    if case != "refused" or WRITTEN[spoken][1]])
+    if (case != "refused" or WRITTEN[spoken][1]) and (case != "the system lacks something" or spoken == "java")])
 def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_path, zos, made, start_zosmf, spoken, route, case):  # noqa: F811
     (name, ran, code, lines), proof, (write, refused) = CASES[case], PROOFS[route], WRITTEN[spoken]
     over = behind_zosmf(zos, start_zosmf)[1] if route.endswith("z/OSMF") else None
     world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets", language=spoken, zosmf=over), Stating()
     zos.lost = system.waiting = ran is None
     zos.system = system.system = "SYSB" if ran is Ran.ELSEWHERE else "SYSA"
-    system.breaks = ran is Ran.NOT_STARTED
+    system.breaks = case == "a step before it broke off"
     zos.ends = dict.fromkeys(language(spoken).makes or ("OUT0",), "S80A") if system.breaks else {}
     jobs = stating(world, system) if proof is Stated else world.runs()
     assert type(jobs.proof) is proof
@@ -1516,7 +1527,7 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
         found = at.look(run, trial) or Evidence(None)
     assert (found.ran, found.return_code, len(found.output)) == (ran, ANOTHER_CODE if code == 3 and proof is DataSetMarks else code, lines)
     says = SAYS.get((spoken, code)) if ran in (Ran.ENDED, Ran.ABNORMAL) else None
-    told = ran is Ran.REFUSED or spoken == "hlasm" and ran is Ran.ABNORMAL  # why it has no dump
+    told = ran is Ran.REFUSED or name == "LACKS" or spoken == "hlasm" and ran is Ran.ABNORMAL  # why it has no dump
     assert found.said[:1] == (says.format(code=found.return_code, name=name),) if says else bool(found.said) is told
 
 

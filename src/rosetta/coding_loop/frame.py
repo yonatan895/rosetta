@@ -43,5 +43,5 @@ class Frame:
         make, begun, run = language.steps.partition("@BEGUN@\n")
         if not begun or steps_of(make) != tuple(language.makes) or len(language.makes) > _MAKES_MAX or self.steps.intersection(steps_of(language.steps)):
             raise TemplateError(f"the steps of {language.name} are not those of its record, are too many, or have a name of {self.name}")
-        text = self._text.replace("@MAKE@\n", make).replace("@RUN@\n", run).replace("@GO@\n", _GO)
+        text = self._text.replace("@MAKE@\n", make).replace("@RUN@\n", run).replace("@GO@\n", _GO.replace("@REGION@", language.region))
         return JobTemplate(f"{self.name} with {language.name}", text, self._needed)

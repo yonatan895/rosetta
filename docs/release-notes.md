@@ -4508,3 +4508,10 @@ Nothing is removed from the extension surface.
 - It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write Java programs too, off by default (proposed 2026-12-25)
+
+- With `java` in `languages` a user writes "new java program on SYST". The system's own Java 8 compiles and runs it, and it is corrected from the messages.
+- It needs `java_sdk`, `java_directory` and access to z/OS UNIX. Run the [self-test](deploy.md#zos-programs) first, which says what is missing: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
