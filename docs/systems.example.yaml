@@ -45,5 +45,5 @@ connectors:
     #     // MSGLEVEL=(1,1),TIME=(1,0)
     #   macro_libraries: [SYS1.MACLIB, SYS1.MODGEN]
     #   volume_hints: {SHR001: shared with SYSA}
-    # connection: zosmf               # reads over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
+    # connection: zosmf               # reads, and jobs, over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}

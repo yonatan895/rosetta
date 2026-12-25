@@ -748,8 +748,7 @@ Compatibility and lifecycle decisions:
   label on the monitoring namespaces, denial from another namespace
   (service and pod IP), and coexistence with site policies. NetworkPolicies
   are additive, so a site allow-all or broad allow policy that also selects the
-  agent pods voids the restriction; a site default-deny is not satisfied by
-  this policy for OpenObserve.
+  agent pods voids the restriction.
 
 <a id="qdrant-networkpolicy"></a>
 - Qdrant ingress NetworkPolicy (**default on**, with the agent's:
@@ -3081,7 +3080,8 @@ OpenObserve OSS is the only bundled backend; Jaeger is gone from the chart (an a
 default change). With `tracing.enabled=true` and an empty `tracing.endpoint` the chart
 renders a single-node Deployment (local mode, replicas 1, `Recreate`, RWO PVC
 `openobserve-data`, `openobserve.storage.size` default 10Gi, kept on uninstall), a ClusterIP
-Service on 5080 (no Route or Ingress) and an egress-deny NetworkPolicy. The pod is restricted-v2
+Service on 5080 (no Route or Ingress) and a NetworkPolicy: no egress, and calls from this
+namespace only (`AGENT_NETWORK_POLICY=false` lifts the second). The pod is restricted-v2
 (non-root, no fixed IDs, drop ALL, seccomp RuntimeDefault, read-only root) and sets
 `ZO_TELEMETRY=false`, `ZO_MODEL_PRICING_ENABLED=false`, `ZO_MMDB_DISABLE_DOWNLOAD=true`.
 Egress is denied (DNS included) by the policy as well as by those settings; the policy needs an
@@ -4058,7 +4058,7 @@ variable: manifests, release values, the output of validate and deploy, and ever
   guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
   this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
   count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
-  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25). A
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (accepted 2026-12-25). A
   new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
   in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
   code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
@@ -4067,18 +4067,18 @@ variable: manifests, release values, the output of validate and deploy, and ever
   approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
 - **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
-  scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
+  scripts, one script a document ([how to make them](install_and_ops.md#approved-scripts)). Without these folders only the manual
   example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
 - **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
   script may follow. Put only scripts on the shelf that a
   reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
-  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
-  comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
-  keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
+  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Make
+  the documents with the [tool](install_and_ops.md#approved-scripts) (proposed 2026-12-25): a script is sent only when its text is shown to
+  be that of the file you added. When a script
   that was found is not sent, the agent's log has one line,
   `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
-  for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
-  with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
+  for example. The check cannot say which of these it is, and it may be another. Make the document again with the tool, then
+  run an ordinary ingest. Scripts added before this release
   are checked in the same way.
 - **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
 - **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
@@ -6445,7 +6445,7 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
 
 <a id="zos-jobs"></a>
-**Assemble and disassemble on a z/OS test system, on a user's order** (proposed 2026-12-24,
+**Assemble and disassemble on a z/OS test system, on a user's order** (accepted 2026-12-25,
 [ADR-0027](adr/0027-jobs-on-a-test-system.md)). Off without a `jobs` block in the [systems file](#systems-file); an entry without it runs no job.
 A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the report.
 What users can write and what they read is in [the agent's contract](agent.md#zos-jobs).
@@ -6457,7 +6457,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
    Nothing below the path may ever be in a link list, an APF list or a procedure library.
 2. **Have the security team extend the profile of the entry's z/OS user,** or make a user and an entry only for jobs. It needs: create, read, write and delete under
    the path; read for the macro libraries and for the load libraries that people will disassemble; submit on the test system only, as itself,
-   for the job names chosen in step 3; with `results: spool` also list, read and delete the output of its own jobs. The whole list, with what
+   for the job names chosen in step 3; with `results: spool` also list, read and delete the output of its own jobs. [Over z/OSMF](#zosmf-jobs) it needs a little more. The whole list, with what
    to refuse, is in [the ADR](adr/0027-jobs-on-a-test-system.md#what-rests-on-the-sites-profile-alone). **This profile alone decides what a job may touch;** nothing here repeats it.
 3. **Write the JOB statement** with the people who run the test system. Start from `src/rosetta/zos_jobs/templates/job-statement.example`, whose comments say what
    each value costs or gains. `@JOB@` stands where the job's name goes and `@ID@` where the id goes. Name the test system there if other systems could run the job.
@@ -6477,8 +6477,8 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 | `volume` | none | where the source is expected; another volume is reported and stops nothing |
 | `job_prefix` | none | one to four characters; the rest of a job's name comes from its id |
 | `job_card` | none | the JOB statement of step 3, as a block text (`|`) |
-| `system` | the entry's only system | needed when the entry names several: the one that `ftp.host` reaches |
-| `results` | `data_sets` | or `spool`: outputs stay in the job's output class, which FTP must be able to read |
+| `system` | the entry's only system | needed when the entry names several: the one that `ftp.host`, or `zosmf.host`, reaches |
+| `results` | `data_sets` | or `spool`: outputs stay in the job's output class, which the connection must be able to read. [Over z/OSMF](#zosmf-jobs) choose `spool` |
 | `max_kept` | 20, or 60 with `spool` | jobs kept at once, at most 200. In data sets one job holds up to 56 tracks of the work volume for a day |
 | `macro_libraries` | `SYS1.MACLIB`, `SYS1.MODGEN` | what an assembly gets when the order names none |
 | `step_libraries` | none | where the assembler and disassembler are, if not in the link list |
@@ -6504,7 +6504,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 - **To turn it off,** set `enabled: false` or remove the block, and deploy. Data sets that are left are then deleted by nobody: delete the jobs in the chat first, or have them deleted under the path.
 
 <a id="zosmf"></a>
-**Reading a system over z/OSMF instead of FTP** (proposed 2026-12-24,
+**Reading a system over z/OSMF instead of FTP** (accepted 2026-12-25,
 [ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf)).
 z/OSMF is z/OS's own HTTPS service. Each entry of the [systems file](#systems-file) chooses its connection; left out it is `ftp`, and nothing changes.
 **It was built from IBM's books and tested only with a stand-in, never with a real z/OSMF.** So start with a test system and with the site check below.
@@ -6563,8 +6563,7 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
 - A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
 - Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
-- [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
-  runs jobs stays on FTP for its reads too.
+- [Jobs](#zos-jobs) go the way the reads go: [jobs over z/OSMF](#zosmf-jobs) (proposed 2026-12-25).
 
 *When it does not work.* The log names an answer by numbers only:
 - `mcp bridge: the z/OSMF logon got no token: status=401 returnCode=8 reasonCode=28`: the password was refused. Reason 12: it has expired; 28: the user is revoked; others: password or permission. Go on as
@@ -6572,9 +6571,25 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - `mcp bridge: no usable answer from z/OSMF: ...`: an answer did not prove itself, so the request failed; nothing of it was shown, and "not found" was not said. It had another status, `field=Content-Type` (not text or JSON as asked,
   such as a logon page of a proxy), another shape (`field=body`), or it was a part, or had rows that cannot be read, from which nothing can be concluded (`field=rows`, `moreRows` or the field of a row). Send the line to the maintainer: it holds no name.
 - `mcp bridge: z/OSMF answer not understood: ...`: a part of an answer was not understood, or a text came without a proven end; what was left out is said in the result. Send this line too.
+- `mcp bridge: z/OSMF did not confirm: ...`: a step of a [job](#zosmf-jobs) got another answer than its confirmation. A submit with `category=6 rc=8 reason=1`: the job is there. A new data set with
+  `category=8 rc=900 reason=7`: not permitted, no space or a wrong volume. A deletion with `category=6 rc=12 reason=3` or `category=9`: no CIM server, or no permission for it.
 - `tls_error` in the site check: the authority in `ca_file` did not sign the certificate, or the name in it is not `host`. No password was sent.
 
 *The way back.* Write `connection: ftp`, or take the line out, and deploy.
+
+<a id="zosmf-jobs"></a>
+**Jobs over z/OSMF** (proposed 2026-12-25, [why so](adr/0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf)). With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs over z/OSMF too.
+**It has never run against a real z/OSMF.** Set `results: spool`: z/OSMF then says how each step ended, so a JCL error is told at once. To delete output, the user also needs ALTER for `CANCEL.node.user.job` (class JESJOBS)
+and the CIM server with its jobs provider; without them the output stays, and the person who asked is told.
+
+*In the first hour at a real z/OSMF,* on a test system, after the site check. Where it goes otherwise, send the maintainer the log lines that begin with `mcp bridge:`; they hold no name.
+1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class.
+2. Assemble a source with `[ ] ^ # @ $` in a comment. On z/OS the stored bytes must be those of `code_page`; a wrong page reads back the same, so only a look there shows it.
+3. The return codes in a report are those of the job's log.
+4. Cancel a job that waits and one that runs: neither is told as still running.
+5. `delete` a job: "was deleted" comes only after it is gone. Note how long that takes, and which status it shows until then.
+6. No log line has `field=Content-Length`. With one, z/OSMF does not say where a text ends, and an output counts as whole only by its number of lines.
+7. After a day, compare the log lines with `a submit` with the jobs on z/OS: every job that is there was found (`submitted=yes`).
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,

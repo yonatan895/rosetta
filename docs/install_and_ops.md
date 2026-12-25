@@ -1226,12 +1226,21 @@ Rules for the three converted sources:
   depth they are read from the text and can change with it. Keep the vendor
   markers `ibm`, `bmc`, `ca-`, `broadcom`, `precisely` and `red-hat` out of
   folder and file names below the root: they set the vendor label.
-- <a id="approved-scripts"></a>**Approved scripts** (accepted 2026-12-25): one Markdown document for each script, in
-  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` or `site/scripts-c/<date>/`. The title says
-  what the script does, in the words that a request would use; one `##` heading in other words and the script in a fenced block follow. Keep the
-  document within 12,000 characters (145 lines of 80 columns): a longer one is found by a question but never placed first. Use
-  comment lines instead of blank lines and leave no blanks at the end of a line, in all four languages: a script is sent only when its
-  text in the index is shown to be that of the file ([script places](deploy.md#script-places)).
+- <a id="approved-scripts"></a>**Approved scripts** (proposed 2026-12-25): a tool makes one document for each script from its member. It says
+  `ready` only when the product reads the script back whole, and never changes code. It leaves out blanks at line ends and sequence numbers in
+  columns 73 to 80, and writes a comment line where the index would lose an empty one.
+  1. Put the approved members into one folder, as text ("1. Export" below).
+  2. Run the tool. It writes into this folder only. Where the checkout's Python packages are:
+     `python3 -m rosetta.tools.approved_scripts "$MEMBERS"`. In the agent pod:
+
+     ```bash
+     tar -C "$MEMBERS" -cf - . | oc -n "$NAMESPACE" exec -i deploy/rag-agent -- \
+       python3 -m rosetta.tools.approved_scripts - | tar -C "$MEMBERS" -xf -
+     ```
+
+  3. Give each script a title (the words of a request for it) and a purpose (the same in other words) in `approved-scripts.txt` in the folder.
+  4. Run the tool again and do what its lines say, until every member is `ready`.
+  5. Copy `ready/site` into the corpus root and run an ordinary ingest ("3. Place and ingest" below). Keep the folder for later changes.
 - **Licensing:** site library contents (MACLIB, MODGEN, SAMPLIB, PROCLIB) are
   licensed with the site's z/OS, and internal documents and shop code belong to
   the site. Convert, store and ingest them inside the gap only. They never go

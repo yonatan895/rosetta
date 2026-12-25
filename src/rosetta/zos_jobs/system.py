@@ -64,7 +64,7 @@ class JobSystem:
     step_libraries: tuple[str, ...] = ()
     volume_hints: Mapping[str, str] = field(default_factory=dict)
     max_kept: int = form.KEPT_DEFAULT["data_sets"]
-    sessions: SessionCap | None = None  # the process's limit of open FTP sessions, where it has one
+    sessions: SessionCap | None = None  # the process's limit of sessions, where it has one
 
     def __post_init__(self) -> None:
         form.check(prefix=self.prefix, volume=self.volume, job_prefix=self.job_prefix, code_page=self.code_page, results=self.results,
