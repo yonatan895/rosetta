@@ -61,7 +61,7 @@ from rosetta.agent.user_message import (
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, ChatResult
-from rosetta.zos_names import names_apart
+from rosetta.zos_names import HEBREW_JOINERS, names_apart
 
 # --- Texts ---------------------------------------------------------------------------------------
 # Approved wording, to change only with a new approval: SYSTEM_PROMPT, SUMMARY_LINE and the line of
@@ -182,16 +182,27 @@ _ESCAPES: Final = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
 _OPERAND_WORD: Final = (
     r"(?<![a-z0-9])(?:(?:new|master|control|update|read)?(?:password|passwd|passphrase|passcode|phrase|pass|pwd|pw|ps|pin)"
     r"|secret|token|(?:api[_-]?)?key)")
+# Hebrew puts "new", "old" and "your" after the noun, has signs of its own for quotes, and writes "to", "from",
+# "by" and "as" as one letter onto the value, straight or with a hyphen, a maqaf or a blank between.
+_HEBREW_SAYS: Final = "ו?(?:היא|הוא|הייתה|היתה|היה|עכשיו|כעת|כרגע)"
+_SIGNS: Final = "\N{HEBREW PUNCTUATION GERESH}\N{HEBREW PUNCTUATION GERSHAYIM}"
+_ADJECTIVE: Final = r"(?:\s{1,8}ה?(?:חדש|יש[ןנ]|קוד[םמ]|זמני|נוכחי|ראשונ)\w{0,2}(?!\w))?"
 _PASSWORD_WORD: Final = (
-    r"(?<![a-z0-9])(?:(?:new)?(?:password|passwd|passphrase|passcode|secret|credential(?!\sremoved)|bearer)"
+    r"(?:(?<![a-z0-9])(?:(?:new)?(?:password|passwd|passphrase|passcode|secret|credential(?!\sremoved)|bearer)"
     r"|(?:access|auth|api|bearer|oauth|private|refresh|session)[ _-]?token|(?:access|api|secret)[ _-]?key)s?(?![a-z0-9])"
-    r"|סיסמ\w{0,4}")
+    rf"|סיסמ\w{{0,4}}){_ADJECTIVE}"
+    # Whose it is or what for, before a colon alone: a verb there ("the passwords that expired:") opens a list.
+    rf"(?:(?:(?<=סיסמת)\s{{1,8}}(?:ה?[א-ת]{{2,12}}|[A-Z0-9#$@/]{{2,8}})|\s{{1,8}}(?:של(?:י|ך|ו|ה|נו|כם|הם)"
+    rf"|ל[{HEBREW_JOINERS}]?[\w#$@/]{{1,12}}|{_HEBREW_SAYS}))(?=\s{{0,2}}[:=]))?")
+_ONTO: Final = rf"[{HEBREW_JOINERS}]?+\s{{0,2}}+(?:ה?סיסמ\w{{0,4}}{_ADJECTIVE}\s{{1,8}})?+(?=['\"*_`{_SIGNS}]{{0,3}}[!-~])"
 _LOGON_WORD: Final = r"(?<![a-z0-9])(?:logon|login|signon|cesn|cesl)s?(?![a-z0-9])"
 _SECRET_WORD: Final = re.compile(
     rf"{_OPERAND_WORD}(?=['\"]?\s{{0,8}}[=:(])|{_PASSWORD_WORD}|{_LOGON_WORD}", re.IGNORECASE)
 _VALUE: Final = re.compile(
-    r"(?:\A\s*|[=:(/'\"]\s*['\"]?|(?<!\w)(?:is|was|to|היא|הוא)\s+['\"]?)(?=([\w.#$@-]+))", re.IGNORECASE)
-_NO_VALUE_YET: Final = re.compile(r"(?:\s(?:is|was|to|היא|הוא)|[\s=:('\",+-])*", re.IGNORECASE)
+    rf"(?:\A\s*|[=:(/'\"{_SIGNS}]\s*['\"{_SIGNS}]?"
+    rf"|(?<!\w)(?:(?:is|was|to|{_HEBREW_SAYS})\s+|(?P<letter>[למבכ]){_ONTO})['\"{_SIGNS}]?)(?=(?P<value>[\w.#$@-]+))",
+    re.IGNORECASE)
+_NO_VALUE_YET: Final = re.compile(rf"(?:\s(?:is|was|to|{_HEBREW_SAYS})|[\s=:('\",+-])*", re.IGNORECASE)
 _LOGON_BLOCK: Final = re.compile(
     r"//\S{0,17}(?:LOGIN|LOGON|SIGNON|INPUT|NETRC)\S{0,8}\s+DD(?!\S)|\s*(?:ftp|open|user|machine)\s+\S+(?:\s+\S+)?\s*\Z",
     re.IGNORECASE)
@@ -206,7 +217,8 @@ _OPERAND: Final = re.compile(
     r"(?:(?<![a-z0-9])(?:(?:new|master|control|update|read)?(?:password|passwd|passphrase|passcode|pwd|pw)"
     r"|new(?:phrase|pass|ps|pin)|pwphrase|sesskey|keymasked|keyencrypted|(?P<plain>phrase|pass|ps|pin|token|key))"
     rf"|{_PASSWORD_WORD})['\"*_`]{{0,3}}(?P<gap>\s{{0,8}})(?P<sep>[=:(])[\s*_`]{{0,8}}"
-    r"(?P<value>'[^']*'?|\"[^\"]*\"?|(?<=\()[^()]+|\((?!credential removed)[^()]+\)?|[^\s,;()'\"`]+)", re.IGNORECASE)
+    r"(?P<value>'[^']*'?|\"[^\"]*\"?|(?<=\()[^()]+|\((?!credential removed)[^()]+\)?"
+    rf"|״[^״]*״?|׳[^׳]*׳?|[^\s,;()'\"`{_SIGNS}]+)", re.IGNORECASE)
 _PASSWORD_LINE: Final = re.compile(_PASSWORD_WORD, re.IGNORECASE)
 _SIGN_ON: Final = re.compile(rf"{_LOGON_WORD}|(?<![a-z0-9])(?:user(?:id)?\s{{0,8}}=|newps|sign(?:ed|ing)?[ -]on)", re.IGNORECASE)
 # A key or token by itself: a known prefix, a long hexadecimal value, or a long word in which letters
@@ -218,9 +230,31 @@ _KEY_SHAPE: Final = re.compile(
 _TOKEN_WORD: Final = re.compile(r"(?=[^a-z]*[a-z])(?=[^0-9]*[0-9])(?=[0-9a-fA-F]*[^0-9a-fA-F])[!-~]{6,}", re.ASCII)
 _ABEND: Final = re.compile(r"(?:ABEND)?(?:S[0-9A-F]{3}|U[0-9]{4})", re.IGNORECASE)
 _LOGON_COMMAND: Final = re.compile(rf"{_LOGON_WORD}|{_PASSWORD_WORD}", re.IGNORECASE)
+# Before a number of four digits, a year or a count ("1500 users"), and before a data set name, a Hebrew letter
+# says no password.
 _SAID: Final = re.compile(
-    r"(?:\A\s*(?:(?:is|was|to|from|now|היא|הוא)\s{1,8}){0,3}|(?<!\w)(?:(?:is|was|to|from|now|היא|הוא)\s{1,8}){1,3}"
-    r"|\s[=(]\s{0,8}|:\s{0,8}|\s(?=['\"*`]))['\"*_`]{0,3}(?P<value>[^\s,;()'\"`:][^\s,;()'\"`]*)", re.IGNORECASE)
+    rf"(?:\A\s*(?:(?:is|was|to|from|now|{_HEBREW_SAYS})\s{{1,8}}){{0,3}}"
+    rf"|(?<!\w)(?:(?:is|was|to|from|now|{_HEBREW_SAYS})\s{{1,8}}){{1,3}}"
+    rf"|(?<!\w)(?P<letter>[למבכ]){_ONTO}"
+    rf"(?!['\"*_`{_SIGNS}]{{0,3}}(?:[0-9]{{4}}(?!\w)|(?-i:[A-Z#$@][A-Z0-9#$@-]{{0,7}}\.[A-Z#$@])))"
+    rf"|\s[=(]\s{{0,8}}|:\s{{0,8}}|\s(?=['\"*`{_SIGNS}]))['\"*_`{_SIGNS}]{{0,3}}"
+    rf"(?P<value>(?![למבכ]{_ONTO})[^\s,;()'\"`{_SIGNS}:][^\s,;()'\"`{_SIGNS}]*)", re.IGNORECASE)
+# The verbs of a sentence after which the letters say "to" and "from" (changed), "by" too (replaced), or "as" (set);
+# elsewhere they say "for", "since" and "in". A reset counts only as a passive after the noun: before it, it says for whom.
+_CHANGED: Final = re.compile(
+    r"(?<!\w)(?:ו|ש|כש)?(?:(?P<replaced>הוחל(?:ף|פה|פו)|[יתנא]וחל(?:ף|פו)|החלי(?:ף|פה|פו)|החלפ(?:תי|נו)|להחליף"
+    r"|[יתנא]חלי(?:ף|פו|פי)|מחלי(?:ף|פה|פים|פות)|(?:החל(?:ף|פת)|החליפ[יו])(?=\s{1,8}את))"
+    r"|(?P<set>הוגדר[הו]?|[יתנא]וגדרו?|הגדיר[הו]?|הגדר(?:תי|נו)|להגדיר|[יתנא]גדיר[וי]?|מגדיר(?:ה|ים)?|הגדר[תיו]?(?=\s{1,8}את)"
+    r"|נקבע[הו]?|[ית]יקבעו?|קבע(?:ה|ו|תי|נו)?|לקבוע|[יתנא]קבע[וי]?)"
+    r"|(?P<reset>אופס[הו]?|[ית]אופסו?)"
+    r"|שונ(?:ה|תה|ו)|[ית]שונ[הו]|שינ(?:ה|תה|ו|יתי|ינו)|השתנ(?:ה|תה|ו)|[ית]שתנ[הו]|לשנות|[תנא]שנ[הוי]|משנ(?:ים|ות)"
+    r"|(?:שנ(?:ה|י|ו|ינו)|משנה)(?=\s{1,8}את)"
+    r"|עודכ(?:ן|נה|נו)|[ית]עודכ(?:ן|נו)|עי?דכ(?:ן|נה|נו|נתי)|לעדכן|[יתנא]עדכ(?:ן|נו|ני)|מעדכ(?:ן|נת|נים)|עדכני(?=\s{1,8}את))"
+    r"(?!\w)")
+# "A password for PAYUSR1": right after the noun without an article the letter names the user.
+_FOR_WHOM: Final = re.compile(rf"(?<!\w)סיסמ\w{{0,4}}{_ADJECTIVE}\s{{1,8}}\Z")
+# "The new one: " or "The new one is", which opens the sentence after one about a password.
+_NEW_ONE: Final = re.compile(rf"\s*ה?חדש\w?(?=\s{{0,2}}:|\s{{1,8}}(?:{_HEBREW_SAYS})(?!\w))")
 _SENTENCE_END: Final = re.compile(r"[.;!?]\s")
 _PAIR: Final = re.compile(r"(?<![\w/.#$@-])[A-Z#$@][\w#$@]{0,7}/(?P<value>[^\s,;()'\"`]{3,})", re.IGNORECASE)
 _BLOCK_LINE: Final = re.compile(r"\s*(?:-\s+)?(?P<before>(?:\S+\s+){0,2})(?P<value>\S+)\s*")
@@ -565,9 +599,8 @@ def _names(text: str) -> tuple[set[str], set[str]]:
         start = 0 if hanging else word.end() if word else len(line)
         spoken = _is_own_line(line) or (len(lines) <= OWN_MESSAGE_LINES and len(line) <= OWN_LINE_CHARS)
         if start < len(line):
-            after = line[start:]
-            values = {value.group(1).upper().rstrip(".") for value in _VALUE.finditer(after)}
-            secret.update(name for name, member in _line_names(after) if member or name in values)
+            values = {value["value"].upper().rstrip(".") for value in _readings(_VALUE, line, start, len(line), 0)}
+            secret.update(name for name, member in _line_names(line[start:]) if member or name in values)
         if spoken and not block:
             # A line about a password is read as it stands: what Hebrew is written onto may be the password.
             said = line if word or hanging else names_apart(line)
@@ -638,6 +671,23 @@ def _credentials(lines: Iterable[str]) -> Iterator[list[tuple[int, int]]]:
         yield found
 
 
+def _readings(pattern: re.Pattern[str], line: str, start: int, stop: int, sentence: int) -> Iterator[re.Match[str]]:
+    """The matches of `pattern` in line[start:stop], the part after a word about a password. A Hebrew letter
+    written onto a value counts there only after a verb of the sentence, which starts at `sentence`, that makes
+    it say "to", "from", "by" or "as"."""
+    since: dict[str, int] = {}
+    for verb in _CHANGED.finditer(line, sentence, stop):
+        letters = "כ" if verb["set"] else "למב" if verb["replaced"] else "למ"
+        if not verb["reset"] or verb.start() >= start:
+            for letter in letters:
+                since.setdefault(letter, verb.end())
+    for match in pattern.finditer(line[start:stop]):
+        letter, at = match["letter"], start + match.start("letter")
+        if letter is None or (at >= since.get(letter, stop) and not (
+                letter == "ל" and _FOR_WHOM.search(line, max(sentence, at - 40), at))):
+            yield match
+
+
 def _line_credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> list[tuple[int, int]]:
     """Where the values stand in a line that the credential rule takes out."""
     known = {name.upper(): member for name, member in _line_names(line)}
@@ -656,7 +706,7 @@ def _line_credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> 
             letters and any(ch.isdigit() or ch in "#$@!%^&" for ch in value))
 
     def ends(at: int) -> bool:
-        return not line[at:].strip(" .*_`'\")")
+        return not line[at:].strip(" .*_`'\")" + _SIGNS)
 
     def announced(match: re.Match[str], value: str) -> bool:
         """Whether this operand's value is a credential."""
@@ -673,7 +723,7 @@ def _line_credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> 
             return False
         if sep == "=":
             return True
-        quoted = match["value"][0] in "'\""
+        quoted = match["value"][0] in "'\"" + _SIGNS
         # PASSWORD(INTERVAL(30)) holds a keyword, and "password: " often starts a sentence.
         if not match["gap"] and (not word or (word == "phrase" and quoted)) and value.isascii() and (
                 not line.startswith("(", after) if sep == "(" else quoted or ends(after)):
@@ -682,16 +732,19 @@ def _line_credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> 
 
     spans: list[tuple[int, int]] = []
     for match in _OPERAND.finditer(line):
-        value = match["value"].strip("*'\"() ")
+        value = match["value"].strip("*'\"() " + _SIGNS)
         if value and announced(match, value):
             spans.append(match.span("value"))
     # Sentence by sentence: what the next one says is not about the password.
     start = 0
+    about = hanging
     for stop in [*(m.end() for m in _SENTENCE_END.finditer(line)), len(line)]:
-        said = start if hanging and not start else word.end() if (word := _PASSWORD_LINE.search(line, start, stop)) else stop
+        word = _PASSWORD_LINE.search(line, start, stop) or (_NEW_ONE.match(line, start, stop) if about else None)
+        said = start if hanging and not start else word.end() if word else stop
         spans += [(said + m.start("value"), said + m.end("value"))
-                  for m in _SAID.finditer(line[said:stop])
+                  for m in _readings(_SAID, line, said, stop, start)
                   if likely(m["value"], name=m.group()[0] != ":" or ends(said + m.end("value")))]
+        about = about or word is not None
         start = stop
     paired = 0 if hanging else command.end() if (command := _LOGON_COMMAND.search(line)) else None
     if paired is not None:
