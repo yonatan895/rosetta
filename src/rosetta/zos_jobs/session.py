@@ -231,7 +231,7 @@ class JobSession:
             raise ReplyLost(answered=True)
         return listed_job_id(known[1].upper())
 
-    def find(self, name: str, job_id: str) -> str | None:
+    def find(self, name: str, job_id: str, within_s: float = 0.0) -> str | None:
         """Not known: over FTP a job is asked for by its number only."""
         return None
 
@@ -333,12 +333,13 @@ class JobSession:
         if rows[0]["name"] != name:
             raise NotOurs
         files: dict[str, int] = {}
-        by_step: dict[tuple[str, str], tuple[int, ...]] = {}
+        by_step: dict[tuple[str, str, str], tuple[int, ...]] = {}
         for line in lines:
             if found := _parse_spool_table_line(line):
                 files[found[1]] = found[0]  # of two with one name, the later: a job that was started again has written both
-                step = (line.split()[1], found[1])
-                by_step[step] = (*by_step.get(step, ()), found[0])
+                step, within, *_ = [*line.split()[1:-2 if found[2] is None else -3], "", ""]  # what stands before the class
+                key = (step, within, found[1])
+                by_step[key] = (*by_step.get(key, ()), found[0])
         return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files, by_step=by_step)
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:

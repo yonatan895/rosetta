@@ -96,6 +96,15 @@ class OnSpool:
         return rows
 
 
+def held_port():
+    """A port, held by a socket that never listens. The machine gives it to nobody else while the socket is open, and a server that is told
+    to use it can."""
+    held = socket.socket()
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    held.bind(("127.0.0.1", 0))
+    return held
+
+
 class Zos:
     """One system: its data sets, the jobs its internal reader got, its spool, and a fault to play once."""
 
@@ -107,8 +116,9 @@ class Zos:
         self.fault = (0, "")  # (number of a command, before | during | after): the connection breaks there
         self.after_submit = lambda: None
         self.on = {}  # what happens elsewhere when a command comes
-        self._listener = socket.create_server(("127.0.0.1", 0))
-        self.port = self._listener.getsockname()[1]
+        self._held = held_port()  # so that after `close` who calls this system is refused, and reaches no other process
+        self.port = self._held.getsockname()[1]
+        self._listener = socket.create_server(("127.0.0.1", self.port))
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self):
@@ -398,7 +408,7 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 107, "spool": 106}
+STEPS = {"data_sets": 107, "spool": 107}
 
 
 @pytest.mark.parametrize("route", STEPS)

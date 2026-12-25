@@ -33,6 +33,10 @@ class Left(Protocol):
         """The beginning of the names of the run's data sets."""
 
     @property
+    def job(self) -> str:
+        """The name of the run's job."""
+
+    @property
     def program(self) -> Sequence[str]: ...
 
     def data_set(self, kind: str) -> Sequence[str]:
@@ -70,3 +74,4 @@ class Language:
     # Asked when a program ended, with its return code, or None after an abnormal end: what the job left that says where and why. It stands in
     # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
     ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()
+    use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain

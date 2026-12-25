@@ -97,8 +97,9 @@ class SpoolJob:
     completion: str | None
     files: Mapping[str, int]
     told: JobLog | None = None
-    # The same files by the step that wrote them and the DD name: a program cannot write a file of another step.
-    by_step: Mapping[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
+    # The same files by the step that wrote them, the step of its procedure ("" for none) and the DD name: a program cannot write a file of
+    # another step.
+    by_step: Mapping[tuple[str, str, str], tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def ended(self) -> bool:
@@ -129,8 +130,9 @@ class JobConnection(Protocol):
     def submit(self, lines: list[str]) -> str:
         """Send one job, once, and return its number. `NotSent`: nothing of it is there. `ReplyLost`: it may be."""
 
-    def find(self, name: str, job_id: str) -> str | None:
-        """z/OSMF: the number of the user's own job of this name whose own JCL names the id. None is "not known", never "not sent"."""
+    def find(self, name: str, job_id: str, within_s: float = 0.0) -> str | None:
+        """z/OSMF: the number of the user's own job of this name whose own JCL names the id. A new job may not be listed at once, so it is
+        looked for again for that long. None is "not known", never "not sent"."""
 
     def spool_job(self, number: str, name: str) -> SpoolJob | None:
         """The user's own job under a number, or None where it is not visible. `NotOurs` when it has another name."""

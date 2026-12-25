@@ -4422,7 +4422,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
 
-- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- An entry with `connection: zosmf` may now have an enabled `jobs` block, with programs too. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
 - A deletion can be answered with "was asked for": then ask again.
 - With FTP nothing changes.
 
@@ -4501,5 +4501,10 @@ Nothing is removed from the extension surface.
 
 - With `ANSWER_SCRIPT_PLACES_ENABLED` on, such a program from a manual could stand in the prompt as an example of REXX. It is passed over now.
 - You do nothing. With the key off, as shipped, nothing changes.
+
+## 2026-12-25 A model can write JCL programs too, off by default (proposed 2026-12-25)
+
+- With `jcl` in `languages` a user writes "new jcl program on SYST" for one step or more. It is corrected from JCL errors, missing data sets and return codes.
+- It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.

@@ -10,7 +10,6 @@ import http.server
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -20,6 +19,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, program_orders
@@ -28,6 +28,8 @@ from rosetta.coding_loop.agreement import AgreedTest, Agreement
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.prompt import for_tests
 from rosetta.config import new_http_client
+from rosetta.mcp.bridge import LogonBreaker
+from rosetta.mcp.server import create_app
 from rosetta.ports import ChatMessage, TokenUsage
 from tests import test_chat_api as chat_api
 from tests.helpers_openwebui import docs_pipe
@@ -47,10 +49,13 @@ from tests.test_coding_loop import (  # noqa: F401  (fixture)
     SHOWN,
     STATEMENT,
     Mainframe,
+    behind_zosmf,
+    certs,
     made,
+    start_zosmf,
 )
 from tests.test_job_orders import Dying, Site, frames_of
-from tests.test_zos_jobs import BLOCK, connector, quick  # noqa: F401  (fixture)
+from tests.test_zos_jobs import BLOCK, connector, held_port, quick  # noqa: F401  (fixture)
 
 KEY = "sk-" + "k" * 20
 REQUEST = "Add the numbers in IN."
@@ -63,16 +68,21 @@ DRAFT = "Here are the tests.\n```\n" + MINE.partition("tests:\n")[2] + "\n```"
 def _the_work_ends_with_its_test(monkeypatch):
     """The worker works as long as its process runs. Here it ends with its test: what it logged later, about files and
     systems that are gone, stood in the output of other tests."""
-    over, started, start, rest = threading.Event(), [], service.Programs.start, service.Programs._rest
+    over, started, start, rest, forever = threading.Event(), [], service.Programs.start, service.Programs._rest, service.Programs._work_forever
 
     def sleep(seconds):
         if over.wait(seconds):
-            raise SystemExit  # the end of a thread, without a word
+            raise SystemExit
 
     def rests(programs):
         rest(programs)
         sleep(0)
+
+    def works(programs):
+        with contextlib.suppress(SystemExit):  # pytest warns of a thread that ends by it
+            forever(programs)
     monkeypatch.setattr(service, "Loop", partial(service.Loop, sleep=sleep))
+    monkeypatch.setattr(service.Programs, "_work_forever", works)
     monkeypatch.setattr(service.Programs, "_rest", rests)
     monkeypatch.setattr(service.Programs, "start", lambda programs: (started.append(programs), start(programs)))
     yield
@@ -467,6 +477,16 @@ def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_in_each_l
     assert f"{PREFIX}.J00A0000.OUT" in jcl and "PGM=CHECKER" in jcl and "PGM=IKJEFT1B" in jcl and len(system.jobs) == 6
 
 
+def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_path):  # noqa: F811
+    system, _ = operator
+    _, service = behind_zosmf(system, start_zosmf)
+    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"]) | {"results": "spool"})
+    client = TestClient(create_app(service.config, service.open, auth_token="t" * 32, breaker=LogonBreaker(), jobs=jobs, zosmf=service),
+                        headers={"Authorization": "Bearer " + "t" * 32})
+    told = client.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
+    assert told["ok"] and told["text"].endswith("\na run of a MADE program: ok, on SYSA\na run of a REXX program: ok, on SYSA"), told["text"]
+
+
 def elsewhere(system):
     system.system = "SYSB"
 
@@ -496,7 +516,7 @@ NOT_TRIED = "not tried"
     (no_right, f"its program and input could not be stored under {PREFIX}", NOT_TRIED),
     (no_delete, f"its job J00T0000, JOB00002, ran on SYSA, and these data sets could not be deleted: {PREFIX}.J00T0000.IN", NOT_TRIED),
     (no_end, "its job J00T0000, JOB00002, was sent, and no end of it was seen", NOT_TRIED),
-    (no_checker, "its job J00T0000, JOB00002, was sent, and what it should have written down at its end is missing or was changed", "ok, on SYSA")])
+    (no_checker, "its job J00T0000, JOB00002, ended without the copy that its program should make. Its log may say why", "ok, on SYSA")])
 def test_the_self_test_says_what_a_program_would_meet(operator, monkeypatch, wrong, says, next_one):
     monkeypatch.setattr(service, "POLL_S", 60)  # longer than the self-test may take, so its run is looked for once
     system, ask = operator
@@ -554,8 +574,8 @@ class Pod:
     """The connector as its pod runs it: a process of its own, which is started again when it is gone."""
 
     def __init__(self, system, tmp_path):
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            self.port = free.getsockname()[1]
+        self.held = held_port()  # the port stays the pod's while no pod is there
+        self.port = self.held.getsockname()[1]
         self.process, self.starts, self.log = None, 0, tmp_path / "log"
         self.env = {
             "PYTHONPATH": str(Path(app_mod.__file__).parents[2]), "MCP_BRIDGE_AUTH_TOKEN": "t" * 32, "MCP_SYSTEMS": "SYSA",
@@ -605,5 +625,6 @@ def test_a_task_goes_on_after_each_end_of_its_pod_and_no_job_is_sent_twice(chat,
         text = chat.until("passes the 2 agreed tests")
     finally:
         pod.kill()
+        pod.held.close()
     assert (pod.starts, len(gateway.calls), len(system.jobs), len(set(system.ours))) == (6, 2, 2, 2)
     assert text.count("as agreed") >= 2 and set(system.data) == {OTHERS}
