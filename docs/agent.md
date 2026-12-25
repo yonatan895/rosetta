@@ -911,7 +911,7 @@ action `turn_calls` at its end, however it ended (`agent/turn_record.py`). It is
 |---|---|
 | `at_ms`, `ms` | start of the call after the beginning of the turn, and its duration |
 | `outcome` | `ok`, `empty` (worked, found nothing), `refused` (by a rule), `unavailable`, `timeout`, `cancelled` (its budget or the turn ended), `error`, `fallback` (failed, and the turn went on another way), `unfinished` (still running at the end) |
-| `kind` of a model call | `answer`, `tool_planning`, `research_planning`, `candidate_selection`, `image_read`, `state_of_play`, `chat_compact`, `prompt_count`, `other` |
+| `kind` of a model call | `answer`, `tool_planning`, `research_planning`, `candidate_selection`, `image_read`, `state_of_play`, `chat_compact`, `program_tests`, `prompt_count`, `other` |
 | `attempt`, `cap`, `effort`, `finish` | which HTTP request of the call this is; the `max_tokens` and the effort that were sent; why the model stopped |
 | `ttft_ms` | streams only: from the start of the call to its first text outside the reasoning |
 | `prompt_tokens` and the other tokens | what the endpoint reported; missing when it reported nothing |
@@ -2091,6 +2091,30 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 - **Time.** An answer waits up to 45 s for the job and then gives the id to ask with.
 - **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true`.
 - **Log.** `job_order` has `outcome` and, when the order was complete, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
+
+<a id="programs"></a>
+### Programs for a z/OS test system
+
+**Status:** built, off, proposed ([ADR-0028](adr/0028-coding-loop.md)). On only where the `jobs` block has `programs` ([first set-up](deploy.md#zos-programs)); elsewhere every
+byte is as before. **Decision owners:** `agent/program_orders.py` (what is an order, and the agent's texts), `src/rosetta/coding_loop/` (the work and the service's texts;
+`service.py` runs it in the connector). **Evidence:** [from the chat to the system](../tests/test_coding_loop_chat.py), [the loop](../tests/test_coding_loop.py).
+
+| A user writes | What happens |
+|---|---|
+| `new rexx program on SYST`, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `agree CODE on SYST` | the work begins |
+| `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
+| `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run |
+| `stop program`, `delete program CODE` | no further job is sent; all that is kept of one that has ended goes |
+
+- **Only the line with the code starts anything.** The code is the beginning of the checksum of all that was shown. A bare "yes" is answered with the line to write. No model has a tool for any of this.
+- **The language is always named.** Without one, or with one that is not set for this system, the answer says which there are.
+- **The model's tests** come from one call of the kind `program_tests`, and from one more if code finds a fault in the first ones. The answer says that a model wrote them.
+- **As for [jobs](#zos-jobs):** the same groups, checked at every order; only the newest message of a streaming question from the docs Pipe; the answer is the service's own text and holds
+  the mark of a z/OS reading once it shows what was read there. **Other than for jobs:** a proposal is its owner's until the yes, a test that is held back is shown to nobody from then until the end, an order may leave out the only
+  permitted system, and every order can be sent twice and does nothing twice.
+- **The agent holds nothing.** Each order reads or writes the connector's store and is answered at once; the work goes on there, whatever happens to the chat. Nothing comes by itself: the user asks.
+  If the agent is lost during an order, the docs Pipe [asks once more](#asking-once-more), because its step is `planning` and not `job`.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key
