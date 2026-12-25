@@ -1347,500 +1347,181 @@ Contract tests: `tests/test_hash_embed.py`, `tests/test_contextual.py`
 
 ## 8. Qdrant load (`qdrant_io.py`)
 
-Collection + indexes-before-load + batched idempotent upsert, behind the
-`ports.QdrantPoints` protocol (`query_points` takes `query_filter`, not
-`filter`).
+How passages become points, what a point stores and who reads it, and how the copy, the writes and
+the content seal can be made faster.
 
-- Dense: cosine, on-disk, HNSW `m=16 ef_construct=128`, INT8 scalar
-  quantization (`quantile=0.99`, `always_ram`) by default; sparse BM25 leg with IDF and
-  an on-disk index, and a [second word vector](#heading-entries) configured alike; on-disk payloads. `dense_quantization` (site tunable
-  `DENSE_QUANTIZATION`) selects `turboquant_bits4` instead for a data collection this
-  release creates (`ensure_collection`, the staging clone); control collections keep
-  INT8. `dense_quantization_form` reads a collection's form back from the server
-  (`None` for any other or an unreadable config). See
-  [dense quantization](deploy.md#dense-quantization).
-- Payload indexes are created **before** load — including on pre-existing
-  collections: keywords `vendor, product, version, doc_id, chunk_type,
-  message_ids, members, system_codes, sha256, source_rev, access_label` plus integer `page_start`. An unindexed
-  filter becomes a scan.
-- <a id="dotted-name-phrase-index"></a>With `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (`ingest_text_phrase_index_enabled`, default
-  off) the same step adds a full-text index on `text` (`qdrant_io.TEXT_PHRASE_INDEX`: word
-  tokenizer, lower case, phrase matching, memory `cold`), which the dotted-name phrase match
-  reads, and so does the name sweep ([retrieval](retrieval.md#dotted-name-phrase),
-  [name sweep](retrieval.md#name-sweep)). It is built from the stored text: no
-  re-embed, no point or payload change, outside the manifest and the generation
-  fingerprint. A data generation a run creates gets it (`ensure_collection`). A steady run
-  reads live's payload schema (`text_phrase_index_state`): `absent` (readable, holds the
-  keyword indexes, nothing on `text`) builds a carried generation, like a
-  dense-quantization change ("What a publish run builds", step 4); `present`, and
-  `unknown` (unreadable, no keyword indexes, or a text index of other parameters), stay
-  steady, as an unknown dense form does. The run logs `action: text_phrase_index` with
-  `index`; live itself is never indexed in place. One direction: unsetting the key builds nothing and drops no
-  index, and `clone_collection` recreates a full-text index with its own parameters (any
-  other index from its type, as before). Creating it is a writer action of the ingest Job;
-  serving credentials only read it. Local mode builds no payload index and reads as
-  `unknown`. The server's read-back of the index, the clone keeping its parameters and the
-  phrase match are expected from the pinned client and proved by the sim lane
-  (`tests/test_integration_sim.py::test_the_text_phrase_index_on_the_pinned_server`), not
-  observed on the dev host; its memory and build time on a production-size collection are
-  not measured. A crash while the carried generation is being copied is finished by the
-  next ordinary run, which then carries as an uninterrupted one does
-  ([interrupted copy](#interrupted-copy)).
-- `ensure_collection` verifies the stored dim against settings on both the
-  named-vector and single-vector schemas, raising `DimMismatchError`.
-- Point payload (20 fields + optional `context`, `embedded_version`, `edition` and `printed_page`): `vendor, product, version,
-  doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
-  chunk_type, message_ids, members, system_codes, sha256, rules_v, access_label, text,
-  dense_input_sha256, reading_position` (points written
-  without `page_end` read as single-page); `context` only when present — never
-  indexed, observability only. `embedded_version` is there when the stored `version`
-  differs from the version in the embedded header ([release](#document-release)), empty when that
-  header has none; whoever rebuilds the embedded string from a payload reads it through
-  `embed_text.embedded_version` ([dense reuse](#dense-reuse)'s guard does). `edition` (§2) and
-  `printed_page` (§4) are there when they were read. None of the three is indexed
-  or embedded, and only `printed_page` is shown, in citations. Structured chunks (code/table/SYSIN) add an
-  optional `units` list of `[start, end, kind]` atomic/prose spans over the
-  stripped text for prompt packing — additive and unindexed;
-  prose chunks omit the key, so their payloads are byte-identical to before.
-  A text document whose header block is recognised adds eight keys,
-  `header_kind, header_area, header_audience, header_owner, header_status,
-  header_reviewed, header_review_by, header_source`, on every chunk (§2,
-  "Header block fields": flat keys for the same index and filter path as the
-  rest, all eight or none); unindexed, and never filtered or ranked on (the
-  currency line, off by default, reads `header_version`, `header_owner` and
-  `header_status` of cited chunks: [agent](agent.md#the-currency-line)).
-  Every other point, every PDF's included, has none of them. Such a
-  block adds `header_source_file`, `header_source_sha256` and
-  `header_migrated` when its Source splits (its migration date
-  `YYYY-MM-DD` or `not stated`, as the tool writes it), and each of
-  `header_version`, `header_english_title` and `header_english_summary` when
-  its line is in the block (§2). Every chunk of a text document carries `text_kind`
-  (`markdown` or `plain_text`); no PDF's does. Point id = `chunk_id` (UUID5 over the
-  revision-keyed chunk key); vectors
-  `{dense, bm25, bm25_headings}`; upserts loop `batch_size` (default 128, bounds 16–256)
-  with `wait=True`; idempotent by UUID5, no app-level retry — client
-  timeouts bound the calls.
-- <a id="heading-entries"></a>**Heading entries: the second word vector `bm25_headings`.** A
-  heading that holds no text of its own (a chapter title with only topics below it) is on no
-  passage by itself: only the heading paths below it repeat its words, among the words of their
-  own text. Such a heading gets an entry of words alone: the manual's header line, its title and
-  the heading path, weighted by BM25 as a passage without a body would be
-  (`embed_text.heading_entry_input`), with no embedding and no model call.
-  - **Stored on a passage, never as a point.** Every passage stores its words a second time as
-    `bm25_headings`, with the weights of `bm25`. Only the first passage below such a heading, in
-    reading order, differs: there each word takes the larger of its two weights
-    (`embed_text.stronger_words`; when several such headings open on one passage, the deepest,
-    whose path holds the others). The entry's words are all words of that passage, so none is added.
-  - **What follows.** An entry has no id, no payload and no `chunk_type`, so no count, scroll,
-    read by id, facet, label, catalogue or export can return one, whatever the key says, and
-    point ids, expected counts and completion digests are those of the passages. Replacing,
-    deleting, resuming, copying and restoring a document handle its entries because they are
-    part of its points. The content seal covers every named vector, this one included; dense reuse
-    takes the `dense` vector alone and the word vectors are computed again.
-  - **Other searches keep their scores.** The pinned server takes the document count and the
-    document frequencies of a word from the index of the vector a request names, so a second vector
-    cannot move a `bm25` score. Entries as points in `bm25` would: each adds a document and
-    raises the frequency of its words. A collection of their own would leave the scores alone too,
-    but needs its own seal, alias switch, snapshot and disposal.
-  - **Read** by the search only with `RETRIEVE_HEADING_ENTRIES_ENABLED`
-    ([retrieval](retrieval.md#heading-entries)); without the key nothing reads the vector.
-  - **Cost:** a second copy of the word vector and its on-disk index, about 16 to 20 bytes for each
-    different word of a passage, so some 2 KB for one of 100 words, on every replica; the parse worker
-    computes the entries' weights. A segment still being written holds its word indexes in memory.
-  - **Collections.** Control collections are configured with the vector and leave it empty. A rules
-    change (§9), so an index without it is of an earlier rules version.
-- <a id="dense-input-digest"></a>`dense_input_sha256`: the SHA-256 (64 lower-case
-  hex) of the UTF-8 bytes of the string the dense leg embedded for that point
-  (`embed_text.dense_embed_input`: header, title, heading path, the contextual prefix
-  when one was used, body; §7). `embed_text` owns the string and the digest;
-  `embed_batch` sends the same string and `payload.point_payload` stores its digest,
-  for every point, in every embed mode. It is a record of what was embedded, nothing
-  more: never indexed, filtered, ranked on, embedded or logged, and no skip, carry,
-  completion marker, manifest, generation fingerprint or serving check reads it; only
-  [dense reuse](#dense-reuse) reads it, from the live generation. A
-  carried point keeps the value its build wrote; the content seal covers it as part
-  of the payload. It binds only the string handed to the embedder: anything the
-  embedding server does after it (an instruction prefix, truncation, pooling, the
-  weights behind the model name) is not bound. A point written before the field has
-  none; such a generation is of an earlier rules version (§9), so ordinary ingest
-  refuses it and `--reingest` rebuilds it whole. A stored vector is taken by this digest
-  only with `INGEST_DENSE_REUSE=reuse` and under its conditions; otherwise a rules change
-  re-embeds every chunk.
-- <a id="reading-position"></a>`reading_position`: the chunk's index in its document's
-  `make_chunks` output (§4), 0 to n-1 per source revision with no gap or repeat: its place in
-  the document's reading order across sections and pages, a page where several sections
-  start included. It is not the per-section `ordinal` of the chunk key ([identity
-  contract](#identity-contract-and-proof-boundaries)), is never part of identity, and
-  changes no point id, vector, `chunk_type` or other field. `make_chunks` numbers every
-  chunk it returns (`Chunk.reading_position`); `payload.point_payload` stores it, and a
-  chunk built outside `make_chunks` has none. It takes an INTEGER payload index beside
-  `page_start` (`ensure_payload_indexes`). Only the answer path's [reading
-  window](agent.md#reading-window) reads it; no skip, carry, completion marker, manifest or
-  fingerprint does. A carried document keeps its points, positions included; a changed
-  document is a new source revision, chunked and numbered again from 0, so its positions
-  follow its own new chunk count. The field and `dense_input_sha256` are one rules-version
-  change, approved by the maintainer as one: an ordinary ingest of a generation built before
-  it is refused until `--reingest` rebuilds it, and a site re-embeds once for both.
-- <a id="access-labels"></a>`access_label`: one label per document, on every chunk
-  (`ingest/access_labels.py`). **It protects nothing: no search, answer, page read or listing looks
-  at it, and every user reads every document. Restricted documents stay out of the corpus.** It is
-  stored now so that a later release can limit documents per group without another rebuild.
-  - **Source.** `access-labels.conf` in the corpus root, UTF-8: a `[label]` line (1 to 32 of
-    `a-z`, `0-9` and `-`), then one folder per line, relative to the root; `#` starts a comment
-    line. The deepest listed folder above a document decides. A document under no listed folder has
-    `everyone`, which may also be written as a label to open a folder inside a listed one. The file
-    is never ingested, and no operator key names it.
-  - **Refused before any write** (`access_labels_refused`, with the line): a folder that is not in
-    the corpus in exactly that spelling, or is a link, absolute or has `..`; a folder with no
-    document below it at any depth (a document that a deeper line takes counts, a file this run does
-    not ingest does not), since its documents moved away and would become `everyone`; a label of another
-    form; a label or a folder written twice; a folder before the first label; a file that is a link
-    or not UTF-8; identical files under two labels (they are one document).
-  - **Not caught.** A misspelt label is a label, and a folder nobody listed is `everyone`. Every
-    run, a dry run too, logs `action: access_labels` with the documents of every label of the file,
-    0 included: read it. The line holds label names and counts, never a document's name or text. A
-    dry run with `--limit` counts its prefix and does not check for folders without documents.
-  - **Missing file.** Without the file every document is `everyone`. When the serving generation
-    holds any other label the run refuses instead, `--reingest` too; an empty file says that no
-    document has a label.
-  - **A changed label is not a changed document.** The label is no input of a chunk id, the embedded
-    text, a completion digest, the manifest or the generation fingerprint. A steady run asks live
-    one question per label; when a walked document differs it builds a carried generation ("What a
-    publish run builds", step 4): live is copied, nothing is parsed or embedded, and live is never
-    relabelled in place, since its seal covers the payload. It needs room for one more generation.
-  - **One writer.** `payload.point_payload` stores `everyone`; the stage `access_labels`, after the
-    last document write and before the seal, sets every other label, one document per request, and
-    ends only when no walked document differs. Carried, resumed and new documents take the same
-    step. A candidate sealed before the file changed switches with the labels it has, logs
-    `"result": "outdated"` before the switch, and the next run builds the new ones. A run that only
-    finishes a switch an earlier run made (it ends `already_live`) logs the same with `live` when the
-    file changed in between, and the next ordinary run builds the new labels.
-  - **A missing field** means a point written before it, never "open": a later filter must refuse it.
-  - Tests: `tests/test_ingest_access_labels.py`, and the access label tests of
-    `tests/test_ingest_publish.py`.
-- Pair-length contract: `chunks` and `vectors` must align
-  exactly — a mismatch raises instead of zip-truncating.
-- Bulk point copies (`clone_collection`: the staging data clone and the
-  completions transfer, including its repair) read pages of
-  `ingest_scan_page_size` but size each upsert request by bytes:
-  1000 points at 4096 dimensions are about 52 MB of JSON, over
-  Qdrant's default 32 MiB request limit. `estimate_point_bytes` bounds a
-  point from its dense dimensions and sparse entry counts at worst-case
-  number formatting plus its payload's bytes from the client's serializer; `byte_bounded_batches`
-  packs a page, in order, under `ingest_copy_request_bytes` (default
-  24 MiB, bounds 1–32 MiB). A point that cannot fit one request raises
-  `PointTooLargeError` before that page is written, never a skip. The
-  pipelining and the exact id-set check are unchanged.
-- <a id="page-workers"></a>Page workers (site keys `INGEST_SEAL_READERS` and
-  `INGEST_COPY_STREAMS`, integers 1–16, default 1; `ingest/page_workers.py`). At 1 a
-  content seal read and the staging data copy run in the ingest process exactly as above.
-  Above 1 the ingest process keeps its ids-only scroll and hands each page of ids to that
-  many worker processes, at most twice as many pages in flight, taking results in page
-  order. Each worker builds its own Qdrant client from the run's settings. A seal reader
-  retrieves its page with payload and vectors and returns each point's leaf hash, computed
-  by the same `seal.py` codec; the ingest process keeps every check (string ids,
-  duplicates, incomplete projection, the excluded receipt, stalled pagination) and builds
-  the same root, so seals and receipts are unchanged. A copy stream retrieves its page
-  from the source and upserts it with `wait=True` in the same byte-bounded batches; the
-  expected id set is the ingest process's own scroll of the source, so the exact id-set
-  check is unchanged and a short retrieve fails it. The control-collection copy
-  (`_transfer_staging_metadata`) stays in the ingest process. Readers cover the carry
-  guard, the publication seal and the seal checks of a resumed or steady run; the kept-build
-  seal checks of disposal keep one process. The first failure fails the whole pass with its
-  own error (a worker's errors in page order); a worker that dies or cannot be started raises
-  `PageWorkerLost`, which is not read as a seal mismatch, so the carry guard fails the run
-  rather than disabling carry. Nothing is reported copied or sealed from a
-  partial pass, and the upserts are by id, so a rerun converges. Each completed pass logs
-  one line: `action` `seal_read` or `copy`, `collection`, `workers`, `points`,
-  `seconds`. The Qdrant server sees up to that many reads or writes at once.
-- <a id="seal-schema"></a>Seal schema (site key `INGEST_SEAL_SCHEMA`, 1 or 2, default 1;
-  `ingest/seal.py`). A content seal records the schema it was computed in, and both
-  schemas are accepted wherever a seal is decoded (ingest, disposal, listings, the serving
-  gate and the evidence service). The key decides one thing: the schema
-  `write_publication_metadata` writes a NEW seal in. Every check of a stored seal computes
-  in that seal's own schema, whatever the key says: the carry guard in the schema of live's
-  seal, a steady run and a resumed sealed build in the schema of the receipt they re-check,
-  disposal in the schema of each kept build. So a build sealed and stopped before the
-  switch is published by the rerun as it was sealed even when the key changed in between,
-  retained generations of either schema keep verifying, and turning the key on or off never
-  starts a build, fails a carry guard or re-embeds a document. Consequence: on the first
-  publish after the key changes, the carry guard still reads the staging copy in the old
-  schema (live's); only the new seal is in the new one. The saving of schema 2 on both
-  passes starts with the second publish.
-  Turning it on has an order: set the key to 2 only once every agent runs a release that
-  has this key. An agent of an earlier release that is still running when the first
-  schema 2 generation is published refuses requests once its cached gate verdict expires
-  ([going back](#seal-schema-going-back)).
-  Schema 1 hashes one JSON text of the id, the payload and every vector. Schema 2 covers the
-  same content, with vectors as bytes; a leaf is the SHA-256 of: a fixed 19-byte tag that
-  cannot begin a schema 1 leaf; the JSON of `[id, payload]` as in schema 1, behind its
-  length; the number of vectors; then per vector, names in sorted order, the JSON of the
-  name behind its length and one record: `D`, a count and that many little-endian IEEE 754
-  32-bit values (a dense vector); `T`, a length and schema 1's JSON of the list (a dense
-  vector kept as text); or `S`, a count, that many little-endian unsigned 32-bit indices
-  and the values as a `D` or `T` record (a sparse vector, index order as stored). Every
-  length and count is an unsigned 64-bit little-endian integer, so the bytes parse one way
-  only; the root binds the schema number as before.
-  Nothing is rounded. Qdrant stores 32-bit values and its REST API serves each as the
-  shortest decimal that names it, which the client reads as a double that is not the
-  32-bit value itself. A list goes in as a `D` record only when every value is exactly that
-  reading of its 32-bit value: the codec recomputes the reading from the 32 bits alone
-  (the nearest decimal of the fewest digits, nine down to the first count that no longer
-  maps back, over exact powers of ten) and compares. An accepted value is therefore a
-  function of its 32 bits, and two different accepted lists never share bytes. Any other
-  list of numbers (a value that merely rounds to the same 32 bits, such as the widened
-  32-bit value itself; an integer; a magnitude outside 1e-14 to 1e7) keeps schema 1's text
-  under the `T` tag: never rounded, never refused. A pass in schema 2 adds
-  `text_vectors`, the number of lists it kept as text, to its stage line (0 when every
-  vector went in as bytes; a pass in schema 1 has no such field): a large count means the
-  pass paid schema 1's cost, which is expected only from a store whose values are not
-  served as stored 32-bit values. Non-finite values refuse the seal as in schema 1.
-  Shapes without a frame (a multi-vector, a list holding anything but floats and
-  integers, a sparse vector that is not the client's model, indices outside 32 bits, a
-  vector name that is not a string) raise `unsupported content seal vector` and nothing is
-  sealed; under the carry guard that reads as a mismatch and disables carry. The schema 2
-  codec uses numpy, which the pinned Qdrant client already requires.
-  <a id="seal-schema-going-back"></a>Going back to a release from before this key: it
-  refuses a seal of schema 2 wherever it decodes one. The two releases before this key were
-  run against generations sealed in schema 2, and both do this: the agent answers every
-  search and answer request with HTTP 503, code `representation_unavailable`, message
-  `the retrieval generation is not available`, and logs `representation_unavailable` with
-  `outcome` `unknown`; every ingest run (steady, with a new document, or `--reingest`)
-  stops with `invalid or unsupported build control record` and changes nothing; the
-  generations listing shows a retained schema 2 build under `not_managed` with reason
-  `INVALID_RECEIPT`, and its disposal is refused with `E_UNKNOWN_BUILD`. Nothing is
-  damaged: the newer release serves and publishes again as soon as it is back. Before going
-  back, with the newer release still installed: set `INGEST_SEAL_SCHEMA=1` (or remove the
-  line) and publish a generation, so that the serving generation is sealed in schema 1.
-  A run over an unchanged corpus builds nothing, so this needs a run that builds a
-  generation: one added or changed document (the rest carries) or `--reingest`. After
-  that publish the earlier release's steady run, incremental publish (it carries) and
-  `--reingest` were all run and work. Retained generations sealed in schema 2 stay
-  unmanaged for the earlier release: dispose of them with the newer release first, or
-  leave them until it is back; they are not rollback points for the earlier release.
-- <a id="seal-text"></a>Seal text (`ingest/seal.py`; no key). A schema 1 leaf is made from the
-  text of the server's answer: the page is read by the request the client's retrieve sends,
-  its body is cut into points as in the [copy passthrough](#copy-passthrough), the id, the
-  payload and the sparse vectors are read and printed by the JSON codec, and the numbers of a
-  dense vector go into the digest as the server wrote them, without being read into objects and
-  printed again. The digest is the one the client's points give. A number of one digit, a point
-  and up to 14 more digits, without a closing zero, is the only decimal of its length or shorter
-  that reads as its double, so the codec prints it as it stands from 0.0001 up; every other
-  number is read and printed by itself. An answer that is not exactly as proven (another
-  envelope, another key on a point, a multi-vector, an integer among a vector's values) makes
-  the reader log `{"action": "seal_text", "result": "decoded", "reason": <class>}` once
-  (`client`, `envelope`, `point` or `vector`; per [seal reader](#page-workers) with readers) and
-  read that page again, and every later one, as the client's points. Seals, receipts, checks and
-  refusals are the same either way. A schema 2 pass always reads the client's points.
-- <a id="copy-passthrough"></a>Copy passthrough (site key `INGEST_COPY_PASSTHROUGH`,
-  `true`/`false`, default `false`; `ingest/copy_passthrough.py`). Off, every copy reads
-  points into client objects and encodes them again to write them, as above. On, the staging
-  data copy, its control copy and the finishing step of an [interrupted copy](#interrupted-copy)
-  move each page as the bytes the server sent: the read is the request the client's scroll (or,
-  in a copy stream, retrieve) sends, through the same client (URL, credentials, TLS, timeouts,
-  pool limits, default `Accept-Encoding`), and its body is kept as bytes; a string-aware bracket
-  scan cuts the points array into each point's bytes without parsing a number; the response
-  around the array is parsed and must be exactly the proven envelope (`result` first, status
-  `ok`, no key but `result`, `status`, `time` and a null `usage`), and each point must
-  start with its id (a lower-case UUID or an unsigned integer) and hold only `id`, `payload`
-  and an object `vector`. Each upsert body is those points' bytes, joined, in requests of at
-  most `ingest_copy_request_bytes` by exact size, sent through the client's own upsert request
-  and response parsing; each branch keeps its acknowledgement rule (`wait=False` but the last
-  on an explicit 1/1/1 policy, `wait=True` otherwise and in copy streams), and the exact id-set
-  check, the stage's read and write seconds and counts, and the carry guard's seal of the copy
-  are unchanged. **Fallback:** what does not match exactly makes the copy log
-  `{"action": "copy_passthrough", "result": "decoded", "reason": <class>}` once (per copy stream
-  with streams) and read that page again, and every later one, the decoded way: `client` (no
-  REST client to forward through: local mode, a gRPC client), `envelope` (another response
-  shape), `point` (another key on a point, such as the `shard_key` of a collection with custom
-  sharding, an id of another form, an unnamed vector), `size` (one point over the request
-  budget; the decoded path then refuses it with `PointTooLargeError`, as before). The exact
-  sizing can copy a point whose worst-case estimate the decoded path would refuse. Write bodies
-  reach `ingest_copy_request_bytes` by exact size, so a server whose request limit is below it
-  refuses passthrough writes the decoded copy got through: keep the budget under the server's
-  limit. The stage line's `passthrough_fallbacks` counts the fallbacks. A transport
-  or server error is raised as the client raises it, never a fallback. Same-content proof on the
-  pinned image:
-  `tests/test_integration_sim.py::test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server`
-  (one stream and copy streams, the data and the control layout: one content seal, equal points
-  read back, no fallback); hermetic cases in `tests/test_qdrant_io.py`. On the pinned image the
-  server answers scroll and retrieve in the proven envelope, gzip-compressed under the client's
-  default `Accept-Encoding`, and a collection with custom sharding adds `shard_key` to each
-  point, so it is copied decoded (`point`). Lab measurement (one host, 102,000 points of 4096
-  dimensions, incremental publish, three runs each, medians): the copy stage took 219 s off and
-  85 s on at one stream, 92 s and 49 s at four; the whole publish 594 s and 466 s, 219 s and
-  182 s. With the key on, the copy waits mostly on the server: its read seconds stay far above the
-  client's measured cost of reading a page. Setting or
-  unsetting it never starts a build.
-- <a id="direct-writes"></a>Direct writes (site key `INGEST_DIRECT_WRITES`, `true`/`false`,
-  default `false`; `qdrant_io.upsert_points`). Before every upsert, the pinned client
-  (`QdrantClient.upsert`) searches the points for documents or images to embed locally, walking
-  every value of every vector, which ingest never sends; then it hands the call to its REST remote.
-  Off, every write is `client.upsert`, as before. On, the ingest path's point writes call that
-  remote directly, with the arguments `client.upsert` passes it, so the request (method, path,
-  query, headers, body bytes), the wait flag, the acknowledgement and the errors raised are the
-  client's own, without the walk. Writes covered: the new documents' points (`upsert_chunks`),
-  the decoded staging copy in each branch, its control copy and the finishing step of an
-  [interrupted copy](#interrupted-copy) (the [passthrough](#copy-passthrough) writes its own
-  bytes and is unaffected), the per-document and carried completion markers, the publication
-  receipt, the manifest (written and re-keyed) and the source catalog. Not covered: the disposal
-  command's tombstone (a separate operator command, one point) and deletes (`client.delete` has
-  no such walk). **Fallback:** a client with no REST remote (local mode, a gRPC client) or, after
-  a client pin bump, a remote not where it was or whose upsert lacks those arguments, writes with
-  `client.upsert` after one `{"action": "direct_writes", "result": "client_upsert", "reason":
-  <client|pin>}` line per client; nothing raises in the middle of a publish. Byte equality
-  against `client.upsert` and the fallback are hermetic cases in `tests/test_qdrant_io.py`;
-  a pin bump that changes either request fails there. The `cloud_inference` client flag also
-  skips the walk, but it is a client-wide switch named for Qdrant Cloud inference, which this
-  product does not use, so it is not set. **What it is for** is client CPU, and its effect on a
-  run has not been measured yet: an early lab profile on synthetic 4096-dimension points with
-  sparse vectors suggested the walk costs about three times the write call's own client CPU (about
-  0.9-1.1 ms against 0.23 ms per point). The intended effect on a run's wall time is only where
-  the writing thread is its limit (the decoded staging copy); where Qdrant or the embedder limits
-  it (a full re-embed) any saving would show as CPU, not time, and a publish with the
-  [passthrough](#copy-passthrough) on writes few points through the client. Time a publish with
-  the key off and with it on before keeping it on. Setting or unsetting it never starts a build.
-- <a id="uncompressed-reads"></a>Uncompressed reads (site key `INGEST_UNCOMPRESSED_READS`,
-  `true`/`false`, default `false`; `config.qdrant_ingest_headers`). Off, the ingest process's
-  Qdrant clients send the client library's default `Accept-Encoding`, so Qdrant compresses every
-  answer with gzip and the client decompresses it, for every point read with its vectors. The
-  intended effect of the key is less CPU on both sides; that effect on a run has not been measured
-  yet. On, the ingest process's
-  own client and each [page worker](#page-workers)'s client are built with the agent client's
-  header `Accept-Encoding: identity` (`agent/app.py`; `config.QDRANT_UNCOMPRESSED_HEADERS`), the same client
-  otherwise (URL, credentials, TLS, timeouts, pool limits). The header goes on every request of
-  those clients, since a client sends one set of headers: the vector reads of the staging copy,
-  the carry guard's seal, the publication seal and the steady run's seal check are what it is for;
-  payload-only and control reads and the answers to writes are small beside them. The clients of
-  the placement gate's peers and of the generations command are unchanged. Content read is the
-  same: content seals computed with the key on equal those computed with it off, in both
-  [seal schemas](#seal-schema) and with one or four readers. The [passthrough](#copy-passthrough)
-  reads through the same client, so it reads identity answers too and forwards them as it does
-  gzip ones (same points, same seals, no fallback). The memory a page holds is unchanged: the
-  client held the decompressed answer before. **Network cost:** a read with vectors moves about
-  2.3 times the bytes: about 55 kB per point uncompressed against 24 kB gzip-compressed for
-  synthetic 4096-dimension float vectors with sparse vectors (lab measurement on the pinned
-  Qdrant); an incremental publish reads every point with its vectors in the staging copy and in
-  each seal pass. Payload-only reads grow too (synthetic
-  payloads about 1.7 kB against 0.3 kB per point) but stay small beside them. Time a publish with
-  the key off and with it on before keeping it on: on a slow or metered path between the Job and
-  Qdrant the extra bytes can make a publish slower. Setting or unsetting it never starts a build.
-- <a id="server-side-copy"></a>Server-side copy (site key `INGEST_COPY_SERVER_SIDE`,
-  `true`/`false`, default `false`; `ingest/server_copy.py`). Unset, and with no mark on
-  record (below), every request of a publish is the one described above. On, a build that
-  clones live into a staging that does not exist yet creates the staging by the same create
-  calls (`qdrant_io.create_copy_target`: the collection, then live's payload indexes), then
-  has the Qdrant peers fill it: for every endpoint in `QDRANT_PEER_URLS` and every shard, one
-  `PUT /collections/<staging>/shards/<n>/snapshots/recover?wait=true` sent to that peer, with
-  `location` that peer's own endpoint
-  (`<endpoint>/collections/<live>/shards/<n>/snapshot`: a stream, no snapshot file is listed
-  or kept), `priority` `no_sync`, and the writer key in the request body (`api_key`: the
-  peer needs it to read its own stream; it goes to the same peer that already receives it as
-  a header and is never logged). Peers work side by side, the shards of one peer one after
-  another. No data point passes through the ingest process; the control records are copied
-  through the points API afterwards, as before, and live is only read.
-  - **Proof before use.** A recover call can leave a replica Active and empty (the Job or a
-    peer stopped part way), and neither replica states nor a read through the entry URL show
-    it. So the copy counts only when, asked of every peer itself: the cluster is healthy and
-    made of exactly the listed peers; the peer holds an Active replica of every staging
-    shard, with no transfer running; each of its local shard point counts equals live's on
-    that peer; and the id set read through that peer equals live's. The run then goes on as
-    after any copy (control copy, the carry guard with its seal, the gates). Each peer's
-    staging replica is a copy of that peer's own replica of live, so a difference between
-    live's replicas with equal ids is carried over, not evened out as by the points copy.
-    The stream also carries the payload Qdrant still keeps for points deleted from live
-    (a retirement's removals) into the staging's files; the points copy carries only
-    the points that exist. A build that must not keep retired text is made with the key
-    off ([operator procedure](install_and_ops.md#retire-and-delete), Path 5).
-  - **Only the layout it was proven on.** Two or more endpoints in `QDRANT_PEER_URLS`, all
-    plain `http://`; a healthy cluster of exactly those peers; every peer holding an Active
-    replica of every shard of live (replication factor equal to the peer count); and a
-    staging whose collection configuration and payload indexes equal live's (so not when the
-    dense quantization form changes). Each of these is read before the first recover call;
-    when one does not hold, the copy is made through the points API as before, and the run
-    logs `{"action": "server_copy", "result": "fallback", "reason": <class>}` once:
-    `peers`, `scheme`, `cluster`, `layout` or `config`. The copy stage line's
-    `server_copy_fallbacks` is then 1 (0 otherwise). One condition the run cannot read: each
-    peer must be able to fetch its own endpoint URL as `QDRANT_PEER_URLS` writes it. Where it
-    cannot, the first call fails and the run ends as under **Failure**; the peer's own log
-    has the reason.
-  - **The mark, and a run that was stopped.** Just before the first recover call the publish
-    state file gets `"server_copy": "started"`; the field is removed when the proof passes (a
-    file with another value there is refused, like any unrecognized state). A run that finds
-    the mark, whatever the key says now and forced or not, first sends every (peer, shard)
-    recover again and proves the copy, before anything else touches the staging. It sends all
-    of them, not only those that look different: the pinned server finishes a recover call
-    whose client is gone, runs the calls for one replica in arrival order, and shows the
-    replica Active with its old count meanwhile, so only an answered later call shows that an
-    earlier one has ended. A marked staging that no longer exists (removed by hand) clears the
-    mark with `result: absent`; that run then copies through the points API, whatever the
-    key says. A run stopped after it created the staging and before the mark leaves an empty
-    staging without a mark: the rerun finishes it as an
-    [interrupted copy](#interrupted-copy), through the points API.
-    A release from before this key does not know the mark: after a stopped server-side copy,
-    finish or abandon the build with this release before going back.
-  - **Failure.** A call that is not answered, or a proof that does not pass, is tried again:
-    three attempts per run, 5 s apart, each sending only what is still unanswered or
-    unproven. Then the run logs `result: failed` with `reason` `recover`, `proof` or
-    `layout` and fails with the fixed message
-    `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`.
-    The staging and the mark stay, and this path never deletes a collection (a rerun's
-    control-copy repair may delete and recreate the staging's `__completions` collection, as
-    without the key); the next run, with the key on or unset, repeats the copy. While the
-    cause lasts, every later publish of the alias therefore ends with the same message, the
-    key on or removed, the mark on record and the staging's shards empty, until the cause is
-    gone or the build is given up (below). The recover client waits the longer of
-    `QDRANT_INGEST_TIMEOUT_S` and one hour for one call.
-  - **Lines and fields.** `{"action": "server_copy", "result": "copied", "peers", "shards",
-    "calls", "resumed"}` on success; `call_failed` (peer, shard, error type) and
-    `proof_unreadable` (peer, error type) before a retry. Stage fields:
-    [stage timing](#stage-timing).
-  - **Giving it up** is the [removal of an unpublished build](#unpublished-build); then run
-    again. That run follows the key: with it on, it
-    takes the server-side copy again. So for a cause that does not go away (peers that cannot
-    fetch their own URL as `QDRANT_PEER_URLS` writes it, the one condition the run cannot
-    read in advance) remove `INGEST_COPY_SERVER_SIDE` first, then the build; only then does
-    that run's copy go through the points API. A recover call
-    outlives the run that sent it: before the removal, wait until every peer's log shows
-    its last `snapshots/recover` request answered, so that none can land in a generation
-    created again under the same name (the plan says so while the mark is on record).
-  Setting or unsetting the key never starts a build.
-- Completion records (`ingest/completion.py`): one point
-  per published document generation in `<collection>__completions`
-  (same dim, dummy vectors, keyword indexes on
-  `doc_id/sha256/rules_v/generation_id/target_collection`). Markers are
-  per-revision: the point id scopes to
-  `(target, doc_id, source_rev, generation_id)` and the payload carries
-  `source_rev`, so coexisting revisions under one `doc_id` verify
-  independently and a refresh retires exactly its lineage's markers. Markers
-  without `source_rev` or `manifest_digest` (older records) fail validation and
-  read as absent. The
-  generation binds source hash + the `representation_fingerprint` projection
-  (field policy owned by `representation.REEMBED_FIELDS`) + CLI source
-  triple (`vendor|product|version` overrides, `source_labels()`) + target
-  collection, with expected chunk count and chunk-ID/content digests.
-  Written only after every batch is acknowledged and the stored points
-  verify (count + per-point sha/rules/revision + recomputed digests);
-  refreshes invalidate the revision's markers before deleting points, so a
-  failed refresh leaves no valid completion and retries safely. This revision and every
-  other one a refresh deletes (its lineage revisions, swept residue) lose their
-  markers with their points, under whichever `doc_id` recorded them
-  (`delete_revision_completions`): no zero-point marker is left. Zero-chunk
-  docs are an explicit `empty` outcome — never published, never skippable.
-- Downstream consumers: `doc_id/product/version/vendor/chunk_type/
-  message_ids/members/sha256/rules_v/page_start` → filtered prefetch + keyword
-  indexes (`retrieve/` — untouched by the identity migration: citations and
-  filters still key on the printed family); `title/heading_path/page_label/text` →
-  citations/prompt (`agent/`); `source_rev` → revision tooling (refresh
-  targeting, coexistence) + keyword index; `context` → observability only.
-- `stored_doc_revisions` lists the distinct source revisions under a
-  `doc_id` (paginated to exhaustion via the shared `scroll_all_points`
-  helper, page size `Settings.ingest_scan_page_size`, `None` for a point
-  without a revision) for the refresh plan; `delete_by_revision` deletes
-  exactly one revision with `wait=True`. Nothing deletes by bare `doc_id`.
+### Collections and indexes
 
-Contract tests: `tests/test_qdrant_io.py`,
-`tests/test_ingest_robustness.py`.
+- A data collection has three vectors: `dense` (cosine, on disk, HNSW `m=16` and `ef_construct=128`,
+  with a [quantized copy](deploy.md#dense-quantization) in memory), `bm25` and
+  [`bm25_headings`](#heading-entries) (IDF, index on disk). Its control collection
+  `<collection>__completions` is configured alike, always with INT8, and holds dummy vectors.
+- Payload indexes are created before the first point, because a filter without one reads every
+  point. Keywords: `vendor`, `product`, `version`, `doc_id`, `chunk_type`, `message_ids`, `members`,
+  `system_codes`, `sha256`, `source_rev`, `access_label`. Integers: `page_start`,
+  `reading_position`.
+- <a id="dotted-name-phrase-index"></a>`INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (default off) adds a
+  full-text index on `text` (words, lower case, phrases), which the [dotted-name
+  phrase](retrieval.md#dotted-name-phrase) and the [name sweep](retrieval.md#name-sweep) need. A
+  serving generation without it is copied into one that has it; nothing is embedded. Unsetting the
+  key removes no index.
+
+### What a point stores
+
+| Field | What it is for |
+|---|---|
+| `vendor`, `product`, `version`, `doc_id`, `chunk_type`, `message_ids`, `members`, `system_codes` | Search filters and citations |
+| `title`, `heading_path`, `page_label`, `page_start`, `page_end`, `text` | Citations and the prompt. Pages count from 0, `page_end` is included; a point without it covers one page |
+| `source_rev`, `sha256`, `rules_v` | [Identity](#identity-contract): refresh, skip, deletion |
+| `dense_input_sha256`, `reading_position`, `access_label` | Below |
+| `printed_page`, `edition` | Only when read from the manual (sections 2 and 4); the citation shows `printed_page` |
+| `embedded_version` | Only when the embedded header names another version than `version`; empty for none. Read it through `embed_text.embedded_version` when rebuilding the embedded text |
+| `units` | Only for code, tables and control statements: `[start, end, kind]` spans of `text` that a prompt must not cut |
+| `context` | Only with [contextual prefixes](#6-contextual-prefixes-contextpy); never searched or shown |
+| `text_kind`, `header_*` | Only for [text documents](#text-documents-text_docpy) |
+
+A new field belongs into `payload.point_payload`. That is a rules module, so the field costs every
+installation one new embedding of its whole corpus: put several such changes into one release.
+
+The point id is the [chunk id](#4-chunking-chunkpy). Points go out in batches of `batch_size` (128;
+16 to 256), each waited for and none retried here, since a rerun writes the same ids. Copies are cut
+by bytes: 1,000 points of 4,096 dimensions are about 52 MB of JSON, and Qdrant accepts 32 MiB. They
+stay under `ingest_copy_request_bytes` (24 MiB; 1 to 32).
+
+<a id="dense-input-digest"></a>
+**`dense_input_sha256`** is the SHA-256 of the exact text that was sent for the dense vector:
+header, title, heading path, contextual prefix if any, body. Only [dense reuse](#dense-reuse) reads
+it. It says nothing about what the embedding server does with the text, such as a prefix, a
+truncation or other weights.
+
+<a id="reading-position"></a>
+**`reading_position`** is the place of a passage in its document, 0 to n−1 without a gap, across
+sections and pages. It is not the `ordinal` of the chunk key and never part of an identity. The
+[reading window](agent.md#reading-window) of an answer reads it.
+
+<a id="heading-entries"></a>
+**`bm25_headings`, for headings without text.** A chapter title with only topics below it stands in
+no passage of its own, so its words are lost among those of the topics. Each passage therefore
+stores its words a second time. In that copy, the first passage below such a heading gives the words
+of the heading the weight they would have in a passage that holds nothing else.
+
+- It is never a point. An entry has no id and no payload, so no count, listing or export can return
+  it, and it is replaced, copied, sealed and deleted with its passage.
+- It is a vector of its own, because Qdrant counts words per vector name: inside `bm25` the entries
+  would move every score.
+- Only a search with `RETRIEVE_HEADING_ENTRIES_ENABLED` reads it
+  ([retrieval](retrieval.md#heading-entries)). It costs about 2 KB for a passage of 100 words, on
+  every replica.
+
+<a id="access-labels"></a>
+**`access_label`** is one label per document, stored so that a later release can limit documents per
+group without a rebuild. **It protects nothing: no search, answer, page read or listing looks at it.
+Keep restricted documents out of the corpus.** The file `access-labels.conf` in the corpus root
+names folders ([how to write it](install_and_ops.md#adding-documents)); the deepest listed one
+decides, and a document under none has `everyone`.
+
+- A changed label is not a changed document: it is no input of an id, an embedded text, a digest or
+  a fingerprint. The next ordinary run sets it in a copy of the serving generation, never in place,
+  because the seal covers it.
+- One writer: `payload.point_payload` stores `everyone`, and the stage `access_labels` sets every
+  other label after the last document and before the seal.
+- A point without the field is older than the field, never open to all. A later filter must refuse
+  it.
+- The run refuses (`access_labels_refused`) where documents would become `everyone` unnoticed: a
+  listed folder is missing or holds no document, equal files have two labels, or the file is gone
+  while the serving generation holds labels.
+- Not noticed: a misspelt label, a folder that nobody listed. So every run, a dry run too, logs
+  `action: access_labels` with the number of documents per label.
+- A generation sealed before the file changed switches with its old labels and logs
+  `result: outdated`; the next run corrects them.
+
+### Completion markers
+
+The control collection holds one marker per published revision of a document: the proof that all its
+passages are stored (`completion.py`). It also holds the representation contract, the publication
+receipt with the content seal, the source catalog and a tombstone.
+
+- Written last: after every batch is acknowledged and the stored points are read back (number, ids,
+  text digests, `sha256`, `rules_v`).
+- Deleted first: a refresh removes the markers of every revision it will delete, and then the
+  points. A stop in between leaves a document to be ingested again, never a marker over half of it.
+- Bound to one collection, document, revision and generation. A marker copied into a new generation
+  still names the old one and certifies nothing there.
+
+### Faster copies, writes and seals
+
+These keys change how bytes move, never what is stored: points, seals and checks are the same at
+every value, and setting one never starts a build. [deploy.md](deploy.md#page-workers) says what
+each does, what it costs and how to go back. A change to the code must keep the following.
+
+<a id="page-workers"></a>
+**`INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS`:** worker processes read or copy pages. The ingest
+process alone lists the ids, keeps their order and checks them, so the seal does not depend on the
+workers. One failed page fails the whole pass, and a lost worker (`PageWorkerLost`) stops the run;
+it must never read as a changed seal. Each pass logs `action` `seal_read` or `copy` with `workers`,
+`points`, `seconds`.
+
+<a id="seal-schema"></a>
+**`INGEST_SEAL_SCHEMA`:** a new seal hashes vectors as JSON text (1) or as 32-bit values (2). A
+stored seal is always checked in its own schema, so kept generations stay valid. In schema 2 a
+vector goes in as 32-bit values only when these alone give back every number that Qdrant sent; any
+other stays text and is counted in `text_vectors`. So nothing is rounded and no two contents share a
+seal. `seal.py` owns the byte layout, which may not change under the same number.
+
+<a id="seal-schema-going-back"></a>
+Set 2 only when every agent runs a release that knows the key. Before going back to a release that
+does not, set 1 and publish once with a run that builds (a changed document or `--reingest`). Over a
+serving generation sealed in 2 that release answers 503 `representation_unavailable` and its ingest
+stops with `invalid or unsupported build control record`. Nothing is damaged. Kept generations
+sealed in 2 are no way back for it.
+
+<a id="seal-text"></a>
+**Seals in schema 1 (no key)** hash the numbers of a dense vector as the server wrote them, without
+parsing. Whatever does not have exactly the proven form is read again through the client, and so is
+the rest of the pass: `action: seal_text`, `result: decoded` with `reason` `client`, `envelope`,
+`point` or `vector`. The seal is the same either way.
+
+<a id="copy-passthrough"></a>
+**`INGEST_COPY_PASSTHROUGH`** copies each page as the bytes that Qdrant sent, with the same rule for
+anything else (`action: copy_passthrough`, `reason` `client`, `envelope`, `point` or `size`). An
+error is raised, never a reason to fall back. Requests are filled up to `ingest_copy_request_bytes`,
+which must stay below the request limit of the server.
+
+<a id="direct-writes"></a>
+**`INGEST_DIRECT_WRITES`** sends the request that the client's `upsert` sends, without its search
+through every vector value for texts to embed. When a new client version changes that request a test
+fails, and a run falls back to `upsert` (`action: direct_writes`, `result: client_upsert`, `reason`
+`client` or `pin`).
+
+<a id="uncompressed-reads"></a>
+**`INGEST_UNCOMPRESSED_READS`** asks for answers without gzip, as the agent always does. It holds
+for every request of the ingest process and its page workers, not for the peers' placement check or
+the generations command.
+
+<a id="server-side-copy"></a>
+**`INGEST_COPY_SERVER_SIDE`** lets each peer fill its shards from its own stream of the serving
+shard (`PUT /collections/<new>/shards/<n>/snapshots/recover?wait=true`; `server_copy.py`).
+
+- **Proof before use.** A stopped request can leave a replica active and empty. So the copy counts
+  only when each peer, asked itself, shows a healthy cluster of exactly the listed peers, every
+  shard active, and the counts and ids of the serving generation.
+- **Only the proven layout:** at least two plain `http://` endpoints in `QDRANT_PEER_URLS`, every
+  peer with every shard, equal collection settings. Else the points API copies
+  (`action: server_copy`, `result: fallback`, `reason` `peers`, `scheme`, `cluster`, `layout` or
+  `config`).
+- **The mark.** Before the first request the state file gets `"server_copy": "started"`, and only a
+  passed proof removes it. A run that finds it sends every request again, whatever the key says: the
+  server finishes a request whose sender is gone, and only the answer to a later one shows that it
+  has ended.
+- **Failure.** After three tries the run ends with
+  `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`.
+  So does every later run until the cause is gone or the build is given up
+  ([how](deploy.md#server-side-copy)). An earlier release does not know the mark: finish or remove
+  the build first.
+- **Deleted text comes along,** because files are copied. A build that must be free of retired text
+  is made without the key.
+- The writer key travels in the request body, to the peer that already receives it, and is never
+  logged.
 
 ## 9. Orchestration (`run_ingest.py`, `inventory.py`)
 
