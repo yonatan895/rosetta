@@ -93,13 +93,16 @@ def compare(test: AgreedTest, evidence: Evidence, *, wrote: str = "It wrote", qu
 
 def _fault(test: AgreedTest, evidence: Evidence, wrote: str, quiet: bool) -> tuple[str, int] | None:
     said = "".join(f"\n  {line}" for line in evidence.said)
-    said = f"\n{'The system said' if evidence.ran is Ran.REFUSED else wrote}:{said}" if said else ""
+    refused = evidence.ran is Ran.REFUSED and evidence.return_code is None
+    said = f"\n{'The system said' if refused else wrote}:{said}" if said else ""
     if quiet:
         said = "\nWhat the program wrote is not shown, because input of a test that is held back may still be on the system."
-    if evidence.ran is Ran.REFUSED:
-        how = ("the program, so it did not run to its end" if evidence.return_code is None else
-               "a part of the program, so the test does not pass, whatever the result")
-        return f"Test {test.name}: the system refused {how}.{said}", -1
+    if refused:
+        return f"Test {test.name}: the system refused the program, so it did not run to its end.{said}", -1
+    if evidence.ran is Ran.REFUSED:  # its messages come to a file into which the program writes too
+        return (f"Test {test.name}: the system refused a part of the program, or the program wrote a line that begins like the system's message on "
+                f"that. The two look alike, so the test does not pass, whatever the result.{said}\nIf the line is the program's own, put a word in "
+                "front of it."), -1
     if evidence.ran is Ran.CHANGED:
         return (f"Test {test.name}: after the run the program or its input was not what it was before, or a data set of the run was "
                 f"missing. The program must change none of them but OUT.{said}"), 0
