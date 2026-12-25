@@ -2723,7 +2723,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
-- **Over FTP only.** An entry with `connection: zosmf` is refused while its `programs` are enabled.
+- **Over [z/OSMF](#zosmf-jobs) too** (proposed 2026-12-25), and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
   and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
@@ -2778,12 +2778,12 @@ first read after a pause can be slow. Messages and log lines say "z/OS" instead 
 To go back, write `connection: ftp` or take the line out, and deploy.
 
 <a id="zosmf-jobs"></a>
-**Jobs over z/OSMF (proposed).** With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs over z/OSMF too ([why so](adr/0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf)). **This has never run against a real z/OSMF.**
+**Jobs over z/OSMF (proposed).** With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs, and those of its [programs](#zos-programs), over z/OSMF too ([why so](adr/0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf)). **This has never run against a real z/OSMF.**
 - Set `results: spool`: z/OSMF then says how each step ended, so a JCL error is told at once.
 - To delete output, the user also needs ALTER for `CANCEL.node.user.job` (class JESJOBS) and the CIM server with its jobs provider. Without them the output stays, and the person who asked is told.
 
 *In the first hour,* on a test system, after the site check. Where it goes otherwise, send the maintainer the log lines that begin with `mcp bridge:`; they hold no name.
-1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class.
+1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class, and with programs for each language.
 2. Assemble a source with `[ ] ^ # @ $` in a comment, and look on z/OS that the stored bytes are those of `code_page`: a wrong page reads back the same.
 3. The return codes in a report are those of the job's log.
 4. Cancel a job that waits and one that runs: neither is told as still running.

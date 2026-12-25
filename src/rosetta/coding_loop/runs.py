@@ -27,6 +27,7 @@ from rosetta.mcp.bridge import CallDeadline, _LogonBreakerOpen
 from rosetta.zos_jobs.connection import (
     LINK_ERRORS,
     RECORD_CHARS,
+    DeletionAsked,
     End,
     JobConnection,
     NoSession,
@@ -37,10 +38,13 @@ from rosetta.zos_jobs.connection import (
     ReplyLost,
     SpoolJob,
 )
+from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.system import JobSystem
 
 _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives OUT
 _CLEAR_PASSES = 20
+_FIND_S = 30.0  # a run whose job is not found ends the task, so it is worth a wait; a look at what it left follows in the same session
+_NO_SESSION = "no session of the jobs' user was free"
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,11 +97,15 @@ class RunJobs:
 
     @contextlib.contextmanager
     def session(self, within_s: float) -> Iterator[RunSession]:
-        """A session with the system for at most `within_s`. It logs on at its first use."""
+        """A session with the system for at most `within_s`. It logs on at its first use, and over z/OSMF again when its token has ended."""
         with CallDeadline(time.monotonic() + within_s).running():
             session = RunSession(self)
             try:
                 yield session
+            except Refused as exc:
+                if exc.reason is Reason.NO_SESSION:
+                    raise UpstreamError(_NO_SESSION) from exc
+                raise NotReady(Why.LOGON, final=True) from exc
             finally:
                 session.close()
 
@@ -123,7 +131,7 @@ class RunSession:
             except (LogonFailed, _LogonBreakerOpen) as exc:
                 raise NotReady(Why.LOGON, final=True) from exc
             except NoSession as exc:  # like a system that is not reached: it is tried again
-                raise UpstreamError("no session of the jobs' user was free") from exc
+                raise UpstreamError(_NO_SESSION) from exc
         return self._open
 
     def path(self, run_id: str) -> str:
@@ -174,6 +182,10 @@ class RunSession:
             at.back_to_data_sets()
 
     # Afterwards
+
+    def find(self, run: Run) -> str | None:
+        """The number of its job, where no confirmation came. None is "not known"."""
+        return self._at().find(self.job_name(run), run.id, _FIND_S)
 
     def look(self, run: Run, trial: Trial) -> Evidence | None:
         """What the run left, or None while no end of its job is seen."""
@@ -228,7 +240,8 @@ class RunSession:
         return _first(lambda on_line: self._at().each_spool_line(only, "", on_line, _READ_MAX_BYTES), keep)
 
     def delete_output(self, job: SpoolJob) -> None:
-        self._at().delete_output(job)
+        with contextlib.suppress(DeletionAsked):  # nothing here waits for it
+            self._at().delete_output(job)
 
 
 def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> list[str]:

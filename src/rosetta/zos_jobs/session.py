@@ -231,7 +231,7 @@ class JobSession:
             raise ReplyLost(answered=True)
         return listed_job_id(known[1].upper())
 
-    def find(self, name: str, job_id: str) -> str | None:
+    def find(self, name: str, job_id: str, within_s: float = 0.0) -> str | None:
         """Not known: over FTP a job is asked for by its number only."""
         return None
 

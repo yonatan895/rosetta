@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, program_orders
@@ -28,6 +29,8 @@ from rosetta.coding_loop.agreement import AgreedTest, Agreement
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.prompt import for_tests
 from rosetta.config import new_http_client
+from rosetta.mcp.bridge import LogonBreaker
+from rosetta.mcp.server import create_app
 from rosetta.ports import ChatMessage, TokenUsage
 from tests import test_chat_api as chat_api
 from tests.helpers_openwebui import docs_pipe
@@ -47,7 +50,10 @@ from tests.test_coding_loop import (  # noqa: F401  (fixture)
     SHOWN,
     STATEMENT,
     Mainframe,
+    behind_zosmf,
+    certs,
     made,
+    start_zosmf,
 )
 from tests.test_job_orders import Dying, Site, frames_of
 from tests.test_zos_jobs import BLOCK, connector, quick  # noqa: F401  (fixture)
@@ -465,6 +471,16 @@ def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_in_each_l
     assert not bad["ok"] and "\nthe store of programs: ok\nthe model that writes programs: failed: HTTPStatusError status=401\n" in bad["text"]
     jcl = "\n".join(ask("jcl", kind="program").json()["lines"])
     assert f"{PREFIX}.J00A0000.OUT" in jcl and "PGM=CHECKER" in jcl and "PGM=IKJEFT1B" in jcl and len(system.jobs) == 6
+
+
+def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_path):  # noqa: F811
+    system, _ = operator
+    _, service = behind_zosmf(system, start_zosmf)
+    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"]) | {"results": "spool"})
+    client = TestClient(create_app(service.config, service.open, auth_token="t" * 32, breaker=LogonBreaker(), jobs=jobs, zosmf=service),
+                        headers={"Authorization": "Bearer " + "t" * 32})
+    told = client.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
+    assert told["ok"] and told["text"].endswith("\na run of a MADE program: ok, on SYSA\na run of a REXX program: ok, on SYSA"), told["text"]
 
 
 def elsewhere(system):

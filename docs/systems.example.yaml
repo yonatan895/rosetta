@@ -54,5 +54,5 @@ connectors:
     #   #   prefix: DEMO.RUNS           # of their data sets; without it, the prefix above with .RUNS
     #   #   tasks_a_day: 10             # for each user
     #   #   keep_days: 30
-    # connection: zosmf               # reads, and jobs without programs, over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
+    # connection: zosmf               # reads and jobs over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}

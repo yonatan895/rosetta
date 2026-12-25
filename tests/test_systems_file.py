@@ -126,10 +126,8 @@ def test_a_programs_block_is_judged_by_the_rules_of_what_runs_them(tmp_path, old
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
     ("//*MAIN FAILURE=CANCEL", "//*MAIN CLASS=X", "//*MAIN", "jobs.job_card: job statement, line 3: "),
     ("max_sessions: 2", "max_sessions: 1", "enabled: true", "needs ftp.max_sessions of 2 or more, or none"),
-    ("    # connection: zosmf ", "    zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}\n    connection: zosmf ", "enabled: true",
-     "jobs.programs runs over FTP only"),
     ("key_secret: zos-programs-key", "key_secret: zos-user-prod", "", "is the Secret of connectors.prod.user_secret"),
-], ids=["may-run-twice", "one-session", "over-zosmf", "a-users-secret"])
+], ids=["may-run-twice", "one-session", "a-users-secret"])
 def test_programs_are_refused_where_they_could_run_twice_or_keep_all_others_out(tmp_path, old, new, at, says):
     if at:
         _refused_at(tmp_path, PROGRAMS, "jobs:", old, new, at, says)
@@ -369,6 +367,9 @@ def test_a_connector_over_zosmf_reaches_one_port_of_a_server_it_verifies(tmp_pat
 def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="jobs run on one of them, the one that zosmf.host reaches"):
         _selected(tmp_path, _over_zosmf(JOBS.replace("[SYST]", "[SYST, SYSU]")))
+    # A run that is waited for holds no session there, so one is enough for programs too.
+    programs = _over_zosmf(PROGRAMS.replace("max_sessions: 2", "max_sessions: 1"))
+    assert "programs that a model writes: ON" in str(systems_file.describe(_selected(tmp_path, programs)))
     bridge = _env(_objects(_values(tmp_path, _over_zosmf(JOBS)))["Deployment", "rag-mcp-ftp-test"])
     assert bridge["MCP_ZOS_BACKEND"] == "zosmf"
     for name, value in (bridge | {"MCP_ZOSMF_CA_FILE": f"{REPO}/scripts/ci/chart-options/ca.pem"}).items():

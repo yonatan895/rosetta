@@ -6,6 +6,7 @@ import ast
 import collections
 import contextlib
 import ftplib
+import functools
 import json
 import os
 import random
@@ -62,14 +63,20 @@ from rosetta.coding_loop.texts import (
 )
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import LogonBreaker
+from rosetta.zos_jobs import zosmf_session
 from rosetta.zos_jobs.connection import End as Read
 from rosetta.zos_jobs.connection import NoSession, NotOurs, ReplyLost, SpoolJob
 from rosetta.zos_jobs.form import LANGUAGES, FormError, check_programs
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
+from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.templates import TemplateError
+from rosetta.zos_jobs.zosmf_session import ZosmfJobSession
+from tests.fake_zosmf import USER, DataSet, SpoolFile, fixed, from_ebcdic, variable
 from tests.test_zos_jobs import Zos
+from tests.test_zos_jobs_zosmf import certs  # noqa: F401  (fixture)
+from tests.test_zos_jobs_zosmf import start as start_zosmf  # noqa: F401  (fixture)
 
 PREFIX = "DEMO.WORK"
 JOBS_PREFIX = "DEMO.JOBS"  # of the other jobs on this system: nothing of a run stands there
@@ -427,9 +434,25 @@ class Scripted:
         return f"Here it is.\n```rexx\n/* REXX */\n{answer}\n```\n" if answer in PROGRAMS else answer
 
 
+def behind_zosmf(zos, start):
+    """This mainframe behind z/OSMF: a job that comes over it runs as one over FTP does, on the same data sets."""
+    z, service = start(systems=("SYSA",))
+    z.sets, z.jobs = {OTHERS: DataSet(OTHERS)}, []
+
+    def run(z, job):
+        zos.data = {name: ("WORK01", [from_ebcdic(line).rstrip() for line in held.records]) for name, held in z.sets.items()}
+        zos._reader(job.jcl)
+        z.sets = {name: DataSet(name, records=fixed(lines)) for name, (_, lines) in zos.data.items()}
+        if ran := zos.spool.get(zos.number()):
+            job.status, job.ended = "OUTPUT", "CC 0000"
+            job.files = [SpoolFile(n, name, variable(lines), step) for n, (name, lines, step) in enumerate(ran.files, 1)]
+    z.run = run
+    return z, service
+
+
 class World:
-    def __init__(self, tmp_path, zos, route="data_sets", limits=None, language="rexx"):
-        self.tmp_path, self.zos, self.route, self.clock, self.language = tmp_path, zos, route, Clock(), language
+    def __init__(self, tmp_path, zos, route="data_sets", limits=None, language="rexx", zosmf=None):
+        self.tmp_path, self.zos, self.route, self.clock, self.language, self.zosmf = tmp_path, zos, route, Clock(), language, zosmf
         tmp_path.mkdir(exist_ok=True, parents=True)
         self.limits = limits or Limits()
         self.store = self.open()
@@ -457,11 +480,12 @@ class World:
             yield Loop(work, self.runs(), model, sleep=self.clock.sleep)
 
     def runs(self, statement=STATEMENT):
-        user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=self.tmp_path / "logons"))
+        user = ServiceUser(USER if self.zosmf else "DEMOJOB", "s3cret", LogonBreaker(state_file=self.tmp_path / "logons"))
+        connect = functools.partial(ZosmfJobSession, service=self.zosmf) if self.zosmf else JobSession.open
         return RunJobs(JobSystem(
             name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=JOBS_PREFIX, volume="WORK01", job_prefix="DEMO",
             job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
-            results=self.route), JobSession.open, PREFIX, "SYSA", [language(self.language)])
+            results=self.route), connect, PREFIX, "SYSA", [language(self.language)])
 
     def play(self, *answers, owner="ana", **task):
         task_id = self.task(owner, **task)
@@ -1300,6 +1324,9 @@ class Stating:
         self.codes[number] = lines[0][2:].split()[0], code
         return number
 
+    def find(self, name, job_id, within_s=0.0):
+        return None
+
     def spool_job(self, number, name):
         if self.codes[number][0] != name:
             raise NotOurs
@@ -1352,8 +1379,8 @@ def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos)
 
     def connect(_):
         opened.append(1)
-        if len(opened) < 3:
-            raise NoSession  # it is tried again, after a longer wait each time
+        if len(opened) < 3:  # it is tried again, after a longer wait each time
+            raise NoSession if len(opened) == 1 else Refused(Reason.NO_SESSION)
         return system
 
     def sleep(seconds):
@@ -1377,7 +1404,7 @@ def made(monkeypatch):
 
 # How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
 WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "made": (lambda name: ("* MADE", name), "REFUSED")}
-PROOFS = {"data_sets": DataSetMarks, "spool": SpoolMarks, "stated": Stated}
+PROOFS = {"data_sets": DataSetMarks, "spool": SpoolMarks, "stated": Stated, "data_sets over z/OSMF": DataSetMarks, "spool over z/OSMF": SpoolMarks}
 CASES = {
     "ended": ("SUM", Ran.ENDED, 0, 1), "long output": ("FILLS", Ran.ENDED, 0, OUTPUT_LINES_KEPT), "another code": ("RC 3", Ran.ENDED, 3, 1),
     "abnormal end": ("ABEND", Ran.ABNORMAL, None, 1), "changed input": ("OVERWRITES ITS INPUT", Ran.CHANGED, None, 0),
@@ -1388,9 +1415,10 @@ CASES = {
 @pytest.mark.parametrize("spoken, route, case", [
     (spoken, route, case) for spoken, routes in (LANGUAGES | {"made": tuple(PROOFS)}).items() for route in routes for case in CASES
     if case != "refused" or WRITTEN[spoken][1]])
-def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_path, zos, made, spoken, route, case):
+def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_path, zos, made, start_zosmf, spoken, route, case):  # noqa: F811
     (name, ran, code, lines), proof, (write, refused) = CASES[case], PROOFS[route], WRITTEN[spoken]
-    world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets", language=spoken), Stating()
+    over = behind_zosmf(zos, start_zosmf)[1] if route.endswith("z/OSMF") else None
+    world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets", language=spoken, zosmf=over), Stating()
     zos.lost = system.waiting = ran is None
     zos.system = system.system = "SYSB" if ran is Ran.ELSEWHERE else "SYSA"
     jobs = stating(world, system) if proof is Stated else world.runs()
@@ -1454,6 +1482,37 @@ def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_
     if unknown:
         assert "was sent to SYSA, and its log shows no return code of a step. It is not known whether" in told_end(done)
         assert "Let `job_card` say MSGLEVEL=(1,1)" in told_try(done.runs[0], first, "SYSA", ())
+
+
+def test_a_task_over_zosmf_finds_the_jobs_whose_numbers_did_not_come_and_leaves_nothing(tmp_path, zos, made, start_zosmf, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(zosmf_session, "_FIND_AGAIN_S", 0.01)
+    z, service = behind_zosmf(zos, start_zosmf)
+    # Each job is in, and the answer is an error. The first one is not listed at once, and each ends the token.
+    run, z.unseen, z.instead["PUT restjobs"] = z.run, 2, (True, 500, {"category": 6, "rc": 8, "reason": 1})
+    z.run = lambda z, job: (run(z, job), z.tokens.clear())
+    done, _ = World(tmp_path / "w", zos, "spool", language="made", zosmf=service).play("REFUSED", "SUM-1", "SUM")
+    assert (done.end, done.best, done.jobs, len(z.submitted)) == (End.PASSES, 3, 4, 4) and once(zos)
+    assert [run.number for run in done.runs] == [job.number for job in z.jobs]
+    assert set(z.sets) == {OTHERS} and all(job.looks == 0 for job in z.jobs)  # the deletion of each output was asked for
+
+
+@pytest.mark.parametrize("sent", [False, True], ids=["before a run", "while one runs"])
+def test_a_logon_that_zosmf_refuses_ends_a_task(tmp_path, zos, made, start_zosmf, sent):  # noqa: F811
+    z, service = behind_zosmf(zos, start_zosmf)
+    run = z.run
+
+    def refuse(*job):
+        z.password = "another"
+        z.tokens.clear()
+        return job and run(*job)
+    if sent:
+        z.run = refuse
+    else:
+        refuse()
+    done, _ = World(tmp_path / "w", zos, "spool", language="made", zosmf=service).play("SUM")
+    assert (done.end, done.why, [run.evidence and run.evidence.unknown for run in done.runs]) == (
+        (End.NOT_KNOWN, None, [Unknown.LOGON]) if sent else (End.STOPPED, Why.LOGON, [None]))
+    assert len(z.submitted) == sent
 
 
 # The languages

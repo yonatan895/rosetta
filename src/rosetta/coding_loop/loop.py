@@ -231,6 +231,9 @@ class Loop:
             over = self._over(task)
             try:
                 with self._runs.session(max(self._left(task), _LOOK_S)) as at:
+                    if run.number is None and (number := at.find(run)) is not None:
+                        self._work.number(run.id, number)
+                        run = replace(run, number=number)
                     evidence = self._look(task, at, run, trial)
             except NotReady:
                 evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.LOGON)
