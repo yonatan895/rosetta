@@ -3687,15 +3687,29 @@ def test_dataset_read_with_attributes_refuses_before_retr(row: str, said: str) -
         assert fake.commands == ["LIST 'SYS1.LINKLIB'", "QUIT"]
 
 
+class _OtherDirectory:
+    """A second ``DirectoryBackend``: fixed answers without FTP, each call noted."""
+
+    def __init__(self, listing, attributes) -> None:
+        self.listing, self.attributes, self.calls = listing, attributes, []
+
+    def list_members(self, library, prefix):
+        self.calls.append(("list_members", library, prefix))
+        return self.listing
+
+    def describe_dataset(self, name):
+        self.calls.append(("describe_dataset", name))
+        return self.attributes
+
+
 def test_a_second_directory_backend_needs_no_change_above_the_interface() -> None:
     from rosetta.mcp.directory import DatasetAttributes, MemberListing, MemberRow
-    from rosetta.mcp.mock import MockDirectory
 
     listing = MemberListing(form="statistics", lines_read=7, left_out=1, stopped=False, rows=(
         MemberRow("IEASYS01", "2026/11/30 09:00", 98), MemberRow("IEASYS03", "2026/12/01 10:15", 120),
         MemberRow("IEASYS9"), MemberRow("IEASYS02", "2026/12/01 08:00", 10), MemberRow("#TEMP")))
     online = DatasetAttributes(location="online", recfm="FB", lrecl=80, blksize=3120, dsorg="PO")
-    mock, cfg = MockDirectory(listings={LIB: listing}, datasets={LIB: online}), _ml_config(dataset_attributes=True)
+    mock, cfg = _OtherDirectory(listing, online), _ml_config(dataset_attributes=True)
     assert bridge.member_list(mock, cfg, LIB) == _listed(STATS_ROWS)[0]
     assert mock.calls == [("describe_dataset", LIB), ("list_members", LIB, None)]
     assert bridge.member_list(mock, cfg, "SYS1.SECRET")["isError"] is True and len(mock.calls) == 2  # it reaches no backend

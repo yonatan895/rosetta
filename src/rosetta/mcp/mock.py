@@ -1,11 +1,8 @@
-"""Test-only mock z/OS doubles for the read-only MCP bridge.
-
-- ``MockFTPSession`` duck-types the ``ftplib`` surface over a fixture tree built by
-  ``scripts/init_mock_zos.py`` (``datasets/``, ``uss/``, ``jobs/jobs.json``,
-  ``jobs/spool/``) for FTP-wire pinning tests (pinned read-only verb set,
-  ``set_pasv(True)``, ``TYPE A``, 550 parity, name-form probing). No write method exists.
-- ``MockDirectory`` implements ``DirectoryBackend`` directly without FTP.
-"""
+"""Test-only mock z/OS for the read-only MCP bridge: ``MockFTPSession`` duck-types the
+``ftplib`` surface over a fixture tree built by ``scripts/init_mock_zos.py`` (``datasets/``,
+``uss/``, ``jobs/jobs.json``, ``jobs/spool/``) for FTP-wire pinning tests (pinned read-only
+verb set, ``set_pasv(True)``, ``TYPE A``, 550 parity, name-form probing). No write method
+exists."""
 
 from __future__ import annotations
 
@@ -14,22 +11,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
 
-from rosetta.mcp.backend import (
-    DatasetAttributes,
-    DatasetListing,
-    MemberListing,
-    SourceNotFound,
-)
 from rosetta.mcp.bridge import FTPConfig
-from rosetta.mcp.directory import parse_dataset_listing
 from rosetta.zos_names import matches_dataset_pattern, same_batch_job
 
 _CHUNK = 8192
 
 
 def _ftp_perm(message: str) -> Exception:
-    """Lazy ``ftplib.error_perm`` constructor so importing ``MockDirectory`` never loads
-    ``ftplib``."""
+    """An ``ftplib.error_perm``; ``ftplib`` is loaded by the first one."""
     import ftplib
 
     return ftplib.error_perm(message)
@@ -291,36 +280,6 @@ class MockFTPSession:
                         return target.read_bytes()
                 raise _ftp_perm("550 Spool file not found")
         raise _ftp_perm("550 Job not found")
-
-
-class MockDirectory:
-    """The bridge's directory interface over fixed answers, with no FTP: proves a second
-    backend needs nothing above the interface changed. Records each call."""
-
-    def __init__(
-        self,
-        listings: dict[str, MemberListing] | None = None,
-        datasets: dict[str, DatasetAttributes] | None = None,
-    ) -> None:
-        self._listings = dict(listings or {})
-        self._datasets = dict(datasets or {})
-        self.calls: list[tuple[str, ...] | tuple[str, str, str | None]] = []
-
-    def list_members(self, library: str, prefix: str | None) -> MemberListing:
-        self.calls.append(("list_members", library, prefix))
-        if library not in self._listings:
-            raise SourceNotFound("no such library")
-        return self._listings[library]
-
-    def describe_dataset(self, name: str) -> DatasetAttributes:
-        self.calls.append(("describe_dataset", name))
-        if name not in self._datasets:
-            raise SourceNotFound("no such data set")
-        return self._datasets[name]
-
-    def list_datasets(self, pattern: str) -> DatasetListing:
-        self.calls.append(("list_datasets", pattern))
-        return parse_dataset_listing([])
 
 
 def mock_session_factory(root: str | Path) -> Callable[[FTPConfig], MockFTPSession]:
