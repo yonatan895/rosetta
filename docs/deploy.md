@@ -979,181 +979,73 @@ repository performs none of them.
 
 ## 6. Images and pins
 
-`images.txt` is the digest contract: the cluster must run exactly these
-bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
+This section says which images a release brings, under which names they stand in your registry, and what your GitLab
+needs.
 
-- Base is UBI 9 `python-314-minimal` (CPython 3.14 GIL, digest-pinned);
-  builds use `--no-index` from the baked wheelhouse (never PyPI) with BM25
-  weights baked to `/opt/bm25`; `mock_vllm.py` is excluded via
-  `.dockerignore` so the CI mock never ships; images run as UID 1000
-  (non-root), agent serving uvicorn on 8080, ingest entrypointing
-  `run_ingest`. Amendment 2026-12-08 (maintainer's decision): builds use
-  `--no-index` from the wheelhouse mounted for the install step only; the
-  image holds no copy of it.
-- `qdrant-client` in the lockfile must track the 1.19 server and chart.
-  `sh scripts/tools/run-task.sh artifacts:chart-fetch` pulls latest unpinned — a drift risk if re-run without
-  a `--version` pin; the committed tgz is the contract.
-- New runtime deps require a connected-host wheelhouse refresh before an
-  air-gap cut: a `requirements.lock.txt` bump (e.g. `jinja2` +
-  `python-multipart` for ADR-0004) means `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25` plus
-  a connected image rebuild/push and a fresh pack. The air-gap images
-  install only from the baked wheelhouse (`--no-index`). Amendment 2026-12-08
-  (maintainer's decision): the air-gap images install only from the wheelhouse
-  mounted for the install step (`--no-index`); the image holds no copy of it.
-- The console sidecar (`ose-oauth-proxy`) is retired (ADR-0018): `images.txt`
-  no longer pins it and pack refuses a re-added pin, so bundles carry no
-  `oauth-proxy-image.tar` and no `oauth_proxy`, `oauth_proxy_digest` or
-  `oauth_proxy_config_digest` MANIFEST fields, and `pack.sh` pulls nothing
-  from `registry.redhat.io`. `load.sh` no longer pushes
-  `openshift4/ose-oauth-proxy`; a copy already in Quay is the site's to prune.
-- OpenObserve OSS and otelcol-contrib are pinned and bundled by
-  [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md). Their
-  digests live in [`images.txt`](../images.txt), the deployment constant owner;
-  never copy them into prose. A bump of either changes `images.txt`, the
-  `licenses/inventory.json` bind, `load.sh` and `image_identity.sh` together.
-  OpenObserve is AGPL-3.0, otelcol-contrib Apache-2.0
-  ([licensing](licensing.md)).
-- `METRICS_ENABLED=true` additionally renders/applies
-  the first-party chart ServiceMonitor so the OpenShift UWM stack scrapes
-  `/metrics` (prerequisite and sizing in `docs/install_and_ops.md`), except
-  while z/OS dataset reads are on ([D3(c) amendment](#zos-read-deploy)) or tool
-  research lists a Splunk or GitLab tool. `SERVICEMONITOR_ENABLED` (chart
-  `metrics.serviceMonitor.enabled`) decides the ServiceMonitors apart from
-  `/metrics`: unset follows `METRICS_ENABLED`, `false` serves `/metrics` and
-  renders no ServiceMonitor (for a site whose platform scrapes another way), and
-  `true` while `METRICS_ENABLED` is not `true` is refused.
-- Application transfer uses the signed bundle and verified `skopeo` loading
-  path above; this repository ships no alternate mirroring configuration.
+- CI builds the agent and ingest images once, from `main`, on Red Hat UBI 9 with CPython 3.14. They hold all Python
+  packages and the BM25 weights, so nothing is downloaded at a site.
+- [`images.txt`](../images.txt) names every other image with its digest. A release runs exactly these.
+
+**For whoever changes a version,** with internet:
+
+- A Python package in `requirements.lock.txt` needs
+  `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25`, new images and a new bundle.
+- OpenObserve or its collector changes in `images.txt`, `licenses/inventory.json` ([licensing](licensing.md)),
+  `load.sh` and `image_identity.sh` together.
+- Qdrant's server, chart and Python client keep the same first two numbers (1.19). `artifacts:chart-fetch` loads the
+  newest chart, not ours: the file in `charts/` counts.
 
 <a id="quay-image-roles"></a>
 ### Quay image roles and platform compatibility
 
-Application images are built once in the connected factory and promoted as the
-tested bytes through the signed bundle. The air-gapped GitLab never builds,
-rebuilds or tags an application image; it only runs the gates. A gap release
-(ADR-0009 §5) builds nothing either: it reuses the base upstream release's
-image layers and is packed in the bastion, never by a GitLab job. Every path below
-is relative to an operator registry path and contains no hostname; operators set
-the real values in `airgap.env` (`INTERNAL_REGISTRY`, written by `load.sh`) and in
-GitLab CI/CD project variables (`CI_APPROVED_REGISTRY`, read only by
-`.gitlab-ci.yml`; not marked protected, because branches and merge requests need it). The two may name different Quay organizations: runtime images
-and CI tooling have different owners and pull credentials.
+`airgap:load` pushes to these paths under `INTERNAL_REGISTRY` (host, and a folder if you use one). Create each
+repository first. The push login must be able to write there, the logins of the cluster and the runner to read. The
+agent, the ingest and the charts have the release commit as tag, the others a version.
 
-| Role | Path under the registry | Identity | Written by | Read by |
-|---|---|---|---|---|
-| Agent | `rosetta-agent:<IMAGE_SHA>` | packed config digest, then deployed by registry manifest digest | `load.sh` | cluster pods |
-| Ingest | `rosetta-ingest:<IMAGE_SHA>` | as the agent | `load.sh` | ingest Job |
-| Qdrant | `qdrant/qdrant:v1.19.2-unprivileged` | tag (the vendored chart cannot render a digest); running `imageID` compared | `load.sh` | cluster pods |
-| OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.2.0` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
-| otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve when `METRICS_ENABLED=true` |
-| Open WebUI front end (default on, ADR-0007/ADR-0008) | `rosetta-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
-| Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
-| Charts (ADR-0016) | `rosetta-charts:<IMAGE_SHA>` | manifest digest in the signed MANIFEST | `load.sh`, only with `ARGOCD_PROJECT` set | Argo CD |
-| CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
-| Dev workspace image (ADR-0009 §8) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md)) |
-| Dev workspace RPM image (ADR-0009 §8) | `qdrant-pdf-rag-devkit-rpms:<RPM key>` | its reference by digest in `images/devkit-rpms-pin.txt` and in the `FROM` of `images/Containerfile.devkit`, both recorded in one pin PR after the factory pushes the image for that key; the key tag is set once, and main builds nothing while it exists | `.github/workflows/devkit-rpm-image.yml` from `images/Containerfile.devkit-rpms`, on the connected side only | the dev workspace image build; never transferred on its own, since the kit image contains its layers |
-| CI job services | `qdrant/qdrant@sha256:<registry digest>` (`CI_QDRANT_IMAGE`) and `openobserve/openobserve@sha256:<registry digest>` (`CI_OPENOBSERVE_IMAGE`) | the manifest digest the CI registry path shows, never a tag; the defaults in `.gitlab-ci.yml` are the packed digests of the bundle | `load.sh` when `CI_APPROVED_REGISTRY` is `INTERNAL_REGISTRY`; otherwise `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>` | GitLab runner: Qdrant for `setup-services`, `sim`, `gate-l1`, `load` and `agent-probes`; OpenObserve for `setup-services` and `agent-probes` |
+| Image | Path | Used by |
+|---|---|---|
+| Agent | `rosetta-agent` | the agent and, when on, the feedback service, the gateways, the z/OS bridge and the site evaluation |
+| Ingest | `rosetta-ingest` | the ingest and `generations` Jobs |
+| Qdrant | `qdrant/qdrant` | Qdrant |
+| OpenObserve | `openobserve/openobserve` | traces, unless you name a collector of your own |
+| Collector | `otel/opentelemetry-collector-contrib` | metrics, beside that OpenObserve with `METRICS_ENABLED=true` |
+| Open WebUI | `rosetta-openwebui` | the chat page, on by default |
+| Its proxy | `nginxinc/nginx-unprivileged` | the same pod |
+| Charts | `rosetta-charts` | Argo CD; pushed only with `ARGOCD_PROJECT` |
+| Dev workspace | `qdrant-pdf-rag-devkit:<kit key>` | the bastion, the dev pod and every GitLab job; comes with the [dev kit](runbooks/devkit-windows.md), not with a release |
+| CI job services | `qdrant/qdrant@sha256:<registry digest>` (`CI_QDRANT_IMAGE`), `openobserve/openobserve@sha256:<registry digest>` (`CI_OPENOBSERVE_IMAGE`) | GitLab jobs `setup-services`, `sim`, `gate-l1`, `load`, `agent-probes`; put in place by `sh scripts/airgap/ci_service_images.sh` |
 
-The CI job services are the same two images as the runtime Qdrant and
-OpenObserve, named by digest. `images.txt` pins the digest of a list of
-platforms. The bundle carries the one linux/amd64 image of that list, so a
-registry that `load.sh` filled never shows the `images.txt` digest; it shows
-the image's own (`qdrant_digest` and `openobserve_digest` in the MANIFEST).
-The defaults of `CI_QDRANT_IMAGE` and `CI_OPENOBSERVE_IMAGE` are those
-digests. A registry that refuses the OCI format stores Qdrant converted, under
-another digest: such a site sets the variable.
-
-After `load.sh`, on the bastion, one command does what is left:
+**The images of GitLab.** Its jobs pull from the path in the project variable `CI_APPROVED_REGISTRY`, which may be
+another one than `INTERNAL_REGISTRY`. After each `airgap:load` run on the bastion:
 
 ```sh
 sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>
 ```
 
-It copies both images into the CI path when that is another path than
-`INTERNAL_REGISTRY`, checks each against the MANIFEST where it is read and
-where it is written, and prints which variables to set and which to leave unset.
-The CI pull-only robot must be able to read both repositories and the runner's
-`allowed_services` must cover them. `tests/test_ci_gitlab_parity.py` refuses a
-tag, and refuses a default whose `images.txt` pin has moved.
-[ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1
-("Job services"), says when the command is due before an import is pushed.
-Registry-side tag immutability, retention and scanning remain Quay policy,
-not repository behavior.
+It copies both service images there when needed, checks them, and prints which project variables to set. The digests
+are not those of `images.txt`: that file names lists for several platforms, the bundle holds the one image for
+linux/amd64.
 
-Release pipelines run from a protected tag: the tag pipeline runs the same jobs as
-a merge-request pipeline, and `setup` fails a tag pipeline whose ref is not
-protected. Protect the release tag pattern and limit creation to release owners in
-GitLab; the repository cannot enforce that setting. `CI_APPROVED_REGISTRY` has no
-default, so with it unset the job images do not resolve and every job fails to
-start. The tag name pattern is an operator choice.
+**What the platform must offer**
 
-Platform compatibility profile. These are requirements to verify, not recorded
-site facts. The site records the installed value, the person who supplied it and
-the date in its protected release record; unknown rows block only their dependent
-lane, and an unknown executor is never assumed to provide Docker, privileged
-containers, a writable host or cluster access.
-
-| Area | Requirement | Used by |
-|---|---|---|
-| GitLab | 17.0 or later, with every feature in the [17.0 feature audit](#gitlab-170-feature-audit); the site does not disclose its minor version and nothing here depends on it | all pipelines |
-| Runner | Tags `gate` (ready merge request and tag pipelines) and `wip` (branch and draft merge request pipelines), or one tag for all from the project variable `CI_RUNNER_TAG`; linux-amd64; an executor that starts job and service images from the approved registry with a service alias; reads `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` from the runner's read-only volume ([how to fill it](runbooks/gitlab-pipeline.md#3-fill-the-runners-volume-once)); a runner helper image of its own version from the site registry, which no bundle of this repository brings; the pull Secret in the runner's own namespace; maximum job timeout at least 40 minutes; no route to PyPI, Docker Hub or GitHub | all GitLab jobs |
-| Python packages | none acquired: the dev kit job image holds the dev lock installed, and `prepare_python.py --kit` installs only the checkout, with no index | `.py-base` |
-| Quay | Release version recorded; Docker v2 API reachable by `skopeo`; a push identity for the seven runtime paths (five without the Open WebUI pair); pull access for cluster and runner; the registry host and path prefix (`INTERNAL_REGISTRY`) may differ from upstream, the paths under it are fixed | `load.sh`, runner |
-| OpenShift | Namespace-scoped deployer; `restricted-v2` SCC with no `anyuid`; RWO block storage for Qdrant (NFS only for the read-only corpus); ClusterIP-only Qdrant; no Route to the agent or Qdrant | deploy, ingest |
-| Models | Platform-owned HTTP gateway and per-leg Secret references; no models hosted here | agent, ingest |
-
-Site qualification of the actual versions and permissions is separate site work and
-is not claimed by this table.
+- GitLab 17.0 or later with a runner ([set-up and faults](runbooks/gitlab-pipeline.md)).
+- A registry with TLS that `skopeo` can write to.
+- On OpenShift a namespace with `restricted-v2`, RWO block storage, and a login that may manage workloads in it.
+- Model servers behind an HTTP gateway.
 
 <a id="gitlab-170-feature-audit"></a>
 #### GitLab 17.0 feature audit
 
-Every GitLab feature the repository depends on, checked against the GitLab
-docs at tag `v17.0.0-ee` (`gitlab-org/gitlab`, `doc/`). Nothing reads a feature
-introduced after 17.0. `tests/test_ci_gitlab_parity.py` refuses
-`CI_MERGE_REQUEST_DRAFT` (17.10), and `.gitlab/CODEOWNERS` uses no `!` exclusion
-(17.10 behind a flag, 17.11 GA).
+The pipeline and `scripts/gap/ci_status.py` need nothing newer than GitLab 17.0. Whoever changes them keeps to that:
 
-| Feature | Used by | Version note in the 17.0 docs | 17.0 doc (`doc/` path) |
-|---|---|---|---|
-| `workflow:rules` with `variables`; `rules:if` with `==`, `!=`, `== null`, `=~ /re/i` and `&&` | `.gitlab-ci.yml` | documented, no later note | `ci/yaml/index.md#workflowrules`, `ci/jobs/job_rules.md#compare-a-variable-to-a-regular-expression` |
-| `workflow:auto_cancel:on_new_commit`, `workflow:rules:auto_cancel` | `.gitlab-ci.yml` | GA in 16.10 | `ci/yaml/index.md#workflowauto_cancelon_new_commit` |
-| `interruptible`, also on trigger jobs | every job, `lanes` | trigger jobs from 16.8 | `ci/yaml/index.md#interruptible` |
-| `default` (`image`, `interruptible`, `tags`), `extends`, `stages`, `variables`, `GIT_DEPTH` | `.gitlab-ci.yml` | documented, no later note | `ci/yaml/index.md#default` |
-| `tags`, `image` and `services:name` with CI/CD variables; a literal `services:alias`; two services in one job | all jobs, `sim`, `gate-l1`, `load`, `agent-probes` | documented, no later note | `ci/yaml/index.md#tags`, `#services` |
-| Job `variables` passed to the job's service containers; a variable value that references `CI_COMMIT_SHA` (no persisted variable) | `agent-probes` (OpenObserve settings; no `services:variables`, `command` or `entrypoint`) | documented, no later note | `ci/services/index.md#passing-cicd-variables-to-services`, `ci/variables/index.md#use-cicd-variables-in-other-variables` |
-| `parallel: N`, `needs`, `timeout`, `artifacts` (`paths`, `when`, `reports:junit`) | `test`, `lanes`, every job | documented, no later note | `ci/yaml/index.md#parallel`, `#timeout`, `#artifactsreportsjunit` |
-| `trigger:include:artifact`, `trigger:strategy: depend`, `trigger:forward:yaml_variables` | `lanes` | `forward` GA in 15.1 | `ci/yaml/index.md#triggerforward`, `ci/pipelines/downstream_pipelines.md` |
-| Draft detection by title (`Draft:`, `[Draft]`, `(Draft)`, any case) through `CI_MERGE_REQUEST_TITLE` | `workflow:rules` | documented, no later note | `user/project/merge_requests/drafts.md`; `lib/gitlab/regex/merge_requests.rb` (`merge_request_draft`), read by `MergeRequest#draft?` in `app/models/merge_request.rb` |
-| Predefined variables: `CI_PIPELINE_SOURCE`, `CI_COMMIT_TAG`, `CI_COMMIT_BRANCH`, `CI_COMMIT_SHA`, `CI_COMMIT_REF_PROTECTED`, `CI_DEFAULT_BRANCH`, `CI_OPEN_MERGE_REQUESTS`, `CI_MERGE_REQUEST_TITLE`, `CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`, `CI_MERGE_REQUEST_TARGET_BRANCH_SHA`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`, `CI_NODE_INDEX`, `CI_NODE_TOTAL`, `CI_PROJECT_DIR`, `CI_PROJECT_ID`, `CI_PROJECT_PATH`, `CI_PIPELINE_ID`, `CI_JOB_URL`, `CI_API_V4_URL`, `CI_SERVER_URL` | `.gitlab-ci.yml`, `scripts/gap/ci_status.py` | documented, no later note | `ci/variables/predefined_variables.md` |
-| CODEOWNERS: sections, optional `^[Section]`, `[Section][N]`, default section owners, `*` and path entries, user and group owners | `.gitlab/CODEOWNERS` | documented, no later note | `user/project/codeowners/reference.md` |
-| REST: `GET /projects/:id`, `/pipelines` (`sha`, `order_by`, `sort`), `/pipelines/:id`, `/pipelines/:id/jobs`, `/pipelines/:id/bridges`, `/repository/commits/:sha`, `/repository/commits/:sha/merge_requests`, `/merge_requests/:iid` (`head_pipeline`), `/jobs/:id/artifacts`, `/jobs/:id/artifacts/*path` | `scripts/gap/ci_status.py` (`read_api`) | documented, no later note | `api/projects.md`, `api/pipelines.md`, `api/jobs.md`, `api/commits.md`, `api/merge_requests.md`, `api/job_artifacts.md` |
-| REST: `POST /projects/:id/merge_requests/:iid/notes` | `gate-l1` (optional `GITLAB_TOKEN`) | documented, no later note | `api/notes.md` |
-| Settings: protected branch with **Require approval from code owners** and approval rules (Premium); merge method **Merge commit**; squash **Do not allow**; **Pipelines must succeed**; protected tags with **Allowed to create**; **Auto-cancel redundant pipelines**; project access token scope `read_api` | ADR-0009 §6, this section | documented, no later note | `user/project/protected_branches.md`, `user/project/merge_requests/methods/index.md`, `user/project/merge_requests/squash_and_merge.md`, `user/project/protected_tags.md`, `ci/pipelines/settings.md`, `user/project/settings/project_access_tokens.md` |
+- A draft is known by its title, not by `CI_MERGE_REQUEST_DRAFT` (17.10). `.gitlab/CODEOWNERS` uses no `!` exclusion
+  (17.10).
+- A job service has only `name` and `alias`.
 
-### Shared LiteLLM configuration
-
-`GATEWAY_BASE_URL=https://sample-api/v1` illustrates the shared API-base
-convention; replace the example URL with the platform endpoint. The operator
-loader resolves unset `EMBED_BASE_URL`, `LLM_BASE_URL`, `RERANK_BASE_URL` and
-`CONTEXT_LLM_BASE_URL` to it before rendering. Explicit operation-specific
-URLs take precedence. A caller value beats the operator file for the same
-setting. With no shared setting, the explicit per-operation URLs apply
-(`EMBED_BASE_URL` is required). Clients append operation
-paths without adding another `/v1`.
-
-Model settings are opaque gateway aliases: for example `EMBED_MODEL=embedding-v1`
-and `LLM_MODEL_REASONING=code`. No upstream-name lookup or intent-based routing
-is performed. Reranking and contextual embedding remain opt-in and require
-their own configured model aliases when used. Embedding dimension and immutable
-revision remain explicit; switching an alias's underlying representation still
-requires the existing deliberate migration.
-
-`GATEWAY_API_KEY_SECRET_KEY=api-key` selects one data key in the Secret named by
-`GATEWAY_API_KEY_SECRET`. Helm exposes that same Secret reference through the
-existing per-operation runtime variables, including contextual ingestion.
-Direct Helm users set `gateway.apiKeySecretKey`; an empty value keeps the
-default per-leg data keys. The API key value never enters Helm values or `airgap.env`.
+**Set in the project** ([ADR-0009](adr/0009-gap-fork.md), section 6): merge method **Merge commit**; squash **Do not
+allow**; **Pipelines must succeed**; **Auto-cancel redundant pipelines**; a protected tag pattern, with **Allowed to
+create** for the release owners only. Approval rules and **Require approval from code owners** need GitLab Premium.
+The token for `ci_status.py` needs the scope `read_api`.
 
 ## 7. CI inventory
 
