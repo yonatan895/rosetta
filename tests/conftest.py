@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import socketserver
 import sys
 from pathlib import Path
 
 # Before qdrant_client, which loads onnxruntime: no test process writes or sends its usage events.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+# A stand-in server lets five callers wait; the next one tries again after a second, or fails under load.
+socketserver.TCPServer.request_queue_size = 128
 
 import pytest
 from qdrant_client import models
