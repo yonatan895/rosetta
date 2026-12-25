@@ -28,7 +28,7 @@ from rosetta.agent.prompt_frames import (
     data_close,
     data_open,
     neutralize_frames,
-    neutralized_cut,
+    one_line_head,
 )
 from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
 from rosetta.agent.user_message import (
@@ -192,13 +192,6 @@ def screen_followup_query(
     return None
 
 
-def _clip(text: str, limit: int) -> str:
-    """A one-line head of untrusted text that can open or close no prompt frame, no longer
-    than the head it was cut to (`prompt_frames.neutralized_cut`)."""
-    collapsed = " ".join(text.split())
-    return neutralized_cut(lambda size: collapsed[:size], limit)
-
-
 def _usable_hits(hits: Sequence[SearchHit]) -> list[SearchHit]:
     return [hit for hit in hits if hit.text.strip()]
 
@@ -221,8 +214,8 @@ def build_plan_messages(
     ranked = sorted(range(len(usable)), key=lambda at: usable[at].chunk_id not in newest)
     shown = [usable[at] for at in sorted(ranked[: settings.research_plan_max_excerpts])]
     excerpt_blocks = "\n\n".join(
-        f"[{index}] {_clip(hit.cite, PLAN_LABEL_CHARS)} | {_clip(hit.heading, PLAN_LABEL_CHARS)}\n"
-        f"{_clip(hit.text, settings.research_plan_excerpt_chars)}"
+        f"[{index}] {one_line_head(hit.cite, PLAN_LABEL_CHARS)} | {one_line_head(hit.heading, PLAN_LABEL_CHARS)}\n"
+        f"{one_line_head(hit.text, settings.research_plan_excerpt_chars)}"
         for index, hit in enumerate(shown, start=1)
     )
     sections: list[str] = []
