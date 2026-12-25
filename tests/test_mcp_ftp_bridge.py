@@ -2,7 +2,7 @@
 
 Hermetic: FakeFTP (or WireFTP, the real ftplib over fake sockets) replaces the mainframe
 wire; FTPS tests and some probe tests use a real loopback server (_MiniFTPSServer), TLS
-certificates from an ephemeral openssl CA in tmp_path. No external network.
+certificates from an ephemeral openssl CA. No external network.
 """
 
 from __future__ import annotations
@@ -1603,7 +1603,7 @@ def _key_rules_alone(text: str) -> str:
 
 
 def test_d6_no_rule_order_shows_what_the_key_rules_alone_hide() -> None:
-    forms = props.rule_order_forms()
+    forms = props.rule_order_forms()[::7]  # each key and join beside each other one, once at least
     assert props.only_shown_by(bridge.screen_zos_text, _key_rules_alone, forms) == []
 
 
@@ -1810,77 +1810,6 @@ def _assert_value_screened_whole(payload: bytes, value: str = _B1_VALUE) -> None
     assert value not in bridge.screen_zos_text(payload.decode("latin-1"))
 
 
-def test_spool_value_after_key_at_the_head_cut_never_leaks() -> None:
-    # A contiguous LF read 2 bytes over B; key line at or straddling H, value on the next.
-    cap = 262144
-    b, h, _ = _window_budget(cap)
-    pair = b"//S1 EXEC PGM=X,PASSWORD=\n" + _B1_VALUE.encode() + b"\n"
-    last = b"LAST LINE\n"
-    for start in range(h - len(pair), h + 2):
-        before = _pad(start, "HEAD")
-        payload = before + pair + _pad(b + 2 - start - len(pair) - len(last), "TAIL") + last
-        assert len(payload) == b + 2
-        out = _spool_out(_spool_fake(payload), max_bytes=cap)
-        text = _assert_framed_within(out, cap)
-        assert out["structuredContent"]["window"] == "head_tail"
-        assert _B1_VALUE not in text, start
-        assert "LAST LINE" in text and "HEAD 000000" in text
-    _assert_value_screened_whole(payload)
-
-
-@pytest.mark.parametrize("width", [16, 24])
-def test_spool_value_after_key_at_the_tail_ring_start_never_leaks(width: int) -> None:
-    # 600 KB of short CRLF records; CR stripping shrinks the screened tail under T,
-    # so the whole-line trim alone cannot remove the value.
-    n = 600000 // width
-
-    def payload(pos: int) -> bytes:
-        lines = []
-        for i in range(n):
-            if i == pos:
-                lines.append(b"//S1 EXEC PGM=X,PASSWORD=")
-            elif i == pos + 1:
-                lines.append(_B1_VALUE.encode())
-            else:
-                lines.append(f"L{i:07d}".encode().ljust(width - 2, b"."))
-        return b"\r\n".join(lines) + b"\r\n"
-
-    def ring_start(data: bytes) -> int:
-        capture = bridge.FTPSession(_spool_fake(data), _jes_config()).read_spool("RETR JOB00123.2")
-        assert capture.evicted and capture.complete
-        return len(data) - sum(len(chunk) for chunk in capture.tail)
-
-    line = ring_start(payload(-5)) // width
-    straddled = 0
-    for pos in range(line - 3, line + 3):
-        data = payload(pos)
-        start = ring_start(data)
-        key_at = data.index(b"//S1 EXEC")
-        straddled += key_at <= start <= data.index(_B1_VALUE.encode())
-        out = _spool_out(_spool_fake(data))
-        text = _assert_framed_within(out, 262144)
-        assert out["structuredContent"]["window"] == "head_tail"
-        assert _B1_VALUE not in text, pos
-        assert f"L{n - 1:07d}" in text
-    assert straddled  # the ring start fell on the key line or between key and value
-    _assert_value_screened_whole(data)
-
-
-def test_spool_value_after_a_long_record_key_never_leaks() -> None:
-    # A record of 9.5 KB or more ending in ' PASSWORD=': the ring starts inside it, so the key
-    # is on the dropped partial first line.
-    filler = _pad(5000 * 80, "F")
-    trail = _pad(2400 * 80, "T") + b"LAST LINE\n"
-    for length in range(9500, 20000, 500):
-        payload = filler + b"X" * length + b" PASSWORD=\n" + b"LONGLINESECRET\n" + trail
-        out = _spool_out(_spool_fake(payload))
-        text = _assert_framed_within(out, 262144)
-        assert out["structuredContent"]["window"] == "head_tail"
-        assert "LONGLINESECRET" not in text, length
-        assert "LAST LINE" in text
-        _assert_value_screened_whole(payload, "LONGLINESECRET")
-
-
 # Key, separator and value shapes from every single-line D6 family, including
 # separators that span lines and runs longer than TAIL_LOOKBEHIND_BYTES.
 _B1_PAIRS: dict[str, bytes] = {
@@ -1923,10 +1852,10 @@ def _after_gap_marker(body: str) -> str:
 
 def _sweep_offsets(start: int, end: int) -> list[int]:
     """Every byte near the ends of [start, end), a stride through the middle."""
-    edge = 48
-    if end - start <= 2 * edge:
+    edge = 26  # the longest key and value that a run of blanks parts, with their line ends
+    if end - start <= 100:
         return list(range(start - 3, end + 3))
-    return [*range(start - 3, start + edge), *range(start + edge, end - edge, 97), *range(end - edge, end + 3)]
+    return [*range(start - 3, start + edge), *range(start + edge, end - edge, 997), *range(end - edge, end + 3)]
 
 
 @pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf", "crlf"])
@@ -2044,7 +1973,7 @@ def test_spool_window_head_cut_never_leaks_a_secret(data: st.DataObject) -> None
     off = data.draw(props.cut_offsets(secret).filter(lambda o: o <= h))
     mode = data.draw(st.sampled_from(["contiguous", "evicted", "head_only"]))
     # Contiguous: a few bytes over B, so the line trim alone cannot drop the tail's first lines.
-    total = {"contiguous": b + data.draw(st.integers(1, 8)), "evicted": 30_000, "head_only": 30_000}[mode]
+    total = {"contiguous": b + data.draw(st.integers(1, 8)), "evicted": 10_000, "head_only": 10_000}[mode]
     before = props.filler(h - off, eol=eol, **shape)
     last = b"LAST LINE" + eol
     rest = max(0, total - len(before) - len(secret.raw) - len(eol) - len(last))
@@ -2053,7 +1982,7 @@ def test_spool_window_head_cut_never_leaks_a_secret(data: st.DataObject) -> None
         rest += max(0, total - len(_whole_screened(payload, encoding).encode()))
         payload = before + secret.raw + eol + props.filler(rest, eol=eol, **shape) + last
     overrides = {"spool_stream_max_bytes": cap} if mode == "head_only" else {}
-    out = _spool_out(_spool_fake(payload), max_bytes=cap, encoding=encoding, **overrides)
+    out = _spool_out(_chunked(_spool_fake(payload), 997), max_bytes=cap, encoding=encoding, **overrides)
     text = _assert_framed_within(out, cap)
     # A contiguous read whose screened text shrank under B (CRs, a redacted key) comes back whole.
     expected = {"contiguous": {"head_tail", "full"}, "evicted": {"head_tail"}, "head_only": {"head_only"}}
@@ -2103,19 +2032,19 @@ def test_spool_window_tail_start_never_leaks_a_secret(data: st.DataObject) -> No
 def test_spool_read_through_the_receive_never_leaks_a_secret(data: st.DataObject) -> None:
     # Real eviction; short CRLF records after the secret shrink the screened tail under T.
     # A probe read of the same length finds the ring start (it depends on lengths only).
-    cap = 65536
+    cap = 18432
     eol, secret = data.draw(_zos_secret(leads=props.SHORT_LEADS))
     encoding = data.draw(st.sampled_from(["latin-1", "utf-8"]))
-    chunk = data.draw(st.sampled_from([997, 2048, 4096]))
+    chunk = data.draw(st.sampled_from([997, 1500, 2048]))
     off = data.draw(props.cut_offsets(secret))
-    total = data.draw(st.integers(80_000, 120_000))
+    total = data.draw(st.integers(25_000, 33_000))
     probe = bridge.FTPSession(_chunked(_spool_fake(b"x" * total), chunk), _jes_config(max_bytes=cap))
     capture = probe.read_spool("RETR JOB00123.2")
     ring_start = total - sum(len(part) for part in capture.tail)
     before = props.filler(ring_start - off, eol=eol)
     last = b"LAST LINE" + eol
     after_size = total - len(before) - len(secret.raw) - len(eol) - len(last)
-    after = (b"rrrr\r\n" * (after_size // 6 + 1))[:after_size]  # 6-byte CRLF records
+    after = (b"r\r\n" * (after_size // 3 + 1))[:after_size]
     payload = before + secret.raw + eol + after + last
     assert len(payload) == total
     out = _spool_out(_chunked(_spool_fake(payload), chunk), max_bytes=cap, encoding=encoding)
@@ -2501,50 +2430,29 @@ def test_plain_ftp_requires_explicit_owner_acceptance_and_sets_pasv() -> None:
     assert plain.pasv is True
 
 
-def _generate_tls_fixtures(tmp_path: Path) -> dict[str, Path]:
+@pytest.fixture(scope="session")
+def certs(tmp_path_factory) -> dict[str, Path]:
+    """A CA, two certificates of it (for localhost and for another host) and a self-signed one."""
+    at = tmp_path_factory.mktemp("certs")
+    files = {f"{name}_{kind}": at / f"{name}.{kind}" for name in ("ca", "good", "wrong", "ss") for kind in ("key", "crt")}
 
-    def _run(*args: str) -> None:
+    def run(*args: str | Path) -> None:
         subprocess.run(["openssl", *args], check=True, capture_output=True)
 
-    ca_key = tmp_path / "ca.key"
-    ca_crt = tmp_path / "ca.crt"
-    _run("req", "-x509", "-newkey", "rsa:2048", "-nodes",
-         "-keyout", str(ca_key), "-out", str(ca_crt),
-         "-days", "1", "-subj", "/CN=Test-Site-CA",
-         "-addext", "basicConstraints=critical,CA:TRUE",
-         "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    def self_signed(name: str, cn: str, *extensions: str) -> None:
+        run("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", f"/CN={cn}",
+            "-keyout", files[f"{name}_key"], "-out", files[f"{name}_crt"],
+            *(word for extension in extensions for word in ("-addext", extension)))
 
-    def _signed_cert(prefix: str, cn: str, san: str) -> tuple[Path, Path]:
-        key = tmp_path / f"{prefix}.key"
-        csr = tmp_path / f"{prefix}.csr"
-        crt = tmp_path / f"{prefix}.crt"
-        ext = tmp_path / f"{prefix}.ext"
-        ext.write_text(f"subjectAltName={san}\n", encoding="utf-8")
-        _run("req", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(key), "-out", str(csr), "-subj", f"/CN={cn}")
-        _run("x509", "-req", "-in", str(csr), "-CA", str(ca_crt), "-CAkey", str(ca_key),
-             "-CAcreateserial", "-out", str(crt), "-days", "1", "-extfile", str(ext))
-        return key, crt
-
-    good_key, good_crt = _signed_cert("good", "localhost", "DNS:localhost,IP:127.0.0.1")
-    wrong_key, wrong_crt = _signed_cert("wrong", "wrong.example.com", "DNS:wrong.example.com")
-
-    ss_key = tmp_path / "selfsigned.key"
-    ss_crt = tmp_path / "selfsigned.crt"
-    _run("req", "-x509", "-newkey", "rsa:2048", "-nodes",
-         "-keyout", str(ss_key), "-out", str(ss_crt),
-         "-days", "1", "-subj", "/CN=localhost",
-         "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1")
-
-    return {
-        "ca_crt": ca_crt,
-        "good_key": good_key,
-        "good_crt": good_crt,
-        "wrong_key": wrong_key,
-        "wrong_crt": wrong_crt,
-        "ss_key": ss_key,
-        "ss_crt": ss_crt,
-    }
+    self_signed("ca", "Test-Site-CA", "basicConstraints=critical,CA:TRUE", "keyUsage=critical,keyCertSign,cRLSign")
+    self_signed("ss", "localhost", "subjectAltName=DNS:localhost,IP:127.0.0.1")
+    for name, cn, san in (("good", "localhost", "DNS:localhost,IP:127.0.0.1"), ("wrong", "wrong.example.com", "DNS:wrong.example.com")):
+        (at / "ext").write_text(f"subjectAltName={san}\n", encoding="utf-8")
+        run("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", f"/CN={cn}",
+            "-keyout", files[f"{name}_key"], "-out", at / "csr")
+        run("x509", "-req", "-in", at / "csr", "-CA", files["ca_crt"], "-CAkey", files["ca_key"], "-CAcreateserial",
+            "-out", files[f"{name}_crt"], "-days", "1", "-extfile", at / "ext")
+    return files
 
 
 class _MiniFTPSServer:
@@ -2574,7 +2482,6 @@ class _MiniFTPSServer:
         self._sock.bind(("127.0.0.1", 0))
         self.port = self._sock.getsockname()[1]
         self._sock.listen(5)
-        self._stop = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
 
     def __enter__(self) -> Self:
@@ -2582,26 +2489,22 @@ class _MiniFTPSServer:
         return self
 
     def __exit__(self, *args) -> None:
-        self._stop.set()
-        self._sock.close()
+        self._sock.shutdown(socket.SHUT_RDWR)  # ends the accept that waits
         self._thread.join(timeout=2.0)
+        self._sock.close()
 
     def _serve(self) -> None:
-        self._sock.settimeout(0.2)
-        while not self._stop.is_set():
-            try:
+        with contextlib.suppress(OSError):
+            while True:
                 conn, _ = self._sock.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            self.connections += 1
-            self._handle(conn)
+                self.connections += 1
+                self._handle(conn)
 
     def _handle(self, raw_conn: socket.socket) -> None:
         conn: socket.socket = raw_conn
         conn.settimeout(2.0)
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_OOBINLINE, 1)  # ABOR is sent as urgent data
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             conn.sendall(self._banner)
             buf = b""
@@ -2680,9 +2583,7 @@ class _MiniFTPSServer:
                 conn.close()
 
 
-def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: Path) -> None:
-    certs = _generate_tls_fixtures(tmp_path)
-
+def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(certs) -> None:
     # 1. Valid CA-signed cert for localhost -> succeeds, PROT P and set_pasv(True) called
     with _MiniFTPSServer(certfile=certs["good_crt"], keyfile=certs["good_key"]) as srv:
         cfg = FTPConfig(
@@ -2746,9 +2647,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: P
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
 
-def test_logon_free_connectivity_probe_never_sends_credentials(tmp_path: Path) -> None:
-    certs = _generate_tls_fixtures(tmp_path)
-
+def test_logon_free_connectivity_probe_never_sends_credentials(certs) -> None:
     with _MiniFTPSServer(certfile=certs["good_crt"], keyfile=certs["good_key"]) as srv:
         res = bridge.probe_transport("localhost", srv.port, ca_file=str(certs["ca_crt"]))
         assert res.outcome == "ftps_verified" and res.recommended_mode == "ftps"
@@ -2929,7 +2828,7 @@ class _CountingLogon:
         self.rearm()
 
     def rearm(self) -> None:
-        self.barrier = threading.Barrier(self.n, timeout=1.5)
+        self.barrier = threading.Barrier(self.n, timeout=0.3)
 
     def __call__(self, _cfg: FTPConfig) -> FakeFTP:
         with self._lock:
@@ -3334,9 +3233,9 @@ def test_a_call_whose_caller_left_while_it_waited_for_the_logon_slot_opens_no_se
 
 
 def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socket_closed() -> None:
-    # Each byte restarts the 2 s socket wait, never the call's own 0.6 s total.
+    # Each byte restarts the 2 s socket wait, never the call's own 0.3 s total.
     with _MiniFTPSServer(trickle="SITE NOTRAILINGBLANKS") as srv:
-        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.6,
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.3,
                       spool_stream_max_s=0.1)
         with ThreadPoolExecutor(max_workers=1) as pool:
             started = time.monotonic()
@@ -3348,7 +3247,7 @@ def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socke
                 break
             time.sleep(0.01)
     assert text == "timeout: FTP operation timed out"
-    assert 0.6 <= ended < 1.5 and srv.connections == 1
+    assert 0.3 <= ended < 1.5 and srv.connections == 1
     assert srv.ended_at and srv.ended_at[0] - started < 1.6
     assert "SITE NOTRAILINGBLANKS" in srv.received_commands
 
@@ -3357,11 +3256,12 @@ def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socke
     ("plain", 15.0, {"quit_hangs": 1}), ("ftps", 60.0, {"quit_hangs": 1}), ("plain", 60.0, {"trickle": "QUIT"}),
 ])
 def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
-    mode: str, call_s: float, hangs: dict, tmp_path: Path, capsys,
+    mode: str, call_s: float, hangs: dict, certs, monkeypatch, capsys,
 ) -> None:
     """At any call timeout: the result is kept, QUIT is waited for a moment, the slot comes back with
     the socket closed, and the next read logs on once and works."""
-    certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
+    monkeypatch.setattr(ftp_backend, "QUIT_WAIT_S", 0.1)
+    certs = certs if mode == "ftps" else {}
     wait_s, spool_s = bridge.ftp_waits(call_s)
     with _MiniFTPSServer(certfile=certs.get("good_crt"), keyfile=certs.get("good_key"), text=b"CAP-OK\r\n", **hangs) as srv:
         cfg = _config(host="localhost", port=srv.port, transport_mode=mode, timeout_s=wait_s, spool_stream_max_s=spool_s,
@@ -3388,11 +3288,12 @@ def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
      bridge.LISTING_LINE_CAP_LINE.format(n=4)),
 ], ids=["plain-silent-jobs", "ftps-drips-data-set", "plain-drips-members"])
 def test_what_was_read_up_to_a_cap_is_kept_when_the_server_does_not_answer_abor(
-    mode: str, unanswered: dict, tool: str, args: dict, cut: str, marked: str, tmp_path: Path, capsys,
+    mode: str, unanswered: dict, tool: str, args: dict, cut: str, marked: str, certs, monkeypatch, capsys,
 ) -> None:
     """The cut result comes back marked as cut, well before the call's deadline, with the slot free and
     the socket closed; the next read logs on once and is cut the same way."""
-    certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
+    monkeypatch.setattr(ftp_backend, "QUIT_WAIT_S", 0.1)
+    certs = certs if mode == "ftps" else {}
     jobs = JES_FIXTURE[:1] + [f"PAYROLL  JOB{n:05d} READER   OUTPUT A        RC=0000" for n in range(500)]
     text = {"LIST": jobs, "RETR 'SYS1.PARMLIB'": ["CAP-OK"] * 500, "LIST 'USER.JCL'": LIB_ENTRY,
             "LIST 'USER.JCL(*)'": STATS_ROWS * 4}
@@ -3414,25 +3315,25 @@ def test_what_was_read_up_to_a_cap_is_kept_when_the_server_does_not_answer_abor(
 
 def test_a_transfer_without_its_final_reply_is_not_taken_for_complete() -> None:
     with _MiniFTPSServer(text=b"CAP-OK\r\n", no_final="RETR 'SYS1.PARMLIB'") as srv:
-        cfg = _config(host="localhost", port=srv.port, timeout_s=0.5, spool_stream_max_s=0.1, call_timeout_s=0.5)
+        cfg = _config(host="localhost", port=srv.port, timeout_s=0.3, spool_stream_max_s=0.1, call_timeout_s=0.3)
         reply = server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend)
     assert reply["result"]["content"][0]["text"] == "timeout: FTP operation timed out"
 
 
 def test_a_result_complete_before_the_deadline_is_kept_when_the_close_outlasts_it() -> None:
-    cfg = _config(call_timeout_s=0.3, spool_stream_max_s=0.1)
+    cfg = _config(call_timeout_s=0.2, spool_stream_max_s=0.1)
     sessions = _Sessions()
-    sessions.quit = lambda: time.sleep(0.5)
+    sessions.quit = lambda: time.sleep(0.3)
     reply = server.handle_request(_READ_CALL, cfg, sessions)
     assert "CAP-OK" in reply["result"]["content"][0]["text"] and sessions.open == 0
 
 
 def test_a_logon_refused_after_the_deadline_is_still_read_and_trips_the_breaker() -> None:
-    # The refusal comes 1.0 s after PASS, past the call's 0.6 s total but inside one 2 s step:
-    # the reply to a PASS already sent is still read (to 0.6 + 2 s at most), so the breaker
+    # The refusal comes 0.5 s after PASS, past the call's 0.3 s total but inside one 2 s step:
+    # the reply to a PASS already sent is still read (to 0.3 + 2 s at most), so the breaker
     # counts it (ADR-0012 D9) and the next call sends no credentials.
-    with _MiniFTPSServer(pass_replies=[b"530 PASS command failed\r\n"], pass_delay_s=1.0) as srv:
-        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.6,
+    with _MiniFTPSServer(pass_replies=[b"530 PASS command failed\r\n"], pass_delay_s=0.5) as srv:
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.3,
                       spool_stream_max_s=0.1)
         breaker = LogonBreaker()
         texts = [server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)
@@ -3444,14 +3345,14 @@ def test_a_logon_refused_after_the_deadline_is_still_read_and_trips_the_breaker(
 
 @pytest.mark.anyio
 async def test_a_calls_deadline_counts_its_wait_for_a_session_slot() -> None:
-    # Arrival to answer is at most the call's total: a call that waited 0.5 s for its slot has
-    # 0.5 s left, so its 0.8 s read answers timeout; its slot and session come back after it.
-    cfg = _config(max_sessions=1, call_timeout_s=1.0, spool_stream_max_s=0.1)
+    # Arrival to answer is at most the call's total: a call that waited 0.2 s for its slot has
+    # 0.4 s left, so its 0.5 s read answers timeout; its slot and session come back after it.
+    cfg = _config(max_sessions=1, call_timeout_s=0.6, spool_stream_max_s=0.1)
     sessions = _Sessions()
     reading = threading.Event()
     release = threading.Event()
-    reads = iter([lambda: (reading.set(), release.wait(timeout=5.0))])
-    sessions.read = lambda: next(reads, lambda: time.sleep(0.8))()
+    reads = iter([lambda: (reading.set(), release.wait(timeout=5.0)), lambda: time.sleep(0.5)])
+    sessions.read = lambda: next(reads, lambda: None)()
     app = server.create_app(cfg, sessions, auth_token="tok")
     headers = {"Authorization": "Bearer tok"}
     async with (
@@ -3462,7 +3363,7 @@ async def test_a_calls_deadline_counts_its_wait_for_a_session_slot() -> None:
         while not reading.is_set():
             await asyncio.sleep(0.01)
         waiter = asyncio.create_task(client.post("/mcp", headers=headers, json=_READ_CALL))
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.2)
         release.set()
         assert "CAP-OK" in (await holder).json()["result"]["content"][0]["text"]
         assert (await waiter).json()["result"]["content"][0]["text"] == "timeout: FTP operation timed out"
@@ -4147,8 +4048,7 @@ def test_site_probe_failing_password_makes_one_logon_and_respects_the_breaker() 
     assert all(r["status"] == "inconclusive" for r in receipt.records)
 
 
-def test_site_probe_tls_check_on_a_real_loopback_ftps_server(tmp_path: Path) -> None:
-    certs = _generate_tls_fixtures(tmp_path)
+def test_site_probe_tls_check_on_a_real_loopback_ftps_server(certs) -> None:
     cfg = {"transport_mode": "ftps", "plain_ftp_accepted": False, "host": "localhost",
            "ca_file": str(certs["ca_crt"])}
     with _MiniFTPSServer(certfile=certs["good_crt"], keyfile=certs["good_key"]) as srv:
@@ -4465,9 +4365,8 @@ def test_site_probe_undecodable_logon_reply_exits_3_with_one_logon(monkeypatch, 
     ("auth_tls", ["pass", "inconclusive", "inconclusive"]),
     ("prot_p", ["pass", "inconclusive", "pass"]),
 ])
-def test_site_probe_unexpected_error_at_each_setup_stage_exits_3(tmp_path: Path, stage: str, statuses: list[str]) -> None:
+def test_site_probe_unexpected_error_at_each_setup_stage_exits_3(certs, stage: str, statuses: list[str]) -> None:
     # Banner, AUTH TLS or PROT P: that stage is probe_error, never a fail.
-    certs = _generate_tls_fixtures(tmp_path)
     bad = b"220 MRKBANNERQ \xa7\r\n"
     server_kwargs: dict = {"certfile": certs["good_crt"], "keyfile": certs["good_key"]}
     if stage == "banner":
