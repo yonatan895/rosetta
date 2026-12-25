@@ -1,56 +1,15 @@
 # ADR-0016: Deployment through the platform's Argo CD, pinned to the signed release commit
 
-- **Status:** deferred (withdrawn from delivery path, 2026-12-08 / 2026-12-12;
-  confirmed 2026-12-19), except for the amendment of 2026-12-22 below. The
-  D6 flow was never accepted onto the delivery path.
-  **Amendment ACCEPTED 2026-12-22 (maintainer's decision), for a new
-  development namespace only:** `airgap:deploy` can hand its apply to Argo CD,
-  off by default. "Amendment (2026-12-22)" at the end is the design in force;
-  it replaces D2, D6, the prune rule of D3, the release rollback of D8 and
-  maintainer decisions 1 and 3. Helm stays the default and the path of every
-  other namespace.
-  Amendment 2026-12-08 (maintainer's decision): this record stays off the
-  delivery path; the delivery decisions in ADR-0009 do not depend on it.
-  Amendment 2026-12-12 (maintainer's decision): a reopening of the pilot was
-  considered and withdrawn the same day; this record stays deferred and off
-  the delivery path. The count under "Considered options" is the reason.
-  Prerequisite pull requests are listed in D11. The coordinator's recommendation (central controller, one set of Applications
-  per namespace, manual sync, prune off, pilot on a new namespace) was
-  accepted in principle on 2026-11-25. Maintainer decisions 2026-11-25:
-  1. *(Replaced 2026-12-22, P3: `airgap.env` stays the one record.)*
-     **Where deployed settings live (D6).** Each Application's
-     `targetRevision` is pinned to the signed release commit already in the
-     fork, and the per-namespace settings live in the Application spec. The
-     Application manifests themselves are kept as non-secret site
-     configuration in the fork's site layer, `gap/config/<cluster>/<namespace>/`
-     (ADR-0009 §3, Q2), so each namespace's settings stay versioned. The
-     bastion applies them.
-  2. **The weaker gate is accepted for the dev pilot (D6, G1),** with two
-     measures and one open question: namespace RBAC limits who may edit
-     Applications; the post-sync verify step checks that `targetRevision`
-     equals the recorded signed sha; and whether the platform project can
-     enforce commit-signature verification stays an open site question
-     (input 10). Production
-     adoption needs that question answered (D10).
-  3. *(Replaced 2026-12-22, P3: the charts artifact holds it unpacked.)*
-     **The vendored Qdrant chart** is also kept as an unpacked directory
-     beside the archive, in its own prerequisite pull request, with a check
-     that the directory is byte-identical to the archive's contents (D11
-     item 1).
-  4. **The Qdrant key Secret is operator-created** by a bastion task;
-     rotation is that task plus a restart (D4). D4 notes the fit with the
-     site Vault.
-  5. **The pilot restores its corpus by upload through a port-forward**
-     (D10). The pilot doubles as the first cross-cluster restore rehearsal.
-  6. **The Kind lane with a disposable Argo CD** is added, non-gating until
-     the pilot passes (D11).
-  7. **The own-instance fallback (D1)** is recorded, not approved.
-
-  Accepting this record deploys nothing and changes no default:
-  `airgap:deploy` stays the only deploy path outside the pilot namespace
-  until the pilot's exit criteria (D10) are recorded. It **amends**
-  [ADR-0009](0009-gap-fork.md) and two passages of [`docs/deploy.md`](../deploy.md), as "Amendments" lists. Site
-  names stay off GitHub: this record writes `<cluster>` and `<namespace>`.
+- **Status:** withdrawn; every namespace is deployed with Helm.
+  - The design of 2026-11-25 was accepted in principle on that day and never onto the delivery path (maintainer's
+    decisions of 2026-12-08 and 2026-12-12, confirmed 2026-12-19).
+  - The design of 2026-12-22 was accepted on that day for a new development namespace, off by default. It was built,
+    never used at a site, and removed on 2026-12-25 by the maintainer's decision. To find it:
+    `git show 8934baf5:scripts/airgap/argocd_application.py`. The way back to Helm is in `docs/deploy.md` of that
+    release ("argo-cd").
+  - **Reopen it when all three hold:** a site has made three deployments with `apply.sh` without a repair by hand, its
+    platform controls what an Application may deploy, with an enforced check of its source (signature or integrity), and
+    the Helm path can then be deleted everywhere.
 - **Context:**
   - `airgap:deploy` installs two Helm releases in each namespace, the vendored Qdrant chart and our own, from the
     bastion (the pod from which an operator deploys). Nothing shows at one place which release and which settings each
@@ -102,11 +61,14 @@ The platform's Argo CD applies both charts in every namespace, from the commit t
 - **D6, pinned to the signed commit.** Both Applications name the full sha of the signed MANIFEST, never a branch or a
   tag, so the release is first imported into the fork. Their manifests are settings of the site without secrets:
   reviewed and merged under `gap/config/<cluster>/<namespace>/`, and applied by the bastion only when they equal, byte
-  for byte, what it makes again from the verified bundle.
+  for byte, what it makes again from the verified bundle. The maintainer accepted for the pilot that this gate is weaker
+  than today's (decision 2), with two measures: rights in the namespace limit who may edit Applications, and a step after
+  the sync checks that they still name the signed commit.
 - **D7, no Secret in git or in Argo CD.** Operators make every Secret, and the charts name it.
 - **D8, later work stays with the operator:** ingest, publication, removal of old data, snapshots, restore, copies of
   Open WebUI, provisioning. It gets on with Argo CD because its objects carry no mark and nothing syncs by itself. Such
-  a task never edits an object that Argo CD manages. A rollback is the same flow from the previous release's workspace.
+  a task never edits an object that Argo CD manages. A rollback is the same flow from the previous release's workspace. Argo
+  CD's own rollback is not used, because it leaves out the steps that prepare and verify.
 - **D9, one bastion for each cluster,** in a namespace for tools that holds no deployment. Each gets the same tarball,
   and its trust anchor by another way, never from the other bastion or from GitLab. The records of both must name the
   same release and the same image digests.
@@ -175,8 +137,7 @@ variable that somebody adds by hand is neither shown nor repaired by Argo CD.
 
 ## When to look at it again
 
-When three site runs of the one deploy path exist, the platform enforces the integrity of our sources, and the Helm path
-could be deleted everywhere. The platform team then answers first:
+When the three conditions at the top hold. The platform team then answers first:
 
 - Which version of Argo CD runs, does it watch our namespaces, and under which project?
 - Can the project enforce signatures for our source? Argo CD 3.1 can for Git only, so the signed commit in the fork is

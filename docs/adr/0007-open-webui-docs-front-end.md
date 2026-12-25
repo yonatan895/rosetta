@@ -56,10 +56,12 @@ admin role is limited to the team.
   Scheduled prompts and the calendar are off too: a prompt would run with nobody there, and the purge of S2 does not
   know their tables.
 - **Only Functions of this repository.** Every Function can read the user's tokens. So the installer accepts the docs
-  Pipe and, while ratings are on, the rating button, each by its hash, and stops when it finds another one.
+  Pipe and, while ratings are on, the rating button, each by its hash, and stops when it finds another one. Packages that
+  a Function asks for in its header are not installed.
 - **What the Pipe may know.** It never asks for the user's tokens or the request. It uses the user's id for two things:
   the audit tag ([ADR-0012](0012-zos-dataset-read-pilot.md)) and the signed statement of the user's groups
-  ([ADR-0017](0017-tool-directed-research.md) G10). One more parameter is a recorded decision.
+  ([ADR-0017](0017-tool-directed-research.md) G10). The name, the e-mail address and the tokens of a user never leave the
+  Pipe, and the id leaves it only as the audit tag. One more parameter is a recorded decision.
 - **Ratings** (2026-11-16, on where the feedback store is on): two buttons that send to the agent's `/v1/feedback`. Each
   answer then ends with a line that holds its request id, because the text of the chat is all that a button can read.
 - With a pasted image the agent makes one more model call for each image.
@@ -95,7 +97,8 @@ Route of the cluster cannot block that, because it compares the path before it i
 
 ### R3. Identity
 
-- Sign-in is OIDC with the organisation's provider, and groups and the admin role come from its claims. Every other way
+- Sign-in is OIDC with the organisation's provider, each employee with a personal account, and groups and the admin role
+  come from its claims. Every other way
   in is off: local login, sign-up, passwords, a header. A session lasts hours, because without Redis a sign-out does not
   end one.
 - Open WebUI has one Route of its own, encrypted up to the pod. Any other Route to it is refused.
@@ -113,8 +116,8 @@ ADR.
 
 ### S2. Bounded history
 
-- A chat goes 30 days after its last change by default (2026-10-24), with its files and shared copies, and its text is
-  erased from the database file. A purge that failed is counted and never reported as done. Users may delete their own
+- A chat goes 30 days after its last change (the maintainer, 2026-10-24), with its files and shared copies, and its text
+  is erased from the database file. A site can set another time with `OPENWEBUI_RETENTION_DAYS` (proposed). A purge that failed is counted and never reported as done. Users may delete their own
   chats.
 - **Share links** are off by default. A link opens only after sign-in. It is a copy, which the purge deletes too. In the
   mode "continue" the others read and write the chat itself (accepted 2026-11-16).
@@ -125,7 +128,8 @@ ADR.
 
 ### S3. Copies and admins
 
-- Backups of the volume hold chats. They never leave the organisation and follow the same time limit.
+- Backups of the volume hold chats. They never leave the organisation. The purge does not reach them: their owner
+  deletes them after the same time, at the latest one backup cycle later (proposed).
 - Admins, Functions and whoever reaches the volume can read chats. The switch against it only hides them in the pages,
   and an admin can change another user's folder or delete it with its chats. This is accepted, and kept small by a small
   admin group.
@@ -147,7 +151,8 @@ branding needs a new decision, and written permission or an enterprise licence.
 
 The maintainer owns them. About once a month an agent prepares the latest release as a pull request of its own, because
 fixes land only there. It proves every condition again and upgrades a copy of the volume. When a High or Critical
-advisory is out for 14 days without a qualified import, the front end is switched off (K1).
+advisory that affects the pinned version is out for 14 days without a qualified import, the front end is switched off
+(K1).
 
 ### K1. One switch turns it off
 
@@ -208,7 +213,8 @@ Built and off without `CHAT_COMPACT_AT_TOKENS`. A chat above the limits loses it
   to that answer. From then on the Pipe sends the summary and what follows it
   ([contract](../agent.md#chat-auto-compact)).
 - **V2:** one question may then cause more than one model call, all in the agent. **V3:** the Pipe still keeps no state;
-  it takes the summary whose checksum fits the chat. The line with the request id is no longer always the last one.
+  it takes the summary whose checksum fits the chat. The line with the request id is no longer always the last one:
+  the summary stands after it, so that an answer keeps the line when somebody stops the summary.
 - The summary is stored in the user's chat and nowhere else. It can hold what an answer concluded from a live read, and
   carries that read's mark, so the rules for such chats go on
   ([ADR-0017](0017-tool-directed-research.md#a-chat-summary-keeps-findings)).

@@ -8,7 +8,7 @@ What Rosetta records while it runs, where each record is kept and for how long, 
 
 | Tier | Where | Text of questions, answers, documents | Kept |
 |---|---|---|---|
-| 1. Operation | `/metrics`, traces in OpenObserve, JSON log lines on stdout | **never** | [14 days](#openobserve-retention); logs as the platform's log system decides |
+| 1. Operation | `/metrics`, traces in OpenObserve, JSON log lines on stdout | **never** | [14 days](#openobserve-retention); logs as long as the platform's Splunk keeps them |
 | 2. Quality | [feedback store](agent.md#answer-feedback): rated and recorded answers, on a protected volume | yes, the only place while Rosetta runs | 180 days, cleaned up by the service; [live and failed turns](agent.md#live-and-failed-turns) only by key, at most 90 |
 | 3. Evaluation | private question sets and reports, outside git | from the manuals | until somebody deletes them |
 

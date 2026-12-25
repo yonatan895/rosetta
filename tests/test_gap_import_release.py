@@ -73,7 +73,7 @@ class World:
         for made in (self.anchor.parent, root / "home", root / "tmp", self.bundles, self.up):
             made.mkdir(parents=True)
         shutil.copy(release_anchor(), self.anchor)
-        (root / "home" / ".gitconfig").write_text("")
+        shutil.copy(os.environ["GIT_CONFIG_SYSTEM"], root / "home" / ".gitconfig")
         self.git(self.up, "init", "-q", "-b", "main")
         copy_repo_files(self.up, *SHIPPED)
         self.r1 = self.release({
