@@ -550,389 +550,115 @@ found" for the Application and the StatefulSet is expected) and deploy.
 
 ## 4. Signing and provenance
 
-The connected host packs one tarball: git bundle, Qdrant + OpenObserve
-+ otelcol-contrib + ingest + agent image archives (plus the Open WebUI and proxy archives when their pins are recorded) ([image format](#bundle-image-format)), vendored chart, bootstrap script,
-`MANIFEST.txt`, `PACKING_RECORD.txt`, digest enumeration, `THIRD-PARTY-NOTICES.txt`
-([licensing](licensing.md); pack fails closed on an unrecorded dependency, image
-digest or notice change, and bootstrap requires the member), the
-[reference docs](#reference-docs) member `reference-docs.tar.gz`, offline signature,
-and member checksums. Verify the tarball digest **before** unpacking, member
-checksums **after**.
+This section says what is in a release bundle, whose signature counts, and what the commands refuse.
 
-- Pack pulls (never builds) the app images from the registry tags of the
-  checked-out SHA and fails closed on missing tags — pack only works on a
-  green `main` SHA whose CI images exist. The owner is inferred lowercase
-  from the git remote (GHCR 404s on uppercase). The git bundle pins HEAD
-  explicitly so the air-gap clone lands on the packed SHA, and holds the history
-  of that commit alone (HEAD and its branch), no other branch and no tag.
-- `MANIFEST *_digest` lines are the archives' platform manifest digests (the
-  manifest *list* pin resolves to one arch manifest when written, by
-  construction) — the ref line carries the requested pin, the digest line
-  carries the bundled bytes that load re-verifies. Confusing the two is the
-  classic digest-mismatch false alarm.
-- **One reader.** `scripts/airgap/release_facts.py` reads the two formats for every stage.
-  `MANIFEST.txt` holds `key: value` lines: a line ends at a newline, and a fact is a key that
-  occurs once. `SHA256SUMS` holds `<64 lowercase hex><two spaces><member name>` lines, each
-  member once. A control character (U+0000 to U+001F, U+007F to U+009F), U+2028 or U+2029 in a
-  MANIFEST line that is not blank, or anywhere in `SHA256SUMS`, refuses the file: another
-  reader of the same bytes would end a line or a field there, or drop the character.
-  Validate, load, deploy, ingest, the checkout guard and the release import ask the reader
-  through `release_fact` in `common.sh` (it needs `python3`; the import says so when the host
-  has none), and `scripts/gap/release.py` imports it; each prints its own fixed line, and a
-  reader failure is a refusal, never a second parser. Readers left: `bootstrap.sh`, which runs
-  before a checkout exists (`tests/test_airgap_release_facts.py` gives it and the reader the
-  same files and requires the same verdict); `task_check_manifest` in
-  `scripts/tools/task-artifact.sh`, which bootstrap and load source to compare the six
-  `task_*` lines with the approved pin and whose bytes are a dev kit key input;
-  `scripts/release_archive.py`, which runs on the connected side only, checks a whole signed
-  bundle before it stores or after it fetches one and hands no fact to a stage; and the
-  packed-bundle checks of `.github/workflows/e2e.yml`. `pack.sh` writes both files.
-- <a id="bundle-image-format"></a>**Image format.** Image members are
-  `oci-archive` tars under the unchanged member names (`qdrant-image.tar`,
-  `app-<role>-<SHA>.tar`, ...), and the signed MANIFEST declares
-  `image_format: oci-archive`. Pack copies with `skopeo copy --preserve-digests`,
-  so each archive holds the registry's platform manifest, config and compressed
-  layer blobs byte-for-byte: no conversion, no recompression (third-party layers
-  keep their upstream gzip; app layers keep the gzip the factory pushed). Each
-  `*_digest` therefore equals the upstream platform manifest digest (for a
-  manifest-list pin, the amd64 entry of that list), and `*_config_digest` the
-  upstream config. Pack, load and the SBOM inventory read each archive through
-  `image_manifest.py` (`oci-layout` version, an `index.json` naming exactly one
-  single-image manifest, and every manifest, config and layer blob present once
-  with its descriptor's size and sha256); a missing, shadowed or altered blob,
-  a second image, or another format fails closed with a fixed message before
-  signing (pack) or before any push (load). Load refuses any `image_format`
-  other than `oci-archive` before its `IMAGE_SHA` check, so a bundle never
-  mixes formats.
-- Rollback across the format change: a bundle packed before the `oci-archive` format (for
-  example release `d53595e`) has docker-archive members and no
-  `image_format` line. This release's `load.sh` refuses it with the fixed
-  message "bundle image format is not oci-archive ..."; load it as before with
-  that release's own `bootstrap.sh` and `load.sh` in a separate workspace
-  ([rollback](install_and_ops.md#42-transfer--automated-bootstrap)). Its
-  checkout-identity guard would refuse mixing it with this checkout anyway.
-- Bastion prerequisites for `oci-archive`: skopeo ignores `TMPDIR` when it
-  unpacks an `oci-archive` and uses `/var/tmp` unless the global `--tmpdir`
-  flag is given. Where only a work directory is writable, put
-  `--tmpdir /work/tmp` in `SKOPEO_ARGS` (for example
-  `SKOPEO_ARGS="--authfile /work/auth.json --tmpdir /work/tmp"`); `load.sh`
-  refuses before the first push unless that directory exists, is writable and
-  has room for the largest member (at least 0.3 GB).
-- Bastion load, as run at the site on 2026-11-03 (release 2cd8f67d):
-  - Create every registry repository a release adds (the paths `load.sh` pushes under `INTERNAL_REGISTRY`, listed in
-    [Quay image roles](#quay-image-roles): seven with the Open WebUI pair) and give the push robot Write on it
-    before `airgap:load`; the push of a missing repository fails.
-  - Set `SKOPEO_ARGS` uncommented in `airgap.env`, for example
-    `SKOPEO_ARGS="--dest-cert-dir /work/registry-ca --dest-authfile /run/mfr-session/private/auth.json --tmpdir /work/tmp"`
-    (registry CA, session credential, work tmpdir).
-  - In every new bastion shell, run `. /run/mfr-session/private/env` first.
-  - The bastion and dev kit images have no text editor: prepare
-    `airgap.env` and notes outside and copy them in.
-- A site
-  `containers-policy.json` passed with `--policy` that admits only the
-  `docker-archive` transport must also admit `oci-archive` (same
-  `insecureAcceptAnything` scope: bundle trust is the signed checksum list,
-  not registry signatures). The internal registry must accept OCI image
-  manifests (Qdrant's platform manifest is OCI; Docker registry 2.x and
-  current Quay do). A registry that rejects OCI manifests makes skopeo convert
-  the push to Docker v2s2: the manifest digest changes but the config blob
-  does not (observed with skopeo 1.22.2 on the Qdrant member), so load's
-  config read-back passes and prints the registry digest, which deploy pins;
-  it differs from the MANIFEST digest. Load refuses the tag only if the
-  config itself changed.
-- Release-signing custody: CI holds the key only as an **environment**
-  secret `SNEAKERNET_SIGNING_KEY` of the GitHub environment `release-signing`
-  (maintainer setup: Settings > Environments > New; Deployment branches =
-  selected branches `main`; Required reviewers = the maintainer; move the secret
-  there and delete any repository-level copy, since a same-repo PR workflow can
-  read repository secrets). `airgap-package` selects that environment only for a
-  manual `workflow_dispatch` on `refs/heads/main` (the required reviewer
-  approves it); only that run produces a signed, promotable bundle. Every
-  other run, including the nightly `schedule` (so it needs no daily
-  approval), uses the secret-free `branch-unsigned` environment, packs with an
-  ephemeral key and records `signed: ephemeral`; such bundles are not
-  promotable. `SNEAKERNET_KEY_TRUSTED=true` is exported only for that
-  dispatch on `refs/heads/main`. `tests/test_airgap_pack_sh.py` pins this.
-- `signed: true` appears only with a custodied key (`SNEAKERNET_KEY_TRUSTED`);
-  rehearsal keys record `ephemeral`. The label is honesty, never a trust
-  root. Trust roots, strongest first: a `SNEAKERNET_TRUSTED_PUB` obtained
-  out of band (load/bootstrap refuse mismatches byte-for-byte), the
-  published key fingerprint in `PACKING_RECORD.txt`, HTTPS download of the
-  tarball. Without a pinned pubkey, verification is TOFU: it binds members
-  together but proves nothing about *which* key signed. The executing-checkout
-  guard below therefore requires `SNEAKERNET_TRUSTED_PUB` outside dry-run,
-  so load, deploy, ingest, validate and retire-legacy never run
-  on TOFU alone outside the connected opt-out described there.
-- Load re-verifies the signature, then checksums, then the `IMAGE_SHA`
-  against the manifest, then every packed image digest (five, seven with the Open WebUI pair) — and pushes under fixed
-  names: `qdrant/qdrant:v1.19.2-unprivileged`,
-  `openobserve/openobserve:v1.2.0`,
-  `otel/opentelemetry-collector-contrib:0.160.0`,
-  `rosetta-ingest:<SHA>`, `rosetta-agent:<SHA>`, and, when the bundle carries them,
-  `rosetta-openwebui:v0.13.4-slim` and `nginxinc/nginx-unprivileged:1.30.6-alpine`; an older bundle's
-  `oauth-proxy-image.tar` is never pushed. Full SHA only, never
-  `latest` or short SHAs. `INSECURE_REGISTRY=true` disables TLS
-  verify on the pack-pull side *or* the load-push side depending on which
-  script reads it.
-- Load then reads every pushed tag back from the registry (`skopeo inspect
-  --raw`, reusing the registry-access options of `SKOPEO_ARGS`/`INSECURE_REGISTRY`)
-  and refuses unless the stored manifest is a single image whose config digest
-  and layer count equal the packed archive's, whose own manifest hashes to the
-  MANIFEST `*_digest`. A tag that resolves to anything else (swapped, mirrored,
-  not overwritten, unreadable) fails closed with a fixed message and no
-  `Loaded N images` line. Each verified image prints
-  `==> verified <ref>@<registry manifest digest>`; that digest is the immutable
-  pin. With the registry's manifest bytes kept in the archive it normally equals
-  the MANIFEST archive digest, but a registry may re-serialize, so identity is
-  the config digest, never digest equality (see
-  [image identity](#image-identity-across-archive-and-registry-formats)).
-  Dry-run reads no registry and says so ("not release-verified").
-  Load also requires each `<image>_config_digest` in the MANIFEST to equal its
-  archive's image config before any push. Deploy and ingest repeat the registry
-  read-back and render by digest (see the image identity section below).
-- Executing-checkout guard (`common.sh::check_checkout_sha`, run by load,
-  deploy, ingest, validate, `prove.sh`, `retire_legacy.sh` and `qdrant_keys.sh`, before any cluster or
-  Qdrant contact). Outside dry-run the checkout must be a
-  verified signed release (ADR-0009 §1): a packed MANIFEST must be
-  reachable, and:
-  1. *MANIFEST authenticity.* The guard never reads a bare file. `SHA256SUMS`,
-     `SHA256SUMS.sig` and `sneakernet-signing.pub` must sit next to it, and
-     `SHA256SUMS` must list `MANIFEST.txt` exactly once with the file's real
-     sha256 (checked first, so an edited `origin:` line is reported as an
-     edit). The MANIFEST must declare exactly one release origin, byte for
-     byte `origin: upstream` (written by `pack.sh`) or `origin: gap` (the gap
-     pack, ADR-0009 §5); a missing, repeated or unknown origin is refused.
-     The bundled key must then equal **the anchor for that origin**
-     byte-for-byte, and the signature over `SHA256SUMS` must verify with it,
-     which authenticates the origin line itself. The anchors are
-     origin-tagged in `RELEASE_TRUST_ANCHOR_VARS`: `SNEAKERNET_TRUSTED_PUB`
-     for `upstream` (required for an upstream bundle) and
-     `SNEAKERNET_GAP_TRUSTED_PUB` for `gap`. So a gap-signed bundle that says
-     `upstream`, an upstream-signed one that says `gap`, and a third key are
-     each refused, and the origin printed in records is never a false label
-     (like `signed:`, it is not a trust root on its own). Every configured
-     anchor must be a readable plain file (not a link) outside the executing
-     checkout and outside the bundle directory it verifies (an anchor is never
-     supplied by the artifact it vouches for, so never a tracked
-     `gap/records/*.pub`), and the two anchors must hold different keys
-     (compared as keys, not bytes). Operators keep them in `/work/anchors/`
-     on the bastion ([install and ops](install_and_ops.md#42-transfer--automated-bootstrap)).
-     Nothing is cached: each live-stage run re-checks the files. Image
-     archives stay load.sh's `sha256sum -c`; only this MANIFEST link is
-     rechecked.
-  2. *Identity.* HEAD must equal the packed SHA and no tracked file may differ
-     from it, staged or unstaged (scripts, charts, Taskfile — the whole
-     tracked tree).
-  3. *No hidden edits.* `git diff` trusts the index, so any tracked file
-     flagged assume-unchanged or skip-worktree (`git ls-files -v` tag other
-     than `H`; sparse checkout sets skip-worktree) is refused, with or
-     without an edit. An unreadable index is refused. Clear the flags with
-     `git update-index --no-assume-unchanged/--no-skip-worktree`. The guard's
-     git reads are pinned to the executing checkout and ignore replace refs
-     and the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object
-     store, namespace and config variables; the rest of the stage
-     keeps its environment.
-  Refusals are fixed messages naming neither files nor contents; `git diff
-  HEAD` lists edits. Untracked files (`airgap.env`, `dist/`, generated
-  output) stay allowed, so site values belong in the untracked `airgap.env`.
-  Nothing is reset or overwritten; after the cause is fixed the next run
-  passes. A claimed release also fails closed when its identity cannot be
-  established: an unverifiable MANIFEST or one without a `sha:`, a checkout
-  git cannot resolve (a copied tree without `.git`), or bundle evidence with
-  no readable `MANIFEST.txt` — so launching load/deploy/ingest/validate
-  directly, setting `IMAGE_SHA` to the packed SHA, or deleting/forging
-  `MANIFEST.txt` never bypasses checkout identity; rerun `bootstrap.sh` to
-  restore it. *Bundle evidence* is `dist/SHA256SUMS`, or a `../SHA256SUMS`
-  that names `MANIFEST.txt` (the documented unpack-next-to-the-clone layout
-  that `find_manifest` and load.sh search; every packed bundle's list names
-  it). An unrelated `../SHA256SUMS` that does not name `MANIFEST.txt` is not
-  evidence, so connected development (under the opt-out below) in a directory
-  beside such a file is not refused. Counting evidence can only make the guard refuse, never pass.
-  A missing MANIFEST and a missing anchor are refused too, each with a
-  fixed message naming the fix. Only dry-run still runs,
-  printing "not release-verified" on stderr — never a release-verified
-  result.
-  *Connected opt-out.* `AIRGAP_UNVERIFIED_CHECKOUT=1` restores the pre-F1
-  rules for connected developers and the connected CI and Kind lanes: no
-  MANIFEST runs with the "not release-verified" notice, and without an anchor
-  the signature check is TOFU (a configured anchor still pins the key for the
-  declared origin); a reachable MANIFEST is still checked against HEAD and the
-  tree, and one without an `origin:` line (packed before origin tagging) is read as
-  `upstream` with a notice. It is read
-  from the process environment only (an `airgap.env` assignment is ignored)
-  and is refused with a fixed message unless `CI_REHEARSAL=1` is in the
-  process environment too; any value other than `1` or unset is refused.
-  Never use it in the air gap: gap rehearsals use signed gap releases.
-  `bootstrap.sh` applies the same tracked-change and
-  index-flag refusals to an existing workspace before copying artifacts into
-  `dist/`. Not covered: edits to files the checkout does not track
-  (`airgap.env` is operator config by design), and an anchor file that is
-  itself replaced on the bastion. The guard runs from the bundle's own
-  checkout, so a malicious bundle could carry its own lying guard. Upstream
-  bundles are checked before anything runs by the Windows anchor bootstrap.
-  A gap bundle is verified by the installed release's code before promotion
-  (`scripts/gap/release.sh verify`, ADR-0009 §5, F6), and no candidate code
-  runs while it is packed, signed or verified: there is no build step, so
-  nothing from the candidate can write the anchor files, `airgap.env` or an
-  operator workspace on `/work`
-  ([gap release runbook](runbooks/gap-release.md)).
-- *Gap release stage.* After the guard above, load, deploy, ingest
-  and retire_legacy run a bundle whose authenticated origin is `gap` (in
-  dry-run: whose MANIFEST says so, read with the same origin rules) only in a
-  stage the process environment declares (`check_gap_release_stage`;
-  `airgap.env` values, exported too, are ignored on every entry point,
-  `pipeline.sh` included; a `readonly` one is refused):
-  a rehearsal (`GAP_REHEARSAL_INSTALLED_WORKSPACE` and
-  `GAP_REHEARSAL_KUBE_CONTEXT`), whose target `release.py rehearse-guard`
-  resolves and judges with `rehearse-check`'s refusals before any registry
-  or cluster write, or a promoted release (`GAP_PROMOTE_IDENTITY`, the sha256
-  of the bundle's signed `SHA256SUMS`). `deploy.sh` records a declared
-  promotion in the workspace's untracked `dist/gap-promotion.txt`
-  only after its rollout completes; a failed or dry-run deploy and every
-  other stage never write or refresh it. With nothing declared, a later stage
-  from that workspace runs as that promotion only while the file is byte for
-  byte what the promotion would write there now: the identity of the bundle
-  whose signature the guard above has just verified, the workspace's
-  physical path and directory inode, and the stage's `NAMESPACE` and
-  `INTERNAL_REGISTRY`. A workspace copied or moved to another path, an
-  edited file, another bundle or another target is refused with the first
-  field that differs, and a declaration always wins over the file. The
-  inode is only a best-effort check (a filesystem may reuse it when a
-  workspace is removed and restored at the same path): what holds is that
-  only the bundle and target recorded at that path can pass.
-  *Explicit exception, approved by the maintainer.*
-  The file stands in for the export, and nothing in it is secret: a file
-  written by hand with the right bytes declares a promotion too, so it is not
-  an attestation. Basis: write access to the bastion `/work` volume is held
-  by exactly the people with live-namespace rights, who can export
-  `GAP_PROMOTE_IDENTITY` anyway. Residual: persistence. The file covers every
-  later undeclared run by anyone in that workspace, not only the run of the
-  person who typed an export, until it is removed (runbook step 10 removes it
-  from an abandoned or superseded workspace). Voiding condition: if `/work`
-  ever becomes writable by anyone without live-namespace rights (for example
-  backups or restores by another team, or another pod mounting the volume),
-  the exception lapses and this design must be revisited. A workspace copied
-  to another path, a rehearsal workspace, another bundle or another target
-  still cannot declare a promotion. `airgap:config check` reports
-  any of the three variables set in `airgap.env` as honoured from the
-  process environment only. Upstream and unpacked runs are unchanged
-  ([gap release runbook](runbooks/gap-release.md) steps 7 to 10).
-- `bootstrap.sh` cannot source `common.sh` (no clone exists yet), so it
-  carries an inline twin of the trust check (bundle signature, then the
-  anchors, then `SHA256SUMS`, then the `gap_*` MANIFEST fields: all four
-  exactly once on `origin: gap`, none on `origin: upstream`, as the
-  shared chain check requires too). There the anchors stay optional for an
-  upstream bundle, since bootstrap only creates the workspace; an
-  `origin: gap` bundle is refused without `SNEAKERNET_GAP_TRUSTED_PUB`; every later live stage requires the
-  one for the bundle's origin (guard above). When either anchor is set, it
-  checks `MANIFEST.txt` against its signed `SHA256SUMS` entry, then reads
-  its `origin:` and requires the bundled key to equal that origin's anchor;
-  an anchor inside the bundle directory, a link, or two anchors holding the
-  same key are refused. With no anchor its output is unchanged. It clones into
-  `AIRGAP_WORKSPACE` (default `qdrant-pdf-rag`), skips the clone when a
-  repo already exists, copies (not links) the archives into `dist/`, and
-  seeds `airgap.env` from the example only when absent — never overwriting
-  operator edits. Artifact discovery searches `dist/` then the parent dir.
-  Artifacts are staged in `dist/.bootstrap-staging`, verified there (signature
-  and every member checksum), and only then moved into `dist/`, with
-  `SHA256SUMS.sig`, `SHA256SUMS` and `MANIFEST.txt` last, so a failed copy or
-  a failed verification leaves `dist/` and `airgap.env` byte-identical and
-  an interruption never yields a mixed bundle that verifies. `dist/` is never
-  swapped wholesale: operator files and earlier releases' archives stay. If
-  the process was killed uncleanly the staging directory remains. A failure
-  before promotion preserves existing `dist/` bytes; interrupted promotion
-  may have replaced members before the acceptance metadata moved. The next run
-  refuses the stage and warns that `dist/` may be partial. Do not use it: remove
-  only `dist/.bootstrap-staging`, rerun the complete verified bundle and require
-  signature/member verification before load. Bootstrap never deletes a leftover
-  stage on its own initiative; operator files remain through recovery.
-  A bundle packed before ADR-0018 still lists the retired
-  `oauth-proxy-image.tar`; it is not this release's: bootstrap and the gap
-  release tool refuse its member set (one list, `release_facts.py`), and
-  `airgap:load` never pushes the member.
-- <a id="reference-docs"></a>**Reference docs.** `reference-docs.tar.gz`
-  is a required signed member: the project's own docs from the packed commit
-  (`README.md`, `AGENTS.md`, `LICENSE`, `docs/` with the ADRs and
-  `docs/architecture.md`, the vendored Qdrant skills) plus every upstream doc set
-  pinned in `scripts/airgap/reference-docs.json` (version-matched docs of the
-  shipped and called components and the main Python libraries; the OpenShift
-  subset is the path list `scripts/airgap/reference-docs-openshift.paths`). Each
-  row pins an archive URL, its sha256, kept-path globs and the licence files.
-  Pack reads each archive from `AIRGAP_REFDOCS_CACHE` (a directory of archives
-  named by their sha256; when set, pack never downloads, like
-  `AIRGAP_TASK_ARCHIVE`) or `.tools/cache/reference-docs`, else downloads it from
-  the pinned URL (about 1.4 GB in all, eight archives at a time, each deleted
-  after use), and fails closed on a sha256 mismatch. Archives are untrusted: an
-  absolute member name, an empty, `.` or `..` component, a second top-level
-  directory or a duplicate refuses the archive, kept or not; a kept path
-  (licence files included) outside the bundle name
-  rule (printable ASCII without backslash, what bootstrap step 5 accepts), a
-  link or special file inside the kept subset, a missing licence file or an
-  include that matches nothing refuses the set. A member that is not kept is
-  never written, so its characters do not matter. Only regular files of
-  the kept subset and their licence files are copied; nothing upstream is built,
-  rendered or executed (raw Markdown, MDX, AsciiDoc, reST, Hugo/Docusaurus
-  sources; the CPython set is python.org's own rendered HTML and text). The
-  member holds `reference-docs/INDEX.md` (set, component, version, source@sha,
-  licence, path), `reference-docs/FILES.sha256` (every file) and is
-  deterministic for a given commit. MANIFEST binds it (`reference_docs_sha256`,
-  `reference_docs_sets`), the SBOM lists every set, and every set has a
-  license record ([licensing](licensing.md#reference-docs)); a set without an
-  upstream licence cannot be expressed in the manifest. Bootstrap step 5 lists
-  the member (regular files under `reference-docs/` only, no `..`), unpacks it
-  into `dist/.reference-docs-staging`, requires every file to match
-  `FILES.sha256` and no unlisted file, then replaces `dist/reference-docs/`;
-  a refusal leaves the previous release's docs in place. The vLLM
-  `--help=all` capture (generated engine-args and metrics pages) is a follow-up.
+### The bundle
+
+A release is one file, `qdrant-pdf-rag-<sha>.tar`. Check its checksum before you unpack it; `bootstrap.sh` then checks
+the signature and every file. It holds the source of one commit with its history (`repo.bundle`), the images, the
+charts, `bootstrap.sh`, the task runner, the [reference docs](#reference-docs), the licence texts, `sbom.json` and
+these records:
+
+| File | Holds |
+|---|---|
+| `SHA256SUMS`, `SHA256SUMS.sig` | the checksum of every file, one `<64 hex digits>  <name>` on a line, and the signature over that list |
+| `sneakernet-signing.pub` | the key that signed; compare it with your own copy |
+| `MANIFEST.txt` | `key: value` lines: `sha` (the commit), `origin` (`upstream` or `gap`), `signed`, `image_format`, and for each image its name, `*_digest` and `*_config_digest` |
+| `PACKING_RECORD.txt` | what was packed, and the fingerprint of the key |
+
+`*_digest` names the packed amd64 image. The image name beside it can carry the digest of a list for several
+platforms; the two differ, and that is no error. `airgap:pack` builds nothing: it fetches the images that CI built for
+the checked-out `main` commit.
+
+<a id="bundle-image-format"></a>
+### Images and the registry
+
+`airgap:load` copies the images to your registry, reads each one back, and refuses when it is not the packed one. It
+prints `==> verified <image>@<digest>`; the deploy uses that digest.
+
+- **The registry** must accept OCI images. Create every [repository](#quay-image-roles) first and let the push login
+  write to it.
+- **Work folder.** skopeo unpacks to `/var/tmp` and ignores `TMPDIR`. Where that is not writable, name another folder
+  with room for the largest image. With your registry's CA and login:
+  `SKOPEO_ARGS="--dest-cert-dir /work/registry-ca --dest-authfile /run/mfr-session/private/auth.json --tmpdir /work/tmp"`.
+- **On the bastion image** run `. /run/mfr-session/private/env` in every new shell. It has no text editor: write
+  `airgap.env` elsewhere and copy it in.
+- **A policy file of your own** (`--policy`) must allow the transport `oci-archive`.
+- `INSECURE_REGISTRY=true` turns the TLS check of the registry off. Do not use it in production.
+- **Format change.** A bundle from before `image_format: oci-archive` is refused with
+  `bundle image format is not oci-archive`. Load such a release with its own `bootstrap.sh` and `load.sh` in its own
+  workspace.
+
+### Whose signature counts
+
+A signature proves something only when you hold the public key from another source than the bundle. Keep it as a plain
+file outside every workspace and bundle, on the bastion in `/work/anchors/`:
+
+- `SNEAKERNET_TRUSTED_PUB`: the key of the project's releases (`origin: upstream`).
+- `SNEAKERNET_GAP_TRUSTED_PUB`: the key of releases packed at your site (`origin: gap`). It must be another key.
+
+Every command compares the bundle's key with yours and checks the signature again. `signed: ephemeral` in the MANIFEST
+means a throwaway key: never carry such a bundle to a site. `signed: true` is only a label.
+
+**For the maintainer.** The private key exists only as the secret `SNEAKERNET_SIGNING_KEY` of the GitHub environment
+`release-signing`, with `main` as the only branch and the maintainer as required reviewer. Keep no copy at the level
+of the repository: a pull request's workflow could read it. Only a run started by hand on `main` signs with it.
+
+### The workspace must be the release
+
+Load, validate, deploy, ingest and every other command that changes or proves something first check the workspace
+itself: the signed MANIFEST is there, the checked-out commit is the one in it, and no file of it was changed. A
+refusal names the cause. `git diff HEAD` shows edits; `git update-index --no-assume-unchanged` or `--no-skip-worktree`
+clears a flag that hides them. Settings belong in `airgap.env`, which is not checked. `bootstrap.sh` from the bundle
+restores the rest.
+
+- **`AIRGAP_UNVERIFIED_CHECKOUT=1`**, with `CI_REHEARSAL=1`, both in the shell, turns this off for development with
+  internet. Never use it at a site.
+- **Not covered:** a key file that somebody replaced on the bastion, and scripts that lie in a false bundle. So check
+  a project release on Windows first ([steps](runbooks/devkit-windows.md)), and a site release with
+  `scripts/gap/release.sh verify` from the installed one.
+
+**A release packed at your site** (`origin: gap`) runs only in a stage that you declare in the shell: a rehearsal
+(`GAP_REHEARSAL_INSTALLED_WORKSPACE` and `GAP_REHEARSAL_KUBE_CONTEXT`) or its promotion (`GAP_PROMOTE_IDENTITY`, the
+sha256 of its `SHA256SUMS`). A complete deploy keeps the promotion in `dist/gap-promotion.txt` for that workspace,
+namespace and registry ([runbook](runbooks/gap-release.md)). Whoever may write to `/work` could write that file. So
+give nobody write access there who may not change the live namespace; if others need it, this exception ends and must
+be designed anew.
+
+### Bootstrap
+
+`bootstrap.sh` makes the workspace `AIRGAP_WORKSPACE` (default `qdrant-pdf-rag`), and never overwrites an
+`airgap.env`. It checks all files in `dist/.bootstrap-staging` before it moves them to `dist/`. If it was killed, the
+next run refuses: do not use `dist/`, remove only that folder, and run it again from the complete bundle.
+
+<a id="reference-docs"></a>
+### Reference docs
+
+The bundle brings documentation to read without internet: this project's own, and that of the products and libraries
+it uses, in the versions it uses. After the bootstrap open `dist/reference-docs/INDEX.md`.
+`scripts/airgap/reference-docs.json` lists the sets, and [licensing](licensing.md#reference-docs) their licences. To
+pack them, `airgap:pack` loads about 1.4 GB, or reads the archives from the folder in `AIRGAP_REFDOCS_CACHE`, where
+each is named by its sha256.
 
 <a id="release-archive"></a>
 ### Release archive
 
-The 3 newest site releases are kept as **private** GHCR OCI artifacts at
-`ghcr.io/yonatan895/qdrant-pdf-rag-release-archive:<release-sha>`, as input
-for the previous-release to new-release upgrade lane. Each artifact holds the
-loose signed bundle members that the site received, one layer per member.
-[`release-archive.txt`](../release-archive.txt) is the only record. It holds
-one row per release: SHA, manifest digest, SHA-256 of the signing public key
-file, and the packed MANIFEST `date:`. Consumers pull by that digest, never by
-tag. `scripts/release_archive.py` writes the record. It uses ORAS
-([pin](../scripts/tools/oras-pin.txt), installed offline by
-`scripts/tools/install-oras.sh --archive`, binary checksum verified before
-every run) and `gh` for the Packages API:
+The maintainer keeps the three newest site releases, so that an upgrade from the previous one can be rehearsed. They
+are private packages at `ghcr.io/yonatan895/qdrant-pdf-rag-release-archive:<release-sha>`, and
+[`release-archive.txt`](../release-archive.txt) is the only record of them.
 
-- `verify`/`push --bundle DIR --release-sha SHA --trusted-pub PUB` fails
-  closed before any registry call in these cases: the bundled key differs from
-  the out-of-band key, the `SHA256SUMS.sig` signature does not verify, a file
-  is unsigned or missing, a member checksum does not match, or MANIFEST does
-  not name `SHA`. Push refuses when the package is not private, both before and
-  after the push; that state is fixed in the package settings and never by the
-  tool. Push never overwrites an existing tag. A tag that already exists with
-  identical layers is adopted, which recovers a push that was never recorded.
-- Privacy boundary: push only with the maintainer's own `gh` credentials. Never
-  push this package from a workflow with `GITHUB_TOKEN`, and never add an
-  `org.opencontainers.image.source` annotation. Either one links the package to
-  the public repository, so it needs a visibility decision first.
-- `pull --digest D --out DIR --trusted-pub PUB` accepts only a recorded
-  digest and the recorded key. It refuses a manifest that does not hash to `D`.
-  It downloads each layer blob over the registry API with HTTP Range, using the
-  registry bearer token, which is kept in memory and never printed. The registry
-  is pinned to `https://ghcr.io` (loopback only for tests), and the `gh` token is
-  sent only to a token realm on exactly that origin; a challenge naming any other
-  realm is refused before credentials are sent. A dropped connection resumes from
-  the partial file `.DIR.partial/<layer digest>.partial` beside `DIR`, also
-  across reruns; partials of other artifacts are left in place and reported. A server that ignores Range restarts the blob from byte 0.
-  The registry's redirect to blob storage is followed without the
-  `Authorization` header. `--attempts` bounds consecutive tries without
-  progress, with exponential backoff (`--backoff`). The whole file is then
-  re-hashed against its layer digest; on a mismatch the partial is deleted and
-  pull refuses. `DIR` may hold only this artifact's members, and a member that
-  already matches is kept. Finally pull re-runs the full bundle verification.
-- `list [--remote]` prints the rows newest first and marks which ones prune
-  removes. `prune` keeps the 3 newest by packed date, and refuses `--keep`
-  below 3. It deletes a dropped digest's package version, then its row. A rerun
-  converges. `prune` needs the `delete:packages` gh scope.
-- SIGTERM exits through cleanup, so the temporary registry config holding the
-  `gh` token is removed. SIGKILL cannot be handled and may leave it in `TMPDIR`.
+| Command, after `python3 scripts/release_archive.py` | What it does |
+|---|---|
+| `verify --bundle DIR --release-sha SHA --trusted-pub PUB` | checks an unpacked bundle against your copy of the key |
+| `push` with the same options | the same, then stores it; it refuses while the package is not private and never overwrites one |
+| `pull --digest D --out DIR --trusted-pub PUB` | fetches a recorded release and checks it; run it again after a broken connection |
+| `list [--remote]` | shows the rows and which of them `prune` removes |
+| `prune` | keeps the three newest; needs the `delete:packages` right |
+
+**It must stay private.** Push only with the maintainer's own `gh` login; after a run that was killed, delete the copy
+of that login in `TMPDIR`. Never push it from a workflow with `GITHUB_TOKEN`, and never add an
+`org.opencontainers.image.source` annotation: either one links the package to the public repository. Its ORAS tool is
+installed with `scripts/tools/install-oras.sh --archive`.
 
 ## 5. Sizing and security
 
