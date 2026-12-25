@@ -146,7 +146,7 @@ def _bound(steps: str) -> str:
 class Frame:
     def __init__(self, name: str, text: str, needed: tuple[str, ...] = ()) -> None:
         self.name, self._text, self._needed = name, text, needed
-        self.steps = frozenset(steps_of(text))
+        self.steps, self.last = frozenset(steps_of(text)), steps_of(text)[-1]
 
     @classmethod
     def read(cls, name: str, needed: tuple[str, ...]) -> Frame:

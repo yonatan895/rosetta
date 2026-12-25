@@ -174,6 +174,9 @@ def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: Sess
     system, connect = job_system(text, config, breaker, sessions), _connect(config, zosmf)
     service, programs = JobService(system, connect), _programs(system, json.loads(text).get("programs"), connect)
     threading.Thread(target=_clean_by_age, args=(service, threading.Event().wait), daemon=True).start()
+    if programs is not None:
+        from rosetta.coding_loop import run_service
+        run_service.mount(app, run_service.RunService(programs.runs, programs.offers))
 
     @app.post(PATH)
     async def jobs(request: Request) -> JSONResponse:

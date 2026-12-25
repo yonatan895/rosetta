@@ -352,7 +352,9 @@ class Mainframe(Zos):
     def execute(self, lines, number):
         job = self.spool[number] = SpooledJob(lines)
         try:
-            if wrong := [line.split()[0] for line in job.jcl if "DSNN=" in line]:
+            if not any(" EXEC " in line for line in lines):  # the connection broke behind the first line
+                job.console.append(f"IEFC452I {job.name} - JOB NOT RUN - JCL ERROR")
+            elif wrong := [line.split()[0] for line in job.jcl if "DSNN=" in line]:
                 job.console.append(f"IEFC452I {job.name} - JOB NOT RUN - JCL ERROR")
                 job.log += [" STMT NO. MESSAGE", *(f"{at:>10} IEFC630I UNIDENTIFIED KEYWORD ON THE DD STATEMENT" for at in wrong)]
             else:

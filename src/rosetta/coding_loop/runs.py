@@ -21,7 +21,7 @@ from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.frame import ONE, OWN_STEPS, File, went_well
 from rosetta.coding_loop.language import Language
-from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
+from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks, files_of_the_job
 from rosetta.coding_loop.store import Run, Why
 from rosetta.mcp.backend import LogonFailed, SourceNotFound, UpstreamError
 from rosetta.mcp.bridge import CallDeadline, _LogonBreakerOpen
@@ -47,6 +47,7 @@ _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives 
 _CLEAR_PASSES = 20
 _FIND_S = 30.0  # a run whose job is not found ends the task, so it is worth a wait; a look at what it left follows in the same session
 _NO_SESSION = "no session of the jobs' user was free"
+STORED_RE = re.compile("SRC[1-9]?|IN")  # the last parts of the names of what is written before the job is sent
 
 
 class TooLong(UpstreamError):
@@ -79,6 +80,20 @@ class Trial:
         """What is written before the job is sent, in this order, by the last part of its name. The input comes last: without it no job was sent."""
         programs = {f"SRC{n if self.others else ''}": one.program for n, one in enumerate(self.files, 1)}
         return programs | {"IN": self.input}
+
+
+@dataclass(frozen=True, slots=True)
+class Listed:
+    """The jobs of one run on the system."""
+
+    going: list[SpoolJob]  # they wait or run. Such a job does not show whose it is, so its name counts
+    ended: list[SpoolJob]
+    cut: list[SpoolJob]  # ended, and the last step does not stand in it: a connection broke while it was sent, or the site lets JES show no steps
+    whole: bool  # the system says that there are no others
+
+
+class OtherRun(Exception):
+    """A job with this id was sent with other files, or another input."""
 
 
 class NotReady(Exception):
@@ -166,17 +181,20 @@ class RunSession:
     def path(self, run_id: str) -> str:
         return f"{self._jobs.prefix}.{run_id}"
 
+    def under(self, run_id: str | None = None) -> tuple[Sequence[str], bool]:
+        """The data sets of one run, or of all, and whether these are all."""
+        return self._at().under(self._jobs.prefix if run_id is None else self.path(run_id))
+
     # Before the job is sent
 
     def clear(self, run: Run) -> tuple[tuple[str, ...], bool]:
         """Delete what stands under the path of one run. What is still there, and whether that is all of it. The program and the input go
         first: a job that waits or is started again then finds nothing to run. While one that is not known to have ended holds one of
         them, nothing else of it is touched."""
-        path = self.path(run.id)
-        first = re.compile(rf"{re.escape(path)}\.(?:SRC[1-9]?|IN)")
+        first = re.compile(rf"{re.escape(self.path(run.id))}\.(?:{STORED_RE.pattern})")
         names: list[str] = []
         for _ in range(_CLEAR_PASSES):
-            found, whole = self._at().under(path)
+            found, whole = self.under(run.id)
             names = [name for name in found if first.fullmatch(name) and not self._at().delete(name)]
             rest = [name for name in found if not first.fullmatch(name)]
             if run.over or (whole and not names):
@@ -241,10 +259,11 @@ class RunSession:
         return self._system.job_name(run.id)
 
     def kinds(self, run: Run) -> set[str]:
-        """The last parts of the names of the data sets under the run's path."""
-        path = self.path(run.id)
-        names, _ = self._at().under(path)
-        return {name.removeprefix(f"{path}.") for name in names}
+        """The last parts of the names of the data sets under the run's path. A part of them is an error: one that is missing says something."""
+        names, whole = self.under(run.id)
+        if not whole:
+            raise UpstreamError("the list of a run's data sets was cut")
+        return {name.removeprefix(f"{self.path(run.id)}.") for name in names}
 
     def changed(self, run: Run, kinds: AbstractSet[str], trial: Trial) -> bool:
         """A program of the run or its input is not what was written: the program under test may have changed it, or something else."""
@@ -260,6 +279,34 @@ class RunSession:
     def job(self, run: Run) -> SpoolJob | None:
         """Raises `NotOurs`."""
         return None if run.number is None else self._at().spool_job(run.number, self.job_name(run))
+
+    def jobs(self, run: Run) -> Listed:
+        """The jobs of a run that the system lists. `OtherRun`."""
+        numbers, whole = self._at().named(self.job_name(run))
+        listed = Listed([], [], [], whole)
+        last = re.compile(rf"//{self._jobs.proof.frame.last} +EXEC\b")
+        for number in dict.fromkeys(filter(None, (run.number, *numbers))):
+            with contextlib.suppress(NotOurs):
+                if (job := self.job(replace(run, number=number))) is None:
+                    continue
+                if not job.ended:
+                    listed.going.append(job)
+                    continue
+                jcl = self.jcl(job)
+                self.same(run, jcl)
+                if any(run.id in line for line in jcl):
+                    (listed.ended if any(map(last.search, jcl)) else listed.cut).append(job)
+        return listed
+
+    def jcl(self, job: SpoolJob) -> list[str]:
+        """The statements of a job that ended. They hold the id of its run."""
+        return [line for file in files_of_the_job(job, "JESJCL") for line in self.job_file(job, file)]
+
+    def same(self, run: Run, lines: Sequence[str]) -> None:
+        """`OtherRun` where another random number stands behind the run's id: that number is made of all that is to be run."""
+        sent = {found[1] for line in lines if (found := re.search(rf"\b{run.id} ([0-9A-F]{{16}})\b", line))}
+        if sent and run.secret not in ("", *sent):
+            raise OtherRun
 
     def job_file(self, job: SpoolJob, file: int, keep: int | None = None) -> list[str]:
         """The first `keep` lines of one output file, by its number, or all."""

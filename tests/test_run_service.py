@@ -1,0 +1,463 @@
+"""`/runs` of a connector: runs that a worker elsewhere orders (ADR-0028).
+
+Three ways lead to the system: FTP with the results in data sets, FTP with the results on the spool, and z/OSMF. The connections are the real ones, and
+the system is the stand-in of test_coding_loop.py. The worker is played here: it asks again for each answer that it did not get."""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import socket
+import threading
+import time
+
+import pytest
+
+from rosetta.coding_loop import run_service, service
+from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.run_ids import new_run
+from rosetta.coding_loop.run_service import RunService, _Answer
+from rosetta.zos_jobs.form import LANGUAGES
+from tests.test_coding_loop import (  # noqa: F401  (fixtures)
+    OTHERS,
+    PREFIX,
+    STOR_JOB,
+    WRITTEN,
+    Mainframe,
+    SpooledJob,
+    World,
+    behind_zosmf,
+    certs,
+    made,
+    start_zosmf,
+    zos,
+)
+from tests.test_coding_loop_chat import block
+from tests.test_zos_jobs import connector
+
+ADDS = (("ADD", "hlasm", "SUM"), ("REPORT", "rexx", "STARTS ADD"))
+ENDS = {"hlasm": ["         END"]}  # without it the connector would refuse the program
+
+
+def order(*files, input=("1", "2", "3"), **more):
+    """What a worker sends for one run. The last file is started."""
+    run = new_run()
+    files = [{"name": name, "language": spoken, "text": "\n".join([*WRITTEN[spoken](what), *ENDS.get(spoken, ())])} for name, spoken, what in files]
+    return {"system": "SYSA", "id": run.id, "mark": run.mark, "files": files, "start": files[-1]["name"], "argument": "", "input": list(input)} | more
+
+
+class Clock:
+    """The time of the service, in which a pause passes at once."""
+
+    def __init__(self):
+        self.passed = 0.0
+
+    def monotonic(self):
+        return time.monotonic() + self.passed
+
+    def sleep(self, seconds):
+        self.passed += seconds
+
+
+class Site:
+    """A test system behind its connector, on one of three ways. `broken` breaks the connection at a request, by its number."""
+
+    def __init__(self, tmp_path, zos, way, start_zosmf):  # noqa: F811
+        self.zos, self.way, self.z, service = zos, way, None, None
+        if way == "zosmf":
+            self.z, service = behind_zosmf(zos, start_zosmf)
+        self.world = World(tmp_path / "w", zos, "data_sets" if way == "data_sets" else "spool", zosmf=service)
+
+    def service(self):
+        """The part of a new process: it remembers nothing."""
+        runs = self.world.runs()
+        runs.languages = {name: language(name) for name, routes in LANGUAGES.items() if self.world.route in routes}
+        return RunService(runs, lambda name: True)
+
+    def reset(self):
+        self.zos.reset()
+        if self.z:
+            self.z.sets, self.z.jobs, self.z.requests = {OTHERS: self.z.sets[OTHERS]}, [], []
+
+    @staticmethod
+    def path(asked):
+        return f"{PREFIX}.{asked['id']}"
+
+    @property
+    def requests(self):
+        return self.z.requests if self.z else self.zos.commands
+
+    def breaks(self, number=0, where=""):
+        """The connection breaks at the request with this number: before it is done, during it, or before its answer comes."""
+        if self.z:
+            self.z.breaks = number, {"during": "half"}.get(where, where)
+        else:
+            self.zos.fault = number, where
+
+    @property
+    def names(self):
+        """What stands there now besides the data set of another service."""
+        return (set(self.z.sets if self.z else self.zos.data) - {OTHERS}) | (set() if self.way == "data_sets" else {
+            job.name for job in (self.z.jobs if self.z else self.zos.spool.values())})
+
+
+@pytest.fixture(params=["data_sets", "spool", "zosmf"])
+def site(request, tmp_path, zos, made, start_zosmf, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(run_service, "time", Clock())
+    return Site(tmp_path, zos, request.param, start_zosmf)
+
+
+def now():
+    return run_service.time.monotonic()
+
+
+class Killed(BaseException):
+    """The connector's process is over."""
+
+
+class Worker:
+    """What a worker does for one run. It gets no answer when the connector is `killed` at a request to the system: then it sends the same again,
+    to a new process that remembers nothing."""
+
+    def __init__(self, site, asked, killed=0):
+        self.site, self.asked, self.killed, self.service, self.answers = site, asked, killed, site.service(), []
+
+    def ask(self, call, *args):
+        """The answer, or None."""
+        for _ in range(3):
+            code = None
+            try:
+                answer = getattr(self.service, call)(*args, now())
+            except _Answer as exc:
+                code, answer = exc.body["code"], exc.body
+            except Killed:
+                pass
+            if self.killed and len(self.site.requests) >= self.killed:
+                self.killed, self.service = 0, self.site.service()
+                self.site.breaks()
+                continue
+            assert code in (None, "not_ready", "not_read") and not answer.get("final"), answer
+            self.answers.append(answer)
+            if code is None:
+                return answer
+        raise AssertionError(self.answers)
+
+    def works(self):
+        """The evidence of the run, after which it is deleted."""
+        for _ in range(20):
+            job = self.ask("start", self.asked)["job"]
+            seen = self.ask("look", self.asked)
+            while seen["state"] in ("waiting", "running") and seen["job"]["number"]:
+                seen = self.ask("look", self.asked)
+            if seen["evidence"]:
+                assert (seen["state"] == "not_known") is (seen["evidence"]["ran"] == "not_known")
+                self.delete(job["number"])
+                return seen["evidence"]
+        raise AssertionError(self.answers)
+
+    def delete(self, number=None):
+        for _ in range(5):
+            if self.ask("delete", self.asked["id"], number)["gone"]:
+                return
+        raise AssertionError(self.answers)
+
+
+def requests_of(site, asked):
+    """Those of an undisturbed run, and what it found."""
+    evidence = Worker(site, asked).works()
+    return [one if isinstance(one, str) else f"{one[0]} {one[1]}" for one in site.requests], evidence
+
+
+CHANGES = re.compile("STOR|DELE|PUT|POST /zosmf/restfiles")  # the requests that change something on the system
+
+
+def test_a_connector_that_is_killed_after_any_step_never_runs_a_program_twice_or_loses_what_it_found(site, monkeypatch):
+    """A new process has only the system to go by, and a request that changes nothing there leaves it as the one before did."""
+    asked, connect, points = order(("REPORT", "rexx", "SUM")), socket.create_connection, 0
+
+    def connects(*args, **more):
+        if worker.killed and len(site.requests) >= worker.killed:
+            raise Killed
+        return connect(*args, **more)
+    worker = Worker(site, asked)
+    monkeypatch.setattr(socket, "create_connection", connects)
+    site.reset()
+    requests, evidence = requests_of(site, asked)
+    assert evidence["ran"] == "ended" and evidence["output"] == ("6",)
+    for number, request in enumerate(requests, 1):
+        for where in ("during", "after") if request.startswith("STOR") else ("after",) if CHANGES.match(request) else ():
+            site.reset()
+            site.breaks(number, where)
+            worker = Worker(site, asked, killed=number)
+            found = worker.works()
+            assert (found, len(site.zos.ran), site.names) == (evidence, 1, set()), (request, where, worker.answers)
+            assert not worker.killed
+            points += 1
+    assert points > 10
+
+
+def test_a_run_goes_from_its_order_to_its_evidence_and_nothing_is_left(site):
+    asked, service = order(*ADDS), site.service()
+    sent = service.start(asked, now())
+    number = sent["job"]["number"]
+    assert sent == {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": number}} and number
+    assert service.start(asked, now()) == sent and len(site.zos.jobs) == 1
+    seen = service.look(asked, now())
+    steps = [] if site.way == "data_sets" else [{"step": "GO", "code": 0, "abend": None}]
+    assert seen == sent | {"state": "done", "evidence": {
+        "ran": "ended", "return_code": 0, "output": ("6",), "whole": True, "said": ("HERE IS SUMUP",), "code": None, "file": None,
+        "unknown": None, "system": None, "steps": steps}}
+    assert service.delete(asked["id"], number, now()) == {"gone": True, "left": []}
+    assert site.names == set()
+
+
+def test_a_connection_that_breaks_at_any_answer_is_no_finding(site):
+    """The same process goes on, and what it could not read it does not take for something that is not there."""
+    asked = order(("REPORT", "rexx", "SUM"))
+    site.reset()
+    requests, evidence = requests_of(site, asked)
+    seen, reads = set(), 0
+    for number, request in enumerate(requests, 1):
+        kind = re.sub(r"[^. /']*(?:J\w{7}|JOB\d+)[^. /']*", "*", request)
+        if not re.match("LIST|RETR|GET", request) or site.z and kind in seen:  # each request over z/OSMF has a connection of its own, and that takes time
+            continue
+        seen.add(kind)
+        for where in ("during",) if site.z else ("during", "after"):
+            site.reset()
+            site.breaks(number, where)
+            worker = Worker(site, asked)
+            assert (worker.works(), len(site.zos.ran), site.names) == (evidence, 1, set()), (request, where, worker.answers)
+            reads += len(worker.answers) > 3
+    assert reads > 6
+
+
+class Queue:
+    """JES of the stand-in: a job waits until the test lets it `run`, and it is listed when it is not `late`."""
+
+    def __init__(self, zos):  # noqa: F811
+        self.zos, self.waits, self.late, named = zos, [], False, zos.named
+        zos.execute = self.comes
+        zos.named = lambda pattern: [] if self.late else named(pattern)
+
+    def comes(self, lines, number):
+        self.waits.append((lines, number))
+        self.zos.spool[number] = SpooledJob(lines)
+        self.zos.spool[number].status = "INPUT"
+
+    def run(self):
+        Mainframe.execute(self.zos, *self.waits.pop(0))
+
+
+@pytest.fixture(params=["data_sets", "spool"])
+def ftp(request, tmp_path, zos, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(run_service, "time", Clock())
+    return Site(tmp_path, zos, request.param, None)
+
+
+def test_a_run_is_waited_for_and_its_order_can_come_again_at_any_time(ftp):
+    queue, asked, service = Queue(ftp.zos), order(("REPORT", "rexx", "SUM")), ftp.service()
+    sent = service.start(asked, now())
+    for process in (service, ftp.service()):  # also one that remembers nothing
+        assert process.start(asked, now()) == sent
+        assert process.look(asked, now()) == sent | {"state": "waiting", "evidence": None}
+    ftp.zos.start(*queue.waits[0])  # and holds its data sets now
+    assert ftp.service().start(asked, now()) == sent
+    assert service.look(asked | {"wait_s": 20}, now()) == sent | {"state": "running", "evidence": None}
+    left = ftp.service().delete(asked["id"], None, now())
+    assert not left["gone"] and {f"{ftp.path(asked)}.IN", f"{sent['job']['name']} {sent['job']['number']}"} <= set(left["left"])
+    ftp.zos.finish(asked["id"])
+    assert (len(ftp.zos.jobs), len(ftp.zos.ran)) == (1, 0)
+    queue.run()
+    assert service.delete(asked["id"], None, now()) == {"gone": True, "left": []} and ftp.names == set()
+
+
+def test_a_run_that_is_deleted_while_it_waits_starts_nothing_any_more(ftp):
+    queue, asked, service = Queue(ftp.zos), order(("REPORT", "rexx", "SUM")), ftp.service()
+    job = service.start(asked, now())["job"]
+    assert service.delete(asked["id"], None, now()) == {"gone": False, "left": [f"{job['name']} {job['number']}"]}
+    assert refused(service.start, asked) == (409, "deleted")  # it was on its way for long
+    queue.run()
+    assert ftp.zos.ran == [] and ftp.names != set()
+    assert ftp.service().left(now()) == {"ids": [asked["id"]], "whole": True}
+    assert ftp.service().delete(asked["id"], None, now()) == {"gone": True, "left": []} and ftp.names == set()
+
+
+def test_a_second_job_of_a_run_starts_nothing_and_says_nothing(ftp):
+    """The answer to the first one was lost with the process, and the system did not list the job yet."""
+    queue, asked = Queue(ftp.zos), order(("REPORT", "rexx", "SUM"))
+    queue.late, ftp.zos.replies[STOR_JOB] = True, "+426 aborted"
+    service = ftp.service()
+    assert [service.start(asked, now())["job"]["number"] for _ in range(2)] == [None, None] and len(ftp.zos.jobs) == 1  # it knows that it sent one
+    assert service.look(asked, now())["state"] == "waiting"
+    ftp.service().start(asked, now())
+    queue.late = False
+    first, second = [number for _, number in queue.waits]
+    assert ftp.service().start(asked, now())["job"]["number"] == first
+    queue.run()
+    found = ftp.service().look(asked, now())
+    queue.run()
+    assert found == ftp.service().look(asked, now()) and (found["state"], found["evidence"]["output"], found["job"]["number"]) == ("done", ("6",), first)
+    assert len(ftp.zos.ran) == 1 and first != second
+    assert ftp.service().delete(asked["id"], None, now())["gone"] and ftp.names == set()
+
+
+def test_two_orders_of_one_run_at_the_same_time_send_one_job(ftp):
+    asked, service, answers = order(("REPORT", "rexx", "SUM")), ftp.service(), []
+    again = threading.Thread(target=lambda: answers.append(service.start(asked, now())))
+    ftp.zos.on[STOR_JOB] = again.start
+    answers.append(service.start(asked, now()))
+    again.join(10)
+    assert answers[0] == answers[1] and len(ftp.zos.jobs) == 1
+
+
+def test_a_job_that_came_in_part_is_no_finding(ftp):
+    """The connection broke while it was sent. If nothing of it began, the run is sent again, and else its end is not known."""
+    asked = order(("REPORT", "rexx", "SUM"))
+    ftp.reset()
+    _, evidence = requests_of(ftp, asked)
+    [job], reader, found = ftp.zos.jobs, ftp.zos._reader, []
+    for cut in [at for at, line in enumerate(job) if " EXEC " in line]:
+        ftp.reset()
+        ftp.zos._reader = lambda lines, cut=cut: reader(lines if ftp.zos.jobs else lines[:cut])
+        ftp.zos.replies[STOR_JOB] = "+426 aborted"
+        worker = Worker(ftp, asked)
+        worker.service.start(asked, now())
+        worker.service = ftp.service()
+        found.append(worker.works())
+        assert found[-1] == evidence or found[-1]["unknown"] == "no_end", (job[cut], found[-1])
+        assert len(ftp.zos.ran) <= 1 and ftp.names == set(), job[cut]
+    assert found[0] == evidence and found[-1]["unknown"] == "no_end"
+
+
+def refused(call, *args):
+    with pytest.raises(_Answer) as said:
+        call(*args, now())
+    return said.value.status, said.value.body["code"]
+
+
+@pytest.mark.parametrize("change", [{"input": ["1", "2"]}, {"argument": "X"}, {"start": "ADD"}, {"mark": "0" * 16}, {"files": order(("ADD", "hlasm", "SUM"))["files"]}],
+                         ids=lambda change: next(iter(change)))
+def test_an_id_that_comes_with_another_order_is_not_that_run(site, change):
+    asked, service = order(*ADDS), site.service()
+    other = asked | {"start": "ADD"} | change if "files" in change else asked | change
+    service.start(asked, now())
+    for process in (service, site.service()):  # its job tells it to one that was started again
+        assert refused(process.start, other) == refused(process.look, other) == (409, "other_run")
+    assert len(site.zos.ran) == 1 and service.look(asked, now())["state"] == "done"
+
+
+def test_a_job_from_before_the_settings_changed_is_not_read_by_the_new_ones(ftp):
+    asked, volume, without = order(("REPORT", "rexx", "SUM")), ftp.service(), ftp.service()
+    ftp.service().start(asked, now())
+    volume._runs.system = dataclasses.replace(volume._runs.system, volume="WORK02")
+    del without._runs.languages["rexx"]
+    assert refused(volume.start, asked) == refused(volume.look, asked) == refused(without.look, asked) == (409, "other_run")
+    assert ftp.service().look(asked, now())["state"] == "done"
+
+
+@pytest.mark.parametrize("program, state, tells", [
+    ("IS CANCELLED", "not_known", {"unknown": {"data_sets": "no_end", "spool": "records"}}), ("FILLS", "done", {"ran": "ended", "whole": False}),
+    ("OVERWRITES ALL", "not_known", {"unknown": {"data_sets": "records"}}), ("ABEND", "done", {"ran": "abnormal", "code": {"spool": "S322"}}),
+])
+def test_what_is_not_known_is_told_as_that(ftp, program, state, tells):
+    asked, service = order(("REPORT", "rexx", program)), ftp.service()
+    service.start(asked, now())
+    seen = service.look(asked, now())
+    if program == "OVERWRITES ALL" and ftp.way == "spool":
+        state, tells = "done", {"ran": "changed"}  # there it cannot reach what tells its end
+    assert seen["state"] == state and len(seen["evidence"]["output"]) <= 2000
+    for key, value in tells.items():
+        assert seen["evidence"][key] == (value.get(ftp.way) if isinstance(value, dict) else value)
+
+
+def test_a_run_of_which_nothing_is_left_has_no_end_and_is_not_sent_again(ftp):
+    """The program deleted all that is there of its run, and JES has no output of its job any more."""
+    asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
+    sent = service.start(asked, now())
+    ftp.zos.data = {OTHERS: ftp.zos.data[OTHERS]}
+    ftp.zos.spool.clear()
+    assert service.start(asked, now()) == sent and len(ftp.zos.jobs) == 1
+    seen = service.look(asked, now())
+    assert (seen["state"], seen["evidence"]["ran"], seen["evidence"]["unknown"]) == ("not_known", "not_known", "no_end")
+
+
+def test_a_job_that_went_without_a_trace_is_sent_again_and_not_for_ever(ftp):
+    asked, service, ftp.zos.lost = order(("REPORT", "rexx", "SUM")), ftp.service(), True
+    for _ in range(9):
+        service.start(asked, now())
+        run_service.time.sleep(run_service.LISTED_S)
+        assert service.look(asked, now()) == {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": None}, "state": "waiting", "evidence": None}
+    assert len(ftp.zos.jobs) == run_service.TRIES
+
+
+def test_an_output_that_the_system_lists_and_does_not_show_is_a_finding_of_its_own(ftp):
+    asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
+    number = service.start(asked, now())["job"]["number"]
+    ftp.zos.replies[f"RETR {number}.2"] = "550 not authorized"
+    seen = service.look(asked, now())
+    if ftp.way == "data_sets":  # there no finding needs it
+        assert seen["evidence"]["output"] == ("6",)
+    else:
+        assert (seen["state"], seen["evidence"]["unknown"]) == ("not_known", "no_output")
+
+
+ONE = {"name": "SUMUP", "language": "rexx", "text": "/* REXX */\nSUM"}
+JCL = "//ONLY     EXEC PGM=PROGRAM"
+
+
+@pytest.mark.parametrize("change, file, says", [
+    ({"files": []}, None, "Nothing was run. A run has 1 to 9 files."),
+    ({"files": [ONE | {"name": "sum-up"}], "start": "sum-up"}, "sum-up",
+     "Nothing was run. The name of a file has 1 to 8 characters, A to Z and 0 to 9, and a letter comes first."),
+    ({"files": [ONE, ONE]}, "SUMUP", "Nothing was run. Two files have the name SUMUP."),
+    ({"start": "REPORT"}, None, "Nothing was run. The file to start is not among the files."),
+    ({"argument": "IT'S"}, None, "Nothing was run. The argument must have at most 40 characters, without an apostrophe or an ampersand."),
+    ({"input": ["1", "x" * 81]}, None, "Nothing was run. Line 2 of the input is longer than 80 characters."),
+    ({"files": [ONE | {"language": "pascal"}]}, "SUMUP", "SUMUP cannot be run: its language cannot be used on SYSA."),
+    ({"files": [ONE, ONE | {"name": "OWN", "language": "made"}]}, "OWN", "OWN cannot be run: its language cannot be used on SYSA before its self-test has passed."),
+    ({"files": [ONE, {"name": "DAILY", "language": "jcl", "text": JCL}]}, "DAILY",
+     "DAILY was not run. No other file can start a program in its language, so it can only be the one that is started."),
+    ({"files": [ONE | {"text": " \n"}]}, "SUMUP", "SUMUP was not run. It is empty."),
+    ({"files": [ONE | {"text": "/* REXX */\n" + "x" * 81}]}, "SUMUP", "SUMUP was not run. Line 2 is longer than 80 characters."),
+    ({"files": [ONE | {"language": "hlasm", "text": "* NO END"}]}, "SUMUP", "SUMUP was not run. The source has no END statement, so it may be cut off."),
+    ({"files": [ONE, {"name": "DAILY", "language": "jcl", "text": JCL.replace("ONLY", "LIBS")}], "start": "DAILY"}, "DAILY",
+     "DAILY was not run. The job around it has steps with these names already: LIBS. Give its steps others."),
+])
+def test_what_cannot_be_run_is_told_the_model_in_words_and_nothing_is_sent(tmp_path, zos, made, change, file, says):  # noqa: F811
+    site = Site(tmp_path, zos, "spool", None)
+    service = site.service()
+    service._runs.languages["made"], service._offers = language("made"), lambda name: name != "made"
+    with pytest.raises(_Answer) as said:
+        service.start({"system": "SYSA", "id": "J5ZG9A1B", "mark": "8F3A61C09D27E4B5", "files": [ONE], "start": "SUMUP", "argument": "", "input": ["1"]} | change, now())
+    assert said.value.body == {"code": "cannot_run", "message": says, "file": file}
+    assert said.value.status == 400 and zos.commands == []
+
+
+def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tmp_path, zos, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(run_service, "time", Clock())
+    monkeypatch.setattr(service.Programs, "start", lambda programs: monkeypatch.setattr(service, "started", programs, raising=False))
+    for name in ("LLM_BASE_URL", "LLM_MODEL_REASONING", "LLM_API_KEY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9/v1")
+    client, plain = connector(zos, tmp_path, block(tmp_path, own=["rexx"]))[0], connector(zos, tmp_path)[0]
+    asked, on = order(("REPORT", "rexx", "SUM")), {"system": "SYSA"}
+    assert plain.post("/runs", json=asked).status_code == 404
+    assert client.post("/runs", json=asked, headers={"Authorization": "Bearer no"}).status_code == 401
+    for wrong, status, code in (
+            ({"system": "SYSB"}, 409, "wrong_system"), ({"id": "J0RUN000"}, 400, "invalid_request"), ({"mark": "0"}, 400, "invalid_request"),
+            ({"files": [{"name": "REPORT"}]}, 400, "invalid_request"), ({"input": "1"}, 400, "invalid_request"), ({}, 400, "cannot_run")):
+        said = client.post("/runs", json=asked | wrong)
+        assert (said.status_code, said.json()["code"]) == (status, code), wrong
+    assert client.post("/runs", content=b"no json").status_code == client.delete("/runs/J0RUN000", params=on).status_code == 400
+    assert client.get("/runs/left").status_code == 400 and zos.commands == []
+    service.started._opened().prove("rexx", service.started._own["rexx"])  # its self-test has passed
+    sent = client.post("/runs", json=asked)
+    job = {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": zos.number()}}
+    assert (sent.status_code, sent.json()) == (202, job)
+    assert client.post("/runs/look", json=asked).json() == job | {"state": "done", "evidence": {
+        "ran": "ended", "return_code": 0, "output": ["6"], "whole": True, "said": [], "code": None, "file": None, "unknown": None, "system": None, "steps": []}}
+    assert client.get("/runs/left", params=on).json() == {"ids": [asked["id"]], "whole": True}
+    assert client.delete(f"/runs/{asked['id']}", params=on | {"number": zos.number()}).json() == {"gone": True, "left": []}
+    zos.close()
+    said = client.post("/runs", json=asked | {"id": "J5ZG9A1B"})
+    assert (said.status_code, said.json()) == (503, {
+        "code": "not_ready", "message": "The run may not have been sent. Send the same again later: it runs only once.", "why": "no_connection", "final": False})

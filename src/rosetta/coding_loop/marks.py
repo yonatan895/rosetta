@@ -226,7 +226,7 @@ class SpoolMarks:
         job = at.job(run)
         if job is None or not job.ended:
             return None
-        if not any(run.id in line for file in _of_the_job(job, "JESJCL") for line in at.job_file(job, file)):
+        if not any(run.id in line for line in at.jcl(job)):
             raise NotOurs
         return job
 
@@ -251,7 +251,7 @@ class SpoolMarks:
 
         @functools.cache
         def of_log(ddname: str) -> Sequence[str]:
-            files = _of_the_job(job, ddname)
+            files = files_of_the_job(job, ddname)
             return at.job_file(job, files[-1]) if files else []
 
         layout = self.frame.layout(trial.files)
@@ -304,7 +304,7 @@ class SpoolMarks:
             at.delete_output(job)
 
 
-def _of_the_job(job: SpoolJob, ddname: str) -> tuple[int, ...]:
+def files_of_the_job(job: SpoolJob, ddname: str) -> tuple[int, ...]:
     """Its own files with this name. JES lists them under a name of its own, before all others: steps of the frame wrote to the spool before
     the program did."""
     _, step, within = min(((files[0], *key[:2]) for key, files in job.by_step.items()), default=(0, "", ""))
