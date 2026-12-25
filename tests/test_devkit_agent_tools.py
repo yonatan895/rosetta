@@ -216,9 +216,16 @@ def _install_tools(ctx):
 
 def test_agent_tools_install_only_verified_bytes_with_the_hc_link(agent_archives):
     ctx = agent_archives
-    done = subprocess.run([sys.executable, "-I", str(INSTALLER), *_installer_args(ctx)], capture_output=True, text=True,
-                          check=False, stdin=subprocess.DEVNULL)  # as the image recipe runs it
+
+    def installer():  # as the image recipe runs it
+        return subprocess.run([sys.executable, "-I", str(INSTALLER), *_installer_args(ctx)], capture_output=True,
+                              text=True, check=False, stdin=subprocess.DEVNULL)
+
+    done = installer()
     assert done.returncode == 0, done.stderr
+    again = installer()
+    assert (again.returncode, again.stderr) == (
+        1, "agent-tools: ast-grep already exists in the destination; nothing was installed\n")
     out = ctx["out"]
     assert (out / "bin/herdr-core").read_bytes() == ctx["herdr"]["herdr-core"]
     assert os.readlink(out / "bin/hc") == "herdr-core"
