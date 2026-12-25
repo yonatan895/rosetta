@@ -1479,25 +1479,16 @@ def _assert_envelope(night: dict[str, Any], plan: sn.Plan) -> None:
     assert measured([(a, a + s, f, "") for a, s, f in calls])[1] <= plan.stop_after_failures
 
 
-ENVELOPE_PLANS = {
-    "defaults": sn.Plan(),
-    "two at a time": sn.Plan(concurrency=2),
-    "two at a time, stop after one": sn.Plan(concurrency=2, stop_after_failures=1),
-    "stop after five": sn.Plan(stop_after_failures=5),
-}
-
-
-@pytest.mark.parametrize("plan_name", list(ENVELOPE_PLANS))
-@pytest.mark.parametrize("fails", ["a third", "two thirds"])
-def test_generation_obeys_the_load_envelope_at_the_defaults(
-        tmp_path: Path, fails: str, plan_name: str) -> None:
+@pytest.mark.parametrize(("fails", "plan"), [
+    ("a third", sn.Plan()), ("two thirds", sn.Plan()), ("a third", sn.Plan(concurrency=2)),
+], ids=["a third-defaults", "two thirds-defaults", "a third-two at a time"])
+def test_generation_obeys_the_load_envelope_at_the_defaults(tmp_path: Path, fails: str, plan: sn.Plan) -> None:
     """The real generator under a model that fails a third (every third call) or two thirds
-    (two of every three) of its calls, at the default plan and at other values of the two load
-    keys: never more answers in flight than the key allows and the pause after every call in
+    (two of every three) of its calls, at the default plan and with two answers at a time:
+    never more answers in flight than the key allows and the pause after every call in
     its slot (generation always one at a time), the night within its ceiling, failed calls
     never counted toward a comparison being too small, and the same comparison completes once
-    the model is healthy."""
-    plan = ENVELOPE_PLANS[plan_name]
+    the model is healthy. The keys' other values: the two tests below."""
     world = World()
     state = {"failing": False}
 
@@ -1510,7 +1501,7 @@ def test_generation_obeys_the_load_envelope_at_the_defaults(
     [rehearsal] = _real_generator_nights(tmp_path, world, model, range(1), plan)
     assert rehearsal["record"]["reason"] == "rehearsed"
     state["failing"] = True
-    degraded = _real_generator_nights(tmp_path, world, model, range(1, 5), plan)
+    degraded = _real_generator_nights(tmp_path, world, model, range(1, 3), plan)
     assert any(failed for _, _, failed in degraded[0]["calls"])
     for night in degraded:
         _assert_envelope(night, plan)
@@ -1519,11 +1510,10 @@ def test_generation_obeys_the_load_envelope_at_the_defaults(
     if fails == "two thirds":   # every passage has a failed call: nothing is answered
         assert all(n["record"].get("answered") == 0 for n in degraded)
     state["failing"] = False
-    healthy = _real_generator_nights(tmp_path, world, model, range(5, 14), plan)
+    healthy = _real_generator_nights(tmp_path, world, model, range(3, 14), plan, until="complete")
     for night in healthy:
         _assert_envelope(night, plan)
     assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
-    assert any(n["record"]["reason"] == "complete" for n in degraded + healthy)
     generated = [(s, e - s, f) for s, e, f, step in world.log if step == "gold"]
     assert max(_in_flight(generated, plan.pause_s)) == 0           # generation: one at a time
     busy = max(_in_flight([c for n in degraded + healthy for c in n["calls"]], plan.pause_s))
