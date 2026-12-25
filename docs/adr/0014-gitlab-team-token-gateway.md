@@ -51,7 +51,7 @@ projects themselves.
 
 ### D4. Who may call
 
-Two ways for Open WebUI, chosen by `GITLAB_AUTH_MODE`, and one for the agent (last changed 2026-12-22).
+Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the agent (last changed 2026-12-22).
 
 - **`oidc`,** the default: the gateway checks the user's own token, with exactly one audience, whatever the
   configuration says.
