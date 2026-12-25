@@ -1070,16 +1070,21 @@ def _module(tmp_path, *argv):
     """Under -m the module is __main__: a refusal raised by code that imported a second copy
     of it must still reach the handlers."""
     import os
+    import socket
     import subprocess
     import sys
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("QDRANT_", "INGEST_"))}
-    env.update(PYTHONPATH=str(root / "src"), QDRANT_URL="http://127.0.0.1:9", QDRANT_COLLECTION=ALIAS)
-    return subprocess.run([sys.executable, "-m", "rosetta.ingest.generations", *argv], cwd=tmp_path,
-                          env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
-                          check=False)
+    # An address that never answers: the client asks for the server's version in a thread, and what that
+    # thread prints about a refused connection can meet the end of the process.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        env.update(PYTHONPATH=str(root / "src"), QDRANT_COLLECTION=ALIAS,
+                   QDRANT_URL=f"http://127.0.0.1:{silent.getsockname()[1]}")
+        return subprocess.run([sys.executable, "-m", "rosetta.ingest.generations", *argv], cwd=tmp_path,
+                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+                              check=False)
 
 
 @pytest.mark.parametrize(("argv", "code"), [

@@ -55,6 +55,8 @@ def pytest_collection_modifyitems(config, items):
 def own_nodes(config, nodes, durations):
     """The tests of this process: its part of its shard."""
     option = config.getoption
+    if not 1 <= option('--unit-part') <= option('--unit-parts'):
+        raise pytest.UsageError('unit part exceeds the configured parts')
     of_shard = select_nodes(nodes, option('--unit-shard'), option('--unit-shards'), durations)
     return select_nodes(of_shard, option('--unit-part'), option('--unit-parts'), durations)
 
