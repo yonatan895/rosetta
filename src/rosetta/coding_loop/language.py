@@ -55,8 +55,8 @@ class Language:
     name: str  # in an order, the agreement, its code, the store and the settings
     title: str  # in a sentence
     tag: str  # of its fenced block
-    # The steps, as `frame.py` takes them, and those among them that make a program ready to run, two at most, each with the highest return
-    # code that is still good.
+    # The steps, as `frame.py` takes them, and those among them that make a program ready to run, each with the highest return code that is
+    # still good.
     steps: str
     makes: Mapping[str, int]
     # How a program is started, judged from its lines. It is stored with each version, and only `call` reads it.

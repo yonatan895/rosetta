@@ -353,7 +353,8 @@ class Mainframe(Zos):
             assert len(tests) + ("EVEN" in condition) <= 8
             bypassed = condition == "ONLY" and not abended or abended and not re.search("EVEN|ONLY", condition) or any(
                 step in codes and {"EQ": code == codes[step], "NE": code != codes[step], "LT": code < codes[step]}[op]
-                for code, op, step in tests) or any(codes.get(step) != int(code) for step, code in asked)
+                for code, op, step in tests) or not all(
+                    step in codes and (codes[step] == int(code) or op == "<=" and codes[step] < int(code)) for step, op, code in asked)
             if bypassed or over:
                 job.over("IEF272I", name, "STEP WAS NOT EXECUTED.")
                 continue
@@ -433,7 +434,7 @@ class Dd(collections.namedtuple("Dd", "name new lines")):
 
 def parsed(lines):
     """(step, operands, DDs by name, the tests of the IF statements around it) in order; a library stands for its one member."""
-    steps, symbols, asked, at = [], {}, [], next(at for at, line in enumerate(lines) if " EXEC " in line)
+    steps, symbols, asked, depth, at = [], {}, [], [], next(at for at, line in enumerate(lines) if " EXEC " in line)
     while at < len(lines):
         if lines[at].startswith("//*"):
             at += 1
@@ -441,9 +442,9 @@ def parsed(lines):
         label, _, operands = lines[at][2:].partition(" ")
         kind, _, operands = operands.strip().partition(" ")
         operands = operands.strip()
-        while operands.endswith(","):
+        while operands.endswith((",", " &")):
             at += 1
-            operands += lines[at][2:].strip()
+            operands += (" " if kind == "IF" else "") + lines[at][2:].strip()
         at += 1
         operands = re.sub(r"(?<!&)&(\w+)\.?", lambda symbol: symbols[symbol[1]], operands)
         if kind == "EXEC":
@@ -451,9 +452,11 @@ def parsed(lines):
         elif kind == "SET":
             symbols[operands.partition("=")[0]] = operands.partition("=")[2].strip("'")
         elif kind == "IF":
-            asked = [*asked, re.fullmatch(r"\((\w+)\.RC = (\d+)\) THEN", operands).groups()]
+            tests = [re.fullmatch(r"(\w+)\.RC (<?=) (\d+)", test).groups() for test in operands.removeprefix("(").removesuffix(") THEN").split(" & ")]
+            asked = [*asked, *tests]
+            depth.append(len(tests))
         elif kind == "ENDIF":
-            asked = asked[:-1]
+            asked = asked[:-depth.pop()]
         if kind != "DD":
             assert kind in ("EXEC", "SET", "IF", "ENDIF", "EXPORT"), lines[at - 1]
             continue
@@ -1766,12 +1769,27 @@ def test_a_program_that_is_steps_itself_stands_unchanged_in_its_place(tmp_path, 
 
 @pytest.mark.parametrize("wrong", [
     {"makes": {"COPY": 0}}, {"steps": MADE.steps.replace("COPY ", "WHERE"), "makes": {"WHERE": 0, "CHECK": 4}}, {"steps": "@GO@\n", "makes": {}},
-    {"steps": "//MORE     EXEC PGM=IEFBR14\n" + MADE.steps, "makes": {"MORE": 0, **MADE.makes}}, {"call": lambda start, argument: ("PROGRAM", "")},
-], ids=["another step", "a name of the frame", "no beginning", "more steps than a condition can name", "an agreed argument would be lost"])
+    {"call": lambda start, argument: ("PROGRAM", "")},
+], ids=["another step", "a name of the frame", "no beginning", "an agreed argument would be lost"])
 def test_the_steps_of_a_language_that_do_not_fit_are_an_error_at_the_start(tmp_path, zos, wrong):
     system = World(tmp_path / "w", zos).runs().system
     with pytest.raises(TemplateError):
         RunJobs(system, None, PREFIX, "SYSA", [replace(MADE, **wrong)])
+
+
+def test_a_program_that_many_steps_make_ready_is_started_only_when_each_of_them_went_well(world, zos, monkeypatch):
+    """A condition holds eight tests, and the job around the program needs six of them."""
+    more = "".join(f"//MORE{n}    EXEC PGM=IEFBR14,COND=((0,NE,OWN),(0,NE,WHERE))\n" for n in (1, 2, 3))
+    monkeypatch.setitem(KNOWN, "made", replace(MADE, steps=more + MADE.steps, makes={"MORE1": 0, "MORE2": 4, "MORE3": 0, **MADE.makes}))
+    world.language = "made"
+    for ends, starts in (({"MORE2": 4}, True), ({"MORE1": 4}, False), ({"MORE2": 8}, False), ({"CHECK": 8}, False), ({"MORE3": "S80A"}, False)):
+        zos.reset()
+        zos.ends = ends
+        trial, run = Trial(KNOWN["made"], ("* MADE", "SUM"), "", SHOWN.input), Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+        with world.runs().session(60) as at:
+            at.write(run, trial)
+            found = at.look(replace(run, number=at.submit(run, trial)), trial)
+        assert (found.ran, len(zos.ran)) == ((Ran.ENDED, 1) if starts else (Ran.NOT_STARTED, 0)), ends
 
 
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():

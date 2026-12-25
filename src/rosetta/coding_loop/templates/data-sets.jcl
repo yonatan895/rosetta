@@ -36,6 +36,7 @@ EXIT 8
 //             SPACE=(TRK,5),RECFM=FB,LRECL=133
 //SYSUT1   DD DUMMY,DCB=(RECFM=FB,LRECL=133,BLKSIZE=1330)
 @MAKE@
+//         @MADE@
 //BEGUN    EXEC PGM=IEBGENER,TIME=(0,5),
 //             COND=((0,NE,OWN),(0,NE,WHERE),
 //             @FAILED@,
@@ -49,6 +50,7 @@ EXIT 8
 ROSETTA BEGUN @ID@ @NONCE@
 /*
 @RUN@
+//         @ENDIF@
 //AB       EXEC PGM=IEBGENER,TIME=(0,5),
 //             COND=ONLY
 //SYSPRINT DD DUMMY
@@ -59,6 +61,7 @@ ROSETTA BEGUN @ID@ @NONCE@
 //SYSUT1   DD *
 ROSETTA RC ABEND @ID@ @NONCE@
 /*
+//         @MADE@
 //M0       EXEC PGM=IEBGENER,TIME=(0,5),
 //             COND=((0,NE,OWN),(0,NE,WHERE),(0,NE,OUT0),(0,NE,SAID0),
 //             @FAILED@,
@@ -131,6 +134,7 @@ ROSETTA RC 16 @ID@ @NONCE@
 //SYSUT1   DD *
 ROSETTA RC 20 @ID@ @NONCE@
 /*
+//         @ENDIF@
 //MX       EXEC PGM=IEBGENER,TIME=(0,5),
 //             COND=((0,NE,WHERE),(0,NE,BEGUN),(0,EQ,GO),(4,EQ,GO),
 //             (8,EQ,GO),(12,EQ,GO),(16,EQ,GO),(20,EQ,GO))
