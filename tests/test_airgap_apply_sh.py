@@ -469,6 +469,12 @@ def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_
     same = look()
     assert (same.returncode, site.stages()) == (0, []), same.stderr
     assert " result=nothing-new " in site.record()["last-auto"]
+    # A person's run that ended without a proof stops it, whatever is merged next.
+    proved = (site.state / "record").read_text()
+    (site.state / "record").write_text(proved.replace(" state=proved ", " state=not-proved ", 1))
+    site.set("RRF_K=61", root=site.project)
+    assert refused("the last run did not end with a proof (time=") and site.stages() == []
+    (site.state / "record").write_text(proved)
     # A change of Qdrant is a person's: refused once, and nothing is tried again, whatever is merged next.
     site.deployed(but="s/memory: 48Gi/memory: 32Gi/")
     site.set("QDRANT_MEMORY_LIMIT=48Gi", root=site.project)
