@@ -67,7 +67,7 @@ and the log names nobody: only the chats kept in Open WebUI show who asked. [dep
 | `max_request_bytes`, `max_string_arg_chars` | 64 KiB, 1024 | 64 KiB, 1024 | One call, and one argument of it |
 
 They count for one pod, so a gateway runs as one. A call over a rate is refused at once. A call over the number at once waits up to
-half its time and is then `busy`. The agent has limits of its own: in Splunk 60 calls a minute and as many at once as `max_concurrent_total` (3), in GitLab
+half its time and is then `busy`. The agent states in the header `X-Rag-Time-Left-Ms` how long it still waits, and its call ends by then. The agent has limits of its own: in Splunk 60 calls a minute and as many at once as `max_concurrent_total` (3), in GitLab
 120 and 4.
 
 **Codes** that the model reads, and that the log shows as `decision`:
@@ -255,6 +255,8 @@ Definitions are read only at the start: after a macro changed in Splunk, restart
 With `splunk_search` in the [tool research](deploy.md#owui-tool-research) the agent calls the gateway as a second caller, with the secret of `TOOL_RESEARCH_SPLUNK_SECRET`. It gets the searches over SMF records, the templates [marked for it](#splunk-agent-templates)
 and, once set up, the [general search](#splunk-explore); a Team model never gets the SMF searches. Each call carries a tag of the asking user, which Splunk sees as `sub_hash`. A call without one is refused.
 
+The searches of an [investigation](agent.md#investigation) start only while one more place stays free beside them; with `limits.max_concurrent_total` 1 they are always `busy`.
+
 **The SMF searches** tell which jobs ran a program, the steps of a job, the failed steps, and which jobs used a data set. They take the site's names from `TOOL_RESEARCH_SPLUNK_SMF30` (SMF 30, step ends), `TOOL_RESEARCH_SPLUNK_SMF14_15` and `TOOL_RESEARCH_SPLUNK_SMF62_64` in
 `airgap.env`, whose comments give the names: index, sourcetype, `retention_days` (the longest window, 1 to 366, but never above `backend.max_window_s`) and the field of each value. Field names are letters, digits, `_` and single dots. A search whose records are not named is not offered. `smf30` may add:
 - `subtype_value`: what the `subtype` field holds for a step end, `4` when left out;
@@ -280,6 +282,8 @@ system tasks, and the program behind the job. First ask for a data set and a job
 - a name that no SMF search has, and macros whose definitions the start could read (`allow_unverified_macros` `false`).
 
 `lag_s` (up to 604800) says how many seconds behind its slowest source can be: the agent then says that a range which ends inside it may lack events.
+
+The agent reads the templates when it starts. Its log line `tool_research_splunk_site_templates` names in `failed_checks` those that it could not use, each with the reason.
 
 *How many.* At most `splunk.max_templates` templates may be marked (12, or 1 to 200 in the [limits file](deploy.md#limits-file)). The agent's planner sees twelve of them whole, those most like the question first, and the others in one line each. So begin every description with a sentence that says what the
 template is for, and put the templates used most first: only Latin letters, digits, `#`, `$` and `@` are compared, so a question in another script that names nothing in them gets the first twelve.

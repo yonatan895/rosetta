@@ -5315,7 +5315,7 @@ The gateway accepts connections from the agent and, with a Team model, from Open
 5. Add it to `backend.templates`, check the whole file the same way and deploy. Then ask a question that needs it.
 
 `offer_to_agent` gives it to [the agent](team-tools.md#splunk-agent-templates) too: mark only templates whose every result all members of `SPLUNK_TOOL_GROUPS` may read. `default_earliest`, for example `-4h`, is the start that most questions need, and the agent's planner is told it: the shorter the range, the faster the search. The agent reads templates at its start, so restart it after the
-gateway is ready. Its log line `tool_research_splunk_site_templates` names those that it could not use, and why. For counts over a long time, a [counting template](team-tools.md#splunk-counting-templates) is faster.
+gateway is ready; [its log](team-tools.md#splunk-agent-templates) names those that it could not use. For counts over a long time, a [counting template](team-tools.md#splunk-counting-templates) is faster.
 
 <a id="gitlab-gateway-deploy"></a>
 ## Team tools: GitLab gateway (ADR-0014)
@@ -5537,7 +5537,7 @@ seconds at the default. Raise it when job logs come back without their end, or r
 <a id="zos-name-forms"></a>
 **Name forms** say how a name is written on the FTP line; the default is `'{dsn}'` and `'{dsn}({member})'`. When the server refuses a name that
 exists, run the site probe: if another form reads, it prints the line for `airgap.env`, such as `ZOS_FTP_MEMBER_FORM="'{dsn}'({member})"`. The other forms
-put `//` first or the member after the closing quote. With `auto` the bridge tries the forms until one reads and keeps it until it restarts; until then a
+put `//` first or the member after the closing quote. With a fixed form each read sends a name once. With `auto` the bridge tries the forms until one reads and keeps it until it restarts; until then a
 refused data set costs two attempts, a refused member four.
 
 *In the log:* `mcp bridge: ftp session wait limit=N open=N waiting=K` when a read waits for a session, and with `auto` `mcp bridge: name forms … commands=N` for each read.
@@ -5570,6 +5570,7 @@ or stopped stops no other.
 - **What is read, z/OS alone decides:** no entry has name lists, so each z/OS user needs what [`security-product`](#zos-no-lists) asks for.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
   that one of their groups may use, and each name in an answer carries its system. A question that names no system is [decided or asked](agent.md#several-zos-systems).
+- **Long chats:** the summary of a long chat keeps the system that the user named last.
 - **One address for all connectors** uses the label `app: rag-mcp-ftp`; for an address of its own, use the label `zos-connector: NAME` as well.
 
 <a id="zos-jobs"></a>
