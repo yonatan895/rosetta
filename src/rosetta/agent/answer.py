@@ -90,7 +90,7 @@ from rosetta.retrieve.hebrew import (
     marker_prefixes,
 )
 from rosetta.retrieve.query import ScriptPlace, SearchHit, window_slot
-from rosetta.zos_names import split_system
+from rosetta.zos_names import names_apart, split_system
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
 type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
@@ -1997,13 +1997,14 @@ def resolved_code_note(query: str) -> str:
     token (`SAFB` as `AFB`); empty when none. Never contains chunk text."""
     pairs: list[str] = []
     seen: set[str] = set()
+    typed = names_apart(query)
     for code in find_system_codes(query):
         forms = re.compile(rf"\bS{re.escape(code)}\b|\bX'{re.escape(code)}'", re.IGNORECASE)
         # Only when these literal tokens are what retrieval resolved: blanked, the code must be gone
         # (S370 is a model number; a separate `abend 370` is another source).
-        if code in find_system_codes(forms.sub(" ", query)):
+        if code in find_system_codes(forms.sub(" ", typed)):
             continue
-        for m in forms.finditer(query):
+        for m in forms.finditer(typed):
             if m.group(0).casefold() not in seen:
                 seen.add(m.group(0).casefold())
                 pairs.append(f"{m.group(0)} = {code}")
@@ -3512,7 +3513,7 @@ def names_subject(text: str) -> bool:
     retrieval filters on none of the latter."""
     from rosetta.retrieve.filters import names_a_number
 
-    return names_identifier(text) or bool(_ABEND_RE.search(text)) or names_a_number(text)
+    return names_identifier(text) or bool(_ABEND_RE.search(names_apart(text))) or names_a_number(text)
 
 
 @_refuses_no_shared_read

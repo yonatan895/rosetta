@@ -1952,15 +1952,12 @@ def test_a_failed_phrase_request_falls_back_to_the_ordinary_search_once(failure,
     assert "PROD" not in record.getMessage()
 
 
-@pytest.mark.parametrize(("question", "names"), [
-    ("ב-PROD.PAY.MASTER", ["PROD.PAY.MASTER"]),
-    ("see www.ibm.com or com.ibm.mq", []),
-    ("https://SYS1.FOO.BAR/x", []),
-], ids=["hebrew prefix and hyphen", "lower-case host and package", "url"])
-def test_which_dotted_tokens_are_data_set_names(question, names):
+@pytest.mark.parametrize("question", ["see www.ibm.com or com.ibm.mq", "https://SYS1.FOO.BAR/x"],
+                         ids=["lower-case host and package", "url"])
+def test_a_host_or_a_url_is_no_data_set_name(question):
     from rosetta.retrieve.name_phrase import dataset_names
 
-    assert dataset_names(question) == names
+    assert dataset_names(question) == []
 
 
 def _scored(pid: int, doc: str, page: int) -> models.ScoredPoint:

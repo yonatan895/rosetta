@@ -50,7 +50,7 @@ from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImages
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.prompt_frames import neutralize_frames
-from rosetta.agent.source_result import Read
+from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreOffer
 from rosetta.agent.tools import TOOLS
 from rosetta.agent.user_message import conservative_tokens, derive_retrieval_query
@@ -136,7 +136,7 @@ class Reads:
         self.calls: list[tuple[str, str, int]] = []
         self.timeouts: list[float] = []
 
-    async def __call__(self, asked: Read, step: int, timeout_s: float) -> ZosObservation:
+    async def __call__(self, asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
         self.calls.append((asked.tool, asked.key, step))
         self.timeouts.append(timeout_s)
         if self.wait is not None:
@@ -667,7 +667,7 @@ async def test_the_stage_budget_is_one_clock_checked_before_planning_and_before_
     now[0] = 0.0
 
     class SlowReads(Reads):
-        async def __call__(self, asked: Read, step: int, timeout_s: float) -> ZosObservation:
+        async def __call__(self, asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
             now[0] = 11.0
             return await super().__call__(asked, step, timeout_s)
 
@@ -2797,7 +2797,7 @@ async def test_a_turn_naming_four_searches_completes_all_four_through_the_gatewa
     asks = [_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(4)]
     replies = [_batch(*asks)] if per_step == 4 else [_batch(*asks[:3]), asks[3]]
 
-    async def read(asked: Read, step: int, timeout_s: float) -> splunk_tool.SplunkObservation:
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> splunk_tool.SplunkObservation:
         return await splunk_gateway.search(smf.client, smf.offers, asked, SPLUNK_TAG, timeout_s)
 
     ledger = await _run(ScriptedModel(*replies), read, catalogue=("splunk_search",), splunk_offers=smf.offers,  # type: ignore[arg-type]
@@ -3166,7 +3166,7 @@ _FULL_READ = "\n".join(f'{{"_time": "2026-12-20T10:{i:02d}:00", "region": "CICSP
 class _AnyRead(Reads):
     """Every data set read brings a full-size text."""
 
-    async def __call__(self, asked: Read, step: int, timeout_s: float) -> ZosObservation:
+    async def __call__(self, asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
         await super().__call__(asked, step, timeout_s)
         return _obs(asked.key, _FULL_READ)
 
@@ -3421,7 +3421,7 @@ class _GitLab:
 
     async def read(self, tool: str, **args: object) -> gitlab_tool.GitLabObservation:
         asked = answer_tools.validated_read(_action(tool, args), gitlab_tool.TOOLS, (), self.schemas)  # type: ignore[arg-type]
-        assert isinstance(asked, Read), asked
+        assert isinstance(asked, SourceRead), asked
         return await gitlab_gateway.read(self.client, asked, SPLUNK_TAG, 6.0)
 
 
@@ -3534,7 +3534,7 @@ _SPELLED = st.lists(st.sampled_from(["BEGIN", "END", "UNTRUSTED", "GITLAB", "Z",
 
 def _shown(target: str) -> str:
     obs = gitlab_tool.GitLabObservation("read_file", target, "complete", None, _NOW, "x\n", 2)
-    failed = gitlab_tool.failed(Read("read_file", target), "not_found", _NOW)
+    failed = gitlab_tool.failed(SourceRead("read_file", target), "not_found", _NOW)
     return "\n".join([obs.ledger_line(), obs.prompt_block(1000)[0].split("\n")[0], failed.ledger_line()])
 
 
@@ -3741,12 +3741,12 @@ def test_a_read_past_the_agents_byte_bound_keeps_the_start_of_a_file_and_the_end
     text = "".join(f"line {i:06d}\n" for i in range(20000))  # about 240 KiB
     framed = f'pre\n<tool-output tool="t">\n{json.dumps({"text": text, "truncated": False})}\n</tool-output>'
     result = {"content": [{"type": "text", "text": framed}]}
-    head = gitlab_tool.observation_from_result(Read("read_file", "project=a/b file=c"), result)
-    tail = gitlab_tool.observation_from_result(Read("read_job_log", "project=a/b job=1"), result)
+    head = gitlab_tool.observation_from_result(SourceRead("read_file", "project=a/b file=c"), result)
+    tail = gitlab_tool.observation_from_result(SourceRead("read_job_log", "project=a/b job=1"), result)
     for obs in (head, tail):
         assert (obs.outcome, obs.code) == ("truncated", "cut") and obs.byte_count <= gitlab_tool.MAX_BYTES
     result["content"][0]["text"] = framed.replace(json.dumps(text), '"PARM=1"').replace("false", '"yes"')
-    assert gitlab_tool.observation_from_result(Read("read_file", "project=a/b file=c"), result).code == "cut"  # another word
+    assert gitlab_tool.observation_from_result(SourceRead("read_file", "project=a/b file=c"), result).code == "cut"  # another word
     assert head.body.startswith("line 000000\n") and head.body.endswith("\n" + gitlab_tool.TEXT_CUT_MARKER)
     assert tail.body.startswith(gitlab_tool.TEXT_CUT_MARKER + "\n") and tail.body.endswith("line 019999\n")
 
@@ -3761,7 +3761,7 @@ async def test_the_gitlab_ceiling_is_two_and_a_failed_read_counts():
                for name in gitlab_tool.TOOLS}
     first = "project=team/app file=f1.yml"
     second = "project=team/app file=f2.yml"
-    reads = Reads({target: gitlab_tool.failed(Read("read_file", target), "not_found")  # type: ignore[misc]
+    reads = Reads({target: gitlab_tool.failed(SourceRead("read_file", target), "not_found")  # type: ignore[misc]
                    for target in (first, second)})
     ledger = await _run(model, reads, catalogue=("read_file",), gitlab_schemas=schemas,
                         settings=_gitlab_settings(tool_research_tools="read_file"))
@@ -4591,7 +4591,7 @@ def _gitlab_read(tool: str, output: str, limits: object | None = None) -> gitlab
 
     framed, _ = render_untrusted("gitlab", tool, ToolOutput(text=output), limits or Limits())  # type: ignore[arg-type]
     target = "project=a/b job=1" if tool == gitlab_tool.READ_JOB_LOG else "project=a/b file=c"
-    return gitlab_tool.observation_from_result(Read(tool, target), {"content": [{"type": "text", "text": framed}]})
+    return gitlab_tool.observation_from_result(SourceRead(tool, target), {"content": [{"type": "text", "text": framed}]})
 
 
 def _job_log(log: bytes, *, complete: bool = True, limits: object | None = None) -> gitlab_tool.GitLabObservation:
@@ -4989,7 +4989,7 @@ class Threaded(Reads):
             self.release.wait(10)
         return _obs(target)
 
-    async def __call__(self, asked: Read, step: int, timeout_s: float) -> ZosObservation:
+    async def __call__(self, asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
         self.calls.append((asked.tool, asked.key, step))
         self.timeouts.append(timeout_s)
         return await answer_tools.to_its_end(self._at_the_source, asked.key)
@@ -5088,7 +5088,7 @@ async def test_a_further_read_that_can_be_cancelled_gives_its_slot_back_when_its
     shared = answer_tools.InFlight(settings)
 
     class Slow(Reads):
-        async def __call__(self, asked: Read, step: int, timeout_s: float) -> ZosObservation:
+        async def __call__(self, asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
             self.calls.append((asked.tool, asked.key, step))
             self.timeouts.append(timeout_s)
             if asked.tool == "splunk_search":
@@ -5150,7 +5150,7 @@ async def test_cancelling_a_step_cancels_every_read_in_flight():
     started = asyncio.Event()
 
     class Hangs(Reads):
-        async def __call__(self, asked: Read, step: int, timeout_s: float) -> ZosObservation:
+        async def __call__(self, asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
             self.calls.append((asked.tool, asked.key, step))
             if len(self.calls) == 2:
                 started.set()
@@ -5562,7 +5562,7 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
             "tool_research_guidance_enabled": guided, **agent})
         mcp = HttpZoweMCP(settings, client=TestClient(app, base_url="http://bridge"))
 
-        async def read(asked: Read, step: int, timeout_s: float) -> ZosObservation:
+        async def read(asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
             if asked.tool in _JOB_CATALOGUE:
                 return live_state.read_named_job(settings, mcp, "r", asked, tag, step=step)
             if asked.tool == "member_list":

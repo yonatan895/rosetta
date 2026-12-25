@@ -21,20 +21,27 @@ CANCELLED = frozenset({"S122", "S222"})
 @dataclass(frozen=True, slots=True)
 class Step:
     """One step: its return code, or how it ended abnormally (S and a system code, U and a user code). Neither: it was
-    not run."""
+    not run. `listed`: the system's list of jobs said it, and not the job's log."""
 
     name: str
     code: int | None = None
     abend: str | None = None
+    listed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class JobLog:
     steps: tuple[Step, ...]
     jcl_error: bool
+    cancelled: bool = False  # as the list of jobs says it; a log shows it by the code of a step
 
     def ended_with(self, name: str, code: int) -> bool:
         return any(step.name == name and step.code == code for step in self.steps)
+
+    def completed_by(self, log: JobLog) -> JobLog:
+        """This, and of `log` what this leaves open."""
+        named = {step.name for step in self.steps}
+        return JobLog((*self.steps, *(step for step in log.steps if step.name not in named)), self.jcl_error or log.jcl_error, self.cancelled)
 
 
 def read_log(lines: Iterable[str], job_name: str) -> JobLog:

@@ -23,7 +23,7 @@ from typing import Any, cast
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.answer_tools import Observation, run_tool_research
 from rosetta.agent.live_state import ZosListing, ZosObservation
-from rosetta.agent.source_result import Read
+from rosetta.agent.source_result import SourceRead
 from rosetta.agent.tool_guidance import DATASET_TOOLS
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult
@@ -56,7 +56,7 @@ async def first_read(question: Mapping[str, Any], settings: Settings, model: Any
     """(the first name the loop would read, empty for none; why the loop ended)."""
     until = _UntilRead(model)
 
-    async def read(asked: Read, step: int, timeout_s: float) -> Observation:
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         until.first = until.first or asked.shown
         kind = ZosListing if asked.tool == "member_list" else ZosObservation
         return kind(target=asked.key, outcome="complete", code=None, acquired_at="2026-01-01T00:00:00Z", body="NOTED\n")
