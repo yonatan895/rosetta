@@ -480,6 +480,10 @@ class Settings(BaseSettings):
     # A coding answer's JCL, REXX, HLASM and C blocks are checked for their form by fixed rules, and
     # the answer ends with what was found (docs/agent.md#script-check).
     answer_script_check_enabled: bool = False
+    # A request to write a script is searched by its text alone, a name in it filters nothing, and its
+    # first excerpts are the site's guidance, an approved script and a whole manual example
+    # (agent/script_places.py, docs/agent.md#script-places).
+    answer_script_places_enabled: bool = False
     # An answer prompt holding a live observation states the excerpts and the observations
     # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
     answer_observation_evidence_enabled: bool = False

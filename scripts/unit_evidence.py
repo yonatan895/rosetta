@@ -5,7 +5,10 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import subprocess
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -23,6 +26,8 @@ POLICY = {'testpaths': ['tests'], 'python_files': ['test_*.py', '*_test.py'],
 RULE = 'lpt-durations-v1'
 RULE_KEYS = {'name', 'durations_sha256', 'durations_text'}
 MAX_DURATIONS_BYTES = 8 * 1024 * 1024
+# What every process that ran one shard must have seen alike.
+SAME_IN_ALL = ('phase', 'inputs', 'policy', 'versions', 'plugins', 'all', 'eligible', 'integration', 'rule')
 
 
 def require(value: bool) -> None:
@@ -96,31 +101,94 @@ def input_hashes(root: Path) -> dict[str, str]:
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in INPUTS}
 
 
+def one_record(parts: list[dict]) -> dict:
+    """The execution record of one shard from those of its processes: same tree, no test in two of them."""
+    require(all(part.get(key) == parts[0].get(key) for part in parts for key in SAME_IN_ALL))
+    selected = [node for part in parts for node in part['selected']]
+    require(len(set(selected)) == len(selected))
+    return {**parts[0], 'selected': sorted(selected), 'executed': [node for part in parts for node in part['executed']],
+            'passed': all(part['passed'] is True for part in parts)}
+
+
+def one_report(reports: list[Path], junit: Path) -> None:
+    """The raw JUnit of one shard from those of its processes."""
+    report = ET.Element('testsuites')
+    for path in reports:
+        report.extend(ET.parse(path).getroot().iter('testsuite'))
+    junit.write_bytes(ET.tostring(report, encoding='utf-8', xml_declaration=True))
+
+
+# All processes of a shard together. GitHub keeps no log of a job that runs into the job's own limit.
+SHARD_LIMIT_S = 900
+
+
+def ended(process: subprocess.Popen, seconds: float) -> int:
+    """Its exit code. One that still runs then hangs outside a test: it writes its stacks into its log and ends."""
+    try:
+        return process.wait(max(0, seconds))
+    except subprocess.TimeoutExpired:
+        process.send_signal(signal.SIGABRT)  # pytest has faulthandler on
+    try:
+        return process.wait(10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return process.wait()
+
+
 def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
-              *, shards: int = 2, durations: Path | None = None) -> tuple[int, dict]:
-    """Independent full collection, then execution in a fresh pytest process."""
+              *, shards: int = 2, durations: Path | None = None, processes: int = 1) -> tuple[int, dict]:
+    """An independent full collection and the execution, in fresh pytest processes side by side.
+
+    'processes' share the shard's tests out by the shard rule itself; their records and reports become one.
+    Each process has a temporary folder of its own: pytest tidies its usual one at the end of a run, and two
+    runs that end together there fail over the same link."""
     require(type(shards) is int and shards in (2, 4, 8)
-            and type(shard) is int and 1 <= shard <= shards and not junit.exists())
+            and type(shard) is int and 1 <= shard <= shards and not junit.exists()
+            and type(processes) is int and 1 <= processes <= 16)
     require(not os.environ.get('PYTEST_ADDOPTS') and not os.environ.get('PYTEST_PLUGINS'))
     env = {**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'}
     before = input_hashes(root)
     durations_before = hashlib.sha256((root / durations).read_bytes()).hexdigest() if durations else None
-    records = {}
+    runs = {'collect': ['--unit-phase=collect', '--collect-only', '-q']}
+    runs |= {f'execute-{part}': ['--unit-phase=execute', f'--unit-part={part}', f'--unit-parts={processes}',
+                                 f'--junitxml={output / f"execute-{part}.xml"}', '--durations=20']
+             for part in range(1, processes + 1)}
+    require(not any((output / (name + end)).exists() for name in runs for end in ('.json', '.xml', '.log', '.now')))
+    started: dict[str, subprocess.Popen] = {}
     code = 0
-    for phase in ('collect', 'execute'):
-        target = output / (phase + '.json')
-        require(not target.exists())
-        command = [python, '-m', 'pytest', '-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard',
-                   '-o', 'addopts=', '-m', '', '-k', '', 'tests', '-q',
-                   '--unit-phase=' + phase, '--unit-evidence=' + str(target),
-                   '--unit-shard=' + str(shard), '--unit-shards=' + str(shards)]
-        if durations:
-            command.append('--unit-durations=' + str(durations))
-        command += ['--collect-only'] if phase == 'collect' else ['--junitxml=' + str(junit), '--durations=20']
-        code = subprocess.run(command, cwd=root, env=env, check=False).returncode
-        records[phase] = json.loads(target.read_text())
-        if code:
-            break
+    scratch = tempfile.TemporaryDirectory(prefix='unit-', ignore_cleanup_errors=True)
+    try:
+        for name, options in runs.items():
+            command = [python, '-m', 'pytest', '-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard',
+                       '-o', 'addopts=', '-m', '', '-k', '', 'tests', '-q', *options,
+                       '--basetemp=' + str(Path(scratch.name) / name),
+                       '--unit-evidence=' + str(output / (name + '.json')),
+                       '--unit-shard=' + str(shard), '--unit-shards=' + str(shards)]
+            if durations:
+                command.append('--unit-durations=' + str(durations))
+            with (output / (name + '.log')).open('wb') as log:
+                started[name] = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+        limit = time.monotonic() + SHARD_LIMIT_S
+        for name, process in started.items():
+            code = ended(process, limit - time.monotonic()) or code
+            print(f'== unit shard {shard} of {shards}: {name}, exit {process.returncode} ==', flush=True)
+            print((output / (name + '.log')).read_text(encoding='utf-8', errors='replace'), flush=True)
+            now = output / (name + '.now')
+            if process.returncode and not (output / (name + '.json')).exists() and now.exists():
+                print('It ended inside this test: ' + now.read_text(encoding='utf-8'), flush=True)
+    finally:
+        for process in started.values():
+            if process.poll() is None:
+                process.kill()
+        scratch.cleanup()
+    execute = [name for name in runs if name != 'collect']
+    if reports := [path for name in execute if (path := output / (name + '.xml')).exists()]:
+        one_report(reports, junit)
+    records = {'collect': json.loads((output / 'collect.json').read_text())}
+    parts = [json.loads(path.read_text()) for name in execute if (path := output / (name + '.json')).exists()]
+    if len(parts) == processes and all('selected' in part for part in parts):
+        records['execute'] = one_record(parts)
+    require(code != 0 or 'execute' in records)
     require(before == input_hashes(root))
     if durations:
         require(durations_before == hashlib.sha256((root / durations).read_bytes()).hexdigest())

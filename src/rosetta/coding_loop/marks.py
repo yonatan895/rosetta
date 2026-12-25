@@ -23,7 +23,7 @@ from rosetta.coding_loop.evidence import (
 )
 from rosetta.zos_jobs.connection import NotOurs, SpoolJob
 from rosetta.zos_jobs.joblog import read_log
-from rosetta.zos_jobs.templates import Template
+from rosetta.zos_jobs.templates import JobTemplate
 
 if TYPE_CHECKING:
     from rosetta.coding_loop.runs import RunSession
@@ -44,7 +44,7 @@ class Proof(Protocol):
     to them."""
 
     @property
-    def template(self) -> Template: ...
+    def template(self) -> JobTemplate: ...
 
     def look(self, at: RunSession, run: Run, program: Sequence[str], test_input: Sequence[str]) -> Evidence | None:
         """What the run left, or None while no end of its job is seen. What is missing or another's is `Ran.NOT_KNOWN`."""
@@ -56,8 +56,8 @@ class Proof(Protocol):
         """Delete what the ended run left outside its own path, and nothing of another job."""
 
 
-def _template(name: str) -> Template:
-    return Template(name, (TEMPLATE_DIR / name).read_text(encoding="utf-8"), _NEEDED)
+def _template(name: str) -> JobTemplate:
+    return JobTemplate(name, (TEMPLATE_DIR / name).read_text(encoding="utf-8"), _NEEDED)
 
 
 class DataSetMarks:

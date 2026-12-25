@@ -4025,6 +4025,54 @@ line is only as good as the header: run the book check before ingest
 ([install and ops](install_and_ops.md), "The site book check"). Going back:
 remove the line and re-run `airgap:deploy`.
 
+<a id="script-places"></a>
+**The first places of a request for a script** (accepted 2026-12-25). Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_SCRIPT_PLACES_ENABLED` (`true`/`false`, default `false`). Unset renders no
+variable: manifests, release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** Only for a message that asks for a new script, such as "Write a JCL job that ...". A name in the message (a step, a
+  member, an abend code) no longer narrows the search. The first excerpts are kept for up to two sections of your own guidance,
+  one of your approved scripts and one whole example from a manual. They replace the last excerpts, so the number of
+  excerpts does not grow. The prompt says which excerpts they are and what each kind is for: the guidance is followed for how a
+  script is written, the approved script keeps its structure, the example serves for syntax only
+  ([agent contract](agent.md#script-places)).
+- **What it leaves alone.** A question about a script that exists ("Why does my JCL end with S0C4?", "Fix this job") is answered as
+  with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
+  without a folder, such as COBOL, PL/I, CLIST or SQL, gets only the guidance that names no language. With
+  `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
+- **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
+  guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
+  this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
+  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25). A
+  new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
+  in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
+  code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
+  and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
+  called from REXX" and "Write a CSECT that C programs call", and that of the code in `תכתוב שני צעדים שמריצים את זה`. Guidance and an
+  approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
+- **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
+  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
+  scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
+  example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
+- **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
+  script may follow. Put only scripts on the shelf that a
+  reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
+  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
+  comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
+  keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
+  that was found is not sent, the agent's log has one line,
+  `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
+  for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
+  with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
+  are checked in the same way.
+- **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
+- **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
+  your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ..." and name one
+  language: other wordings may not be read as a request for a script, and then nothing changes. `script_guidance`, `script_shelf` and
+  `script_example` in the response show how many excerpts of each kind the prompt had.
+- **What is not measured.** The answers of a model. Measured is only what stands among the excerpts.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="script-check"></a>
 **The form check of scripts.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
 of the agent: `ANSWER_SCRIPT_CHECK_ENABLED` (`true`/`false`). Unset renders no variable: manifests,
@@ -4528,7 +4576,7 @@ release value or script output changes, whatever the keys below hold.
   server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
   take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
-  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; proposed 2026-12-24), the read-only id may not
+  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; accepted 2026-12-25), the read-only id may not
   change the filters in `settings`: a question by name and owner then shows only the jobs that z/OS still lists, as a list that
   may be incomplete, or reads `unavailable`; ask by the job id. The security product decides that (RACF: READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX`
   and `ISFCMD.DSP.*` in class `SDSF`). `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
@@ -4748,7 +4796,7 @@ ceilings and each source's allowlist decide every read as before
 ([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
 GitLab projects this request offers are listed. Where the security product alone decides which
 data sets are read, a listed data set counts as named by the user, so the planner may ask for it,
-or for another member of that library, again (proposed 2026-12-24). The cost is a longer planning prompt on
+or for another member of that library, again (accepted 2026-12-25). The cost is a longer planning prompt on
 follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
 per planning step: when the prompt with the list does not fit, the prompt without it is counted
 and sent, and that count is never started once the stage budget is spent. With
@@ -6244,7 +6292,7 @@ With a [systems file](#systems-file) each connector has its own user, count and 
 is replaced, never run beside its successor (`Recreate`, 1 replica). Only while an entry gets another name, or a site moves between the
 single keys and the file, do an old and a new pod hold one password for a moment.
 
-*The check before a deploy* (proposed 2026-12-24). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
+*The check before a deploy* (accepted 2026-12-25). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
 whatever settings made it: from file to file, from the file to the single keys and back, with an older operator file or release that has this check. They refuse (`E_ZOS_LOGON_STOPPED`) when
 one has stopped its logons, its Secret was not written since that pod started, and a new pod would hold that password, also under another Secret's name.
 - *A pod that goes away* (reads off, `enabled: false`, an entry taken out): the deploy keeps the Secret's name and the time in the ConfigMap `rag-zos-logon-stops`,
@@ -6335,7 +6383,7 @@ After the security team corrects a permission, clear the 10-minute memory with
 `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`.
 
 <a id="systems-file"></a>
-**Several z/OS systems: one connector for each z/OS user** (proposed 2026-12-24,
+**Several z/OS systems: one connector for each z/OS user** (accepted 2026-12-25,
 [ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems)).
 Off without the file; a site that sets only the `ZOS_*` keys above renders and answers as before.
 
@@ -6375,7 +6423,7 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **Moving between the single keys and the file,** in either direction, starts new pods. The [check](#zos-logon-stop) refuses it while a logon is stopped.
 - **Long chats.** The summary of a long chat, and the docs Pipe when it leaves old messages out (`RAG_ZOS_SYSTEMS=true` on the Open WebUI pod, set by the chart), carry the system that the user named last.
   A summary from before this release, or from before the file, does not: the next question that names no system is asked back once.
-- **While a deploy runs** (proposed 2026-12-24) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
+- **While a deploy runs** (accepted 2026-12-25) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
   Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
   pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
 - **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs), and with `programs` in it have [programs written](#zos-programs) there.
@@ -6403,7 +6451,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
    `CONNECTOR=test CHECK=jcl sh scripts/airgap/zos_jobs.sh` (and with `KIND=disassemble`). `CONNECTOR` is the entry's name in the file. Show it to the z/OS team.
 7. **Run the self-test:** `CONNECTOR=test CHECK=self-test sh scripts/airgap/zos_jobs.sh`. It creates, reads and deletes one data set, sends one job that copies a
    line, reads its output and deletes it. Each stage is one line, and the first that failed says what to look at. Exit code 0 means that all passed. It takes up to 2 minutes.
-8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id, and as somebody outside the group, who must be told that jobs are not open.
+8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id. Somebody outside the group who orders one must be told that jobs are not open.
 
 | Field of `jobs` | Default | |
 |---|---|---|
@@ -6535,7 +6583,7 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - At most 4 calls are served at once by each connector, because z/OSMF reads data sets in TSO address spaces, of which z/OS admits few. Further calls wait as under [the session limit](#zos-session-cap).
   The first read after a pause may be slow: the address space starts.
 - Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
-- A read of a library without a member ends as a failed request, not as "not found". A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
+- A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
 - Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
 - [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
   runs jobs stays on FTP for its reads too.

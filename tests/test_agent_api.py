@@ -430,6 +430,33 @@ def test_an_identifier_that_is_not_filed_reaches_the_answer_its_log_line_and_its
     assert '"not_filed":1' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("path,payload,final", [_EXPAND_ROUTES[0], _EXPAND_ROUTES[2]])
+def test_a_request_for_a_script_is_planned_as_one_on_both_handlers(
+    monkeypatch, servable_representation_gate, path, payload, final
+):
+    from types import SimpleNamespace
+
+    class Index:
+        async def query_batch_points(self, _collection, *, requests):
+            return [SimpleNamespace(points=[]) for _ in requests]
+
+    asked, request = [], "Write a JCL job that copies TEST.INPUT"
+    sent = {**payload} | ({"query": request} if "query" in payload else {
+        "messages": [{"role": "user", "content": request}]})
+
+    def search(_client, _embedder, _collection, query, **kwargs):
+        asked.append((query, kwargs.get("names_in_text")))
+        return [_hit()], "nl", {}
+
+    with agent_client(monkeypatch, llm=FakeLLM(), search=search,
+                      env={"ANSWER_SCRIPT_PLACES_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        monkeypatch.setattr(app_mod, "qdrant", Index())
+        body = final(c.post(path, json=sent))
+    assert asked == [(request, True)]
+    assert {k: v for k, v in body.items() if k.startswith("script_") and isinstance(v, int) and v is not True} == {
+        "script_guidance": 0, "script_shelf": 0, "script_example": 0}
+
+
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})
@@ -1922,13 +1949,12 @@ def test_parse_answer_fence_assembly_preserves_mixed_fence_behavior():
 
 
 def test_parse_answer_repeated_fences_finish_well_under_five_seconds():
-    """200k repeated fences (3.8 MB) parse in about 0.65 s here, so the 5 s cap leaves
-    more than 7x headroom."""
+    """200k repeated fences (3.8 MB) take about 0.65 s here. CPU time: other tests run beside this one."""
     content = "```\nprose line\n```\n" * 200_000
     evidence = make_evidence(set())
-    started = time.monotonic()
+    started = time.process_time()
     parsed = parse_answer(content, evidence)
-    elapsed = time.monotonic() - started
+    elapsed = time.process_time() - started
     assert parsed.script is None and parsed.answer.startswith("prose line")
     assert elapsed < 5.0, f"repeated-fence parse took {elapsed:.2f}s (expected O(n))"
 
@@ -2065,6 +2091,11 @@ def test_classify_query_complexity():
 
 CODING_REQUESTS = [
     "Write a REXX exec that lists the members of a PDS",
+    "I need job steps that copy a file and end with 4 if it is empty",
+    "I need JCL steps that end with 4 if the file is empty",
+    "Update this exec\n/* REXX */\nsay 1",
+    "Make a REXX exec out of this\n//S1 EXEC PGM=IEFBR14",
+    "Add a step to this job\n//S1 EXEC PGM=IEFBR14",
     "write me a JCL job to copy a sequential data set with IEBGENER",
     "Generate an HLASM program that issues a WTO",
     "Can you create a cataloged PROC for the nightly backup?",
@@ -2106,6 +2137,20 @@ CODING_REQUESTS = [
     "REXX for renaming members",
     "HLASM please: multiply two numbers",
     "C program: copy a sequential data set",
+    # ... whatever the verb, when the message says what the thing must do.
+    "Put together a job that unloads two tables. The second step runs only if the first ended with 0.",
+    "HLASM, reentrant: take the 4 bytes at the address in R1 and return them as 8 printable digits",
+    "Assembler function for our tools: it gets a halfword and returns its sign in R15",
+    "Metal C function int count(const char *text) that returns the number of blanks",
+    "The copy needs no header line. Return code 8 if the input is empty. REXX please.",
+    "DFSORT control cards: keep only records with an A in column 1",
+    "Would you mind building us a macro in assembler that sets up a save area?",
+    "Extend this so that it also prints the total and ends with 4 if there is none:\n/* REXX */\nsay 1",
+    "I need a REXX that reads DD INPUT and prints how often S0C7 and S0C4 occur, return code 4 if none does",
+    # ... or when the code below says it.
+    "I need this in REXX\n//S1 EXEC PGM=IEFBR14",
+    "I need a REXX exec out of this job\n//S1 EXEC PGM=IEFBR14",
+    "Can you give me this in REXX?\n//S1 EXEC PGM=IEFBR14",
     "Fix this code:\n```\n         L     1,=A(PARM)\n```",
 ]
 NON_CODING_REQUESTS = [
@@ -2165,6 +2210,33 @@ NON_CODING_REQUESTS = [
     "Do I need JCL to define a GDG base",
     "I need JCL to define a GDG base?",
     "I need JCL to define a GDG base, is this true",
+    # A script that is there, however much is said of it; a verb that operates or asks; a program in another language.
+    "Our REXX exec reads DD INPUT and returns 8 if a line is longer than 80 bytes",
+    "Submit a job that copies the library and ends with 4 if one member is missing",
+    "I need a job class for a job that reads 200 cylinders",
+    "REXX that reads DD INPUT leaves out the last line",
+    "JCL: IF/THEN/ELSE when the step ends with RC 4",
+    "I need a Python program that reads the output of a job",
+    "I need this in REXX",
+    "We need the job below in a REXX library\n//S1 EXEC PGM=IEFBR14",
+    "Is this in REXX too?\n//S1 EXEC PGM=IEFBR14",
+    "I need a REXX that reads the job log. Which function gives the return code?",
+    # A verb that works on a job is no order, whatever stands beside it; its own imperative says nothing about a script.
+    "Hold a job in the input queue",
+    "Purge a job from the output queue",
+    "Move a job to another node",
+    "Guard a proc with a RACF profile",
+    "Call an exec from a CLIST",
+    "Omit a step with the COND parameter",
+    "Bind a C program with a side deck",
+    "Free a job that waits for a tape",
+    "Provide a job with more storage",
+    "Provide a job with access to another library",
+    "Update this exec, it ended with S0C4\n/* REXX */\nsay 1",
+    # Steps and a procedure for a person.
+    "I need steps to rebuild a broken catalog",
+    "Give me the steps for adding a page data set, it must stay online",
+    "We need a procedure to move a volume that holds system data",
     # A fenced console message is not code: the message-id rule holds.
     "Why do I get this?\n```\nIEF453I MYJOB - JOB FAILED - JCL ERROR\n```",
 ]
@@ -2253,8 +2325,13 @@ def test_a_hebrew_coding_request_is_coding_only_with_the_key(query):
     "JCL להרצת שני צעדים, מה המגבלה",
     "לפי הספר אני צריך ג'וב שמעתיק קובץ",
     "REXX שקורא קובץ מחזיר רק שורה אחת",
+    "תעביר ג'וב לתחנה אחרת",
+    "תעכב ג'וב שמחכה לטייפ",
+    "תוכל להקפיא ג'וב לפני הגיבוי",
+    "תשלח ג'וב למערכת השנייה",
 ], ids=["written-in", "opens-with-written", "a-standard", "message-id", "a-list", "is-it-necessary", "that-ran",
-        "for-whom", "headline-that-asks", "says-one-is-needed", "opens-with-that"])
+        "for-whom", "headline-that-asks", "says-one-is-needed", "opens-with-that",
+        "moves-a-job", "holds-a-job", "freezes-a-job", "sends-a-job"])
 def test_a_hebrew_lookup_beside_a_coding_word_stays_a_lookup(query):
     from rosetta.agent.answer import coding_mode_applies
 
@@ -5180,13 +5257,13 @@ def test_citations_header_regex_is_linear_in_newlines():
     cite = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     for n in (2000, 20_000):
         text = "\n" * n
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         assert CITATIONS_HEADER_RE.search(text) is None
-        assert time.perf_counter() - t0 < 0.5, n
+        assert time.process_time() - t0 < 0.5, n
     spaced = "x\n" + " \t\n" * 5000
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     parsed = parse_answer(spaced + "Citations:\n" + cite, make_evidence([cite]))
-    assert time.perf_counter() - t0 < 2.0
+    assert time.process_time() - t0 < 2.0
     assert parsed.citations == [cite] and parsed.citations_header_present is True
     assert CITATIONS_HEADER_RE.search("a\n\n\n## **Citations**:\n- x")
 
@@ -5196,14 +5273,14 @@ def test_citations_header_regex_is_linear_in_horizontal_whitespace():
 
     for ws in (" ", "\t", " \t"):
         text = "Fix it.\n" + ws * (16_000 // len(ws)) + "\n[1]"
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         assert CITATIONS_HEADER_RE.search(text) is None
-        assert time.perf_counter() - t0 < 0.2, repr(ws)
+        assert time.process_time() - t0 < 0.2, repr(ws)
     for ws in (" ", "\t"):
         text = "Fix it.\n" + ws * 128_000 + "\n[1]"
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         parse_answer(text, make_evidence([]))
-        assert time.perf_counter() - t0 < 2.0, repr(ws)
+        assert time.process_time() - t0 < 2.0, repr(ws)
     for header in ("Citations:", "  Citations:", "\t## Citations:", "###   **Citations**:  "):
         assert CITATIONS_HEADER_RE.search("a\n" + header + "\n- x"), header
 

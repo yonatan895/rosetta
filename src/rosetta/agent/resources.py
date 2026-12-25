@@ -14,6 +14,8 @@ from typing import Any
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.model_adapter import ModelAdapter
+from rosetta.agent.script_places import read_places
+from rosetta.agent.script_request import ScriptRequest
 from rosetta.agent.tokenizer import with_credential
 from rosetta.config import Settings
 from rosetta.ports import (
@@ -48,13 +50,16 @@ class AgentResources:
 
     async def retrieve(
         self, query: str, *, product: str | None, version: str | None,
-        settings: Settings, limit: int | None = None,
+        settings: Settings, limit: int | None = None, names_in_text: bool = False,
     ) -> RetrievalResult:
         """The one retrieval wiring for every route. `settings` carries the validated physical
         collection; without `limit` the hit count is `answer_hit_limit`."""
         # Asked for only with the near passages on: off, the call is as before.
         vectors: list[list[float]] = []
         kept: dict[str, Any] = {"question_vectors": vectors} if settings.answer_near_tokens else {}
+        # Asked for only for a request for a script (section 7i): any other call is as before.
+        if names_in_text:
+            kept["names_in_text"] = True
         # A question is answered from the fused order when the reranker fails (retrieval.md section
         # 6); every other caller of the search gets the error. Asked for only with a reranker.
         if self.reranker is not None:
@@ -90,6 +95,16 @@ class AgentResources:
         its product."""
         return await read_filed(self.qdrant, self.embedder, settings.qdrant_collection, names)
 
+    async def script_places(
+        self, text: str, *, request: ScriptRequest, product: str | None, version: str | None,
+        settings: Settings,
+    ) -> list[SearchHit]:
+        """The first places of a request for a script, from the validated physical collection."""
+        return await read_places(
+            self.qdrant, self.embedder, settings.qdrant_collection, text,
+            request=request, product=product, version=version, settings=settings,
+        )
+
     def core_deps(self, settings: Settings | None = None) -> AnswerCoreDeps:
         """Answer-use-case dependencies over THIS view; the model adapter
         borrows `llm` and never closes it."""
@@ -102,4 +117,5 @@ class AgentResources:
             neighbours=self.qdrant,
             lookup=self.lookup,
             filed=self.filed,
+            script_places=self.script_places,
         )

@@ -60,7 +60,7 @@ from rosetta.zos_jobs.reports import (
 )
 from rosetta.zos_jobs.results import MADE, DataSetOutput, Output, SpoolOutput, outcome, page, whole
 from rosetta.zos_jobs.system import JobSystem
-from rosetta.zos_jobs.templates import FINISHED, RETURN_CODE_0, TEMPLATE_DIR, Template
+from rosetta.zos_jobs.templates import FINISHED, RETURN_CODE_0, TEMPLATE_DIR, JobTemplate
 from rosetta.zos_names import batch_job_number
 
 # One caller at a time writes and submits, which takes a few seconds; nobody waits while another one's job runs.
@@ -75,8 +75,9 @@ CLEAN_PER_CALL = 25
 MACRO_LIBRARIES_MAX = 20
 
 _BASE36 = string.digits + string.ascii_uppercase
-_SLOT = timedelta(minutes=2)
-_ID_RE = re.compile(r"J([0-9A-Z]{2})[A-Z][0-9A-Z]{4}")
+# The second character of an id is a digit, which the name of a job seldom has there: a slot this long makes 360 a day, 00 to 9Z.
+_SLOT = timedelta(minutes=4)
+_ID_RE = re.compile(r"J([0-9][0-9A-Z])[A-Z][0-9A-Z]{4}")
 # The letter in the middle of an id says what the job is for. A letter, so that no id reads as a job number, J and seven digits.
 _LETTER: dict[Kind, str] = {"assemble": "A", "disassemble": "D"}
 _TEST_LETTER = "T"
@@ -137,17 +138,16 @@ def check_source(source: str) -> list[str]:
 def _made_at(day: str, job_id: str) -> datetime | None:
     """When an id was made, at the latest; None when the two are no day and id of ours."""
     found = _ID_RE.fullmatch(job_id)
-    slot = int(found[1], 36) if found else 720
-    if slot >= 720:
+    if not found:
         return None
     try:
-        return datetime.strptime(day, "%y%j").replace(tzinfo=UTC) + (slot + 1) * _SLOT
+        return datetime.strptime(day, "%y%j").replace(tzinfo=UTC) + (int(found[1], 36) + 1) * _SLOT
     except ValueError:
         return None
 
 
 def _new_id(now: datetime, letter: str) -> str:
-    slot = (now.hour * 60 + now.minute) // 2
+    slot = (now.hour * 60 + now.minute) // 4
     return f"J{_BASE36[slot // 36]}{_BASE36[slot % 36]}{letter}{''.join(secrets.choice(_BASE36) for _ in range(4))}"
 
 
@@ -183,11 +183,11 @@ class JobService:
         self._deleting: set[str] = set()
         spool = system.results == "spool"
         route = "-spool" if spool else ""
-        self._templates: dict[str, Template] = {
-            "assemble": Template.read(TEMPLATE_DIR / f"assemble{route}.jcl"),
-            "disassemble": Template.read(TEMPLATE_DIR / f"disassemble{route}.jcl",
+        self._templates: dict[str, JobTemplate] = {
+            "assemble": JobTemplate.read(TEMPLATE_DIR / f"assemble{route}.jcl"),
+            "disassemble": JobTemplate.read(TEMPLATE_DIR / f"disassemble{route}.jcl",
                                          (FINISHED,) if spool else (FINISHED, RETURN_CODE_0)),
-            "self-test": Template.read(TEMPLATE_DIR / "self-test.jcl"),
+            "self-test": JobTemplate.read(TEMPLATE_DIR / "self-test.jcl"),
         }
         # A configured value that does not fit is an error now, not at the first job.
         longest = "A2345678." * 4 + "A2345678"

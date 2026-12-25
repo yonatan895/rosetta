@@ -21,13 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def disk_backed_tmp(monkeypatch, tmp_path):
     """The host's /tmp may be tmpfs (Ubuntu 26.04 runners); the real refusal is pinned by
-    test_ram_backed_out_dir_refuses_by_longest_mount_prefix."""
+    test_ram_backed_out_dir_refuses_by_longest_mount_prefix. Nor may the other pytest processes of this
+    tree count (a CI shard runs four): stray_pytest has its own test."""
     checked, real = [], lv.check_disk_backed
     def check(path, mounts):
         checked.append(path)
         point = str(tmp_path.resolve()).replace(' ', '\\040')
         real(path, f'{mounts}\ntest-disk {point} ext4 rw 0 0\n')
     monkeypatch.setattr(lv, 'check_disk_backed', check)
+    monkeypatch.setattr(lv, 'stray_pytest', lambda root: [])
     return checked
 
 
@@ -264,6 +266,10 @@ def test_unmapped_change_refuses_then_a_select_override_runs_and_is_recorded(mon
     assert lv.main(common) == 2
     assert f'unmapped change(s) with no test: {orphan}' in capsys.readouterr().err
     node = 'tests/test_local_selection.py::test_selection_is_deterministic_and_sorted'
+    with monkeypatch.context() as beside:
+        beside.setattr(lv, 'stray_pytest', lambda root: [7])
+        assert lv.main([*common, '--out-dir', str(tmp_path / 'refused'), '--select', node]) == 2
+    assert 'pytest already running from this tree: PID 7' in capsys.readouterr().err
     assert lv.main([*common, '--select', node]) == 0
     (run,) = [p for p in (tmp_path / 'out').iterdir() if p.is_dir() and (p / 'receipt.json').exists()]
     receipt = json.loads((run / 'receipt.json').read_text())
@@ -271,7 +277,7 @@ def test_unmapped_change_refuses_then_a_select_override_runs_and_is_recorded(mon
     assert receipt['selection']['override'] == {'select': [node], 'unmapped': [orphan]}
     assert receipt['t0'] == {'files': [], 'ruff': None, 'mypy_src': None, 'mypy_scripts': None}
     assert receipt['counts']['executed'] == 1 and receipt['result'] == 'passed'
-    assert disk_backed_tmp == [run]
+    assert disk_backed_tmp[-1] == run
 
 
 def test_auto_selection_of_only_the_runner_self_test_refuses_with_a_fixed_message(monkeypatch, tmp_path, capsys):

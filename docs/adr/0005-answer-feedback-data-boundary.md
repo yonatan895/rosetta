@@ -44,7 +44,7 @@
   `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store also holds answers of turns
   that read z/OS, Splunk or GitLab, answers in chats that hold such a reading, and turns
   that ended in an error. See "Live and failed turns" below.)*
-  *(Amendment, proposed 2026-12-24, awaiting the maintainer's decision; off by default: with
+  *(Amendment, accepted 2026-12-25; off by default: with
   `FEEDBACK_REPLAY_ENABLED` a record also holds the chat its answer was made from. See "Replay of
   rated answers" at the end.)*
 - **Consequences / rules:**
@@ -191,8 +191,8 @@
     and failed turns as kept only while they are, and it goes when the store is switched off.
 
   Records stored before are not screened; they expire with the window.
-- **Amendment (proposed 2026-12-24; off by default): replay of rated answers.**
-  - *Status:* proposed; the maintainer decides. Built, and switched off as shipped.
+- **Amendment (accepted 2026-12-25; off by default): replay of rated answers.**
+  - *Status:* accepted by the maintainer 2026-12-25. Built, and switched off as shipped.
   - *Why:* a bad rating says that an answer was wrong, not whether a later build does better. To ask
     the question again fairly, one needs what the model was given then.
   - *What is stored.* With `FEEDBACK_REPLAY_ENABLED` (default off, needs `FEEDBACK_ENABLED`) each answer
@@ -201,7 +201,7 @@
     | Field | Holds |
     |---|---|
     | `history` | the earlier messages of the chat as they stood in the prompt (role, text) |
-    | `excerpts` | for each supplied excerpt: chunk id, SHA-256 of the chunk's text, first and last character used; never its text |
+    | `excerpts` | for each supplied excerpt: chunk id, SHA-256 of its text, first and last character used, and the kind of first place it held in a request for a script (guidance, approved script or example); never its text |
     | `product`, `version`, `reasoning_effort`, `temperature`, `research_mode`, `tool_research` | what the request asked for |
     | `prompt_sha256` | the digest of the instructions to the model |
     | `not_kept` | why the part holds none of the above: `live_source`, `image`, `splunk_context`, `origin_unknown`, `too_long` or `not_screened` |
@@ -244,7 +244,7 @@
     schema number stays 1, so the release before opens the store, leaves the table alone, and its
     purge removes a part with its answer. An export with parts has format version 2, which that
     release refuses.
-- **Amends (proposed 2026-12-24, pending the maintainer): the bundled collector reads the purge counts.**
+- **Amends (accepted 2026-12-25): the bundled collector reads the purge counts.**
   Where the feedback service, metrics and the bundled OpenObserve are all on, the ingress policy also
   admits the collector's pod (`app: otelcol`) on 8080, and that pod mounts the service token as a file.
   *Reason:* a site without platform monitoring is otherwise never told that saved questions and answers

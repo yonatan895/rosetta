@@ -33,7 +33,7 @@ from rosetta.zos_jobs.connection import NoSession, NotOurs, ReplyLost, SpoolJob
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
-from rosetta.zos_jobs.templates import Template
+from rosetta.zos_jobs.templates import JobTemplate
 from tests.test_zos_jobs import Zos
 
 PREFIX = "DEMO.WORK"
@@ -1129,7 +1129,7 @@ class Stating:
 class Stated:
     """The proof for it: no step of the job writes anything down."""
 
-    template = Template("stated.jcl", "//GO       EXEC PGM=@RUNNER@,\n//             PARM='@PARM@'\n//OUT      DD DSN=@WORK@.@ID@.OUT", ())
+    template = JobTemplate("stated.jcl", "//GO       EXEC PGM=@RUNNER@,\n//             PARM='@PARM@'\n//OUT      DD DSN=@WORK@.@ID@.OUT", ())
 
     def look(self, at, run, program, test_input):
         try:

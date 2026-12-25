@@ -496,9 +496,9 @@ class Work:
 
     def add_run(self, task_id: str, version: int, test: int, *, held: str | None) -> None:
         """`held` names the content of the input of a test that is held back, where it has a line."""
-        # The third character is a letter, so that no id reads as a job's number, J and seven digits.
-        letters, chars = string.ascii_uppercase, string.ascii_uppercase + string.digits
-        run_id = f"J{secrets.choice(chars)}{secrets.choice(letters)}{''.join(secrets.choice(chars) for _ in range(5))}"
+        # In the form of the ids of the other jobs, so that no name or number of a job reads as one. None of those has this letter.
+        chars = string.digits + string.ascii_uppercase
+        run_id = f"J{secrets.choice(string.digits)}{secrets.choice(chars)}R{''.join(secrets.choice(chars) for _ in range(4))}"
         self._write("INSERT INTO run (id, task, version, test, held, secret) VALUES (?, ?, ?, ?, ?, ?)",
                     run_id, task_id, version, test, held, secrets.token_hex(8).upper())
 

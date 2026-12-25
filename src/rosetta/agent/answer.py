@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -48,6 +48,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_frames,
 )
 from rosetta.agent.read_parts import TurnReads
+from rosetta.agent.script_order import HE_IMPERATIVES, orders_a_script
 from rosetta.agent.source_result import SourceResult, nothing_read
 from rosetta.agent.splunk_explore import splunk_protocol
 from rosetta.agent.splunk_tool import SplunkObservation
@@ -88,7 +89,7 @@ from rosetta.retrieve.hebrew import (
     has_hebrew,
     marker_prefixes,
 )
-from rosetta.retrieve.query import SearchHit, window_slot
+from rosetta.retrieve.query import ScriptPlace, SearchHit, window_slot
 from rosetta.zos_names import split_system
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
@@ -579,49 +580,6 @@ _CODING_PRODUCE_RE = re.compile(
     + r"|\b(?:show|give|provide|send)\s+(?:me\s+|us\s+)?(?:(?:a|an|some)\s+)?"
     r"(?:sample|example|skeleton|template)s?\b",
 )
-# A script named as the thing wanted, with what it is for, and no verb of writing: asked for ("give me
-# a REXX that ..."), stated as the user's own want ("I need JCL to ...") or as the opening words ("JCL
-# to sort a file"). Only at the start of a sentence: "do I need JCL to ..." asks something else.
-_SCRIPT_LANGUAGE = r"(?:jcl|rexx|clist|hlasm|assembler|metal[\s-]?c)"
-_SCRIPT_KIND = r"(?:program|routine|subroutine|script|exec|job|proc)"
-_SCRIPT_SIZE = r"(?:(?:an?|some|another|small|short|simple|quick|complete|new|batch|reentrant)\s+){0,4}"
-_THAT_DOES = (  # not "JCL that was submitted", "a job that we run", "JCL that keeps failing"
-    r"\s+(?:that|which)\s+(?!\s|(?:is|was|were|has|had|have|did|does\s+not|doesn'?t|didn'?t|can|supports?|fails?|failed"
-    r"|abends?|abended|ends|ended|ran|came|gets|got|gives|gave|keeps|hangs|loops|i|we|you|they|he|she|the|my|our|someone)\b)"
-)
-_TO_DO = (  # not "JCL to COBOL", "REXX to use for", "I need a REXX to finish", "JCL for beginners"
-    r"(?:\s+to\s+(?!\s|(?:use|be|have|work|support|finish|complete|wait|jcl|rexx|clist|hlasm"
-    r"|assembler|c|cobol|pl/?i|python|java|proc|cics|db2|ims|jes[23]?|sdsf|ispf|uss|unix|z/?os)\b)"
-    r"|\s+for\s+(?!string)\w+ing\b)"
-)
-_SCRIPT_NAMED = (
-    r"(?:" + _SCRIPT_SIZE + r"(?:" + _SCRIPT_LANGUAGE + r"(?:\s+" + _SCRIPT_KIND + r")?|c\s+" + _SCRIPT_KIND + r")(?:"
-    + _THAT_DOES + r"|" + _TO_DO + r")|an?\s+" + _SCRIPT_SIZE + r"(?:job|exec|script|proc)" + _THAT_DOES + r")"
-)
-_GREETING = r"(?:(?:hi|hello|please|pls)\b[\s,]*)?"
-_SENTENCE_START = r"(?:^[ \t]*|[.!?]\s+)" + _GREETING
-_SCRIPT_ASKED_RE = re.compile(
-    _SENTENCE_START + r"(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?"
-    r"(?:gimme|(?:give|get|send|make|build)\s+(?:me|us)|make|build|provide|prepare)\s+" + _SCRIPT_NAMED,
-    re.MULTILINE,
-)
-_SCRIPT_STATED_RE = re.compile(
-    _SENTENCE_START + r"(?:(?:i|we)\s+(?:need|want)|(?:i|we)(?:['’]d|\s+would)\s+like|need|(?:i['’]?m\s+)?looking\s+for)\s+"
-    + _SCRIPT_NAMED
-    # As opening words not "REXX that ..." or "C program to ...": so begins a report about one, too.
-    + r"|\A\s*" + _GREETING + r"(?:" + _SCRIPT_LANGUAGE + r"(?:" + _TO_DO + r"|\s+(?:please|pls)\s*[:,])"
-    + r"|(?:" + _SCRIPT_LANGUAGE + r"|c)\s+" + _SCRIPT_KIND
-    + r"\s*:\s*(?:copy|read|print|merge|sort|count|convert|list|delete|compare|split)\b)",
-    re.MULTILINE,
-)
-# A statement or opening words beside one of these is a question or a report: "..., is this true?",
-# "JCL to sort a file hangs".
-_NOT_A_WANT_RE = re.compile(
-    r"\?|[:;,.]\s*(?:what|which|where|why|how|is|are|does|should|right|correct)\b|\bor\s+(?:not|is|can)\b"
-    r"|\b(?:explain|explained|differences?|meaning|means|syntax|documented|documentation|whether|necessary)\b"
-    r"|\b(?:fail(?:s|ed|ing|ure)?|abend(?:s|ed|ing)?|ends|ended|gets|got|gives|gave|hangs?|loops?|stops|stopped|crash(?:es|ed)?"
-    r"|errors?|wrong|problem|worked|not\s+(?:work|working|found|run|running))\b",
-)
 _REPAIR_VERBS = ("fix", "debug")
 _REPAIR_VERBS_BEFORE_OBJECT = ("review", "correct")
 _CODING_REPAIR_RE = re.compile(
@@ -665,53 +623,15 @@ _FENCE_RE_MARKER = re.compile(r"```")
 # count anywhere, with the site's attached prefixes.
 _HE_REQUEST_START = r"(?:^[ \t]*|[.!?:;]\s+|(?<!\w)(?:אנא|בבקשה|נא|היי|שלום)(?:\s+|\s*,\s*))"
 _HE_FOR_ME = r"\s+(?:לי|לנו)(?!\w)"
-_HE_PRODUCE_IMPERATIVES = (  # not "it is written that", "written in"
-    r"(?:כתוב(?!\s+(?:ש(?!גר)|ב(?!בקשה)|כי\s))|כתבי|כתבו|צור|צרי|צרו|הכן|הכיני|הכינו|בנה|המר|המירי|המירו|תרגם|תרגמי|תרגמו|שכתב|שכתבי)"
-)
 _HE_PRODUCE_VERBS = (
     "לכתוב", "תכתוב", "תכתבי", "תכתבו", "ליצור", "תיצור", "תצור", "תיצרי", "תכין", "תכיני", "תכינו",
     "לבנות", "תבנה", "תבני", "להמיר", "תמיר", "תמירי", "לתרגם", "תתרגם", "תתרגמי",
     "לשכתב", "תשכתב", "תשכתבי",
 )
 _HE_EXAMPLE = r"(?:דוגמ[האת]|דוגמאות|תבנית|שלד)(?!\w)"
-# The Hebrew counterparts of _SCRIPT_ASKED_RE, _SCRIPT_STATED_RE and _NOT_A_WANT_RE: "JCL", "תוכנית C",
-# "שגרה ב-HLASM", with what it is for: "שממיין ...", "להעתקת ...".
-_HE_SCRIPT_LANGUAGE = r"(?:jcl|rexx|clist|hlasm|assembler|metal[\s-]?c|אסמבלר|רקס|קליסט)"
-_HE_SCRIPT = (
-    r"(?:" + _HE_SCRIPT_LANGUAGE + r"|(?:תוכנית|תכנית|שגרה|שגרת|סקריפט|קוד|ג['׳]?וב)\s+(?:קטנה?\s+)?(?:ב[-־]?)?(?:"
-    + _HE_SCRIPT_LANGUAGE + r"|c))(?:\s+(?:קטן|קצר|פשוט|קטנה|קצרה|פשוטה|exec|job))?"
-)
-_HE_THAT_DOES = (  # "ש" opens what the script does; not "של", "שלי", "שרץ אתמול", "שנופל"
-    r"\s+ש(?!(?:ל|לי|לנו|לך|לא|רץ|רצה|היה|הייתה|יש|אין|הוא|היא|אני|אנחנו|כתבתי|קיבלתי|הרצתי|נפל|נופל|נכשל|נתקע|תקוע"
-    r"|מקבל|נותן|הסתיים|מסתיים)(?!\w))[א-ת]{2}"
-)
-_HE_TO_DO = (  # an action ("to copy", "for the copying of"), not any "for" ("JCL למתחילים")
-    r"\s+ל(?!הבדיל|הבין|השוו)(?:ה[א-ת]{3,}"
-    r"|(?:מחיק|פריק|דחיס|קריא|כתיב|טעינ|בדיק|יציר|בניי|שליח|ספיר)[תה]"
-    r"|מיון|מיזוג|גיבוי|שחזור|עדכון|ניקוי|איחוד|פיצול|חיפוש)(?!\w)"
-)
-_HE_SCRIPT_NAMED = (
-    r"(?:" + _HE_SCRIPT + r"(?:" + _HE_THAT_DOES + r"|" + _HE_TO_DO + r")|(?:ג['׳]?וב|סקריפט|exec|job)" + _HE_THAT_DOES + r")"
-)
-_HE_SCRIPT_ASKED_RE = re.compile(
-    _HE_REQUEST_START + r"(?:(?:(?:תוכל|תוכלי|אפשר)\s+)?(?:תן|תני|תנו|לתת|להביא|להכין|שלח|תשלח|תביא|תביאי|תעשה|תעשי"
-    r"|תרשום|תרשמי|תכין|תכיני|תבנה|תבני|תייצר)\s+(?:לי|לנו)|אפשר\s+לקבל)\s+" + _HE_SCRIPT_NAMED,
-    re.MULTILINE,
-)
-_HE_SCRIPT_STATED_RE = re.compile(
-    _HE_REQUEST_START + r"(?:(?:(?:אני|אנחנו|אנו)\s+)?(?:צריך|צריכה|צריכים|צריכות|רוצה|רוצים|רוצות|מחפש|מחפשת)\s+"
-    r"|אשמח\s+ל(?:קבל\s+|[-־])?)" + _HE_SCRIPT_NAMED
-    + r"|\A\s*(?:(?:היי|שלום|בבקשה|אנא)[\s,]+)?" + _HE_SCRIPT_LANGUAGE + r"(?:" + _HE_TO_DO + r"|\s+בבקשה\s*[:,])",
-    re.MULTILINE,
-)
-_HE_NOT_A_WANT_RE = re.compile(
-    r"(?<!\w)(?:מה|איך|כיצד|איפה|היכן|איזה|איזו|למה|מדוע|מתי|האם|ה?הבדל|ה?הסבר|תסביר|תסבירי|להסביר|ה?משמעות|או\s+ש\w*"
-    r"|נכון|חובה|הכרחי|נפל|נפלה|נופל|נופלת|נכשל|נכשלה|נכשלת|נתקע|נתקעת|תקוע|הסתיים|הסתיימה|מסתיים|מסתיימת|קיבל|קיבלתי|מקבל"
-    r"|נותן|ה?שגיאה|שגיאות|ה?בעיה|לא\s+(?:עובד|עובדת|רץ|רצה|מוצא|נמצא))(?!\w)",
-)
 _HE_CODING_PRODUCE_RE = re.compile(
-    _HE_REQUEST_START + _HE_PRODUCE_IMPERATIVES + r"(?!\w)"
-    r"|(?<!\w)(?<!מה )" + _HE_PRODUCE_IMPERATIVES + _HE_FOR_ME
+    _HE_REQUEST_START + HE_IMPERATIVES + r"(?!\w)"
+    r"|(?<!\w)(?<!מה )" + HE_IMPERATIVES + _HE_FOR_ME
     # "I need a JCL that ...", "I need a REXX exec", "I need an example": the artefact is the want.
     + r"|(?<!\w)(?:אני|אנחנו|אנו)\s+(?:צריך|צריכה|צריכים|צריכות|רוצה|רוצים|רוצות)\s+(?:"
     + _HE_EXAMPLE + r"|(?:(?:jcl|rexx|clist|hlasm)\s+)?(?:job|exec|script|proc|macro|סקריפט|מאקרו)(?!\w)"
@@ -744,7 +664,7 @@ _HE_CODING_MARKER_RE = re.compile(
 )
 # "סקריפט" is a marker only as the object of a coding verb, at most two words after it.
 _HE_SCRIPT_OBJECT = r"\s+(?:לי\s+|לנו\s+)?(?:את\s+)?(?:\S+\s+){0,2}ה?סקריפט(?:ים)?"
-_HE_SCRIPT_VERBS = (_HE_PRODUCE_IMPERATIVES, *_HE_PRODUCE_VERBS, "תקן", "תקני", *_HE_REPAIR_VERBS)
+_HE_SCRIPT_VERBS = (HE_IMPERATIVES, *_HE_PRODUCE_VERBS, "תקן", "תקני", *_HE_REPAIR_VERBS)
 # A Latin word written straight after a Hebrew letter ("בJCL") has no word boundary before it.
 _HE_LATIN_SEAM_RE = re.compile(r"(?<=[א-ת])(?=[a-z])")
 
@@ -763,17 +683,6 @@ def _hebrew_coding_words(text: str, prefixes: tuple[str, ...]) -> tuple[bool, bo
     return produce, repair, marker
 
 
-def _wants_a_script(query: str, text: str, hebrew: bool) -> bool:
-    """Whether the message names a script and what it is for as the thing wanted, without a verb of
-    writing. A message identifier or a completion code makes it a report: a lookup."""
-    if not (_SCRIPT_ASKED_RE.search(text) or (hebrew and _HE_SCRIPT_ASKED_RE.search(text))):
-        if not (_SCRIPT_STATED_RE.search(text) or (hebrew and _HE_SCRIPT_STATED_RE.search(text))):
-            return False
-        if _NOT_A_WANT_RE.search(text) or (hebrew and _HE_NOT_A_WANT_RE.search(text)):
-            return False
-    return not (find_message_ids(query) or find_system_codes(query))
-
-
 def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool:
     """True when the message asks to write, fix, review, convert or explain mainframe code. Pure.
     A message naming a message identifier stays a lookup unless it asks to produce code or pastes
@@ -787,7 +696,7 @@ def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool
     if hebrew:
         he_produce, he_repair, marker = _hebrew_coding_words(text, hebrew_prefixes)
         produce, repair = produce or he_produce, repair or he_repair
-    if _wants_a_script(query, text, hebrew):
+    if orders_a_script(query, hebrew):
         return True
     if _PASTED_CODE_RE.search(text) is not None:
         return (produce or repair or _PASTED_ASK_RE.search(text) is not None
@@ -1023,8 +932,9 @@ SYSTEM_PROMPT_SPL_EXTENSION = (
 
 
 # User-message blocks (name, text), the seam ordering and prefix caching build on: "context",
-# "question", one "excerpt" per packed chunk, "tail" (citation instruction), and "excerpts"
-# (the header alone, only when nothing was packed).
+# "question", one "excerpt" per packed chunk, after its "label" when it holds a first place of a
+# request for a script, "tail" (citation instruction), and "excerpts" (the header alone, only when
+# nothing was packed).
 PromptBlock = tuple[str, str]
 
 # stable_cache static block: fully deterministic so it extends the cacheable prefix; the tail
@@ -1126,6 +1036,16 @@ TAIL_EXCERPT_NUMBERS = (
     "numbers do not replace the 'Citations:' section.\n"
 )
 
+# The first places of a request for a script (docs/agent.md#script-places, accepted 2026-12-25), by
+# the kind of place, in their order: the name in the label above the excerpt and in the tail's one
+# line, and that line's sentence. Only for the kinds in the prompt; without one, no byte changes.
+SCRIPT_PLACE_TEXTS: dict[ScriptPlace, tuple[str, str]] = {
+    "guidance": ("the site's own guidance",
+                 "Follow the guidance for how a script is written, and for nothing else."),
+    "shelf": ("an approved script of the site",
+              "Keep the structure of the approved script and change only what this request needs."),
+    "example": ("an example from a manual", "Use the manual example for syntax only."),
+}
 # Tail worked example: synthetic, deliberately not corpus-derived.
 TAIL_EXAMPLE_CITE = (
     "SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17"
@@ -1205,10 +1125,33 @@ def _excerpt_header(index: int, hit: SearchHit) -> str:
     )
 
 
+def _place_label(index: int, hit: SearchHit) -> str:
+    """The code-written line above the frame of an excerpt in a first place, "" for any other. It
+    stands outside the frame, which no document text can close (`prompt_frames`)."""
+    kind = hit.placed_as()
+    return f"Excerpt {index} is {SCRIPT_PLACE_TEXTS[kind][0]}:" if kind else ""
+
+
+def _places_line(hits: Iterable[SearchHit]) -> str:
+    """The tail's line on the first places among `hits`, "" without one."""
+    held = {hit.placed_as() for hit in hits}
+    present = [texts for kind, texts in SCRIPT_PLACE_TEXTS.items() if kind in held]
+    if not present:
+        return ""
+    return (f"Excerpts labelled above their frames: {', then '.join(name for name, _ in present)}. "
+            f"{' '.join(sentence for _, sentence in present)}\n")
+
+
+def _with_label(index: int, hit: SearchHit, framed: str) -> str:
+    label = _place_label(index, hit)
+    return f"{label}\n\n{framed}" if label else framed
+
+
 def _priced_header(index: int, hit: SearchHit) -> str:
-    """Header (neutralised, as the prompt carries it) plus frame delimiters, for pricing:
-    `f"{priced}\\n{body}"` has the framed block's exact length."""
-    return f"{EXCERPT_OPEN}\n{neutralize_frames(_excerpt_header(index, hit))}\n{EXCERPT_CLOSE}"
+    """Header (neutralised, as the prompt carries it) plus frame delimiters and a first place's
+    label, for pricing: `f"{priced}\\n{body}"` has the framed block's exact length."""
+    return _with_label(
+        index, hit, f"{EXCERPT_OPEN}\n{neutralize_frames(_excerpt_header(index, hit))}\n{EXCERPT_CLOSE}")
 
 
 def _shipped_excerpt(index: int, hit: SearchHit, body: str) -> str:
@@ -1217,7 +1160,7 @@ def _shipped_excerpt(index: int, hit: SearchHit, body: str) -> str:
     on it, so a rewrite never grows an excerpt past its cut; for text holding no delimiter it is
     `f"{_priced_header(index, hit)}\\n{body}"`."""
     joined = neutralize_frames(f"{_excerpt_header(index, hit)}\n{body}")
-    return f"{EXCERPT_OPEN}\n{joined}\n{EXCERPT_CLOSE}"
+    return _with_label(index, hit, f"{EXCERPT_OPEN}\n{joined}\n{EXCERPT_CLOSE}")
 
 
 def priced_excerpt_tokens(hit: SearchHit) -> int:
@@ -1668,15 +1611,19 @@ def _plan_packed_excerpts(
     for i, hit in order:
         text = hit.text.strip()
         spans = _hit_spans(hit, text)
+        # A script in a first place is whole or not in the prompt.
+        whole = hit.placed_as() == "shelf"
         cap: int | None = None
-        if hit.chunk_type not in ("syntax", "message", "table"):
+        if whole:
+            pass
+        elif hit.chunk_type not in ("syntax", "message", "table"):
             if max_chunk_chars_narrative is not None and len(text) > max_chunk_chars_narrative:
                 cap = max_chunk_chars_narrative
             elif complexity == "complex" and estimate_tokens(text) > narrative_token_cap:
                 cap = int(narrative_token_cap * _APPROX_CHARS_PER_TOKEN)
         elif len(text) > max_chunk_chars:
             cap = max_chunk_chars
-        start, end, required_end = 0, len(text), 0
+        start, end, required_end = 0, len(text), len(text) if whole else 0
         if cap is not None:
             selected = _fitted_range(text, spans, cap, requested, i, hit)
             if selected is None:
@@ -1693,6 +1640,9 @@ def _plan_packed_excerpts(
         ):
             # A window chunk is never cut to fit, and none farther is tried.
             break
+        if whole and (total_tokens + chunk_tokens > budget_tokens
+                      or (window_tokens is not None and total_window + chunk_window > window_tokens)):
+            continue
         if total_tokens + chunk_tokens > budget_tokens and packed:
             rem_tokens = budget_tokens - total_tokens
             # Leave room for the header, or the packed sum exceeds the budget by its size.
@@ -1903,7 +1853,7 @@ def order_prompt_blocks(
     if policy == "retrieval":
         ordered = framed
     elif policy == "stable_cache":
-        head = [block for block in framed if block[0] in ("context", "excerpts", "excerpt")]
+        head = [block for block in framed if block[0] in ("context", "excerpts", "label", "excerpt")]
         question = next(text for name, text in framed if name == "question")
         tail = next(text for name, text in framed if name == "tail")
         ordered = [
@@ -1936,14 +1886,16 @@ def _assemble_blocks(
     if context_entries:
         blocks.append(("context", "\n\n".join(context_entries)))
     blocks.append(("question", question_text))
-    rendered = [p.render() for p in packed]
-    if rendered:
-        header, body = rendered[0]
-        blocks.append(("excerpt", f"{EXCERPTS_HEADER}\n{header}\n{body}"))
-        blocks.extend(("excerpt", f"{header}\n{body}") for header, body in rendered[1:])
-    else:
-        blocks.append(("excerpts", f"{EXCERPTS_HEADER}\n"))
-    blocks.append(("tail", tail_part))
+    lead = f"{EXCERPTS_HEADER}\n"
+    for excerpt in packed:
+        if label := _place_label(excerpt.index, excerpt.hit):
+            blocks.append(("label", label))
+        header, body = excerpt.render()
+        blocks.append(("excerpt", f"{lead}{header}\n{body}"))
+        lead = ""
+    if not packed:
+        blocks.append(("excerpts", lead))
+    blocks.append(("tail", _places_line(p.hit for p in packed) + tail_part))
     return blocks
 
 
@@ -2391,6 +2343,8 @@ def _build_prompt(
         instructions = STABLE_CACHE_INSTRUCTIONS
     if settings is not None and hits and settings.answer_excerpt_numbers_enabled:
         tail_part = TAIL_EXCERPT_NUMBERS + tail_part
+    # Priced with the line for every place offered; the prompt names those that are left in it.
+    priced_tail = _places_line(hits) + tail_part
 
     if compacted is not None and settings is not None:
         thinking = (
@@ -2400,7 +2354,7 @@ def _build_prompt(
         )
         entry, summary_cut, antecedent = _fit_compacted(
             compacted, whole_turn, hits,
-            [system_content, "\n\n".join([*parts, tail_part]), instructions],
+            [system_content, "\n\n".join([*parts, priced_tail]), instructions],
             settings.llm_max_model_len - settings.llm_reserved_output_tokens - thinking
             - settings.llm_token_safety_margin - image_tokens,
         )
@@ -2525,7 +2479,7 @@ def _build_prompt(
 
         # Planning is estimator-only (no RPC): the body budget after the fixed preamble.
         fixed_tokens = estimate_tokens(
-            system_content + "\n" + "\n".join(parts) + "\n" + tail_part
+            system_content + "\n" + "\n".join(parts) + "\n" + priced_tail
         ) + sum(estimate_tokens(m.content) for m in antecedent) + message_drift + image_tokens
         if longer is not None:
             # A longer last turn takes up to half of what the excerpts had beside its short form.
@@ -2659,7 +2613,9 @@ def _build_prompt(
                 if hit.chunk_type in ("syntax", "message", "table")
                 else min(max_chunk_chars, narrative_cap)
             )
-            selected = _fitted_range(text, spans, chunk_cap, requested, i, hit)
+            whole = hit.placed_as() == "shelf"
+            selected = ((0, len(text), len(text)) if whole
+                        else _fitted_range(text, spans, chunk_cap, requested, i, hit))
             if selected is None:
                 continue
             start, end, required_end = selected
@@ -2667,6 +2623,8 @@ def _build_prompt(
             header = _priced_header(i, hit)
             # The framed block less its newline before the body, plus the separator.
             chunk_len = len(_shipped_excerpt(i, hit, excerpt.body)) - 1 + (2 if is_chat else 1)
+            if whole and total_chars + chunk_len > max_context_chars:
+                continue
             if total_chars + chunk_len > max_context_chars and (is_chat or packed):
                 # Leave room for the header (label + source metadata) and the separator.
                 remaining = max_context_chars - total_chars - len(header) - (2 if is_chat else 1)

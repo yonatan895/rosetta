@@ -1070,16 +1070,21 @@ def _module(tmp_path, *argv):
     """Under -m the module is __main__: a refusal raised by code that imported a second copy
     of it must still reach the handlers."""
     import os
+    import socket
     import subprocess
     import sys
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("QDRANT_", "INGEST_"))}
-    env.update(PYTHONPATH=str(root / "src"), QDRANT_URL="http://127.0.0.1:9", QDRANT_COLLECTION=ALIAS)
-    return subprocess.run([sys.executable, "-m", "rosetta.ingest.generations", *argv], cwd=tmp_path,
-                          env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
-                          check=False)
+    # An address that never answers: the client asks for the server's version in a thread, and what that
+    # thread prints about a refused connection can meet the end of the process.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        env.update(PYTHONPATH=str(root / "src"), QDRANT_COLLECTION=ALIAS,
+                   QDRANT_URL=f"http://127.0.0.1:{silent.getsockname()[1]}")
+        return subprocess.run([sys.executable, "-m", "rosetta.ingest.generations", *argv], cwd=tmp_path,
+                              env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+                              check=False)
 
 
 @pytest.mark.parametrize(("argv", "code"), [
@@ -1102,8 +1107,9 @@ def test_the_module_run_with_dash_m_reports_each_refusal_with_its_own_code_and_e
         full[1:1] = ["--progress", str(path)]
     result = _module(tmp_path, *full)
     assert result.returncode == gen.EXIT_REFUSED, result.stderr
-    # The refusal is the last line; a runner may print library warnings before it.
-    assert result.stderr.strip().splitlines()[-1].startswith(f"FAIL: {code}:"), result.stderr
+    # One refusal; a library may print warnings before or after it.
+    refusals = [line for line in result.stderr.splitlines() if line.startswith("FAIL: ")]
+    assert len(refusals) == 1 and refusals[0].startswith(f"FAIL: {code}:"), result.stderr
     assert "E_QDRANT_UNREADABLE" not in result.stderr
 
 

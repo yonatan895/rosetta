@@ -351,8 +351,8 @@ def test_a_turn_that_orders_no_program_is_as_without_programs(chat, tools, monke
 @pytest.mark.parametrize("message", ORDERS)
 def test_where_no_programs_are_written_an_order_is_a_question_like_any_other(tools, gateway, monkeypatch, tmp_path, message):  # noqa: F811
     turns = []
-    for jobs in (True, False):
-        site = Site(monkeypatch, tmp_path, jobs=jobs)
+    for runs in (("SYSA", "SYSB"), ()):
+        site = Site(monkeypatch, tmp_path, runs)
         response, prompts = _post_as(tools, ["builders"], _chat_payload(message))
         turns.append((_shown(response, True)[0], prompts))
         assert site.sent == []
