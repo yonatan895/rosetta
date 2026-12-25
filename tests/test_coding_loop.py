@@ -43,6 +43,7 @@ from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import Loop
 from rosetta.coding_loop.marks import DataSetMarks, SpoolMarks
+from rosetta.coding_loop.run_ids import is_run_data_set, is_run_job, new_run
 from rosetta.coding_loop.runs import RunJobs, Trial
 from rosetta.coding_loop.store import (
     Delete,
@@ -1802,6 +1803,21 @@ def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
         told = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}  # a docstring
         words = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in told]
         assert not [word for word in words if named.search(word)], path.name
+
+
+def test_the_data_sets_and_the_job_of_a_run_are_known_by_their_names(tmp_path, zos):
+    """The tools that read z/OS for a model refuse them, because a test that is held back stands there."""
+    system = World(tmp_path, zos).runs().system
+    for prefix in ("D", "DE", "DEM", "DEMO"):
+        run_id = new_run().id
+        job = replace(system, job_prefix=prefix).job_name(run_id)
+        assert is_run_job(job, prefix) and is_run_job(job.lower(), prefix)
+        assert not is_run_job(f"{job}X", prefix) and not is_run_job(prefix + "PAYROLL"[len(prefix) - 1:], prefix)
+        for name in (run_id, f"{run_id}.IN", f"{run_id}.EXEC(SUM)", "J00R0000.IN"):  # the last one is of the loop
+            assert is_run_data_set(f"'{PREFIX}.{name}'", PREFIX) and not is_run_data_set(f"{PREFIX}X.{name}", PREFIX)
+    assert not is_run_data_set(OTHERS, PREFIX) and not is_run_data_set(f"{PREFIX}.PAYROLL.IN", PREFIX)
+    assert not is_run_data_set(f"{PREFIX.replace('.', 'X')}.J00R0000.IN", PREFIX)
+    assert not is_run_job("DEMA0000", "DEM")  # an assembly's
 
 
 def test_a_system_that_cannot_be_reached_any_more_is_not_told_as_a_run_without_an_end(tmp_path, zos):
