@@ -2434,7 +2434,7 @@ acknowledgements, or put peers on one worker, to pass. Steps 6 to 9 need the sit
 |---|---|---|
 | 1 Placement | `kubectl get pods -o wide -l app.kubernetes.io/name=qdrant` and `kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname`; write down peer, pod, worker and storage | Three workers, each in its own named failure domain (hypervisor, rack, storage array); different host names alone do not show that |
 | 2 Storage | Capacity and use of data and snapshots for each peer | Its own RWO block storage, not NFS, with room for one more generation |
-| 3 Copies | `scripts/verify_placement.py --production` with `QDRANT_URL` and the three `--peer-url`, for the live alias and for each pair before it goes live | Exit code 0 and a healthy verdict: 6 shards, 3 copies, 2 acknowledgements |
+| 3 Copies | `scripts/verify_placement.py --production` with `QDRANT_URL` and the three `--peer-url`, for the live alias and for each pair before it goes live | Exit code 0 and `VERDICT: healthy`, with 6 shards, 3 copies and 2 acknowledgements |
 | 4 Generations | Ingest into an empty alias, repeat it, restart its Job; then change one document and ingest again | The repeat and the restart change nothing; the update publishes a new generation and keeps the old; all peers have the same counts |
 | 5 Exact data | Compare ids, payloads and vectors of all peers; run the retrieval check through the alias | No difference, and retrieval within the accepted baseline |
 | 6 Writes | Write marked points with `wait=true`, also while one peer is stopped | Every acknowledged point is on all three peers later |
@@ -6716,14 +6716,8 @@ Tests: `tests/test_adfs_claims_check.py` (a fake TLS AD FS, canary leak assertio
 <a id="workspace-isolation-proof"></a>
 ## Workspace isolation proof (bastion, ADR-0009 §2)
 
-`scripts/devkit/isolation_proof.py` proves the F9 isolation of the production and CI
-namespaces. It is standard library only, runs on the bastion as the operator (namespace
-admin in both namespaces) and reaches the cluster only through `oc` (`--kubectl` picks
-another client). Roles, ServiceAccounts, allowed Secrets and egress classes come from
-`deploy/workspace/contract.json`; site values come from a parameter file (`KEY=VALUE`
-lines, `--param` overrides): the two templates' parameters plus the runner configuration's
-`PULL_SECRET` and `REGISTRY_PATH`, and `RUNNER_TOKEN_SECRET`. Probe pods run
-`DEVKIT_REPOSITORY@DEVKIT_DIGEST`.
+This check shows that the production and CI namespaces of the [downstream fork](adr/0009-gap-fork.md) are kept apart: which rights each workspace account has in both, and what the pods of each role can reach. Run it before the workspaces are used, and after a change of the workspace templates, the runner configuration or
+the network.
 
 ```sh
 python3 -I scripts/devkit/isolation_proof.py \
@@ -6732,109 +6726,17 @@ python3 -I scripts/devkit/isolation_proof.py \
   --probe --output <record.json>
 ```
 
-The JSON record goes with the dated `gap/records/` entry for the proof.
+- *You need* the rights of a namespace administrator in both namespaces, NetworkPolicies and ConfigMaps included, and room for three pods in the production namespace's quota.
+- *The parameter file* has lines `KEY=VALUE`: the parameters of the two templates, `PULL_SECRET` and `REGISTRY_PATH` of the runner configuration, and `RUNNER_TOKEN_SECRET`. `--param KEY=VALUE` replaces one.
+- *Run one at a time.* It starts small pods with the dev kit image and removes them. After a kill the next run removes what was left.
+- *Keep the record* in `gap/records/`, beside the entry for the proof. It holds rights, names and results, never a Secret's value.
 
-It records:
+**Result.** Exit code 0: proven. 1: a violation. 2: a wrong call, a cluster that did not answer, something inconclusive, or a run without `--probe`, whose `static-only` is never the full proof. What the record may name:
+- *A right outside the baseline.* The account has more than the cluster gives every account: take the right away. When the site gives it to everybody, the baseline in the script needs a reviewed change.
+- *A key of the runner configuration.* Only listed keys and values may stand there, so that a job cannot change its pod.
+- *An egress rule* that is empty, open to the world, or covers the cluster's own networks. `unchecked` means that these networks could not be read: name them with `--cluster-network CIDR`.
+- *A target that a role reached.* `prod_listener` is a pod that the proof opens to everybody: when a role reaches it, the role's own egress rules are too wide. `prod_qdrant` and `prod_agent` are blocked also by their own ingress rules.
+- *A target that was not tried,* because its range is wider than one address: `--probe-host CLASS=HOST`.
 
-- each F9 ServiceAccount's `can-i --list` in both namespaces against a fixed, versioned
-  baseline in the script (`BASELINE_VERSION`: the Kubernetes and OpenShift self-review,
-  discovery and default `system:authenticated` rules, and the `get` on the four OIDC
-  issuer discovery URLs that `system:service-account-issuer-discovery` grants every
-  ServiceAccount). Any other rule is a violation,
-  whichever binding or group granted it; a site whose defaults differ fails closed until
-  a reviewed PR changes the baseline;
-- a negative matrix asked outright of each F9 ServiceAccount in both namespaces: secret
-  read and write, configmap writes, pod create, patch, update, delete, exec, attach,
-  port-forward, proxy and ephemeral containers, service proxy, workload creates
-  (deployments, statefulsets, jobs, cronjobs, replica and daemon sets, replication
-  controllers, DeploymentConfigs), NetworkPolicy writes, `runners.apps.gitlab.com`, token
-  requests, impersonation, and Role and RoleBinding writes. The operator's own
-  `get secrets` is the positive control;
-- every pod's class, and the workspace and manager pods' Secret references, mounted and
-  image-pull checked separately: an injected `<serviceaccount>-dockercfg-<suffix>` only as
-  the pod's own pull Secret, and GitLab Runner's own labels and per-job pull Secrets
-  (`runner-<token>-project-<id>-concurrent-<n>...`, same prefix as the pod, image pull
-  only) on runner job pods only; the manager label selector must match no workspace pod
-  and no runner `pod_labels`;
-- the runner configuration against an allow-list: every key of the file, of each
-  `[[runners]]` entry and of `[runners.kubernetes]` (with `pod_security_context`) must be
-  listed and hold an allowed value, so `pod_spec` patches, annotations, node
-  selectors, `*_overwrite_*` and any unknown key are refused. `volumes` may hold only the
-  read-only claim `mfr-runner-inputs` of the contract, and `environment` only its three
-  Qdrant paths;
-- the egress policies: in the CI namespace exactly the contract's policies, each equal to
-  its rendered form, and nothing else; in the production namespace every policy that
-  selects the bastion (its contract labels or a live bastion pod's) must be one of its
-  contract policies;
-- on every egress rule that selects a workspace or manager pod: no empty `to`, no
-  `0.0.0.0/0` or `::/0`, no empty `namespaceSelector`, and no ipBlock over the pod or
-  Service network. The networks come from `network.config.openshift.io/cluster`; when the
-  operator cannot read it, pass them with `--cluster-network CIDR`, or the check stays
-  `unchecked` and the result inconclusive;
-- the agent ingress policies;
-- with `--probe`, TCP and DNS outcomes from probe pods carrying the labels of a live pod
-  of each role (for runner jobs without a live job: the role label, the runner
-  configuration's `pod_labels` and GitLab Runner's default labels), minus the keys a
-  workload controller owns (`pod-template-hash`, `controller-revision-hash`,
-  `statefulset.kubernetes.io/pod-name`, `apps.kubernetes.io/pod-index`, `job-name`,
-  `controller-uid`, `batch.kubernetes.io/*`). Each probe pod's controller reference
-  (`blockOwnerDeletion: false`) is the run's `mfr-proof-owner-<run>` ConfigMap in its
-  namespace, so no ReplicaSet, StatefulSet or Job adopts it and then deletes it or the
-  real pod; the operator therefore needs configmap create and delete in both namespaces.
-  The run is marked by an annotation, never a label on these pods.
-
-  A blocked result counts only for a target the **control** reached: a pod in the production
-  namespace, labelled `app: ingest` as the release's own ingest pods, so the release's default
-  [Qdrant policy](#qdrant-networkpolicy) admits it. A block says different things by target:
-  - **Qdrant and the agent** (`prod_qdrant`, `prod_agent`): the target answers in production and the
-    role cannot reach it. It does not say which side refused, because the release's ingress
-    policies refuse a CI pod too, and Qdrant's also the bastion.
-  - **The listener** (`prod_listener`): the role's own egress policies hold without that help. It is
-    a pod the run starts in the production namespace, which accepts and closes connections on the Qdrant and
-    agent ports, with a NetworkPolicy of its own that opens it, and no other pod, to every
-    source. So no ingress policy, the site's included, can explain a block there. An
-    egress rule that names only the Qdrant or agent pods does not show at the listener; the static
-    egress check refuses it.
-  - **The other classes**: the address answers from production, so the block is the role's egress.
-
-  The operator needs NetworkPolicy create and delete in the production namespace, and its quota
-  room for three probe pods. A DNS probe that comes back
-  `unresolved` is looked up once more after `DNS_RETRY_DELAY_S` (2 s) and the result is
-  marked `retried`; no other outcome is retried. A CIDR wider than one
-  address is not probed; give such a class a `--probe-host CLASS=HOST`.
-
-The record holds verbs, resources, object names and outcomes, never a Secret value, token
-or env value.
-
-Exit 0 means proven, 1 a violation, 2 a usage or environment error, an inconclusive
-result, or a run without `--probe` (verdict `static-only`, never the full proof). Run one
-proof at a time: each run first deletes probe objects (`mfr-proof-*` pods and
-NetworkPolicies and `mfr-proof-owner-*` ConfigMaps with the annotation `isolation-proof.mainframe-rag.io/run`)
-that an earlier run left, and removes its own on every exit, SIGTERM and SIGHUP included;
-only a SIGKILL leaves them for the next run, and deleting a leftover owner ConfigMap also
-garbage-collects its probe pods and the listener's policy.
-Tests: `tests/test_isolation_proof.py` (a stub `oc`, canary leak assertions).
-
-**Kind lane** (`kind-workspace-isolation`, [workflow](../.github/workflows/workspace-isolation.yml),
-`scripts/ci/workspace_isolation_kind.sh`, task `local:workspace:isolation-kind`). It runs
-the proof with `--probe` against real NetworkPolicies: Kind's default CNI (kindnetd, pinned
-kind v0.32.0) enforces them. The lane renders both templates with the pinned `oc process
---local` and applies them, with stand-ins for what the site provides: a real Qdrant with the
-vendored chart's labels and an agent HTTP stand-in, behind copies of the chart's default agent and
-Qdrant ingress policies (`tests/test_helm_chart_contracts.py` holds them to the chart), registry, GitLab and
-LiteLLM listeners at their own /32 addresses outside the cluster, CoreDNS moved to an
-`openshift-dns` namespace behind the kube-dns Service, a runner-manager pod and a runner
-job pod named and labelled as GitLab Runner makes them. The
-UBI Python base from `images.txt` stands in for the dev kit image. The proof must report
-`proven`; with `mfr-dev-egress` deleted, and with an extra CI allow policy to the production
-namespace on 6333, it must fail on both the static policy check and the live probe (at the listener); restored, it must
-report `proven` again. It runs on pull requests that change the proof, the templates, the
-contract or the lane, nightly on main, and on dispatch.
-A green lane does not prove what only the site can:
-- OVN-Kubernetes semantics (post-DNAT matching, cross-node paths, a shared VIP for GitLab
-  and the registry);
-- OpenShift DNS (the 5353 path) and `restricted-v2` admission;
-- the real GitLab Runner Operator, its manager labels, and TLS to the real endpoints.
-
-A stand-in that is down answers "refused", which counts as a reach. Those are proven only
-by the recorded site run of `isolation_proof.py --probe` (ADR-0009 §2).
+**The Kind lane** `kind-workspace-isolation` runs the same proof against stand-ins for pull requests that change it, and nightly. It cannot show how the site's network treats translated addresses, paths between nodes, or one address for GitLab and the registry, nor OpenShift's DNS and pod admission, nor the real GitLab Runner and TLS. Only a
+recorded run at the site shows those.
