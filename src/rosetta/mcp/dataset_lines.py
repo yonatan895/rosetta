@@ -355,7 +355,7 @@ def dataset_lines(
             raise bridge._InvalidParamsError("no lines are asked for")
         if not all(can_occur(text, config.text_page) for text in wanted.find):
             return bridge._tool_error(NOT_IN_CODE_PAGE, bridge.NOT_IN_CODE_PAGE_MESSAGE)
-        _, refused = bridge.entry_for_read(config, directory if directory is not None else backend, dsn)
+        _, refused = bridge.entry_for_read(config, directory if directory is not None else backend, dsn, member)
         if refused is not None:
             return refused
         body_room, _, _ = bridge._spool_budget(config.max_bytes)

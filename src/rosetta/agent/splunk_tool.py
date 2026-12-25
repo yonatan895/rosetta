@@ -641,6 +641,10 @@ def _template(name: object, offers: Sequence[SplunkOffer]) -> SmfOffer | SiteOff
     return next((o for o in offers if isinstance(o, (SmfOffer, SiteOffer)) and o.name == name), None)
 
 
+def is_template(name: object, offers: Sequence[SplunkOffer]) -> bool:
+    return _template(name, offers) is not None
+
+
 def validated_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> str | None:
     """The canonical target of a permitted call (template, then its parameters in the template's
     order, then days; a site template's in `_site_target`'s order), or None: unknown template,

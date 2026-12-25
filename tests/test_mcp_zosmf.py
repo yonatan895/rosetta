@@ -176,6 +176,8 @@ class _Ftp(FakeFTP):
 
 
 GONE = "not_readable: the target was not found, or the z/OS user may not read it"
+IS_LIBRARY = "is_library: the data set is a library; name one member of it"
+NOT_LISTED = "not_on_spool: JES lists no such job for the z/OS user"
 OFFLINE = "not_online: z/OS data set is not confirmed on disk"
 # case -> the call, and words the answer has on both connections
 CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
@@ -195,7 +197,7 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "read variable records": ({"dataset": "PROD.TEXT.VARY"}, ("SHORT\nWITH BLANKS AT END   \n\nEND",)),
     "read a member": ({"dataset": "PROD.LIB", "member": "$GAMMA"}, ("GAMMA TEXT",)),
     "read a member not there": ({"dataset": "PROD.LIB", "member": "NOPE"}, (GONE,)),
-    "read a library without a member": ({"dataset": "PROD.LIB"}, ()),
+    "read a library without a member": ({"dataset": "PROD.LIB"}, (IS_LIBRARY,)),
     "read a data set not there": ({"dataset": "PROD.NOPE"}, (GONE,)),
     "read a data set not permitted": ({"dataset": "PROD.SECRET"}, (GONE,)),
     "read a migrated data set": ({"dataset": "PROD.MIGRATED"}, (OFFLINE,)),
@@ -220,18 +222,17 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "log": ({"job_id": "JOB00123", "ddname": "JESMSGLG"}, ("MSG LINE 00001", "MSG LINE 00005")),
     "log longer than the window": ({"job_id": "JOB00123", "ddname": "JESYSMSG"}, ("SYS LINE 00001", "SYS LINE 00900")),
     "log by a number not there": ({"job_id": "JOB00123", "spool_id": "99"}, (GONE,)),
-    "log of a job not there": ({"job_id": "JOB09999", "ddname": "JESMSGLG"}, (GONE,)),
+    "log of a job not there": ({"job_id": "JOB09999", "ddname": "JESMSGLG"}, ()),
     "log not permitted": ({"job_id": "JOB00300", "ddname": "JESMSGLG"}, (GONE,)),
 }
 # Every case that reads differently, with words that only its FTP and only its z/OSMF answer has. Written by
 # hand: a new difference fails, and so does one that went.
 DIFFERENT: dict[str, tuple[str, str]] = {
-    # The number z/OSMF gives for it is a guess, so it is no "not found".
-    "read a library without a member": (GONE, "upstream_error: z/OS request failed"),
     # A documented word of z/OSMF; the FTP list has none.
     "job canceled": ("completion as listed: CANCELED", "OUTPUT CANCELED"),
     # FTP refuses the number, z/OSMF answers with an empty list.
     "job not there": ("not_found: ", "No matching jobs."),
+    "log of a job not there": (GONE, NOT_LISTED),
     # Lines end in two bytes over FTP and in one over z/OSMF: more of a text fits, and counts differ.
     "read past the byte limit": ("", "RECORD 00176"),
     "log": ("", ""),
@@ -494,7 +495,7 @@ def test_an_answer_is_taken_only_when_it_proves_itself(wired, capsys, operation:
             assert words == "upstream_error: z/OS request failed", where
             assert "mcp bridge: no usable answer from z/OSMF: " in said or name == "half", where
         elif expected == "absent":
-            assert (absent in words or words == GONE or words.startswith("not_found: ")) and shown not in words, where
+            assert (absent in words or words in (GONE, NOT_LISTED) or words.startswith("not_found: ")) and shown not in words, where
         else:
             assert not words.startswith("upstream_error") and absent not in words, where
             assert (bool(part) and part in words) == (expected == "part"), where

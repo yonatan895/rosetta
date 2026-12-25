@@ -37,6 +37,7 @@ from rosetta.mcp.backend import (
     DatasetRow,
     JobDetail,
     JobListing,
+    JobNotListed,
     JobRecord,
     ListingForm,
     LogonFailed,
@@ -549,7 +550,7 @@ class ZosmfSession:
     def describe_job(self, job_id: str) -> JobDetail:
         rows, _, _ = self._by_number(job_id)
         if not rows:
-            raise SourceNotFound("no such job")
+            raise JobNotListed("no such job")  # each list was whole and every row was read
         job = self._record(rows[0])
         self._names[job.job_id] = (job.name, job.job_id)
         files, cut = self._rows("job files", f"{_job_path(job.name, job.job_id)}/files", JOBS_MAX)

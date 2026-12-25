@@ -1160,3 +1160,20 @@ above with no open point remaining. The maintainer accepted this record on
 - **Rejected:** *the password in every request* (each is a logon that can count); *a switch for unverified certificates*; *trying FTP when z/OSMF fails* (a second logon, and an answer nobody expects);
   *a list of ours for data sets or jobs* (the security product decides alone); *a second copy of the policy* (two would drift apart).
 - **Owners:** `mcp/zosmf_backend.py` (client), `mcp/zosmf_probe.py` (site check), `scripts/airgap/systems_file.py` (choice), `tests/fake_zosmf.py` (stand-in); [deploy](../deploy.md#zosmf) (procedure).
+
+## Amendment (proposed 2026-12-24): a library without a member, and a job that JES does not list
+
+- **Status:** proposed, pending the maintainer. Built; no key.
+- **Why.** One text, "not found, or may not be read", stood for two things that z/OS had told apart. The model then asked for other names, and an
+  investigation ended early.
+- **A library read without a member** is `is_library`, outcome `no_target`, when the entry that the read looks at anyway shows `PO` or `PO-E`. Nothing is
+  opened, no command and no logon is added, and no refused name is counted. Where the bridge does not look at the entry the reply stays as it was.
+- **A job log whose job is not in JES's list** is `not_on_spool`, outcome `not_found`, where the security product decides about jobs and the list was made with the filters confirmed.
+  JES may leave out a job that the user may not see, so the text says what JES lists "for the z/OS user" and no more than "most likely" of the rest.
+- **What stays.** A missing and an unreadable data set are one code, `not_readable`, and so is a job log answered with 550. The bridge's own limits count a job that is not listed as before.
+- **Sentences this amendment changes** (old, then new):
+
+  | Where | Today | Proposed |
+  |---|---|---|
+  | Amendment of 2026-12-22, the reply tells whether a data set exists | the one reply for "absent" and "not permitted" becomes one code, `not_readable` | the same for data sets and for a 550; a job that JES's own list does not hold is `not_on_spool` |
+  | ADR-0003 decision 6 | "`no_target` (no exact target extracted, no call made)" | "`no_target` (no exact target: none extracted and no call made, or a library named without a member and nothing opened)" |

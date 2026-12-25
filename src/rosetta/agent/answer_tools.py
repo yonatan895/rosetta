@@ -89,6 +89,7 @@ from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import (
     SplunkObservation,
     SplunkOffer,
+    is_template,
     tool_line,
 )
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
@@ -693,6 +694,15 @@ def parse_action(content: str, reads_per_step: int = 1) -> Action:
     return _single_read(parsed) or Action("malformed")
 
 
+def as_search(action: Action, splunk_offers: Sequence[SplunkOffer]) -> Action:
+    """The action a planner means that writes the name of an offered Splunk template in the tool's
+    place, with that template's parameters as the arguments: a search with it, still to be checked as
+    one. Every other action as it came. A tool's name is the tool's, offered or not."""
+    if action.tool in SOURCE_TOOLS or not is_template(action.tool, splunk_offers):
+        return action
+    return replace(action, tool=SPLUNK_TEMPLATES, args={"template": action.tool, "parameters": dict(action.args or {})})
+
+
 def validated_target(
     action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
@@ -703,7 +713,9 @@ def validated_target(
     grammar, or the query of a manuals search (ADR-0013 D2: a query and nothing else; the
     loop then applies the user-query screens); a member listing takes one exact library and an
     optional member prefix, as its canonical target `LIB(PFX*)`, and a data set list one pattern
-    whose first qualifier is written out."""
+    whose first qualifier is written out. A template named as the tool is checked as its search
+    (`as_search`)."""
+    action = as_search(action, splunk_offers)
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
@@ -1820,6 +1832,7 @@ async def run_tool_research(
                                               systems.lane(target) if systems is not None and system else ""))
                 if refusal is not None:
                     turned_down.append(refusal)
+                    asked_for = as_search(asked_for, splunk_offers)
                     # A site template named by its short line: its full line is the next prompt's.
                     back = (refusal == "invalid_arguments" and asked_for.tool in offered
                             and SOURCE_TOOLS.get(asked_for.tool or "") == "splunk"

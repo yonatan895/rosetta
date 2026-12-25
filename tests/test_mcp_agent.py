@@ -860,8 +860,11 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
     ("not_readable", "not_found", ("the target was not found, or the z/OS user may not read it; "
                                    "the same name is not tried again for 10 minutes")),
     ("names_held", "denied", "too many names were refused, so no new name is tried; try again in 15 minutes"),
+    ("is_library", "no_target", "this is a library, so one member of it must be named"),
+    ("not_on_spool", "not_found", ("JES lists no job with this number for the z/OS user; its output is most likely no "
+                                   "longer on the spool")),
 ])
-def test_a_name_the_security_product_refused_reaches_the_answer_as_its_fixed_text(code, outcome, message) -> None:
+def test_what_a_bridge_without_lists_says_of_a_name_reaches_the_answer_as_its_fixed_text(code, outcome, message) -> None:
     """From the bridge's error text to the notice: the code alone crosses, never the text behind it."""
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {

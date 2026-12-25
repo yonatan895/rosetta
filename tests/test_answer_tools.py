@@ -2553,6 +2553,35 @@ async def test_any_other_splunk_action_is_refused_before_any_call(tmp_path: Path
     assert smf.fake.queries == []
 
 
+@pytest.mark.parametrize(("named", "catalogue", "expected"), [
+    ("job-steps", ("splunk_search",), ("splunk_search", "job-steps job=PAY01 days=1")),
+    ("cics_abends", ("splunk_search",), "invalid_arguments"),  # its own parameters, by its own rules
+    ("night_ledger", ("splunk_search",), "unknown_tool"),  # no template that this reader is offered
+    ("job-steps", ("dataset_read",), "unknown_tool"),  # the reader may not search
+    ("job_status", ("splunk_search",), "unknown_tool"),  # a tool's name stays the tool's, offered or not
+])
+async def test_a_templates_name_in_the_tools_place_is_that_templates_search(
+        tmp_path: Path, named: str, catalogue: tuple[str, ...], expected: object):
+    """Kills: a second, looser check for this form; a template found where its search is not offered; a
+    site's template that takes the place of a tool of the same name."""
+    offers = (await _Site(tmp_path).start()).offers
+    offers = (*offers, replace(offers[-1], name="job_status"))
+    args = {"job": "PAY01", "days": 1}
+    assert answer_tools.validated_target(_action(named, args), catalogue, offers) == expected
+
+
+async def test_a_template_named_as_a_tool_is_refused_repeated_and_counted_as_its_search_is(tmp_path: Path):
+    smf = await _Smf(tmp_path).start()
+    target, reads = "job-steps job=PAY01 days=1", Reads()
+    named = [json.dumps({"tool": "job-steps", "args": {"job": job, "days": 1}}) for job in ("pay01", "PAY01")]
+    model = ScriptedModel(*named, _splunk_ask("job-steps", job="PAY01", days=1), '{"done": true}')
+    ledger = await _run(model, reads, catalogue=("splunk_search", "dataset_read"), splunk_offers=smf.offers,
+                        settings=_splunk_settings(tool_research_guidance_enabled=True))
+    assert [(call[0], call[1]) for call in reads.calls] == [("splunk_search", target)]
+    assert ledger.refused == ((1, "invalid_arguments"), (3, "repeated_action"))
+    assert f"\n- step 1: {tool_guidance.REFUSAL_TEXTS['splunk_search']}\n" in _prompts(model)[1]
+
+
 def _splunk_settings(**overrides: object) -> Settings:
     """The Splunk search listed past ADR-0017 D6's start-up rule: the paced check recorded and an
     operation deadline above the route timeout."""
@@ -3050,13 +3079,13 @@ def _many_sites(count: int) -> tuple[splunk_tool.SplunkOffer, ...]:
     return splunk_tool.read_listing(listing, count).offers
 
 
-async def test_above_twelve_templates_the_fitting_ones_are_whole_and_a_short_one_brings_its_line_back():
+@pytest.mark.parametrize("ask", [_splunk_ask("feed_040"), '{"tool": "feed_040", "args": {}}'], ids=["search", "name as tool"])
+async def test_above_twelve_templates_the_fitting_ones_are_whole_and_a_short_one_brings_its_line_back(ask: str):
     """Kills: a template hidden from the planner; the fitting one left short because it stands late in the
     operator's order (the question is Hebrew, so only the names it gives can match); a call of a
     short-listed template that ends the loop, costs a search or brings back its near namesake; the
     second wrong call of a template already shown whole going on for ever."""
     offers = _many_sites(50)
-    ask = _splunk_ask("feed_040")
     good = _splunk_ask("feed_040", tran="QX01", earliest="-4h", latest="now")
     reads = Reads()
     model = ScriptedModel(ask, good, ask)
@@ -5451,6 +5480,17 @@ async def test_where_the_security_product_decides_no_guess_is_sent_and_held_name
     guide = tool_guidance.Guidance(_guided(), _CATALOGUE, (_PROG00,))
     section = guide.corrections_section([_gone("A.PARMLIB(PROG00)", "not_readable"), _gone("B.PARMLIB(PROG00)", "names_held")])
     assert section.count("\n") == 2 and "SYSA" not in section
+
+
+@pytest.mark.parametrize("listing", [True, False], ids=["may-list", "read-only"])
+def test_a_library_read_without_a_member_is_told_to_name_one(listing: bool):
+    """The name was right, so no other name is offered for it."""
+    tools = ("dataset_read", "member_list") if listing else ("dataset_read",)
+    guide = tool_guidance.Guidance(_guided(tool_research_tools=",".join(tools)), tools, (_PROG00,))
+    said = "this is a library: name one member of it, as LIBRARY(MEMBER)." + (
+        " member_list shows which members a library holds." if listing else "")
+    assert guide.corrections_section([_gone("SYSB.OTHER.PARMLIB", "is_library")]).split("\n")[1:] == [
+        f"- SYSB.OTHER.PARMLIB: {said}"]
 
 
 _DATA_SETS = {"tool_research_tools": "dataset_read,member_list", "zowe_mcp_security_product_decides": "datasets"}

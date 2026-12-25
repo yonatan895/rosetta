@@ -45,6 +45,11 @@ class SourceNotFound(ZosBackendError):
     name_refused = True
 
 
+class JobNotListed(SourceNotFound):
+    """JES gave its list of jobs, made with the filters that were asked for, and no job of this number
+    is in it. A refusal (550) is the plain ``SourceNotFound``."""
+
+
 class LogonFailed(ZosBackendError):
     """Backend authentication failed (never retried; trips the logon-failure breaker)."""
 
