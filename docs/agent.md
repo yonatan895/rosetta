@@ -11,8 +11,8 @@ This section lists the routes of `agent/app.py` with their fields. Every `/v1` r
 same in its logs and its response; a chat has it as `chatcmpl-<request_id>`. The agent has no login. Its port, 8080, is reachable only
 inside the cluster ([NetworkPolicy](deploy.md#agent-networkpolicy)), and no Route leads to it.
 
-- `POST /v1/search` — `query`, `product?`, `version?`, `limit` (default 8, 1 to 100) → `request_id`, `query_kind`, `hits`. No LLM
-  involved. `reference` of a hit is an address for `/v1/evidence`, or `null` where no exact read can be promised. The header
+- `POST /v1/search` — `query`, `product?`, `version?`, `limit` (default 8, 1 to 100) → `request_id`, `query_kind`, `hits`.
+  No LLM involved. `reference` of a hit is an address for `/v1/evidence`, or `null` where no exact read can be promised. The header
   `Server-Timing` has the time of each stage.
 - `GET /v1/evidence/{reference}?max_bytes&product&version` — the stored text of one passage, whole or refused, never a part
   ([contract](evidence-contract.md#stored-payload-profile)). It also reads an older index that is still kept.
@@ -828,8 +828,9 @@ So more rounds need more budget. Set the keys in one deploy: `ROUTE_TIMEOUT_S`, 
 ## 8. Log and trace contract
 
 This section says what the logs may hold and which lines other programs read. Spans and metrics are in the
-[metric contract](metric-contract.md). A log line is one JSON object (`logs.py`), also for uvicorn's own lines, and has
-`request_id` and `action`.
+[metric contract](metric-contract.md). A log line is one JSON object (`logs.py`), and one about a request has `request_id` and
+`action`. The feedback service and both MCP servers over HTTP (`python -m rosetta.mcp`, `python -m rosetta.mcp.knowledge`) log the same
+way. Over stdio an MCP server writes no log to stdout, which carries its frames. The first lines of a start are plain text.
 
 **Never in a log or a span:** the text of a question, prompt, excerpt or answer, headers, secrets, messages of exceptions, and on spans
 names of documents. An error is logged by its class name, an unhandled one also with file, function and line of each frame, because the
@@ -846,8 +847,8 @@ message of an exception can hold a question, an address or text of another servi
 | `turn_calls` | the [turn record](#turn-record) |
 | `settings_away_from_default` | once at the start: every setting that is not at its default. Numbers and closed words with their value, texts, addresses and secrets only by name |
 
-An access line (`uvicorn.access`) has method, path and status. A chat stream that failed after its beginning stands there with 200: look at
-the line of the request.
+An access line (`uvicorn.access`) has method, path and status. The path includes what follows the `?`, so no route takes a question there.
+A chat stream that failed after its beginning has status 200 in it: look at the line of the request.
 
 <a id="settings-digest"></a>
 **Settings digest.** 12 hex digits that name the configuration an answer came from: equal digests mean equal settings. It is in the start
