@@ -153,377 +153,166 @@ WantedBy=timers.target
 
 ## 2. Environment precedence
 
-`common.sh` is sourced by every air-gap script and implements one rule:
-**explicit non-empty environment wins over the env file.** It snapshots all
-documented operator keys (`OPERATOR_ENV_KEYS`) before it reads the file, then
-restores the snapshot over whatever the file set; empty stays unset
-(matching the `${VAR:-default}` idiom everywhere). `SETTINGS_PRESET` comes last: it fills
-only what both leave unset ([settings preset](#settings-preset)).
+This section tells where a setting takes its value from, how to write and check the settings file, and what the keys
+for times, limits and answer length do.
 
-<a id="settings-file"></a>**The settings file is data.** `airgap.env` (or the file `AIRGAP_ENV` names) holds one `KEY=value` on a
-line, comments and blank lines. Nothing in it is run. One reader (`scripts/airgap/env_file.py`) serves every stage. A line
-that is something else stops every stage before anything runs: the message names each such line and its key, says what
-to change, and never shows a value.
+**The first of these that has a value wins:**
+
+1. the shell: `export KEY=value`, or `KEY=value` after a task name;
+2. the settings file: the one that `AIRGAP_ENV` names, else `airgap.env` in the workspace;
+3. the [preset](#settings-preset) that `SETTINGS_PRESET` names;
+4. the shipped default.
+
+An empty value counts as not set. `airgap.env.example` lists every key with its default. A relative `AIRGAP_ENV`
+starts at the workspace, and a file that cannot be read stops the command.
+
+<a id="settings-file"></a>
+### The settings file
+
+The file holds one `KEY=value` on a line, comments and blank lines. It is read as data: nothing in it runs, and
+`$NAME`, `~` or a command in it is not replaced. A line that is something else stops every command, and the message
+says how to write it.
 
 | Write | For |
 |---|---|
-| `KEY=value`, also `export KEY=value` | a value without blanks, quotes, `$`, `\`, `~` at the start of a path, or any of `; & \| < > ( )` |
-| `KEY='value'` | everything else. Between single quotes each character is itself, line ends too (`QDRANT_PEER_URLS`) |
-| `KEY="value"` | the same, but `\$`, `\"`, `\\` and an escaped backquote stand for the character, and a backslash at a line's end joins the next line |
+| `KEY=value` or `export KEY=value` | a value without blanks, quotes, `$`, `\`, `~` at the start, or any of `; & \| < > ( )` |
+| `KEY='value'` | everything else, such as `'DOMAIN\group'`; it may hold line ends (`QDRANT_PEER_URLS`) |
+| `KEY="value"` | the same; `\$`, `\"`, `\\` and an escaped backquote stand for the character |
 
-A `#` after a blank starts a comment; inside a value (`http://host/#x`) it is part of it. Windows line ends and a byte order mark
-are accepted and dropped. Apart from those, an accepted value is exactly what `sh` would have given.
+A `#` after a blank starts a comment. Switches take `true` or `false`. Never write a password or key into the file: it
+names the Secrets that hold them.
 
-What worked while `sh` ran the file and is now refused, with the change to make:
+<a id="settings-folder"></a>
+### Settings in git
 
-| Was | Write |
+You may keep the settings of a namespace in your own GitLab project, in the folder `gap/config/<namespace>/`:
+`airgap.env`, the `models*.yaml`, `limits*.yaml`, `site-map*.yaml` and `systems*.yaml` files it names, and `release`,
+a file with one line, the release commit (`sha:` in `MANIFEST.txt`). Run the commands from the release's workspace
+with `AIRGAP_ENV` set to the file in a separate checkout.
+
+- If the commit in `release` is not that of the release, validate, load, deploy and ingest stop with
+  `E_SETTINGS_RELEASE`. Without the file nothing is compared.
+- `KC`, `SKOPEO_ARGS`, `SNEAKERNET_TRUSTED_PUB`, `SNEAKERNET_GAP_TRUSTED_PUB`, `AIRGAP_BUNDLE_DIR` and `AIRGAP_ENV`
+  are refused in a file that git tracks. Set them in the shell: whoever may change the settings must not choose which
+  programs or signatures count.
+- Give the full path for any other file in that project; a relative path starts at the workspace.
+- git ignores `*.env` here: add `gap/config/.gitignore` with the line `!*.env`.
+- **Who can merge decides what is deployed.** Under **Settings > Repository > Protected branches** allow Maintainers
+  to merge and nobody to push. `.gitlab/CODEOWNERS` asks for an approval only if that page has a "Code owner approval"
+  switch.
+
+### Check the settings
+
+| Command | What it does |
 |---|---|
-| `A=$B/x`, `$(command)`, `$((60 * 60))` | the result itself, or `export` it in the shell before the command |
-| `A=DOMAIN\group` (`sh` dropped the backslash) | `A='DOMAIN\group'` |
-| `A=~/key.pub` | the full path |
-| `A=x; B=y`, `A=x;` | one setting on a line, no `;` |
-| `readonly A=x`, `set -a`, `. other.env`, a function or a command | `A=x`; copy the other file's lines; take the rest out |
+| `sh scripts/tools/run-task.sh airgap:config -- show` | prints every key with its value and where it comes from: `[default]`, `[set (file)]`, `[set (env)]`. Passwords are hidden |
+| `sh scripts/tools/run-task.sh airgap:config -- check` | names unknown keys, wrong values and keys that contradict each other; exits nonzero for an error |
+| `sh scripts/tools/run-task.sh airgap:validate` | the same and the cluster; see [what it checks](#what-validate-and-smoke-tell-you) |
+| `sh scripts/tools/run-task.sh airgap:dryrun` | renders everything with example values, without a cluster |
 
-<a id="settings-folder"></a>**Settings in git.** A namespace's settings can live in the site's own GitLab project, one folder each:
-`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml`, `site-map*.yaml` and `systems*.yaml` files it names (they are read beside it), and
-`release`, a file with one line: the release commit (the `sha:` line of `MANIFEST.txt`; `#` comments are allowed). Run the
-commands from the release's workspace, with `AIRGAP_ENV` naming the file in a separate checkout of that project. Nobody has to
-use this: an `airgap.env` in the workspace works as before.
+To render your own values without changing anything:
+`ROUTE_DESTINATION_CA_FILE=charts/rosetta/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`.
 
-- **The release line is compared** with the verified `MANIFEST.txt` by validate, load, deploy and ingest. Another
-  commit stops them before any change (`E_SETTINGS_RELEASE`). Without a file `release` nothing is compared.
-- **A file that git tracks names no program and no trust key.** `KC`, `SKOPEO_ARGS`, `SNEAKERNET_TRUSTED_PUB`,
-  `SNEAKERNET_GAP_TRUSTED_PUB`, `AIRGAP_BUNDLE_DIR` and `AIRGAP_ENV` are refused there: `export` them in the shell, so that who can
-  change the settings cannot choose what runs on the bastion or whose signature counts. A name that is no key of the
-  release (`PATH`, a proxy) is refused there too, a [misspelt key](#unknown-keys) as such. In an untracked file they still work, and `airgap:config -- check` and
-  `airgap:validate` give a notice for the keys above.
-- Other files that a key names (`QDRANT_EXTRA_VALUES`, `*_CONFIG_FILE`, `*_CA_FILE`) are read from the workspace when the path is
-  relative. For one in the settings project give the full path.
-- git ignores `*.env` here. Add `gap/config/.gitignore` with the line `!*.env`, or `git add` leaves the file out.
-- Secrets stay out: the folder names Secrets, it never holds one.
-- **Who can merge decides what is deployed**, so restrict it on the branch the bastion reads: **Settings > Repository > Protected
-  branches**, "Allowed to merge" Maintainers, "Allowed to push and merge" No one. `.gitlab/CODEOWNERS` adds an approval only where
-  the licence has it: look on the same page for a "Code owner approval" switch. Without the switch the file is plain text and
-  nobody has to approve. "Enterprise Edition" on the Help page does not prove a licence.
+Validate and deploy need a namespace admin only. Where that login may not read a StorageClass, validate says that it
+is not verified: ask the platform team. Nothing here can prove that a class is block storage.
 
-- File selection: exported `AIRGAP_ENV` path wins, else local
-  `./airgap.env` when present, else no file. An explicitly selected
-  `AIRGAP_ENV` must be a readable regular file or the launcher fails
-  closed before any mutation — a missing selection never
-  silently becomes an environment/default-only run. Relative selections
-  resolve from the repository root; paths with spaces load as data.
-- Defaults: `NAMESPACE` defaults to `mainframe-rag`, `QDRANT_RELEASE` to
-  `qdrant`, and an empty `IMAGE_SHA` resolves from `git rev-parse HEAD`.
-  Explicit model-operation URLs win over `GATEWAY_BASE_URL`, a shared API
-  base including `/v1`. The removed `REGISTRY_INTERNAL`, `OPENSHIFT_NAMESPACE`,
-  `VLLM_BASE_URL`, `JAEGER_ENABLED` and `JAEGER_QUERY_URL` are refused when
-  non-empty (from the file, environment or Task CLI), before any cluster change, with a fixed migration message
-  (`model_config.RETIRED_KEYS`; values are never printed): set
-  `INTERNAL_REGISTRY`, `NAMESPACE` and `EMBED_BASE_URL` (or `GATEWAY_BASE_URL`),
-  and remove the Jaeger keys (`OTEL_EXPORTER_OTLP_ENDPOINT`/`TRACE_QUERY_URL`
-  replace them). `UI_ENABLED`, `INGEST_ALIAS_PUBLISH` and
-  `CHAT_CONDENSE_ENABLED` are refused the same way: remove them (the operator
-  console is removed, alias publication is always used, and
-  `CHAT_FOLLOWUP_ANCHOR_ENABLED` replaced query condensation;
-  [release notes](release-notes.md)).
-- `require_env` collects **all** missing keys before failing, so one run
-  tells the operator everything to fill in. `EMBED_MODEL_REVISION` is a
-  required key on every air-gap launch path (vllm mode refuses a blank
-  attestation); `validate.sh` additionally rejects whitespace-only values.
-- Product rules: `EMBED_MODE=hash` dies (case-sensitive match on that exact
-  string); storage classes containing `nfs` (any case) die — both
-  `STORAGE_CLASS` and `SNAPSHOT_STORAGE_CLASS` are checked (the latter
-  defaults to the former); the corpus PVC is not.
-- Operator booleans `CONTEXTUAL_EMBED_ENABLED`,
-  `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
-  `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`,
-  `QDRANT_OPERATOR_SECRET_ENABLED`, `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, as are `OPENWEBUI_ENABLED` and `CHAT_FOLLOWUP_ANCHOR_ENABLED`)
-  accept only `true/1/yes` or `false/0/no` (any case; unset keeps the
-  default).
-  `validate.sh` rejects any other value before the pipeline pushes
-  images; the diagnostic names the key, never the value. One parser
-  (`tunables.parse_strict_bool`, re-exported by `model_config`) serves preflight,
-  `map_values.py` and the deadline range that `LONG_ANSWER_CHECK_PASSED` lifts.
-- `validate.sh` and `deploy.sh` need only a namespace-admin identity.
-  The validate reachability probe is
-  API discovery (`get --raw /api`): an anonymous or invalid identity fails, and
-  a namespace-scoped one passes. It does not use `cluster-info` (kube-system
-  Services) or `/version` (anonymous).
-- `validate.sh` probes each distinct data/snapshot StorageClass; unset/empty
-  snapshots share the data class. `Forbidden` means existence unverified;
-  `NotFound` means absent and fails; other client errors fail. A denied
-  Namespace read still checks its Secret; denied Secret reads fail.
-  SCC read success means OpenShift, a missing resource type means standard
-  Kubernetes; denied/failed reads leave cluster type undetermined.
-  Successful class reads prove existence only; NFS-name rejection cannot
-  prove backend semantics. The platform owner qualifies RWO block data
-  and snapshot suitability at the site.
-- `scripts/airgap/model_config.py` owns pure validation of the resolved model
-  inputs for both preflight and the values mapper. A reasoning alias requires
-  a resolved reasoning/shared URL; enabled contextual embedding requires its
-  URL and model. Invalid endpoint schemes or required model/URL pairs fail
-  before the pipeline reaches image loading. Diagnostics name the field, not
-  its value. Python 3 is required on the bastion for this check as well as
-  mapping. URL resolution and caller/file precedence remain `common.sh`-owned;
-  rerank's existing embedding-URL/model fallback is unchanged.
-- Total request deadline: the chart value
-  `requestDeadlineSeconds` defaults to 270 and renders `REQUEST_DEADLINE_S=270`
-  on the agent pod, so every air-gap render carries it (the mapper emits no
-  override). `Settings` keeps 0 for local/CI. 270 s is strictly below the route
-  `timeoutSeconds`, client and `answer_timeout_s` (300 each); a test pins this. Probes are never admitted or limited.
-  Operator keys `REQUEST_DEADLINE_S` (0..3600; nonzero must be below the route
-  timeout, 300 s unless `ROUTE_TIMEOUT_S` sets it), `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX` (0..1000) and
-  `REQUEST_QUEUE_WAIT_S` (0..300) override or select the chart values
-  `requestDeadlineSeconds`, `requestMaxConcurrent`, `requestQueueMax` and
-  `requestQueueWaitSeconds` via `model_config.request_overrides` (preflight and
-  mapper share it; diagnostics name the key, not the value). Empty means no
-  override: the deadline stays 270 and admission ships ON at 4/4/30;
-  `0` is an explicit selection (queue wait must stay above 0 while concurrency
-  is above 0; the chart schema refuses it). Limits are per agent replica, so the
-  default 3 replicas admit up to 12 concurrent upstream requests (plus 12 queued).
-  Sizing rule: `REQUEST_MAX_CONCURRENT` = 2 x the engine's concurrent sequence
-  slots; the site sets it from its own engine numbers.
-  Request-body bounds, per agent replica:
-  `REQUEST_MAX_BODY_BYTES` (chart `requestMaxBodyBytes`, default 25165824 =
-  24 MiB, 1048576..268435456) is the largest body the agent accepts (larger is a
-  fixed 413 before parsing); `REQUEST_BODY_BUDGET_BYTES` (chart
-  `requestBodyBudgetBytes`, default 134217728 = 128 MiB, 1048576..4294967296) is
-  the sum of bodies in flight (a request waits unread for at most
-  `REQUEST_QUEUE_WAIT_S`, then gets 503 overloaded). Same empty-keeps-default
-  path through `model_config.request_overrides`; the budget must be at least the
-  cap (an empty side counts as its chart default): preflight, the mapper, the
-  chart render and `Settings` each refuse a smaller budget. Both chart keys
-  are required by the schema (a null override is refused, never a silent
-  `Settings` fallback), and every `REQUEST_*` integer key now accepts up to
-  10 digits (was 5) under its unchanged range check. A chunked body charges
-  the full cap and bytes stay charged until the response ends, so with
-  admission off the budget limits concurrent large uploads (about five at
-  the defaults). A stalled upload is bounded by `REQUEST_DEADLINE_S` (chart
-  270 s), after which it gets the fixed 504 and frees its bytes. **Warning:**
-  `REQUEST_DEADLINE_S=0` leaves stalled uploads unbounded: each holds its body
-  bytes (and on `/v1/chat*` its admission slot) until the client disconnects,
-  so a few stalled clients can refuse every other body with 503.
-- <a id="route-timeout"></a>Route timeout: `ROUTE_TIMEOUT_S` (1..3600, unset 300, the
-  chart's `route.timeoutSeconds`) is the HAProxy timeout annotation of the Open WebUI
-  Route, the outermost wait on an answer that this repository sets. Unset, every render is
-  byte-identical to a deployment without the key. Validate and the mapper keep every wait
-  inside it below it, each refusal a fixed message naming keys: a nonzero
-  `REQUEST_DEADLINE_S` at least 1 s below it; with `REQUEST_DEADLINE_S` unset, the
-  chart's 270 s below it (so the key is refused at 270 or less); `TOOL_RESEARCH_DEADLINE_S`
-  below it; `REQUEST_QUEUE_WAIT_S` (30 s unset) not above it, since a body waiting for
-  budget bytes outside `/v1/chat*` waits the whole queue wait, uncapped by the deadline,
-  before its 503; and each mode's start-up rule against the deadline it then allows. Above
-  600 s the allow-list proxy's read and send idle limits (600 s,
-  `files/openwebui/proxy.nginx.conf`) render at the same value, so the proxy never cuts a
-  wait the Route allows; at 600 s or less the proxy config is unchanged. The ceiling is the
-  request deadline's own (3600 s): a longer Route only holds a silent connection that no
-  agent deadline ends. Until the [long answer check](#long-answer-check) is recorded, a tool-research turn keeps its
-  operation deadline below 300 s whatever the Route allows (ADR-0017 D6's interim rule): with
-  `TOOL_RESEARCH_DEADLINE_S` unset, `TOOL_RESEARCH_ENABLED=true` is refused with a
-  `REQUEST_DEADLINE_S` of 300 or more; set `TOOL_RESEARCH_DEADLINE_S` (at most 299) to run it
-  beside a longer request deadline. With `LONG_ANSWER_CHECK_PASSED=true` the interim
-  rule is lifted and the Route is the bound: `TOOL_RESEARCH_DEADLINE_S` takes 1 to 3599, below
-  `ROUTE_TIMEOUT_S` (300 s unset), and with it unset a `REQUEST_DEADLINE_S` below the Route
-  is accepted with the mode on ([paced lift](agent.md#tool-research-paced-lift)). To raise the chain, set the keys together in one `airgap.env` change and one
-  deploy: `ROUTE_TIMEOUT_S` first, then `REQUEST_DEADLINE_S` below it, then the stage
-  budget below the deadline ([rounds that fit](agent.md#rounds-that-fit)). Before raising
-  it above 300 s, check what this repository cannot see, read-only: the ingress
-  controller's own timeouts, which a namespace admin may not be able to read
-  (`oc get ingresscontroller default -n openshift-ingress-operator -o jsonpath='{.spec.tuningOptions}'`;
-  otherwise ask the platform team), whether a load balancer in front of the router has an
-  idle timeout of its own (the platform team), and the annotations the Route carries
-  after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
-  The long answer check, next, is what shows a long wait survives them.
-- <a id="long-answer-check"></a>**Long answer check: `sh scripts/airgap/long_answer_check.sh`.** An answer of tool research, an
-  investigation included, may take 300 s or more only with `LONG_ANSWER_CHECK_PASSED=true`: the operator's record that this
-  command passed. It opens the connection on which a browser gets its answers (`/ws/socket.io` on `https://OPENWEBUI_HOST`),
-  answers the signs of life that Open WebUI sends at least every 25 s, and passes when one still arrives 30 s after
-  `ROUTE_TIMEOUT_S` (after 330 s when that is unset or below 300).
-  - **When.** After the deploy that set `ROUTE_TIMEOUT_S`, on a machine that reaches Open WebUI the way the users do. A web proxy
-    set in `https_proxy` is not used. Where the machine does not trust the site's CA, export `SSL_CERT_FILE=<CA file>`.
-  - **What it touches.** No sign-in, no question, no model, no cluster login. The path is open before sign-in, as the
-    sign-in page itself needs it; the command sends nothing to it but the replies to the signs of life.
-  - **Verdict.** One line: `PASSED` (exit 0; set the key), `FAILED` with the second at which the connection ended (exit 1;
-    leave the key unset), or `NOT DONE` with the reason (exit 2; nothing is known).
-  - **Not checked:** the way inside the namespace, from the agent to Open WebUI. No site device stands there, and the agent
-    writes a keepalive every 15 s.
-  - The key's first name, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`, still counts while the new one is unset.
-- <a id="agent-shutdown"></a>**Stopping an agent pod.** A pod that is stopped, by a deploy, a
-  rollback or a node drain, finishes the answers it is writing. Its `terminationGracePeriodSeconds`
-  is the longest turn plus 30 s, so 300 s as shipped. The longest turn is the larger of
-  `REQUEST_DEADLINE_S` and `TOOL_RESEARCH_DEADLINE_S`, or `ROUTE_TIMEOUT_S` with the request
-  deadline off. An idle pod ends after about 5 s. That is the `preStop` pause: the server refuses
-  new connections from its SIGTERM on, while the Service can send some for a moment longer. A
-  chat summary that follows a finished answer is not waited for; a later turn writes it.
-  - `airgap:deploy` ends when the old agent pods are gone, and says that it waits. Without that the
-    smoke test and `airgap:prove`, which let the client pick a pod or refuse a pod being deleted,
-    could meet the old release. The rollout itself does not wait for old pods, unless a namespace
-    quota holds no further pod: then each new pod starts after an old one, and deploy asks for the
-    rollout again (300 s each time, at most once per replica) while that goes on.
-    `progressDeadlineSeconds` is the grace period plus 300 s for the same reason. A new pod that
-    does not become ready is still reported after 300 s. With Argo CD the sync ends before
-    these waits, which are the same.
-  - A pod keeps the grace period it was created with. The first deploy of this rule therefore still
-    stops the old pods after 30 s. A rollback to a release from before the rule runs that release's scripts, which do
-    not wait: when its rollout, smoke test or prove meets a pod that still finishes answers, run it again.
-- Model request arguments: `LLM_EXTRA_BODY` (one JSON object; single-quote
-  it in the operator file) and `LLM_EFFORT_TRANSPORT` (`top_level`,
-  `chat_template`, `none`) follow the same precedence/export path into
-  `models.reasoning.extraBody` and `effortTransport` and the rendered agent pod.
-  `model_config.model_argument_overrides` mirrors the application's refusals
-  ([rules](agent.md#model-request-arguments)) so a refused selection stops at
-  preflight, and the chart schema refuses the same keys for direct Helm callers.
-  The mapper writes the object as one JSON flow mapping, never as block keys
-  built from operator text, and refuses integers beyond 2^53 because Helm reads
-  numbers as 64-bit floats. Unset renders neither variable.
-- `LLM_TOKEN_COUNT_SOURCE` (`tokenize`, `completion_usage`, `auto`,
-  `estimate`; [semantics](agent.md#token-count-sources)) follows the same path
-  into `models.reasoning.tokenCountSource`; `model_config.reasoning_overrides`
-  and the chart schema refuse other values. Unset renders no variable and keeps
-  the application default `auto` (`tokenize` before the
-  [default changes](#default-changes-1274)).
-- Optional application budgets (`LLM_MAX_MODEL_LEN`, `LLM_RESERVED_OUTPUT_TOKENS`,
-  `LLM_THINKING_RESERVE_TOKENS_SIMPLE` / `COMPLEX`), reasoning efforts
-  (`LLM_REASONING_EFFORT_SIMPLE` / `COMPLEX`), `LLM_STREAM` and the chat history
-  caps (`CHAT_MAX_TURNS` 1..200, `CHAT_MAX_PRIOR_TURN_CHARS` 200..200000)
-  and the retrieval depth (`ANSWER_HIT_LIMIT` 1..100, `RETRIEVE_MAX_CHUNKS_PER_DOC`
-  1..100), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
-  1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
-  4096..33554432) follow that same precedence/export path into
-  `models.reasoning` and the rendered agent pod.
-  <a id="window-reserves"></a>**A window its reserves fill.** A question's prompt gets `LLM_MAX_MODEL_LEN` less
-  `LLM_RESERVED_OUTPUT_TOKENS`, its own thinking reserve and 128 tokens. When that leaves fewer than 400 tokens
-  for a simple question and for a complex one, the model refuses every question: the instructions of the
-  shortest prompt take more. Validate, the
-  values step of a deploy, `airgap:config check` and the agent's start then stop with the numbers, for every
-  model of the [models file](#models-file). A window that may still answer is never refused: how many tokens
-  a prompt takes depends on the model, so one with little more than 400 answers few questions or none. Validate
-  gives a notice when one of the two kinds has no room, or fewer than 7,000 tokens are left. A
-  disabled model without room is a warning of validate and deploy, and stops nothing.
-  <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
-  call's `max_tokens` is `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking
-  reserve, and reasoning spends it before the visible answer: an answer that
-  ends `generation_incomplete` with `finish_reason: length` (the agent's
-  `finish_reason_non_stop` alert) ran out of it. Two ways to give it room, both
-  without a release: raise `LLM_RESERVED_OUTPUT_TOKENS` (every extra token also
-  comes out of the prompt budget, which at the default 262,144-token window is
-  felt only by prompts that nearly fill it), or set the measured site tunable
-  `LLM_ANSWER_OUTPUT_CEILING`, which raises the cap to the room the counted
-  prompt leaves, up to its value, and takes nothing from the prompt budget
-  ([output ceiling](agent.md#answer-output-ceiling)). Either way a longer cap is
-  a longer possible wait: keep it within what the served decode rate delivers
-  in the answer call's time bounds (same section). The site's value is to be
-  measured; the release recommends none. `LLM_LENGTH_RETRY_ENABLED` (off by
-  default) asks a cut answer once more at the lowest offered effort when none of
-  it was shown, and a cut planning reply once more at twice its cap; an answer
-  cut after its text was shown always ends with a fixed line saying so
-  ([length recovery](agent.md#length-recovery)).
-  A site whose large prompts are slow to count (the agent's warnings
-  `completion usage count failed` or `vLLM /tokenize failed` with `ReadTimeout`,
-  `budget_verified: false`) can set the measured tunable
-  `LLM_LARGE_PROMPT_BUDGET_ENABLED=true`: where a completion counts prompts, a large
-  prompt that provably fits is then not counted, and an uncounted answer prompt gets an output cap in
-  more cases ([large prompts](agent.md#large-prompt-budget)).
-  The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
-  the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
-  `models.embedding.maxInputChars`. That one value renders into the agent
-  Deployment and the ingest Job alike, because it decides which inputs are
-  refused, and it is never scoped to one pod. After changing it, run
-  `airgap:deploy` and then `airgap:ingest`: an ingest run alone leaves the
-  deployed agent on its previous value.
-  The agent checks the dense query text, which is the default 92-character
-  `dense_query_prefix` plus the query (18 characters plus the sentence's own with
-  `DENSE_QUERY_INSTRUCTION` set). At 1000 and the default prefix, a query of 909 to 2000
-  characters (`query_max_chars`) therefore gets the explicit embed-bound
-  refusal instead of being embedded.
-  `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
-  the `low/medium/high/xhigh` effort domain, `LLM_REASONING_EFFORTS` membership
-  of both efforts (explicit or default) and strict streaming booleans; chart
-  schema also enforces these types and ranges for direct Helm callers, whose pod
-  then refuses non-member efforts at Settings startup. The shipped effort is
-  `medium` on both routes: it is the
-  `Settings` default, the `model_config` mirror and the explicit chart values
-  `reasoningEffortSimple/Complex`, so a rendered pod always carries it unless the
-  operator selects another. `xhigh`
-  needs an application build that supports it. Unset/empty operator values omit
-  the new pod env entries, preserving application defaults; explicit zero
-  thinking reserves and streaming false remain present. These are application
-  settings, not an inference-server reconfiguration: the operator must align
-  them with the served model window. Existing UI, condensation and rerank
-  selections keep their previous defaults and interpretation. Render/precedence
-  evidence lives in `test_map_values.py`, `test_helm_chart_contracts.py` and
-  `test_airgap_deploy_sh.py`; live model/deployment acceptance stays separate.
-- **Maintenance rule:** `scripts/airgap/operator_keys.py` (stdlib-only,
-  `python3 -I`-safe) is the single key registry for all operator keys. Every
-  key entry declares its name, section, type, default, bounds/allowed values,
-  one-line description, what it acts with ([no effect](#no-effect)), and surfaces. `OPERATOR_ENV_KEYS` in
-  `scripts/airgap/common.sh`, the `TASK_OP_KEYS`/`TASK_*` bridge in
-  `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
-  `tests/fixtures/extension-surface.json` are sync-tested against the registry
-  (`python3 -I scripts/airgap/operator_keys.py --check` and
-  `tests/test_airgap_operator_config.py`). The extension-surface check builds its chart values
-  from the mapper's output, so a value removed from `values.yaml` alone is caught by the chart
-  contract test that pins the defaults (`tests/test_helm_chart_contracts.py`), not by that check. `common.sh`'s `export_operator_env`
-  exports every non-empty `OPERATOR_ENV_KEYS` entry before invoking
-  `model_config.py` or `map_values.py`, so file-only `airgap.env` assignments
-  cannot be dropped by a hand-maintained export list.
-- **Inspecting and checking operator config (`airgap:config`):**
-  - `sh scripts/tools/run-task.sh airgap:config -- show` prints the effective
-    configuration (same CLI/env > file > preset > default precedence as every
-    stage), grouped by registry section and marking each key as `[default]`,
-    `[set (file)]`, or `[set (env)]`. Secret-reference keys print the Secret
-    name only (`(secret-ref)`); sensitive credentials (such as
-    `TRACE_QUERY_PASSWORD`) print `<redacted>`, so the output is safe to paste
-    into a receipt.
-  - `sh scripts/tools/run-task.sh airgap:config -- check` checks for unknown
-    keys in `airgap.env` (with "did you mean" suggestions), type and bound
-    violations, cross-key rules, deprecated/retired keys, forbidden
-    plaintext gateway keys, and process-env-only overrides set in the file. It
-    emits fixed messages only (receipt-safe) and exits nonzero on errors.
-    `airgap:validate` runs `config check` as a non-fatal warning first; run
-    `airgap:config -- check` explicitly before `airgap:validate` when editing
-    `airgap.env`.
-  - <a id="unknown-keys"></a>**A misspelt key stops every command that changes or proves something** (`E_UNKNOWN_KEY`: ingest,
-    generations, load, prove, smoke and the rest, as validate and deploy), before any
-    change: the line would leave its key at the default without a word. The message has the name and the
-    nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
-    and nothing can use it. So all other
-    unknown names are one notice of validate and deploy, and the command goes on: a name like no key, one without a value or not in capitals,
-    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file exports, and one that these
-    scripts use (`ROUTE_DESTINATION_CA_FILE`). Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
-    (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
-  - <a id="no-effect"></a>**A key that is set and changes nothing** gets one line of validate, deploy and `airgap:config -- check` with the
-    reason: another key switches its feature off, its number is not above the one it has to exceed, or a list does not name
-    the tool it belongs to. For example: `RERANK_CANDIDATES has no effect on the service: RERANK_ENABLED is off`.
-    Nothing is refused for it and no exit code changes.
-    - The line speaks of the service that users reach. A check that a person starts for a feature that is still off
-      (`airgap:qualify-tools`, `airgap:read-whole-probe`, the rank sweep) and an arm of the site evaluation switch the feature on for
-      themselves and use its keys.
-    - A key of one model is judged for that model; a key of the site is named only when no model uses it.
-    - What an ingest run left in the index is not known here, so no line says that a key waits for it
-      (`NAME_SWEEP_ENABLED`, `RETRIEVE_NAME_PHRASE_ENABLED`): the log of the ingest run says it.
-  - **Another release's file.** A retired key left empty passes. With a value it is refused with its
-    migration by every stage, as before. Every key that a former release had is known, retired or a
-    notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
-    stops only when it is close to a key of this one: [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
-- The plaintext gateway-key guard (`LLM_API_KEY`, `EMBED_API_KEY`,
-  `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) refuses a file that sets one of them, also
-  on a line that is refused for its form. Process-environment keys for
-  `local:ask` stay allowed.
-- Task discovery never loads private env files. Air-gap tasks bridge only
-  caller-set operator values to `common.sh`; CLI assignments win over the
-  caller environment before that script applies its precedence rule.
-  `sh scripts/tools/run-task.sh airgap:dryrun` executes the pipeline with
-  fixed stand-ins for its declared dry-run inputs, including the fake Open WebUI
-  site inputs (`charts/rosetta/ci/`), so Open WebUI renders on. Other operator keys still
-  follow `common.sh`; inspect that owner before supplying private config.
-  Task `--dry` only previews commands and is not rendering evidence. Render
-  custom values through
-  `ROUTE_DESTINATION_CA_FILE=charts/rosetta/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`
-  (with Open WebUI on the CA path is needed, and only as a shell variable for that command:
-  it is not an operator key, so as a task argument it does not reach the scripts and in
-  `airgap.env` it is [reported](#unknown-keys) as no key of the release) or the scripts with
-  explicit environment.
+<a id="unknown-keys"></a>
+**A misspelt key stops every command** with `E_UNKNOWN_KEY` and the nearest known names. Any other name that this
+release does not know is only a notice. A retired key with a value is refused with what to do instead. For a file of a
+newer release use that release's own workspace, or take the line out ([going back](install_and_ops.md#going-back)).
+
+<a id="no-effect"></a>
+**A key that changes nothing** gets one line of validate, deploy and `airgap:config -- check` with the reason, for
+example `RERANK_CANDIDATES has no effect on the service: RERANK_ENABLED is off`. Nothing is refused for it. The line
+cannot know whether the index holds what a key needs; the log of the ingest says that.
+
+### Requests and times
+
+These keys protect the model server and end what takes too long. They count for each agent pod, and three pods run.
+
+| Key | Default, range | Meaning |
+|---|---|---|
+| `REQUEST_DEADLINE_S` | 270, 0 to 3600 | Seconds for one question. With 0 there is no limit, and an upload that stalls can block others |
+| `REQUEST_MAX_CONCURRENT` | 4, 0 to 1000 | Questions answered at once; 0 is no limit. Set twice the number of requests that your model server computes at once |
+| `REQUEST_QUEUE_MAX` | 4, 0 to 1000 | Questions that may wait; the next one gets HTTP 503 |
+| `REQUEST_QUEUE_WAIT_S` | 30, 0 to 300 | Seconds a question may wait, then HTTP 503 |
+| `REQUEST_MAX_BODY_BYTES` | 25165824, 1048576 to 268435456 | Largest request; a larger one gets HTTP 413 |
+| `REQUEST_BODY_BUDGET_BYTES` | 134217728, 1048576 to 4294967296 | All open requests together; at least the key above |
+
+<a id="route-timeout"></a>
+**`ROUTE_TIMEOUT_S`** (default 300, 1 to 3600) is how long the Open WebUI Route waits for an answer. Every other time
+must be shorter; validate refuses a wrong order. For longer answers raise it first, every deadline below it, in one
+deploy: `REQUEST_DEADLINE_S`, then for live tools `TOOL_RESEARCH_DEADLINE_S` and its stage budget ([times that
+fit](agent.md#rounds-that-fit)). Remove the lines to go back.
+
+A router or load balancer before Open WebUI can still cut a long answer. Ask the platform team, or look:
+
+```sh
+oc get ingresscontroller default -n openshift-ingress-operator -o jsonpath='{.spec.tuningOptions}'
+oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'
+```
+
+<a id="long-answer-check"></a>
+**Long answer check.** An answer with live tools may take 300 seconds or more only with
+`LONG_ANSWER_CHECK_PASSED=true`, your record that this command passed:
+
+```sh
+sh scripts/airgap/long_answer_check.sh
+```
+
+Run it after the deploy that set `ROUTE_TIMEOUT_S`, on a machine that reaches Open WebUI as the users do; a proxy in
+`https_proxy` is not used. If the machine does not trust your CA, export `SSL_CERT_FILE=<CA file>`. It holds one
+connection for 30 seconds longer than `ROUTE_TIMEOUT_S`, without sign-in, question or cluster login.
+
+| Exit code | Last line | Do this |
+|---|---|---|
+| 0 | `PASSED` | set the key and deploy |
+| 1 | `FAILED`, with the second at which the connection ended | leave the key unset; something in between cuts |
+| 2 | `NOT DONE`, with the reason | nothing is known; remove the reason |
+
+The older name `TOOL_RESEARCH_SPLUNK_PACED_CHECK` still counts while the new one is unset.
+
+<a id="agent-shutdown"></a>
+**Stopping an agent pod.** A stopped pod finishes its answers first. It may take 30 seconds longer than the longest
+allowed answer, so 300 seconds as shipped; an idle pod ends after about 5. A deploy waits for the old pods and says
+so. If the quota has no room for one more pod, each new one starts after an old one has ended. Very old releases do
+not wait: after going back to one, repeat its smoke test if it meets an old pod.
+
+### The model and its answers
+
+With a [models file](#models-file) the settings that its table names stand there instead.
+
+| Key | Default, range | Meaning |
+|---|---|---|
+| `LLM_MAX_MODEL_LEN` | 262144, 512 to 1048576 | Window that the model is served with, in tokens |
+| `LLM_RESERVED_OUTPUT_TOKENS` | 2560, 128 to 65536 | Room for the answer |
+| `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `LLM_THINKING_RESERVE_TOKENS_COMPLEX` | 8192, 0 to 65536 | Room for the model's reasoning before the answer |
+| `LLM_REASONING_EFFORTS` | `low,medium,xhigh` | Efforts that the served model accepts, lowest first |
+| `LLM_REASONING_EFFORT_SIMPLE`, `LLM_REASONING_EFFORT_COMPLEX` | `medium` | The effort used; it must be in that list |
+| `LLM_EFFORT_TRANSPORT` | `top_level` | Where the effort stands in the request: also `chat_template` or `none` |
+| `LLM_EXTRA_BODY` | none | A JSON object added to every model request ([rules](agent.md#model-request-arguments)); write it in single quotes |
+| `LLM_TOKEN_COUNT_SOURCE` | `auto` | How a [prompt is counted](agent.md#token-count-sources): also `tokenize`, `completion_usage`, `estimate`. If your gateway has no `/tokenize`, `auto` makes one more short call for each answer; `tokenize` avoids it |
+| `LLM_STREAM` | `false` | `true`: the agent reads the model's answer as a stream |
+| `CHAT_MAX_TURNS` | 10, 1 to 200 | Earlier messages sent with a question; [how much of each](#default-change-earlier-messages) |
+| `CHAT_IMAGE_MAX_COUNT`, `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_PIXELS` | 3, 5242880, 4194304 | Pasted images of one message: number (to 8), bytes and pixels of each |
+| `EMBED_MAX_INPUT_CHARS` | no limit; 1000 to 1000000 | Longest text the embedding model takes. After a change run `airgap:deploy`, then `airgap:ingest`: both refuse longer text |
+
+<a id="window-reserves"></a>
+**A window that its reserves fill.** A question gets `LLM_MAX_MODEL_LEN` less the answer room, the reasoning room and
+128 tokens. With fewer than 400 tokens left no question can be answered, and validate, deploy and the agent refuse the
+settings. Below 7,000 there is a notice: answers then rest on few passages. Set the served window, or lower the
+reserves.
+
+<a id="answer-cut-off-by-length"></a>
+**Answers cut off by length.** An answer that ends with `generation_incomplete` and `finish_reason: length` used up
+its room; reasoning counts too. Raise `LLM_RESERVED_OUTPUT_TOKENS`, which takes the room from the prompt, or set
+`LLM_ANSWER_OUTPUT_CEILING`, which lets an answer use the window that the prompt leaves ([output
+ceiling](agent.md#answer-output-ceiling)). A longer answer also takes longer. `LLM_LENGTH_RETRY_ENABLED=true` asks
+once more at the lowest effort when nothing was shown yet.
+
+When the agent's log says `completion usage count failed` or `vLLM /tokenize failed` with `ReadTimeout`, counting
+large prompts is too slow: `LLM_LARGE_PROMPT_BUDGET_ENABLED=true` sends those that surely fit without counting ([large
+prompts](agent.md#large-prompt-budget)).
 
 ## 3. Render pipeline
 
