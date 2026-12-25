@@ -1338,7 +1338,9 @@ sha256sum "$G"*-peer*.snapshot > SNAPSHOTS.sha256   # keep with the commit of th
 ```
 
 Copy the six files off the cluster and run `sha256sum -c SNAPSHOTS.sha256` there: a copy that was not checked is no backup.
-They contain the text of the manuals, so store them like the corpus and never in git.
+They contain the text of the manuals, so store them like the corpus and never in git. That a whole index can be restored from
+them is not proven here ([recovery boundary](deploy.md#distributed-recovery)): the sure way back is a new index from the
+documents.
 
 **2. Prove that a copy can be restored,** once before you rely on it and never over the source. On a scratch Qdrant, restore
 both files of one peer into new collection names. Compare the number of points, some exact searches, some texts and vectors,

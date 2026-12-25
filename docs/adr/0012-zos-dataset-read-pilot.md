@@ -174,7 +174,8 @@ beyond the call and could show an old state).
 One text, "not found, or may not be read", stood for cases that z/OS had told apart. The model then asked for other
 names, and an investigation ended early. Now (2026-12-25) a library that was named without a member, and a job that is
 not in JES's list, each get an answer of their own. The second says no more than "most likely", because JES may leave
-out a job that the user may not see. A missing and an unreadable data set stay one answer.
+out a job that the user may not see. A log that a listed job does not have is `not_found` too and no refused name: JES
+showed the job with all of its files, and nothing more was sent. A missing and an unreadable data set stay one answer.
 
 ### D3. One read-only z/OS user, for people who may read the same themselves
 

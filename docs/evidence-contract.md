@@ -41,7 +41,7 @@ The reserved `e1.` format (proposed) adds the page of every byte. [Three literal
   Unpaired surrogates, booleans in place of integers, empty text and a range that splits a character are refused.
 
 Ingest keeps only a chunk's page range and one display label. An `e1.` build must therefore save the map from bytes to pages at
-ingest, without changing chunk ids. Where the map or the limits of a table or a code block are unknown, it issues no reference: nobody
+ingest, without changing chunk ids, so every site would have to ingest its corpus again. Where the map or the limits of a table or a code block are unknown, it issues no reference: nobody
 rebuilds them later from text or page labels.
 
 ## Publication and reader lifetime

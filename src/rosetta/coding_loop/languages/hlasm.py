@@ -23,6 +23,9 @@ _HIDES_RE = re.compile(r"\*PROCESS\s.*\bOVERRIDE\b|(?![*]|[.][*])\S*\s+ACONTROL\
 # number. After the number of a generated or copied one stands a sign (HLASM Programmer's Guide, "Source and object section").
 _BEFORE_RE = re.compile(r".[0-9A-F\s]{6,8}\s.*\d\s")
 _PLACE_RE = re.compile(r".([0-9A-F]{6,8})\s")
+# Statements that make no code. What the listing shows before some of them, such as EQU, is no place of theirs.
+_NO_CODE = frozenset(("", "DSECT", "COM", "END", "EQU", "USING", "DROP", "ORG", "ENTRY", "EXTRN", "WXTRN", "AMODE", "RMODE", "PRINT", "TITLE", "SPACE",
+                      "EJECT", "PUSH", "POP"))
 
 # How a program mostly ends that does not reach its own end (MVS System Codes).
 _MEANS = {
@@ -139,20 +142,28 @@ def _line_at(left: Left, offset: int) -> int | None:
     """The line of the program whose code stands at this place of the module: the last one that begins there or before. The places go on from
     one control section to the next (option THREAD), and those of a DSECT are none in the module. None when the listing was not read to END:
     then the statement may be a later one. None too when lines follow END: the assembler takes them for another module, whose places begin
-    at 0 again (option BATCH)."""
+    at 0 again (option BATCH). And none when the code may be that of a later statement without a place: a macro call has none when a message
+    stands behind it (PRINT NOGEN)."""
     first: int | None = None
-    nearest, line, in_module, operation = 0, None, True, ""
+    nearest, line, passed, in_module, operation = 0, None, False, True, ""
     for number, piece in _pieces(left):
         if operation == "END":
             return None
+        if number > 1 and left.program[number - 2][71:72].strip():  # it belongs to the statement of the line before
+            continue
         operation = _operation(left.program[number - 1]) if number else ""
         if operation in ("DSECT", "COM", "END"):  # END shows the place of the entry point
             in_module = False
         elif operation in ("START", "CSECT", "RSECT", "LOCTR"):
             in_module = True
+        if not number or not in_module or operation in _NO_CODE:
+            continue
+        if not passed and not _PLACE_RE.match(piece[0]):
+            line = None
         place = next((int(found[1], 16) for shown in piece if (found := _PLACE_RE.match(shown))), None)
-        if number and place is not None and in_module:
+        if place is not None:
             first = place if first is None else first
+            passed = place - first > offset
             if nearest <= place - first <= offset:
                 nearest, line = place - first, number
     return line if operation == "END" else None
