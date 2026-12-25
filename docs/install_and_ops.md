@@ -1819,209 +1819,140 @@ Without an installed console script use `python -m rosetta.ops ...`
 | **Retired console Route leftovers** | `airgap:validate` / `airgap:deploy` refuse on any `AGENT_ROUTE` value (retired key), a Route `rag-agent` the release does not own, or an unused `rag-agent-oauth-cookie` Secret | Follow §4.4.2: remove the key, remove or retarget the foreign Route, and delete the cookie Secret once the release is accepted (the refusal names the command). |
 
 <a id="54-qdrant-632-topology-operations-issue-360"></a>
-### 5.4 Qdrant 6/3/2 topology operations
+### 5.4 Qdrant topology operations
 
-Production topology is 3 peers on distinct workers, 6 shards / RF3 / W2 on
-both corpus and control collections (decision and failure contract:
-`deploy.md` §collection-policy). One unavailable peer at a time is the
-supported failure; two surviving copies are degraded, not healthy. The
-procedures below are the authorized operator paths — automation beyond
-them (replica-repair tooling, node-addressed restore) remains open
-and must not be improvised here.
+What you may do to the Qdrant peers, and what never. Production runs 3 peers on 3 workers, 6 shards, 3 copies of every
+shard and 2 confirmed copies for each write ([policy](deploy.md#collection-policy)). One peer at a time may be down:
+questions are still answered, but publish nothing new until every shard is ACTIVE on three peers again.
 
-#### Safe inspection (read-only, any time)
-
-Run the placement verifier from the cluster network, in a pod labelled
-`app: ingest` ([Qdrant policy](deploy.md#qdrant-networkpolicy)); it mutates nothing:
+<a id="placement-check"></a>**Placement check** (read-only, any time), in a pod labelled `app: ingest`
+([network rule](deploy.md#qdrant-networkpolicy)):
 
 ```bash
-# Strict production qualification: 6/3/2 across all three direct peers.
 QDRANT_URL=http://qdrant:6333 QDRANT_SHARD_NUMBER=6 \
 QDRANT_REPLICATION_FACTOR=3 QDRANT_WRITE_CONSISTENCY_FACTOR=2 \
   python3 scripts/verify_placement.py --production \
     --peer-url http://qdrant-0.qdrant-headless:6333 \
     --peer-url http://qdrant-1.qdrant-headless:6333 \
     --peer-url http://qdrant-2.qdrant-headless:6333
-
-# Pre-publication staging check: point QDRANT_COLLECTION at the staging
-# physical name (no alias carries that name, so the verifier checks the
-# staging corpus/control pair instead of live). Refuse cutover unless this
-# reports healthy; the ingest cutover gate additionally refuses unknown or
-# mismatched configured policy with the alias untouched.
 ```
 
-`--allow-degraded` (never with `--production`) is for operational
-continuation during a positively established single-member loss only.
-Pod counts, `replication_factor` in config, or one passing search are
-never qualification. A degraded-but-readable generation may keep serving
-verified immutable reads; never use strict qualification as application
-liveness and never publish a new generation until every shard is ACTIVE
-on three distinct peers again.
+Exit 0 is healthy, 1 is refused or not verifiable, 2 is a wrong call. With `QDRANT_COLLECTION=<data collection>` it checks an
+index before its switch. `--allow-degraded` (never with `--production`) accepts the loss of one peer, to go on working and
+never as an acceptance.
 
-#### Mutation ownership
+**Never**, because lost data has no other source than a new build:
 
-- **Publication** is the one authorized writer path (`ingest.md`
-  publication contract, single target-held lock, alias swap only after
-  full verification). Superseded generations are kept, and their safety
-  snapshots until an operator deletes them with the guarded snapshot-only
-  command ([retained generations](ingest.md#retained-generations), named
-  builds, publish lock, keep at least one); rollback is alias re-pointing by
-  the operator — never automatic deletion, retirement, or garbage
-  collection ([ingest.md](ingest.md#publication-contract) owns publication integrity). The only path that deletes
-  a superseded data collection or a build alias is the guarded
-  [data disposal](ingest.md#data-disposal) command (one named build, publish
-  lock, readers stopped, tombstone first, control collection kept, recovery
-  reference required); at the site it runs through
-  `sh scripts/airgap/generations.sh dispose`, which refuses unless the
-  deployed agent is this release's agent (the release that refuses
-  tombstoned builds) on every replica, then holds the agent at 0 around the
-  Job and restores it ([deploy](deploy.md#generations-job)). A build that was
-  never published goes whole, its control collection included, by the guarded
-  [removal](#remove-an-unpublished-build). Nothing else, and no manual recipe,
-  deletes a generation or any control collection.
-- **Existing-collection topology changes** are snapshot-gated and explicit:
-  same-shard-count replication repair establishes actual copies and waits
-  for ACTIVE state; a shard-count change rebuilds a distinct 6/3/2
-  generation with preserved source identities and cuts over by alias.
-  Never PATCH shard count in place, never delete/recreate live, never
-  lower RF/W to hide a mismatch.
-- **Rolling maintenance** evicts/restarts one peer at a time
-  (`maxUnavailable: 1` limits voluntary disruption only) and **waits for
-  full shard recovery before the next eviction**. A PDB does not see
-  replica catch-up and does not cover involuntary failures. ACTIVE
-  placement alone is not read convergence — observed 2026-09-21: a rejoined
-  peer reports ACTIVE replicas before finishing data sync — so verify exact
-  reads (not only the verifier's placement verdict) before the next
-  disruption or any cutover.
+- Never delete a collection or an alias by hand. Only the commands of [retire and delete](#retire-and-delete) do it, after
+  their own checks.
+- Never lower the number of copies or of confirmed writes, and never change the shard count of a collection that exists.
+  Another shard count takes a new index.
+- Never stop, wipe and restart a peer: the others refuse a new peer at its address while the old one still holds shards.
+  Replacing a peer is not proven here; [build again](#recover-data) instead.
 
-#### Abort, retry, and recovery
-
-- An interrupted clone, transfer, or build is resumed or retried, never
-  repaired by deleting live data. A superseded physical survives every
-  swap; an interrupted [data disposal](ingest.md#data-disposal) is
-  finished by rerunning the same command, never by hand, and the agent
-  refuses the build from the first stored step on. A safety snapshot survives
-  until the operator deletes it with the guarded snapshot-only command
-  ([retained generations](ingest.md#retained-generations)).
-- **Peer replacement is not stop/wipe/start.** Observed 2026-09-21 against
-  the pinned `v1.19.0-unprivileged` image: a fresh container restarted at
-  the same URI while the dead peer still holds shards is refused
-  (`peer URI ... already used by peer ... which still has shards, remove
-  its shards first or use a different URI`) and crash-loops. Replacement
-  is an explicit multi-step procedure — inspect, remove the dead peer's
-  shards/membership through the supported API, join, then verify placement
-  plus exact corpus/control data — whose acceptance is still open.
-  Until then, the supported recovery for a lost peer with
-  unrecoverable storage is a tested fresh rebuild from protected originals
-  with explicitly accepted downtime (POC path); no untested
-  distributed-restore or uninterrupted-HA promise is implied.
-- Update publications over a distributed (multi-shard or replicated) live
-  generation prepare staging by an exact points-API copy, never a collection
-  snapshot (with the site key `INGEST_COPY_SERVER_SIDE`, off by default, each
-  peer recovers each staging shard from its own stream of the serving shard and
-  the run proves the copy per peer: `deploy.md#server-side-copy`),
-  and a pre-publication layout (a physical collection squatting on the alias
-  name) is refused, never migrated (`deploy.md#distributed-recovery`). The site qualification steps and the
-  sizing/HA-scope decision are in `deploy.md#site-qualification` and
-  `deploy.md#sizing-note`.
-- Loss of publisher scratch state is not repaired by Qdrant replication:
-  preserve progress/authorization/build state for deterministic resume
-  (`ingest.md`), and treat a missing sidecar as explicit operator recovery,
-  never as permission to publish unknown staging.
+**Maintenance** goes one peer at a time. Before the next peer, the placement check passes and exact reads work on every peer:
+a peer that comes back reports ACTIVE before its data is complete.
 
 <a id="upgrade-and-recovery-runbook-issue-272"></a>
 #### Upgrade and recovery runbook
 
-Scope: the selected POC/production envelope — repeat a candidate,
-refuse wrong/missing artifacts without mutation, keep a compatible prior
-software/configuration set, and either restore data or deliberately rebuild
-from protected originals. Live migration/retirement and uninterrupted-HA
-restore are not promised here. `$KC` is `oc`/`kubectl`,
-`$NS` the owned namespace; run from the checkout of the bundle being operated.
-Qdrant snapshots are **node-local**: a collection snapshot taken on one peer
-holds only the shards that peer stores. Admin calls use the writer key from the
-`<release>-apikey` Secret (`api-key`), never the serving key; do not print it.
+The way from the release that serves now (A) to a new one (B), and back. `$KC` is `oc` or `kubectl`, `$NS` the namespace.
+Each release has its own workspace and its own `airgap.env`: run a command from the workspace that the step names, and never
+mix them. The scripts call one built index
+a generation. Steps 0 to 3 come before every upgrade. The release notes of B say which upgrade follows:
 
-**0. Preconditions (read-only).**
+| The release notes of B | Take |
+|---|---|
+| do not ask for a new index | [upgrade without re-ingest](#upgrade-without-reingest) |
+| say that every document is embedded again; also when you change `EMBED_MODEL`, `EMBED_MODEL_REVISION` or `DENSE_DIM` | [upgrade across a rules change](#upgrade-across-a-rules-change) |
 
-```sh
-sh scripts/tools/run-task.sh airgap:validate          # access, Secrets keys, storage class
-python3 scripts/verify_placement.py --production \
-  --peer-url http://qdrant-0.qdrant-headless:6333 \
-  --peer-url http://qdrant-1.qdrant-headless:6333 \
-  --peer-url http://qdrant-2.qdrant-headless:6333   # run in a pod labelled app: ingest
-```
+**0. Look before you start.** Stop when one of these does not hold:
 
-Stop on any not-ACTIVE shard. Check snapshot headroom first
-(`deploy.md` capacity arithmetic: `retained * S` must fit the 500Gi claim) and
-that no ingest Job is running (`$KC -n "$NS" get job ingest`): the writer is
-quiescent before any snapshot.
+- `sh scripts/tools/run-task.sh airgap:validate` exits 0 in A's workspace.
+- The [placement check](#placement-check) passes: every shard is ACTIVE.
+- No ingest Job runs: `$KC -n "$NS" get job ingest`.
+- The snapshot volume of each peer has room for one more copy of the index ([arithmetic](deploy.md#collection-policy)).
 
-**1. Snapshot every peer and make a verified off-cluster copy.** Per physical
-data collection and its `<physical>__completions` pair (alias mapping recorded
-first: `GET /aliases`), on each peer `qdrant-N`:
+**1. Snapshot every peer and copy the files off the cluster.** A snapshot holds only the shards of its own peer and lies in the
+same cluster as the data. `G` is the data collection that `sh scripts/airgap/generations.sh list` shows as `live`. The key is the
+writer key: do not print it.
 
 ```sh
+G=<physical>
 KEY=$($KC -n "$NS" get secret qdrant-apikey -o jsonpath='{.data.api-key}' | base64 -d)
 for peer in 0 1 2; do
   $KC -n "$NS" port-forward "pod/qdrant-$peer" 6333:6333 >/dev/null & pf=$!
   sleep 3
-  name=$(curl -fsS -X POST -H "api-key: $KEY" http://127.0.0.1:6333/collections/<physical>/snapshots \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["name"])')
-  curl -fsS -H "api-key: $KEY" -o "<physical>-peer$peer.snapshot" \
-    "http://127.0.0.1:6333/collections/<physical>/snapshots/$name"
+  curl -fsS -H "api-key: $KEY" -o "$G-peer$peer.aliases.json" http://127.0.0.1:6333/aliases
+  for c in "$G" "${G}__completions"; do
+    name=$(curl -fsS -X POST -H "api-key: $KEY" "http://127.0.0.1:6333/collections/$c/snapshots" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["name"])')
+    curl -fsS -H "api-key: $KEY" -o "$c-peer$peer.snapshot" \
+      "http://127.0.0.1:6333/collections/$c/snapshots/$name"
+  done
   kill "$pf"
 done
-sha256sum <physical>-peer*.snapshot > SNAPSHOTS.sha256   # keep with the bundle SHA and aliases
+sha256sum "$G"*-peer*.snapshot > SNAPSHOTS.sha256   # keep with the commit of the bundle and the aliases
 ```
 
-The off-cluster copy is the point of the exercise: snapshot PVCs share the
-cluster's failure domain. The artifacts contain manual text: store them like the
-corpus, never in git. Unverified copies (`sha256sum -c SNAPSHOTS.sha256` fails)
-are not backups.
+Copy the six files off the cluster and run `sha256sum -c SNAPSHOTS.sha256` there: a copy that was not checked is no backup.
+They contain the text of the manuals, so store them like the corpus and never in git.
 
-**2. Isolated restore proof (never over the source).** Before relying on a
-snapshot, restore one peer's data and `<physical>__completions` files into *new*
-collection names on a scratch Qdrant, compare `points_count`, exact-query results,
-sampled payloads and vectors, and the whole completions collection (every
-completion record, the representation manifest and the publication record) with
-the source, then delete only the scratch collections. A data-only restore is not
-a recovery: without its completions pair the check must fail.
-`scripts/ci/check_snapshot.py` is this check for the synthetic lifecycle lane
-(`scripts/ci/check_lifecycle.sh`): it restores both snapshots as
-`ci-restore-<uuid>` and `ci-restore-<uuid>__completions`, asserts equal stored
-content, proves on the live service that a data-only restore is refused, and
-after cleanup confirms the source pair and aliases are unchanged and that a
-further query and snapshot on the source still succeed. It prints fixed messages
-only, never stored text. It does not cover, and the site must still rehearse:
-the off-cluster copy and its checksums, restore on a different cluster or Qdrant
-peer, distributed multi-peer restore and peer replacement, the filesystem
-behavior of the real snapshot storage class, and the application serving the
-restored pair (the lane exercises the live pair, not the scratch copy).
-A source collection is never deleted or reset to "reingest": completion markers,
-representation and inventory move with publication (`ingest.md`), so recovery is
-by alias re-pointing or by the publication contract, not by deleting live data.
+**2. Prove that a copy can be restored,** once before you rely on it and never over the source. On a scratch Qdrant, restore
+both files of one peer into new collection names. Compare the number of points, some exact searches, some texts and vectors,
+and the whole `__completions` collection with the source. Then delete the scratch collections. Data without its
+`__completions` collection is no recovery.
 
-**3. Application upgrade (candidate bundle B over A).** In a fresh workspace for
-B (`bootstrap.sh`, never advance A's workspace), then:
+**3. Prepare B.** Make a new workspace with [`bootstrap.sh`](#42-transfer--automated-bootstrap) from B's signed bundle; never
+update A's. Then:
+
+- Copy A's `airgap.env` and leave `IMAGE_SHA` empty. `airgap:validate` names every key that B no longer takes.
+- Read the default changes in B's release notes and in [deploy.md](deploy.md#default-changes-1274): each has the line that keeps
+  the old behaviour. Set `LLM_MAX_MODEL_LEN` to the window that your model server serves when that is less than 262144.
+- Keep the way back: A's workspace, A's `airgap.env` and A's image tags in the registry.
+- When B brings a new version of Open WebUI, run the [copy-out](deploy.md#owui-copy-out) right before B's deploy: the first start
+  changes the database, and A's Open WebUI cannot start on it afterwards.
+- Keep the `ingest-work` volume. It holds the record of what is ingested.
+
+<a id="upgrade-without-reingest"></a>
+##### Upgrade without re-ingest
+
+B serves the index that A built. Do not use `airgap:pipeline` here: with `CORPUS_PVC` set it also runs an ingest. From B's
+workspace:
 
 ```sh
-sh scripts/tools/run-task.sh airgap:validate
-sh scripts/tools/run-task.sh airgap:pipeline          # or: sh scripts/airgap/pipeline.sh --skip-load
+sh scripts/tools/run-task.sh airgap:validate   # go/no-go line below
+sh scripts/tools/run-task.sh airgap:load
+sh scripts/tools/run-task.sh airgap:deploy
+sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NOT PROVED: stopped at <check>"
 ```
 
-<a id="upgrade-across-a-rules-change"></a>
-**Upgrade across a rules change.** When B changes the extraction-rules
-version (its release note says every corpus is re-embedded), B's agent refuses
-A's generation at startup, so deploying B first would stall at the rollout.
-The stored-layout check compares the rules the live generation records with
-B's, before any cluster change: `airgap:validate` names the change and still
-passes, `airgap:deploy` alone refuses (`E_RULES_CHANGED`, nothing changed),
-and `airgap:pipeline` runs validate, load, **ingest, deploy**, smoke, so A
-answers while the Job builds B's generation.
+- **Go on after `airgap:validate`** only when it exits 0 and prints
+  `==> Stored layout: mainframe_manuals is an alias with a build-bound publication` and nothing more on that line. When the line
+  goes on with `built under other extraction rules`, take the other upgrade. Validate changes nothing.
+- **After the deploy** the last line of `prove.sh` is `PROVED`, or the release is not accepted. While pods are still being
+  replaced it says `NOT PROVED`: wait and run it again. Then do step 6.
+- `sh scripts/airgap/apply.sh` can take the place of the deploy and the proof: it shows what will change and asks first
+  ([one command](deploy.md#one-command)).
+- Each of these commands can be repeated. **The way back** is step 4.
 
-For a long re-embed, use two steps, so the switch happens while you are at the
-console:
+##### Upgrade across a rules change
+
+B's agent refuses an index that was built under other extraction rules or with another embedding model. So B's index is built
+first, while A answers. The switch to it and B's deploy follow in one short step, when you are at the console.
+
+Before the build:
+
+- Make room: at the end Qdrant holds A's index and B's. Dispose of what `sh scripts/airgap/generations.sh list` shows as
+  `disposable` ([how](#retire-and-delete)); A's own stays.
+- The corpus holds the same documents as before. Take out text files that are no documents ([list them](#what-the-re-embed-means)).
+  Do not move a manual to another folder: its labels change with the folder, and the run refuses. Retire it and add it again
+  afterwards.
+- Choose quiet hours: every question uses the embedding endpoint that the build keeps busy. `INGEST_WORKERS=1` keeps chat quicker
+  and the build longer. With an A from before 2026-12-23 look at `$KC -n "$NS" get pods -l app=rag-agent` in the first minutes:
+  its pods can drop out while the endpoint is slow.
+- Try it first in a test namespace: a folder of 20 to 30 manuals shows as much as the whole corpus.
+- Work in a session that survives a disconnect.
 
 ```sh
 # B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>,
@@ -2032,522 +1963,133 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the build: ends HELD, nothing d
 sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B's deploy
 ```
 
-- **The build** parses and embeds every document into B's generation, seals and
-  verifies it, and stops before the alias switch (`publish_held` in the Job
-  log; the pipeline prints `HELD before the switch` and deploys nothing). The
-  alias, A's generation and A's answers are untouched, for as long as you like;
-  rerunning it embeds nothing.
-- **Chat shares the embedding endpoint with the build.** Every question is embedded by the endpoint the build
-  keeps busy, also when the build runs in another namespace that uses the same endpoint. Run it in quiet hours.
-  Fewer requests at once keep chat quicker and the build longer: `INGEST_WORKERS=1` and a lower
-  `EMBED_REQUEST_STREAMS`. When the endpoint refuses with 429 the build
-  [waits and goes on](#ingest-endpoint-busy). A release from before 2026-12-23 takes an agent pod out of service when its
-  readiness check waits longer than a second for that endpoint, so with such an A look at
-  `$KC -n "$NS" get pods -l app=rag-agent` in the first minutes. For a trial in another namespace, a folder of
-  20 to 30 manuals shows as much as the whole corpus.
-- **What the build copies.** The build does not copy A's points into B's generation
-  first: every one of them would be replaced. It reads A's point payloads once (no text, no
-  vector), logs `action: rebuild_copy` with `result: skipped`, and its `publish_stage` line
-  says `mode: uncopied`. Each point of B's generation is written once. Qdrant holds A's
-  generation whole and B's as it grows: one generation's points at the start of the build,
-  two at its end and until A is disposed of, never A's points twice. Before the build,
-  dispose of what `generations.sh list` shows as disposable (builds older than A, their
-  snapshots, leftovers of abandoned builds as described below); A itself stays, it serves
-  and the build reads it. `result: copied` with a `reason` means A's generation holds
-  points the build cannot account for without a copy (no rules version, no revision, or
-  no completion marker): the build then copies A first, as earlier releases did, and
-  refuses or proceeds as they did. A document A serves that is missing from the corpus
-  and not retired stops the run before it embeds or writes anything
-  ([refused before embedding](#refused-before-embedding)). How long the build takes at site scale is unmeasured. There is no key: the
-  earlier release is the only way back to the copying build. A release from before this one
-  never resumes this build: until B's generation is sealed, that release's ingest stops with
-  `unrecognized publish state`, with or without `INGEST_REINGEST`, and changes nothing. Its
-  message suggests removing the file: that abandons B's build. Do it only to go on with
-  that release, and do it by [removing the build](#remove-an-unpublished-build) from B's
-  workspace, which takes the file and both collections: that release never writes into them.
-  Its `INGEST_REINGEST` run refuses while they exist (`exists from an unrecorded
-  unfinished build`) or, when B's build had stopped after its migration commit, builds its
-  own generation by copy beside them, and they keep holding their storage
-  ([ingest](ingest.md#rebuild-copy)).
-- **Fewer embeddings (optional, off by default).** With `INGEST_DENSE_REUSE=reuse` in
-  airgap.env for the build, a chunk whose dense input string is unchanged keeps A's stored
-  dense vector and only the rest are embedded; sparse vectors are always recomputed. The
-  Job's first `action: dense_reuse` line says whether this run reuses (`result: reuse`) or
-  embeds everything (`result: fresh` with its `reason`), and `action: dense_reuse_done`
-  gives the counts, which B's publication receipt keeps (`generations.sh list --format json`
-  shows them as `dense_reuse`). The conditions, reasons and residual risk are in
-  [dense reuse](ingest.md#dense-reuse) and
-  [ADR-0023](adr/0023-dense-reuse-across-rules-change.md). Setting the key back to `fresh`
-  reaches a build that is not yet sealed: its next run drops its markers and embeds every
-  document. A build already sealed and held keeps the vectors it was built with and switches
-  as built when the hold key is removed, whatever the key says. To drop a held reuse build,
-  [remove it](#remove-an-unpublished-build), then
-  run the `INGEST_REINGEST=true` build again with `fresh`: it embeds every
-  document. The key does not touch a generation already published.
-  <a id="distrusted-reuse-build"></a>**If you distrust a published generation built with
-  reuse** (its receipt has `dense_reuse`), replace it with a fully embedded one, either in
-  place (B serves during the rebuild) or after going back (A serves). Both ways need room
-  for a third generation: from the clone to the switch Qdrant holds A, B and the new one,
-  and at every step before the switch `generations.sh list` (keep 1) shows A and B protected
-  (`LIVE` or `KEEP_N`), which `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), so
-  neither can be disposed of first. Check the vector store's free memory and disk
-  for one more generation before starting. After the switch, `generations.sh list` shows B
-  `RETAINED` protected `KEEP_N` and A `disposable`.
+- **The build** ends with `HELD before the switch`. A answers meanwhile, for as long as you like. Running it again embeds nothing.
+- **Until the switch** change nothing under the corpus and run no ingest from A's workspace. A message of A's ingest suggests
+  removing the publish state file: do not, it throws the build away.
+- **The short step** embeds nothing. It reads the corpus and the new index once, takes a snapshot of A's index, moves the alias
+  and deploys B. From the switch until B's first agent pod is Ready, users read "The documentation index is not available right
+  now. Retry later."
+- **In one run:** without `INGEST_HOLD_BEFORE_SWITCH` the first pipeline builds, switches and deploys. Use that only for a short
+  build with you at the console: when the deploy fails after the switch, nobody gets an answer until someone acts.
+- **Fewer embeddings:** `INGEST_DENSE_REUSE=reuse` (off by default) keeps the stored vector of every chunk whose text did not
+  change ([dense reuse](deploy.md#dense-reuse)).
 
-  In place; B's reuse-built generation keeps serving until the fully embedded one switches:
-  1. Run one ordinary ingest of B, with `INGEST_REINGEST` removed from airgap.env:
-     `sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<pvc>`. The Job logs
-     `forced_record_cleared` and `publish` `already_live` and embeds nothing. This ends
-     the `--reingest` request of B's build, which is otherwise spent ("`--reingest` asks
-     once", [ingest](ingest.md#what-a-publish-run-builds)): `--reingest` right after B's
-     build logs only `reingest_already_published`, embeds nothing, and B stays.
-     `INGEST_DENSE_REUSE` left at `reuse` for this run is harmless: an ordinary run never
-     takes a stored vector.
-  2. Set `INGEST_REINGEST=true` and `INGEST_DENSE_REUSE=fresh` (or remove the key; it must
-     not be `reuse` for this run) and run `airgap:ingest` again. The Job clones B into a new
-     generation named as B's with `_1` added (`publish_stage` `mode: cloned`), re-embeds
-     every document (`done` with every chunk upserted and `carried: 0`; no `dense_reuse`
-     line) and switches (`publish` with `previous` B). `generations.sh list --format json`
-     shows the live generation with no `dense_reuse` key, and B retained with its object.
-  3. Remove `INGEST_REINGEST`: the next ordinary ingest logs `forced_record_cleared` and
-     embeds nothing.
+When it stops:
 
-  After going back; A serves throughout the rebuild, and the rebuild is held until you
-  switch:
-  1. Check with `sh scripts/airgap/generations.sh list` that A's build is listed
-     `RETAINED` (protected `KEEP_N` while it is the newest superseded build), then go back
-     to A with [going back](#going-back) below, A's deploy included; the re-point prints
-     `STATE re-pointed: alias mainframe_manuals -> <A's generation> (was <B's generation>,
-     kept)`. B's `airgap:pipeline` and `airgap:deploy` then stop at the forward refusal
-     (`E_RULES_CHANGED`) and build nothing.
-  2. In B's workspace set `INGEST_REINGEST=true`, `INGEST_DENSE_REUSE=fresh` (or remove the
-     key) and `INGEST_HOLD_BEFORE_SWITCH=true`, and run `airgap:ingest`. The Job builds
-     B's name with `_1` added without copying A's points (`publish_stage` `mode: uncopied`,
-     or `cloned` after `rebuild_copy` `result: copied`: "What the build copies" above),
-     re-embeds every document
-     (`done` with every chunk upserted and `carried: 0`), seals it and logs `publish_held`;
-     the alias stays on A and the list shows the new generation `SEALED`. The refusal you
-     read in step 1 says an ingest with `INGEST_REINGEST` while B is not live re-embeds the
-     whole corpus into a third generation: here that third, fully embedded generation is
-     exactly what is wanted, which is why this one path keeps the key.
-  3. Switch: remove `INGEST_HOLD_BEFORE_SWITCH` (keep `INGEST_REINGEST=true` and `fresh`)
-     and run `airgap:ingest` again. It embeds nothing and switches to the sealed generation
-     (`publish` with `previous` A and `staging_mode: sealed`).
-     Within seconds of this switch (once A's agent reads the alias again) and until step 4,
-     A's agent refuses the generation it reads (it is of B's rules): A's pods answer the
-     fixed `representation_unavailable` 503 and a restarted A pod does not start. Run step 4
-     at once.
-  4. Run `airgap:deploy` from B's workspace.
-  5. Remove `INGEST_REINGEST`: the next ordinary ingest logs `forced_record_cleared` and
-     `publish` `already_live` and embeds nothing; the live receipt has no `dense_reuse`.
+| You see | Who answers | Do |
+|---|---|---|
+| `E_REEMBED_NOT_DEPLOYED` | A | With exit 124 only the launcher stopped waiting: look whether `job/ingest` still runs. Else correct the cause and run the same pipeline again: it goes on where it stopped |
+| `publish state records staging … for different inputs` | A | The corpus or a setting is not the one of the build. Put it back, or [remove the build](#remove-an-unpublished-build) and start again |
+| `E_DEPLOY_AFTER_SWITCH`, or your session was lost after the switch | nobody | Correct the cause and run the same pipeline again with the same `airgap.env`: it deploys B and embeds nothing. Or go back |
 
-  On this path, from the held state, the short step (`airgap:pipeline` without the hold
-  key) and `airgap:deploy` refuse (`E_RULES_CHANGED`) and change nothing, and a re-point
-  to the held generation is refused (`E_REPOINT_NOT_PUBLISHED`) with a message that points
-  to the ingest without the hold key, which is step 3. The refusal's advice to point the
-  alias forward to B is not followed here, because B is the reuse-built generation this
-  path keeps from serving. Keep the hold key in step 2. No entry refuses step 2's ingest
-  without it: `airgap:ingest` with `INGEST_REINGEST=true` while A serves is the run the
-  refusal in step 1 warns of, and it re-embeds the whole corpus into a third generation.
-  Without the hold that run also switches the alias to the new generation as soon as it is
-  sealed (`publish` with `previous` A), while A's release is still deployed: within seconds and until
-  B's `airgap:deploy`, A's pods answer the fixed 503 and a restarted A pod does not start,
-  as after step 3, but at whatever time the embed ends.
-- **Change nothing under the corpus between the steps.** The build records the
-  corpus it was built from; a changed corpus is refused by the short step
-  ("publish state records staging … for different inputs") with the alias
-  untouched. Put the same files back and run the short step, or
-  [remove the held build](#remove-an-unpublished-build) and start a new one.
-- **A during the hold:** query A and restart A's agent as usual. Do not add,
-  retire or re-embed documents with A: its ingest refuses (`publish state
-  records staging … for different inputs`), because B's build writes its
-  publish-state file on `ingest-work` before its first embed. A's message
-  suggests removing that file: do not. Removing it abandons the held build (the short
-  step then re-embeds everything into another generation), and A's
-  ingest still refuses, now on B's inventory records.
-- **An ordinary ingest of B while A serves** (`airgap:ingest` from B's workspace) is
-  refused (`extraction-rules mismatch`) before any write: no publish-state file, no copy
-  of A's generation, so A's own ingest still runs. Earlier releases refused it only after
-  writing both; such a leftover (A's ingest then refuses with `publish state records
-  staging … for different inputs`) is consumed by the upgrade run of the release that
-  left it: with `INGEST_REINGEST=true` it resumes the recorded copy, re-embeds every
-  document into it, publishes it and clears the state file, with no further copy.
-- **Never run A's ingest after the switch.** Run from A's workspace while B's generation
-  is live, A's `airgap:ingest` copies B's live generation in full and writes a
-  publish-state file before it refuses (`extraction-rules mismatch`); A's code is not
-  changed by this release. B's ingest then refuses, and the copy holds one generation's
-  storage, until the copy is [removed](#remove-an-unpublished-build) from B's workspace.
-- **The short step** embeds nothing and parses nothing. It reads every corpus
-  file once (to prove the corpus is the one built), checks the sealed
-  generation's content seal and every document's completion again (a full read
-  of the new generation's points), takes the safety snapshot of A's generation,
-  switches the alias, and then runs B's deploy. It is much shorter than the
-  build, but it reads the whole new generation and snapshots the old one, so it
-  is not instant; its length at site scale is unmeasured.
-- **One command** (the same lines without `INGEST_HOLD_BEFORE_SWITCH`) builds,
-  switches and deploys in one run. It suits a short re-embed with the operator
-  at hand: a deploy that fails after an unattended switch leaves no answers
-  until someone acts.
+Afterwards, with B serving:
 
-Both forms:
+1. Remove `INGEST_REINGEST` from `airgap.env`. To embed everything again on purpose later, run one ordinary ingest first and then
+   one with the key.
+2. Run `sh scripts/airgap/prove.sh` and do step 6.
+3. With Splunk, GitLab or z/OS tools on: when their gateways are Ready, run
+   `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`, because the agent reads their tool lists only when it starts. Its log
+   line `tool_research_catalogue` must have `tools` equal to `listed`.
+4. Never run A's ingest again. It copies B's index before it refuses, and blocks B's next ingest until you
+   [remove the copy](#remove-an-unpublished-build).
+5. A's index and one snapshot of it for each run that reached the switch stay: they are the way back. They can go when a later
+   index has replaced B's ([retire and delete](#retire-and-delete)).
 
-- **Before the run:** take step 1's snapshot, and clear the corpus of the
-  `.md` files that are not documents ([what the re-embed means](#adding-documents)):
-  a refused file fails the run after hours, and fixing the corpus then
-  starts the build again.
-- **The operator's word:** without `INGEST_REINGEST=true` and `CORPUS_PVC`, with an
-  `INGEST_TIMEOUT` below 86400 (the ingest Job's own deadline; unset follows it), or with
-  `--skip-ingest`, the pipeline refuses before the ingest (`E_RULES_CHANGED`,
-  naming what is missing) and A keeps answering. A shorter wait would let the
-  launcher give up while the Job runs on (and, without the hold, switches with
-  no deploy behind it); for the same reason run the pipeline from a session
-  that survives a disconnect.
-- **Minutes without answers:** from the switch until B's first agent pod is
-  Ready. Within about 5 s of the switch A's pods answer every question with
-  the fixed 503 `representation_unavailable` (Open WebUI: "The documentation
-  index is not available right now. Retry later.").
-- **A failed Job:** the launcher returns as soon as the Job is Failed (its
-  retry spent or its deadline passed), the pipeline stops with
-  `E_REEMBED_NOT_DEPLOYED` and skips the deploy, the alias has not moved and A
-  keeps answering. Rerun the pipeline after fixing the cause; the same corpus
-  and settings resume the build.
-- **A failed or killed run after the switch** (`E_DEPLOY_AFTER_SWITCH`, or a
-  session lost between the switch and the deploy): no agent answers until B's
-  deploy succeeds. Run the same pipeline again, with the same `airgap.env`: the
-  deploy passes the rules check now and runs, and the ingest after it finds
-  this re-embed published and only re-checks it (`reingest_already_published`
-  in the Job log), embedding and building nothing. That holds while the
-  `ingest-work` volume is kept: the record of the published re-embed lives on
-  it, and with the volume replaced or the record removed the rerun re-embeds
-  the whole corpus into another generation and switches to it. Or go back.
-  Nothing goes back by itself.
-- **Afterwards:** remove `INGEST_REINGEST` from `airgap.env` (the pipeline
-  prints the reminder), then `sh scripts/airgap/prove.sh`. The next ordinary
-  ingest ends this re-embed (it clears the record of it on `ingest-work`) and
-  embeds only added and changed documents. While `INGEST_REINGEST` stays set
-  after the re-embed published, an ingest of the same corpus re-checks and
-  embeds nothing (while `ingest-work`, which holds that record, is kept), and
-  one with a changed corpus refuses (`INGEST_REINGEST
-  (--reingest) is still set, and the re-embed it asked for is published …`),
-  before any write. To re-embed everything again on purpose later, run one
-  ordinary ingest first, then the one with `INGEST_REINGEST=true`.
-- **With `splunk_search`, a GitLab read or a z/OS tool listed:** when the gateways and the bridge are
-  Ready, run `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`, and check that the log line
-  `tool_research_catalogue` has `tools` equal to `listed`. The agent reads their tool lists only at its start.
-- **Do not move a manual to another folder before or during the re-embed:** its labels make another
-  revision, and the build refuses to finish after embedding everything. Retire it and add it again afterwards.
-- **With `DENSE_QUANTIZATION` set** ([dense quantization](deploy.md#dense-quantization)):
-  the re-embed creates B's generation in the key's form, one build with no second
-  generation for the form; a held candidate is already in that form (the hold logs
-  `action: dense_quantization` with `candidate` and its form). A key changed between the
-  build and the short step does not stop the switch: the short step switches to the held
-  candidate in its own form and logs both forms first, and the next ingest builds the
-  key's form by clone and carry (a third generation, nothing embedded). That third
-  generation is one more full copy on claims sized for two, and A is then no longer the
-  newest superseded build, so the keep rule stops protecting it: to avoid both, set the
-  key back to the candidate's form before the next ingest. After a re-point
-  (going back, or the forward retry below) to a generation whose form is not the key's,
-  set `DENSE_QUANTIZATION` to that generation's form before the next ingest of this
-  release, or that run builds and publishes the key's form again; an earlier release
-  without the key never reads it.
-- **Two generations are kept.** A's generation stays in Qdrant with its own
-  contract, protected by the keep rule as the newest superseded build
-  (`generations.sh list` marks it `KEEP_N`): the claims hold two full copies
-  until it is disposed of ([retained generations](deploy.md#generations-job)).
-- **Safety snapshots:** each run that reaches the switch takes one snapshot of
-  A's data collection (A's full size) before switching, so every attempt
-  interrupted between the snapshot and the switch leaves one more.
-  `sh scripts/airgap/generations.sh list` shows them under A's build with
-  their sizes on every peer. `generations.sh dispose-snapshots --build-id <A's
-  build id>` removes all data snapshots of A, never all but the newest, and it
-  refuses while A is the newest superseded build (`KEEP_N`, also with
-  `--allow-below-keep`): they stay until A is no longer kept, so size the
-  snapshot volume for them.
-- <a id="going-back"></a>**Going back** (the pipeline prints this line with A's generation): with no
-  ingest Job running, from B's workspace,
-  `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`
-  (one atomic alias call, only to a generation that served under the alias:
-  published, with its build aliases and a readable manifest; through the agent
-  pod, or with `--qdrant-url` and a port-forward), then `airgap:deploy` from
-  A's workspace. A held or interrupted build that never switched is refused
-  (`E_REPOINT_NOT_PUBLISHED`, nothing changed): switch to it with the short
-  step instead. In that order: A's
-  agent refuses B's generation, so deploying A first stalls its rollout. A's
-  pods still running after a failed deploy answer again within seconds of
-  the re-point; B's pods answer the fixed 503 from the re-point until A's
-  deploy replaces them; B's generation is kept. After going back, A's
-  ordinary ingest refuses (`fails verification … operator intervention
-  required`) and changes nothing, because the inventory on `ingest-work`
-  holds B's records: add documents again after re-upgrading.
-- <a id="retrying-after-going-back"></a>**Retrying the upgrade after going back:** B's generation is kept, so point
-  the alias forward again, with nothing embedded:
-  `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <B's generation>`,
-  then `airgap:deploy` from B's workspace; B's next ordinary ingest embeds only
-  added and changed documents. While A is live, B's `airgap:deploy` refusal
-  (`E_RULES_CHANGED`) names this re-point and every kept generation of B's rules that
-  served under the alias (more than one after a `DENSE_QUANTIZATION` change: pick with
-  `generations.sh list`); `airgap:pipeline` stops at that same refusal, before its
-  ingest stage, and builds nothing, also with `INGEST_REINGEST` still set. Remove
-  `INGEST_REINGEST` from `airgap.env` all the same: `airgap:ingest` run directly with
-  it while A is live re-embeds the whole corpus into a third generation.
-- **Rehearsed** by `tests/test_integration_sim.py` (`sim` job), the previous
-  release's code and this checkout against one store, every step above but
-  the cluster scripts: `test_upgrade_across_a_rules_change_serves_until_the_switch_and_goes_back`
-  (one command) and
-  `test_a_held_re_embed_switches_in_a_short_step_and_a_failed_deploy_goes_back`
-  (two steps, with a rerun after the switch, the refused re-point to the held
-  build, going back, the forward retry and one added document), and
-  `test_an_upgrade_with_the_dense_quantization_key_set_builds_once_and_a_key_change_only_carries`
-  (`DENSE_QUANTIZATION` set before a held upgrade, changed before the short step and
-  twice after it with `INGEST_REINGEST` still set). The publication
-  side is pinned in `tests/test_ingest_publish.py`; the scripts' order and refusals in
-  `tests/test_airgap_pipeline_sh.py` and `tests/test_airgap_deploy_sh.py`.
+<a id="going-back"></a>**Going back to A.** The alias moves first, because A's agent refuses B's index and would never become Ready.
 
-<a id="upgrade-without-reingest"></a>
-**Upgrade without re-ingest.** When B keeps A's representation (same
-`RULES_VERSION_PIN`, embedding model, revision and dimensions, sparse model and
-weights: the release notes say so), B serves A's published data as is. The
-publication record binds a random build id and a fingerprint of those inputs,
-not the release commit. Do not run `airgap:pipeline` for this upgrade: with
-`CORPUS_PVC` set it always runs the ingest stage (`--skip-ingest` exists only on
-`scripts/airgap/pipeline.sh`). From B's workspace, with A's `airgap.env` values
-except `IMAGE_SHA`: leave it empty (B's checkout supplies it) or set B's sha.
-`airgap:validate` refuses any other value (`IMAGE_SHA=… does not match packed
-MANIFEST sha`) before any change.
+1. No ingest Job runs.
+2. When B had brought a new version of Open WebUI, run its [restore](deploy.md#owui-restore).
+3. From B's workspace, with the name that the pipeline printed (else the newest `retained` build of `generations.sh list`):
+   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`
+4. At once, from A's workspace: `sh scripts/tools/run-task.sh airgap:deploy`. From step 3 until A's first Ready pod nobody gets an
+   answer.
 
-```sh
-sh scripts/tools/run-task.sh airgap:validate   # go/no-go line below
-sh scripts/tools/run-task.sh airgap:load
-sh scripts/tools/run-task.sh airgap:deploy
-sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NOT PROVED: stopped at <check>"
-```
+Without a running agent pod, open `$KC -n "$NS" port-forward svc/qdrant 16333:6333` in a second session and add
+`--qdrant-url http://127.0.0.1:16333` to step 3. Add no documents while A serves again: its ingest refuses and changes nothing.
 
-- **Go/no-go:** `airgap:validate` must exit 0 and print `==> Stored layout:
-  <alias> is an alias with a build-bound publication`. Any non-zero exit stops
-  the upgrade; validate changed nothing. The line proves the alias and its
-  build binding only. That B's representation equals A's rests on the release
-  notes, and the agent checks it again at startup, after deploy.
-- **After the deploy:** `prove.sh` is the one command for the registry and
-  running digests, the agent's completed rollout, the served code, the agent
-  pod template against Helm's record, the gateway probe (as `airgap:pipeline`
-  runs it) and the smoke ([deploy.md](deploy.md#prove)). It takes its settings
-  from `airgap.env`, needs the namespace login that ran the deploy (it starts
-  processes in the agent pods and reads Helm's record, which Helm keeps in
-  Secrets) and changes nothing. Go on its last line: `PROVED <commit> <release
-  identity> code=<tree hash>` stands under the receipt lines to copy out, the
-  last two of which say what was not checked and what is left to a person;
-  `NOT PROVED: stopped at <check>` follows that check's own message. A rollout
-  that is still in progress is not proved: wait for it and run prove again.
-  Left to a person, each with its command:
+<a id="retrying-after-going-back"></a>**Forward to B again.** B's index is kept, so nothing is embedded.
 
-  - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
-  - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
-  - Sign-in: in a browser, at the Open WebUI Route (no command).
-  - A saved chat: in the same browser session (no command).
-  - A rating: in the same browser session (no command).
-  - The eval session: the commands of [the site eval](eval.md#at-a-site).
+1. Remove `INGEST_REINGEST` from B's `airgap.env`: with it, an ingest would embed the whole corpus once more.
+2. From B's workspace run the command of step 3 above with `--to <B's generation>`, the one that B's `airgap:deploy` names when it
+   refuses.
+3. From B's workspace: `sh scripts/tools/run-task.sh airgap:deploy`.
 
-- **Names in the model picker:** when the deploy prints a line that starts `Notice: Open WebUI keeps the model
-  names`, look at the picker as an ordinary user. If it does not show Rosetta – Low, Rosetta – Medium and Rosetta – High, an admin
-  [renames the three once by hand](deploy.md#owui-model-rows); until then they work under their earlier names.
-- **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
-  changes, and the kubelet refreshes the mounted Pipe about once a minute. A
-  deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe
-  does not match the repository file` has finished everything except the
-  Pipe install: wait about a minute, then re-run `airgap:deploy`. Current releases
-  wait up to 180 s automatically and, if the mount is
-  still stale, end with `the Open WebUI pod still mounts docs Pipe or
-  shared-prompt files that differ from this release` (older releases
-  said `a docs Pipe or installer that differs`); the remedy is the same. The
-  wait covers the docs Pipe, the shared prompts and both installers. A
-  rollback to 2cd8f67d does not wait.
-- **Before deploy:** take step 1's snapshot (the only protection against a
-  forced re-ingest if data is ever damaged), keep A's workspace and
-  `airgap.env` for step 4, and confirm A's image tags are still in the
-  registry (registry tag expiry would break step 4). When B moves Open WebUI
-  to a new pin, its first start migrates the Open WebUI database one way:
-  run the Open WebUI [copy-out](deploy.md#owui-copy-out) right before B's
-  `airgap:deploy`.
-<a id="upgrade-1274-defaults"></a>
-- **Behaviour changes from the answer-quality defaults.** No
-  re-ingest. Each change is one `airgap.env` line to keep the old behaviour,
-  with no new release ([deploy.md](deploy.md#default-changes-1274) owns the
-  details):
+After each move of the alias `DENSE_QUANTIZATION` must name the form of the index that serves now, or the next ingest builds one
+more ([forms](deploy.md#dense-quantization)).
 
-  | Setting | New default | Keep the old behaviour |
-  |---|---|---|
-  | Follow-up anchoring: an identifier-free follow-up is also searched as the previous user message | on | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` |
-  | Characters kept of each prior chat message, as far as the window has room | 60000 (was 4000, and 1000 before that; [deploy.md](deploy.md#default-change-earlier-messages)) | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
-  | Prompt count source | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
-  | Open WebUI ratings | on wherever the feedback store is on (`FEEDBACK_ENABLED=true`; the store stays opt-in) | `OPENWEBUI_RATINGS_ENABLED=false` |
-  | Prompt window (`LLM_MAX_MODEL_LEN`) | 262144 (was 32768) | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
-  | Hits per answer retrieval | 16 (was 8) | `ANSWER_HIT_LIMIT=8` |
-  | Chunks kept per manual (every retrieval, `/v1/search` included) | 5 (was 3) | `RETRIEVE_MAX_CHUNKS_PER_DOC=3` |
-  | Coding mode: a request to write, fix, review, convert or explain JCL, REXX, HLASM or (Metal) C takes the complex path and the coding prompt | on | `ANSWER_CODING_MODE_ENABLED=false` (restores the prompts and complexity; the new `c`/`hlasm`/`asm`/`metalc`/`assembler`/`clist` fence handling stays) |
-  | Candidate selection: one extra lowest-effort reasoning call per non-identifier answer picks the packed hits from a 40-hit retrieval | on | `ANSWER_SELECT_ENABLED=false` ([deploy.md](deploy.md#default-changes-1368)) |
-  | Neighbour expansion: reading-order neighbours of the packed hits (within two pages, at most 16) join the prompt | on | `ANSWER_EXPAND_ENABLED=false` |
-  | Pasted images in Open WebUI: Rosetta is declared not image-capable, so a pasted image is refused up front instead of dropped silently (one new Open WebUI variable, `DEFAULT_MODEL_METADATA`) | off | none (the silent drop was the defect); turn images on with `CHAT_IMAGES_ENABLED=true` only after `probe_gateway.py --probe-image` passes ([deploy.md](deploy.md#owui-chat-images)) |
+<a id="distrusted-reuse-build"></a>**When you distrust an index built with `INGEST_DENSE_REUSE=reuse`** (`sh scripts/airgap/generations.sh list
+--format json` shows `dense_reuse` for it), build one with every vector new. Qdrant needs room for a third index. While B serves,
+from B's workspace:
 
-  - **Window:** the 262144 default assumes the reasoning model serves at
-    least a 256k window. A site whose model serves less must set
-    `LLM_MAX_MODEL_LEN` to its served window (the server's
-    `--max-model-len`) before deploying, or answers that fill the larger
-    budget are refused by the server.
-  - `CHAT_CONDENSE_ENABLED` is retired: remove it from `airgap.env`. Any
-    non-empty value is refused; anchoring replaced condensation.
-  - **Quota:** where the gateway does not serve `/tokenize`, `auto` adds
-    about one short gateway call per answer (a 1-token completion that counts
-    the prompt). Confirm the reasoning key's rate limit and quota allow it
-    before the upgrade, or keep `LLM_TOKEN_COUNT_SOURCE=tokenize`. Step 0 of
-    the [site eval](eval.md#at-a-site) (`probe_gateway.py --probe-count`)
-    shows which source this gateway uses.
-- **Keep the `ingest-work` PVC.** It holds the ingest inventory; a later
-  ingest against the live generation without it refuses ("fails verification
-  … operator intervention required").
-- Qdrant should not restart when its image and values are unchanged; the agent
-  rolls to B's image.
-- Rehearsal (2026-11-15, Kind, 2cd8f67d to 419625a5, upgrade, rollback and
-  re-upgrade): validate 1 s, load 17 s, deploy about 30 s. Alias, points,
-  publication record, claims and the Qdrant pod were unchanged at every
-  step, and no ingest Job ran.
+1. Run one ordinary `airgap:ingest` without `INGEST_REINGEST`. It embeds nothing and closes the last re-embed.
+2. Set `INGEST_REINGEST=true` and `INGEST_DENSE_REUSE=fresh` and run `airgap:ingest` again. It builds the new index and switches.
+3. Remove `INGEST_REINGEST`.
 
-Deploy refuses before any cluster change when the chart or any registry image is
-not the packed one (`deploy.md` image identity), then checks the running
-`imageID`s. The agent's startup refuses an incompatible or pending existing
-representation by design; that is a staged recovery (step 5), not a rerun.
-Repeating the same candidate is supported and must leave identical digests.
+To let A serve meanwhile, go back to A first. Then, from B's workspace:
 
-**4. Rollback (compatible software/config only).** Run the previous approved
-bundle A from its own workspace and its own `airgap.env`
-(`airgap:deploy`, same namespace). The deploy itself never rolls data back
-and never edits PVCs (`deploy.md` lifecycle notes). Rollback is valid only if
-the data representation A expects is the one the target holds; otherwise use
-step 5. Never combine A's assets with B's checkout. The one exception is a
-manual operator step: when B's Open WebUI migrated its database, run the Open
-WebUI [restore](deploy.md#owui-restore) before A's `airgap:deploy`; A's Open
-WebUI cannot start on B's database.
+1. Set both keys and `INGEST_HOLD_BEFORE_SWITCH=true` and run `airgap:ingest` until its log says `publish_held`. Without the hold key
+   it would switch at the end, at any hour, and A would stop answering.
+2. Remove the hold key, run `airgap:ingest` again and at once `airgap:deploy`: from the switch on A answers nothing.
+3. Remove `INGEST_REINGEST`.
 
-**5. Data recovery or rebuild (explicit, downtime recorded).**
+##### Steps 4 to 6: go back, recover, accept
 
-- Alias-published generation intact: re-point the serving alias to the
-  retained previous generation (`ingest.md` publication contract); verify with
-  exact queries and the agent `/healthz`. Retired generations and safety
-  snapshots stay until the operator accepts. First run the read-only
-  [generations listing](ingest.md#retained-generations): **never re-point
-  to a build it shows as `retiring` or `retired`** (a `retiring` build is
-  mid-disposal and its references already read 404; a `retired` one has no
-  data). Pick a `retained` build instead; when a disposal is left
-  `retiring`, finish it by rerunning the same command
-  ([data disposal](ingest.md#data-disposal)) rather than moving the alias,
-  and when no `retained` build is left, rebuild from the protected originals
-  (next item). The agent's serving gate does not check tombstones yet
-  (planned with administrative rollback); no disposal step moves the
-  serving alias, so only a manual re-point can reach that case.
-- Lost/corrupt storage on one peer: no improvised stop/wipe/start (see above).
-  The supported path today is a fresh rebuild from protected originals with
-  accepted downtime: provision clean claims, `airgap:pipeline` with
-  `CORPUS_PVC`, then step 0 verifier and step 6 acceptance. Peer replacement and
-  distributed snapshot restore stay open.
+**4. Back to A on the same index,** after an upgrade without re-ingest: from A's workspace, with A's own `airgap.env`,
+`sh scripts/tools/run-task.sh airgap:deploy`. When B had brought a new Open WebUI, run its [restore](deploy.md#owui-restore) before that
+deploy. A deploy never moves data back and never changes a volume. When B built its own index, use [going back](#going-back).
 
-**6. Acceptance after any of the above.**
+<a id="recover-data"></a>**5. Data is damaged or lost.** Write down when the downtime began.
+
+| What is lost | Do |
+|---|---|
+| The index that serves, while an older one is whole | Move the alias to a `retained` build of `generations.sh list` and deploy the release that built it, as in [going back](#going-back). Never to a `retiring` or `retired` one: its data is being deleted or gone |
+| The storage of a peer, or every index | Build again from the original documents: empty volumes, `airgap:pipeline` with `CORPUS_PVC`, then steps 0 and 6. Restoring all peers from snapshots is not proven here |
+| The `ingest-work` volume | Questions are still answered, but an ordinary ingest refuses (`fails verification … operator intervention required`). Run one with `INGEST_REINGEST=true`: it embeds the whole corpus again |
+
+**6. Accept what serves now.**
 
 ```sh
 python3 scripts/verify_placement.py --production --peer-url ...   # 6/3/2, three peers
 sh scripts/airgap/prove.sh   # from the workspace of the release now serving
 ```
 
-A release whose checkout has no `prove.sh` runs `sh scripts/tools/run-task.sh
-airgap:smoke` instead. Then exact reads on every peer (not only the verifier
-verdict), the documented user-experience checks, and record downtime, the
-`PROVED` line with its receipt (commit, release identity, registry digests,
-agent pods, code tree hash, Helm revision, seconds, what was not checked;
-without `prove.sh`: the bundle SHA and the `==> registry image verified`
-lines) and snapshot checksums in the approved venue.
+A release without `prove.sh` runs `sh scripts/tools/run-task.sh airgap:smoke` instead. Then read some documents exactly on every peer,
+do what the receipt [leaves to a person](deploy.md#prove), and write down the downtime, the `PROVED` line with its receipt and the
+checksums of the snapshots.
 
-**Qdrant version upgrade.** Follow
-[qdrant-version-upgrade](../.agents/skills/qdrant-version-upgrade/SKILL.md):
-storage compatibility holds for one minor version, so step one minor at a time
-(latest patch of each), SDK first, snapshot first (step 1), at most one peer
-unavailable at a time (RF3 permits a rolling upgrade; wait for full shard
-recovery between peers), and confirm every peer reports the target version.
-There is no supported downgrade of data written by a newer minor: rollback of
-the Qdrant image alone is not a recovery plan; restore the pre-upgrade snapshot
-into a clean cluster instead. The vendored chart/image pin changes only in a
-dedicated pin-bump PR.
+##### Qdrant version and volumes
 
-**PVC expansion.** Preconditions: the StorageClass sets
-`allowVolumeExpansion: true` and the backing storage has the capacity. Patch
-each claim (`$KC -n "$NS" patch pvc qdrant-storage-qdrant-N -p '{"spec":{"resources":{"requests":{"storage":"<new>"}}}}'`
-and `qdrant-snapshots-qdrant-N` likewise), wait for `FileSystemResizePending` to clear
-(a pod restart may be needed), then align `persistence.size` /
-`snapshotPersistence.size` for the next upgrade. The StatefulSet
-`volumeClaimTemplates` are immutable, so the template change needs
-`$KC -n "$NS" delete statefulset qdrant --cascade=orphan` before the next
-`helm upgrade` (pods and claims are kept). Claims are never shrunk.
+**A new Qdrant version** comes with a release. Data can be read across one minor version only, so take one minor version at a time,
+the latest patch of each. Take step 1's snapshot first. Only one peer may be down at a time: wait until every shard has recovered
+before the next, and see at the end that every peer reports the new version. The old image cannot read data that a newer minor
+version wrote: the way back is the snapshot in an empty cluster
+([more](../.agents/skills/qdrant-version-upgrade/SKILL.md)).
 
-**Not exercised by this repository.** Everything above is documented procedure
-plus the hermetic checks named in it; no OpenShift or site run of the
-snapshot, off-cluster copy, restore, rollback, Qdrant minor upgrade or PVC
-expansion has been recorded for it. Each needs a live rehearsal in the
-approved venue (site) before the corresponding operation is enabled.
+**A larger Qdrant volume** needs a StorageClass with `allowVolumeExpansion: true`. Patch each claim, `qdrant-storage-qdrant-N` and
+`qdrant-snapshots-qdrant-N`:
+
+```sh
+$KC -n "$NS" patch pvc qdrant-storage-qdrant-N -p '{"spec":{"resources":{"requests":{"storage":"<new>"}}}}'
+```
+
+Wait until `FileSystemResizePending` is gone; a pod may need a restart. Leave `QDRANT_DATA_SIZE` and `QDRANT_SNAPSHOT_SIZE` at the
+sizes of the first installation, because the deploy refuses other values. Do not delete the StatefulSet: validate and deploy then
+refuse too. A volume never shrinks.
+
+**Not run on OpenShift yet, as far as this repository records:** the snapshot with its copy off the cluster, the restore, the
+rollback, a Qdrant minor version and a larger volume. Rehearse each one at the site before you rely on it.
 
 <a id="upgrade-from-a-legacy-flat-collection-issue-1070"></a>
 #### Upgrade from a legacy flat collection
 
-Release d53595e stored the corpus as a plain collection `mainframe_manuals`
-(plus `mainframe_manuals__completions`) with no alias. This release serves and
-ingests only an alias-published, build-bound corpus, so that layout cannot be
-upgraded in place, and this release cannot migrate it (below). Rule (`scripts/airgap/legacy_layout.py check`, aliases read first;
-Qdrant 1.19 reports an alias name as an existing collection):
+What to do when `airgap:validate` or `airgap:deploy` refuses the way the index is stored. Both look at it through a running agent
+pod, before they change anything.
 
-| Stored state | Preflight |
-|---|---|
-| No Qdrant StatefulSet and no Qdrant Helm release record (fresh install) | pass |
-| A Qdrant Helm release record without its StatefulSet | refuse `E_LAYOUT_UNVERIFIED` |
-| No alias and no collection `mainframe_manuals` | pass (`empty`) |
-| Alias `mainframe_manuals` -> T, and `T__completions` holds a build-bound publication record | pass (`ok`) |
-| No alias, but a collection `mainframe_manuals` | refuse `E_LEGACY_COLLECTION`, naming the last release with the migration |
-| Alias -> T without a build-bound publication record | refuse `E_UNBOUND_PUBLICATION` |
-| Alias -> `mainframe_manuals_d53595e_keep` (after a rollback) | refuse `E_ROLLED_BACK`, naming the last release with the migration |
-| Alias -> T bound, but `T__completions` holds no readable representation manifest | refuse `E_NO_CONTRACT` |
-| Alias -> T bound, built under other extraction rules than this release's (`rules_changed`) | validate names it and passes; deploy refuses `E_RULES_CHANGED`; the pipeline builds first, except after going back, where both name the forward re-point to this release's kept generation and build nothing ([upgrade across a rules change](#upgrade-across-a-rules-change)) |
-| StatefulSet present but no running `rag-agent` pod can read the store, or any read fails | refuse `E_LAYOUT_UNVERIFIED` |
-
-`airgap:validate` (with cluster access) and `airgap:deploy` apply it before
-any change (the namespace, Route deletes and both Helm upgrades come after
-it), so `airgap:pipeline` stops at stage 1. The check runs inside the running
-agent pod (the Qdrant image has no shell client or Python) with that pod's
-read-only key, and prints only the state code (for `rules_changed` also the live
-generation's name and rules version).
-
-**The migration is retired.** The stages that moved this layout to an
-alias-published generation (`retire_legacy.sh --stage copy`, `--stage retire`,
-`--space-verified`, `--no-keep-ok`, and `--rollback` without `--to`, which
-pointed the alias at the kept copy `mainframe_manuals_d53595e_keep`) are
-retired by [ADR-0021](adr/0021-retire-flat-collection-migration.md). Each
-refuses before any cluster call, and the preflight refuses the plain
-collection and the rolled-back state, with one fixed remedy: the last release
-with the flat-collection migration is 5bdf0ece; run it from that release's
-workspace by its runbook, then upgrade from there. A direct upgrade is
-supported from release 2cd8f67d or later, whose stored corpus is an
-alias-published generation. Going back across a rules change,
-`retire_legacy.sh --rollback --confirm mainframe_manuals --to <generation>`,
-stays ([upgrade across a rules change](#upgrade-across-a-rules-change)).
-
-The preflight cases are in `tests/test_airgap_deploy_sh.py`,
-`tests/test_airgap_validate_sh.py` and `tests/test_airgap_pipeline_sh.py`;
-the refusals and the re-point are in `tests/test_airgap_retire_legacy_sh.py`.
-
-#### Ownership and linkage
-
-Live acceptance of Qdrant topology/placement and recovery, measured capacity
-and cross-environment delivery are still open; the procedures above are not
-site-rehearsed.
-Publication and data integrity are owned by [ingest.md](ingest.md#publication-contract).
-Site qualification (peer→pod→worker layout, failure domains, storage
-headroom, measured failover/resync/restore) is recorded in the approved
-venue with private details kept out of git; three loopback containers
-prove distributed software behavior only.
+| Code | Meaning | Do |
+|---|---|---|
+| `E_LEGACY_COLLECTION`, `E_ROLLED_BACK` | The index has the layout of release d53595e, without an alias. This release cannot move it | Run the migration of release 5bdf0ece from that release's workspace, by its runbook, then upgrade from there. From release 2cd8f67d on a direct upgrade works ([ADR-0021](adr/0021-retire-flat-collection-migration.md)) |
+| `E_LAYOUT_UNVERIFIED` | No running `rag-agent` pod could read Qdrant, or Qdrant's StatefulSet is gone | Bring one agent pod of the release that serves to Ready, or the StatefulSet back, and repeat |
+| `E_UNBOUND_PUBLICATION`, `E_NO_CONTRACT` | The alias names an index without its complete records | Move the alias to a `retained` build as in [going back](#going-back). With none left, [build again](#recover-data) |
 
 <a id="retire-and-delete"></a>
 ### 5.5 Retire documents and delete vectors
