@@ -142,7 +142,6 @@ JES_UNAVAILABLE: Final = "jes_unavailable"
 TIMEOUT: Final = "timeout"
 UPSTREAM_ERROR: Final = "upstream_error"
 INVALID_PARAMS: Final = "invalid_params"
-NOT_CONFIGURED: Final = "not_configured"
 NOT_TEXT: Final = "not_text"
 NOT_ONLINE: Final = "not_online"
 # Without a list of its own the bridge says what the server's one reply can mean, and no more.
@@ -2198,7 +2197,6 @@ __all__ = [
     "LISTING_ORDER_LINE",
     "LISTING_TOOLS",
     "LOGON_FAILED",
-    "NOT_CONFIGURED",
     "NOT_FOUND",
     "NOT_ONLINE",
     "NOT_ONLINE_MESSAGE",
