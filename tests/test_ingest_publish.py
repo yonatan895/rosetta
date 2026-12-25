@@ -1979,7 +1979,7 @@ def test_publication_resolution_refusal_writes_nothing(tmp_path, monkeypatch, ca
             progress,
             build_attempt(ALIAS, "recorded-candidate", gen_fp, corp_fp, retire_docs=(DOC_B,), previous=live),
         )
-        match = "different retirements"
+        match = "different retirements.*rerun with the recorded retirements to finish it, or remove the state file"
     else:
         # A sidecar naming the live generation under another build identity.
         write_publish_state(progress, build_attempt(ALIAS, live, gen_fp, corp_fp, previous=None))

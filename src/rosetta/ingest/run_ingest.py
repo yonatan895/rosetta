@@ -3132,7 +3132,8 @@ def _resolve_publication(
             remedy = (
                 "rerun with the recorded retirements"
                 if already_swapped
-                else "remove the state file explicitly to abandon the recorded build, then rerun"
+                else "rerun with the recorded retirements to finish it, or remove the state file "
+                "explicitly to abandon the recorded build, then rerun"
             )
             raise RuntimeError(
                 f"publish state records staging {state.staging!r} for different "

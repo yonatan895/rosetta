@@ -3504,7 +3504,8 @@ message. Search keeps serving the same build.
 |---|---|---|
 | `refused_before_embedding: this run could not be published, so nothing was embedded or written: ...` | The run could already tell at its start that its end would refuse | [Refused before embedding](#refused-before-embedding) |
 | `unmarked residue detected ... refusing cutover without an explicit approved removal ... alias untouched` | A published document is missing from the folder and no retirement names it | Recover (below), then either put the file back or retire it |
-| `publish state records staging '...' for different retirements` or `for different inputs` | An earlier refused run is recorded, and this run's inputs differ | Recover (below) |
+| `publish state records staging '...' for different retirements` | An earlier run that did not finish is recorded, and this run names other documents to retire | Set `INGEST_RETIRE_DOCS` to the documents the message shows under `recorded` and run again: that finishes the build, a failed removal included. Recover (below) only to give that build up |
+| `publish state records staging '...' for different inputs` | An earlier run that did not finish is recorded, and this run's inputs differ | Recover (below) |
 | `--retire-doc '<doc>' has no approved history` | Unknown id, already retired, or the key was left set | Check the id with Check S; clear the key |
 | `retired document(s) [...] still present in the walked corpus` | The file is still in the folder, perhaps read under a new number by this release | Move the file out; if only its number changed, drop the flag: the rebuild replaces the document |
 | `names unapproved revision(s)` | Wrong revision | Use the revision the message lists |
