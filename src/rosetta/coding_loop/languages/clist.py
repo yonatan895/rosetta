@@ -1,13 +1,14 @@
 """CLIST (ADR-0028): a command list, copied into a library and started by batch TSO/E.
 
-TSO/E goes on behind most of what it does not take, and the return code does not tell. So its messages are read, by their numbers. Nothing here
-judges what a program does: which data sets, commands and programs it may use is the security product's to say.
+TSO/E goes on behind most of what it does not take, and the return code does not tell. So its messages are read, by their numbers. They come to
+the same file as what the program writes with WRITE, and a line of its own that begins with such a number looks like one. Nothing here judges what
+a program does: which data sets, commands and programs it may use is the security product's to say.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from textwrap import indent
 
@@ -19,28 +20,45 @@ LINES_TOLD = 14
 _STARTS = "IKJEFT01", "PROFILE MSGID"
 # The messages on a command that is not there or is none, and those of EXEC on a statement (TSO/E Messages). Two of the latter speak of
 # something else: IKJ56529I of the test's argument, and IKJ56546I shows the options of CONTROL.
-_REFUSED_RE = re.compile(r"[ 01+-]? *(IKJ56(?!529|546)(?:479|5[0-4]\d|550|584|62[123])I .*)")
+_NUMBER = r"IKJ56(?!529|546)(?:479|5[0-4]\d|550|584|62[123])I"
+_REFUSED_RE = re.compile(rf"[ 01+-]? *({_NUMBER} .*)")
+_LIKE_ONE_RE = re.compile(rf"\bWRITE(?:NR)? +(?:&(?:NR)?STR\( *)?{_NUMBER}\b", re.IGNORECASE)
 _STATEMENT_RE = re.compile(r"\bSTMT (\d+)\b")
 _SHOWN_BEFORE = ("IKJ56541I", "IKJ56545I")  # the line before one of these is its statement, with the values in it
-_NO_NUMBERS_RE = re.compile(r"\bPROF(?:ILE)?\b.*\bNOMSGID\b", re.IGNORECASE)
+_PROFILE_RE = re.compile(r"\bPROF(?:ILE)?\b", re.IGNORECASE)
+_NO_NUMBERS_RE = re.compile(r"\bNOMS(?:G(?:ID?)?)?\b", re.IGNORECASE)  # TSO/E takes the first letters of an operand for it
 _COMMENT_RE = re.compile(r"/\*.*?(?:\*/|$)")  # it ends with its line at the latest
 
 
-def _faults(lines: Sequence[str]) -> Iterator[str]:
-    for number, line in enumerate(lines, 1):
-        code = _COMMENT_RE.sub(lambda comment: " " * len(comment[0]), line).rstrip()
-        if number == 1 and "REXX" in line.upper():
-            yield "Line 1: a program with the word REXX in its first line, in a comment too, is run as a REXX exec. Write a CLIST without that word there."
+def _faults(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
+    codes = [_COMMENT_RE.sub(lambda comment: " " * len(comment[0]), line).rstrip() for line in lines]
+    if "REXX" in "".join(lines[:1]).upper():
+        yield 1, "a program with the word REXX in its first line, in a comment too, is run as a REXX exec. Write a CLIST without that word there."
+    for number, code in enumerate(codes, 1):
         if len(code) > LAST_COLUMN:
-            yield f"Line {number}: what stands behind column {LAST_COLUMN} is not read. Go on in the next line, with + at the end of this one."
-        if _NO_NUMBERS_RE.search(code):
-            yield (f"Line {number}: leave NOMSGID out. It takes the numbers from the system's messages, by which a statement is found that the "
-                   "system did not take.")
+            yield number, f"what stands behind column {LAST_COLUMN} is not read. Go on in the next line, with + at the end of this one."
+    for number, statement in _statements(codes):
+        # Two searches, because one for both words would begin again at each PROFILE of a long statement.
+        if (profile := _PROFILE_RE.search(statement)) and _NO_NUMBERS_RE.search(statement, profile.end()):
+            yield number, "leave NOMSGID out. It takes the numbers from the system's messages, by which a statement is found that the system did not take."
+        if _LIKE_ONE_RE.search(statement):
+            yield number, ("begin what WRITE writes here with another word. A line that begins with the number of such a message cannot be told from "
+                           "the message.")
+
+
+def _statements(codes: Iterable[str]) -> Iterator[tuple[int, str]]:
+    """Each statement in one piece, with the number of its first line. A sign at the end of a line joins it with the next one."""
+    first, text = 0, ""
+    for number, code in enumerate(codes, 1):
+        first, text = first or number, text + code.rstrip("+-")
+        if not code.endswith(("+", "-")):
+            yield first, text
+            first, text = 0, ""
 
 
 def _fault(lines: Sequence[str]) -> str | None:
-    wrong = list(_faults(lines))
-    return "The program was not run. " + " ".join(wrong[:5]) if wrong else None
+    wrong = sorted(_faults(lines))[:5]
+    return "The program was not run. " + " ".join(f"Line {number}: {text}" for number, text in wrong) if wrong else None
 
 
 def _refused_part(left: Left) -> list[str]:
@@ -101,7 +119,7 @@ LANGUAGE = Language(
 - A record has blanks up to its end, and with them it is no number. Write SET N = &IN, test &DATATYPE(&N) = NUM, and compute with &N.
 - End with EXIT CODE(n): n is the return code. A program that only ends has the code of its last command.
 - A test fails when the system does not take a statement or a command, even if the program goes on. You see the message. Do not switch
-  messages off.
+  messages off, and begin no line of WRITE with the number of one, because the two look alike.
 - What it writes with WRITE is not compared. You see its first lines when a shown test fails.
 {TIME}
 {PATH}

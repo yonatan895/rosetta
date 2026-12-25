@@ -560,7 +560,7 @@ class JobService:
             raise Refused(Reason.NOT_OURS) from exc
         if job is not None and not job.ended:
             raise Refused(Reason.NOT_ENDED)
-        if job is None or not job.files:
+        if job is None:
             raise Refused(Reason.NO_OUTPUT)
         return self._own_output(session, kept, job)
 
@@ -584,7 +584,7 @@ class JobService:
             return False
         try:
             job = self._spool_job(session, kept, kept.number)
-            if job is None or not job.files:
+            if job is None:
                 return False
             self._own_output(session, kept, job)
         except NotOurs:
@@ -811,7 +811,7 @@ class JobService:
                 held = job.status == "HELD" or job.completion == "-HELD-"
                 return replace(report, state=State.LATE, reason=Reason.HELD if held else None)
         report = replace(report, state=State.FINISHED, submitted="yes", reason=Reason.NO_OUTPUT)
-        return report if job is None or not job.files else self._outcome(session, kept, job, report)
+        return report if job is None or job.whole and not job.files else self._outcome(session, kept, job, report)
 
     def _finished_record(self, session: JobConnection, kept: _Kept) -> bool | None:
         """Whether the job's last step wrote its record; None without an answer. Only this and JES say that a job ended:

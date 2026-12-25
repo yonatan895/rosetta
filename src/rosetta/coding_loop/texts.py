@@ -271,7 +271,7 @@ def evidence(task: Task, version: Version) -> list[str]:
         elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.ELSEWHERE, Ran.NOT_STARTED):
             told = "no result"
         elif seen.ran is Ran.REFUSED:
-            told = "refused by the system" if seen.return_code is None else "ended, a part of it refused by the system"
+            told = "refused by the system" if seen.return_code is None else "ended, and a message says that a part of it was refused"
         elif seen.ran is Ran.ABNORMAL:
             told = f"ended abnormally{f', code {seen.code}' if seen.code else ''}"
         else:

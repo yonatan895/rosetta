@@ -930,17 +930,21 @@ def test_a_job_statement_that_is_more_or_less_than_one_is_refused_with_its_line(
     assert refused.value.line == line and str(refused.value).startswith(f"job statement, line {line}: ")
 
 
-@pytest.mark.parametrize("on_job, behind, names", [
-    (",SYSTEM=(SY1,SY2)", "", True), (",SCHENV=TEST", "", True), (",SYSTEM=ANY", "", False),
-    ("", "//*MAIN FAILURE=CANCEL,\n//*SYSTEM=SY1", True), ("", "//* SYSTEM=SY1", False),
-    (",SYSTEM=(-SY1,SY2)", "//*MAIN SYSTEM=/SY3", False)])
-def test_a_job_statement_tells_whether_it_names_a_system(on_job, behind, names):
-    assert JobStatement.parse(f"{ONE_LINE}{on_job}\n{behind}").names_system is names
+@pytest.mark.parametrize("on_job, behind, names, systems", [
+    (",SYSTEM=(SY1,SY2)", "", True, ("SY1", "SY2")), (",SCHENV=TEST", "", True, ()), (",SYSTEM=ANY", "", False, ()),
+    ("", "//*MAIN FAILURE=CANCEL,\n//*SYSTEM=(SY1,\n//*SY2)", True, ("SY1", "SY2")), ("", "//* SYSTEM=SY1", False, ()),
+    (",SYSTEM=(-SY1,SY2)", "//*MAIN SYSTEM=/SY3", False, ()),
+    # What the JOB statement says is what JES3 goes by.
+    (",SYSTEM=SY1,CLASS=A", "//*MAIN SYSTEM=SY2", True, ("SY1",)), (",SYSAFF=M1", "//*MAIN SYSTEM=SY2,FAILURE=CANCEL", True, ())])
+def test_a_job_statement_tells_whether_it_names_a_system(on_job, behind, names, systems):
+    statement = JobStatement.parse(f"{ONE_LINE}{on_job}\n{behind}")
+    assert (statement.names_system, statement.systems) == (names, systems)
 
 
 def test_the_example_of_a_job_statement_is_one():
     example = JobStatement.parse((TEMPLATE_DIR / "job-statement.example").read_text())
-    assert example.names_system
+    assert example.systems == ("TESTSYS",)
+    example.require_one_run(spool=True)  # it serves programs too
     assert example.render("DEMOJOBA", "J7KAAAAA")[0] == "//DEMOJOBA JOB (ACCOUNT),'J7KAAAAA',CLASS=A,MSGCLASS=X,"
     # Values are the site's, a comment behind the parameters too.
     JobStatement.parse("//@JOB@ JOB (1),'IT''S @ID@',MSGCLASS=X, first\n// CLASS=NONE second")
@@ -1236,7 +1240,7 @@ def test_a_job_that_did_not_run_to_its_end_is_told_as_what_jes_shows(zos, user, 
 
 @pytest.mark.parametrize("how, reason", [
     ("not listed", Reason.NO_OUTPUT), ("refused", Reason.NO_OUTPUT), ("listed without files", Reason.NO_OUTPUT),
-    ("files gone", Reason.NO_OUTPUT), ("cut", Reason.FTP_FAILED), ("no number", Reason.NO_NUMBER)])
+    ("files gone", Reason.NO_OUTPUT), ("cut", Reason.FTP_FAILED), ("no number", Reason.NO_NUMBER), ("no row read", Reason.NOT_READ)])
 def test_an_ended_job_without_visible_output_is_told_as_that(zos, user, how, reason):
     def run(zos, job_id, work):
         spooled(LISTED)(zos, job_id, work)
@@ -1244,6 +1248,8 @@ def test_an_ended_job_without_visible_output_is_told_as_that(zos, user, how, rea
             del zos.spool[JOB]
         elif how == "listed without files":
             zos.spool[JOB].files = []
+        elif how == "no row read":  # so nothing shows whose output this is
+            zos.spool[JOB].files = [(f"{ddname[:7]}?", lines) for ddname, lines in zos.spool[JOB].files]
         zos.replies = {
             "refused": {f"LIST {JOB}": "550 LIST fails: NODE1.DEMOJOB.DEMOJOBA.JOB04711. User not authorized."},  # [UG 141], for RETR
             "files gone": {f"RETR {JOB}.2": f"550 No spool files available for {JOB}"},  # [UG 148]
@@ -1260,6 +1266,8 @@ def test_an_ended_job_without_visible_output_is_told_as_that(zos, user, how, rea
         assert "none of its output is visible to this service" in told(report)
     assert system.part(report.job_id, "LIST", 1, within_s=2).reason is reason
     assert len(zos.jobs) == 1
+    if how == "no row read":  # what may still be there is not told as deleted
+        assert (system.delete(report.job_id, within_s=2).reason, JOB in zos.spool, len(zos.data)) == (reason, True, 3)
 
 
 def test_a_refused_delete_leaves_the_result_readable(zos, user):
