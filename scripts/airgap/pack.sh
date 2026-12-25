@@ -130,7 +130,11 @@ rm -f "$DIST/oauth-proxy-image.tar" "$DIST/openwebui-image.tar" "$DIST/openwebui
 echo "==> Git bundle of the checked-out commit"
 # HEAD must be an explicit ref: without it, `git clone repo.bundle` on the
 # air-gap side falls back to a default branch instead of the packed SHA.
-git bundle create "$DIST/repo.bundle" HEAD --all
+# The bundle is made from a copy that holds this commit's history alone: work on other branches is
+# no part of the release. Packing the copy again with a wider search takes seconds and nearly halves it.
+git clone -q --bare --single-branch --no-tags "$REPO_ROOT" "$TASK_TMP/history.git"
+git -C "$TASK_TMP/history.git" repack -q -a -d -F --window=50
+git -C "$TASK_TMP/history.git" bundle create "$DIST/repo.bundle" HEAD --all
 git bundle verify "$DIST/repo.bundle" >/dev/null
 
 echo "==> Reference docs (pinned upstream doc sets + project docs; GH#1174)"
@@ -381,7 +385,7 @@ chmod +x "$DIST/bootstrap.sh"
     echo "  - Task host tool:      $TASK_VERSION (linux-amd64), $TASK_ASSET"
     echo "  - Task archive SHA256: $TASK_SHA256"
     echo "  - Task pin/license:    task-pin.txt / task-LICENSE (MIT)"
-    echo "  - Git Bundle:          repo.bundle (complete git history)"
+    echo "  - Git Bundle:          repo.bundle (complete git history of this commit)"
     echo "  - Qdrant Image:        $QDRANT_REF"
     echo "  - OpenObserve Image:   $OPENOBSERVE_REF"
     echo "  - otelcol-contrib:     $OTELCOL_REF"

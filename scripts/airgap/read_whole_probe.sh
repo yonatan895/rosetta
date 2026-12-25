@@ -22,15 +22,19 @@ KC=${KC:-$(kc)}
 DOCUMENT=${DOCUMENT:-}
 MEMBER=${MEMBER:-}
 
-# The probe checks the names again; here they are refused before any cluster call.
-DOCUMENT_REFUSED="DOCUMENT must be a stored document id (at most 128 characters: letters, digits, '-', '_', '.'); nothing was run"
+# The probe checks the names again; here they are refused before any cluster call, with its exit code.
+refuse_name() {
+    echo "FAIL: $1; nothing was run" >&2
+    exit 2
+}
+DOCUMENT_REFUSED="DOCUMENT must be a stored document id (at most 128 characters: letters, digits, '-', '_', '.')"
 case "$DOCUMENT" in
-    ''|*[!A-Za-z0-9._-]*|[._-]*|*[._-]|*[._-][._-]*) die "$DOCUMENT_REFUSED" ;;
+    ''|*[!A-Za-z0-9._-]*|[._-]*|*[._-]|*[._-][._-]*) refuse_name "$DOCUMENT_REFUSED" ;;
 esac
-[ "${#DOCUMENT}" -le 128 ] || die "$DOCUMENT_REFUSED"
+[ "${#DOCUMENT}" -le 128 ] || refuse_name "$DOCUMENT_REFUSED"
 case "$MEMBER" in
     '') ;;
-    *[!A-Z0-9@#$]*|[0-9]*|?????????*) die "MEMBER must be a library member name (1 to 8 of A-Z 0-9 @ # \$, not starting with a digit); nothing was run" ;;
+    *[!A-Z0-9@#$]*|[0-9]*|?????????*) refuse_name "MEMBER must be a library member name (1 to 8 of A-Z 0-9 @ # \$, not starting with a digit)" ;;
 esac
 
 set -- --document "$DOCUMENT"

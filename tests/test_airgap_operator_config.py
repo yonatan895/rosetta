@@ -35,7 +35,6 @@ from tests.helpers_airgap import (
 
 REGISTRY = REPO / "scripts" / "airgap" / "operator_keys.py"
 CONFIG_TOOL = REPO / "scripts" / "airgap" / "config_tool.py"
-CONFIG_SH = REPO / "scripts" / "airgap" / "config.sh"
 
 
 def _run_isolated_py(script: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -100,8 +99,9 @@ def _evaluated_type_unions(tree: ast.Module) -> list[tuple[int, str]]:
 
 
 def test_the_operator_scripts_run_on_the_hosts_python_39():
-    """Each script parses as Python 3.9 and evaluates no type union at run time (an
-    annotation is not evaluated; a module-level alias, a cast or an isinstance argument is).
+    """Each script parses as Python 3.9, gives zip() no `strict` (3.10) and evaluates no type
+    union at run time (an annotation is not evaluated; a module-level alias, a cast or an
+    isinstance argument is).
     With a python3.9 on PATH, that interpreter also imports the registry chain, so an
     import-time construct the reading misses fails there; without one the reading alone
     decides, and the test never skips (a skipped test fails the unit lanes)."""
@@ -116,6 +116,8 @@ def test_the_operator_scripts_run_on_the_hosts_python_39():
         source = path.read_text(encoding="utf-8")
         ast.parse(source, filename=str(path), feature_version=(3, 9))  # match, except*, 3.10+ syntax
         found += [(path.name, *union) for union in _evaluated_type_unions(ast.parse(source))]
+        found += [(path.name, node.lineno, "zip(strict=)") for node in ast.walk(ast.parse(source))
+                  if isinstance(node, ast.Call) and ast.unparse(node.func) == "zip" and node.keywords]
     assert found == []
     python39 = sys.executable if sys.version_info[:2] == (3, 9) else shutil.which("python3.9")
     if python39 is None:
@@ -240,6 +242,7 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
     expected["AIRGAP_ENV"] = str(tmp_path / "airgap.env")
     expected["OPENWEBUI_OIDC_ALLOWED_ROLES"] = "users"
     expected["OPENWEBUI_OIDC_ADMIN_ROLES"] = "admins"
+    expected["SETTINGS_PRESET"] = "recommended"
     lines = [f"{k}='{v}'" for k, v in expected.items()]
     lines.append("CI_REHEARSAL=1")
     lines.append("AIRGAP_UNVERIFIED_CHECKOUT=1")
@@ -628,15 +631,15 @@ def test_only_a_name_close_to_a_key_that_nothing_can_use_stops(text, outcome, tm
 
     env_file = tmp_path / "airgap.env"
     env_file.write_text(f"NAMESPACE=ns\n{text}\n", encoding="utf-8")
-    unknown, noticed = unknown_keys(env_file)
-    assert (len(unknown), len(noticed)) == {"stops": (1, 0), "notice": (0, 1), None: (0, 0)}[outcome]
+    unknown, notice = unknown_keys(env_file)
+    assert (len(unknown), bool(notice)) == {"stops": (1, False), "notice": (0, True), None: (0, False)}[outcome]
 
 
-@pytest.mark.parametrize(("line", "stops"), [("EMBED_MODLE=typo-value", True), ("SITE_ROOM=typo-value", False)])
-def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp_path, line, stops):
+@pytest.mark.parametrize(("names", "stops"), [(["EMBED_MODLE"], True), (["NAMESPACE_OLD", "SITE_FLOOR", "SITE_ROOM"], False)])
+def test_validate_refuses_an_unknown_key_and_only_reports_those_that_may_stand(tmp_path, names, stops):
     _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
-    env_file.write_text(f"{line}\n", encoding="utf-8")
+    env_file.write_text("".join(f"{name}=typo-value\n" for name in names), encoding="utf-8")
     env = {
         "PATH": system_path(tmp_path / "bin"),
         "AIRGAP_DRYRUN": "1",
@@ -658,9 +661,11 @@ def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp
     r = run_sh(tmp_path / "scripts" / "airgap" / "validate.sh", env, tmp_path)
     combined = r.stdout + r.stderr
     assert (r.returncode != 0) is stops, combined
-    assert ("E_UNKNOWN_KEY" in r.stderr) is stops and line.partition("=")[0] in combined
-    assert not stops or "EMBED_MODEL" in r.stderr
-    assert combined.count(line.partition("=")[0]) == 1, "said once"
+    assert ("E_UNKNOWN_KEY" in r.stderr) is stops
+    assert ("EMBED_MODEL" in r.stderr) if stops else (
+        "    Notice: NAMESPACE_OLD, SITE_FLOOR and SITE_ROOM are no keys of this release; ignored unless something else "
+        "reads them.\n" in r.stdout)
+    assert [combined.count(name) for name in names] == [1] * len(names), "said once"
     assert "typo-value" not in combined
 
 
@@ -731,6 +736,53 @@ def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
     assert "WARNING: config check:" not in r.stdout + r.stderr
 
 
+_CEILING = ("LLM_ANSWER_OUTPUT_CEILING (10752) is not above LLM_RESERVED_OUTPUT_TOKENS (2560) + "
+            "LLM_THINKING_RESERVE_TOKENS_{} (8192)")
+
+
+@pytest.mark.parametrize(("site", "models", "said"), [
+    ({"ANSWER_HIT_LIMIT": "48", "RERANK_MODEL": "m", "RERANK_CANDIDATES": "100", "RESEARCH_SELECT_ENABLED": "true",
+      "ANSWER_EXPAND_ENABLED": "false", "ANSWER_WINDOW_ENABLED": "true", "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false",
+      "CHAT_FOLLOWUP_TOPIC_ENABLED": "true", "LLM_ANSWER_OUTPUT_CEILING": "10752", "LLM_EFFORT_TRANSPORT": "none",
+      "LLM_REASONING_EFFORT_COMPLEX": "high", "ZOS_READ_ENABLED": "true", "ZOS_FTP_CA_FILE": "ca.pem",
+      "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read",
+      "TOOL_RESEARCH_MAX_SEARCHES": "2", "TOOL_RESEARCH_LISTING_ROWS": "50", "TOOL_RESEARCH_GUIDANCE_ENABLED": "true",
+      "TOOL_RESEARCH_REPLAN_ENABLED": "true", "OTEL_EXPORTER_OTLP_ENDPOINT": "off", "OTEL_SERVICE_NAME": "docs"}, [], {
+        # On by default, and stopped by the deeper hit limit alone.
+        "ANSWER_SELECT_ENABLED": "ANSWER_SELECT_CANDIDATES (40) is not above ANSWER_HIT_LIMIT (48)",
+        "RERANK_MODEL": "RERANK_ENABLED is off",
+        "RERANK_CANDIDATES": "RERANK_ENABLED is off",
+        "RESEARCH_SELECT_ENABLED": "RESEARCH_MODE_ENABLED is off",
+        "ANSWER_WINDOW_ENABLED": "ANSWER_EXPAND_ENABLED is off",
+        "CHAT_FOLLOWUP_TOPIC_ENABLED": "CHAT_FOLLOWUP_ANCHOR_ENABLED is off",
+        "LLM_ANSWER_OUTPUT_CEILING": f"{_CEILING.format('SIMPLE')} and {_CEILING.format('COMPLEX')}",
+        "LLM_REASONING_EFFORT_COMPLEX": "LLM_EFFORT_TRANSPORT is none",
+        "ZOS_FTP_CA_FILE": "ZOS_FTP_TRANSPORT_MODE is not set",
+        "TOOL_RESEARCH_LISTING_ROWS": "TOOL_RESEARCH_TOOLS does not name member_list or dataset_list",
+        "TOOL_RESEARCH_REPLAN_ENABLED": "TOOL_RESEARCH_GUIDANCE_ENABLED is on",
+        "OTEL_SERVICE_NAME": "OTEL_EXPORTER_OTLP_ENDPOINT is off",
+    }),
+    # Above one of the two sums is enough; 0 is off; of a value that its owner refuses nothing more is said.
+    ({"LLM_ANSWER_OUTPUT_CEILING": "10752", "LLM_THINKING_RESERVE_TOKENS_SIMPLE": "8191", "INVESTIGATION_READS": "0",
+      "RERANK_ENABLED": "perhaps", "RERANK_CANDIDATES": "100", "OTEL_SERVICE_NAME": "docs"}, [], {}),
+    # A key of the site (the selection) acts while one model uses it; a key of a model is judged for that model.
+    ({}, [{"ANSWER_HIT_LIMIT": "48", "LLM_REASONING_EFFORT_COMPLEX": "high"},
+          {"LLM_EFFORT_TRANSPORT": "none", "LLM_REASONING_EFFORT_COMPLEX": "high"}],
+     {"models.b: LLM_REASONING_EFFORT_COMPLEX": "LLM_EFFORT_TRANSPORT is none"}),
+], ids=["reasons", "nothing-to-say", "models"])
+def test_config_check_names_each_key_that_is_set_and_changes_nothing(site, models, said):
+    """The conditions are those of the code that uses the key; the lines are warnings, never errors."""
+    from scripts.airgap import config_tool, tunables
+
+    if models:
+        site = {**site, **models[0], tunables.MODELS_ENV: json.dumps({
+            "keys": sorted({key for own in models for key in own}),
+            "models": [{"id": name, "label": name, "settings": own} for name, own in zip("ab", models, strict=True)]})}
+    warnings = config_tool.check_config({"OPENWEBUI_ENABLED": "false", **site})[1]
+    between = " has no effect on the service: "
+    assert dict(line.split(between) for line in warnings if between in line) == said
+
+
 def test_registry_chart_env_declarations_exist_in_chart_templates():
     from scripts.airgap.operator_keys import OPERATOR_KEYS
 
@@ -769,8 +821,8 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
 
     common = tmp_path / "scripts/airgap/common.sh"
     before = common.read_text(encoding="utf-8")
-    assert before.count(" TRACE_TIMEOUT ") == 1  # only in OPERATOR_ENV_KEYS
-    common.write_text(before.replace(" TRACE_TIMEOUT ", " "), encoding="utf-8")
+    assert before.count("\nTRACE_TIMEOUT\n") == 1  # only in OPERATOR_ENV_KEYS
+    common.write_text(before.replace("\nTRACE_TIMEOUT\n", "\n"), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("OPERATOR_ENV_KEYS" in f and "TRACE_TIMEOUT" in f for f in findings)
 
@@ -1551,7 +1603,7 @@ models:
     ("    modes: [live_tools]", "must be one of research, coding"),
     ("    tools: manuals_search", "line 5: models.big.tools (LLM_TOOLS) must be a list"),
     (f"    tools: [{SUPPLIED}]", "must be one of dataset_read, manuals_search"),
-    ("#" + "x" * 65536, "larger than 65536 bytes"),
+    pytest.param("#" + "x" * 65536, "larger than 65536 bytes", id="too-large"),
 ])
 def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, says):
     done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", f"{MODEL_A}{line}\n")
@@ -1699,3 +1751,53 @@ def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
                 and value != tunables.shown(OPERATOR_KEYS_BY_NAME[key].default)} == {
             "LLM_MODEL_REASONING": "model-name-in-the-gateway", "LLM_EXTRA_BODY": "{}"}
     assert list(yaml.safe_load(text)["models"]) == ["large", "small"] and levels is None
+
+
+# ------------------------------------------------------------------ Settings preset (SETTINGS_PRESET)
+
+
+@pytest.mark.parametrize(("operator", "models", "env", "shown"), [
+    # The shell and the operator's own line win, each for its own key; an empty line counts as no line.
+    ("SETTINGS_PRESET=recommended\nANSWER_NEAR_TOKENS=0\nRETRIEVE_SPLIT_MERGE=\n", None, {"ANSWER_SELECT_CANDIDATES": "60"},
+     ["ANSWER_NEAR_TOKENS = 0  [set (file)]", "ANSWER_SELECT_CANDIDATES = 60  [set (env)]",
+      "RETRIEVE_SPLIT_MERGE = by_evidence  [set (preset recommended)]",
+      "RETRIEVE_MAX_CHUNKS_PER_DOC = 10  [set (preset recommended)]", "ANSWER_HIT_LIMIT = 16  [default]"]),
+    ("SETTINGS_PRESET=deep-reading\nLLM_MODELS_FILE=models.yaml\n", MODEL_A + "    evidence: {per_manual: 4}\n", {},
+     ["RETRIEVE_MAX_CHUNKS_PER_DOC = 4  [set (models.yaml)]", "ANSWER_NEAR_TOKENS = 12000  [set (preset deep-reading)]",
+      "RETRIEVE_SPLIT_MERGE = by_evidence  [set (preset deep-reading)]"]),
+], ids=["operator file and shell", "models file"])
+def test_a_preset_fills_only_what_the_operator_left_out_and_config_show_names_it(tmp_path, operator, models, env, shown):
+    done = _models_show(tmp_path, operator, models, **env)
+    assert done.returncode == 0, done.stderr
+    assert [line for line in shown if f"  {line}\n" not in done.stdout] == []
+
+
+def test_a_misspelt_preset_stops_with_the_list_of_names(tmp_path):
+    done = _models_show(tmp_path, "SETTINGS_PRESET=recomended\n", None)
+    assert (done.returncode, done.stdout, done.stderr) == (
+        1, "", "FAIL: SETTINGS_PRESET must be one of recommended, deep-reading; remove the line for the shipped settings\n")
+
+
+@pytest.mark.parametrize(("operator", "models", "says"), [
+    ("", None, "none overridden"),
+    ("ANSWER_NEAR_TOKENS=0\nRETRIEVE_SPLIT_MERGE=by_document\n", None,
+     "2 overridden (RETRIEVE_SPLIT_MERGE, ANSWER_NEAR_TOKENS)"),
+    # A field that one model writes counts for that model only: the other gets the preset's value.
+    ("LLM_MODELS_FILE=models.yaml\n",
+     MODEL_A + "  small: {model: model-b, window: 262144, evidence: {near_tokens: 0}}\n",
+     "1 overridden (ANSWER_NEAR_TOKENS for models.small)"),
+], ids=["none", "two", "one model"])
+def test_a_stage_that_a_stage_started_holds_the_preset_and_says_what_is_overridden(tmp_path, operator, models, says):
+    """validate and deploy print the line through this function, by themselves and below pipeline or apply."""
+    make_bin_tree(tmp_path, ["common.sh", "preflight.sh"])
+    (tmp_path / "airgap.env").write_text(f"SETTINGS_PRESET=recommended\n{operator}", encoding="utf-8")
+    if models:
+        (tmp_path / "models.yaml").write_text(models, encoding="utf-8")
+    stage = tmp_path / "scripts" / "airgap" / "probe.sh"
+    stage.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/preflight.sh"\nexport_operator_env\n'
+                     '[ -z "${OUTER:-}" ] || OUTER="" exec sh scripts/airgap/probe.sh\ndescribe_tunables "==> "\n',
+                     encoding="utf-8")
+    done = run_sh(stage, {"PATH": system_path(tmp_path / "bin"), "OUTER": "1"}, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "ANSWER_SELECT_CANDIDATES=80" in done.stdout
+    assert done.stdout.splitlines()[-1] == f"==> Preset recommended: 5 keys, {says}"

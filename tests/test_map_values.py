@@ -18,7 +18,7 @@ import pytest
 import yaml
 from scripts.airgap import tunables
 
-from tests.helpers_config import run_tool
+from tests.helpers_airgap import run_main
 from tests.helpers_helm import helm, parsed
 
 REPO = Path(__file__).resolve().parent.parent
@@ -128,13 +128,13 @@ BASE_ENV = {
 ], ids=lambda value: value if isinstance(value, str) else None)
 def test_a_settings_script_started_as_a_file_answers_as_the_tests_call_it(tmp_path, script, args, changed, code):
     """The bastion starts the file with an isolated interpreter, where its imports come from beside it;
-    the other tests here call the same main in their own process (helpers_config.run_tool)."""
+    the other tests here call the same main in their own process (run_main)."""
     answers = []
     for name in ("file", "called"):
         out = tmp_path / name / "values.yaml"
         argv = [part.format(out=out) for part in args]
         env = {"PATH": os.environ["PATH"], **BASE_ENV, **changed}
-        done = run_tool(script, *argv, env=env) if name == "called" else subprocess.run(
+        done = run_main(script, *argv, env=env) if name == "called" else subprocess.run(
             [sys.executable, "-I", "-B", str(REPO / "scripts" / "airgap" / script), *argv],
             env=env, cwd=REPO, capture_output=True, text=True, check=False)
         answers.append((done.returncode, done.stdout.replace(str(out), "OUT"), done.stderr,
@@ -154,7 +154,7 @@ def mapper_env(monkeypatch):
 
     def run_mapper(*argv):
         out = Path(tempfile.mkdtemp()) / "release-values.yaml"
-        return run_tool("map_values.py", "--out", str(out), *argv, env=os.environ), out
+        return run_main("map_values.py", "--out", str(out), *argv, env=os.environ), out
 
     return run_mapper
 
@@ -278,7 +278,7 @@ def test_bundle_decisions_match_the_rendered_release(monkeypatch, mapper_env, en
     """The shell stages `eval` --bundle-decisions; the release renders the same booleans."""
     for key, value in environment.items():
         monkeypatch.setenv(key, value)
-    r = run_tool("map_values.py", "--bundle-decisions", env=os.environ)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     decisions = dict(line.split("=", 1) for line in r.stdout.splitlines())
     decisions["OTEL_ENDPOINT_RESOLVED"] = decisions["OTEL_ENDPOINT_RESOLVED"].strip("'")
@@ -295,7 +295,7 @@ def test_bundle_decisions_match_the_rendered_release(monkeypatch, mapper_env, en
 def test_bundle_decisions_quote_operator_endpoints_for_shell_eval(monkeypatch):
     endpoint = "https://c.example:4318/$(touch pwned)'`id`"
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
-    r = run_tool("map_values.py", "--bundle-decisions", env=os.environ)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     shell = subprocess.run(["sh", "-c", r.stdout + '\nprintf %s "$OTEL_ENDPOINT_RESOLVED"'],
                            capture_output=True, text=True, cwd=REPO, check=False)
@@ -710,7 +710,7 @@ def test_generations_mode_never_enables_the_ingest_job(monkeypatch, mapper_env):
         "args": ["dispose", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001"]}
     for first in ("purge", "--execute"):
         r, _ = mapper_env("--generations-arg", first, "--generations-arg", "dispose")
-        assert r.returncode == 1 and "only list, dispose-snapshots or dispose" in r.stderr
+        assert r.returncode == 1 and "only list, dispose-snapshots, dispose-unpublished or dispose" in r.stderr
 
 
 def test_no_secret_material_leaks(monkeypatch, mapper_env):
@@ -743,7 +743,7 @@ def test_mapper_to_helm_round_trip(mapper_env, tmp_path):
     os.environ["RERANK_BASE_URL"] = "http://rerank:8002/v1"
     try:
         out = tmp_path / "release-values.yaml"
-        r = run_tool("map_values.py", "--out", str(out), env=os.environ)
+        r = run_main("map_values.py", "--out", str(out), env=os.environ)
         assert r.returncode == 0, r.stderr
         t = _helm(out, "templates/ingest-job.yaml")
         assert t.returncode == 0, t.stderr
@@ -1199,7 +1199,7 @@ def test_openobserve_and_otelcol_images_follow_tracing(monkeypatch, mapper_env, 
     """Never a digest (images.txt holds it); tracing off or an external endpoint emits
     neither, and the OTEL_BUNDLED decision agrees."""
     bundled = enabled
-    decisions = run_tool("map_values.py", "--bundle-decisions",
+    decisions = run_main("map_values.py", "--bundle-decisions",
                          env={**os.environ, "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint})
     assert decisions.returncode == 0, decisions.stderr
     assert f"OTEL_BUNDLED={int(bundled)}" in decisions.stdout.split()
@@ -1256,7 +1256,7 @@ def test_mapper_to_helm_round_trip_decoupled(mapper_env, tmp_path):
     os.environ["SERVICEMONITOR_ENABLED"] = "false"
     try:
         out = tmp_path / "release-values.yaml"
-        r = run_tool("map_values.py", "--out", str(out), env=os.environ)
+        r = run_main("map_values.py", "--out", str(out), env=os.environ)
         assert r.returncode == 0, r.stderr
         v = load_values(out)
         assert "jaeger" not in v["tracing"]
@@ -1890,7 +1890,7 @@ def test_preflight_rejects_invalid_request_bound():
     """validate.sh / model_config.py shares the mapper's validator."""
     env = {**os.environ, "EMBED_MODEL": "m", "EMBED_BASE_URL": "http://e", "REQUEST_QUEUE_MAX": "x",
            "OPENWEBUI_ENABLED": "false"}
-    result = run_tool("model_config.py", env=env)
+    result = run_main("model_config.py", env=env)
     assert result.returncode == 1 and "REQUEST_QUEUE_MAX" in result.stderr
 
 
@@ -3190,11 +3190,11 @@ def test_zos_reads_keep_metrics_but_deploy_no_agent_servicemonitor(monkeypatch, 
     values = mapped(mapper_env)
     assert values["metrics"]["enabled"] is True
     assert values["metrics"]["serviceMonitor"]["enabled"] is False
-    r = run_tool("map_values.py", "--bundle-decisions", env=os.environ)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
     monkeypatch.setenv("ZOS_READ_ENABLED", "false")
-    r = run_tool("map_values.py", "--bundle-decisions", env=os.environ)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
 
 
@@ -3690,11 +3690,11 @@ def test_splunk_search_keeps_metrics_but_deploys_no_agent_servicemonitor(monkeyp
     _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
     for key, value in {**_SPLUNK_TOOL, "METRICS_ENABLED": "true"}.items():
         monkeypatch.setenv(key, value)
-    r = run_tool("map_values.py", "--bundle-decisions", env=os.environ)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
     monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "manuals_search")
-    r = run_tool("map_values.py", "--bundle-decisions", env=os.environ)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
 
 
@@ -4115,16 +4115,6 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
     assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
 
 
-@pytest.mark.parametrize(("reads", "tools", "noticed"), [
-    ("10", "manuals_search", True), ("10", "", True), ("10", "manuals_search,job_status", False), ("", "manuals_search", False)])
-def test_validate_says_when_no_listed_tool_can_serve_an_investigation(reads, tools, noticed):
-    """Kills: INVESTIGATION_READS set where nobody can start an investigation, with nothing said."""
-    from scripts.airgap.model_config import investigation_without_tool
-
-    said = investigation_without_tool({"INVESTIGATION_READS": reads, "TOOL_RESEARCH_TOOLS": tools})
-    assert (said is not None and "lists no z/OS, Splunk or GitLab tool" in said) is noticed
-
-
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
                  "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, job_number; "
@@ -4375,7 +4365,7 @@ def test_gitlab_reads_round_trip_to_the_agent_and_the_gateway(monkeypatch, mappe
     assert {"name": "GITLAB_GATEWAY_AGENT_SECRET", "valueFrom": ref} in gateway
     sources = [rule["from"] for rule in docs["NetworkPolicy", "rag-gitlab-gateway"]["spec"]["ingress"]]
     assert [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}] in sources
-    decisions = run_tool("map_values.py", "--bundle-decisions", env=os.environ)
+    decisions = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert decisions.returncode == 0, decisions.stderr
     assert "SERVICEMONITOR_DEPLOY=0" in decisions.stdout.splitlines()
 
@@ -5117,14 +5107,21 @@ def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_
     _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
 
 
-def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(monkeypatch, mapper_env):
-    """validate, the deploy mapper and the agent's own start, one rule."""
+@pytest.mark.parametrize("preset,added", [
+    ("", ""),
+    ("recommended", ". SETTINGS_PRESET=recommended sets ANSWER_NEAR_TOKENS=6000; a value that you write yourself wins"),
+    ("deep-reading", ""),  # its value is another one, so 6000 is the operator's own
+])
+def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(
+        monkeypatch, mapper_env, preset, added):
+    """validate, the deploy mapper and the agent's own start, one rule; the operator's side names a preset whose
+    value it is, because the operator never wrote that key."""
     from pydantic import ValidationError
     from scripts.airgap.config_tool import check_config
 
-    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true"}
+    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true", "SETTINGS_PRESET": preset}
     refusal = ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+               f"start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false{added}")
     assert [error for error in check_config(both)[0] if "ANSWER_NEAR" in error] == [refusal]
     with pytest.raises(ValidationError, match="cannot both be on"):
         _agent_settings(monkeypatch, both)

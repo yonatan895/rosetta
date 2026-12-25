@@ -373,6 +373,13 @@ def neutralized_cut(cut: Callable[[int], str], limit: int) -> str:
         size = min(size - 1, size * target // len(safe))
 
 
+def one_line_head(text: str, limit: int) -> str:
+    """A one-line head of untrusted text that can open or close no prompt frame, no longer
+    than the head it was cut to (`neutralized_cut`)."""
+    collapsed = " ".join(text.split())
+    return neutralized_cut(lambda size: collapsed[:size], limit)
+
+
 def neutralize_observation_lines(text: str) -> str:
     """The same rule for the observation frames only: what the z/OS bridge applies to the text
     it frames, so a read is framed by one definition at both ends."""

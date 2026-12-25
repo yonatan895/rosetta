@@ -265,12 +265,6 @@ class Template:
     # Set on a counting template: `search` is then only what follows the count.
     count: IndexedCount | None = None
 
-    def param(self, name: str) -> Param:
-        for param in self.params:
-            if param.name == name:
-                return param
-        raise KeyError(name)
-
 
 class SearchFault(GatewayConfigError):
     """A fault in a template's search, and the offset of the character it stands at. The message
@@ -331,12 +325,6 @@ class MacroCall:
     name: str
     args: tuple[str, ...] = ()
     in_terms: bool = True
-
-    @property
-    def stanza(self) -> str:
-        """The macro's definition name: Splunk names a macro with arguments
-        `name(<count>)`."""
-        return self.name if not self.args else f"{self.name}({len(self.args)})"
 
 
 def backtick_spans(text: str, mask: Sequence[bool], where: str) -> list[tuple[int, int]]:

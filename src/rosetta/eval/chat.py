@@ -18,16 +18,11 @@ from rosetta.config import load_settings, qdrant_pool_limits
 from rosetta.eval.datasets import (
     DatasetError,
     GoldenEntry,
-    VenueError,  # noqa: F401 — compatibility export
     load_golden,
     require_rc_for_collection,
     require_rc_for_golden,
 )
-from rosetta.eval.follow_up import (  # noqa: F401 — one owner; re-exported
-    DEFAULT_FOLLOW_UP,
-    FOLLOW_UPS,
-    follow_up_for,
-)
+from rosetta.eval.follow_up import follow_up_for
 from rosetta.eval.retrieval import SEARCH_LIMIT, score_entry, serving_generation
 from rosetta.manifest import write_run_manifest
 from rosetta.ports import ChatMessage

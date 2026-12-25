@@ -1091,9 +1091,9 @@ def test_networkpolicy_schema_refuses_invalid_selection(mutate):
     pytest.param({"generations": {"args": "list"}}, "generations", id="not-a-list"),
     pytest.param({"generations": {"args": ["list"], "extra": 1}}, "generations", id="extra-key"),
     pytest.param({"generations": {"args": ["purge", "--progress", "/work/inventory.jsonl"]}},
-                 "must start with list, dispose-snapshots or dispose", id="another-word"),
+                 "must start with list, dispose-snapshots, dispose-unpublished or dispose", id="another-word"),
     pytest.param({"generations": {"args": ["--execute", "dispose"]}},
-                 "must start with list, dispose-snapshots or dispose", id="flag-first"),
+                 "must start with list, dispose-snapshots, dispose-unpublished or dispose", id="flag-first"),
 ])
 def test_generations_mode_refuses_invalid_selection(mutate, needle):
     """Job "generations" renders only alone and from checked args."""
@@ -4129,6 +4129,7 @@ def test_zos_session_cap_renders_only_when_set_and_reaches_the_bridge(zos_chart,
 
 def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, monkeypatch):
     from rosetta.mcp import __main__ as bridge_main
+    from rosetta.mcp.name_forms import render
 
     default = env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
     assert not {"MCP_FTP_DATASET_FORM", "MCP_FTP_MEMBER_FORM"} & set(default)
@@ -4141,7 +4142,7 @@ def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, mon
     monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
     config = bridge_main._config_from_env()
     assert (config.dataset_form, config.member_form) == ("//'{dsn}'", "'{dsn}'({member})")
-    assert config.wire_name("USER.JCL", "JOBCARD") == "'USER.JCL'(JOBCARD)"
+    assert render(config.member_form, "USER.JCL", "JOBCARD") == "'USER.JCL'(JOBCARD)"
     env = env_map(_zos(zos_chart, ftp={"datasetForm": "auto", "memberForm": "auto"})["Deployment", "rag-mcp-ftp"],
                   "bridge")
     assert (env["MCP_FTP_DATASET_FORM"]["value"], env["MCP_FTP_MEMBER_FORM"]["value"]) == ("auto", "auto")

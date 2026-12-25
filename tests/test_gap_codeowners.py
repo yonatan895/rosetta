@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -98,10 +99,15 @@ def written(tmp_path: Path) -> Path:
     return tmp_path / '.gitlab/CODEOWNERS'
 
 
-def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_signing_closure():
+@pytest.fixture(scope='module')
+def pinned() -> dict[str, frozenset[str]]:
+    """The derivation on this checkout."""
+    return closure.pinned(ROOT, SIGNING_ENTRY_POINTS)
+
+
+def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_signing_closure(pinned):
     workflows = {'.github/workflows/' + p.workflow for p in PRODUCERS}
-    signing = closure.derive(ROOT, SIGNING_ENTRY_POINTS)
-    dirs, names = closure.import_paths(ROOT, SIGNING_ENTRY_POINTS)
+    signing, dirs, names = pinned['SIGNING_CLOSURE'], pinned['SIGNING_IMPORT_DIRS'], pinned['SIGNING_IMPORT_NAMES']
     guards = {f'{d}/{n}{form}' for d in dirs for n in names for form in ('.py', '/')} - signing
     assert set(codeowners.protected_paths()) == {*VERIFICATION_INPUTS, 'taskfiles/*.yml', *workflows, *GAP_GATES,
                                                  RECORDS, *signing, *guards}
@@ -110,10 +116,10 @@ def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_sig
     assert [p for p in codeowners.protected_paths() if p.startswith('gap/')] == [RECORDS]
 
 
-def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_tracks_the_scripts():
+def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_tracks_the_scripts(pinned, tmp_path):
     # A group-only change to code a signer or verifier runs could change what is packed,
     # signed or accepted; a new dependency fails here until it is protected.
-    signing = closure.derive(ROOT, SIGNING_ENTRY_POINTS)
+    signing = pinned['SIGNING_CLOSURE']
     assert {'scripts/airgap/common.sh', 'scripts/airgap/image_identity.sh', 'scripts/airgap/image_manifest.py',
             'scripts/license_inventory.py', 'scripts/tools/task-artifact.sh', 'licenses/inventory.json',
             'scripts/airgap/reference_docs.py', 'images.txt', *SIGNING_ENTRY_POINTS} <= signing
@@ -121,15 +127,21 @@ def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_track
     assert set(codeowners.SIGNING_ENTRY_POINTS) == SIGNING_ENTRY_POINTS
     assert set(codeowners.SIGNING_CLOSURE) == signing
     assert not any(p.startswith('gap/') for p in signing)
+    # The refresh sets the three tuples from the derivation, whatever they held.
+    copy = tmp_path / 'gap_codeowners.py'
+    shutil.copy(ROOT / 'scripts/gap_codeowners.py', copy)
+    closure.write(copy, dict.fromkeys(pinned, ('stale',)))
+    closure.write(copy, pinned)
+    assert {name: frozenset(value) for name, value in runpy.run_path(str(copy)).items() if name in pinned} == pinned
 
 
-def test_the_import_guards_track_where_the_signing_closure_imports_repository_modules():
+def test_the_import_guards_track_where_the_signing_closure_imports_repository_modules(pinned):
     # A package scripts/dependency_lock/ beats the module
     # beside it, and scripts/scripts/ answers `from scripts import` once a heredoc
     # appended scripts/. The generator's directories and names must equal the
     # derivation's, so a new sibling import or appended directory is guarded too.
-    dirs, names = closure.import_paths(ROOT, SIGNING_ENTRY_POINTS)
-    assert set(codeowners.SIGNING_IMPORT_DIRS) == dirs and set(codeowners.SIGNING_IMPORT_NAMES) == names
+    assert set(codeowners.SIGNING_IMPORT_DIRS) == pinned['SIGNING_IMPORT_DIRS']
+    assert set(codeowners.SIGNING_IMPORT_NAMES) == pinned['SIGNING_IMPORT_NAMES']
     assert {'scripts/dependency_lock/', 'scripts/scripts/', 'scripts/scripts.py', 'scripts/image_manifest.py',
             'scripts/airgap/dependency_lock.py'} <= set(codeowners.import_guards())
     # A guard never names a real file: that would be a closure member instead.
@@ -738,11 +750,11 @@ def test_an_unparseable_or_untracked_entry_point_fails_closed(tmp_path):
         derived(root, 'scripts/absent.sh')
 
 
-def test_the_generated_file_names_the_approver_on_every_signing_dependency(tmp_path):
+def test_the_generated_file_names_the_approver_on_every_signing_dependency(tmp_path, pinned):
     # The simulated fork commit: the real generator writes the closure into
     # the protected section, and the hygiene step passes on it.
     root = fork(tmp_path)
     protected = entries((root / codeowners.TARGET).read_text(), '[Protected list]')
-    for path in closure.derive(ROOT, SIGNING_ENTRY_POINTS):
+    for path in pinned['SIGNING_CLOSURE']:
         assert f'/{path} {APPROVERS[0]}' in protected
     assert hygiene_step(root).returncode == 0

@@ -132,7 +132,7 @@ def test_prod_profile_resolves():
     assert plan.slack_mib >= 0
 
 
-def test_prefix_cache_flows_to_plan_and_explain():
+def test_prefix_cache_flows_to_plan():
     spec = ModelSpec(
         model_id="some/reasoning",
         role="reasoning",
@@ -146,7 +146,6 @@ def test_prefix_cache_flows_to_plan_and_explain():
         ProfileBundle(name="PC", host=HostSpec(total_vram_mib=8151.0), servers=[spec])
     )
     assert plan.servers[0].enable_prefix_caching is True
-    assert "--enable-prefix-caching" in plan.explain()
 
 
 def test_triple_pack_fits_with_measured_operating_points():

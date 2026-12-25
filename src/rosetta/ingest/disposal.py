@@ -2,7 +2,8 @@
 snapshot on every peer; the control collection, its alias and a retirement tombstone stay.
 Steps S0 (read-only plan) to S5 (tombstone `retired`) run under the publish lock; S1 re-reads the
 serving alias and refuses with no write when the target serves or nothing serves. A rerun resumes
-from the stored tombstone alone. Site launcher: scripts/airgap/generations.sh.
+from the stored tombstone alone. `dispose_unpublished` removes a build that no run published, which
+nothing reads: its whole pair and its publish state. Site launcher: scripts/airgap/generations.sh.
 Owner contract: docs/ingest.md (Rollback / disposal)."""
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from qdrant_client import models
 from rosetta.config import Settings
 from rosetta.ingest import build
 from rosetta.ingest.build import build_aliases
+from rosetta.ingest.completion import completion_collection_for
 from rosetta.ingest.generation_errors import Refused, Unreadable
 from rosetta.ingest.generations import (
     Generation,
@@ -32,6 +34,8 @@ from rosetta.ingest.generations import (
     SnapshotEntry,
     _iso,
     _labels,
+    _listed,
+    _points,
     _publish_lock,
     _record,
     assess,
@@ -44,7 +48,12 @@ from rosetta.ingest.generations import (
     require_bound_inventory,
 )
 from rosetta.ingest.publish import (
+    BuildAttempt,
+    clear_publish_state,
+    dense_reuse_counts_path,
+    is_staging_name,
     publication_metadata_point_id,
+    read_publication_record,
     verify_build_catalog,
     verify_publication_seal,
 )
@@ -54,6 +63,7 @@ from rosetta.ingest.retirement import (
     TOMBSTONE_RECORD_TYPE,
     TOMBSTONE_SCHEMA,
     InvalidTombstone,
+    holds_tombstone,
     read_tombstone,
     tombstone_point_id,
 )
@@ -288,14 +298,6 @@ def _exists(peer: Peer, collection: str) -> bool:
                          f"{collection} exists; rerun when every peer answers") from None
 
 
-def _listed(peer: Peer, collection: str) -> list[Any]:
-    try:
-        return list(peer.client.list_snapshots(collection))
-    except Exception:  # noqa: BLE001 - fixed text
-        raise Unreadable(f"E_PEER_UNREADABLE: peer {peer.index} ({peer.label}) snapshot listing of "
-                         f"{collection} could not be read; rerun when every peer answers") from None
-
-
 def step_snapshots(run: Run) -> None:
     """S3. Delete the planned snapshots through the peer that stores each;
     a snapshot already gone is done. Then every peer must list none."""
@@ -308,16 +310,27 @@ def step_snapshots(run: Run) -> None:
         delete_safe(run)
         delete_snapshot_on_peer(by_index[s.peer], s.collection, s.name)
         run.out(f"S3 deleted peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name}")
-    snapshots_absent(run)
+    snapshots_absent(run.peers, g.physical)
     run.out(f"S3 no snapshot of {g.physical} is listed on any of {len(run.peers)} peer(s)")
 
 
-def snapshots_absent(run: Run) -> None:
-    for peer in run.peers:
-        left = _listed(peer, run.target.physical)
+def snapshots_absent(peers: tuple[Peer, ...], collection: str) -> None:
+    for peer in peers:
+        left = _listed(peer, collection)
         if left:
             raise Refused(f"E_NOT_CONVERGED: peer {peer.index} ({peer.label}) still lists {len(left)} "
-                          f"snapshot(s) of {run.target.physical}; the collection is kept, run the dry run again")
+                          f"snapshot(s) of {collection}; the collection is kept, run the dry run again")
+
+
+def collection_absent(peers: tuple[Peer, ...], collection: str) -> None:
+    for peer in peers:
+        # The delete is a consensus operation: another peer may apply it a moment later.
+        deadline = time.monotonic() + _ABSENCE_WAIT_S
+        while _exists(peer, collection) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if _exists(peer, collection):
+            raise Unreadable(f"E_COLLECTION_NOT_DELETED: peer {peer.index} ({peer.label}) still has "
+                             f"{collection}; rerun")
 
 
 def step_collection(run: Run) -> None:
@@ -326,16 +339,9 @@ def step_collection(run: Run) -> None:
     g = run.target
     if _exists(run.peers[0], g.physical):
         delete_safe(run)
-        snapshots_absent(run)
+        snapshots_absent(run.peers, g.physical)
         run.entry.delete_collection(g.physical)
-    for peer in run.peers:
-        # The delete is a consensus operation: another peer may apply it a moment later.
-        deadline = time.monotonic() + _ABSENCE_WAIT_S
-        while _exists(peer, g.physical) and time.monotonic() < deadline:
-            time.sleep(0.5)
-        if _exists(peer, g.physical):
-            raise Unreadable(f"E_COLLECTION_NOT_DELETED: peer {peer.index} ({peer.label}) still has "
-                             f"{g.physical}; rerun")
+    collection_absent(run.peers, g.physical)
     run.out(f"S4 data collection {g.physical} is absent on {len(run.peers)} peer(s)")
 
 
@@ -353,8 +359,8 @@ def step_retired(run: Run) -> None:
 
 def data_disposal_record_path(progress: Path, alias: str) -> Path:
     """Append-only audit record beside the publish lock: one line per executing start or resume,
-    exactly one `retired` line per disposed build. Audit only: a rerun converges from the
-    tombstone, never from this file."""
+    exactly one `retired` line per disposed build, one `unpublished-removed` line per removed
+    unpublished one. Audit only: a rerun converges from the tombstone, never from this file."""
     lock = publish_lock_path(progress, alias)
     stem = lock.name.removeprefix("publish-").removesuffix(".lock")
     return lock.with_name(f"data-disposal-{stem}.jsonl")
@@ -561,8 +567,6 @@ def dispose_data(
 
 
 def _receipt(entry: QdrantSnapshotReader, control: str) -> dict[str, Any]:
-    from rosetta.ingest.publish import read_publication_record
-
     try:
         payload = read_publication_record(entry, control)
     except Exception:  # noqa: BLE001 - fixed text
@@ -571,3 +575,120 @@ def _receipt(entry: QdrantSnapshotReader, control: str) -> dict[str, Any]:
         raise Refused(f"E_QDRANT_UNREADABLE: the publication receipt in {control} could not be read; "
                       "nothing changed")
     return payload
+
+
+# --- a build that was never published ---------------------------------------------
+
+
+def _require_unpublished(entry: QdrantSnapshotReader, progress: Path, alias: str,
+                         collection: str) -> BuildAttempt | None:
+    """Refuses a build that is, was or may have been published, read again before each delete.
+    A publication gives both collections their immutable aliases in the call that moves the
+    serving alias, and a data disposal keeps the control alias and a tombstone. So a pair that no
+    alias names, without a tombstone, was never served. Returns the publish state when it records
+    this build: the next ingest would finish it."""
+    control = completion_collection_for(collection)
+    named = sorted(name for name, target in _aliases(entry).items() if target in (collection, control))
+    if named or holds_tombstone(entry, control):
+        raise Refused(f"E_PUBLISHED: {collection} is or was published ({', '.join(named) or 'a retirement tombstone'} "
+                      "names it); this command removes only a build that never was; nothing more changed")
+    try:
+        read_publication_record(entry, control)
+    except RuntimeError:
+        raise Refused(f"E_RECEIPT: the publication receipt in {control} is not one this release reads, so "
+                      "nothing says that the build was never published; nothing more changed") from None
+    state, sidecar = read_sidecar(progress, alias)
+    if state == "unreadable" or (sidecar is not None and sidecar.previous == collection):
+        raise Refused(f"E_SIDECAR: the publish sidecar is unreadable or names {collection} as the build that "
+                      "served before; nothing more changed")
+    return sidecar if sidecar is not None and sidecar.staging == collection else None
+
+
+def dispose_unpublished(
+    entry: QdrantSnapshotReader,
+    settings: Settings,
+    connect: Callable[[str], QdrantSnapshotReader],
+    *,
+    progress: Path,
+    collection: str,
+    execute: bool,
+    plan_digest: str | None,
+    recovery_ref: str | None,
+    operator: str | None,
+    out: Callable[[str], None],
+) -> None:
+    """Remove a build that no run published: the publish state that records it, then its data and
+    its control collection, each after its snapshots and confirmed absent on every peer. Nothing
+    serves it, so no reader stops. What a stopped run left is removed by a new dry run and its
+    digest: the data goes first, so the control collection still names the build."""
+    alias = settings.qdrant_collection
+    if not is_staging_name(alias, collection):
+        raise Refused(f"E_COLLECTION: --collection takes the name of one build as the listing prints it "
+                      f"({alias}__gen...), not a control collection or an alias; nothing read, nothing changed")
+    if execute and plan_digest is None:
+        raise Refused("E_PLAN_DIGEST: --execute needs --plan-digest, the digest the dry run printed")
+    require_bound_inventory(progress, alias)
+    with ExitStack() as stack:
+        if execute:
+            stack.enter_context(_publish_lock(progress, alias))
+        view = read_peer_view(settings, entry, connect)
+        if not view.complete:
+            raise Refused(f"E_PEERS_INCOMPLETE: not every Qdrant peer answered ({view.problem}); nothing changed")
+        recorded = _require_unpublished(entry, progress, alias, collection)
+        pair = [c for c in (collection, completion_collection_for(collection)) if _exists(view.peers[0], c)]
+        if not pair and recorded is None:
+            out(f"NOTHING LEFT of {collection}: neither it nor its control collection exists, and no publish "
+                "state records it")
+            return
+        points = {c: _points(entry, c) for c in pair}
+        snapshots = [(c, peer, s) for c in pair for peer in view.peers for s in _listed(peer, c)]
+        digest = _digest({
+            "plan_schema": PLAN_SCHEMA, "operation": "dispose-unpublished", "alias": alias, "points": points,
+            "snapshots": sorted([c, peer.label, s.name, s.size or 0] for c, peer, s in snapshots),
+            "recorded": recorded is not None, "collection": collection,
+        })
+        out(f"PLAN remove {collection}, a build that was never published: "
+            f"{', '.join(f'{c} ({n} points)' for c, n in points.items()) or 'no collection is left'}; "
+            f"{len(snapshots)} snapshot(s), {sum(s.size or 0 for _, _, s in snapshots)} bytes")
+        for c, peer, s in snapshots:
+            out(f"  DELETE snapshot peer {peer.index} ({peer.label}) {c} {s.name} {s.size} bytes "
+                f"created {s.creation_time}")
+        if recorded is not None:
+            out("PLAN the publish state records this build: the next ingest would finish it. --execute gives it up, "
+                "and the next ingest starts a new one")
+        if recorded is not None and recorded.server_copy:
+            out("PLAN a server-side copy into it was started and never proven: before --execute wait until every "
+                "peer's log shows its last snapshots/recover request answered")
+        out(f"PLAN DIGEST {digest}")
+        if not execute:
+            out("DRY RUN: nothing changed. To remove it, rerun with --execute --plan-digest <digest above>. No "
+                "reader stops: nothing serves this build.")
+            return
+        if plan_digest != digest:
+            raise Refused("E_PLAN_CHANGED: --plan-digest does not match the plan recomputed under the lock; "
+                          "nothing changed by this run, read the dry run again")
+        if not isinstance(entry, QdrantGenerationAdmin):
+            raise Refused("E_NO_WRITER: this client cannot delete")
+        record = data_disposal_record_path(progress, alias)
+        _record(record, {"event": "unpublished-started", "alias": alias, "physical": collection, "plan_digest": digest,
+                         "operator": operator or default_operator(), "recovery_ref": recovery_ref})
+        if recorded is not None:
+            try:
+                clear_publish_state(progress, alias)
+                dense_reuse_counts_path(progress, alias).unlink(missing_ok=True)
+            except OSError:
+                raise Unreadable("E_STATE_IO: the publish state beside the publish lock could not be removed; "
+                                 "nothing deleted in Qdrant") from None
+            out("the publish state no longer records it")
+        for c in pair:
+            for owner, peer, s in snapshots:
+                if owner == c:
+                    _require_unpublished(entry, progress, alias, collection)
+                    delete_snapshot_on_peer(peer, c, s.name)
+            snapshots_absent(view.peers, c)
+            _require_unpublished(entry, progress, alias, collection)
+            entry.delete_collection(c)
+            collection_absent(view.peers, c)
+            out(f"{c} and its snapshots are gone from {len(view.peers)} peer(s)")
+        _record(record, {"event": "unpublished-removed", "physical": collection})
+        out(f"DONE {collection} is removed; the serving build and every published one are as they were")

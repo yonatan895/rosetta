@@ -262,6 +262,32 @@ async def test_chat_stream_pre_output_failure_recovers_via_one_post(lines, answe
     assert items[-1]["type"] == "done" and items[-1]["finish_reason"] == "stop"
 
 
+@pytest.mark.parametrize(("second", "deltas", "posts"), [
+    ([_CONTENT_LINE, 'data: {"choices": [{"delta": {"content": "answer"}}]}', _FINISH_LINE, _DONE_LINE],
+     ["Partial ", "answer"], 0),
+    ([_ERROR_FRAME], ["Complete answer"], 1),
+], ids=["answers", "fails-too"])
+@pytest.mark.anyio
+async def test_an_error_frame_before_any_text_is_asked_again_over_the_stream(second, deltas, posts):
+    """The person sees the second answer as it is written, not only when all of it is there. A stream
+    that fails twice still has the one non-streaming ask."""
+    fake = HttpxStreamFake(payload=_COMPLETE_PAYLOAD)
+    stream, scripts = fake.stream, iter(
+        [['data: {"choices": [{"delta": {"reasoning_content": "thinking"}}]}', _ERROR_FRAME, _DONE_LINE], second])
+
+    def scripted(*args, **kwargs):
+        fake.lines = next(scripts)
+        return stream(*args, **kwargs)
+
+    fake.stream = scripted
+    llm = HttpxLLMClient(Settings(**_settings_kwargs()), client=fake)
+    items = [item async for item in llm.chat_stream([ChatMessage(role="user", content="hi")])]
+    assert [item["delta"] for item in items[:-1]] == deltas
+    assert items[-1]["type"] == "done" and items[-1]["finish_reason"] == "stop"
+    assert len(fake.post_bodies) == posts
+    assert len(fake.stream_bodies) == 2 and fake.stream_bodies[0] == fake.stream_bodies[1]
+
+
 @pytest.mark.anyio
 async def test_chat_stream_malformed_first_frame_failed_fallback_fails_closed():
     malformed_first_line = (

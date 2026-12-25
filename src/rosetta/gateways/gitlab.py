@@ -33,6 +33,7 @@ from rosetta.gateways.common import (
     ToolOutput,
     UpstreamClient,
     UpstreamTail,
+    auth_mode,
     clean_text,
     configure_gateway_logging,
     create_gateway_app,
@@ -50,7 +51,6 @@ GATEWAY: Final = "gitlab"
 AUTH_MODE_ENV: Final = "GITLAB_AUTH_MODE"
 BEARER_SECRET_ENV: Final = "GITLAB_GATEWAY_BEARER_SECRET"
 TOKEN_ENV: Final = "GITLAB_TOKEN"
-AUTH_MODES: Final = ("oidc", "bearer")
 API_PREFIX: Final = "/api/v4"
 
 # The only scopes the team token may hold (ADR-0014 E4): an allowlist, so a scope
@@ -1178,13 +1178,6 @@ def agent_tools(tools: Sequence[Tool]) -> list[Tool]:
     return chosen
 
 
-def auth_mode(environ: Mapping[str, str]) -> str:
-    mode = environ.get(AUTH_MODE_ENV, "oidc").strip().lower() or "oidc"
-    if mode not in AUTH_MODES:
-        raise GatewayConfigError(f"{AUTH_MODE_ENV} must be oidc or bearer")
-    return mode
-
-
 def build_gateway(
     environ: Mapping[str, str] | None = None,
     *,
@@ -1194,7 +1187,7 @@ def build_gateway(
     """Read the configuration and secrets, then assemble the app. Tests pass
     `transport` (a fake GitLab) and `jwks`; nothing here touches the network."""
     env = os.environ if environ is None else environ
-    mode = auth_mode(env)
+    mode = auth_mode(env, AUTH_MODE_ENV)
     config = load_config(
         GATEWAY,
         env,

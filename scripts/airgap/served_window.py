@@ -64,7 +64,7 @@ def _too_long(_signal: int, _frame: object) -> None:
 
 
 def main(argv: list[str]) -> int:
-    base, asked = argv[0], list(zip(argv[1::2], argv[2::2], strict=False))
+    base, asked = argv[0], list(zip(argv[1::2], argv[2::2]))  # noqa: B905
     url = os.environ.get("LLM_BASE_URL", "")
     if hashlib.sha256(url.encode()).hexdigest() != base:
         print("unknown other-endpoint")

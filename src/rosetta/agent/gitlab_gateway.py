@@ -3,19 +3,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from rosetta.agent.gateway_client import GatewayCallError, GatewayClient
 from rosetta.agent.gitlab_tool import (
     OUTCOME_CODES,
     GitLabObservation,
-    arguments_of,
     failed,
     observation_from_result,
-    validated_target,
 )
-from rosetta.agent.source_result import utc_now
+from rosetta.agent.source_result import Read, utc_now
 
 GitLabToolError = GatewayCallError
 
@@ -24,16 +21,13 @@ class GitLabGateway(GatewayClient):
     CODES: ClassVar[frozenset[str]] = OUTCOME_CODES
 
 
-async def read(gateway: GitLabGateway | None, schemas: Mapping[str, Mapping[str, Any]], tool: str,
-               target: str, tag: str, timeout_s: float) -> GitLabObservation:
-    """One read of a canonical target (`gitlab_tool.validated_target`) through the gateway with
-    the user's audit tag, as an observation. A target that does not check again, or no client,
-    is `denied` with no call; a failed call is its fixed outcome with no text."""
-    arguments = arguments_of(tool, target)
-    if gateway is None or validated_target(tool, arguments, schemas) != target:
-        return failed(tool, target, "invalid_arguments")
+async def read(gateway: GitLabGateway | None, asked: Read, tag: str, timeout_s: float) -> GitLabObservation:
+    """One checked read through the gateway with the user's audit tag, as an observation. No client is
+    `denied` with no call; a failed call is its fixed outcome with no text."""
+    if gateway is None:
+        return failed(asked, "invalid_arguments")
     try:
-        result = await gateway.call(tool, arguments, tag, timeout_s)
+        result = await gateway.call(asked.tool, asked.sent, tag, timeout_s)
     except GatewayCallError as exc:
-        return failed(tool, target, exc.code, utc_now())
-    return observation_from_result(tool, target, result)
+        return failed(asked, exc.code, utc_now())
+    return observation_from_result(asked, result)

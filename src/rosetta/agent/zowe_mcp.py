@@ -113,6 +113,12 @@ class HttpZoweMCP:
                 self._client = new_http_client(self._timeout, self._settings.http_connect_retries)
             return self._client
 
+    def _wait(self, bound: float) -> httpx2.Timeout:
+        """`bound` for one call. The client's own connect attempts share the configured timeout, so a
+        connector that takes no connection costs that once and not once per attempt."""
+        connect = min(bound, self._timeout) / (self._settings.http_connect_retries + 1)
+        return httpx2.Timeout(bound, connect=connect)
+
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self._auth_token is not None:
@@ -129,7 +135,7 @@ class HttpZoweMCP:
         read. The connector gets `within_s` for its work and some seconds more to say how it ended."""
         try:
             resp = self._http().post(f"{self._base_url}{_JOBS_PATH}", json={"system": system, "within_s": within_s, **request},
-                                     headers=self._headers(), timeout=within_s + JOB_REPLY_S)
+                                     headers=self._headers(), timeout=self._wait(within_s + JOB_REPLY_S))
             if 400 <= resp.status_code < 500:
                 raise ZoweMCPError("not_sent", "z/OS connector did not take the order")
             resp.raise_for_status()
@@ -147,7 +153,7 @@ class HttpZoweMCP:
         try:
             resp = self._http().post(
                 f"{self._base_url}{_MCP_PATH}", json=payload, headers=headers,
-                timeout=self._timeout if timeout_s is None else min(self._timeout, timeout_s),
+                timeout=self._wait(self._timeout if timeout_s is None else min(self._timeout, timeout_s)),
             )
             if resp.status_code in (401, 403):
                 raise ZoweMCPError("unauthorized", "live state authentication failed")

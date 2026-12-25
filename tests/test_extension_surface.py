@@ -22,6 +22,7 @@ NEW_KEY = "PULL_SECRET_NAME"
 PIPELINE = "scripts/airgap/pipeline.sh"
 TASKS = "taskfiles/airgap.yml"
 SKIP_LOAD_ARM = "        --skip-load)   SKIP_LOAD=1 ;;\n"
+SIZING_LOOP = "for _assignment in $_QDRANT_SIZING; do"  # A line of the Qdrant overrides to put a refusal before.
 FLAG_STUB = ('        --no-load)   SKIP_LOAD=1 ;;\n'
              '        --skip-load) die "--skip-load was renamed: use --no-load" ;;\n')
 TASK_STUB = ('  pipeline:\n'
@@ -304,9 +305,9 @@ def test_renaming_an_indexed_qdrant_value_is_a_removal(tree):
 
 def test_a_values_refusal_is_a_fixed_line_in_the_owner_naming_both_paths(tree):
     edit(tree / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
-    edit(tree / surface.QDRANT_OVERRIDES, "_sizing=$(",
+    edit(tree / surface.QDRANT_OVERRIDES, SIZING_LOOP,
          '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name was renamed: use imagePullSecrets[0].ref"\n'
-         "_sizing=$(")
+         + SIZING_LOOP)
     note(tree, "- removed `chart_values:qdrant:imagePullSecrets[0].name`; replaced by `imagePullSecrets[0].ref`; "
                "migration: refusal in `scripts/airgap/preflight.sh`")
 
@@ -422,8 +423,8 @@ def _retire_pull_secret_value(root: Path) -> str:
 
 
 def _refuse_pull_secret_value(root: Path) -> None:
-    edit(root / surface.QDRANT_OVERRIDES, "_sizing=$(",
-         '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name is retired"\n_sizing=$(')
+    edit(root / surface.QDRANT_OVERRIDES, SIZING_LOOP,
+         '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name is retired"\n' + SIZING_LOOP)
 
 
 def _retire_example_key(root: Path) -> str:

@@ -35,6 +35,10 @@ AVAILABLE, NOT_LISTED, SMALLER_WINDOW, UNKNOWN = "available", "not_listed", "sma
 DISCOVERY_INTERVAL_S = 60.0
 DISCOVERY_TIMEOUT_S = 10.0
 
+# With fewer tokens than this for its prompt no question can be asked: the instructions of the shortest
+# prompt alone are longer, at six characters a token. Restated by scripts/airgap/model_config.py.
+ANSWER_ROOM_LEAST = 400
+
 
 @dataclass(frozen=True)
 class ServedModel:
@@ -101,16 +105,17 @@ def require_answer_window(models: Sequence[Settings]) -> None:
         left = item.llm_max_model_len - item.llm_reserved_output_tokens - item.llm_token_safety_margin
         simple = left - item.llm_thinking_reserve_tokens_simple
         complex_ = left - item.llm_thinking_reserve_tokens_complex
-        if max(simple, complex_) <= 0:
+        if max(simple, complex_) < ANSWER_ROOM_LEAST:
             raise RuntimeError(
                 f"{f'model {item.llm_model_id}: ' if item.llm_model_id else ''}LLM_MAX_MODEL_LEN is "
-                f"{item.llm_max_model_len}, and the reserves leave no room in it for a question: "
+                f"{item.llm_max_model_len}, and the reserves leave no room in it for a question, whose "
+                f"instructions take at least {ANSWER_ROOM_LEAST} tokens: "
                 f"LLM_RESERVED_OUTPUT_TOKENS {item.llm_reserved_output_tokens}, "
                 f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {item.llm_thinking_reserve_tokens_simple}, "
                 f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {item.llm_thinking_reserve_tokens_complex} and a margin of "
                 f"{item.llm_token_safety_margin}. Set LLM_MAX_MODEL_LEN to the window the model is served "
                 "with, or lower the reserves")
-        if min(simple, complex_) <= 0:
+        if min(simple, complex_) < ANSWER_ROOM_LEAST:
             log.warning(json_log("lifespan", "answer_window", model_id=item.llm_model_id,
                                  room_simple=simple, room_complex=complex_))
 

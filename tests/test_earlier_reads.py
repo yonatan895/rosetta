@@ -101,7 +101,7 @@ def _every_writer_line() -> list[tuple[object, int]]:
     made += [(listing, 0), (ZosListing(target="SYS1.PROCLIB(IEF#*)", outcome="truncated", code="byte_cap",
                                        acquired_at=_AT, body="IEF#A     no statistics\n", members=9), 0),
              (listing, 5), (replace(listing, held_back=True), 0), (replace(listing, held_back=True), 5),
-             (live_state.cut_short("member_list", "Q.LIB(*)"), 0),
+             (live_state.cut_short(live_state.library_request({"library": "Q.LIB"})), 0),
              (ZosListing(target="Q.LIB(A*)", outcome="denied", code="denied", acquired_at=_AT), 0)]
     names = ZosDatasetList(target="QQ1.**.PARM%IB", outcome="complete", acquired_at=_AT,
                            body="QQ1.A.PARMLIB  library, on disk\n", members=1)
@@ -110,24 +110,28 @@ def _every_writer_line() -> list[tuple[object, int]]:
     rows = "a=1\nb=2\n"
     built_in = [o for o in _OFFERS if isinstance(o, splunk_tool.SmfOffer)]
     assert len(built_in) == len(splunk_tool._data_file()["templates"])
-    for target, days in [(" ".join([o.name, *(f"{k}={_VALUES[kind]}" for k, kind in given.items()), f"days={days}"]), days)
-                         for o in built_in for given, days in (({**o.params, **o.optional}, 7), (o.params, 1), (o.params, 366))]:
+    for asked, target, days in [
+            (splunk_tool.template_request({"template": o.name, "parameters": {**{k: _VALUES[kind] for k, kind in given.items()},
+                                                                              "days": days}}, _OFFERS),
+             " ".join([o.name, *(f"{k}={_VALUES[kind]}" for k, kind in given.items()), f"days={days}"]), days)
+            for o in built_in for given, days in (({**o.params, **o.optional}, 7), (o.params, 1), (o.params, 366))]:
         made += [(SplunkObservation(target, days, "complete", None, _AT, rows, 4, 2, 2), 0),
                  (SplunkObservation(target, days, "truncated", "row_cap", _AT, rows, 4, 2, 5), 0),
                  (SplunkObservation(target, days, "complete", None, _AT, "", 0, 0, 0), 0),
                  (SplunkObservation(target, days, "complete", splunk_tool.NO_STEP_ENDS, _AT, "", 0, 0, 0), 0),
                  (SplunkObservation(target, days, "complete", splunk_tool.STEP_ENDS_UNCHECKED, _AT, "", 0, 0, 0), 0),
                  (SplunkObservation(target, days, "complete", None, None, rows, 4, 2, 2), 3)]
-        made += [(splunk_tool.failed(target, days, code, _AT), 0) for code in splunk_tool._OUTCOMES]
-        made.append((splunk_tool.cut_short(target), 0))
+        made += [(splunk_tool.failed(asked, code, _AT), 0) for code in splunk_tool._OUTCOMES]
+        made.append((splunk_tool.cut_short(asked), 0))
     # A site template: a window that can end inside its lag states the lag; one that cannot does not.
-    for site, lag in (("qq_tran_abends earliest=-4h@h latest=now rows=5 region=QQREG1", 300),
-                      ("qq_tran_abends earliest=-2d@d latest=-1d@d", None)):
-        shown = splunk_tool.shown_target(site)
-        window = splunk_tool.site_window(site)
+    for given, lag in (({"earliest": "-4h@h", "latest": "now", "rows": 5, "region": "QQREG1"}, 300),
+                       ({"earliest": "-2d@d", "latest": "-1d@d"}, None)):
+        asked = splunk_tool.template_request({"template": _SITE.name, "parameters": given}, _OFFERS)
+        shown = f"qq_tran_abends earliest={given['earliest']} latest={given['latest']}"
+        window = f"the window from {given['earliest']} to {given['latest']}"
         made += [(SplunkObservation(shown, 0, "complete", None, _AT, rows, 4, 2, 2, window=window, lag_s=lag), 0),
                  (SplunkObservation(shown, 0, "complete", None, _AT, "", 0, 0, 0, window=window, lag_s=lag), 0),
-                 (splunk_tool.failed(site, 0, "busy", _AT), 0)]
+                 (splunk_tool.failed(asked, "busy", _AT), 0)]
     long_path = "dir/" + ("é" * 100 + "/") * 3 + "x.yml"
     for tool, target in (("read_file", "project=grp/sub.proj-1 file=ci/build.yml ref=main"),
                          ("read_file", "project=a:b=c file=d%/e+f@g#h$i,j~k=l.yml"),
@@ -310,7 +314,7 @@ def test_a_gitlab_target_is_listed_only_when_the_gateways_schema_takes_it_from_a
 
 
 def test_only_reads_of_the_requests_own_tools_are_listed():
-    zos, listing = _zos("A.DATA"), live_state.cut_short("member_list", "Q.LIB(*)")
+    zos, listing = _zos("A.DATA"), live_state.cut_short(live_state.library_request({"library": "Q.LIB"}))
     history = [ChatMessage(role="assistant", content=_ledger(zos, listing) + "\n\nAnswer.")]
     on = _settings(**_ON)
     assert earlier_reads.earlier_reads(history, on, ("dataset_read",)) == (_fields(zos),)

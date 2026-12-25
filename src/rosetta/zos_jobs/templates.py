@@ -37,7 +37,7 @@ class TemplateError(ValueError):
     """The template file, or a configured value that goes into it, cannot be used. An operator's to correct."""
 
 
-class Template:
+class JobTemplate:
     """One template file, checked when it is read."""
 
     def __init__(self, name: str, text: str, needed: tuple[str, ...] = (FINISHED,)) -> None:
@@ -60,7 +60,7 @@ class Template:
             raise TemplateError(f"{name}: SYSOUT must be *, so that MSGCLASS of the JOB statement is the only output class")
 
     @classmethod
-    def read(cls, path: Path, needed: tuple[str, ...] = (FINISHED,)) -> Template:
+    def read(cls, path: Path, needed: tuple[str, ...] = (FINISHED,)) -> JobTemplate:
         return cls(path.name, path.read_text(encoding="utf-8"), needed)
 
     def render(self, values: Values) -> list[str]:
