@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from rosetta import zos_lines
 from rosetta.agent import answer_tools, live_state, state_of_play, tool_guidance
 from rosetta.agent.earlier_reads import parse_line
 from rosetta.agent.read_parts import source_place
@@ -310,11 +309,11 @@ class _Bridge:
 
 def _seen(text: str, args: dict[str, Any], monkeypatch: Any, **over: Any) -> live_state.ZosLines:
     monkeypatch.setattr(live_state, "_utc_now", lambda: _AT)
-    checked = answer_tools.validated_target(
+    asked = answer_tools.validated_read(
         answer_tools.Action("tool", tool="dataset_lines", args={"dataset": LISTING, **args}), ("dataset_lines",))
-    assert isinstance(checked, tuple), checked
+    assert not isinstance(asked, str), asked
     bridge_client = _Bridge(text, **over)
-    seen = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), bridge_client, "req-1", *checked, "tag", step=1)
+    seen = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), bridge_client, "req-1", asked, "tag", step=1)
     assert bridge_client.asked == [{"dataset": LISTING, **args}]
     return seen
 
@@ -379,16 +378,15 @@ async def test_a_cut_read_is_followed_by_a_search_and_each_counts_as_one_zos_rea
     text = "FILLER\n" * 3000 + _THREE
     cut = live_state.ZosObservation(target=LISTING, outcome="truncated", code="byte_cap", acquired_at=_AT, body="FILLER\n" * 50)
     find = {"dataset": LISTING, "find": ['QTFIND "X"', "qtfind"]}
-    target = zos_lines.lines_target(LISTING, zos_lines.LinesWanted(tuple(find["find"]), 1))
-    found = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), _Bridge(text), "r", "dataset_lines",
-                                        target, "tag", step=2)
+    asked = live_state.lines_request(find)
+    found = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), _Bridge(text), "r", asked, "tag", step=2)
     replies = [json.dumps({"tool": "dataset_read", "args": {"dataset": LISTING}}),
                json.dumps({"tool": "dataset_lines", "args": find}), '{"done": true}']
     for ceiling in (2, 1):
-        reads, model = Reads({LISTING: cut, target: found}), ScriptedModel(*replies)
+        reads, model = Reads({LISTING: cut, asked.key: found}), ScriptedModel(*replies)
         ledger = await _run(model, reads, catalogue=("dataset_read", "dataset_lines"), searched=(f"Look in {LISTING}",),
                             settings=_settings(tool_research_tools="dataset_read,dataset_lines", tool_research_max_zos_calls=ceiling))
-        assert reads.calls == [("dataset_read", LISTING, 1), ("dataset_lines", target, 2)][:ceiling]
+        assert reads.calls == [("dataset_read", LISTING, 1), ("dataset_lines", asked.key, 2)][:ceiling]
         assert ledger.stop_reason == "source_call_limit"
     assert "3002: THE QTFIND LINE" in "\n".join(one.prompt_block(4000)[0] for one in (found,))
 
@@ -398,15 +396,15 @@ async def test_a_cut_read_is_followed_by_a_search_and_each_counts_as_one_zos_rea
 async def test_a_text_the_code_page_does_not_hold_costs_no_zos_read(guided: bool) -> None:
     settings = _settings(tool_research_tools="dataset_read,dataset_lines", tool_research_max_zos_calls=1,
                          tool_research_guidance_enabled=guided)
-    target = zos_lines.lines_target(LISTING, zos_lines.LinesWanted((_HEBREW,), 1))
-    refused = live_state.read_named_lines(settings, _Bridge("X"), "r", "dataset_lines", target, "tag", step=1)
+    asked = live_state.lines_request({"dataset": LISTING, "find": [_HEBREW]})
+    refused = live_state.read_named_lines(settings, _Bridge("X"), "r", asked, "tag", step=1)
     says = "a text to look for has characters that the bridge's code page does not hold, so nothing was looked through"
     assert refused.ledger_line().endswith(f"outcome: denied (not_in_code_page): {says}.")
-    reads = Reads({target: refused})
+    reads = Reads({asked.key: refused})
     model = ScriptedModel(json.dumps({"tool": "dataset_lines", "args": {"dataset": LISTING, "find": [_HEBREW]}}),
                           json.dumps({"tool": "dataset_read", "args": {"dataset": LISTING}}), '{"done": true}')
     await _run(model, reads, catalogue=("dataset_read", "dataset_lines"), searched=(f"Look in {LISTING}",), settings=settings)
-    assert reads.calls == [("dataset_lines", target, 1), ("dataset_read", LISTING, 2)]
+    assert reads.calls == [("dataset_lines", asked.key, 1), ("dataset_read", LISTING, 2)]
     assert (f"- {LISTING}: {tool_guidance.READ_TEXTS['not_in_code_page']}\n" in _prompts(model)[1] + "\n") == guided
 
 

@@ -29,6 +29,7 @@ from rosetta.agent import answer_tools, gitlab_tool
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.source_result import Read
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult
 from rosetta.retrieve.query import SearchHit
@@ -152,12 +153,13 @@ class _Doubles:
         content = json.dumps({"reads": asks} if self.cfg.per_step > 1 else asks[0])
         return ChatResult(content=content, finish_reason="stop")
 
-    async def read(self, tool: str, target: str, step: int, timeout_s: float) -> answer_tools.Observation:
+    async def read(self, asked: Read, step: int, timeout_s: float) -> answer_tools.Observation:
+        tool, target = asked.tool, asked.key
         self.read_calls.append((tool, target, step))
         if target in self._slow:
             self.clock.now += 10_000.0
         if tool == REAL[G]:
-            return gitlab_tool.failed(tool, target, "invalid_arguments" if target in self._unsent else "not_found")
+            return gitlab_tool.failed(asked, "invalid_arguments" if target in self._unsent else "not_found")
         if target in self._unsent:
             return ZosObservation(target=target, outcome="denied", code="denied", acquired_at=_NOW)
         return ZosObservation(target=target, outcome="complete", code=None, acquired_at=_NOW,

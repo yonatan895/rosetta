@@ -192,9 +192,7 @@ from rosetta.agent.served_models import (
     require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
-from rosetta.agent.source_result import utc_now
-from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
-from rosetta.agent.splunk_explore import is_explore_target
+from rosetta.agent.source_result import Read, utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
@@ -205,7 +203,6 @@ from rosetta.agent.splunk_tool import (
     SplunkOffer,
     audit_name,
     read_listing,
-    shown_target,
 )
 from rosetta.agent.sse import (
     KEEPALIVE_FRAME,
@@ -289,7 +286,6 @@ from rosetta.tracing import (
     use_span,
 )
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_lines import data_set_of
 from rosetta.zos_names import on_system
 from rosetta.zos_systems import TurnSystems, from_summary, named_last, read_question
 from rosetta.zos_systems import choose as choose_systems
@@ -1473,23 +1469,22 @@ async def _attach_tool_research(
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
 
-    async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
-        if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
-                or not _permitted(owner, facts.groups, SOURCE_TOOLS[tool], tag)):
+    async def read(asked: Read, step: int, timeout_s: float) -> Observation:
+        if (asked.tool not in catalogue or SOURCE_TOOLS.get(asked.tool) not in LIVE_SOURCES
+                or not _permitted(owner, facts.groups, SOURCE_TOOLS[asked.tool], tag)):
             raise RuntimeError("tool is not offered")
         # A read the loop stops waiting for is listed as the ledger states it.
-        source = SOURCE_TOOLS[tool]
-        named = None if source == "gitlab" else shown_target(target) if source == "splunk" else data_set_of(target)
-        with owner.reads.one(tool, named) as listed:
-            observation = await _call(tool, target, step, timeout_s)
+        with owner.reads.one(asked.tool, asked.shown or None) as listed:
+            observation = await _call(asked, step, timeout_s)
             listed(observation)
             return observation
 
-    async def _call(tool: str, target: str, step: int, timeout_s: float) -> Observation:
+    async def _call(asked: Read, step: int, timeout_s: float) -> Observation:
+        tool = asked.tool
         if SOURCE_TOOLS[tool] == "splunk":
-            return await _splunk_search(request, target, step, timeout_s, tag, investigation=start is not None)
+            return await _splunk_search(request, asked, step, timeout_s, tag, investigation=start is not None)
         if SOURCE_TOOLS[tool] == "gitlab":
-            return await _gitlab_read(request, tool, target, step, timeout_s, tag)
+            return await _gitlab_read(request, asked, step, timeout_s, tag)
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
         # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
         # `asyncio.to_thread`).
@@ -1497,7 +1492,7 @@ async def _attach_tool_research(
             with use_span(owner.span, end_on_exit=False):
                 return await to_its_end(
                     partial(read_named_lines if tool == LINES_TOOL else read_named_job, step=step, timeout_s=timeout_s),
-                    settings, zowe_mcp, request.state.request_id, tool, target, tag,
+                    settings, zowe_mcp, request.state.request_id, asked, tag,
                 )
         if tool in LIST_TOOLS:
             with use_span(owner.span, end_on_exit=False):
@@ -1505,12 +1500,12 @@ async def _attach_tool_research(
                     partial(list_named, step=step, timeout_s=timeout_s,
                             max_rows=settings.tool_research_listing_rows,
                             max_chars=PLAN_OBSERVATION_CHARS),
-                    settings, zowe_mcp, request.state.request_id, tool, target, tag,
+                    settings, zowe_mcp, request.state.request_id, asked, tag,
                 )
         with use_span(owner.span, end_on_exit=False):
             return await to_its_end(
                 partial(read_named_dataset, step=step, timeout_s=timeout_s),
-                settings, zowe_mcp, request.state.request_id, target, tag,
+                settings, zowe_mcp, request.state.request_id, asked, tag,
             )
 
     async def search(query: str, step: int) -> RetrievalResult:
@@ -1593,22 +1588,21 @@ async def _attach_tool_research(
 
 
 async def _splunk_search(
-    request: Request, target: str, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
+    request: Request, asked: Read, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
 ) -> SplunkObservation:
-    """One Splunk search of a tool-research turn (ADR-0017 D4): the canonical target's template
+    """One Splunk search of a tool-research turn (ADR-0017 D4): the checked template
     and parameters through the gateway as the agent's own caller, with the turn's audit tag.
     The audit line names the template (of a general search its form, source, fields and times) and the
     outcome only; rows are never logged or kept."""
     observation: SplunkObservation | None = None
     try:
-        observation = await splunk_search(splunk_gateway, splunk_offers, target, tag, timeout_s,
+        observation = await splunk_search(splunk_gateway, splunk_offers, asked, tag, timeout_s,
                                           investigation=investigation)
         return observation
     finally:
         # A search the stage stopped waiting for is audited as the timeout it is stated as.
         audit_splunk_search(
-            request.state.request_id, tag, step=step, template=audit_name(target),
-            tool=SPLUNK_EXPLORE if is_explore_target(target) else "splunk_search",
+            request.state.request_id, tag, step=step, template=audit_name(asked), tool=asked.tool,
             byte_count=0 if observation is None else observation.byte_count,
             degraded="timeout" if observation is None
             else None if observation.has_content else observation.code,
@@ -1616,20 +1610,19 @@ async def _splunk_search(
 
 
 async def _gitlab_read(
-    request: Request, tool: str, target: str, step: int, timeout_s: float, tag: str
+    request: Request, asked: Read, step: int, timeout_s: float, tag: str
 ) -> GitLabObservation:
-    """One GitLab read of a tool-research turn (ADR-0017 D4): the canonical target's arguments
+    """One GitLab read of a tool-research turn (ADR-0017 D4): the checked arguments
     through the gateway as the agent's own caller, with the turn's audit tag. The audit line
     names the tool and outcome only; the text is never logged or kept."""
     observation: GitLabObservation | None = None
     try:
-        observation = await gitlab_read(gitlab_gateway, gitlab_schemas or {}, tool, target, tag,
-                                        timeout_s)
+        observation = await gitlab_read(gitlab_gateway, asked, tag, timeout_s)
         return observation
     finally:
         # A read the stage stopped waiting for is audited as the timeout it is stated as.
         audit_gitlab_read(
-            request.state.request_id, tag, step=step, tool=tool,
+            request.state.request_id, tag, step=step, tool=asked.tool,
             byte_count=0 if observation is None else observation.byte_count,
             degraded="timeout" if observation is None
             else None if observation.has_content else observation.code,

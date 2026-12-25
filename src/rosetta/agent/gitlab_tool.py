@@ -31,6 +31,7 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
+    Read,
     SourceResult,
     gateway_body,
     screened,
@@ -148,10 +149,12 @@ def _schema_allows(schema: Mapping[str, Any], args: Mapping[str, Any]) -> bool:
     return True
 
 
-def validated_target(tool: str, args: Mapping[str, Any], schemas: Mapping[str, Mapping[str, Any]]) -> str | None:
-    """The canonical target of a permitted read (`project=P file=F[ ref=R]` or `project=P
-    job=N`), or None: an unlisted tool, a missing or extra key, a value the gateway's listed
-    schema or the agent's grammar refuses. Nothing is trimmed, case-folded or repaired."""
+def gitlab_request(
+    tool: str, args: Mapping[str, Any], _offers: object, schemas: Mapping[str, Mapping[str, Any]],
+) -> Read | None:
+    """A permitted read (`project=P file=F[ ref=R]` or `project=P job=N`), or None: an unlisted tool, a
+    missing or extra key, a value the gateway's listed schema or the agent's grammar refuses. Nothing is
+    trimmed, case-folded or repaired. The names are the model's text, so nothing of it is shown."""
     if tool not in _ARGUMENTS or not isinstance(schemas.get(tool), Mapping):
         return None
     required, optional = _ARGUMENTS[tool]
@@ -166,16 +169,17 @@ def validated_target(tool: str, args: Mapping[str, Any], schemas: Mapping[str, M
             return None
         if name != "file_path" and (not value.isascii() or not value.isprintable() or " " in value):
             return None
-    target = " ".join(f"{_TARGET_KEYS[k]}={args[k]}" for k in (*required, *optional) if k in args)
+    sent = {name: args[name] for name in (*required, *optional) if name in args}
+    target = " ".join(f"{_TARGET_KEYS[name]}={value}" for name, value in sent.items())
     # The target is shown in the ledger and the answer prompt's header: one the shared frame
     # neutraliser would alter, or any value of it, is refused, so it tightens with that function.
     if any(neutralize_frames(text) != text for text in (target, *map(str, args.values()))):
         return None
-    return target
+    return Read(tool, target, sent)
 
 
 def arguments_of(tool: str, target: str) -> dict[str, Any]:
-    """The gateway arguments of a canonical target (validated_target's inverse)."""
+    """The arguments that a read's target names, for an observation or an answer that holds the target alone."""
     names = {short: long for long, short in _TARGET_KEYS.items()}
     pairs = (part.partition("=") for part in target.split(" "))
     args: dict[str, Any] = {names[key]: value for key, _, value in pairs if key in names}
@@ -349,32 +353,31 @@ class GitLabObservation(SourceResult):
         return {**SourceResult.fields(self, omitted_chars), "target": self.shown_target}
 
 
-def failed(tool: str, target: str, code: str, acquired_at: str | None = None) -> GitLabObservation:
+def failed(read: Read, code: str, acquired_at: str | None = None) -> GitLabObservation:
     """The observation of a read that brought no text: its fixed outcome for `code`."""
-    return GitLabObservation(tool, target, *stated(_OUTCOMES, code), acquired_at)
+    return GitLabObservation(read.tool, read.key, *stated(_OUTCOMES, code), acquired_at)
 
 
-def cut_short(tool: str, target: str) -> GitLabObservation:
+def cut_short(read: Read) -> GitLabObservation:
     """A read the stage stopped waiting for: `unavailable` (`timeout`), no text."""
-    return failed(tool, target, "timeout")
+    return failed(read, "timeout")
 
 
-def observation_from_result(tool: str, target: str, result: Mapping[str, Any]) -> GitLabObservation:
+def observation_from_result(read: Read, result: Mapping[str, Any]) -> GitLabObservation:
     """The observation of one gateway answer: the framed text, screened and capped at MAX_BYTES
     at a line end, `truncated` when the gateway or the agent cut it. In a job log a line of the
     gateway's says so: it states the part it left out or did not read."""
-    acquired = utc_now()
+    acquired, log = utc_now(), read.tool == READ_JOB_LOG
     body = (gateway_body(result) or ({}, ""))[0]
     if not isinstance(body.get("text"), str):
-        return failed(tool, target, "upstream_error", acquired)
+        return failed(read, "upstream_error", acquired)
     shown = screened(body["text"])
-    cut = bool(body.get("truncated")) or (
-        tool == READ_JOB_LOG and GATEWAY_LINE_RE.search(shown) is not None)
+    cut = bool(body.get("truncated")) or (log and GATEWAY_LINE_RE.search(shown) is not None)
     span = None
     if len(shown.encode("utf-8")) > MAX_BYTES:
         keep = len(shown.encode("utf-8")[:MAX_BYTES].decode("utf-8", errors="ignore"))
-        shown, cut = _cut(shown, keep - len(TEXT_CUT_MARKER) - 1, tool == READ_JOB_LOG, TEXT_CUT_MARKER), True
+        shown, cut = _cut(shown, keep - len(TEXT_CUT_MARKER) - 1, log, TEXT_CUT_MARKER), True
         line = len(TEXT_CUT_MARKER) + 1   # the cut line and its line end, on the side cut
-        span = (line, len(shown)) if tool == READ_JOB_LOG else (0, len(shown) - line)
-    return GitLabObservation(tool, target, "truncated" if cut else "complete", "cut" if cut else None,
+        span = (line, len(shown)) if log else (0, len(shown) - line)
+    return GitLabObservation(read.tool, read.key, "truncated" if cut else "complete", "cut" if cut else None,
                              acquired, shown, len(shown.encode("utf-8")), text_span=span)

@@ -18,7 +18,6 @@ from rosetta.config import Settings
 from rosetta.eval import site_map_first_read
 from rosetta.ports import ChatResult
 from rosetta.retrieve.query import SearchHit
-from rosetta.zos_lines import data_set_of
 from tests.test_answer_tools import ScriptedModel
 from tests.test_answer_tools import _run as _research
 
@@ -57,10 +56,10 @@ def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "memb
     sent, planner = [], _Planner(*asks)
     there = dict(there)
 
-    async def read(tool, target, step, timeout_s):
-        sent.append(target)
-        kind = {"member_list": live_state.ZosListing, "dataset_lines": live_state.ZosLines}.get(tool, live_state.ZosObservation)
-        target = data_set_of(target)
+    async def read(asked, step, timeout_s):
+        sent.append(asked.key)
+        kind = {"member_list": live_state.ZosListing, "dataset_lines": live_state.ZosLines}.get(asked.tool, live_state.ZosObservation)
+        target = asked.shown
         found = target in there
         return kind(target=target, outcome="complete" if found else "unavailable",
                     code=None if found else "not_readable", acquired_at="2026-12-23T10:00:00Z", body=there.get(target, ""))
@@ -264,11 +263,11 @@ def _places(steps, catalogue, codes=(), query="IEASYS00 from the parmlib on SYSB
     `codes` maps a name to the code of a call that brought nothing."""
     sent, codes = [], dict(codes)
 
-    async def read(tool, target, step, timeout_s):
-        target = data_set_of(target)
+    async def read(asked, step, timeout_s):
+        target = asked.shown
         sent.append(target)
         code = codes.get(target)
-        kind = live_state.ZosLines if tool == _LINES else live_state.ZosObservation
+        kind = live_state.ZosLines if asked.tool == _LINES else live_state.ZosObservation
         return kind(target=target, outcome="unavailable" if code else "complete", code=code,
                     acquired_at="2026-12-23T10:00:00Z", body="" if code else "7: LFAREA=1M")
 

@@ -1731,13 +1731,13 @@ def valid_action(reply: str, catalogue: Sequence[str], offers: Sequence[Any] = (
     arguments (ADR-0017 D1, D3), a Splunk call against the templates the gateway `offers`, a
     GitLab call by the schemas the gateway listed for the agent; with `reads_per_step` above 1
     also a reply naming up to that many such calls, every one of them valid."""
-    from rosetta.agent.answer_tools import parse_action, validated_target
+    from rosetta.agent.answer_tools import parse_action, validated_read
 
     action = parse_action(reply, reads_per_step)
     if action.kind == "malformed":
         return False
     return action.kind == "done" or all(
-        not isinstance(validated_target(read, catalogue, offers, gitlab_schemas), str)
+        not isinstance(validated_read(read, catalogue, offers, gitlab_schemas), str)
         for read in action.reads or (action,))
 
 

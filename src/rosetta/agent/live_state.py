@@ -15,7 +15,7 @@ import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeGuard
 
 from opentelemetry import trace
 
@@ -29,6 +29,7 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
+    Read,
     Shortfall,
     SourceResult,
     screened,
@@ -41,7 +42,7 @@ from rosetta.ports import ZoweMCP
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_lines import data_set_of, lines_arguments, lines_target, lines_wanted
+from rosetta.zos_lines import lines_wanted
 from rosetta.zos_names import (
     BATCH_JOB_ID,
     MVS_DSN_MAX,
@@ -389,7 +390,7 @@ def entry_tag(gate: EntryGate, settings: Settings, headers: Iterable[tuple[bytes
 
 def _plan_target(args: dict[str, Any]) -> str:
     """The target a planned call is audited by: a job read named by its DD, or a job status asked
-    by name and owner, by its canonical target (`job_target`'s form); every other call as before."""
+    by name and owner, by its canonical target (`job_request`'s key); every other call as before."""
     if args.get("ddname"):
         return f"{args.get('job_id', '')}({args['ddname']})"
     if args.get("job_name") and args.get("owner"):
@@ -852,7 +853,7 @@ def docs_question_target(question: str, *, settings: Settings | None = None) -> 
     return _docs_target(question)[0]
 
 
-def exact_dataset_name(name: str) -> bool:
+def exact_dataset_name(name: object) -> TypeGuard[str]:
     """Whether `name` is, as a whole and unchanged, one ASCII dataset or member name of the
     ADR-0012 D2 grammar. Nothing is trimmed, unquoted or case-folded."""
     if not isinstance(name, str) or not name.isascii():
@@ -867,47 +868,47 @@ _MEMBER_PREFIX_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 
 def member_prefix(prefix: object) -> str | None:
     """The prefix a member pattern states: `PROG*` is PROG and `*` is none. None when it is no prefix."""
-    if prefix is None or prefix == "*":
+    if prefix == "*":
         return ""
     text = prefix.removesuffix("*") if isinstance(prefix, str) else ""
     return text if _MEMBER_PREFIX_RE.fullmatch(text) else None
 
 
-def listing_target(library: object, prefix: object = None) -> str | None:
-    """The canonical target of a permitted member listing, `LIB(PFX*)` (`LIB(*)` without a
-    prefix), else None: `library` one exact library name of the ADR-0012 D2 grammar with no
-    member, `prefix` absent (None) or 1 to 8 upper-case member characters, also written as the
-    pattern it is (`member_prefix`). Nothing else is trimmed, unquoted or case-folded; the bridge
-    checks the library against its own list again."""
-    if not isinstance(library, str) or "(" in library or not exact_dataset_name(library):
+# The checks of the z/OS tools' arguments (ADR-0017 D3): the read they ask for, None for anything else.
+# Nothing is trimmed, unquoted or case-folded, and no other argument may stand beside the tool's own. The
+# bridge checks each name against its own lists again.
+def dataset_request(args: Mapping[str, Any], *_: object) -> Read | None:
+    """The text of one exact data set or member name."""
+    name = args.get("dataset")
+    return Read("dataset_read", name, {"dataset": name}, name) if len(args) == 1 and exact_dataset_name(name) else None
+
+
+def library_request(args: Mapping[str, Any], *_: object) -> Read | None:
+    """The members of one exact library, which names no member: `LIB(*)`, or `LIB(PFX*)` for those that
+    begin with a prefix, also given as the pattern it is (`member_prefix`)."""
+    library, prefix = args.get("library"), member_prefix(args.get("prefix", "*"))
+    if prefix is None or not set(args) <= {"library", "prefix"} or not exact_dataset_name(library) or "(" in library:
         return None
-    first = member_prefix(prefix)
-    return None if first is None else f"{library}({first}*)"
+    name = f"{library}({prefix}*)"
+    return Read("member_list", name, {"library": library, **({"prefix": prefix} if prefix else {})}, name)
 
 
-def list_target(tool: str, args: Mapping[str, Any]) -> str | None:
-    """The canonical target of a permitted list, else None: `listing_target`'s for `member_list`, and
-    for `dataset_list` the pattern itself (`zos_names.dataset_pattern`), upper case as written."""
-    if tool == "member_list":
-        known = {"library"} <= set(args) <= {"library", "prefix"} and args.get("prefix", "*") is not None
-        return listing_target(args["library"], args.get("prefix")) if known else None
+def pattern_request(args: Mapping[str, Any], *_: object) -> Read | None:
+    """The data sets of one pattern (`zos_names.dataset_pattern`), upper case as written."""
     pattern = args.get("pattern")
-    if set(args) != {"pattern"} or not isinstance(pattern, str):
+    if len(args) != 1 or not isinstance(pattern, str) or dataset_pattern(pattern) != pattern:
         return None
-    return pattern if dataset_pattern(pattern) == pattern else None
+    return Read("dataset_list", pattern, {"pattern": pattern}, pattern)
 
 
-def listing_arguments(target: str) -> dict[str, str]:
-    """The bridge arguments of a canonical listing target (`listing_target`'s inverse): the
-    prefix key only when the target has one."""
-    library, _, rest = target.partition("(")
-    prefix = rest.removesuffix("*)")
-    return {"library": library, **({"prefix": prefix} if prefix else {})}
-
-
-def list_arguments(tool: str, target: str) -> dict[str, str]:
-    """The bridge arguments of a canonical list target (`list_target`'s inverse)."""
-    return {"pattern": target} if tool == "dataset_list" else listing_arguments(target)
+def lines_request(args: Mapping[str, Any], *_: object) -> Read | None:
+    """The lines of one exact name that hold 1 to 3 plain texts, those from a first line on, or both
+    (`zos_lines.lines_wanted`). What is looked for is the model's text: only the name is shown."""
+    name, wanted = args.get("dataset"), lines_wanted(args.get("find"), args.get("from_line"))
+    if wanted is None or not exact_dataset_name(name) or not set(args) <= {"dataset", "find", "from_line"}:
+        return None
+    given = wanted.arguments()
+    return Read(LINES_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"dataset": name, **given}, name)
 
 
 def listing_from_result(
@@ -981,8 +982,7 @@ def list_named(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    tool: str,
-    target: str,
+    read: Read,
     audit_tag: str,
     *,
     step: int,
@@ -992,13 +992,9 @@ def list_named(
 ) -> ZosListing | ZosDatasetList:
     """One audited member_list or dataset_list call of a model-named target (ADR-0017 D3 as amended): one
     z/OS call of the turn, logged as a read is (tool, target, bytes, outcome, step, tag; never a
-    row). A target outside the grammar is refused here too, with no call."""
+    row)."""
+    tool, target, system = read.tool, read.shown, read.system
     kind: type[ZosListing | ZosDatasetList] = ZosDatasetList if tool == "dataset_list" else ZosListing
-    system, name = split_system(target)
-    if list_target(tool, list_arguments(tool, name)) != name:
-        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
-               step=step, source="zos")
-        return _failed(kind, "the named target", "invalid_request")
     tools, targets = [tool], (target,)
     if settings.zowe_mcp_dry_run or zowe_mcp is None:
         code = "dry_run" if settings.zowe_mcp_dry_run else "not_configured"
@@ -1013,7 +1009,7 @@ def list_named(
         t0 = time.monotonic()
         try:
             result = _call_bridge(
-                settings, zowe_mcp, tool, list_arguments(tool, name), audit_tag, timeout_s, system)
+                settings, zowe_mcp, tool, dict(read.sent), audit_tag, timeout_s, system)
         except ZoweMCPError as exc:
             degraded = exc.code
         except Exception:  # noqa: BLE001 — degrade, never raise (ADR-0003 fallback)
@@ -1041,25 +1037,19 @@ def read_named_dataset(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    target: str,
+    read: Read,
     audit_tag: str,
     *,
     step: int,
     timeout_s: float | None = None,
 ) -> ZosObservation:
-    """One audited dataset_read of a model-named target (ADR-0017 D3). A name outside the
-    grammar is refused here too, with no call and no text in the record."""
-    system, name = split_system(target)
-    if not exact_dataset_name(name):
-        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
-               step=step, source="zos")
-        return _failed(ZosObservation, "the named target", "invalid_request")
+    """One audited dataset_read of a model-named target (ADR-0017 D3)."""
     result = fetch_live(
         settings, zowe_mcp, request_id, "", "live",
-        plan=[("dataset_read", {"dataset": name})], audit_tag=audit_tag,
-        step=step, source="zos", timeout_s=timeout_s, system=system,
+        plan=[(read.tool, dict(read.sent))], audit_tag=audit_tag,
+        step=step, source="zos", timeout_s=timeout_s, system=read.system,
     )
-    return _observation(target, result)
+    return _observation(read.shown, result)
 
 
 def observe_docs_question(
@@ -1108,50 +1098,29 @@ JOB_TOOLS: tuple[str, ...] = ("job_status", "jes_spool_read")
 JOB_LOG_DDS: tuple[str, ...] = ("JESMSGLG", "JESYSMSG")
 _EXACT_JOB_ID_RE = re.compile(BATCH_JOB_ID)
 _JES_NAME_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
-_JOB_LOG_TARGET_RE = re.compile(rf"({BATCH_JOB_ID})\((JESMSGLG|JESYSMSG)\)")
 
 
-def _exact(pattern: re.Pattern[str], value: object) -> str | None:
-    return value if isinstance(value, str) and value.isascii() and pattern.fullmatch(value) else None
+def _exact(pattern: re.Pattern[str], value: object) -> bool:
+    return isinstance(value, str) and value.isascii() and pattern.fullmatch(value) is not None
 
 
-def job_target(tool: str, args: object) -> str | None:
-    """The canonical target of a permitted job tool call, else None: `job_status` with exactly a
-    job id (`JOBnnnnn` or `Jnnnnnnn`) or exactly a job name and owner (`NAME/OWNER`);
-    `jes_spool_read` with exactly a job id and a DD name of the two (`JOBnnnnn(JESMSGLG)`). Nothing is trimmed,
-    unquoted or case-folded."""
-    if not isinstance(args, dict):
+def job_request(args: Mapping[str, Any], *_: object) -> Read | None:
+    """The status of one job by its exact id (`JOBnnnnn` or `Jnnnnnnn`), or by its exact name and owner,
+    `NAME/OWNER`."""
+    if set(args) == {"job_id"} and _exact(_EXACT_JOB_ID_RE, args["job_id"]):
+        return Read("job_status", args["job_id"], {"job_id": args["job_id"]}, args["job_id"])
+    if set(args) != {"job_name", "owner"} or not all(_exact(_JES_NAME_RE, value) for value in args.values()):
         return None
-    keys = set(args)
-    if tool == "job_status" and keys == {"job_id"}:
-        return _exact(_EXACT_JOB_ID_RE, args["job_id"])
-    if tool == "job_status" and keys == {"job_name", "owner"}:
-        name, owner = _exact(_JES_NAME_RE, args["job_name"]), _exact(_JES_NAME_RE, args["owner"])
-        return f"{name}/{owner}" if name and owner else None
-    if tool == "jes_spool_read" and keys == {"job_id", "ddname"}:
-        job_id = _exact(_EXACT_JOB_ID_RE, args["job_id"])
-        ddname = args["ddname"] if args["ddname"] in JOB_LOG_DDS else None
-        return f"{job_id}({ddname})" if job_id and ddname else None
-    return None
+    name = f"{args['job_name']}/{args['owner']}"
+    return Read("job_status", name, {"job_name": args["job_name"], "owner": args["owner"]}, name)
 
 
-def job_arguments(tool: str, target: str) -> dict[str, str] | None:
-    """The bridge arguments of a canonical job target (`job_target`'s inverse), else None."""
-    if tool == "jes_spool_read":
-        match = _JOB_LOG_TARGET_RE.fullmatch(target)
-        return None if match is None else {"job_id": match.group(1), "ddname": match.group(2)}
-    if tool != "job_status":
+def spool_request(args: Mapping[str, Any], *_: object) -> Read | None:
+    """One of the two log files of the job with this exact id: `JOBnnnnn(JESMSGLG)`."""
+    if set(args) != {"job_id", "ddname"} or not _exact(_EXACT_JOB_ID_RE, args["job_id"]) or args["ddname"] not in JOB_LOG_DDS:
         return None
-    name, slash, owner = target.partition("/")
-    args = {"job_name": name, "owner": owner} if slash else {"job_id": target}
-    return args if job_target(tool, args) == target else None
-
-
-def job_names(tool: str, target: str) -> tuple[str, ...]:
-    """The identifiers a job target sends to the bridge: the job id, or the job name and owner.
-    Each must be named in what the planner holds before it is sent (answer_tools)."""
-    args = job_arguments(tool, target) or {}
-    return tuple(args[key] for key in ("job_id", "job_name", "owner") if key in args)
+    name = f"{args['job_id']}({args['ddname']})"
+    return Read("jes_spool_read", name, {"job_id": args["job_id"], "ddname": args["ddname"]}, name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1237,17 +1206,6 @@ class ZosLines(ZosObservation):
                 f"{self.shown_rows(omitted_chars)}). {why}")
 
 
-def lines_request(args: Mapping[str, Any]) -> str | None:
-    """The canonical target of a permitted dataset_lines call (`zos_lines.lines_target`), else None: one
-    exact name as `dataset_read` takes it, with 1 to 3 plain texts, a first line, or both."""
-    name = args.get("dataset")
-    wanted = lines_wanted(args.get("find"), args.get("from_line"))
-    if wanted is None or not isinstance(name, str) or not exact_dataset_name(name) or not (
-            set(args) <= {"dataset", "find", "from_line"}):
-        return None
-    return lines_target(name, wanted)
-
-
 def _lines_observation(target: str, result: LiveResult, *, searched: bool) -> ZosLines:
     if result.degraded is not None:
         return _failed(ZosLines, target, result.degraded, result.acquired_at)
@@ -1272,8 +1230,7 @@ def read_named_lines(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    tool: str,
-    target: str,
+    read: Read,
     audit_tag: str,
     *,
     step: int,
@@ -1281,35 +1238,29 @@ def read_named_lines(
 ) -> ZosLines:
     """One audited dataset_lines call of a model-named data set: one z/OS call of the turn, through the
     read's own path (`fetch_live`), whose audit line holds the data set's name and never what was looked
-    for. A target outside the grammar is refused here too, with no call and no name in the record."""
-    system, asked = split_system(target)
-    args = lines_arguments(asked)
-    if args is None or lines_request(args) != asked:
-        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag, step=step, source="zos")
-        return _failed(ZosLines, "the named target", "invalid_request")
+    for."""
     result = fetch_live(
-        settings, zowe_mcp, request_id, "", "live", plan=[(tool, args)], audit_tag=audit_tag,
-        step=step, source="zos", timeout_s=timeout_s, system=system,
+        settings, zowe_mcp, request_id, "", "live", plan=[(read.tool, dict(read.sent))], audit_tag=audit_tag,
+        step=step, source="zos", timeout_s=timeout_s, system=read.system,
     )
-    return _lines_observation(on_system(system, args["dataset"]), result, searched="find" in args)
+    return _lines_observation(read.shown, result, searched="find" in read.sent)
 
 
 _KINDS: Mapping[str, type[ZosObservation]] = {
     kind.tool: kind for kind in (ZosObservation, ZosListing, ZosDatasetList, ZosJobStatus, ZosJobLog, ZosLines)}
 
 
-def cut_short(tool: str, target: str) -> ZosObservation:
+def cut_short(read: Read) -> ZosObservation:
     """The observation of a z/OS call the caller stopped waiting for: `unavailable` (`timeout`),
     no text."""
-    return _failed(_KINDS[tool], data_set_of(target), "timeout")
+    return _failed(_KINDS[read.tool], read.shown, "timeout")
 
 
 def read_named_job(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    tool: str,
-    target: str,
+    read: Read,
     audit_tag: str,
     *,
     step: int,
@@ -1317,17 +1268,9 @@ def read_named_job(
 ) -> ZosObservation:
     """One audited job_status or jes_spool_read call of a model-named job (ADR-0017 D3 as
     proposed): one z/OS call of the turn, through the read's own path (`fetch_live`: the
-    client's allowlist, the byte cap, the audit line of ids and counts). A target outside the
-    grammar is refused here too, with no call and no name in the record."""
-    kind = _KINDS[tool]
-    system, job = split_system(target)
-    args = job_arguments(tool, job)
-    if args is None:
-        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
-               step=step, source="zos")
-        return _failed(kind, "the named target", "invalid_request")
+    client's allowlist, the byte cap, the audit line of ids and counts)."""
     result = fetch_live(
-        settings, zowe_mcp, request_id, "", "live", plan=[(tool, args)], audit_tag=audit_tag,
-        step=step, source="zos", timeout_s=timeout_s, system=system,
+        settings, zowe_mcp, request_id, "", "live", plan=[(read.tool, dict(read.sent))], audit_tag=audit_tag,
+        step=step, source="zos", timeout_s=timeout_s, system=read.system,
     )
-    return _observation(target, result, kind)
+    return _observation(read.shown, result, _KINDS[read.tool])

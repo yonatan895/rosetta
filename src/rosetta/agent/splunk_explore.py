@@ -23,6 +23,7 @@ from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
+    Read,
     Shortfall,
     SourceResult,
     gateway_body,
@@ -42,9 +43,6 @@ from rosetta.agent.splunk_tool import (
 )
 
 TOOL: Final = "splunk_explore"
-_PREFIX: Final = TOOL + " "
-# What follows is the request itself, which is sent and never shown.
-_REQUEST: Final = " request="
 # The closed words of a request (gateways/splunk_compose.py; a test pins them equal).
 FORMS: Final = ("rows", "top", "over_time", "seen", "compare", "around")
 KEYS: Final = frozenset({
@@ -226,10 +224,10 @@ def _times(request: Mapping[str, Any]) -> str:
     return f"time={span(request)}" if {"earliest", "latest"} & set(request) else ""
 
 
-def explore_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> str | None:
-    """The canonical target of a permitted request: what is shown of it, then the request itself; None
-    for a request outside the closed words or a value outside its characters. Whether its names and values
-    fit together is the gateway's to say, with the reason."""
+def explore_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> Read | None:
+    """The general search of a permitted request; None for a request outside the closed words or a value
+    outside its characters. Whether its names and values fit together is the gateway's to say, with the
+    reason. The request itself is sent and never shown."""
     offer = offered(offers)
     form = args.get("form")
     if offer is None or not isinstance(form, str) or form not in FORMS or not set(args) <= KEYS:
@@ -247,7 +245,7 @@ def explore_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> st
     clock = {"day", "weekday", "hour"}
     used = _fields(args)
     known = [name for name in used if name in clock or any(name in offer.sources[s] for s in sources)]
-    head = f"{_PREFIX}form={form} source={','.join(sources)}"
+    head = f"{TOOL} form={form} source={','.join(sources)}"
     tail = f" {times}" if (times := _times(args)) else ""
     tail += f" ({UNKNOWN_FIELDS})" if len(known) < len(used) else ""
     # As many field names as there is room for, and the number of the others.
@@ -256,26 +254,7 @@ def explore_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> st
         shown = f"{head}{f' fields={','.join(names)}' if names else ''}{tail}"
         if len(shown) <= SHOWN_MAX:
             break
-    return f"{shown}{_REQUEST}{text}"
-
-
-def is_explore_target(target: str) -> bool:
-    return target.startswith(_PREFIX)
-
-
-def shown(target: str) -> str:
-    """What is shown of a target: never a value."""
-    return target.partition(_REQUEST)[0]
-
-
-def request_of(target: str, offers: Sequence[SplunkOffer]) -> dict[str, Any] | None:
-    """The request of a canonical target, None for anything else."""
-    text = target.partition(_REQUEST)[2]
-    try:
-        request = json.loads(text)
-    except ValueError:
-        return None
-    return request if isinstance(request, dict) and explore_target(request, offers) == target else None
+    return Read(TOOL, f"{shown} request={text}", {"request": json.loads(text)}, shown)
 
 
 _EXPLORE_OUTCOMES: Final[Mapping[str, OutcomeText]] = {
@@ -343,13 +322,13 @@ def splunk_protocol(observations: Sequence[object]) -> str:
     return SYSTEM_PROMPT_SPLUNK_SEARCH_EXTENSION if general else SYSTEM_PROMPT_SPLUNK_EXTENSION
 
 
-def failed(target: str, code: str, acquired_at: str | None = None, note: str = "") -> ExploreObservation:
+def failed(read: Read, code: str, acquired_at: str | None = None, note: str = "") -> ExploreObservation:
     """A general search that brought no rows, with the gateway's reason when it gave one."""
     outcome, known = stated(_EXPLORE_OUTCOMES, code)
-    return ExploreObservation(target=shown(target), days=0, outcome=outcome, code=known, acquired_at=acquired_at, note=note)
+    return ExploreObservation(target=read.shown, days=0, outcome=outcome, code=known, acquired_at=acquired_at, note=note)
 
 
-def observation_from_result(target: str, result: Mapping[str, Any]) -> ExploreObservation:
+def observation_from_result(read: Read, result: Mapping[str, Any]) -> ExploreObservation:
     """The observation of one gateway answer. A note outside the gateway's own characters is no note of
     this gateway: the call failed."""
     acquired = utc_now()
@@ -359,14 +338,14 @@ def observation_from_result(target: str, result: Mapping[str, Any]) -> ExploreOb
         not isinstance(rows, list) or not note or len(note) > NOTE_MAX or not _LINE_RE.fullmatch(note)
         or neutralize_frames(note) != note
     ):
-        return failed(target, "upstream_error", acquired)
+        return failed(read, "upstream_error", acquired)
     for prefix, code in ((REFUSED_PREFIX, REQUEST_REFUSED), (COUNTED_PREFIX, REFUSED_AFTER_COUNT)):
         if note.startswith(prefix):
-            return failed(target, code, acquired, note)
+            return failed(read, code, acquired, note)
     lines = kept_rows(rows)
     cut = bool(body.get("truncated")) or note.endswith(GATEWAY_ROW_CAP_LINE) or len(lines) < len(rows)
     text = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])]) if rows else "No rows."
     return ExploreObservation(
-        target=shown(target), days=0, outcome="truncated" if cut else "complete", code="row_cap" if cut else None,
+        target=read.shown, days=0, outcome="truncated" if cut else "complete", code="row_cap" if cut else None,
         acquired_at=acquired, body=text, byte_count=len(text.encode("utf-8")), rows=len(lines), received=len(rows), note=note,
     )
