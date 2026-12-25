@@ -602,11 +602,11 @@ properties fails the ordinary test named here (`tests/test_serving_gate.py` and
 | Serving gate: a request reads the validated build | `test_request_binds_validated_physical_and_alias_switch_revalidates` |
 | Launcher: readers stay stopped while a Job may delete | `test_a_stopped_launcher_deletes_its_job_and_restores_the_agent`, `test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended`, `test_agent_pods_that_do_not_stop_refuse_the_job_and_restore`, `test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job`, `test_an_agent_back_between_the_recheck_and_the_job_creation_deletes_that_job_before_it_starts`, `test_a_failed_start_patch_keeps_the_hold_and_the_next_run_names_the_suspended_job` |
 | Launcher: only the proven agent image is stopped and restored | `test_an_agent_not_proven_reader_aware_refuses_before_the_stop`, `test_a_record_whose_image_no_longer_matches_is_not_restored` |
-| Launcher: the site's replica count is kept | `test_a_write_between_the_proof_read_and_the_stop_patch_repeats_the_proof`, `test_a_hand_scale_before_the_restore_patch_is_never_overwritten`, `test_a_stale_record_is_replaced_by_the_live_count_on_a_disposal` |
+| Launcher: the site's replica count is kept | `test_a_write_between_the_proof_read_and_the_stop_patch_repeats_the_proof`, `test_a_hand_scale_before_the_restore_patch_is_never_overwritten` |
 | Launcher: an outage ends with the run | `test_the_agent_is_restored_whatever_the_job_outcome`, `test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent`, `test_a_dropped_session_still_restores_the_agent` |
 | Launcher: only a run's own or a finished Job is deleted | `test_a_stopped_launcher_deletes_only_the_job_it_created`, `test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished`, `test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing` |
 | Launcher: a rerun keeps the held count | `test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it` |
-| Launcher: a rerun finishes the disposal | `test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count`, `test_a_status_write_before_the_restore_patch_retries_on_the_new_version`, `test_a_stop_at_any_step_boundary_converges_on_rerun` |
+| Launcher: a rerun finishes the disposal | `test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count`, `test_a_write_between_the_proof_read_and_the_stop_patch_repeats_the_proof`, `test_a_stop_at_any_step_boundary_converges_on_rerun` |
 | Disposal: deletes only under the reviewed plan digest | `test_execute_needs_the_digest_the_attestation_and_a_matching_plan` |
 | Disposal: the next publication can take the lock | `test_a_held_publish_lock_refuses_and_the_disposal_holds_it_for_the_whole_run` |
 
