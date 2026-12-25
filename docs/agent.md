@@ -455,8 +455,8 @@ retention: [observability](observability.md#data-tiers).
 <a id="replay-part"></a>
 - **What a replay needs** (ADR-0005, proposed). With `FEEDBACK_REPLAY_ENABLED` on, a record also has `replay`
   (`ReplayPart` in `feedback/store.py`, built by `agent/replay_part.py` from what the answer core used): the earlier messages
-  as they stood in the prompt, the supplied excerpts by chunk id, digest of the chunk's text and range, and what the
-  request asked for. Off, the default, record, request to the service and store are as without the key.
+  as they stood in the prompt, the supplied excerpts by chunk id, digest of the text, range and, in a request for a script,
+  the kind of [first place](#script-places) it held, and what the request asked for. Off, the default, record, request to the service and store are as without the key.
   - A part is whole or holds only `not_kept`: `live_source` (whatever `FEEDBACK_LIVE_AND_FAILED_ENABLED` says), `image`,
     `splunk_context` (the caller's own telemetry text), `origin_unknown` (next point), `too_long` (over 64,000 characters or
     1,000 excerpts) or `not_screened`. A failed turn has none.
@@ -630,8 +630,9 @@ retention: [observability](observability.md#data-tiers).
   [install_and_ops.md](install_and_ops.md#replay-rated-answers)): reads an export and answers each case twice, one after the
   other, through the answer core of an agent started in its own process, with the configuration of its environment. The feedback, metrics,
   trace-export, z/OS, tool-research, group and caller-key settings are taken out first, so nothing is recorded and no live source is read.
-  - `same excerpts`: the chunks of then, fetched by id in their order. An id that is gone, or a chunk whose text has another digest,
-    ends this way for the case with a note. The prompt is built by the build of now, so its instructions and its cut of a chunk can
+  - `same excerpts`: the chunks of then, fetched by id in their order; what stood in a first place of a request for a script gets its
+    label again, and an approved script is joined from its passages as it was then. An id that is gone, or a text with another
+    digest, ends this way for the case with a note. The prompt is built by the build of now, so its instructions and its cut of a chunk can
     differ; a note says so. Not noted: a change of the text around the excerpts in the user message.
   - `own search`: the question with its earlier messages, searched as an ordinary turn. A record without a part is asked this
     way alone, without its chat, and says so; so is one with `origin_unknown`. Any other part that was not kept is not asked again: the reason is shown.

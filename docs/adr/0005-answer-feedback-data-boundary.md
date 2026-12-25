@@ -201,7 +201,7 @@
     | Field | Holds |
     |---|---|
     | `history` | the earlier messages of the chat as they stood in the prompt (role, text) |
-    | `excerpts` | for each supplied excerpt: chunk id, SHA-256 of the chunk's text, first and last character used; never its text |
+    | `excerpts` | for each supplied excerpt: chunk id, SHA-256 of its text, first and last character used, and the kind of first place it held in a request for a script (guidance, approved script or example); never its text |
     | `product`, `version`, `reasoning_effort`, `temperature`, `research_mode`, `tool_research` | what the request asked for |
     | `prompt_sha256` | the digest of the instructions to the model |
     | `not_kept` | why the part holds none of the above: `live_source`, `image`, `splunk_context`, `origin_unknown`, `too_long` or `not_screened` |

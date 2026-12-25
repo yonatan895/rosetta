@@ -87,17 +87,21 @@ _SITE = [
 ]
 
 
-async def _core(points, *, on: bool = True, llm: CoreFakeLLM | None = None, tokenizer=None, **settings):
+async def _index(points) -> AsyncQdrantClient:
     client = AsyncQdrantClient(":memory:")
     size = len(HashEmbedder().dense(["x"])[0])
     await client.create_collection(
         "c", vectors_config={"dense": models.VectorParams(size=size, distance=models.Distance.COSINE)},
         sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)})
     await client.upsert("c", points)
+    return client
+
+
+async def _core(points, *, on: bool = True, llm: CoreFakeLLM | None = None, tokenizer=None, **settings):
     settings = _settings(qdrant_collection="c", answer_script_places_enabled=on,
                          **{"answer_hit_limit": _PLACES, "answer_select_enabled": False, "answer_expand_enabled": False,
                             **settings})
-    return AgentResources(settings=settings, qdrant=client, embedder=HashEmbedder(), reranker=None,
+    return AgentResources(settings=settings, qdrant=await _index(points), embedder=HashEmbedder(), reranker=None,
                           llm=llm or CoreFakeLLM(), tokenizer=tokenizer, search=async_search).core_deps()
 
 

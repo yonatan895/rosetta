@@ -115,15 +115,26 @@ def _word(value: object) -> str:
 
 
 async def _excerpts(app: Any, collection: str, part: ReplayPart) -> tuple[list[Any], int, int]:
-    """The recorded excerpts as hits in their order, and how many the index lost or changed."""
+    """The recorded excerpts as hits in their order, those of a request for a script in their first places
+    again, and how many the index lost or changed."""
     from rosetta.agent.replay_part import text_digest
-    from rosetta.retrieve.query import hit_from_payload
+    from rosetta.agent.script_places import whole_script
+    from rosetta.retrieve.query import hit_from_payload, retrieve_payload_fields
 
     ids = [e.id for e in part.excerpts]
+    places = {e.id: e.placed_as for e in part.excerpts}
     found: dict[str, Any] = {}
     for at in range(0, len(ids), _FETCH_BATCH):
         for record in await app.qdrant.retrieve(collection, ids[at:at + _FETCH_BATCH], with_payload=True):
-            found[str(record.id)] = hit_from_payload(str(record.id), record.payload or {}, 0.0)
+            hit = hit_from_payload(str(record.id), record.payload or {}, 0.0)
+            kind = places[hit.chunk_id]
+            if kind == "shelf":
+                # Its text is that of its file, joined from the passages as it was then.
+                hit = await whole_script(
+                    app.qdrant, collection, record, retrieve_payload_fields(app.settings), 0.0) or hit
+            elif kind is not None:
+                hit = hit.as_placed(kind)
+            found[hit.chunk_id] = hit
     hits = [found[e.id] for e in part.excerpts if e.id in found]
     changed = sum(e.id in found and text_digest(found[e.id].text) != e.sha256 for e in part.excerpts)
     return hits, len(ids) - len(hits), changed

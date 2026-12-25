@@ -96,8 +96,8 @@ class ReplayMessage(BaseModel):
 
 
 class ReplayExcerpt(BaseModel):
-    """One supplied excerpt by its chunk id: the digest of the chunk's text and the range of it that the
-    prompt held, never the text."""
+    """One supplied excerpt by its chunk id: the digest of its text and the range of it that the prompt
+    held, never the text."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -105,6 +105,9 @@ class ReplayExcerpt(BaseModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     start: int = Field(ge=0)
     end: int = Field(ge=0)
+    # The kind of first place it held in a request for a script. An approved script ("shelf") is the text
+    # of its whole file under the id of its first passage.
+    placed_as: Literal["guidance", "shelf", "example"] | None = None
 
 
 class ReplayPart(BaseModel):

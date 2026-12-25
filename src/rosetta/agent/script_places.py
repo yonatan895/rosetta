@@ -171,7 +171,7 @@ async def read_places(
               for hit in _of_language(_ranked(0, _GUIDANCE_READ * 2), request.language)[:GUIDANCE_PLACES]]
     if language is not None:
         if vector is not None and found[-1]:
-            script = await _whole_script(client, collection, found[-1][0], fields)
+            script = await whole_script(client, collection, found[-1][0], fields, found[-1][0].score)
             places += [] if script is None else [script]
         places += [hit.as_placed("example") for hit in _ranked(each, _EXAMPLE_READ)
                    if is_whole_example(language, hit.text)][:1]
@@ -188,18 +188,19 @@ def _of_language(hits: list[SearchHit], language: ScriptLanguage | None) -> list
 # ---- an approved script, whole ----------------------------------------------------------------
 
 
-async def _whole_script(
-    client: AsyncQdrantReader, collection: str, point: models.ScoredPoint, fields: tuple[str, ...],
+async def whole_script(
+    client: AsyncQdrantReader, collection: str, point: models.ScoredPoint | models.Record,
+    fields: tuple[str, ...], score: float,
 ) -> SearchHit | None:
-    """The found script as one excerpt, or None and one warning: a part of an approved script, or a text
-    that is not shown to be the one of its file, is not one."""
+    """The script that a passage belongs to as one excerpt, or None and one warning: a part of an approved
+    script, or a text that is not shown to be the one of its file, is not one."""
     revision = str((point.payload or {}).get("source_rev") or "")
     records, more = await client.scroll(
         collection, limit=_SHELF_READ, with_payload=[*fields, "source_rev", "sha256"],
         scroll_filter=models.Filter(must=[
             models.FieldCondition(key="source_rev", match=models.MatchValue(value=revision))]))
     ordered = (reading_order(revision, records) if more is None else None) or []
-    passages = [hit_from_payload(str(r.id), r.payload or {}, point.score) for r in ordered]
+    passages = [hit_from_payload(str(r.id), r.payload or {}, score) for r in ordered]
     joined = _joined(passages) if passages else None
     if more is not None:
         _not_placed(f"it has more than {_SHELF_READ} passages in the index", str(point.id))
@@ -216,7 +217,7 @@ async def _whole_script(
         return None
     first, last = ordered[0].payload or {}, ordered[-1].payload or {}
     hit = hit_from_payload(str(ordered[0].id), {
-        **first, "text": text, "page_end": last.get("page_end"), "units": []}, point.score)
+        **first, "text": text, "page_end": last.get("page_end"), "units": []}, score)
     return hit.as_placed("shelf", tuple(str(r.id) for r in ordered))
 
 
