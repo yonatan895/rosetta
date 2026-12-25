@@ -172,9 +172,11 @@ def dated_lines(reads: Sequence[EarlierRead], now: str) -> tuple[str, ...]:
 
 
 def zos_targets(reads: Sequence[EarlierRead]) -> tuple[str, ...]:
-    """The data sets, libraries and patterns the listed reads name, each with its system where the site has
-    several. A Splunk or GitLab target is a request's arguments and names none."""
-    return tuple(read.target for read in reads if read.source == "zos")
+    """The data sets and libraries the listed reads name, each with its system where the site has several.
+    Of a pattern its first qualifier alone: the rest was the model's own choice when it was asked for
+    (`answer_tools.dataset_named`). A Splunk or GitLab target is a request's arguments and names none."""
+    return tuple(read.target.partition(".")[0] if read.tool == live_state.ZosDatasetList.tool else read.target
+                 for read in reads if read.source == "zos")
 
 
 def _failed_ok(match: re.Match[str], table: Mapping[str, tuple[str, str]]) -> bool:

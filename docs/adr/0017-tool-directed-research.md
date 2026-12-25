@@ -298,8 +298,9 @@
      in it counts as named, but the check did not count it, so the right read was refused. Now the
      z/OS targets of the list count as a name in the query does, once a planning prompt of the
      turn held the list: the library, with any member of it, and only on the system the target
-     states. They are taken from the parsed reads, not from a text, so a user's message or a read
-     that looks like the list adds no name. A Splunk or GitLab target names no data set, and the
+     states. Of a listed pattern only the first qualifier counts: the rest may be the model's own
+     choice and was not checked when the pattern was asked for. The targets are taken from the
+     parsed reads, not from a text, so a user's message or a read that looks like the list adds no name. A Splunk or GitLab target names no data set, and the
      list still names no job. What can defeat it: the history is not signed, so an assistant
      message that opens with a ledger in the writers' exact form, forged by the client or written
      by a model, names what it states. What still bounds such a read: the catalogue, the target

@@ -4985,6 +4985,38 @@ def test_where_the_security_product_decides_only_real_refusals_stop_a_follow(fol
             "or found nothing.") in text
 
 
+@pytest.mark.parametrize(("ask", "sent"), [
+    (_tool_ask("PAYROLL.SECRET(KEYS)"), []),
+    (json.dumps({"tool": "dataset_list", "args": {"pattern": "PAYROLL.**"}}), ["LIST 'PAYROLL.**'"]),
+], ids=["the-models-own-qualifier", "the-qualifier-the-user-named"])
+def test_a_pattern_an_earlier_answer_listed_names_only_the_qualifier_that_was_checked(following, monkeypatch, ask, sent):
+    """The rest of the pattern was the model's own choice: one turn later it is no name either."""
+    from tests.test_mcp_ftp_bridge import DS_HEADER, _ds_row
+
+    offered = ("dataset_read", "dataset_list")
+    following.ftp.files = {f"'{pattern}'": "\r\n".join([DS_HEADER, _ds_row("PAYROLL.SECRET.LOG"), ""]).encode()
+                           for pattern in ("PAYROLL.SECRET.**", "PAYROLL.**")}
+    following.bridge(library_allowlist=(), security_product_decides=("datasets",), enabled_tools=offered)
+    for name, value in {"zowe_mcp_security_product_decides": "datasets", "tool_research_tools": ",".join(offered),
+                        "tool_research_earlier_reads_enabled": True, "chat_followup_anchor_enabled": False}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    monkeypatch.setattr(app_mod, "tool_catalogue", offered)
+
+    def lists() -> list[str]:
+        return [command for session in following.ftp.sessions for command in session.commands if command.startswith("LIST")]
+
+    following.plan(json.dumps({"tool": "dataset_list", "args": {"pattern": "PAYROLL.SECRET.**"}}), '{"done": true}')
+    question = "What data sets does PAYROLL have?"
+    first, _ = _ask(following, question, True, tool_research=True)
+    assert lists() == ["LIST 'PAYROLL.SECRET.**'"]
+    following.plans.clear()
+    following.plan(ask, '{"done": true}')
+    text, _ = _ask(following, "What is IEA500I?", True, tool_research=True, history=[
+        {"role": "user", "content": question}, {"role": "assistant", "content": first}])
+    assert "dataset_list PAYROLL.SECRET.**, outcome: complete" in following.plans[0][1].content
+    assert lists()[1:] == sent and ("arguments that are not permitted" in text) is not bool(sent)
+
+
 def _unlisted(following, monkeypatch, lists: bool):
     """The security product decides about names, and the member lists are offered or not; the
     bridge's memory of refused names, once the first call made it."""

@@ -469,6 +469,12 @@ async def test_a_list_that_does_not_fit_is_dropped_whole_at_the_cost_of_one_more
         await _run(ScriptedModel(ask, '{"done": true}'), reads, many, ("SYS1.DATA.N0001",),
                    zowe_mcp_security_product_decides="datasets", **fits)
         assert reads.calls == calls
+    # One prompt of the turn held it and the next, with a read more, does not: what was told stays told.
+    model, reads = ScriptedModel(ask.replace("N0001", "N0002"), ask), Reads()
+    await _run(model, reads, many, ("SYS1.DATA.N0001", "SYS1.DATA.N0002"), zowe_mcp_security_product_decides="datasets",
+               **{**window, "llm_max_model_len": window["llm_max_model_len"] - room + costs[1]})
+    assert [many[0] in call["messages"][1].content for call in model.calls] == [True, False]  # type: ignore[index]
+    assert [target for _, target, _ in reads.calls] == ["SYS1.DATA.N0002", "SYS1.DATA.N0001"]
     # With room the list is shown after one count; with no list, one count as before.
     checks.clear()
     await _run(ScriptedModel('{"done": true}'), Reads(), many)

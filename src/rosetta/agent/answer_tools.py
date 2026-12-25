@@ -1258,8 +1258,7 @@ async def run_tool_research(
     gateway lists for the agent; a GitLab action is validated against them. `splunk_offers` are the SMF templates the
     gateway lists for the agent; a Splunk action is validated against them. `earlier` are the
     prompt lines of reads earlier answers state (agent/earlier_reads.py), oldest first: each
-    planning prompt lists them while it fits, the newest half kept each time it does not, none
-    last; they are validated, counted and refused like nothing else, so they authorise nothing.
+    planning prompt lists them all while it fits and none when it does not; they are validated, counted and refused like nothing else, so they authorise nothing.
     `earlier_names` are the z/OS targets of those lines (`earlier_reads.zos_targets`): once a prompt of
     the turn held the list, each counts as named in the query, as its heading says, on its own system.
     With `tool_research_replan_enabled` (ADR-0017, amendment of 2026-12-19), a step that

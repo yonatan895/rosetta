@@ -3205,7 +3205,7 @@ async def test_a_step_shows_less_of_each_template_before_it_leaves_one_out(monke
     (7, "AAAA BBB"), (6, "AA BBB"), (4, "A BBB"), (3, "A BB"), (2, "A B"), (1, "B"), (0, ""), (-1, None)])
 async def test_of_two_tools_with_shorter_lines_each_gives_way_before_one_is_left_out(room: int, sent: str | None):
     """Kills: a second such tool that ends a turn's planning by its line, or is left out while the first
-    still has a shorter one."""
+    still has a shorter one; a prompt that does not fit reported as the one that was sent."""
     def write(lines: Mapping[str, str]) -> list[ChatMessage]:
         return [ChatMessage(role="user", content="Tools: " + " ".join(lines.values()))]
 
@@ -3213,8 +3213,9 @@ async def test_of_two_tools_with_shorter_lines_each_gives_way_before_one_is_left
         return sum(messages[0].content.count(letter) for letter in "AB") <= room
 
     forms = {"a": [lambda: "AAAA", lambda: "AA", lambda: "A"], "b": [lambda: "BBB", lambda: "BB", lambda: "B"]}
-    chosen = await tool_lines.ToolLines(fits, None).choose(forms, write)
-    assert (None if chosen is None else chosen.messages[0].content.removeprefix("Tools: ")) == sent
+    chosen = await tool_lines.ToolLines(fits, None).choose(forms, lambda lines: write({**lines, "more": "A" * 9}), write)
+    assert (None if chosen is None else (chosen.messages[0].content.removeprefix("Tools: "), chosen.write)) == (
+        None if sent is None else (sent, 1))
 
 
 @hypothesis.settings(max_examples=200, deadline=None)

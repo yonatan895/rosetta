@@ -4240,7 +4240,8 @@ For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security produ
 - **What was wrong.** The planner was told that a data set in the list of earlier reads counts as named in the question. The check of its
   choice did not count it, so a follow-up that did not repeat the name often ended with "the model asked for a read with arguments that are
   not permitted". This showed most in long chats, after older messages were summarised.
-- **Now** a data set or library in that list counts as named, with any member of it. With several z/OS systems it counts only on the system it
+- **Now** a data set or library in that list counts as named, with any member of it. Of a pattern in the list
+  only the first qualifier counts. With several z/OS systems it counts only on the system it
   was read on. Text that only looks like the list adds no name, and the list still names no job.
 - **What may be read** is decided as before by the bridge and the security product.
 - You do nothing. With the key off, and at sites that keep a list of data sets, nothing changes.
