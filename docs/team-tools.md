@@ -305,13 +305,13 @@ A call makes up to 10 searches, one after the other. Searches after the first co
 | `time_zone` | The zone of the site as a POSIX rule, such as `UTC0` or `EST5EDT,M3.2.0,M11.1.0` |
 | `max_events` | The price that still runs, 2,000,000 when left out |
 | `sources` | 1 to 12 sources, by the name that the model uses |
-| `about`, `index`, `select` | What one event is, in one sentence; one of `allowed_indexes`; the `sourcetype` and up to 3 more fields, each with 1 to 8 values, that every search has |
+| `about`, `index`, `select` | What one event is, in one sentence of up to 160 characters; one of `allowed_indexes`; the `sourcetype` and up to 3 more fields, each with 1 to 8 values, that every search has |
 | `events_per_day`, `kept_days`, `usual` | Measured numbers for the price; the start when the model names none (`-1d`) |
 | `system_field` | The indexed field with the system. It lets an answer name a system that sent nothing |
 | `summary`, `word_search` | Up to 6 fields shown when none are asked for; the text field for a search by words |
 | `check` | A `field`, `value` and `earliest` that you know to be there |
 | `fields` | Up to 40 fields, each with the keys below |
-| `splunk_name`, `kind`, `about`, `examples` | Its name in Splunk; `name`, `number` or `text`; what the model reads of it, and up to 5 values |
+| `splunk_name`, `kind`, `about`, `examples` | Its name in Splunk; `name`, `number` or `text`; what the model reads of it, and up to 5 values of an open field |
 | `open` | `true` shows it; left out, it is hidden |
 | `indexed`, `share`, `present` | `true` when it is indexed; the part of the events that one usual value selects, and the part that hold the field, each as a number up to 1 |
 | `digits` | Of an indexed number that every event writes with leading zeros: how many digits (1 to 12). Without it a filter on a number does not make the search smaller |
