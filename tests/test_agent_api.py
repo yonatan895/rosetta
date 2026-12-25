@@ -551,7 +551,7 @@ def test_answer_stream_rejects_retrieved_but_unsupplied_citation(client, monkeyp
 
 
 def test_classifier_rejects_fabricated_cites_in_every_wrapping():
-    from rosetta.agent.cites import split_unauthorized_citations, valid_citations
+    from rosetta.agent.cites import split_unauthorized_citations
 
     allowed = {_hit().cite}
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
@@ -582,10 +582,9 @@ def test_classifier_rejects_fabricated_cites_in_every_wrapping():
     assert _hit().cite in kept
     assert "filler line 5" in kept
 
-    assert valid_citations("Citations:\n> " + fabricated, allowed) == []
-    assert valid_citations("Citations:\n> " + _hit().cite, allowed) == [_hit().cite]
-    assert valid_citations("Citations:\n`" + _hit().cite + "`", allowed) == [_hit().cite]
-    assert valid_citations("Citations:\n- **" + _hit().cite + "**", allowed) == [_hit().cite]
+    for line, accepted in ((f"> {fabricated}", []), (f"> {_hit().cite}", [_hit().cite]),
+                           (f"`{_hit().cite}`", [_hit().cite]), (f"- **{_hit().cite}**", [_hit().cite])):
+        assert parse_answer(f"Reissue it.\n\nCitations:\n{line}", make_evidence(allowed)).citations == accepted
 
 
 def test_citation_unwrapping_has_no_depth_limit():
