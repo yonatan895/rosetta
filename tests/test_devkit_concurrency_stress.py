@@ -207,20 +207,42 @@ def _notes_world(tmp_path: Path, notes: int) -> tuple[dict, list[str]]:
     return env, ids
 
 
+# mfr-notes with one function held until the test lets go of the gate: every process is in it at once.
+HELD_NOTES = (
+    "import fcntl, importlib.machinery, importlib.util, os, sys\n"
+    "loader = importlib.machinery.SourceFileLoader('mfr_notes', sys.argv[1])\n"
+    "program = importlib.util.module_from_spec(importlib.util.spec_from_loader('mfr_notes', loader))\n"
+    "loader.exec_module(program)\n"
+    "function = getattr(program, sys.argv[2])\n"
+    "def held(*args):\n"
+    "    with open(os.environ['GATE']) as gate:\n"
+    "        fcntl.flock(gate, fcntl.LOCK_SH)\n"
+    "    return function(*args)\n"
+    "setattr(program, sys.argv[2], held)\n"
+    "sys.exit(program.main(sys.argv[3:]))\n")
+
+
 def test_many_acks_and_readers_of_the_notes_keep_the_acks_whole(tmp_path, swarm):
-    """12 mfr-notes ack processes (some on the same note) beside 4 readers; two more are SIGKILLed."""
+    """12 mfr-notes ack processes (some on the same note) and 4 readers meet at the acks file; two more acks
+    are SIGKILLed there."""
     env, ids = _notes_world(tmp_path, 24)
     acks = tmp_path / "acks/acks.jsonl"
     out = tmp_path / "out"
     out.mkdir()
+    env["GATE"] = str(tmp_path / "gate")
 
-    def notes(name, *args):
+    def notes(name, held, *args):
         with (out / name).open("w") as handle:
-            return swarm([sys.executable, str(NOTES_BIN), *args], env=env, stdout=handle)
+            return swarm([sys.executable, "-B", "-c", HELD_NOTES, str(NOTES_BIN), held, *args], env=env, stdout=handle)
 
-    ackers = {i: notes(f"ack-{i}", "ack", ids[i % 10], "--reason", f"read by {i}") for i in range(14)}
-    readers = [notes(f"count-{i}", "list", "--count") for i in range(2)]
-    readers += [notes(f"all-{i}", "list", "--all") for i in range(2)]
+    with open(env["GATE"], "w") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        ackers = {i: notes(f"ack-{i}", "record_action", "ack", ids[i % 10], "--reason", f"read by {i}")
+                  for i in range(14)}
+        readers = [notes(f"count-{i}", "actions", "list", "--count") for i in range(2)]
+        readers += [notes(f"all-{i}", "actions", "list", "--all") for i in range(2)]
+        for proc in (*ackers.values(), *readers):
+            _wait_for(lambda proc=proc: waits_for_a_lock(proc.pid) or proc.poll() is not None, "all at the gate")
     killed = (3, 11)
     for i in killed:
         swarm.kill(ackers[i])
