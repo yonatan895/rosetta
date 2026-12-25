@@ -41,8 +41,11 @@ their other content.
 | --- | --- | --- |
 | Agent source | `src/mainframe_rag/webui/` (17 files: routes, 2 templates, JS, 2 CSS, vendored htmx, 6 IBM Plex fonts, 2 licence texts, checksums; about 3,700 text lines) | 9: the router mount and console metric guard in `agent/app.py`, `Settings.ui_enabled` and two comments in `config.py`, the `console` endpoint in `agent/metrics.py`, and comments or docstrings only in `agent/answer_core.py`, `agent/answer.py`, `agent/sse.py`, `feedback/__init__.py`, `feedback/client.py` and `feedback/store.py` |
 | Tests | `tests/test_webui.py`, `tests/console_browser_contracts.py`, `tests/helpers_console_browser.py` (3,044 lines) | about 50, mostly Route, sidecar and `UI_ENABLED` cases in the airgap, chart, map-values, metrics, tracing and feedback suites, plus their entries in `tests/unit-durations.json` and `tests/fixtures/extension-surface.json`, the `_FEEDBACK_OUTCOMES` import in `tests/test_feedback_agent.py` and the `asset:ibm-plex` pin in `tests/test_license_inventory.py` |
-| Chart | `templates/route.yaml`, `templates/serviceaccount.yaml` | 7: the `oauth-proxy` sidecar, its volumes and ServiceAccount use in `agent-deployment.yaml`; port 8443 and the serving-certificate annotation in `agent-service.yaml`; the 8443 rules in `networkpolicy.yaml`; `ui.enabled`, `route.enabled` and `images.oauthProxy` in `values.yaml` and `values.schema.json`; the Route guard for z/OS reads in `_helpers.tpl`. The Kind values stub `scripts/openwebui/values.yaml` sets `images.oauthProxy` and loses it in the same step, because the schema refuses unknown image keys |
-| Operator layer | none | 15 files under `scripts/airgap/`: the `AGENT_ROUTE` and `UI_ENABLED` keys, the OAuth pin and cookie-Secret checks, the sidecar member in pack, load and pod-image checks (the bundle member `oauth-proxy-image.tar` and its MANIFEST fields `oauth_proxy`, `oauth_proxy_digest` and `oauth_proxy_config_digest`), the "enabled" Route classification and the owned-Route exemption in `check_route_exposure.py`, the operator-layer z/OS refusal in `model_config.py`, and the internal `AGENT_ROUTE=false` that `generations.sh` and `ingest.sh` pass (they stop passing it, so the retired-key refusal never fires on the scripts themselves); also the sidecar member in `scripts/gap/release.py` and `scripts/extension_surface.py` with its fixture |
+| Chart | `templates/route.yaml`, `templates/serviceaccount.yaml` | 7: the `oauth-proxy` sidecar, its volumes and ServiceAccount use in `agent-deployment.yaml`; port 8443 and the serving-certificate annotation in `agent-service.yaml`; the 8443 rules in `networkpolicy.yaml`; `ui.enabled`, `route.enabled` and `images.oauthProxy` in `values.yaml` and `values.schema.json`; the Route guard for z/OS reads in `_helpers.tpl`. |
+| | | The Kind values stub `scripts/openwebui/values.yaml` sets `images.oauthProxy` and loses it in the same step, because the schema refuses unknown image keys |
+| Operator layer | none | 15 files under `scripts/airgap/`: the `AGENT_ROUTE` and `UI_ENABLED` keys, the OAuth pin and cookie-Secret checks, the sidecar member in pack, load and pod-image checks (the bundle member `oauth-proxy-image.tar` and its MANIFEST fields `oauth_proxy`, `oauth_proxy_digest` and `oauth_proxy_config_digest`), |
+| | | the "enabled" Route classification and the owned-Route exemption in `check_route_exposure.py`, the operator-layer z/OS refusal in `model_config.py`, and the internal `AGENT_ROUTE=false` that `generations.sh` and `ingest.sh` pass (they stop passing it, so the retired-key refusal never fires on the scripts themselves); |
+| | | also the sidecar member in `scripts/gap/release.py` and `scripts/extension_surface.py` with its fixture |
 | Other scripts | `scripts/record_demo.py` (drives `/ui`) | 6 probes that use `/ui` as a liveness signal (see "Decisions inside the removal"); the console vendor entry in `scripts/gap/allowlist.py` and the `webui` path rule in `scripts/review_tooling.py` |
 | CI | `.github/workflows/browser.yml` | the OAuth image packaging in `e2e.yml`; `UI_ENABLED` and `AGENT_ROUTE` inputs in `taskfiles/` (Verifier-owned) |
 | Dependencies and images | the `ose-oauth-proxy` pin in `images.txt` and its licence inventory row; the `asset:htmx` and `asset:ibm-plex` licence rows | `jinja2` and `python-multipart` in `pyproject.toml` and three lock artefacts (`requirements.lock.txt`, `requirements.dev.lock.txt`, `locks/cp314-linux-x86_64.json`); `markupsafe` leaves with `jinja2`, its only requirer. No other importer in `src/`. `pyproject.toml` also loses the `browser` pytest marker and the `mainframe_rag.webui` mypy entry |
@@ -119,17 +122,15 @@ All six were decided as recommended. The alternatives stay recorded.
 - **D1. No UI fallback.** After the removal there is no second front end,
   also when an Open WebUI gate fails ("High availability"). *Alternatives
   considered:* keep the console frozen; keep `/ui` in-cluster only.
-- **D2. The site's Route state is a release gate, not an assumption.** The
-  repository does not record whether a site runs `AGENT_ROUTE=true`.
-  Gate answer (maintainer, 2026-12-03): he does not think the site currently
-  runs the console Route. That is a belief, not a verified fact, and the
-  design does not depend on it: the retired-key refusal (D4) stops validate
-  and deploy on any non-empty `AGENT_ROUTE` before anything is removed, so a
-  site that does run the Route fails closed with the fixed message. The
-  release note for step 3 tells the operator to check for an agent Route
-  (`oc get route`) before the upgrade, and the result goes into that site's
-  release evidence. *Alternative considered:* assume the Route is off
-  because the example sets it off.
+- **D2. The site's Route state is a release gate, not an assumption.** The repository does not
+  record whether a site runs `AGENT_ROUTE=true`.
+  - Gate answer (maintainer, 2026-12-03): he does not think the site currently runs the console
+    Route. That is a belief, not a verified fact, and the design does not depend on it: the
+    retired-key refusal (D4) stops validate and deploy on any non-empty `AGENT_ROUTE` before
+    anything is removed, so a site that does run the Route fails closed with the fixed message.
+  - The release note for step 3 tells the operator to check for an agent Route (`oc get route`)
+    before the upgrade, and the result goes into that site's release evidence.
+  - *Alternative considered:* assume the Route is off because the example sets it off.
 - **D3. Deploy never deletes the operator's `rag-agent-oauth-cookie`
   Secret; the operator deletes it after the upgrade.** The first deploy
   without the console does not refuse on it: the running pods of the previous
@@ -187,7 +188,8 @@ the site state is a release gate for the Route removal (D2).
 | Secret `rag-agent-tls` | service CA, from the chart's annotation | Outlives the annotation. `deploy.sh` deletes it after the release once the Service no longer requests it, and fails if it cannot. To be proven on a cluster with a service CA before the Route change is declared ready |
 | Secret `rag-agent-oauth-cookie` | operator | Not chart-owned, so deploy never deletes it (D3). The first deploy does not refuse on it; after a successful rollout it prints the exact delete command. The next validate or deploy refuses while it exists, with a fixed message that names the command. No Secret value is read or printed |
 | Rollback to the previous bundle | operator | A previous release with `AGENT_ROUTE=true` needs the cookie Secret (its preflight refuses without it) and gets `rag-agent-tls` back from the service CA once its Service annotation returns. Deleting the cookie Secret is therefore safe only once the new release is accepted; the printed command says so |
-| `AGENT_ROUTE`, `UI_ENABLED` in `airgap.env` | operator | Become retired keys: any non-empty value is refused before mutation, and before anything is removed, with a fixed migration message through the existing retired-key check. The `AGENT_ROUTE` message says to remove the key, that the deploy then removes the agent Route, and how to check for one. The example file sets `AGENT_ROUTE=false` today (`UI_ENABLED` is only commented), so every site edits its file once |
+| `AGENT_ROUTE`, `UI_ENABLED` in `airgap.env` | operator | Become retired keys: any non-empty value is refused before mutation, and before anything is removed, with a fixed migration message through the existing retired-key check. |
+| | | The `AGENT_ROUTE` message says to remove the key, that the deploy then removes the agent Route, and how to check for one. The example file sets `AGENT_ROUTE=false` today (`UI_ENABLED` is only commented), so every site edits its file once |
 | `oauth-proxy-image.tar`, the registry copy | bundle, operator | No longer packed or loaded. The registry copy is the site's to prune |
 | `/ui` URLs and bookmarks | users | Answer the standard 404 envelope |
 

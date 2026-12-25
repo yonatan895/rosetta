@@ -68,36 +68,43 @@ No fixed ten-PR study or invented percentage improvement blocks this issue.
 ## Offline check format and prerequisite diagnosis
 
 `sh scripts/tools/run-task.sh qa:context` checks deterministic structure only. The marked
-[context map](agent-workflow.md#context-map) and the instruction-chains table below are the
-curated input. Each contract row
-has one canonical owner link; other cells name boundary/evidence links. Supported
-links are ordinary `[label]` followed by `(relative/path)`, with an optional `#explicit-id` whose
-target declares `<a id="explicit-id"></a>`. Paths are relative to the containing
-file, with no spaces, URLs, titles or reference-style indirection in checked
-local links. Documentation-to-documentation links stay relative. GitHub-facing
-templates under `.github/` are copied into issue/PR bodies, so they must use
-explicit canonical repository-file URLs
-(`https://github.com/yonatan895/rosetta/blob/main/...` with an explicit
-`#anchor`); the checker maps that prefix offline to the current checkout and
-validates scheme, host, repository and ref, then applies the shared containment
-and explicit-anchor checks, including decoded paths and symlinks, without network
-access. Relative local links inside `.github/` templates are rejected.
-Unrelated external links are not crawled. Inspect a rendered body preview when
-changing template links; before merge, use a head-pinned equivalent for
-click-through, since a new file/anchor may not exist on `main` yet.
+[context map](agent-workflow.md#context-map) and the instruction-chains table below are the curated
+input. Each contract row has one canonical owner link; other cells name boundary/evidence links.
+
+- Supported links are ordinary `[label]` followed by `(relative/path)`, with an optional
+  `#explicit-id` whose target declares `<a id="explicit-id"></a>`. Paths are relative to the
+  containing file, with no spaces, URLs, titles or reference-style indirection in checked local
+  links. Documentation-to-documentation links stay relative.
+- GitHub-facing templates under `.github/` are copied into issue/PR bodies, so they must use
+  explicit canonical repository-file URLs (`https://github.com/yonatan895/rosetta/blob/main/...`
+  with an explicit `#anchor`); the checker maps that prefix offline to the current checkout and
+  validates scheme, host, repository and ref, then applies the shared containment and
+  explicit-anchor checks, including decoded paths and symlinks, without network access. Relative
+  local links inside `.github/` templates are rejected.
+- Unrelated external links are not crawled.
+- Inspect a rendered body preview when changing template links; before merge, use a head-pinned
+  equivalent for click-through, since a new file/anchor may not exist on `main` yet.
+
 The checker does not establish semantic consistency or agent understanding.
 
+The checker also refuses a paragraph of more than 120 words and a table cell of more than 60 in
+`docs/`, apart from dated records, release notes and the frozen guides (the agents' machine, the dev
+kit on Windows). Cut such a text, or divide it by what a reader looks for; only the maintainer raises
+a number.
+
 `sh scripts/tools/run-task.sh dev:doctor` defaults to `unit`; `PROFILE=sim` and `PROFILE=deploy` add
-CLI/pin prerequisites. Run `python3 scripts/agent_doctor.py --profile sim
---probe-docker` for the optional local-socket probe (one command). Exit 0 means
-verified prerequisites, 2 means missing or unable-to-verify prerequisites with
-distinct labels, and 1 means internal checker failure. It is read-only,
-standard-library-only and performs no
-service probe by default. An explicitly requested bounded Docker probe may
-report unavailable access. Results distinguish `ready`, `missing prerequisite`
-and `unable to verify`; readiness is not test/application/production acceptance.
-Inside a dev kit image (`/opt/devkit/locks/` exists) it also adds a `dev kit`
-finding and refuses a kit whose lock files differ from the checkout's, naming
-`mfr-devkit-<key>` ([dependencies](dependencies.md)); outside one it adds nothing.
-It never sources `.env`, reads secret values, installs, launches or repairs.
+CLI/pin prerequisites. Run `python3 scripts/agent_doctor.py --profile sim --probe-docker` for the
+optional local-socket probe (one command).
+
+- Exit 0 means verified prerequisites, 2 means missing or unable-to-verify prerequisites with
+  distinct labels, and 1 means internal checker failure.
+- It is read-only, standard-library-only and performs no service probe by default. An explicitly
+  requested bounded Docker probe may report unavailable access.
+- Results distinguish `ready`, `missing prerequisite` and `unable to verify`; readiness is not
+  test/application/production acceptance.
+- Inside a dev kit image (`/opt/devkit/locks/` exists) it also adds a `dev kit` finding and refuses
+  a kit whose lock files differ from the checkout's, naming `mfr-devkit-<key>`
+  ([dependencies](dependencies.md)); outside one it adds nothing.
+- It never sources `.env`, reads secret values, installs, launches or repairs.
+
 Use the tier's existing runbook after diagnosing prerequisites.

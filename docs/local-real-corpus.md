@@ -118,20 +118,21 @@ is a complete real-source build into a new collection (an unused
 physical collection and snapshot for rollback; never manufacture completion
 markers or weaken the gate.
 
-Prepare a read-only corpus PVC containing the complete hash-matched originals.
-For Kind, a separately inventoried node directory and retained static corpus PV
-are suitable; no private PDFs enter Git or application images. The ingest pod
-must see every expected file and retain filename-stem identity. Keep shared
-`ingest-work` scratch and a single authorized publisher. Set `INGEST_WORKERS`
-explicitly in the protected operator inputs and select a local resource override
-from measured peak usage with both models and Qdrant running. A container limit
-does not reserve host RAM. The [dated audit](deployment-audit-2026-09-20.md)
-records the failed six-worker memory trial; neither a historical one-worker
-figure nor a brief healthy sample establishes full-run fit.
-The protected operator inputs also declare the served reasoning window and
-its budget (`LLM_MAX_MODEL_LEN=4096` with the reserves of the
-[deploy recipe](release-verification.md#deploy-candidate)): the application
-default assumes a 262144-token window.
+Prepare a read-only corpus PVC containing the complete hash-matched originals. For Kind, a
+separately inventoried node directory and retained static corpus PV are suitable; no private PDFs
+enter Git or application images. The ingest pod must see every expected file and retain
+filename-stem identity. Keep shared `ingest-work` scratch and a single authorized publisher.
+
+Set `INGEST_WORKERS` explicitly in the protected operator inputs and select a local resource
+override from measured peak usage with both models and Qdrant running. A container limit does not
+reserve host RAM. The [dated audit](deployment-audit-2026-09-20.md) records the failed six-worker
+memory trial; neither a historical one-worker figure nor a brief healthy sample establishes full-run
+fit.
+
+The protected operator inputs also declare the served reasoning window and its budget
+(`LLM_MAX_MODEL_LEN=4096` with the reserves of the
+[deploy recipe](release-verification.md#deploy-candidate)): the application default assumes a
+262144-token window.
 
 From the exact release checkout with protected `AIRGAP_ENV`, the release trust
 anchor `SNEAKERNET_TRUSTED_PUB` exported (live stages refuse without it,
@@ -155,17 +156,17 @@ INGEST_REINGEST=true \
   sh scripts/tools/run-task.sh airgap:ingest
 ```
 
-This is a deliberate first-build input, not a new default. The Job has a 24-hour
-active deadline, and the launcher waits that long unless `INGEST_TIMEOUT` is set
-lower. Preserve
-logs and publication state on failure, inspect the actual Job before retrying,
-and resume through the same supported operation. Do not start overlapping writers.
-Verify the candidate's checkpoint behavior before claiming that a forced retry
-retains work: the historical published `cbcc74b` path redid every document, while
-the recovery candidate in the dated audit verifies same-build document checkpoints.
-Inventory counts alone do not establish that the actual target can skip work.
-Alias publication retains the old generation and promotes only after full coverage
-and representation checks. A failed or still-running Job is not acceptance.
+This is a deliberate first-build input, not a new default. The Job has a 24-hour active deadline,
+and the launcher waits that long unless `INGEST_TIMEOUT` is set lower.
+
+- Preserve logs and publication state on failure, inspect the actual Job before retrying, and resume
+  through the same supported operation. Do not start overlapping writers.
+- Verify the candidate's checkpoint behavior before claiming that a forced retry retains work: the
+  historical published `cbcc74b` path redid every document, while the recovery candidate in the
+  dated audit verifies same-build document checkpoints. Inventory counts alone do not establish that
+  the actual target can skip work.
+- Alias publication retains the old generation and promotes only after full coverage and
+  representation checks. A failed or still-running Job is not acceptance.
 
 For the host `local:stack` lane, set `LOCAL_INGEST_PROGRESS` to a persistent
 inventory path outside Git before launching with `CORPUS_DIR`. Task CLI values
@@ -250,24 +251,22 @@ model revisions and private configuration inventory beside the report. Mixed
 candidate components are explicit diagnostic evidence, not exact-release
 acceptance. The check does not replace gateway/TLS, browser or persistence tests.
 
-Open **http://localhost:8087/healthz** and **http://localhost:5080**. On Windows/WSL,
-check listeners on both hosts and verify these URLs from the Windows side;
-a successful WSL curl does not prove the browser reaches the same listener.
-The September audit used 8087 because an unrelated Windows `AgentService`
-already occupied 8080. Leave unrelated services alone and select a free local
-port; the Kubernetes service remains on 8080. Re-establish
-port-forwards after pod or cluster replacement. Keep the pinned model/gateway
-launcher sessions, release workspace, protected restart configuration and backups
-available for ongoing use. Run the foreground model/gateway launchers and
-port-forwards in retained terminal sessions (for example named tmux sessions),
-with private logs under `STATE`, rather than relying on a temporary agent tool
-session. Keep a protected restart file containing the original gateway keys,
-PostgreSQL password/volume and explicit container names. Source it without shell
-tracing before `local:gateway:up`; a missing file is a prerequisite failure, not
-permission to mint replacement keys. Record each service's launcher command,
-source SHA, image digest, model view/revision, port and session owner. Stop only
-those recorded services and the selected cluster's workloads. After a restart,
-repeat readiness, TLS DNS, strict acceptance and Windows listener checks. Preserve the old generation until explicitly retired.
+Open **http://localhost:8087/healthz** and **http://localhost:5080**. On Windows/WSL, check listeners on both hosts and
+verify these URLs from the Windows side; a successful WSL curl does not prove the browser reaches the same listener. The
+September audit used 8087 because an unrelated Windows `AgentService` already occupied 8080. Leave unrelated services
+alone and select a free local port; the Kubernetes service remains on 8080.
+
+- Re-establish port-forwards after pod or cluster replacement. Keep the pinned model/gateway launcher sessions, release
+  workspace, protected restart configuration and backups available for ongoing use. Run the foreground model/gateway
+  launchers and port-forwards in retained terminal sessions (for example named tmux sessions), with private logs under
+  `STATE`, rather than relying on a temporary agent tool session.
+- Keep a protected restart file containing the original gateway keys, PostgreSQL password/volume and explicit container
+  names. Source it without shell tracing before `local:gateway:up`; a missing file is a prerequisite failure, not
+  permission to mint replacement keys.
+- Record each service's launcher command, source SHA, image digest, model view/revision, port and session owner. Stop
+  only those recorded services and the selected cluster's workloads.
+- After a restart, repeat readiness, TLS DNS, strict acceptance and Windows listener checks. Preserve the old generation
+  until explicitly retired.
 
 Kind does not prove OpenShift SCC, Route, Service CA or site network/storage
 controls; those belong to [site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance).
