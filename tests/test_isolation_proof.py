@@ -5,19 +5,24 @@ next run are observed on the same fake cluster. No network, no cluster.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 
+from tests.helpers_eval_local import free_port
 from tests.test_workspace_manifests import load_template, render
 
 REPO = Path(__file__).resolve().parents[1]
@@ -84,10 +89,11 @@ pods                                            []                  []          
 
 STUB = r'''
 import json, os, sys
+from pathlib import Path
 args = sys.argv[1:]
-scen = json.load(open(os.environ["STUB_SCENARIO"]))
-state_path = os.environ["STUB_STATE"]
-state = json.load(open(state_path)) if os.path.exists(state_path) else {"objects": []}
+scen = json.loads(Path(os.environ["STUB_SCENARIO"]).read_text())
+state_path = Path(os.environ["STUB_STATE"])
+state = json.loads(state_path.read_text()) if state_path.exists() else {"objects": []}
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps(args) + "\n")
 
@@ -100,7 +106,7 @@ def opt(flag):
     return None
 
 def save():
-    json.dump(state, open(state_path, "w"))
+    state_path.write_text(json.dumps(state))
 
 def out(obj):
     print(json.dumps(obj)); sys.exit(0)
@@ -136,7 +142,9 @@ if args[:2] == ["auth", "can-i"]:
         if table is None:
             fail()
         print(table, end=""); sys.exit(0)
-    fail("single can-i questions are answered by the sh wrapper")
+    target = args[3] + (f"/{opt('--subresource')}" if opt("--subresource") else "")
+    asked = f"{sa}|{ns}|{args[2]}|{target}" if sa else f"operator|{ns}"
+    print("yes" if asked in scen["allow"] else "no"); sys.exit(0 if asked in scen["allow"] else 1)
 if args[0] == "create":
     obj = json.loads(sys.stdin.read())
     if obj["metadata"]["name"].startswith(tuple(scen.get("fail_create", []))):
@@ -235,30 +243,23 @@ fail("unexpected call")
 '''
 
 
-# Single `can-i VERB RESOURCE` questions are answered in sh from the allow file,
-# keyed sa|namespace|verb|resource[/subresource] (operator|namespace for the
-# operator's own question); everything else goes to the Python stub above.
-FAST_CAN_I = r'''#!/bin/sh
-if [ "$1" = auth ] && [ "$2" = can-i ] && [ "$3" != --list ]; then
-  verb=$3 res=$4 ns= sub= as= prev=
-  shift 4
-  for a in "$@"; do
-    case "$a" in
-      --subresource=*) sub=${a#--subresource=} ;;
-      --as=*) as=${a#--as=} ;;
-    esac
-    [ "$prev" = -n ] && ns=$a
-    prev=$a
-  done
-  target=$res
-  [ -n "$sub" ] && target=$res/$sub
-  if [ -z "$as" ]; then key="operator|$ns"; else key="${as##*:}|$ns|$verb|$target"; fi
-  if grep -qxF "$key" "$STUB_ALLOW"; then echo yes; exit 0; fi
-  echo no
-  exit 1
-fi
-exec "@PY@" -IS "@STUB@" "$@"
-'''
+STUB_CODE = compile(STUB, "oc.py", "exec")
+
+
+def run_stub(argv: list[str], *, input: str | None, capture_output: bool, text: bool, timeout: float,
+             check: bool) -> subprocess.CompletedProcess[str]:
+    """`subprocess.run` of the stub without a process: one proof asks it about 200 can-i questions.
+    It takes the options the proof passes and no other, so a new one fails here instead of being ignored."""
+    code, out, err, own = 0, io.StringIO(), io.StringIO(), (sys.argv, sys.stdin)
+    sys.argv, sys.stdin = argv, io.StringIO(input or "")
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            exec(STUB_CODE, {})  # noqa: S102 - the stub, as its own process runs it
+    except SystemExit as stop:
+        code = int(stop.code or 0)
+    finally:
+        sys.argv, sys.stdin = own
+    return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
 
 
 def pod(ns: str, name: str, labels: dict[str, str], sa: str, *, volumes=(), env=(),
@@ -401,10 +402,8 @@ class Cluster:
         self.bin.mkdir()
         (root / "oc.py").write_text(STUB)
         stub = self.bin / "oc"
-        stub.write_text(FAST_CAN_I.replace("@PY@", sys.executable)
-                        .replace("@STUB@", str(root / "oc.py")))
+        stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" -IS "{root / "oc.py"}" "$@"\n')
         stub.chmod(0o755)
-        self.allow = root / "allow.txt"
         self.state = root / "state.json"
         self.log = root / "calls.log"
         self.scenario_path = root / "scenario.json"
@@ -420,7 +419,8 @@ class Cluster:
         monkeypatch.setenv("STUB_SCENARIO", str(self.scenario_path))
         monkeypatch.setenv("STUB_STATE", str(self.state))
         monkeypatch.setenv("STUB_LOG", str(self.log))
-        monkeypatch.setenv("STUB_ALLOW", str(self.allow))
+        # The tests that start the script itself reach the stub through real processes.
+        monkeypatch.setattr(proof, "subprocess", SimpleNamespace(run=run_stub, TimeoutExpired=subprocess.TimeoutExpired))
 
     def argv(self, *extra: str) -> list[str]:
         argv = ["--contract", str(CONTRACT), "--param-file", str(self.params),
@@ -440,12 +440,11 @@ class Cluster:
             self.scenario["policies"][ns] = kept + rendered[ns]
 
     def write_scenario(self) -> None:
-        self.scenario_path.write_text(json.dumps(self.scenario))
-        operator = [f"operator|{ns}" for ns in (PROD, CI)] if self.scenario.get(
-            "operator_can", True) else []
-        self.allow.write_text("".join(f"{k}\n" for k in self.scenario["allow"] + operator))
+        operator = [f"operator|{ns}" for ns in (PROD, CI)] if self.scenario.get("operator_can", True) else []
+        self.scenario_path.write_text(json.dumps({**self.scenario, "allow": self.scenario["allow"] + operator}))
 
     def run(self, *extra: str) -> tuple[int, dict[str, Any]]:
+        assert not {"sigterm_on_logs", "sigterm_on_pod_create"} & self.scenario.keys()  # they stop the stub's parent
         self.write_scenario()
         code = proof.main(self.argv(*extra))
         return code, json.loads(self.output.read_text())
@@ -1032,12 +1031,7 @@ def test_controller_label_keys_are_dropped_and_others_kept(key: str) -> None:
 
 
 def test_probe_program_classifies_real_sockets(tmp_path: Path) -> None:
-    import socket
-
-    free = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]
-    *open_ports, closed_port = (s.getsockname()[1] for s in free)
-    for s in free:
-        s.close()
+    *open_ports, closed_port = (free_port() for _ in range(3))
     # The proof's own listener answers on every port, and again after a connection.
     listener = subprocess.Popen([sys.executable, "-I", "-c", proof.LISTENER_PROGRAM, *map(str, open_ports)])
     for _ in range(200):

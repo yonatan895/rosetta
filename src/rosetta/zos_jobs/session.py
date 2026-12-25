@@ -1,4 +1,4 @@
-"""One FTP session of the jobs' user, the one `JobConnection` there is: write, read back, submit, read, delete (ADR-0027).
+"""One FTP session of the jobs' user, a `JobConnection`: write, read back, submit, read, delete (ADR-0027).
 
 It logs on through the bridge's `ftp_backend.connect` and reads through its `FTPSession`; what writes is here and
 nowhere in `rosetta.mcp`. In FILETYPE=JES a RETR of a data set can submit that data set as a job, and a STOR always
@@ -231,6 +231,10 @@ class JobSession:
             raise ReplyLost(answered=True)
         return listed_job_id(known[1].upper())
 
+    def find(self, name: str, job_id: str) -> str | None:
+        """Not known: over FTP a job is asked for by its number only."""
+        return None
+
     def back_to_data_sets(self) -> None:
         """After a submit. Not confirmed, the session reads nothing more, and `usable` says so."""
         with contextlib.suppress(ZosBackendError):
@@ -251,6 +255,17 @@ class JobSession:
         if listing.stopped or listing.left_out:
             raise UpstreamError("the list of kept jobs could not be read whole")
         return listing.rows
+
+    def under(self, path: str) -> tuple[tuple[str, ...], bool]:
+        """The data sets under `path`, and whether the list came to its end. After one that was cut the session is over."""
+        self._switch("SEQ")
+        try:
+            listing = self._reader.list_datasets(f"{path}.**")
+        except SourceNotFound:
+            return (), True
+        if listing.stopped:
+            self._mode = None
+        return tuple(row.name for row in listing.rows), not listing.stopped
 
     def read(self, name: str, max_bytes: int) -> list[str]:
         """The lines of a data set, at most `max_bytes` of it, without trailing blanks."""
@@ -318,9 +333,13 @@ class JobSession:
         if rows[0]["name"] != name:
             raise NotOurs
         files: dict[str, int] = {}
-        for found in filter(None, map(_parse_spool_table_line, lines)):
-            files[found[1]] = found[0]  # of two with one name, the later: a job that was started again has written both
-        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files)
+        by_step: dict[tuple[str, str], tuple[int, ...]] = {}
+        for line in lines:
+            if found := _parse_spool_table_line(line):
+                files[found[1]] = found[0]  # of two with one name, the later: a job that was started again has written both
+                step = (line.split()[1], found[1])
+                by_step[step] = (*by_step.get(step, ()), found[0])
+        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files, by_step=by_step)
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         """`each_line` of one output file of a job that `spool_job` found."""

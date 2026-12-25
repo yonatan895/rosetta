@@ -51,21 +51,8 @@ from rosetta.agent.follow import (
 )
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
-from rosetta.agent.gitlab_tool import GitLabObservation
-from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
-from rosetta.agent.gitlab_tool import validated_target as gitlab_target
-from rosetta.agent.live_state import (
-    JOB_TOOLS,
-    LIST_TOOLS,
-    ZosObservation,
-    exact_dataset_name,
-    job_names,
-    job_target,
-    lines_request,
-    list_target,
-)
-from rosetta.agent.live_state import cut_short as zos_cut_short
+from rosetta.agent.gitlab_tool import ROW_TOOLS, SEARCH_CODE, GitLabObservation
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
@@ -80,22 +67,16 @@ from rosetta.agent.prompt_frames import (
     observation_marker,
     observation_markers,
 )
-from rosetta.agent.source_result import Shortfall, shortfall
+from rosetta.agent.source_result import Shortfall, SourceRead, shortfall
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
-from rosetta.agent.splunk_explore import ExploreLines, explore_line, explore_target
+from rosetta.agent.splunk_explore import ExploreLines
 from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
-from rosetta.agent.splunk_tool import (
-    SplunkObservation,
-    SplunkOffer,
-    is_template,
-    tool_line,
-)
-from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
-from rosetta.agent.splunk_tool import validated_target as splunk_target
-from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
+from rosetta.agent.splunk_tool import SplunkOffer, template_named
+from rosetta.agent.tool_guidance import Guidance, SiteNote
 from rosetta.agent.tool_lines import ToolLines
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -110,10 +91,10 @@ from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
+from rosetta.tool_names import JOB_TOOLS
 from rosetta.tracing import bind_module_tracer, start_as_current_span
-from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
-from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_names import on_system, split_system
+from rosetta.zos_lines import NOT_IN_CODE_PAGE
+from rosetta.zos_names import names_apart, split_system
 from rosetta.zos_systems import HINTS_HEADING, TurnSystems
 
 if TYPE_CHECKING:
@@ -148,8 +129,6 @@ MAX_READS_PER_STEP: Final = 8
 # The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
 # (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
 SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
-# A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
-type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
 
 def _as_made(observation: Observation, number: int) -> Observation:
@@ -166,10 +145,9 @@ class Source:
     """What the loop needs of one source to make one of its reads, looked up by the source's name
     in `SOURCES`: `lane` (a `read` returns an observation, a `search` ordinary retrieval hits),
     `most` calls of one turn (the constant ceiling, lowered by its Setting), how many of the
-    steps' further reads may be `in_flight` at once, one read's own `timeout_s`, the
-    observation of a read the answer reserve `cut_short`, and `numbered`, which gives an
-    observation its number among the turn's reads of the source where the source's lines state
-    one. `held_to_end` marks a source whose read no cancellation reaches once it is made (it
+    steps' further reads may be `in_flight` at once, one read's own `timeout_s`, and
+    `numbered`, which gives an observation its number among the turn's reads of the source where
+    the source's lines state one. `held_to_end` marks a source whose read no cancellation reaches once it is made (it
     runs in a worker thread, `to_its_end`): such a read keeps its slot of further reads until
     the read itself has ended, and while it holds one it is given the source's whole timeout
     whatever shorter time the step waits for it, so that its end is the source's answer."""
@@ -179,9 +157,8 @@ class Source:
     in_flight: Callable[[Settings], int]
     held_to_end: bool = False
     # A search's own time is retrieval's (embed and Qdrant); it is cut by the answer reserve
-    # only, and adds hits, so the three below are a read's.
+    # only, and adds hits, so the two below are a read's.
     timeout_s: Callable[[Settings], float] = lambda settings: 0.0
-    cut_short: Callable[[str, str], Observation] | None = None
     numbered: Callable[[Observation, int], Observation] = _as_made
 
 
@@ -194,21 +171,18 @@ SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
         # One FTP session of the bridge's user, behind a request the agent cannot take back.
         held_to_end=True,
         timeout_s=lambda settings: float(settings.zowe_mcp_timeout_s),
-        cut_short=zos_cut_short,
     ),
     "splunk": Source(
         "read",
         most=lambda settings: min(SOURCE_CALL_CEILINGS.get("splunk", 0), settings.tool_research_max_splunk_calls),
         in_flight=lambda settings: settings.tool_research_splunk_in_flight,
         timeout_s=lambda settings: float(settings.tool_research_splunk_timeout_s),
-        cut_short=lambda tool, target: splunk_cut_short(target),
     ),
     "gitlab": Source(
         "read",
         most=lambda settings: min(SOURCE_CALL_CEILINGS.get("gitlab", 0), settings.tool_research_max_gitlab_calls),
         in_flight=lambda settings: settings.tool_research_gitlab_in_flight,
         timeout_s=lambda settings: float(settings.tool_research_gitlab_timeout_s),
-        cut_short=gitlab_cut_short,
         numbered=_gitlab_numbered,
     ),
     "manuals": Source(
@@ -251,6 +225,7 @@ type ToolStopReason = Literal[
     "screen_trap",
     "screen_too_long",
     "duplicate_query",
+    "code_search_refused",
     "no_hits",
     "no_usable_excerpts",
     "trap_query",
@@ -284,13 +259,16 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "screen_trap": _QUERY_REFUSED,
     "screen_too_long": _QUERY_REFUSED,
     "duplicate_query": "the model asked for a manuals search that had already been made",
+    "code_search_refused": (  # proposed 2026-12-24
+        "the model asked for a GitLab code search with a text that is not permitted"
+    ),
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
 # With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
 # a step that made no call after which the loop plans once more instead of ending, and the one
-# section that states such steps to the planner. A screen's trap, a withdrawn search, a
-# second cut reply and every bound still end the loop. The section's lines are the ledger's own
-# sentences; nothing of the model's reply is repeated.
+# section that states such steps to the planner. A screen's trap (a code search's text too), a
+# withdrawn search, a second cut reply and every bound still end the loop. The section's lines are
+# the ledger's own sentences; nothing of the model's reply is repeated.
 REPLANNED: Final[frozenset[ToolStopReason]] = frozenset({
     "malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space", "repeated_action",
     "duplicate_query", "screen_unsearchable", "screen_too_long",
@@ -313,69 +291,6 @@ def carries_source_observation(messages: Iterable[ChatMessage]) -> bool:
     markers = [marker for marker in observation_markers() if marker != observation_marker(ZOS)]
     return any(marker in (message.content or "") for message in messages for marker in markers)
 
-_TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
-    "dataset_read": (
-        '- dataset_read: reads one z/OS dataset or PDS member by its exact name. '
-        'Arguments: {"dataset": "<exact upper-case name, for example HLQ.NAME.DATA or '
-        'HLQ.NAME.PDS(MEMBER)>"}. No wildcards, quotes, generation references or member lists.'
-    ),
-    "member_list": (
-        "- member_list: lists the members of one z/OS library (partitioned dataset) by its exact "
-        "name, newest changed first, with each member's changed date and line count where the "
-        'library keeps them. Arguments: {"library": "<exact upper-case library name, for example '
-        'HLQ.NAME.PDS>"}, optionally "prefix": "<first 1 to 8 characters of the member names>". '
-        "Use it for a library named in the query, an excerpt or an observation when the exact "
-        "member name is not known. A list shows which members exist and when they changed, not "
-        "which one the system uses. No wildcards, quotes, members or names written with a symbol."
-    ),
-    # ADR-0017 D3, amendment accepted 2026-12-24. Approved bytes: sent
-    # only while TOOL_RESEARCH_TOOLS lists the tool.
-    "dataset_list": (
-        "- dataset_list: finds z/OS data set names by a pattern whose first qualifier is written "
-        'out. Arguments: {"pattern": "<upper-case pattern, for example HLQ.**.NAME>"}. After the '
-        "first qualifier, * stands for any characters of one qualifier, % for one character, and "
-        "** alone between dots for any number of qualifiers. Use it when the query, an excerpt or "
-        "an observation gives the first qualifier but not the whole name; then read one exact "
-        "name of the list. A list shows names, not content, and not which one the system uses."
-    ),
-    # ADR-0017 D3, amendment accepted 2026-12-24. Approved bytes: sent
-    # only while TOOL_RESEARCH_TOOLS lists the tool.
-    LINES_TOOL: (
-        "- dataset_lines: looks inside one z/OS dataset or PDS member for the lines that hold a text, "
-        "also far beyond what dataset_read returns, or reads it on from a line. Arguments: "
-        '{"dataset": "<exact upper-case name, as for dataset_read>", "find": ["<plain text>"]}, with 1 to '
-        "3 texts of 2 to 64 characters. A line that holds any of them comes with its number and the 3 "
-        "lines before and after it. Upper and lower case count as the same, and no character is a "
-        'wildcard. Optionally "from_line": <number>, the first line to look at; without "find" the lines '
-        "from there on are returned. Use it for a long listing, log or member when dataset_read was cut "
-        "or only some lines matter."
-    ),
-    # The job tools (ADR-0017 D3, proposed amendment of 2026-12-20). PROPOSED BYTES, PENDING THE
-    # MAINTAINER: sent only while TOOL_RESEARCH_TOOLS lists the tool.
-    "job_status": (
-        "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
-        'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
-        'digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
-        "jobs of that name and owner. Use it for a job named in the query, an excerpt or an "
-        "observation. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
-        "never shows that no other job exists."
-    ),
-    "jes_spool_read": (
-        "- jes_spool_read: reads one log file of one z/OS batch job by its exact job id: "
-        "JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the "
-        "system messages: allocations and step completion codes). Long logs come as their "
-        'first and last lines. Arguments: {"job_id": "<exact upper-case job id>", "ddname": '
-        '"JESMSGLG" or "JESYSMSG"}. Use it for a job id named in the query, an excerpt or an '
-        "observation. No other spool file, wildcards or job names."
-    ),
-    "manuals_search": (
-        "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
-        'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
-        "a message ID, parameter, control block or component named in an excerpt or an "
-        "observation and not covered by the excerpts. No filters, scope or other keys. It returns "
-        "the best matches, never every match."
-    ),
-})
 
 PLAN_SYSTEM_PROMPT: Final = (
     "You decide the next step of a bounded investigation before a question about IBM "
@@ -407,13 +322,23 @@ PLAN_BATCH_FORM: Final = (
 
 
 _PLAN_KEYS_RULE: Final = "Include no other keys and "
+# Only in a step that offers a GitLab search or list (ADR-0017 D3, proposed amendment of 2026-12-24;
+# PROPOSED BYTES, PENDING THE MAINTAINER): the usual sentence would forbid every one of them.
+_PLAN_NAMED_RULE: Final = "named in the query, an excerpt or an observation. "
+PLAN_PLACES_RULE: Final = (
+    "named in the query, an excerpt or an observation; a GitLab search or list needs only its project "
+    "to be named there, and a path, pipeline or job number it shows then counts as named. "
+)
 
 
-def plan_system_prompt(reads_per_step: int = 1, notes: bool = False) -> str:
+def plan_system_prompt(reads_per_step: int = 1, notes: bool = False, places: bool = False) -> str:
     """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
     same bytes with the batch form for that many reads. With `notes` the form of a note
-    (`plan_memory.NOTES_FORM`) stands before the sentence on other keys."""
+    (`plan_memory.NOTES_FORM`) stands before the sentence on other keys, and with `places` (a GitLab
+    search or list is offered) the sentence on named targets says what such a call needs."""
     prompt = PLAN_SYSTEM_PROMPT
+    if places:
+        prompt = prompt.replace(_PLAN_NAMED_RULE, PLAN_PLACES_RULE, 1)
     if notes:
         prompt = prompt.replace(_PLAN_KEYS_RULE, NOTES_FORM + _PLAN_KEYS_RULE, 1)
     if reads_per_step <= 1:
@@ -424,7 +349,8 @@ def plan_system_prompt(reads_per_step: int = 1, notes: bool = False) -> str:
 
 
 _PLAN_PROMPTS: Final = frozenset(
-    plan_system_prompt(most, notes) for most in range(1, MAX_READS_PER_STEP + 1) for notes in (False, True))
+    plan_system_prompt(most, notes, places) for most in range(1, MAX_READS_PER_STEP + 1)
+    for notes in (False, True) for places in (False, True))
 
 
 def is_planning_prompt(system: object) -> bool:
@@ -698,63 +624,35 @@ def as_search(action: Action, splunk_offers: Sequence[SplunkOffer]) -> Action:
     """The action a planner means that writes the name of an offered Splunk template in the tool's
     place, with that template's parameters as the arguments: a search with it, still to be checked as
     one. Every other action as it came. A tool's name is the tool's, offered or not."""
-    if action.tool in SOURCE_TOOLS or not is_template(action.tool, splunk_offers):
+    if action.tool in SOURCE_TOOLS or template_named(action.tool, splunk_offers) is None:
         return action
     return replace(action, tool=SPLUNK_TEMPLATES, args={"template": action.tool, "parameters": dict(action.args or {})})
 
 
-def validated_target(
+def validated_read(
     action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
-) -> tuple[str, str] | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
-    """(tool, its one argument) of a tool action that may be called, else the fixed refusal.
-    The tool must be in this request's catalogue and in the source table; the arguments must
-    be exactly the tool's own one string, unchanged: a dataset name inside the ADR-0012
-    grammar, or the query of a manuals search (ADR-0013 D2: a query and nothing else; the
-    loop then applies the user-query screens); a member listing takes one exact library and an
-    optional member prefix, as its canonical target `LIB(PFX*)`, and a data set list one pattern
-    whose first qualifier is written out. A template named as the tool is checked as its search
-    (`as_search`)."""
+) -> SourceRead | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
+    """The read of a tool action that may be made, else the fixed refusal. The tool must be in this
+    request's catalogue and in the source table, and its own check must admit the arguments
+    (`tools.TOOLS`). Whether a name was named before, the query screens and the repeats are the
+    loop's. A template named as the tool is checked as its search (`as_search`)."""
     action = as_search(action, splunk_offers)
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
-    if tool == SPLUNK_EXPLORE:
-        canonical = explore_target(args, splunk_offers)
-        return "invalid_arguments" if canonical is None else (tool, canonical)
-    if SOURCE_TOOLS[tool] == "splunk":
-        # A template the deployment offers and its parameters by closed grammars, in the
-        # canonical form the reader and the repeated-action check use (splunk_tool).
-        canonical = splunk_target(args, splunk_offers)
-        return "invalid_arguments" if canonical is None else (tool, canonical)
-    if SOURCE_TOOLS[tool] == "gitlab":
-        # Exact arguments by the gateway's listed schema and the agent's grammar (gitlab_tool).
-        # A path with a space is refused by its own fixed sentence: a user will meet that limit.
-        canonical = gitlab_target(tool, args, gitlab_schemas or {})
-        if canonical is not None:
-            return tool, canonical
-        path = args.get("file_path")
-        return "path_with_space" if isinstance(path, str) and " " in path else "invalid_arguments"
-    if tool in JOB_TOOLS:
-        # Exactly the bridge's arguments in its grammars (live_state.job_target); whether each
-        # name was named before is the loop's check (`job_named`), against what it holds.
-        target = job_target(tool, args)
-        return "invalid_arguments" if target is None else (tool, target)
-    if tool == LINES_TOOL:
-        lines = lines_request(args)
-        return "invalid_arguments" if lines is None else (tool, lines)
-    if tool in LIST_TOOLS:
-        # One exact library and an optional member prefix, or one pattern (live_state.list_target),
-        # nothing else; the bridge checks either against its own lists.
-        listing = list_target(tool, args)
-        return "invalid_arguments" if listing is None else (tool, listing)
-    search = SOURCE_TOOLS[tool] == "manuals"
-    if set(args.keys()) != {"query" if search else "dataset"}:
-        return "invalid_arguments"
-    target = args["query" if search else "dataset"]
-    if not isinstance(target, str) or not (search or exact_dataset_name(target)):
-        return "invalid_arguments"
-    return tool, target
+    read = TOOLS[tool].check(args, splunk_offers, gitlab_schemas or {})
+    if read is not None:
+        return read
+    # A path with a space is refused by its own fixed sentence: a user will meet that limit.
+    path = args.get("file_path") if SOURCE_TOOLS[tool] == "gitlab" else None
+    return "path_with_space" if isinstance(path, str) and " " in path else "invalid_arguments"
+
+
+def code_search_refused(read: SourceRead, settings: Settings) -> bool:
+    """Whether `read` is a GitLab code search for a text that the screens of a model-written manuals
+    search refuse (ADR-0013 D3): it is the model's own text as that query is, and leaves the agent too."""
+    return read.tool == SEARCH_CODE and screen_followup_query(read.sent["query"], set(), settings) is not None
 
 
 # Why the start-up catalogue is empty while the mode is on and a tool is listed: one value per
@@ -833,33 +731,34 @@ def held_text(
     return [
         *searched,
         *(f"{hit.cite}\n{hit.heading}\n{hit.text}" for hit in _usable_hits(hits)[:PLAN_MAX_EXCERPTS]),
-        *(obs.body for obs in observations),
+        *(obs.plain for obs in observations),
     ]
 
 
-def job_named(tool: str, target: str, held: Sequence[str]) -> bool:
-    """Whether every name a job target sends to the bridge (the job id, or the job name and
+def job_named(read: SourceRead, held: Sequence[str]) -> bool:
+    """Whether every name a job tool sends to the bridge (the job id, or the job name and
     owner) stands as a whole word, in any case, in `held` (`held_text`): a job tool reads only
     a job named in the query, an excerpt or an observation (ADR-0017 D3 as proposed 2026-12-20).
     A name the model wrote from nowhere is refused before any call."""
     return all(
         any(re.search(rf"(?<![{_NAME_EDGE}]){re.escape(name)}(?![{_NAME_EDGE}])", text,
                       re.IGNORECASE | re.ASCII) for text in held)
-        for name in job_names(tool, target)
+        for key, name in read.sent.items() if key != "ddname"
     )
 
 
-def dataset_named(target: str, held: Sequence[str]) -> bool:
-    """Whether the data set or library of a target stands in `held` as a whole name, in any case.
-    Asked only while the bridge has no list of data sets: a name the model wrote from nowhere would
-    be a guess against the site's security product. The member may be the model's own choice, and of a
-    pattern so may all but the first qualifier, which stands in `held` alone or begins a name there."""
-    name = data_set_of(target).partition("(")[0]
+def dataset_named(name: str, held: Sequence[str]) -> bool:
+    """Whether the data set or library of a name stands in `held` as a whole name, in any case; Hebrew
+    written onto the name is no part of it (`names_apart`). Asked only while the bridge has no list of
+    data sets: a name the model wrote from nowhere would be a guess against the site's security product.
+    The member may be the model's own choice, and of a pattern so may all but the first qualifier, which
+    stands in `held` alone or begins a name there."""
+    name = name.partition("(")[0]
     wild = "*" in name or "%" in name
     after = "" if wild else r"\.?"
     name = re.escape(name.partition(".")[0] if wild else name)
     pattern = rf"(?<![{_DATASET_EDGE}.]){name}(?!{after}[{_DATASET_EDGE}])"
-    return any(re.search(pattern, text, re.IGNORECASE | re.ASCII) for text in held)
+    return any(re.search(pattern, names_apart(text), re.IGNORECASE | re.ASCII) for text in held)
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
@@ -907,7 +806,6 @@ def build_plan_messages(
     observations: Sequence[Observation],
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
-    splunk_offers: Sequence[SplunkOffer] = (),
     tool_lines: Mapping[str, str] = MappingProxyType({}),
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
@@ -925,9 +823,9 @@ def build_plan_messages(
     observation text sits inside delimiters it cannot close or reopen. A search is listed
     among the calls made with its counts only, never its query. `catalogue` is what this
     step offers: the loop passes the request's catalogue less every tool that can no longer
-    be called, whose earlier calls stay among the calls made. `splunk_offers` are the
-    templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
-    line lists them all whole, unless `tool_lines` states a tool's line for this step. Every untrusted text is kept from opening or closing any frame, a Splunk
+    be called, whose earlier calls stay among the calls made. `tool_lines` states a tool's line for
+    this step in place of its record's (`tools.TOOLS`), as each Splunk search needs, which has none
+    there. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
     each with its stop reason, stated after the calls made (none: the prompt as before).
@@ -941,13 +839,7 @@ def build_plan_messages(
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     if site_map:
         sections.append(site_map)
-    sections.append("Tools:\n" + "\n".join(
-        tool_lines[name] if name in tool_lines
-        else tool_line(splunk_offers) if name == SPLUNK_TEMPLATES
-        else explore_line(splunk_offers) if name == SPLUNK_EXPLORE
-        else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
-        for name in catalogue
-    ))
+    sections.append("Tools:\n" + "\n".join(tool_lines.get(name) or TOOLS[name].line for name in catalogue))
     if site_names:
         sections.append(site_names)
     if earlier:
@@ -996,7 +888,8 @@ def build_plan_messages(
             sections.append(view.notes)
     sections.append("Reply with JSON only:")
     return [
-        ChatMessage(role="system", content=plan_system_prompt(reads_per_step, view is not None)),
+        ChatMessage(role="system", content=plan_system_prompt(
+            reads_per_step, view is not None, any(name in ROW_TOOLS for name in catalogue))),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
 
@@ -1016,7 +909,7 @@ class InFlight:
     of its source, first come first served. Used only above one read per step; step 0 and the
     ordinary read are not counted. A slot comes back when the step stops waiting for its read
     or, for a read no cancellation reaches (`Source.held_to_end`), when that read has ended. At a
-    site with several z/OS connectors each has the slots of a source of its own (`_Read.lane`)."""
+    site with several z/OS connectors each has the slots of a source of its own (`_Admitted.lane`)."""
 
     def __init__(self, settings: Settings) -> None:
         self._most = {source: lane.in_flight(settings) for source, lane in SOURCES.items()}
@@ -1132,16 +1025,17 @@ async def to_its_end[T](call: Callable[..., T], *args: object) -> T:
 
 
 @dataclass(frozen=True)
-class _Read:
-    """One read of a step that passed every check: its tool, its one argument, its source and
-    its number among the turn's calls of that source; `connector`, at a site with several z/OS ones, the
-    name of the one it goes to."""
+class _Admitted:
+    """One read of a step that passed every check and its number among the turn's calls of its source;
+    `connector`, at a site with several z/OS ones, the name of the one it goes to."""
 
-    tool: str
-    target: str
-    source: str
+    read: SourceRead
     number: int
     connector: str = ""
+
+    @property
+    def source(self) -> str:
+        return SOURCE_TOOLS[self.read.tool]
 
     @property
     def lane(self) -> str:
@@ -1184,7 +1078,7 @@ async def _together[T](reads: Sequence[Awaitable[T]]) -> list[T]:
 
 
 async def read_once(
-    read: Callable[[str, str, int, float], Awaitable[Observation]], one: _Read, step: int, settings: Settings,
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]], one: _Admitted, step: int, settings: Settings,
     deadline_left: Callable[[], float | None], in_flight: InFlight | None = None, slot_ms: int | None = None,
     on_end: Callable[[], None] | None = None,
 ) -> Observation:
@@ -1198,17 +1092,18 @@ async def read_once(
     # answered, not when a shortened request gave up on a source still at work.
     own = bound if _LEASE.get() is None else lane.timeout_s(settings)
     observation: Observation
-    with tool_call(one.tool, step=step) as recorded:
+    with tool_call(one.read.tool, step=step) as recorded:
         recorded.set(slot_ms=slot_ms)
         if in_flight is not None and in_flight.would_skip(one.lane):
             recorded.set(would_skip=True)
         try:
             async with asyncio.timeout(bound):
-                observation = await read(one.tool, one.target, step, own)
+                observation = await read(one.read, step, own)
         except TimeoutError:
-            if lane.cut_short is None:
+            kind = TOOLS[one.read.tool].kind
+            if kind is None:
                 raise
-            observation = lane.cut_short(one.tool, one.target)
+            observation = kind.failed(one.read, "timeout")
         if on_end is not None:
             on_end()
         observation = lane.numbered(observation, one.number)
@@ -1224,7 +1119,7 @@ async def run_tool_research(
     hits: Sequence[SearchHit],
     step0: ZosObservation | None,
     catalogue: Sequence[str],
-    read: Callable[[str, str, int, float], Awaitable[Observation]],
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]],
     search: Callable[[str, int], Awaitable[RetrievalResult]],
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
@@ -1243,8 +1138,8 @@ async def run_tool_research(
     excerpt_chars: int | None = None,
     systems: TurnSystems | None = None,
 ) -> ToolLedger:
-    """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
-    target, step, timeout_s)` makes the one audited call of a validated action; this function
+    """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(read, step,
+    timeout_s)` makes the one audited call of a checked read; this function
     owns every count. A model fault ends the loop and the answer is written from what is held.
     `search(query, step)` runs one screened model-written query through the answer path's own
     retrieval, in the request's own scope, which this function never sees; its new hits are
@@ -1396,7 +1291,7 @@ async def run_tool_research(
     calls["zos"] = len(observations) - unsent
     # Members (and member lists) read beyond the one call they were counted as.
     members_read = 0
-    asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
+    asked: set[SourceRead] = {SourceRead("dataset_read", obs.target, shown=obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
     stage_deadline = clock() + settings.tool_research_stage_budget_s
@@ -1468,15 +1363,15 @@ async def run_tool_research(
             done.recorded.found(found, new_items=len(new_hits))
         return ManualsSearch(len(observations), "complete", len(found.hits), len(new_hits))
 
-    async def _search_one(one: _Read, step: int, solo: bool, slot_ms: int | None) -> _Searched:
+    async def _search_one(one: _Admitted, step: int, solo: bool, slot_ms: int | None) -> _Searched:
         if solo:
             notes.started("search")
-        with tool_call(one.tool, step=step) as recorded:
+        with tool_call(one.read.tool, step=step) as recorded:
             recorded.set(slot_ms=slot_ms)
             done = _Searched(None, recorded)
             try:
                 async with asyncio.timeout(time_before_reserve(settings, deadline_left)) as reserve:
-                    done.found = await search(one.target, step)
+                    done.found = await search(one.read.key, step)
             except Exception as exc:
                 task = asyncio.current_task()
                 if task is not None and task.cancelling():
@@ -1492,33 +1387,32 @@ async def run_tool_research(
                     recorded.found(done.found, new_items=0)
         return done
 
-    async def _read_one(one: _Read, step: int, solo: bool, slot_ms: int | None) -> Observation:
+    async def _read_one(one: _Admitted, step: int, solo: bool, slot_ms: int | None) -> Observation:
         if solo:
             notes.started("read")
         return await read_once(read, one, step, settings, deadline_left, in_flight, slot_ms,
                                on_end=notes.ended if solo else None)
 
-    async def _follow(root: _Read, step: int) -> Followed:
+    async def _follow(root: _Admitted, step: int) -> Followed:
         """The one read of a step that asks for the members too. Each member is one ordinary read
         (`_read_one`), made alone and never past the stage's time."""
-        async def one_read(tool: str, target: str) -> ZosObservation:
-            return cast(ZosObservation, await _read_one(
-                _Read(tool, target, "zos", 0, root.connector), step, False, None))
+        async def one_read(member: SourceRead) -> ZosObservation:
+            return cast(ZosObservation, await _read_one(_Admitted(member, 0, root.connector), step, False, None))
 
         return await follow_there(
-            root.target, one_read, held=[obs for obs in observations if isinstance(obs, ZosObservation)],
+            root.read, one_read, held=[obs for obs in observations if isinstance(obs, ZosObservation)],
             more_time=lambda: _left() > 0,
-            site=lambda: site_of(*(guide.site_on(root.target) if guide is not None else (None, ())),
-                                 split_system(root.target)[1]),
+            site=lambda: site_of(*(guide.site_on(root.read.key) if guide is not None else (None, ())),
+                                 root.read.sent["dataset"]),
             limits=Limits(min(READS_MAX, ZOS_READS_MAX - calls["zos"] - members_read,
                               LIVE_READS_MAX - sum(calls.values()) - unsent - members_read)),
             list_first=LISTING_TOOL in catalogue and settings.zos_names_unlisted("datasets"))
 
-    lanes: Mapping[str, Callable[[_Read, int, bool, int | None], Awaitable[Observation | _Searched]]] = {
+    lanes: Mapping[str, Callable[[_Admitted, int, bool, int | None], Awaitable[Observation | _Searched]]] = {
         "read": _read_one, "search": _search_one,
     }
 
-    async def _make(one: _Read, step: int, *, solo: bool,
+    async def _make(one: _Admitted, step: int, *, solo: bool,
                     further: bool) -> Observation | _Searched | None:
         """One admitted read. The first of a step is made at once, as at one read per step; a
         further one is started when its source has a slot free. None when the stage's time ran
@@ -1701,7 +1595,7 @@ async def run_tool_research(
             return _bound("prompt_budget")
         messages = chosen.messages
         listed_earlier = listed_earlier or bool(earlier) and chosen.write == 0
-        if messages[0].content != plan_system_prompt(per_step, True):
+        if NOTES_FORM not in messages[0].content:
             view = None  # asked as with the key off: a note would be on what this prompt did not show
         if SPLUNK_EXPLORE in forms:
             explore_lines.sent(chosen.forms[SPLUNK_EXPLORE])
@@ -1769,8 +1663,8 @@ async def run_tool_research(
             # The site's own names are named; a name in one of the agent's texts is not.
             naming = [*holding, guide.given(observations) if guide is not None else "",
                       followed.names() if followed is not None else ""]
-            written = [*searched, *earlier, *(obs.body for obs in observations)]
-            admitted: list[_Read] = []
+            written = [*searched, *earlier, *(obs.plain for obs in observations)]
+            admitted: list[_Admitted] = []
             turned_down: list[ToolStopReason] = []
             brought_back = False
             ahead: dict[str, int] = {}
@@ -1789,9 +1683,9 @@ async def run_tool_research(
                     no_library = "system" if no_system and systems.systems else ""
                 if guide is not None and not no_system:
                     asked_for, no_library = guide.placed(
-                        asked_for, {*asked, *((one.tool, one.target) for one in admitted)}, observations,
+                        asked_for, {*asked, *(one.read for one in admitted)}, observations,
                         written, [*written, *holding], dataset_named, system)
-                checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
+                checked = validated_read(asked_for, catalogue, splunk_offers, gitlab_schemas)
                 refusal: ToolStopReason | None
                 unnamed = False
                 if no_system and systems is not None and not systems.systems:
@@ -1801,24 +1695,25 @@ async def run_tool_research(
                 elif isinstance(checked, str):
                     refusal = checked
                 else:
-                    tool, target = checked
-                    source = SOURCE_TOOLS[tool]
+                    tool, source = checked.tool, SOURCE_TOOLS[checked.tool]
                     before = [name for on, name in map(split_system, earlier_names if listed_earlier else ()) if on == system]
-                    unnamed = (tool in JOB_TOOLS and not job_named(tool, target, holding)) or (
-                        unlisted and tool in DATASET_TOOLS and not dataset_named(target, [*naming, *before]))
-                    target = on_system(system, target)
+                    unnamed = (tool in JOB_TOOLS and not job_named(checked, holding)) or (
+                        unlisted and tool in DATASET_TOOLS and not dataset_named(checked.shown, [*naming, *before]))
+                    checked = checked.on(system)
                     if unnamed:
                         refusal = "invalid_arguments"
                     elif SOURCES[source].lane == "search":
                         refusal = screen_followup_query(
-                            target,
-                            searched_keys | {normalize_query(one.target) for one in admitted
+                            checked.key,
+                            searched_keys | {normalize_query(one.read.key) for one in admitted
                                              if one.source == source} if admitted else searched_keys,
                             settings,
                         )
-                    elif (tool, target) in asked and not (with_members and any(
-                        obs.target == target and obs.has_content for obs in observations)) or any(
-                        (tool, target) == (one.tool, one.target) for one in admitted
+                    elif code_search_refused(checked, settings):
+                        refusal = "code_search_refused"
+                    elif checked in asked and not (with_members and any(
+                        obs.target == checked.key and obs.has_content for obs in observations)) or any(
+                        checked == one.read for one in admitted
                     ):
                         refusal = "repeated_action"
                     else:
@@ -1828,8 +1723,8 @@ async def run_tool_research(
                         refusal = _ceiling(tool, ahead)
                     if refusal is None:
                         ahead[source] = ahead.get(source, 0) + 1
-                        admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source],
-                                              systems.lane(target) if systems is not None and system else ""))
+                        admitted.append(_Admitted(checked, calls.get(source, 0) + ahead[source],
+                                                  systems.lane(system) if systems is not None and system else ""))
                 if refusal is not None:
                     turned_down.append(refusal)
                     asked_for = as_search(asked_for, splunk_offers)
@@ -1867,7 +1762,8 @@ async def run_tool_research(
                 result_map = await _follow(admitted[0], step)
                 notes.ended()
                 last_called = (FOLLOW_TOOL,)
-                asked.update((obs.tool, obs.target) for obs in result_map.observations if obs.tool == FOLLOW_TOOL)
+                asked.update(SourceRead(obs.tool, obs.target, shown=obs.target) for obs in result_map.observations
+                             if obs.tool == FOLLOW_TOOL)
                 members_read += max(0, len(result_map.observations) - 1)
                 observations.extend(result_map.observations)
                 if result_map.observations and guide is not None and guide.unsent(result_map.observations[0]):
@@ -1902,14 +1798,14 @@ async def run_tool_research(
                 made = await _together([_make(one, step, solo=False, further=place > 0)
                                         for place, one in enumerate(admitted)])
                 notes.ended()
-            last_called = tuple(one.tool for one, result in zip(admitted, made, strict=True)
+            last_called = tuple(one.read.tool for one, result in zip(admitted, made, strict=True)
                                 if result is not None)
             no_new = False
             for one, result in zip(admitted, made, strict=True):
                 if result is None:
                     continue
                 if isinstance(result, _Searched):
-                    searched_keys.add(normalize_query(one.target))
+                    searched_keys.add(normalize_query(one.read.key))
                     search_made = result.made or _take_up(result, ended=True)
                     searches.append(search_made)
                     no_new = no_new or result.fruitless
@@ -1924,7 +1820,7 @@ async def run_tool_research(
                             "rag.tool_step_new_hits": search_made.new_hits,
                         })
                 else:
-                    asked.add((one.tool, one.target))
+                    asked.add(one.read)
                     if result.code == NOT_IN_CODE_PAGE or (guide is not None and guide.unsent(result)):
                         unsent += 1
                     else:

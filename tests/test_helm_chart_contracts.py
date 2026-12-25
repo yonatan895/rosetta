@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from tests.helpers_helm import (
     env_map,
     ingest_env_map,
     merge_values,
+    refusals,
     run,
     run_new_job_only,
     run_new_template,
@@ -42,18 +44,35 @@ def _live_source_values() -> dict:
 @pytest.mark.parametrize(("values", "grace"), [
     pytest.param({"requestDeadlineSeconds": 120}, 150, id="shorter-turn"),
     pytest.param({"requestDeadlineSeconds": 0, "route": {"timeoutSeconds": 400}}, 430, id="no-deadline"),
+    # ADR-0017 D6: with the paced check the mode's own deadline may pass 299 s, up to the second below the route's cut.
     pytest.param({"route": {"timeoutSeconds": 600}, "toolResearch": {"splunk": {"pacedCheck": True}},
-                  "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": 450.5}}}, 481, id="longer-tool-research"),
+                  "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": 599.5}}}, 630, id="longer-tool-research"),
 ])
 def test_agent_pod_outlives_its_longest_turn(values, grace):
-    spec = run_new_template(values)["Deployment", "rag-agent"]["spec"]
+    agent = run_new_template(values)["Deployment", "rag-agent"]
+    spec = agent["spec"]
+    if "tunables" in values:
+        told = env_map(agent)
+        assert (told["TOOL_RESEARCH_DEADLINE_S"]["value"], told["TOOL_RESEARCH_SPLUNK_PACED_CHECK"]["value"]) == ("599.5", "true")
     assert spec["template"]["spec"]["terminationGracePeriodSeconds"] == grace
     # Where a quota lets a new pod start only after an old one, that wait is progress, not a failure.
     assert spec["progressDeadlineSeconds"] == grace + 300
 
 
-def test_base_contract_with_independent_controls():
-    """Agent defaults, types, probes and read-only credentials."""
+def _settings(monkeypatch, docs):
+    """The agent's settings as the rendered pod's plain variables make them."""
+    from rosetta.config import Settings
+
+    with monkeypatch.context() as pod:
+        for name, entry in env_map(docs["Deployment", "rag-agent"]).items():
+            if "value" in entry:
+                pod.setenv(name, entry["value"])
+        return Settings(_env_file=None)
+
+
+def test_base_contract_with_independent_controls(monkeypatch):
+    """Agent defaults, types, probes and read-only credentials. The agent renders alone: no Route reaches it, no
+    sidecar runs beside it, and ingest is the operator's, so no Job renders. A key that is not set renders nothing."""
     new = run_new_template({})
     new_dep = new["Deployment", "rag-agent"]
     new_svc = new["Service", "rag-agent"]
@@ -111,97 +130,75 @@ def test_base_contract_with_independent_controls():
     }
     assert {key: env["value"] for key, env in new_env.items() if "value" in env} == expected_scalars
     assert set(new_env) == set(expected_scalars) | {"QDRANT_API_KEY", "OTEL_EXPORTER_OTLP_HEADERS"}
-    assert new_env["QDRANT_URL"]["value"] == "http://qdrant:6333"
-    assert new_env["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"] == {
-        "key": "read-only-api-key",
-        "name": "qdrant-apikey",
-    }
-    assert new_env["DENSE_DIM"]["value"] == "768" and isinstance(new_env["DENSE_DIM"]["value"], str)
-    assert new_env["METRICS_ENABLED"]["value"] == "false"
-    assert "UI_ENABLED" not in new_env  # the console switch is retired (ADR-0018)
-    assert new_env["RERANK_ENABLED"]["value"] == "false"
-    assert new_env["RERANK_ENDPOINT_ORDER"]["value"] == "score_first"
-    assert "OTEL_SERVICE_NAME" not in new_env
-    assert "LLM_API_KEY" not in new_env
-    assert new_dep["spec"]["template"]["spec"]["imagePullSecrets"] == []
-    assert "serviceAccountName" not in new_dep["spec"]["template"]["spec"]
-    raw = _helm_template_with_values(base_values())
-    assert raw.returncode == 0, raw.stderr
-    assert "helm.sh/hook" not in raw.stdout
-    assert "kind: StatefulSet" not in raw.stdout
-    # Ingest is operator-owned: the default release renders no Job.
-    assert ("Job", "ingest") not in new
-    assert "kind: Job" not in raw.stdout
+    assert new_env["QDRANT_API_KEY"]["valueFrom"]["secretKeyRef"] == {"key": "read-only-api-key", "name": "qdrant-apikey"}
+    # What the shipped numbers change against the application's own defaults.
+    assert [line for line in _settings(monkeypatch, new).away_from_default() if "=" in line] == [
+        "DENSE_DIM=768", "REQUEST_MAX_CONCURRENT=4", "REQUEST_QUEUE_MAX=4", "REQUEST_QUEUE_WAIT_S=30.0", "REQUEST_DEADLINE_S=270.0"]
+    pod = new_dep["spec"]["template"]["spec"]
+    assert pod["imagePullSecrets"] == [] and "serviceAccountName" not in pod
+    assert list(container_map(new_dep)) == ["agent"]
+    assert not {kind for kind, _ in new} & {"Route", "ServiceAccount", "ServiceMonitor", "StatefulSet", "Job"}
+    assert "helm.sh/hook" not in json.dumps(list(new.values()))
 
-def test_gateway_keys_contract():
-    new = run_new_template({"gateway": {"apiKeySecretName": "gw-keys"}})
-    new_env = env_map(new["Deployment", "rag-agent"])
-    for name, key in (
-        ("LLM_API_KEY", "llm-api-key"),
-        ("EMBED_API_KEY", "embed-api-key"),
-        ("RERANK_API_KEY", "rerank-api-key"),
-    ):
-        assert new_env[name]["valueFrom"]["secretKeyRef"] == {"key": key, "name": "gw-keys"}
 
-def test_pull_secret_and_service_name_and_tracing_off():
-    new = run_new_template(
-        {
-            "pullSecret": {"name": "ghcr-pull"},
-            "tracing": {"enabled": False, "endpoint": "", "serviceName": "my-rag-prod"},
-        }
-    )
-    new_dep = new["Deployment", "rag-agent"]
-    assert new_dep["spec"]["template"]["spec"]["imagePullSecrets"] == [{"name": "ghcr-pull"}]
-    assert env_map(new_dep)["OTEL_SERVICE_NAME"]["value"] == "my-rag-prod"
-    assert env_map(new_dep)["OTEL_EXPORTER_OTLP_ENDPOINT"].get("value") in (None, "")
-    assert not [k for k in new if "openobserve" in k[1] or "otelcol" in k[1]]
-
-def test_nondefault_namespace_registry_and_rerank():
+def test_operator_names_and_addresses_reach_the_agent():
     sha = "b" * 40
-    new = run_new_template(
-        {
-            "_namespace": "custom-ns",
-            "images": {
-                "agent": {"repository": "other.example/rr/rosetta-agent", "tag": sha}
-            },
-            "models": {
-                "rerank": {
-                    "enabled": True,
-                    "baseUrl": "http://rerank:8002/v1",
-                    "model": "my-reranker",
-                    "endpointOrder": "rerank_first",
-                }
-            },
-        }
-    )
-    assert new["Deployment", "rag-agent"]["metadata"]["namespace"] == "custom-ns"
-    new_agent = container_map(new["Deployment", "rag-agent"])["agent"]
-    assert new_agent["image"] == f"other.example/rr/rosetta-agent:{sha}"
+    new = run_new_template({
+        "_namespace": "custom-ns",
+        "images": {"agent": {"repository": "other.example/rr/rosetta-agent", "tag": sha}},
+        "pullSecret": {"name": "ghcr-pull"},
+        "gateway": {"apiKeySecretName": "gw-keys"},
+        "tracing": {"enabled": False, "endpoint": "", "serviceName": "my-rag-prod"},
+        "models": {"rerank": {"enabled": True, "baseUrl": "http://rerank:8002/v1", "model": "my-reranker",
+                              "endpointOrder": "rerank_first"}},
+    })
+    deployment = new["Deployment", "rag-agent"]
+    assert deployment["metadata"]["namespace"] == "custom-ns"
+    assert container_map(deployment)["agent"]["image"] == f"other.example/rr/rosetta-agent:{sha}"
+    assert deployment["spec"]["template"]["spec"]["imagePullSecrets"] == [{"name": "ghcr-pull"}]
+    env = env_map(deployment)
     expected = {
+        "OTEL_SERVICE_NAME": "my-rag-prod",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "",
         "RERANK_ENABLED": "true",
         "RERANK_BASE_URL": "http://rerank:8002/v1",
         "RERANK_MODEL": "my-reranker",
         "RERANK_ENDPOINT_ORDER": "rerank_first",
     }
-    for key, value in expected.items():
-        assert env_map(new["Deployment", "rag-agent"])[key]["value"] == value
+    assert {name: env[name]["value"] for name in expected} == expected
+    for name, key in (("LLM_API_KEY", "llm-api-key"), ("EMBED_API_KEY", "embed-api-key"),
+                      ("RERANK_API_KEY", "rerank-api-key")):
+        assert env[name]["valueFrom"]["secretKeyRef"] == {"key": key, "name": "gw-keys"}
+    assert not [key for key in new if "openobserve" in key[1] or "otelcol" in key[1]]
 
-def test_servicemonitor_contract():
-    new = run_new_template({"metrics": {"enabled": True}})
-    key = ("ServiceMonitor", "rag-agent")
-    assert key in new
-    assert new[key]["spec"]["selector"] == {"matchLabels": {"app": "rag-agent"}}
-    assert new[key]["spec"]["endpoints"] == [
-        {"port": "http", "path": "/metrics", "interval": "30s", "scrapeTimeout": "10s"}
-    ]
-    assert env_map(new["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == "true"
-    off = run_new_template({})
-    assert ("ServiceMonitor", "rag-agent") not in off
+
+def test_operator_numbers_stay_whole_and_only_ingest_learns_the_peers():
+    """A tag of digits stays text. Reranking without an address renders it empty: HttpReranker then falls back to
+    the embedding URL (retrieve/rerank.py), so the chart must not refuse it. Without admission the queue wait may
+    be taken away with a null."""
+    sha, peers, retired = "0" * 40, " http://peer-0:6333,\n\thttp://peer-1:6333 ", "SA22-0000-00@ibm|zos|2.5|abc"
+    new = run_new_template({
+        "images": {"agent": {"tag": sha}, "ingest": {"tag": sha}},
+        "models": {"embedding": {"dimension": 8192}, "rerank": {"enabled": True, "baseUrl": ""}},
+        "requestMaxConcurrent": 0, "requestQueueWaitSeconds": None,
+        "ingest": {"enabled": True, "corpusPVC": "corpus", "workers": 64, "peerUrls": peers,
+                   "retireDocs": [retired], "authorizeFromCatalog": True},
+    })
+    agent, job = env_map(new["Deployment", "rag-agent"]), new["Job", "ingest"]
+    ingest = ingest_env_map(job)
+    assert agent["IMAGE_SHA"]["value"] == ingest["IMAGE_SHA"]["value"] == sha
+    assert (agent["DENSE_DIM"]["value"], ingest["INGEST_WORKERS"]["value"]) == ("8192", "64")
+    assert (agent["RERANK_ENABLED"]["value"], agent["RERANK_BASE_URL"]["value"]) == ("true", "")
+    assert agent["REQUEST_MAX_CONCURRENT"]["value"] == "0" and "REQUEST_QUEUE_WAIT_S" not in agent
+    assert ingest["QDRANT_PEER_URLS"]["value"] == peers and "QDRANT_PEER_URLS" not in agent
+    assert container_map(job)["ingest"]["args"][-3:] == ["--retire-doc", retired, "--authorize-from-catalog"]
+
 
 def test_ingest_job_contract_normal():
+    """Private parse copies land on the sized work claim, never the node's /tmp or the read-only corpus."""
     new = run_new_job_only({"ingest": {"corpusPVC": "corpus-pvc"}})
     new_job = new["Job", "ingest"]
-    new_c = next(c for c in new_job['spec']['template']['spec']['containers'] if c['name'] == 'ingest')
+    new_c = container_map(new_job)["ingest"]
     assert new_c["image"] == f"reg.internal/rosetta-ingest:{IMAGE_SHA}"
     assert new_c["args"] == ["--src", "/corpus", "--progress", "/work/inventory.jsonl"]
     assert new_c["resources"] == {
@@ -240,13 +237,6 @@ def test_ingest_job_contract_normal():
         "name": "qdrant-apikey",
         "key": "api-key",
     }
-    assert new_env["QDRANT_COLLECTION"]["value"] == "mainframe_manuals"
-    assert new_env["QDRANT_SHARD_NUMBER"]["value"] == "6"
-    # The Job never renders the retired in-place publish switch.
-    assert "INGEST_ALIAS_PUBLISH" not in new_env
-    assert new_env["INGEST_WORKERS"]["value"] == "4"
-    assert new_env["OTEL_SERVICE_NAME"]["value"] == "rosetta-ingest"
-    assert "EMBED_API_KEY" not in new_env
     vols = {v["name"]: v for v in new_job["spec"]["template"]["spec"]["volumes"]}
     assert vols["corpus"] == {
         "name": "corpus",
@@ -255,504 +245,113 @@ def test_ingest_job_contract_normal():
     assert vols["work"] == {"name": "work", "persistentVolumeClaim": {"claimName": "ingest-work"}}
 
 
-def test_ingest_job_private_parse_copies_resolve_under_the_work_mount():
-    """The sized `ingest-work` PVC, never the node-ephemeral `/tmp` emptyDir or the
-    read-only corpus mount."""
-    from pathlib import PurePosixPath
-
-    job = run_new_job_only({"ingest": {"corpusPVC": "corpus-pvc"}})["Job", "ingest"]
-    pod = job["spec"]["template"]["spec"]
-    container = next(c for c in pod["containers"] if c["name"] == "ingest")
-    target = PurePosixPath(ingest_env_map(job)["INGEST_PARSE_TMP_DIR"]["value"])
-    mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
-    owner = max(
-        (PurePosixPath(p) for p in mounts if target.is_relative_to(PurePosixPath(p))),
-        key=lambda p: len(p.parts),
-    )
-    mount = mounts[str(owner)]
-    assert target.is_absolute() and target != owner  # a subdirectory, not the mount root
-    assert mount["name"] == "work" and not mount.get("readOnly")
-    volume = next(v for v in pod["volumes"] if v["name"] == "work")
-    assert volume["persistentVolumeClaim"]["claimName"] == "ingest-work"
-
-
 def test_ingest_job_contract_maintenance_with_tricky_revision():
     tricky = "SA22-7777-01@vendor|product with spaces|v1|abc123 & more"
-    new = run_new_job_only(
-        {
-            "ingest": {
-                "corpusPVC": "corpus-pvc",
-                "reingest": True,
-                "retireDocs": ["SA22-0000-00", tricky],
-            },
-            "gateway": {"apiKeySecretName": "gw-keys", "caConfigMapName": "gw-ca"},
-            "pullSecret": {"name": "ghcr-pull"},
-        }
-    )
-    new_args = next(
-        c
-        for c in new["Job", "ingest"]["spec"]["template"]["spec"]["containers"]
-        if c["name"] == "ingest"
-    )["args"]
-    expected = [
-        "--src",
-        "/corpus",
-        "--progress",
-        "/work/inventory.jsonl",
-        "--reingest",
-        "--retire-doc",
-        "SA22-0000-00",
-        "--retire-doc",
-        tricky,
-    ]
-    assert new_args == expected
-    for docs in (new,):
-        env = ingest_env_map(docs["Job", "ingest"])
-        assert "INGEST_ALIAS_PUBLISH" not in env
-        assert env["EMBED_API_KEY"]["valueFrom"]["secretKeyRef"] == {
-            "name": "gw-keys",
-            "key": "embed-api-key",
-        }
-        assert env["CONTEXT_LLM_API_KEY"]["valueFrom"]["secretKeyRef"] == {
-            "name": "gw-keys",
-            "key": "context-llm-api-key",
-        }
-        assert "LLM_API_KEY" not in env and "RERANK_API_KEY" not in env
-        assert env["SSL_CERT_FILE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
-
-def test_rerank_enabled_without_base_url_falls_back():
-    """HttpReranker falls back to the embedding URL (retrieve/rerank.py), so the chart
-    must render an empty RERANK_BASE_URL, not reject it."""
-    new = run_new_template({'models': {'rerank': {'enabled': True, 'baseUrl': '', 'model': 'my-reranker'}}})
-    for docs in (new,):
-        env = env_map(docs["Deployment", "rag-agent"])
-        assert env["RERANK_ENABLED"]["value"] == "true"
-        assert env["RERANK_BASE_URL"].get("value") in (None, "")
-
-@pytest.mark.parametrize("authorize", [False, True])
-def test_ingest_job_renders_authorize_from_catalog_only_when_set(authorize):
-    """`--authorize-from-catalog` renders after the retirements."""
-    ingest = {"corpusPVC": "corpus-pvc", "retireDocs": ["SA22-0000-00@ibm|zos|2.5|abc"]}
-    if authorize:
-        ingest["authorizeFromCatalog"] = True
-    new = run_new_job_only(
-        {
-            "ingest": ingest,
-            "gateway": {"apiKeySecretName": "gw-keys", "caConfigMapName": "gw-ca"},
-            "pullSecret": {"name": "ghcr-pull"},
-        }
-    )
-    args = next(
-        c
-        for c in new["Job", "ingest"]["spec"]["template"]["spec"]["containers"]
-        if c["name"] == "ingest"
-    )["args"]
-    tail = ["--retire-doc", "SA22-0000-00@ibm|zos|2.5|abc"]
-    assert args[-3:] == [*tail, "--authorize-from-catalog"] if authorize else args[-2:] == tail
-    assert ("--authorize-from-catalog" in args) is authorize
+    job = run_new_job_only({
+        "ingest": {"corpusPVC": "corpus-pvc", "reingest": True, "retireDocs": ["SA22-0000-00", tricky]},
+        "gateway": {"apiKeySecretName": "gw-keys", "caConfigMapName": "gw-ca"},
+    })["Job", "ingest"]
+    assert container_map(job)["ingest"]["args"] == [
+        "--src", "/corpus", "--progress", "/work/inventory.jsonl", "--reingest",
+        "--retire-doc", "SA22-0000-00", "--retire-doc", tricky]
+    env = ingest_env_map(job)
+    for name, key in (("EMBED_API_KEY", "embed-api-key"), ("CONTEXT_LLM_API_KEY", "context-llm-api-key")):
+        assert env[name]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": key}
+    assert not {"LLM_API_KEY", "RERANK_API_KEY"} & set(env)
+    assert env["SSL_CERT_FILE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
 
 
-def test_authorize_from_catalog_without_retire_docs_is_refused_at_render():
-    """Refused by both schema and template, so a hand-written values file cannot render it."""
-    values = base_values()
-    values["ingest"].update({"enabled": True, "corpusPVC": "c", "authorizeFromCatalog": True})
-    r = _helm_template_with_values(values)
-    assert r.returncode != 0
-    assert "authorizeFromCatalog" in r.stderr or "retireDocs" in r.stderr
+def test_the_chart_owns_no_qdrant_no_hook_and_ships_no_public_registry_or_key():
+    templates = {path.name: path.read_text() for path in (CHART / "templates").glob("*.yaml")}
+    # Qdrant's StatefulSet is the vendored chart's.
+    assert [name for name, text in templates.items() if "kind: StatefulSet" in text] == ["feedback-statefulset.yaml"]
+    assert not [name for name, text in templates.items() if "helm.sh/hook" in text or "ghcr.io" in text]
+    assert "sk-" not in (CHART / "values.yaml").read_text()
 
 
-def test_schema_rejects_invalid_selected_configuration():
-    cases = [
-        ({"models": {"embedding": {"dimension": 0}}}, "dimension"),
-        ({"models": {"embedding": {"revision": "   "}}}, "revision"),
-        ({"images": {"agent": {"tag": "HEAD"}}}, "tag"),
-        ({"images": {"ingest": {"tag": "latest"}}}, "ingest"),
-        ({"images": {"agent": {"digest": "sha256:abc"}}}, "digest"),
-        ({"images": {"openobserve": {"digest": "v1.1.2"}}}, "digest"),
-        ({"gateway": {"apiKeySecretName": "Bad_Name!"}}, "apiKeySecretName"),
-        ({"models": {"rerank": {"endpointOrder": "nope"}}}, "endpointOrder"),
-        ({"metrics": {"enabled": "false"}}, "metrics"),
-        ({"models": {"reasoning": {"model": "foo", "baseUrl": ""}}}, "reasoning"),
-        ({"route": {"enabled": True, "destinationCA": ""}}, "destinationCA"),
-        ({"route": {"enabled": True, "timeoutSeconds": 0}}, "timeoutSeconds"),
-        ({"storage": {"className": "nfs-client"}}, "storage"),
-        ({"ingest": {"enabled": True, "corpusPVC": ""}}, "corpusPVC"),
-        # The retired in-place switch is refused, not silently ignored.
-        ({"ingest": {"aliasPublish": False}}, "aliasPublish"),
-        ({"ingest": {"retireDocs": ['bad"quote']}}, "retireDocs"),
-        ({"ingest": {"workers": 0}}, "workers"),
-        ({"ingest": {"collectionPolicy": {"shardNumber": 0}}}, "shardNumber"),
-        ({"tracing": {"endpoint": "oo:4318"}}, "endpoint"),
-        ({"tracing": {"backend": "jaeger"}}, "backend"),
-        ({"tracing": {"jaeger": {"enabled": False}}}, "jaeger"),
-        ({"images": {"jaeger": {"repository": "x", "tag": "v1"}}}, "jaeger"),
-        ({"metrics": {"collector": {"enabled": "false"}}}, "enabled"),
-        # The retired console Route and its sidecar (ADR-0018) are refused, not ignored.
-        ({"route": {"enabled": True}}, "enabled"),
-        ({"route": {"enabled": False}}, "enabled"),
-        ({"images": {"oauthProxy": {"repository": "x", "tag": "v1"}}}, "oauthProxy"),
-    ]
-    for mutate, needle in cases:
-        values = base_values()
-        values["ingest"]["corpusPVC"] = "c"  # a valid default; the case may override it
-        r = _helm_template_with_values(merge_values(values, mutate))
-        assert r.returncode != 0, f"schema accepted invalid {needle}"
-        assert needle.split(".")[-1] in r.stderr or "schema" in r.stderr.lower()
-
-def test_chart_shape_no_qdrant_no_hook_no_secret_values():
-    names = sorted(p.name for p in (CHART / "templates").glob("*.yaml"))
-    text = "".join((CHART / "templates" / n).read_text() for n in names)
-    # The only StatefulSet the chart owns is the feedback service;
-    # Qdrant's is the vendored chart's.
-    stateful = [n for n in names if "kind: StatefulSet" in (CHART / "templates" / n).read_text()]
-    assert stateful == ["feedback-statefulset.yaml"]
-    assert "helm.sh/hook" not in text
-    assert "qdrant" in text.lower()
-    schema_text = (CHART / "values.schema.json").read_text()
-    assert "read-only-api-key" not in schema_text
-    values_text = (CHART / "values.yaml").read_text()
-    assert "sk-" not in values_text
-    assert (
-        "registry.example" not in text
-        or "registry.example.internal" in (CHART / "values.yaml").read_text()
-    )
-    assert "ghcr.io" not in text
-
-def test_numeric_looking_release_sha_remains_an_exact_env_string():
-    sha = "0" * 40
-    images = {"agent": {"tag": sha}, "ingest": {"tag": sha}}
-    agent = run_new_template({"images": images})["Deployment", "rag-agent"]
-    job = run_new_job_only({"images": images, "ingest": {"corpusPVC": "corpus"}})["Job", "ingest"]
-    assert env_map(agent)["IMAGE_SHA"]["value"] == sha
-    assert env_map(job, "ingest")["IMAGE_SHA"]["value"] == sha
-
-def test_chart_preserves_positive_operator_dimension_and_worker_range():
-    rendered = run_new_template(
-        {
-            "models": {"embedding": {"dimension": 8192}},
-            "ingest": {"enabled": True, "corpusPVC": "corpus", "workers": 64},
-        }
-    )
-    agent_env = env_map(rendered["Deployment", "rag-agent"])
-    assert agent_env["DENSE_DIM"]["value"] == "8192"
-    assert ingest_env_map(rendered["Job", "ingest"])["INGEST_WORKERS"]["value"] == "64"
+# Every optional key: the pod's variable, and its values over the renders. No two switches share a pattern, so two
+# swapped names show.
+OPTIONAL_KEYS = {
+    "requestDeadlineSeconds": ("REQUEST_DEADLINE_S", 290, 0),
+    "requestMaxConcurrent": ("REQUEST_MAX_CONCURRENT", 8, 0),
+    "requestQueueMax": ("REQUEST_QUEUE_MAX", 3, 0),
+    "requestQueueWaitSeconds": ("REQUEST_QUEUE_WAIT_S", 2.5, 0),
+    "requestMaxBodyBytes": ("REQUEST_MAX_BODY_BYTES", 268435456, 1048576),
+    "requestBodyBudgetBytes": ("REQUEST_BODY_BUDGET_BYTES", 4294967296, 1048576),
+    **{f"models.reasoning.{key}": row for key, row in {
+        "maxModelLen": ("LLM_MAX_MODEL_LEN", 1048576, 131072),
+        "reservedOutputTokens": ("LLM_RESERVED_OUTPUT_TOKENS", 128, 4096),
+        "thinkingReserveTokensSimple": ("LLM_THINKING_RESERVE_TOKENS_SIMPLE", 0, 2048),
+        "thinkingReserveTokensComplex": ("LLM_THINKING_RESERVE_TOKENS_COMPLEX", 65536, 0),
+        "reasoningEfforts": ("LLM_REASONING_EFFORTS", "low,medium,xhigh", "low,high"),
+        "reasoningEffortSimple": ("LLM_REASONING_EFFORT_SIMPLE", "medium", "low"),
+        "reasoningEffortComplex": ("LLM_REASONING_EFFORT_COMPLEX", "xhigh", "high"),
+        "stream": ("LLM_STREAM", True, True, False),
+        "effortTransport": ("LLM_EFFORT_TRANSPORT", "chat_template", "none"),
+        "tokenCountSource": ("LLM_TOKEN_COUNT_SOURCE", "tokenize", "estimate"),
+        "codingModeEnabled": ("ANSWER_CODING_MODE_ENABLED", False, True, False),
+        "splModeEnabled": ("ANSWER_SPL_MODE_ENABLED", True, True, True),
+        "chatImagesEnabled": ("CHAT_IMAGES_ENABLED", True, False, True),
+        "imageTokenReserve": ("LLM_IMAGE_TOKEN_RESERVE", 8192, 256),
+        "chatImageMaxBytes": ("CHAT_IMAGE_MAX_BYTES", 2097152, 20971520),
+        "chatImageMaxCount": ("CHAT_IMAGE_MAX_COUNT", 2, 8),
+        "chatImageMaxPixels": ("CHAT_IMAGE_MAX_PIXELS", 1048576, 33554432),
+        "chatMaxTurns": ("CHAT_MAX_TURNS", 200, 1),
+        "chatMaxPriorTurnChars": ("CHAT_MAX_PRIOR_TURN_CHARS", 4000, 200000),
+        "followupAnchorEnabled": ("CHAT_FOLLOWUP_ANCHOR_ENABLED", False, False, True),
+        "answerHitLimit": ("ANSWER_HIT_LIMIT", 16, 100),
+        "retrieveMaxChunksPerDoc": ("RETRIEVE_MAX_CHUNKS_PER_DOC", 5, 1),
+        "answerSelectEnabled": ("ANSWER_SELECT_ENABLED", False, True, True),
+        "answerExpandEnabled": ("ANSWER_EXPAND_ENABLED", False, False, False),
+        "researchModeEnabled": ("RESEARCH_MODE_ENABLED", True, False, False),
+    }.items()},
+}
 
 
-@pytest.mark.parametrize("field,value,environment", [
-    ("maxModelLen", 131072, "LLM_MAX_MODEL_LEN"),
-    ("maxModelLen", 1048576, "LLM_MAX_MODEL_LEN"),  # the ceiling
-    ("thinkingReserveTokensSimple", 0, "LLM_THINKING_RESERVE_TOKENS_SIMPLE"),
-    ("reasoningEfforts", "low,medium,xhigh", "LLM_REASONING_EFFORTS"),
-    ("stream", False, "LLM_STREAM"),
-    ("effortTransport", "chat_template", "LLM_EFFORT_TRANSPORT"),
-    ("effortTransport", "none", "LLM_EFFORT_TRANSPORT"),
-    ("chatMaxPriorTurnChars", 4000, "CHAT_MAX_PRIOR_TURN_CHARS"),
-    ("chatMaxTurns", 200, "CHAT_MAX_TURNS"),
-    ("followupAnchorEnabled", True, "CHAT_FOLLOWUP_ANCHOR_ENABLED"),
-    ("followupAnchorEnabled", False, "CHAT_FOLLOWUP_ANCHOR_ENABLED"),
-    ("answerHitLimit", 16, "ANSWER_HIT_LIMIT"),
-    ("retrieveMaxChunksPerDoc", 5, "RETRIEVE_MAX_CHUNKS_PER_DOC"),
-    ("codingModeEnabled", True, "ANSWER_CODING_MODE_ENABLED"),
-    ("codingModeEnabled", False, "ANSWER_CODING_MODE_ENABLED"),
-    ("chatImagesEnabled", True, "CHAT_IMAGES_ENABLED"),
-    ("chatImagesEnabled", False, "CHAT_IMAGES_ENABLED"),
-    ("researchModeEnabled", True, "RESEARCH_MODE_ENABLED"),
-    ("researchModeEnabled", False, "RESEARCH_MODE_ENABLED"),
-    ("imageTokenReserve", 8192, "LLM_IMAGE_TOKEN_RESERVE"),
-    ("answerSelectEnabled", False, "ANSWER_SELECT_ENABLED"),
-    ("answerSelectEnabled", True, "ANSWER_SELECT_ENABLED"),
-    ("answerExpandEnabled", False, "ANSWER_EXPAND_ENABLED"),
-    ("answerExpandEnabled", True, "ANSWER_EXPAND_ENABLED"),
-    ("chatImageMaxBytes", 2097152, "CHAT_IMAGE_MAX_BYTES"),
-    ("chatImageMaxCount", 2, "CHAT_IMAGE_MAX_COUNT"),
-    ("chatImageMaxPixels", 1048576, "CHAT_IMAGE_MAX_PIXELS"),
-])
-def test_direct_chart_optional_budget_limits_reach_pod(field, value, environment):
-    rendered = run_new_template({"models": {"reasoning": {field: value}}})
-    pod = env_map(rendered["Deployment", "rag-agent"])
-    expected = str(value).lower() if isinstance(value, bool) else str(value)
-    assert pod[environment]["value"] == expected
+@pytest.mark.parametrize(("turn", "transport", "extra"), [
+    (0, "chat_template", {"top_k": 20, "stop": ["</done>", "a\"b"], "chat_template_kwargs": {
+        "enable_thinking": False, "nested": {"budget": 256, "ratio": 0.5, "none": None}}}),
+    # A fixed template effort is accepted only when no effort is sent.
+    (1, "none", {"chat_template_kwargs": {"reasoning_effort": "minimal"}}),
+    (2, "chat_template", {"top_k": 1}),
+], ids=["first", "second", "third"])
+def test_every_optional_key_reaches_the_agents_settings(monkeypatch, turn, transport, extra):
+    """Chart value -> pod variable -> Settings. A false or a zero is a value and no missing key, a whole number never
+    turns into an exponent, and the request arguments arrive as the same object."""
+    wanted = {path: values[turn % len(values)] for path, (_, *values) in OPTIONAL_KEYS.items()}
+    values = {"models": {"reasoning": {"extraBody": extra}}}
+    for path, value in wanted.items():
+        set_path(values, path, value)
+    docs = run_new_template(values)
+    pod, settings = env_map(docs["Deployment", "rag-agent"]), _settings(monkeypatch, docs)
+    assert not [path for path, row in OPTIONAL_KEYS.items() if row[0] not in pod]
+    assert {path: getattr(settings, row[0].lower()) for path, row in OPTIONAL_KEYS.items()} == wanted
+    arguments = settings.model_request_args()
+    assert (arguments.extra_body, arguments.effort_transport) == (extra, transport)
+    assert not [name for _, name in docs if name.startswith("rag-openwebui")]  # images and research stay the agent's
 
 
-def test_coding_mode_off_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    from rosetta.config import Settings
-
-    default = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert "ANSWER_CODING_MODE_ENABLED" not in default
-    pod = env_map(run_new_template({"models": {"reasoning": {"codingModeEnabled": False}}})[
-        "Deployment", "rag-agent"])
-    monkeypatch.setenv("ANSWER_CODING_MODE_ENABLED", pod["ANSWER_CODING_MODE_ENABLED"]["value"])
-    assert Settings(_env_file=None).answer_coding_mode_enabled is False
-
-
-def test_spl_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    from rosetta.config import Settings
-
-    default = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert "ANSWER_SPL_MODE_ENABLED" not in default
-    assert Settings(_env_file=None).answer_spl_mode_enabled is False
-    pod = env_map(run_new_template({"models": {"reasoning": {"splModeEnabled": True}}})[
-        "Deployment", "rag-agent"])
-    monkeypatch.setenv("ANSWER_SPL_MODE_ENABLED", pod["ANSWER_SPL_MODE_ENABLED"]["value"])
-    assert Settings(_env_file=None).answer_spl_mode_enabled is True
-
-
-def test_chat_images_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    """With Open WebUI off only the agent variable renders."""
-    from rosetta.config import Settings
-
-    default = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert "CHAT_IMAGES_ENABLED" not in default
-    assert Settings(_env_file=None).chat_images_enabled is False
-    rendered = run_new_template({"models": {"reasoning": {"chatImagesEnabled": True}}})
-    pod = env_map(rendered["Deployment", "rag-agent"])
-    assert not {key for key in rendered if key[1].startswith("rag-openwebui")}
-    monkeypatch.setenv("CHAT_IMAGES_ENABLED", pod["CHAT_IMAGES_ENABLED"]["value"])
-    assert Settings(_env_file=None).chat_images_enabled is True
-
-
-def test_research_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    """ADR-0013 D5: default off renders no variable (unset manifests are unchanged); true
-    crosses the chart into Settings and passes its startup refusal with the chart's own
-    request deadline. With Open WebUI off only the agent variable renders."""
-    from rosetta.config import Settings
-
-    default = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert "RESEARCH_MODE_ENABLED" not in default
-    assert Settings(_env_file=None).research_mode_enabled is False
-    rendered = run_new_template({"models": {"reasoning": {"researchModeEnabled": True}}})
-    pod = env_map(rendered["Deployment", "rag-agent"])
-    assert not {key for key in rendered if key[1].startswith("rag-openwebui")}
-    assert pod["RESEARCH_MODE_ENABLED"]["value"] == "true"
-    for name in ("RESEARCH_MODE_ENABLED", "REQUEST_DEADLINE_S", "EMBED_TIMEOUT_S", "RERANK_ENABLED"):
-        if name in pod:
-            monkeypatch.setenv(name, pod[name]["value"])
-    settings = Settings(_env_file=None)
-    assert settings.research_mode_enabled is True
-    assert settings.request_deadline_s == 270
-
-
-@pytest.mark.parametrize("field,environment,setting", [
-    ("answerSelectEnabled", "ANSWER_SELECT_ENABLED", "answer_select_enabled"),
-    ("answerExpandEnabled", "ANSWER_EXPAND_ENABLED", "answer_expand_enabled"),
-])
-def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_nothing(
-    monkeypatch, field, environment, setting
-):
-    from rosetta.config import Settings
-
-    default = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert environment not in default
-    assert getattr(Settings(_env_file=None), setting) is True
-    pod = env_map(run_new_template({"models": {"reasoning": {field: False}}})["Deployment", "rag-agent"])
-    monkeypatch.setenv(environment, pod[environment]["value"])
-    assert getattr(Settings(_env_file=None), setting) is False
-
-
-def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
-    from rosetta.config import Settings
-
-    default = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert not {"CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS", "CHAT_FOLLOWUP_ANCHOR_ENABLED",
-                "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "LLM_IMAGE_TOKEN_RESERVE",
-                "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS"} & set(default)
-    schema = json.loads((CHART / "values.schema.json").read_text())
-    reasoning = schema["properties"]["models"]["properties"]["reasoning"]["properties"]
-    # The retrieval depth inputs follow the same rule.
-    for field, setting in (("chatMaxPriorTurnChars", "chat_max_prior_turn_chars"),
-                           ("chatMaxTurns", "chat_max_turns"),
-                           ("answerHitLimit", "answer_hit_limit"),
-                           ("retrieveMaxChunksPerDoc", "retrieve_max_chunks_per_doc"),
-                           ("imageTokenReserve", "llm_image_token_reserve"),
-                           ("chatImageMaxBytes", "chat_image_max_bytes"),
-                           ("chatImageMaxCount", "chat_image_max_count"),
-                           ("chatImageMaxPixels", "chat_image_max_pixels")):
-        bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
-        assert (reasoning[field]["minimum"], reasoning[field]["maximum"]) == (bounds["Ge"].ge, bounds["Le"].le)
-
-
-def test_window_bounds_are_the_settings_bounds_everywhere():
-    """The window default is 262144 (it assumes a served window at least that large) and its
-    ceiling 1048576; the chart schema and the air-gap mapper accept exactly the Settings range."""
+def test_the_schema_takes_exactly_what_the_agents_settings_take():
     from scripts.airgap import model_config
 
-    from rosetta.config import Settings
-
-    field = Settings.model_fields["llm_max_model_len"]
-    bounds = {type(m).__name__: m for m in field.metadata}
-    assert (field.default, bounds["Ge"].ge, bounds["Le"].le) == (262144, 512, 1048576)
-    schema = json.loads((CHART / "values.schema.json").read_text())
-    window = schema["properties"]["models"]["properties"]["reasoning"]["properties"]["maxModelLen"]
-    assert (window["minimum"], window["maximum"]) == (512, 1048576)
-    assert model_config.REASONING_INTEGER_FIELDS["LLM_MAX_MODEL_LEN"] == ("maxModelLen", 512, 1048576)
-    # Unset renders no variable: the pod keeps the Settings default.
-    assert "LLM_MAX_MODEL_LEN" not in env_map(run_new_template({})["Deployment", "rag-agent"])
-
-
-def test_direct_chart_refuses_retired_condense_value(monkeypatch):
-    """models.reasoning.condenseEnabled is retired from the chart schema; followupAnchorEnabled
-    renders cleanly and defaults on in Settings."""
-    from rosetta.config import Settings
-
-    for flag in (True, False):
-        result = _helm_template_with_values(
-            set_path(base_values(), "models.reasoning.condenseEnabled", flag)
-        )
-        assert result.returncode != 0
-    for reasoning, want in (({}, True), ({"followupAnchorEnabled": True}, True), ({"followupAnchorEnabled": False}, False)):
-        pod = env_map(run_new_template({"models": {"reasoning": reasoning}})["Deployment", "rag-agent"])
-        assert "CHAT_CONDENSE_ENABLED" not in pod
-        monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
-        if "CHAT_FOLLOWUP_ANCHOR_ENABLED" in pod:
-            monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", pod["CHAT_FOLLOWUP_ANCHOR_ENABLED"]["value"])
-        assert Settings(_env_file=None).chat_followup_anchor_enabled is want
-
-
-def test_model_request_arguments_reach_the_pod_as_settings_accept_them():
-    """The chart's extraBody object arrives as the JSON text the application
-    validates, nested object intact; unset renders neither variable."""
-    from rosetta.config import Settings
-
-    default = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert not {"LLM_EXTRA_BODY", "LLM_EFFORT_TRANSPORT"} & set(default)
-    extra = {"top_k": 20, "stop": ["</done>", "a\"b"], "chat_template_kwargs": {
-        "enable_thinking": False, "nested": {"budget": 256, "ratio": 0.5, "none": None}}}
-    pod = env_map(run_new_template({"models": {"reasoning": {
-        "extraBody": extra, "effortTransport": "chat_template"}}})["Deployment", "rag-agent"])
-    settings = Settings(_env_file=None, llm_extra_body=pod["LLM_EXTRA_BODY"]["value"],
-                        llm_effort_transport=pod["LLM_EFFORT_TRANSPORT"]["value"])
-    args = settings.model_request_args()
-    assert args.extra_body == extra and args.effort_transport == "chat_template"
-    # A fixed template effort is accepted only when no effort is sent.
-    fixed = {"extraBody": {"chat_template_kwargs": {"reasoning_effort": "minimal"}}, "effortTransport": "none"}
-    pod = env_map(run_new_template({"models": {"reasoning": fixed}})["Deployment", "rag-agent"])
-    assert Settings(_env_file=None, llm_extra_body=pod["LLM_EXTRA_BODY"]["value"],
-                    llm_effort_transport="none").model_request_args().extra_body == fixed["extraBody"]
-
-
-@pytest.mark.parametrize("extra,transport", [
-    *[({key: 1}, None) for key in ("model", "messages", "stream", "stream_options", "max_tokens",
-                                   "max_completion_tokens", "temperature", "reasoning_effort")],
-    ({"chat_template_kwargs": "text"}, None),
-    ({"chat_template_kwargs": {"reasoning_effort": "low"}}, None),
-    ({"chat_template_kwargs": {"reasoning_effort": "low"}}, "top_level"),
-    ({"chat_template_kwargs": {"reasoning_effort": "low"}}, "chat_template"),
-    ("{}", None),
-    ({}, "template"),
-], ids=str)
-def test_direct_chart_refuses_model_request_arguments_the_application_refuses(extra, transport):
-    from pydantic import ValidationError
-
-    from rosetta.config import Settings
-
-    reasoning = {"extraBody": extra, **({"effortTransport": transport} if transport else {})}
-    result = _helm_template_with_values(set_path(base_values(), "models.reasoning", {
-        **base_values()["models"]["reasoning"], **reasoning}))
-    assert result.returncode != 0
-    # Helm names the refused key for a property-name rule, the field otherwise.
-    named = [*extra] if isinstance(extra, dict) and len(extra) == 1 and transport is None else []
-    assert any(f"'{name}'" in result.stderr for name in named) or (
-        "extraBody" in result.stderr or "effortTransport" in result.stderr)
-    if isinstance(extra, dict):
-        with pytest.raises(ValidationError):
-            Settings(_env_file=None, llm_extra_body=json.dumps(extra), llm_effort_transport=transport or "top_level")
-
-
-def test_token_count_source_reaches_the_pod_as_settings_accept_it():
-    """Unset renders nothing (the Settings default applies); each schema value round-trips
-    through Settings, and the schema enum is exactly the application's."""
-    from pydantic import ValidationError
-
+    from rosetta import model_args
     from rosetta.config import TOKEN_COUNT_SOURCES, Settings
 
-    assert "LLM_TOKEN_COUNT_SOURCE" not in env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert Settings(_env_file=None).llm_token_count_source == "auto"
-    schema = json.loads((CHART / "values.schema.json").read_text())
-    enum = schema["properties"]["models"]["properties"]["reasoning"]["properties"]["tokenCountSource"]["enum"]
-    assert tuple(enum) == TOKEN_COUNT_SOURCES
-    for source in TOKEN_COUNT_SOURCES:
-        pod = env_map(run_new_template({"models": {"reasoning": {"tokenCountSource": source}}})[
-            "Deployment", "rag-agent"])
-        value = pod["LLM_TOKEN_COUNT_SOURCE"]["value"]
-        assert value == source
-        assert Settings(_env_file=None, llm_token_count_source=value).llm_token_count_source == source
-    # What the schema refuses (test_direct_chart_refuses_invalid_values), Settings refuses too.
-    for bad in ("usage", "", "Tokenize"):
-        with pytest.raises(ValidationError):
-            Settings(_env_file=None, llm_token_count_source=bad)
-
-
-@pytest.mark.parametrize("path,bad", [
-    ("models.reasoning.maxModelLen", 511), ("models.reasoning.maxModelLen", "16384"),
-    ("models.reasoning.maxModelLen", 1048577),
-    ("models.reasoning.reservedOutputTokens", 127),
-    ("models.reasoning.thinkingReserveTokensComplex", 65537),
-    ("models.reasoning.reasoningEffortSimple", "unsupported"),
-    ("models.reasoning.reasoningEfforts", "low,maximal"),
-    ("models.reasoning.reasoningEfforts", "low, medium"),
-    ("models.reasoning.reasoningEfforts", ""),
-    ("models.reasoning.stream", "true"),
-    ("models.reasoning.chatMaxPriorTurnChars", 199), ("models.reasoning.chatMaxPriorTurnChars", 200001),
-    ("models.reasoning.chatMaxPriorTurnChars", "4000"),
-    ("models.reasoning.chatMaxTurns", 0), ("models.reasoning.chatMaxTurns", 201),
-    ("models.reasoning.answerHitLimit", 0), ("models.reasoning.answerHitLimit", 101),
-    ("models.reasoning.answerHitLimit", "16"),
-    ("models.reasoning.retrieveMaxChunksPerDoc", 0), ("models.reasoning.retrieveMaxChunksPerDoc", 101),
-    ("models.reasoning.imageTokenReserve", 255), ("models.reasoning.imageTokenReserve", 65537),
-    ("models.reasoning.imageTokenReserve", "6144"),
-    ("models.reasoning.answerSelectEnabled", "false"), ("models.reasoning.answerExpandEnabled", "true"),
-    ("models.reasoning.chatImageMaxBytes", 1023), ("models.reasoning.chatImageMaxBytes", 20971521),
-    ("models.reasoning.chatImageMaxCount", 0), ("models.reasoning.chatImageMaxCount", 9),
-    ("models.reasoning.chatImageMaxPixels", 4095), ("models.reasoning.chatImageMaxPixels", "4194304"),
-    ("models.reasoning.followupAnchorEnabled", "true"),
-    ("models.reasoning.tokenCountSource", "usage"), ("models.reasoning.tokenCountSource", ""),
-    ("models.reasoning.tokenCountSource", "Tokenize"),
-    ("requestDeadlineSeconds", -1), ("requestDeadlineSeconds", 3601),
-    ("requestDeadlineSeconds", "300"), ("requestDeadlineSeconds", 1.5),
-    ("requestMaxConcurrent", -1), ("requestMaxConcurrent", 1001), ("requestMaxConcurrent", "2"),
-    ("requestQueueMax", 1.5), ("requestQueueWaitSeconds", 301), ("requestQueueWaitSeconds", -1),
-    ("requestMaxBodyBytes", 1048575), ("requestMaxBodyBytes", 268435457), ("requestMaxBodyBytes", "25165824"),
-    ("requestMaxBodyBytes", 25165824.5), ("requestBodyBudgetBytes", 1048575), ("requestBodyBudgetBytes", 4294967297),
-    ("requestBodyBudgetBytes", "134217728"),
-], ids=lambda v: v if isinstance(v, str) else str(v))
-def test_direct_chart_refuses_invalid_values(path, bad):
-    result = _helm_template_with_values(set_path(base_values(), path, bad))
-    assert result.returncode != 0
-    assert path.rsplit(".", 1)[-1] in result.stderr
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_schema_refuses_the_retired_ui_value(enabled):
-    """ADR-0018: the chart value ui.enabled is retired. A values file that still sets it is
-    refused by the schema, whatever its value, and the default render's agent container
-    carries no UI_ENABLED."""
-    r = _helm_template_with_values(merge_values(base_values(), {"ui": {"enabled": enabled}}))
-    assert r.returncode != 0
-    assert "additional properties 'ui' not allowed" in r.stderr
-    new = run_new_template({})
-    agent = container_map(new["Deployment", "rag-agent"])["agent"]
-    assert "UI_ENABLED" not in {entry["name"] for entry in agent["env"]}
-    # The agent renders alone: no Route reaches it and no sidecar runs beside it.
-    assert ("Route", "rag-agent") not in new and ("ServiceAccount", "rag-agent") not in new
-    assert list(container_map(new["Deployment", "rag-agent"])) == ["agent"]
-
-
-def test_direct_peers_are_typed_and_ingest_only():
-    peers = " http://peer-0:6333,\n\thttp://peer-1:6333 "
-    values = base_values()
-    values["ingest"].update(enabled=True, corpusPVC="manuals", peerUrls=peers)
-    rendered = _helm_template_with_values(values)
-    assert rendered.returncode == 0, rendered.stderr
-    objects = {
-        (obj["kind"], obj["metadata"]["name"]): obj
-        for obj in yaml.safe_load_all(rendered.stdout) if obj
-    }
-    assert ingest_env_map(objects["Job", "ingest"])["QDRANT_PEER_URLS"]["value"] == peers
-    assert "QDRANT_PEER_URLS" not in env_map(objects["Deployment", "rag-agent"])
-    values["ingest"]["peerUrls"] = ["http://peer-0:6333"]
-    rejected = _helm_template_with_values(values)
-    assert rejected.returncode != 0
-    assert "peerUrls" in rejected.stderr
+    schema = json.loads((CHART / "values.schema.json").read_text())["properties"]
+    reasoning = schema["models"]["properties"]["reasoning"]["properties"]
+    rules = {**schema, **{f"models.reasoning.{key}": rule for key, rule in reasoning.items()}}
+    others = {"baseUrl", "model", "modelId", "otherModels", "levels", "extraBody"}
+    assert {path.rpartition(".")[2] for path in OPTIONAL_KEYS if "." in path} == set(reasoning) - others
+    for path, (variable, *_) in OPTIONAL_KEYS.items():
+        if rules[path]["type"] == "integer":
+            bounds = {type(rule).__name__: rule for rule in Settings.model_fields[variable.lower()].metadata}
+            assert (rules[path]["minimum"], rules[path]["maximum"]) == (bounds["Ge"].ge, bounds["Le"].le), path
+    for key, low, high in model_config.REASONING_INTEGER_FIELDS.values():
+        assert (low, high) == (reasoning[key]["minimum"], reasoning[key]["maximum"]), key
+    assert tuple(reasoning["tokenCountSource"]["enum"]) == TOKEN_COUNT_SOURCES
+    assert tuple(reasoning["effortTransport"]["enum"]) == model_args.EFFORT_TRANSPORTS
+    assert set(reasoning["extraBody"]["propertyNames"]["not"]["enum"]) == {
+        *model_args.PROTECTED_BODY_KEYS, *model_args.OWNED_BODY_KEYS}
 
 
 def _hardening_violations(pod_spec: dict) -> list[str]:
@@ -946,7 +545,11 @@ def test_networkpolicy_default_on_is_agent_only_ingress_only():
 def test_networkpolicy_metrics_admits_monitoring_by_label_or_uwm_name():
     """The collector scrape is the same-namespace rule; monitoring is admitted on
     the HTTP port by label or by UWM name, keyed on exposition, not the monitor."""
-    policy = run_new_template({"metrics": {"enabled": True}})[POLICY_KEY]
+    docs = run_new_template({"metrics": {"enabled": True}})
+    monitor = docs["ServiceMonitor", "rag-agent"]["spec"]
+    assert monitor["selector"] == {"matchLabels": {"app": "rag-agent"}}
+    assert monitor["endpoints"] == [{"port": "http", "path": "/metrics", "interval": "30s", "scrapeTimeout": "10s"}]
+    policy = docs[POLICY_KEY]
     assert policy["spec"]["ingress"] == [
         {"from": [{"podSelector": {}}],
          "ports": [{"protocol": "TCP", "port": 8080}]},
@@ -958,7 +561,6 @@ def test_networkpolicy_metrics_admits_monitoring_by_label_or_uwm_name():
     assert ("ServiceMonitor", "rag-agent") not in Scraped
     assert env_map(Scraped["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == "true"
     assert Scraped[POLICY_KEY]["spec"]["ingress"] == policy["spec"]["ingress"]
-    assert len(run_new_template({})[POLICY_KEY]["spec"]["ingress"]) == 1
 
 
 def test_networkpolicy_allowed_namespaces_reach_http_only():
@@ -1003,6 +605,10 @@ def test_networkpolicy_disabled_renders_nothing_and_leaves_the_rest_unchanged():
     off = run_new_template(_policy_values(metrics={'enabled': True}, networkPolicy={'enabled': False}))
     policies = {POLICY_KEY, QDRANT_POLICY_KEY}
     assert policies <= set(on) and not policies & set(off)
+    # OpenObserve's policy keeps its egress half.
+    backend = on["NetworkPolicy", "openobserve-egress-deny"]["spec"]
+    del backend["ingress"]
+    backend["policyTypes"].remove("Ingress")
     assert {k: v for k, v in on.items() if k not in policies} == off
 
 
@@ -1063,45 +669,6 @@ def test_the_isolation_lane_carries_the_charts_policies_and_the_vendored_labels(
     (qdrant,) = [d for d in yaml.safe_load_all(r.stdout) if d and d["kind"] == "StatefulSet"]
     assert (lane["Deployment", "qdrant"]["spec"]["template"]["metadata"]["labels"]
             == qdrant["spec"]["template"]["metadata"]["labels"])
-
-
-@pytest.mark.parametrize("mutate", [
-    {"networkPolicy": {"enabled": "false"}},
-    {"networkPolicy": {"allowedNamespaces": ["Bad_Name"]}},
-    {"networkPolicy": {"allowedNamespaces": ["mcp", "mcp"]}},
-    {"networkPolicy": {"allowedNamespaces": ["a" * 64]}},
-    {"networkPolicy": {"allowedNamespaces": [""]}},
-    {"networkPolicy": {"allowedNamespaces": "mcp"}},
-    {"networkPolicy": {"enabled": False, "allowedNamespaces": ["mcp"]}},
-    {"networkPolicy": {"extra": True}},
-])
-def test_networkpolicy_schema_refuses_invalid_selection(mutate):
-    values = base_values()
-    values["networkPolicy"].update(mutate["networkPolicy"])
-    r = _helm_template_with_values(values)
-    assert r.returncode != 0
-    assert "networkPolicy" in r.stderr
-
-
-@pytest.mark.parametrize(("mutate", "needle"), [
-    pytest.param({"enabled": True, "corpusPVC": "pvc", "generations": {"args": ["list"]}}, "exclusive",
-                 id="ingest-and-generations"),
-    pytest.param({"generations": {"args": ["list", "a b"]}}, "generations", id="whitespace-arg"),
-    pytest.param({"generations": {"args": ["list", "$(id)"]}}, "generations", id="shell-arg"),
-    pytest.param({"generations": {"args": "list"}}, "generations", id="not-a-list"),
-    pytest.param({"generations": {"args": ["list"], "extra": 1}}, "generations", id="extra-key"),
-    pytest.param({"generations": {"args": ["purge", "--progress", "/work/inventory.jsonl"]}},
-                 "must start with list, dispose-snapshots or dispose", id="another-word"),
-    pytest.param({"generations": {"args": ["--execute", "dispose"]}},
-                 "must start with list, dispose-snapshots or dispose", id="flag-first"),
-])
-def test_generations_mode_refuses_invalid_selection(mutate, needle):
-    """Job "generations" renders only alone and from checked args."""
-    values = base_values()
-    values["ingest"].update(mutate)
-    r = _helm_template_with_values(values)
-    assert r.returncode != 0
-    assert needle in r.stderr
 
 
 def test_generations_mode_renders_data_disposal_arguments_one_per_item():
@@ -1310,35 +877,6 @@ def test_the_collector_reads_the_purge_counts_only_where_both_are_deployed():
     assert not policy_allows(off[FEEDBACK_POLICY], "ns", here, 8080, collector)
 
 
-@pytest.mark.parametrize("mutate", [
-    {"feedback": {"enabled": "true", "secretName": "s"}},
-    {"feedback": {"enabled": True, "secretName": ""}},
-    {"feedback": {"enabled": True, "secretName": "Bad_Name"}},
-    {"feedback": {"enabled": True, "secretName": "s", "storageSize": "ten"}},
-    {"feedback": {"enabled": True, "secretName": "s", "storageSize": "0Gi"}},
-    {"feedback": {"enabled": True, "secretName": "s", "retentionDays": 0}},
-    {"feedback": {"enabled": True, "secretName": "s", "retentionDays": 3651}},
-    {"feedback": {"enabled": True, "secretName": "s", "retentionDays": "180"}},
-    {"feedback": {"enabled": True, "secretName": "s", "extra": 1}},
-])
-def test_feedback_schema_refuses_invalid_selection(mutate):
-    values = base_values()
-    values.update(mutate)
-    r = _helm_template_with_values(values)
-    assert r.returncode != 0 and "feedback" in r.stderr
-
-
-def test_feedback_requires_the_networkpolicy_and_a_secret():
-    values = base_values()
-    values["feedback"] = {"enabled": True, "secretName": "s"}
-    values["networkPolicy"] = {"enabled": False, "allowedNamespaces": []}
-    r = _helm_template_with_values(values)
-    assert r.returncode != 0 and "requires networkPolicy.enabled=true" in r.stderr
-    # Not enabled: the policy switch stays independent.
-    values["feedback"] = {"enabled": False}
-    assert _helm_template_with_values(values).returncode == 0
-
-
 # ------------------------------------------- Open WebUI front end
 
 OWUI_KEYS = {
@@ -1466,24 +1004,6 @@ def test_openwebui_is_on_by_default_and_the_bare_render_fails_closed_with_a_fixe
     )
     assert expected in r.stderr
     assert "rag-openwebui" not in r.stdout
-
-
-@pytest.mark.parametrize("key", OWUI_FAIL_CLOSED_KEYS)
-def test_openwebui_fail_closed_names_exactly_the_one_missing_input(owui_chart, key):
-    values = _bare_default_values()
-    values.update(json.loads(json.dumps(OWUI_ON)))
-    section, _, rest = key.partition(".")
-    node = values[section]
-    path = rest.split(".")
-    for part in path[:-1]:
-        node = node[part]
-    node[path[-1]] = [] if path[-1] == "cidrs" else ""
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0
-    assert f"inputs are missing: {key}. Set them, or opt out with --set openwebui.enabled=false" in r.stderr
-    # Values (host, client id, CA) never reach the diagnostic.
-    for leaked in ("docs.apps.example.internal", "docs-frontend", "FAKE-CA-BUNDLE"):
-        assert leaked not in r.stderr
 
 
 def test_openwebui_opt_out_is_byte_identical_to_a_chart_without_the_component(tmp_path):
@@ -1800,44 +1320,14 @@ def test_openwebui_idp_ca_bundle_is_optional_and_adds_only_its_trust(owui_chart)
         assert "ca-trust" not in json.dumps(container), name
 
 
-IDP_CA_REFUSAL = ("openwebui.oidc.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- "
-                  "blocks, no key or other text); the value is not shown")
 SECRET_KEY_BODY = "TUlJRXZRSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0NCS2N3Z2dTakFnRUFBb0lCQVFDN0tFWV9TRUNSRVQ="
-
-
-@pytest.mark.parametrize("bad", [
-    "  \n", "not a certificate",
-    "-----BEGIN CERTIFICATE-----\n%%%\n-----END CERTIFICATE-----\n",
-    IDP_CA_PEM + "trailing junk\n",
-    f"-----BEGIN PRIVATE KEY-----\n{SECRET_KEY_BODY}\n-----END PRIVATE KEY-----\n",
-    IDP_CA_PEM + f"-----BEGIN RSA PRIVATE KEY-----\n{SECRET_KEY_BODY}\n-----END RSA PRIVATE KEY-----\n",
-])
-def test_openwebui_idp_ca_bundle_refuses_blank_or_garbage_without_echoing_it(owui_chart, bad):
-    """Fixed text only: a schema pattern would make Helm print the rejected value (a
-    pasted private key). A PEM-shaped corrupt body passes the chart (no X.509
-    parse); the ca-trust init step refuses it and the pod is not Ready."""
-    values = _owui_values()
-    values["openwebui"]["oidc"]["caBundle"] = bad
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0 and IDP_CA_REFUSAL in r.stderr
-    assert "rag-openwebui" not in r.stdout
-    for leaked in (SECRET_KEY_BODY, "PRIVATE KEY", "junk", "not a certificate", "SURQLUNB", "%%%"):
-        assert leaked not in r.stderr, leaked
-
-
-def test_openwebui_idp_ca_bundle_schema_checks_the_type_only():
-    """The schema keeps a type check (a string cannot be echoed by it) and no
-    pattern, so the content check is the template's fixed-text refusal."""
-    schema = json.loads((CHART / "values.schema.json").read_text(encoding="utf-8"))
-    ca = schema["properties"]["openwebui"]["properties"]["oidc"]["properties"]["caBundle"]
-    assert ca["type"] == "string" and "pattern" not in ca
 
 
 def test_openwebui_claim_is_kept_rwo_on_the_block_class(owui_chart):
     docs = _owui(owui_chart, {"storage": {"className": "fast-block"},
                               "openwebui": {**OWUI_ON["openwebui"], "storageSize": "25Gi"}})
     pvc = docs["PersistentVolumeClaim", "rag-openwebui-data"]
-    assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    assert pvc["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
     assert pvc["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "fast-block",
                            "resources": {"requests": {"storage": "25Gi"}}}
     values = _owui_values()
@@ -2024,14 +1514,6 @@ def test_openwebui_ratings_ship_the_repository_action_and_the_reference_switch(o
     # agent's feedback store only (ADR-0005).
     assert env["ENABLE_MESSAGE_RATING"]["value"] == "false"
     assert set(env) == OWUI_ENV_NAMES | {"RAG_ANSWER_REFERENCE", "WEBUI_BANNERS"}
-
-
-def test_openwebui_ratings_require_the_feedback_store():
-    values = _owui_values({"ratings": {"enabled": True}})
-    r = _helm_template_with_values(values)
-    assert r.returncode != 0
-    assert ("openwebui.ratings.enabled=true requires feedback.enabled=true: Open WebUI ratings "
-            "are stored only by the agent's feedback store (ADR-0005)") in r.stderr
 
 
 # Open WebUI v0.13.4 folder ids are str(uuid.uuid4()) (models/folders.py).
@@ -2510,19 +1992,6 @@ def test_the_model_key_switch_renders_tls_encryption_and_the_agents_department_m
     assert [p["port"] for p in egress[0]["ports"]] == [8080, 8443]
 
 
-@pytest.mark.parametrize("extra,message", [
-    ({"tunables": {"agent": _DEPARTMENTS}}, "DEPARTMENT_KEY_GROUPS needs groupStatement.secretName"),
-    ({**_STATEMENT, "tunables": {"agent": {"DEPARTMENT_KEY_GROUPS": "A=a"}}},
-     "DEPARTMENT_KEY_GROUPS needs CALLER_MODEL_KEYS_ENABLED=true"),
-], ids=["unsigned-groups", "switch-off"])
-def test_a_model_key_setting_that_could_serve_nobody_is_refused_at_render(owui_chart, extra, message):
-    values = base_values()
-    values.update(json.loads(json.dumps(OWUI_ON)))
-    values.update(extra)
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0 and message in r.stderr
-
-
 def test_openwebui_retention_defaults_to_30_days_and_cannot_be_unset(owui_chart):
     """A 30-day window, enforced by the purge
     sidecar. Omitting it keeps 30; an explicit null fails the render."""
@@ -2567,16 +2036,6 @@ def test_openwebui_chat_sharing_and_temporary_chats_are_site_values_off_by_defau
     assert {k: env[k]["value"] for k in expected} == expected
 
 
-def test_openwebui_refuses_to_enable_without_the_repository_docs_pipe(tmp_path):
-    import shutil
-    chart = tmp_path / "chart"
-    shutil.copytree(CHART, chart)
-    (chart / "files" / "openwebui" / "docs_pipe.py").unlink(missing_ok=True)
-    values = _owui_values()
-    r = _helm_template_with_values(values, chart=chart)
-    assert r.returncode != 0 and "docs Pipe (#1072)" in r.stderr
-
-
 def test_openwebui_default_model_is_the_medium_level(owui_chart):
     """DEFAULT_MODELS names the docs Pipe's medium entry as Open WebUI v0.13.4 ids it
     (`<Function id>.<entry id>`), so a renamed entry cannot leave the default pointing at a
@@ -2607,235 +2066,22 @@ def test_openwebui_chart_ships_the_one_copy_of_the_pipe_and_action_the_installer
         assert pipe["metadata"]["annotations"][f"rosetta/{annotation}"] == hashlib.sha256(shipped).hexdigest()
 
 
-@pytest.mark.parametrize("patch,needle", [
-    ({"enabled": "true"}, "openwebui"),
-    ({"secretName": ""}, "openwebui"),
-    ({"secretName": "Bad_Name"}, "openwebui"),
-    ({"host": ""}, "openwebui"),
-    ({"host": "https://docs.example"}, "openwebui"),
-    ({"retentionDays": 0}, "openwebui"),
-    ({"retentionDays": 3651}, "openwebui"),
-    ({"retentionDays": "30"}, "openwebui"),
-    ({"storageSize": "lots"}, "openwebui"),
-    ({"oidc": {"providerUrl": "http://idp.example/.well-known/openid-configuration",
-               "clientId": "c", "allowedRoles": "r", "adminRoles": "a"}}, "openwebui"),
-    ({"oidc": {"providerUrl": "https://idp.example/realms/x", "clientId": "c",
-               "allowedRoles": "r", "adminRoles": "a"}}, "openwebui"),
-    ({"oidc": {"providerUrl": "https://idp.example/.well-known/openid-configuration",
-               "clientId": "", "allowedRoles": "r", "adminRoles": "a"}}, "openwebui"),
-    ({"oidc": {"providerUrl": "https://idp.example/.well-known/openid-configuration",
-               "clientId": "c", "allowedRoles": "r", "adminRoles": ""}}, "openwebui"),
-    ({"idpEgress": {"cidrs": [], "port": 443}}, "openwebui"),
-    ({"idpEgress": {"cidrs": ["0.0.0.0/33"], "port": 443}}, "openwebui"),
-    ({"idpEgress": {"cidrs": ["idp.example"], "port": 443}}, "openwebui"),
-    ({"idpEgress": {"cidrs": ["10.0.0.0/8"], "port": 0}}, "openwebui"),
-    ({"replicas": 2}, "openwebui"),
-    ({"extra": 1}, "openwebui"),
-    ({"chats": {"share": "yes"}}, "openwebui"),
-    ({"chats": {"temporaryEnforced": 1}}, "openwebui"),
-    # Sign-in-free share links are not a site choice (ADR-0007 R3): no value exists for them.
-    ({"chats": {"openSharing": True}}, "openwebui"),
-])
-def test_openwebui_schema_refuses_invalid_selection(owui_chart, patch, needle):
-    r = _helm_template_with_values(_owui_values(patch), chart=owui_chart)
-    assert r.returncode != 0 and needle in r.stderr
-
-
-def test_openwebui_requires_the_namespace_service_ca(owui_chart):
-    values = _owui_values()
-    values["route"] = {"timeoutSeconds": 300, "destinationCA": "  "}
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0 and "destinationCA" in r.stderr
-
-
-def test_default_chart_carries_medium_effort_matching_settings():
-    from rosetta.config import Settings
-
-    pod = env_map(run_new_template({})["Deployment", "rag-agent"])
-    settings = Settings(_env_file=None)
-    assert pod["LLM_REASONING_EFFORT_SIMPLE"]["value"] == settings.llm_reasoning_effort_simple == "medium"
-    assert pod["LLM_REASONING_EFFORT_COMPLEX"]["value"] == settings.llm_reasoning_effort_complex == "medium"
-    # An operator override still wins over the chart default.
-    override = env_map(run_new_template(
-        {"models": {"reasoning": {"reasoningEffortComplex": "xhigh"}}})["Deployment", "rag-agent"])
-    assert override["LLM_REASONING_EFFORT_COMPLEX"]["value"] == "xhigh"
-    assert override["LLM_REASONING_EFFORT_SIMPLE"]["value"] == "medium"
-
-
-def test_chart_ships_request_deadline_270_and_reaches_settings(monkeypatch):
-    """Chart value -> rendered env -> Settings; the Settings default stays 0."""
-    from rosetta.config import Settings
-
-    pod = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert pod["REQUEST_DEADLINE_S"]["value"] == "270"
-    monkeypatch.setenv("REQUEST_DEADLINE_S", pod["REQUEST_DEADLINE_S"]["value"])
-    assert Settings(_env_file=None).request_deadline_s == 270.0
-    monkeypatch.delenv("REQUEST_DEADLINE_S")
-    assert Settings(_env_file=None).request_deadline_s == 0.0
-    # Explicit zero is retained (deadline off).
-    off = env_map(run_new_template({"requestDeadlineSeconds": 0})["Deployment", "rag-agent"])
-    assert off["REQUEST_DEADLINE_S"]["value"] == "0"
-
-
-def test_chart_request_deadline_stays_strictly_below_the_route_timeout():
-    values = yaml.safe_load((CHART / "values.yaml").read_text())
-    # Strict: a deadline equal to the route timeout races the route cut.
-    assert 0 < values["requestDeadlineSeconds"] < values["route"]["timeoutSeconds"]
-
-
 def test_mode_deadline_ceiling_stays_within_the_chart_route_timeout():
     """The mode's operation deadline (ADR-0017 D6) has no chart value; its ceiling in code is
     exclusive and may not pass the shipped route timeout, so every accepted value is strictly
-    below the route cut, like the request deadline above."""
+    below the route cut, like the request deadline."""
     from pydantic import ValidationError
 
     from rosetta.config import TOOL_RESEARCH_DEADLINE_CEILING_S, Settings
 
     values = yaml.safe_load((CHART / "values.yaml").read_text())
     route_timeout = values["route"]["timeoutSeconds"]
+    # Strict: a deadline equal to the route timeout races the route cut.
+    assert 0 < values["requestDeadlineSeconds"] < route_timeout
     assert route_timeout >= TOOL_RESEARCH_DEADLINE_CEILING_S
     with pytest.raises(ValidationError):
         Settings(_env_file=None, tool_research_deadline_s=float(route_timeout))
     assert Settings(_env_file=None, tool_research_deadline_s=route_timeout - 0.5)
-    pod = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert "TOOL_RESEARCH_DEADLINE_S" not in pod
-
-
-def _mode_deadline(seconds: float, route: int, paced: bool) -> dict:
-    return {"route": {"timeoutSeconds": route}, "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": seconds}},
-            "toolResearch": {"splunk": {"pacedCheck": paced}}}
-
-
-def test_the_paced_check_lifts_the_mode_deadline_to_the_route_timeout():
-    """ADR-0017 D6 as decided 2026-12-10: with toolResearch.splunk.pacedCheck the mode's own
-    deadline may pass 299 s up to the second below route.timeoutSeconds, and the agent gets the
-    paced-check record beside it; without it the schema's 299 s maximum stands."""
-    pod = env_map(run_new_template(_mode_deadline(599.5, 600, True))["Deployment", "rag-agent"])
-    assert (pod["TOOL_RESEARCH_DEADLINE_S"]["value"], pod["TOOL_RESEARCH_SPLUNK_PACED_CHECK"]["value"]) == (
-        "599.5", "true")
-    unpaced = _helm_template_with_values(merge_values(base_values(), _mode_deadline(300, 600, False)))
-    assert unpaced.returncode != 0
-    assert ("tunables.agent.TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without "
-            "toolResearch.splunk.pacedCheck=true") in unpaced.stderr
-    assert "allOf" not in unpaced.stderr
-    at_route = _helm_template_with_values(merge_values(base_values(), _mode_deadline(600, 600, True)))
-    assert at_route.returncode != 0
-    assert ("the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must "
-            "be below route.timeoutSeconds while toolResearch.splunk.pacedCheck=true") in at_route.stderr
-
-
-def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
-    """The default render carries 4/4/30 into Settings; the library defaults stay 0 (off)."""
-    from rosetta.config import Settings
-
-    names = ("REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")
-    pod = env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert [pod[n]["value"] for n in names] == ["4", "4", "30"]
-    for n in names:
-        monkeypatch.setenv(n, pod[n]["value"])
-    shipped = Settings(_env_file=None)
-    assert (shipped.request_max_concurrent, shipped.request_queue_max, shipped.request_queue_wait_s) == (4, 4, 30.0)
-    for n in names:
-        monkeypatch.delenv(n)
-    bare = Settings(_env_file=None)
-    assert (bare.request_max_concurrent, bare.request_queue_max) == (0, 0)
-
-
-def test_chart_admission_overrides_propagate_and_zero_is_retained():
-    chosen = env_map(run_new_template(
-        {"requestMaxConcurrent": 8, "requestQueueMax": 3, "requestQueueWaitSeconds": 2.5},
-    )["Deployment", "rag-agent"])
-    assert chosen["REQUEST_MAX_CONCURRENT"]["value"] == "8"
-    assert chosen["REQUEST_QUEUE_MAX"]["value"] == "3"
-    assert chosen["REQUEST_QUEUE_WAIT_S"]["value"] == "2.5"
-    off = env_map(run_new_template(
-        {"requestMaxConcurrent": 0, "requestQueueMax": 0, "requestQueueWaitSeconds": 0},
-    )["Deployment", "rag-agent"])
-    assert [off[n]["value"] for n in ("REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")] == ["0"] * 3
-
-
-def test_direct_chart_refuses_zero_queue_wait_while_admission_is_on():
-    values = base_values()
-    values["requestMaxConcurrent"] = 4
-    values["requestQueueWaitSeconds"] = 0
-    result = _helm_template_with_values(values)
-    assert result.returncode != 0
-    assert "requestQueueWaitSeconds" in result.stderr
-
-
-def test_direct_chart_requires_queue_wait_when_override_omits_it_while_admission_is_on():
-    """A null override drops the key (Helm deletes it from the merge), so the
-    schema itself must require it whenever requestMaxConcurrent > 0."""
-    values = base_values()
-    values["requestMaxConcurrent"] = 4
-    values["requestQueueWaitSeconds"] = None
-    result = _helm_template_with_values(values)
-    assert result.returncode != 0
-    assert "requestQueueWaitSeconds" in result.stderr
-    values["requestMaxConcurrent"] = 0
-    off = _helm_template_with_values(values)
-    assert off.returncode == 0, off.stderr
-
-
-def test_chart_body_bounds_render_exact_integers_and_reach_settings(monkeypatch):
-    """The cap and budget render as plain integers (a values-file integer is a
-    float64 in Helm; scientific notation would not parse as a Settings int), by
-    default and at the upper bounds, and Settings reads them back exactly."""
-    from rosetta.config import Settings
-
-    names = ("REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES")
-    for extra, expected in (({}, ("25165824", "134217728")),
-                            ({"requestMaxBodyBytes": 268435456, "requestBodyBudgetBytes": 4294967296},
-                             ("268435456", "4294967296")),
-                            ({"requestMaxBodyBytes": 1048576, "requestBodyBudgetBytes": 1048576},
-                             ("1048576", "1048576"))):
-        pod = env_map(run_new_template(extra)["Deployment", "rag-agent"])
-        assert tuple(pod[n]["value"] for n in names) == expected
-        for n in names:
-            monkeypatch.setenv(n, pod[n]["value"])
-        settings = Settings(_env_file=None)
-        assert (settings.request_max_body_bytes, settings.request_body_budget_bytes) == tuple(map(int, expected))
-
-
-def test_body_bounds_are_the_settings_bounds():
-    from rosetta.config import Settings
-
-    schema = json.loads((CHART / "values.schema.json").read_text())["properties"]
-    for field, setting, lo, hi in (("requestMaxBodyBytes", "request_max_body_bytes", 1048576, 268435456),
-                                   ("requestBodyBudgetBytes", "request_body_budget_bytes", 1048576, 4294967296)):
-        bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
-        assert (schema[field]["minimum"], schema[field]["maximum"]) == (lo, hi) == (bounds["Ge"].ge, bounds["Le"].le)
-
-
-def test_direct_chart_refuses_body_budget_below_cap_without_echo():
-    """Budget >= cap. The schema cannot compare two values, so the render fails
-    with a fixed message naming the keys, never the values."""
-    values = base_values()
-    values["requestMaxBodyBytes"] = 268435456
-    values["requestBodyBudgetBytes"] = 268435455
-    result = _helm_template_with_values(values)
-    assert result.returncode != 0
-    assert "requestBodyBudgetBytes must be at least requestMaxBodyBytes" in result.stderr
-    assert "268435455" not in result.stderr and "268435456" not in result.stderr
-    # Raising the cap above the shipped budget alone is refused too.
-    values.pop("requestBodyBudgetBytes")
-    alone = _helm_template_with_values(values)
-    assert alone.returncode != 0
-    assert "requestBodyBudgetBytes must be at least requestMaxBodyBytes" in alone.stderr
-    values["requestBodyBudgetBytes"] = 268435456
-    equal = _helm_template_with_values(values)
-    assert equal.returncode == 0, equal.stderr
-
-
-@pytest.mark.parametrize("field", ["requestMaxBodyBytes", "requestBodyBudgetBytes"])
-def test_direct_chart_requires_body_bounds_when_override_nulls_them(field):
-    """A null override drops the key; without the schema requirement the
-    pod would fall back to a Settings default the budget >= cap check never saw."""
-    values = base_values()
-    values[field] = None
-    result = _helm_template_with_values(values)
-    assert result.returncode != 0
-    assert field in result.stderr
 
 
 # OpenObserve is the only trace backend (ADR-0006). Tags in base_values; the
@@ -2942,10 +2188,12 @@ def test_openobserve_backend_contract():
 
 
 def test_openobserve_egress_policy_denies_all():
-    spec = run_new_template({})["NetworkPolicy", "openobserve-egress-deny"]["spec"]
+    policy = run_new_template({})["NetworkPolicy", "openobserve-egress-deny"]
+    spec = policy["spec"]
     assert spec["podSelector"] == {"matchLabels": {"app": "openobserve"}}
-    assert spec["policyTypes"] == ["Egress"]
-    assert "egress" not in spec and "ingress" not in spec
+    assert spec["policyTypes"] == ["Egress", "Ingress"] and "egress" not in spec
+    assert policy_allows(policy, "ns", {}, 5080, {"app": "ingest"})
+    assert not policy_allows(policy, "other", {}, 5080, {"app": "ingest"})
 
 
 def test_external_endpoint_is_the_generic_otlp_escape_hatch():
@@ -2967,39 +2215,6 @@ def test_tracing_off_renders_no_backend_and_needs_no_openobserve_values():
     docs = run_new_template({"tracing": {"enabled": False}, **METRICS_ON})
     assert not [k for k in docs if "openobserve" in k[1] or "otelcol" in k[1]]
     assert env_map(docs["Deployment", "rag-agent"])["OTEL_EXPORTER_OTLP_ENDPOINT"].get("value") in (None, "")
-
-
-def _values_with(**patch):
-    values = base_values()
-    values["metrics"] = {"enabled": True}
-    for path, val in patch.items():
-        node = values
-        *parents, leaf = path.split(".")
-        for p in parents:
-            node = node.setdefault(p, {})
-        if val is None:
-            node.pop(leaf, None)
-        else:
-            node[leaf] = val
-    return values
-
-
-@pytest.mark.parametrize(("patch", "needle"), [
-    ({"images.openobserve.tag": ""}, "tag"),
-    ({"images.otelcol.tag": ""}, "tag"),
-    ({"openobserve.credentialsSecretName": ""}, "credentialsSecretName is required"),
-    ({"metrics.enabled": False, "metrics.collector": {"enabled": True}},
-     "metrics.collector.enabled=true requires"),
-    ({"tracing.endpoint": "http://collector.platform:4318", "metrics.collector": {"enabled": True}},
-     "metrics.collector.enabled=true requires"),
-    ({"metrics.enabled": False, "metrics.serviceMonitor": {"enabled": True}},
-     "metrics.serviceMonitor.enabled=true requires metrics.enabled=true"),
-], ids=["openobserve-tag", "otelcol-tag", "missing-credentials-secret", "collector-needs-metrics",
-        "collector-needs-bundled-backend", "monitor-needs-metrics"])
-def test_openobserve_and_collector_fail_closed(patch, needle):
-    result = _helm_template_with_values(_values_with(**patch))
-    assert result.returncode != 0
-    assert needle in result.stderr
 
 
 def test_collector_contract():
@@ -3076,28 +2291,6 @@ def test_collector_egress_allows_only_openobserve_agent_and_dns():
     assert all("ipBlock" not in peer and peer for r in rules for peer in r["to"])
 
 
-@pytest.mark.parametrize("path,bad", [
-    (("idpEgress", "port"), None), (("idpEgress", "port"), ""), (("idpEgress", "port"), " "),
-    (("idpEgress", "port"), 0), (("idpEgress", "port"), "443"),
-    (("oidc", "groupClaim"), None), (("oidc", "groupClaim"), ""), (("oidc", "groupClaim"), " "),
-    (("oidc", "rolesClaim"), None), (("oidc", "rolesClaim"), ""), (("oidc", "rolesClaim"), " "),
-    (("oidc", "emailClaim"), None), (("oidc", "emailClaim"), ""), (("oidc", "emailClaim"), " "),
-    (("oidc", "usernameClaim"), None), (("oidc", "usernameClaim"), ""),
-    (("oidc", "scopes"), None), (("oidc", "scopes"), ""), (("oidc", "scopes"), " "),
-    (("oidc", "scopes"), "email profile"), (("oidc", "scopes"), "openid,email"),
-    (("oidc", "scopes"), "openid  email"), (("oidc", "scopes"), "openidx email"),
-])
-def test_openwebui_refuses_null_empty_or_blank_port_and_claims(owui_chart, path, bad):
-    """A null IdP port would render an egress rule open to every TCP port, and
-    an empty claim a half-configured sign-in; both must refuse, not render."""
-    values = _bare_default_values()
-    values.update(json.loads(json.dumps(OWUI_ON)))
-    values["openwebui"][path[0]][path[1]] = bad
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0, r.stdout[:200]
-    assert "rag-openwebui" not in r.stdout
-
-
 def test_openwebui_adfs_scopes_and_identity_claims_reach_the_pod(owui_chart):
     """AD FS (docs/deploy.md): custom claims reach the ID token only with
     allatclaims, and the e-mail is usually upn. Scopes and the e-mail and
@@ -3110,25 +2303,6 @@ def test_openwebui_adfs_scopes_and_identity_claims_reach_the_pod(owui_chart):
         "OAUTH_SCOPES": "openid profile email allatclaims", "OAUTH_EMAIL_CLAIM": "upn",
         "OAUTH_USERNAME_CLAIM": "unique_name"}
     assert set(env) == OWUI_ENV_NAMES
-
-
-ROLE_BASELINE_REFUSAL = (
-    "openwebui.oidc.allowedRoles and adminRoles must not contain * or the baseline role signed-in")
-
-
-@pytest.mark.parametrize("key,bad", [
-    ("allowedRoles", "*"), ("allowedRoles", "staff,*"), ("allowedRoles", "signed-in"),
-    ("allowedRoles", "staff,signed-in"), ("adminRoles", "signed-in"), ("adminRoles", "docs-admins,*"),
-])
-def test_openwebui_refuses_role_lists_that_would_admit_every_signed_in_user(owui_chart, key, bad):
-    """AD FS issues the baseline role signed-in to every user so IdP revocation works
-    (docs/deploy.md); a role list containing it, or *, would admit everyone the IdP
-    authenticates and make removal from the role groups revoke nothing."""
-    values = _owui_values()
-    values["openwebui"]["oidc"][key] = bad
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0 and ROLE_BASELINE_REFUSAL in r.stderr
-    assert "rag-openwebui" not in r.stdout
 
 
 def test_openwebui_keeps_the_raw_id_token_out_of_browser_cookies(owui_chart):
@@ -3154,18 +2328,6 @@ def test_openwebui_group_roles_render_domain_qualified_names_verbatim(owui_chart
         "OAUTH_ALLOWED_ROLES": "CORP\\docs-users,CORP\\docs-readers",
         "OAUTH_ADMIN_ROLES": "CORP\\docs-admins",
         "OAUTH_ROLES_CLAIM": "groups", "OAUTH_GROUP_CLAIM": "groups"}
-
-
-@pytest.mark.parametrize("key,bad", [("allowedRoles", "CORP\\docs-users,*"), ("adminRoles", "*")])
-def test_openwebui_group_roles_still_refuse_the_wildcard(owui_chart, key, bad):
-    """Open WebUI treats an allowed role of exactly * as every user; a group
-    literally named * cannot be configured either, in group-roles mode too."""
-    values = base_values()
-    values.update(json.loads(json.dumps(OWUI_ON)))
-    values["openwebui"]["oidc"].update({"groupClaim": "groups", "rolesClaim": "groups", key: bad})
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0 and ROLE_BASELINE_REFUSAL in r.stderr
-
 
 
 # --- Team-tool gateways: the Splunk gateway (ADR-0015) and its Open WebUI
@@ -3200,6 +2362,10 @@ def _splunk_config(mode: str = "bearer", **backend) -> str:
         cfg["auth"] = {
             "issuer": "https://idp.example.test/adfs", "audience": "urn:team-tools:splunk",
             "jwks_url": "https://idp.example.test/adfs/keys", "allowed_groups": ["team-example"],
+        }
+        cfg["token_exchange"] = {
+            "token_endpoint": "https://idp.example.test/token", "client_id": "c", "audience": "urn:team-tools:splunk",
+            "client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET",
         }
     return json.dumps(cfg, indent=2)
 
@@ -3364,22 +2530,6 @@ def test_the_team_model_reads_open_webuis_own_key_even_with_a_shared_key(owui_ch
     assert agent["LLM_API_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": "api-key"}
 
 
-@pytest.mark.parametrize(("shared", "own"), [
-    ("api-key", "api-key"),
-    ("", "llm-api-key"),
-    ("", "embed-api-key"),
-    ("", "rerank-api-key"),
-    ("", "context-llm-api-key"),
-])
-def test_the_team_model_key_cannot_name_the_shared_or_another_legs_key(owui_chart, shared, own):
-    values = _splunk_values(gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": shared})
-    values["teamTools"]["model"]["apiKeySecretKey"] = own
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0
-    assert ("teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared "
-            "gateway.apiKeySecretKey or another model leg's key") in r.stderr
-
-
 def test_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
     docs = _splunk(owui_chart, mode="oidc")
     owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
@@ -3419,42 +2569,6 @@ def test_splunk_gateway_policies_admit_open_webui_only_and_reach_splunk_only(owu
     assert ("NetworkPolicy", "rag-splunk-gateway") in off
 
 
-SPLUNK_REQUIRED = [
-    ("teamTools.splunk.secretName", lambda v: v["teamTools"]["splunk"].update(secretName="")),
-    ("teamTools.splunk.config", lambda v: v["teamTools"]["splunk"].update(config="")),
-    ("teamTools.splunk.caBundle", lambda v: v["teamTools"]["splunk"].update(caBundle="")),
-    ("teamTools.splunk.splunkEgress.cidrs", lambda v: v["teamTools"]["splunk"]["splunkEgress"].update(cidrs=[])),
-    ("teamTools.model.egress.cidrs", lambda v: v["teamTools"]["model"]["egress"].update(cidrs=[])),
-    # The schema requires both reasoning fields or neither, so both go together.
-    ("models.reasoning.baseUrl, models.reasoning.model",
-     lambda v: v["models"]["reasoning"].update(baseUrl="", model="")),
-    ("gateway.apiKeySecretName", lambda v: v["gateway"].update(apiKeySecretName="")),
-]
-
-
-@pytest.mark.parametrize("key,mutate", SPLUNK_REQUIRED, ids=[k for k, _ in SPLUNK_REQUIRED])
-def test_splunk_gateway_refuses_missing_inputs_naming_the_key(owui_chart, key, mutate):
-    values = _splunk_values()
-    mutate(values)
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0
-    assert f"required inputs are missing: {key}. Set them, or leave the gateway off" in r.stderr
-    for leaked in ("U1BMVU5LLVRFU1QtQ0E", "splunk.example.test", "app_test", "litellm.example.invalid"):
-        assert leaked not in r.stderr
-
-
-@pytest.mark.parametrize("path,key", [
-    ("teamTools.splunk.splunkEgress.port", "teamTools.splunk.splunkEgress.port"),
-    ("teamTools.model.egress.port", "teamTools.model.egress.port"),
-    ("teamTools.model.apiKeySecretKey", "teamTools.model.apiKeySecretKey"),
-])
-def test_splunk_gateway_refuses_null_ports_and_key_names(owui_chart, path, key):
-    """A null port would open the egress rule to every TCP port."""
-    r = _splunk_render(owui_chart, set_path(_splunk_values(), path, None))
-    assert r.returncode != 0
-    assert "Team-tool settings must not be empty or null" in r.stderr and key in r.stderr
-
-
 def test_splunk_gateway_dns_egress_reaches_cluster_dns_only(owui_chart):
     gw = _splunk(owui_chart)["NetworkPolicy", "rag-splunk-gateway"]
     for ns in ("openshift-dns", "kube-system"):
@@ -3486,75 +2600,12 @@ def test_open_webui_trusts_the_site_ca_bundle_to_reach_litellm(owui_chart):
     assert r.returncode != 0 and "put the IdP CA into it and leave openwebui.oidc.caBundle unset" in r.stderr
 
 
-def test_splunk_gateway_oidc_needs_the_idp_egress(owui_chart):
-    values = _splunk_values("oidc")
-    values["teamTools"]["splunk"]["idpEgress"]["cidrs"] = []
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0 and "missing: teamTools.splunk.idpEgress.cidrs" in r.stderr
-
-
-def test_splunk_gateway_needs_open_webui(owui_chart):
-    values = _splunk_values()
-    values["openwebui"] = {"enabled": False}
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0
-    assert "teamTools.splunk.enabled=true requires openwebui.enabled=true" in r.stderr
-
-
-SPLUNK_REFUSED = [
-    ("not-json", {"config": "{not json"}, "teamTools.splunk.config must be one JSON object"),
-    ("a-list", {"config": "[]"}, "teamTools.splunk.config must be one JSON object"),
-    ("other-gateway", {"config": _splunk_config().replace('"splunk"', '"gitlab"', 1)}, "key gateway must be"),
-    ("ca-elsewhere", {"config": _splunk_config(ca_file="/etc/pki/site-ca/ca.pem")}, "backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt"),
-    ("ca-not-pem", {"caBundle": "-----BEGIN PRIVATE KEY-----\nU1BMVU5L\n-----END PRIVATE KEY-----\n"}, "caBundle must hold only PEM certificates"),
-]
-
-
-@pytest.mark.parametrize("patch,want", [(p, w) for _, p, w in SPLUNK_REFUSED], ids=[i for i, _, _ in SPLUNK_REFUSED])
-def test_splunk_gateway_refuses_inputs_that_do_not_fit_the_render(owui_chart, patch, want):
-    r = _splunk_render(owui_chart, _splunk_values(splunk=patch))
-    assert r.returncode != 0 and want in r.stderr
-    assert "U1BMVU5L" not in r.stderr and "app_test" not in r.stderr
-
-
 def test_the_shipped_example_configuration_fits_the_chart(owui_chart):
     """deploy/gateways/splunk-gateway.example.json (also loaded in test_gateway_splunk.py)
     passes the chart's checks unchanged and reaches the ConfigMap byte for byte."""
     text = (REPO / "deploy" / "gateways" / "splunk-gateway.example.json").read_text(encoding="utf-8")
     docs = _splunk(owui_chart, "oidc", {"config": text})
     assert docs["ConfigMap", "rag-splunk-gateway"]["data"]["config.json"] == text
-
-
-def test_splunk_gateway_oidc_config_needs_auth_and_the_fixed_exchange_variable(owui_chart):
-    r = _splunk_render(owui_chart, _splunk_values("oidc", {"config": _splunk_config("bearer")}))
-    assert r.returncode != 0 and "key auth is required in oidc mode" in r.stderr
-    cfg = json.loads(_splunk_config("oidc"))
-    cfg["token_exchange"] = {"token_endpoint": "https://idp.example.test/token", "client_id": "c",
-                             "client_secret_env": "OTHER_ENV", "audience": "urn:team-tools:splunk"}
-    r = _splunk_render(owui_chart, _splunk_values("oidc", {"config": json.dumps(cfg)}))
-    assert r.returncode != 0 and "client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET" in r.stderr
-    cfg["token_exchange"]["client_secret_env"] = "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"
-    assert _splunk_render(owui_chart, _splunk_values("oidc", {"config": json.dumps(cfg)})).returncode == 0
-
-
-@pytest.mark.parametrize("path,bad", [
-    ("teamTools.splunk.authMode", "basic"),
-    ("teamTools.groupId", "0b6f3c1e-1d2a-4c5b-9e8f-112233445566"),  # retired
-    ("teamTools.splunk.splunkEgress.port", 0),
-    ("teamTools.splunk.splunkEgress.cidrs", ["splunk.example.test"]),
-    ("teamTools.splunk.secretName", "Bad_Name"),
-    ("teamTools.splunk.approvedRoles", ["docs-admins", "docs-owners"]),  # retired
-    ("tunables.agent.SPLUNK_TOOL_GROUPS", ["docs-admins", "docs-owners"]),
-    ("tunables.agent.SPLUNK_TOOL_GROUPS", "docs-admins,docs-owners "),
-    ("tunables.agent.SPLUNK_TOOL_GROUPS", "docs-admins,,docs-owners"),
-])
-def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
-    values = set_path(_splunk_values(), path, bad)
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0
-    parent, _, leaf = path.rpartition(".")
-    assert f"at '/{path.replace('.', '/')}" in r.stderr or (
-        f"at '/{parent.replace('.', '/')}': additional properties '{leaf}' not allowed" in r.stderr), r.stderr
 
 
 # --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk, each
@@ -3583,6 +2634,10 @@ def _gitlab_config(mode: str = "bearer", **backend) -> str:
         cfg["auth"] = {
             "issuer": "https://idp.example.test/adfs", "audience": "urn:team-tools:gitlab",
             "jwks_url": "https://idp.example.test/adfs/keys", "allowed_groups": ["team-example"],
+        }
+        cfg["token_exchange"] = {
+            "token_endpoint": "https://idp.example.test/token", "client_id": "c", "audience": "urn:team-tools:gitlab",
+            "client_secret_env": "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET",
         }
     return json.dumps(cfg, indent=2)
 
@@ -3810,97 +2865,6 @@ def test_gitlab_gateway_policies_admit_open_webui_only_and_reach_gitlab_only(owu
     assert ("NetworkPolicy", "rag-gitlab-gateway") in off
 
 
-GITLAB_REQUIRED = [
-    ("teamTools.gitlab.secretName", lambda v: v["teamTools"]["gitlab"].update(secretName="")),
-    ("teamTools.gitlab.config", lambda v: v["teamTools"]["gitlab"].update(config="")),
-    ("teamTools.gitlab.caBundle", lambda v: v["teamTools"]["gitlab"].update(caBundle="")),
-    ("teamTools.gitlab.gitlabEgress.cidrs", lambda v: v["teamTools"]["gitlab"]["gitlabEgress"].update(cidrs=[])),
-    ("teamTools.model.egress.cidrs", lambda v: v["teamTools"]["model"]["egress"].update(cidrs=[])),
-    ("models.reasoning.baseUrl, models.reasoning.model",
-     lambda v: v["models"]["reasoning"].update(baseUrl="", model="")),
-    ("gateway.apiKeySecretName", lambda v: v["gateway"].update(apiKeySecretName="")),
-]
-
-
-@pytest.mark.parametrize("key,mutate", GITLAB_REQUIRED, ids=[k for k, _ in GITLAB_REQUIRED])
-def test_gitlab_gateway_refuses_missing_inputs_naming_the_key(owui_chart, key, mutate):
-    values = _gitlab_values()
-    mutate(values)
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0
-    assert (f"teamTools.gitlab.enabled=true but required inputs are missing: {key}. Set them, or leave the "
-            "gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env).") in r.stderr
-    for leaked in ("R0lUTEFCLVRFU1QtQ0E", "gitlab.example.test", "team-example", "litellm.example.invalid"):
-        assert leaked not in r.stderr
-
-
-@pytest.mark.parametrize("path", [
-    "teamTools.gitlab.gitlabEgress.port", "teamTools.model.egress.port", "teamTools.model.apiKeySecretKey"])
-def test_gitlab_gateway_refuses_null_ports_and_key_names(owui_chart, path):
-    r = _splunk_render(owui_chart, set_path(_gitlab_values(), path, None))
-    assert r.returncode != 0
-    assert "Team-tool settings must not be empty or null" in r.stderr and path in r.stderr
-
-
-def test_gitlab_gateway_needs_open_webui_and_the_idp_egress_in_oidc_mode(owui_chart):
-    values = _gitlab_values()
-    values["openwebui"] = {"enabled": False}
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0
-    assert "teamTools.gitlab.enabled=true requires openwebui.enabled=true" in r.stderr
-    values = _gitlab_values("oidc")
-    values["teamTools"]["gitlab"]["idpEgress"]["cidrs"] = []
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0 and "missing: teamTools.gitlab.idpEgress.cidrs" in r.stderr
-
-
-def test_gitlab_team_model_key_and_ca_rules_hold_without_splunk(owui_chart):
-    """The Team model rules (ADR-0010 TD3; one trust file for Open WebUI) apply to GitLab alone."""
-    values = _gitlab_values(gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": "api-key"})
-    values["teamTools"]["model"]["apiKeySecretKey"] = "api-key"
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0 and "must name Open WebUI's own LiteLLM key (ADR-0010 TD3)" in r.stderr
-    values = _gitlab_values()
-    values["gateway"]["caConfigMapName"] = "site-ca"
-    values["openwebui"]["oidc"] = {**values["openwebui"]["oidc"], "caBundle": FAKE_CA}
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0
-    assert "teamTools.gitlab.enabled=true with gateway.caConfigMapName" in r.stderr
-
-
-GITLAB_REFUSED = [
-    ("not-json", {"config": "{not json"}, "teamTools.gitlab.config must be one JSON object"),
-    ("other-gateway", {"config": _gitlab_config().replace('"gitlab"', '"splunk"', 1)},
-     'teamTools.gitlab.config: key gateway must be "gitlab"'),
-    ("ca-elsewhere", {"config": _gitlab_config(ca_file="/etc/pki/site-ca/ca.pem")},
-     "backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"),
-    ("ca-unset", {"config": json.dumps({"gateway": "gitlab", "backend": {"base_url": "https://gitlab.example.test"}})},
-     "backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"),
-    ("ca-not-pem", {"caBundle": "-----BEGIN PRIVATE KEY-----\nR0lUTEFC\n-----END PRIVATE KEY-----\n"},
-     "teamTools.gitlab.caBundle must hold only PEM certificates"),
-]
-
-
-@pytest.mark.parametrize("patch,want", [(p, w) for _, p, w in GITLAB_REFUSED], ids=[i for i, _, _ in GITLAB_REFUSED])
-def test_gitlab_gateway_refuses_inputs_that_do_not_fit_the_render(owui_chart, patch, want):
-    r = _splunk_render(owui_chart, _gitlab_values(gitlab=patch))
-    assert r.returncode != 0 and want in r.stderr
-    assert "R0lUTEFC" not in r.stderr and "team-example" not in r.stderr
-
-
-def test_gitlab_gateway_oidc_config_needs_auth_and_the_fixed_exchange_variable(owui_chart):
-    r = _splunk_render(owui_chart, _gitlab_values("oidc", {"config": _gitlab_config("bearer")}))
-    assert r.returncode != 0 and "teamTools.gitlab.config: key auth is required in oidc mode" in r.stderr
-    cfg = json.loads(_gitlab_config("oidc"))
-    cfg["token_exchange"] = {"token_endpoint": "https://idp.example.test/token", "client_id": "c",
-                             "client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET",
-                             "audience": "urn:team-tools:gitlab"}
-    r = _splunk_render(owui_chart, _gitlab_values("oidc", {"config": json.dumps(cfg)}))
-    assert r.returncode != 0 and "client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" in r.stderr
-    cfg["token_exchange"]["client_secret_env"] = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
-    assert _splunk_render(owui_chart, _gitlab_values("oidc", {"config": json.dumps(cfg)})).returncode == 0
-
-
 def test_the_shipped_gitlab_example_configuration_fits_the_chart(owui_chart):
     """deploy/gateways/gitlab-gateway.example.json (also loaded in test_gateway_gitlab.py)
     passes the chart's checks unchanged and reaches the ConfigMap byte for byte."""
@@ -3909,27 +2873,12 @@ def test_the_shipped_gitlab_example_configuration_fits_the_chart(owui_chart):
     assert docs["ConfigMap", "rag-gitlab-gateway"]["data"]["config.json"] == text
 
 
-@pytest.mark.parametrize("path,bad", [
-    ("teamTools.gitlab.authMode", "basic"),
-    ("teamTools.gitlab.gitlabEgress.port", 0),
-    ("teamTools.gitlab.gitlabEgress.cidrs", ["gitlab.example.test"]),
-    ("teamTools.gitlab.secretName", "Bad_Name"),
-    ("teamTools.gitlab.tokenScopes", ["api"]),
-    ("teamTools.gitlab.approvedRoles", ["staff", "docs-admins", "docs-owners"]),  # retired
-])
-def test_gitlab_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
-    r = _splunk_render(owui_chart, set_path(_gitlab_values(), path, bad))
-    assert r.returncode != 0
-
-
 # --- z/OS dataset-read pilot (ADR-0012): default off ---
 
 # A docs Pipe stand-in that carries the audit-tag marker (the string literal
 # "RAG_ZOS_AUDIT_TAG"): the chart refuses reads unless its shipped Pipe does
 # (ADR-0012 D3(d)).
 ZOS_PIPE = 'class Pipe:\n    pass\n\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
-ZOS_PIPE_REFUSAL = ("zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag "
-                    "(ADR-0012 D3(d)), so reads would be unattributed")
 
 
 @pytest.fixture(scope="module")
@@ -3967,12 +2916,6 @@ def _zos_values(zos: dict | None = None, ftp: dict | None = None, **top) -> dict
 
 def _zos(chart, zos=None, ftp=None, **top):
     return run_new_template(_zos_values(zos, ftp, **top), chart=chart)
-
-
-def _zos_fail(chart, zos=None, ftp=None, **top):
-    r = _helm_template_with_values(merge_values(base_values(), _zos_values(zos, ftp, **top)), chart=chart)
-    assert r.returncode != 0, "render was accepted"
-    return r.stderr
 
 
 def test_zos_reads_off_by_default_change_nothing(zos_chart):
@@ -4129,6 +3072,7 @@ def test_zos_session_cap_renders_only_when_set_and_reaches_the_bridge(zos_chart,
 
 def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, monkeypatch):
     from rosetta.mcp import __main__ as bridge_main
+    from rosetta.mcp.name_forms import render
 
     default = env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
     assert not {"MCP_FTP_DATASET_FORM", "MCP_FTP_MEMBER_FORM"} & set(default)
@@ -4141,7 +3085,7 @@ def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, mon
     monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
     config = bridge_main._config_from_env()
     assert (config.dataset_form, config.member_form) == ("//'{dsn}'", "'{dsn}'({member})")
-    assert config.wire_name("USER.JCL", "JOBCARD") == "'USER.JCL'(JOBCARD)"
+    assert render(config.member_form, "USER.JCL", "JOBCARD") == "'USER.JCL'(JOBCARD)"
     env = env_map(_zos(zos_chart, ftp={"datasetForm": "auto", "memberForm": "auto"})["Deployment", "rag-mcp-ftp"],
                   "bridge")
     assert (env["MCP_FTP_DATASET_FORM"]["value"], env["MCP_FTP_MEMBER_FORM"]["value"]) == ("auto", "auto")
@@ -4296,87 +3240,12 @@ def test_zos_reads_turn_on_the_docs_pipe_audit_tag_with_its_key_reference(zos_ch
     assert not [n for n in off if n.startswith("RAG_ZOS_")]
 
 
-@pytest.mark.parametrize("audit,want", [
-    ({}, ("zosRead.enabled=true refused without zosRead.auditKey.secretName: the docs Pipe tags every agent call "
-          "with a keyed audit tag (ADR-0012 D3(d)) and answers nothing without its key")),
-    ({"secretName": "zos-read"}, ("zosRead.auditKey.secretName must not be zosRead.secretName: the Open WebUI pod "
-                                  "must not reference the Secret that holds the z/OS ID")),
-    ({"secretName": "zos-audit", "key": ""}, "zosRead.auditKey.key must not be empty"),
-], ids=["no-audit-secret", "audit-secret-is-the-zos-secret", "empty-key"])
-def test_zos_reads_refuse_a_missing_or_shared_audit_key_reference(zos_chart, audit, want):
-    assert want in _zos_fail(zos_chart, {"auditKey": audit})
-
-
 def test_zos_reads_without_open_webui_need_no_audit_key():
     """No Open WebUI, no docs Pipe: nothing to tag and no key to reference."""
     values = _zos_values({"auditKey": {}, "dryRun": True})
     values["openwebui"] = {"enabled": False}
     docs = run_new_template(values)
     assert set(docs) >= ZOS_OBJECTS and ("Deployment", "rag-openwebui") not in docs
-
-
-def test_zos_reads_need_the_shipped_pipe_to_carry_the_audit_tag(owui_chart, zos_chart):
-    """ADR-0012 D3(d): RAG_ZOS_AUDIT_* do nothing unless the Pipe the
-    chart mounts has the audit-tag code; without its marker the render refuses, with
-    it the same values render."""
-    assert ZOS_PIPE_REFUSAL in _zos_fail(owui_chart)  # a Pipe without the marker
-    assert set(_zos(zos_chart)) >= ZOS_OBJECTS  # the same values, a Pipe with it
-    # The chart as shipped: refused exactly while its Pipe lacks the marker.
-    shipped = (CHART / "files" / "openwebui" / "docs_pipe.py").read_text(encoding="utf-8")
-    r = _helm_template_with_values(merge_values(base_values(), _zos_values()), chart=CHART)
-    if '"RAG_ZOS_AUDIT_TAG"' in shipped:
-        assert r.returncode == 0, r.stderr
-    else:
-        assert r.returncode != 0 and ZOS_PIPE_REFUSAL in r.stderr
-
-
-def test_zos_reads_without_open_webui_are_dry_run_only():
-    """Without Open WebUI there is no role list and no audit
-    tag, so only a dry run is accepted."""
-    values = _zos_values({"auditKey": {}})
-    values["openwebui"] = {"enabled": False}
-    r = _helm_template_with_values(merge_values(base_values(), values))
-    assert r.returncode != 0
-    assert ("zosRead.enabled=true with openwebui.enabled=false is accepted only with zosRead.dryRun=true"
-            in r.stderr)
-
-
-ZOS_TOKEN_SHARED = "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName"
-
-
-@pytest.mark.parametrize("token,want", [
-    ({}, "zosRead.enabled=true refused without zosRead.bridgeToken.secretName"),
-    ({"secretName": "zos-read"}, ZOS_TOKEN_SHARED),
-    ({"secretName": "zos-audit"}, ZOS_TOKEN_SHARED),
-], ids=["no-token-secret", "token-in-the-zos-id-secret", "token-in-the-audit-secret"])
-def test_zos_reads_need_the_bearer_in_its_own_secret(zos_chart, token, want):
-    assert want in _zos_fail(zos_chart, {"bridgeToken": token})
-
-
-ZOS_PIPE_MISSING = ("zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only "
-                    "for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
-                    "pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)")
-ZOS_PIPE_SHARED = ("zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName "
-                   "and zosRead.auditKey.secretName: the Pipe secret has its own Secret, rotation and readers")
-
-
-@pytest.mark.parametrize("pipe,want", [
-    ({}, ZOS_PIPE_MISSING),
-    ({"secretName": ""}, ZOS_PIPE_MISSING),
-    ({"secretName": "zos-read"}, ZOS_PIPE_SHARED),
-    ({"secretName": "zos-bridge"}, ZOS_PIPE_SHARED),
-    ({"secretName": "zos-audit"}, ZOS_PIPE_SHARED),
-], ids=["no-pipe-secret", "empty-pipe-secret", "pipe-in-the-zos-id-secret", "pipe-in-the-bearer-secret",
-        "pipe-in-the-audit-secret"])
-def test_zos_reads_need_the_pipe_secret_in_its_own_secret(zos_chart, pipe, want):
-    """Refused always, with Open WebUI on, and also with it off in a dry
-    run (the agent still plans reads only for callers holding the secret)."""
-    assert want in _zos_fail(zos_chart, {"pipeSecret": pipe})
-    if pipe.get("secretName") != "zos-audit":  # without Open WebUI no audit Secret is set
-        no_owui = _zos_values({"auditKey": {}, "dryRun": True, "pipeSecret": pipe})
-        no_owui["openwebui"] = {"enabled": False}
-        r = _helm_template_with_values(merge_values(base_values(), no_owui))
-        assert r.returncode != 0 and want in r.stderr
 
 
 def test_zos_reads_without_open_webui_reference_the_pipe_secret_on_the_agent_only():
@@ -4484,109 +3353,6 @@ def test_zos_reads_without_open_webui_need_no_groups():
     assert set(docs) >= ZOS_OBJECTS
 
 
-@pytest.mark.parametrize("top,want", [
-    # The console Route is retired (ADR-0018): the schema refuses it before guard (c).
-    ({"route": {"enabled": True}}, "at '/route': additional properties 'enabled' not allowed"),
-    ({"networkPolicy": {"enabled": False}},
-     ("zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): z/OS reads are limited "
-     "to signed-in team members (ADR-0012 D3 guard (c))")),
-    ({"networkPolicy": {"enabled": True, "allowedNamespaces": ["tools"]}},
-     ("zosRead.enabled=true refused with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): "
-     "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))")),
-], ids=["agent-route", "network-policy-off", "extra-namespaces"])
-def test_zos_reads_refuse_readers_outside_signed_in_team_members(zos_chart, top, want):
-    assert want in _zos_fail(zos_chart, **top)
-
-
-ZOS_REFUSED = [
-    ("no-secret", {"secretName": ""}, {}, "required inputs are missing: zosRead.secretName."),
-    ("no-allowlist", {"datasetAllowlist": []}, {}, "required inputs are missing: zosRead.datasetAllowlist."),
-    ("no-host-ip-ports", {}, {"host": "", "hostIp": "", "passivePorts": {"first": 0, "last": 0}},
-     "required inputs are missing: zosRead.ftp.host, zosRead.ftp.hostIp, zosRead.ftp.passivePorts."),
-    ("mode-unset", {}, {"transportMode": ""},
-     "zosRead.ftp.transportMode must be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)"),
-    ("plain-not-accepted", {}, {"plainAccepted": False},
-     ("zosRead.ftp.transportMode=plain requires zosRead.ftp.plainAccepted=true: the site security owner's written "
-     "acceptance of plain FTP (ADR-0012 D5)")),
-    ("ftps-no-ca", {}, {"transportMode": "ftps"}, "required inputs are missing: zosRead.ftp.caBundle."),
-    ("ftps-ca-not-pem", {}, {"transportMode": "ftps", "caBundle": "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"},
-     "zosRead.ftp.caBundle must hold only PEM certificates"),
-    ("passive-reversed", {}, {"passivePorts": {"first": 50100, "last": 50000}},
-     "zosRead.ftp.passivePorts.first must not be above zosRead.ftp.passivePorts.last"),
-    ("ip-host-differs", {}, {"host": "192.0.2.45"},
-     "zosRead.ftp.host is an IPv4 address that differs from zosRead.ftp.hostIp: the bridge reaches one z/OS host"),
-    ("uss-read", {"enabledTools": ["dataset_read", "uss_read"]}, {}, "at '/zosRead/enabledTools/1'"),
-    ("no-tools", {"enabledTools": []}, {}, "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)"),
-    ("jes-without-prefix", {"enabledTools": ["dataset_read", "job_status"]}, {},
-     ("zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both "
-     "empty: the bridge would deny every job")),
-    ("listing-without-library", {"enabledTools": ["dataset_read", "member_list"]}, {},
-     "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing"),
-    *[(f"security-product-and-{name}", {"datasetAllowlist": [], "securityProductDecides": [kind], name: ["TEAM"]}, {},
-       ("zosRead.securityProductDecides names a kind (datasets, jobs) that has a list: either the security product "
-        "alone decides, or a list narrows what it permits"))
-      for kind, name in (("datasets", "datasetAllowlist"), ("datasets", "libraryAllowlist"),
-                         ("jobs", "jesJobnamePrefixes"), ("jobs", "jesOwnerPrefixes"))],
-    # The word opens its own kind only.
-    ("security-product-for-jobs-alone", {"datasetAllowlist": [], "securityProductDecides": ["jobs"]}, {},
-     "required inputs are missing: zosRead.datasetAllowlist."),
-    ("security-product-for-datasets-alone", {"datasetAllowlist": [], "securityProductDecides": ["datasets"],
-                                             "enabledTools": ["dataset_read", "job_status"]}, {},
-     "zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both empty"),
-    ("attributes-not-bool", {"datasetAttributes": "true"}, {}, "at '/zosRead/datasetAttributes'"),
-    ("member-form-joined", {}, {"memberForm": "'{dsn}{member}'"}, "at '/zosRead/ftp/memberForm'"),
-    ("dataset-form-auto-upper", {}, {"datasetForm": "AUTO"}, "at '/zosRead/ftp/datasetForm'"),
-    ("session-cap-above-range", {}, {"maxSessions": 33}, "at '/zosRead/ftp/maxSessions'"),
-]
-
-
-@pytest.mark.parametrize("zos,ftp,want", [(z, f, w) for _, z, f, w in ZOS_REFUSED], ids=[i for i, _, _, _ in ZOS_REFUSED])
-def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp, want):
-    err = _zos_fail(zos_chart, zos, ftp)
-    assert want in err
-    assert "AAAA" not in err
-
-
-@pytest.mark.parametrize("path,bad", [
-    ("zosRead.datasetAllowlist", ["sys1.parmlib"]),
-    ("zosRead.datasetAllowlist", ["SYS1.*"]),
-    ("zosRead.datasetAllowlist", ["SYS1.GDG(-1)"]),
-    ("zosRead.datasetAllowlist", ["'SYS1.PARMLIB'"]),
-    ("zosRead.datasetAllowlist", ["SYS1.PARMLIB,SYS1.PROCLIB"]),
-    ("zosRead.libraryAllowlist", ["SYS1.PARMLIB(IEASYS00)"]),  # a member: the one pattern difference
-    ("zosRead.libraryAllowlist", "SYS1.PARMLIB"),  # not a list
-    ("zosRead.enabledTools", ["write_dataset"]),
-    ("zosRead.jesJobnamePrefixes", ["PAY*"]),
-    ("zosRead.ftp.hostIp", "192.0.2.0/24"),
-    ("zosRead.ftp.hostIp", "zos.example.invalid"),
-    ("zosRead.ftp.transportMode", "auto"),
-    ("zosRead.ftp.port", 0),
-    ("zosRead.ftp.host", "ftp://192.0.2.44"),
-    ("zosRead.secretName", "Bad_Name"),
-    ("zosRead.approvedRoles", ["staff", "docs-admins", "docs-owners"]),  # retired
-    ("zosRead.securityProductDecides", ["libraries"]),
-    ("zosRead.mock", "/fixtures"),
-    ("zosRead.auditKey.secretName", "Bad_Name"),
-    ("zosRead.bridgeToken.secretName", "Bad_Name"),
-    ("zosRead.pipeSecret.secretName", "Bad_Name"),
-    ("zosRead.auditKey.key", "bad key"),
-    ("zosRead.nodeNames", ["worker_a!"]),
-    ("zosRead.nodeNames", ["a" * 64]),
-    ("zosRead.nodeNames", "worker-a"),  # not a list
-])
-def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
-    values = set_path(_zos_values(), path, bad)
-    r = _helm_template_with_values(merge_values(base_values(), values), chart=zos_chart)
-    assert r.returncode != 0
-    # The schema names the offending path (a chart without zosRead would refuse
-    # the whole block instead, so this cannot pass for the wrong reason).
-    parent, _, leaf = path.rpartition(".")
-    unknown = leaf in ("mock", "approvedRoles")
-    where = f"at '/{path.replace('.', '/')}" if not unknown else f"at '/{parent.replace('.', '/')}'"
-    assert where in r.stderr, r.stderr
-    assert not unknown or f"'{leaf}'" in r.stderr
-
-
 # --- Who may use a live source: the *_TOOL_GROUPS tunables (docs/deploy.md#tool-groups) ---
 
 SOURCE_SWITCHES = {"zos": "zosRead.enabled", "splunk": "teamTools.splunk.enabled", "gitlab": "teamTools.gitlab.enabled"}
@@ -4604,50 +3370,6 @@ def _source_values(source: str, mode: str = "bearer", *, groups: str | None = "s
     if admins is not None:
         values["openwebui"]["oidc"]["adminRoles"] = admins
     return values
-
-
-@pytest.mark.parametrize(("source", "mode"), [
-    ("zos", "bearer"), ("splunk", "bearer"), ("splunk", "oidc"), ("gitlab", "bearer"), ("gitlab", "oidc")])
-def test_a_live_source_without_its_own_groups_key_is_refused(zos_chart, source, mode):
-    """Nobody by default, whatever the gateway's auth mode, and another source's key does not count."""
-    stderr = _tools_fail(zos_chart, _source_values(source, mode, groups=None))
-    key = TOOL_GROUP_KEYS[source]
-    assert (f"{SOURCE_SWITCHES[source]}=true refused without tunables.agent.{key}: a live source is permitted only to "
-            f"the Open WebUI groups the operator names, and to nobody by default. Set {key} in airgap.env, or turn "
-            "the source off (docs/deploy.md#tool-groups)") in stderr
-
-
-@pytest.mark.parametrize(("source", "groups", "admins"), [
-    ("zos", "zq-leads", "zq-leads,zq-it"),
-    ("splunk", "zq-leads", "zq-it,zq-leads"),
-    ("gitlab", "ZQ-LEADS", "zq-leads"),
-    ("zos", "zq-leads", "zq-lead"),
-    ("splunk", "zq-lead", "zq-leads"),
-], ids=["second-role", "first-role", "another-case", "prefix-of-a-group", "group-is-a-prefix"])
-def test_a_live_source_is_refused_while_an_admin_role_is_outside_its_groups(zos_chart, source, groups, admins):
-    """An Open WebUI admin can install code in that pod, so every admin role is one of the groups by
-    its exact name. No role or group name is shown."""
-    stderr = _tools_fail(zos_chart, _source_values(source, groups=groups, admins=admins))
-    assert (f"{SOURCE_SWITCHES[source]}=true refused: every role in openwebui.oidc.adminRoles must be listed in "
-            f"tunables.agent.{TOOL_GROUP_KEYS[source]}, because an Open WebUI admin can install code in that pod") in stderr
-    assert "zq-" not in stderr.lower()
-
-
-@pytest.mark.parametrize("source", SOURCE_SWITCHES)
-def test_a_live_source_without_the_signed_group_statement_is_refused(zos_chart, source):
-    values = _source_values(source)
-    values["groupStatement"] = {"secretName": ""}
-    assert (f"{SOURCE_SWITCHES[source]}=true refused without groupStatement.secretName: the agent permits a live "
-            "source by the signed statement of the user's groups") in _tools_fail(zos_chart, values)
-
-
-@pytest.mark.parametrize("source", ["splunk", "gitlab"])
-def test_an_oidc_gateway_admits_no_group_outside_its_sources_groups(owui_chart, source):
-    """In oidc mode the gateway admits a user by its own auth.allowed_groups (team-example here)."""
-    stderr = _tools_fail(owui_chart, _source_values(source, "oidc"))
-    assert (f"teamTools.{source}.config: auth.allowed_groups must name only groups of "
-            f"tunables.agent.{TOOL_GROUP_KEYS[source]}") in stderr
-    assert "team-example" not in stderr
 
 
 # Open WebUI v0.13.4's share surface: the link view, a share made, updated or read, the grants of
@@ -4684,16 +3406,11 @@ def test_the_proxy_refuses_every_share_path_while_a_live_source_is_on_for_some(z
                 assert _proxy_admits(remote, path, some) is _proxy_admits(remote, path, plain), (remote, path)
 
 
-@pytest.mark.parametrize("value", ["share", "shareWithAllUsers"])
-def test_chat_sharing_is_refused_only_while_a_live_source_is_on_for_some(owui_chart, value):
-    some = _source_values("splunk", groups="docs-admins,docs-owners")
-    everyone = _source_values("splunk")
-    for values in (some, everyone):
-        values["openwebui"]["chats"] = {value: True}
-    assert ("openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused while a live source (z/OS, Splunk "
-            "or GitLab) is on for only some of the people who may sign in") in _tools_fail(owui_chart, some)
-    env = env_map(run_new_template(everyone, chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
-    assert env[OWUI_CHAT_ENV[value]]["value"] == "true"
+def test_chats_may_be_shared_while_a_live_source_is_on_for_everyone(owui_chart):
+    values = _source_values("splunk")
+    values["openwebui"]["chats"] = {"share": True, "shareWithAllUsers": True}
+    env = env_map(run_new_template(values, chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
+    assert [env[OWUI_CHAT_ENV[value]]["value"] for value in ("share", "shareWithAllUsers")] == ["true", "true"]
 
 
 # --- With and without a Team model: teamTools.model.egress.cidrs (ADR-0010) ---
@@ -4707,7 +3424,7 @@ def _agent_only_values(source: str, tools: tuple[str, ...], **gateway) -> dict:
 
 
 @pytest.mark.parametrize(("source", "tool"), [
-    ("splunk", "splunk_search"), ("gitlab", "read_file"), ("gitlab", "read_job_log")])
+    ("splunk", "splunk_search"), ("gitlab", "read_file"), ("gitlab", "list_repository_tree")])
 def test_a_gateway_without_a_team_model_has_the_agent_as_its_one_caller(owui_chart, source, tool):
     """Open WebUI renders exactly as with no gateway (no tool server, model connection, key, egress
     or grant script), and the gateway admits agent pods only."""
@@ -4719,17 +3436,6 @@ def test_a_gateway_without_a_team_model_has_the_agent_as_its_one_caller(owui_cha
     policy = docs["NetworkPolicy", f"rag-{source}-gateway"]
     assert policy_allows(policy, "ns", {}, 8080, {"app": "rag-agent"})
     assert not policy_allows(policy, "ns", {}, 8080, {"app": "rag-openwebui"})
-
-
-@pytest.mark.parametrize(("source", "other_tool"), [("splunk", "read_file"), ("gitlab", "splunk_search")])
-def test_a_gateway_nobody_calls_is_refused_beside_one_the_agent_calls(owui_chart, source, other_tool):
-    """Without a Team model each gateway needs a tool of its own: the other gateway's is not one."""
-    values = _splunk_tool_values(tools=(other_tool,))
-    values["teamTools"]["gitlab"] = _gitlab_values()["teamTools"]["gitlab"]
-    values["toolResearch"]["gitlab"] = {"secretName": "rag-tools-gitlab"}
-    values["teamTools"]["model"]["egress"]["cidrs"] = []
-    assert (f"teamTools.{source}.enabled=true but required inputs are missing: teamTools.model.egress.cidrs."
-            in _tools_fail(owui_chart, values))
 
 
 def test_a_team_model_starts_open_webui_through_the_grant_script_with_the_operators_names(owui_chart):
@@ -4758,34 +3464,11 @@ def test_a_team_model_starts_open_webui_through_the_grant_script_with_the_operat
 # --- Tool-directed research (ADR-0017 D10): default off ---
 
 TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
-TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
-                    "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); tool names are not shown")
-TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
-                   "zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
-TOOLS_NOT_REGISTERED = (
-    "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools "
-    "does not name: the agent "
-    "offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every "
-    "tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools "
-    "(ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS")
-TOOLS_NEED_SECRET = (
-    "toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName: the agent answers a "
-    "tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key "
-    "pipe-secret) and set it (TOOL_RESEARCH_PIPE_SECRET in airgap.env), or clear TOOL_RESEARCH_TOOLS")
-TOOLS_SECRET_REUSED = (
-    "toolResearch.pipeSecret.secretName must differ from every zosRead Secret and from "
-    "toolResearch.auditKey.secretName: the entry's secret has its own Secret, rotation and readers")
-TOOLS_NEED_AUDIT = (
-    "toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false: the "
-    "docs Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call "
-    "without its key. Create the Secret and set it (TOOL_RESEARCH_AUDIT_SECRET in airgap.env), or clear "
-    "TOOL_RESEARCH_TOOLS")
-TOOLS_ONE_AUDIT_KEY = (
-    "toolResearch.auditKey must be empty or name the Secret and key of zosRead.auditKey while "
-    "zosRead.enabled=true: a user has one audit tag on every audit line (ADR-0017 D4). Clear "
-    "TOOL_RESEARCH_AUDIT_SECRET, or set it and TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's")
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
+                   "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); tool names are not shown")
+GITLAB_NAMED = ("toolResearch.tools names read_file, read_job_log, search_code, list_repository_tree, list_pipelines or "
+                "list_pipeline_jobs")
 TOOLS_PIPE_REF = {"secretKeyRef": {"name": "rag-tools-pipe", "key": "pipe-secret"}}
 
 
@@ -4805,12 +3488,6 @@ def _tools_alone_values(tools: dict | None = None, **top) -> dict:
     for key, val in top.items():
         values[key] = merge_values(values[key], val) if isinstance(values.get(key), dict) else val
     return values
-
-
-def _tools_fail(chart, values: dict) -> str:
-    r = _helm_template_with_values(merge_values(base_values(), values), chart=chart)
-    assert r.returncode != 0, "render was accepted"
-    return r.stderr
 
 
 def test_tool_research_off_by_default_changes_nothing(zos_chart):
@@ -4955,58 +3632,6 @@ def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos
     assert TOOLS_OWUI_ENV not in yaml.safe_dump(list(dry.values()))
 
 
-@pytest.mark.parametrize(("values", "want"), [
-    pytest.param(lambda: _zos_values(toolResearch={"tools": ["dataset_read"]}), TOOLS_NEEDS_MODE,
-                 id="tool without the mode"),
-    pytest.param(lambda: _zos_values(toolResearch={"enabled": False, "tools": ["dataset_read"]}),
-                 TOOLS_NEEDS_MODE, id="tool with the mode off"),
-    pytest.param(lambda: _tools_values({"tools": ["dataset_read", "job_status"]}), TOOLS_NOT_REGISTERED,
-                 id="a job tool the bridge does not register"),
-    pytest.param(lambda: _tools_values({"tools": ["gitlab_search"]}), TOOLS_CATALOGUE,
-                 id="unknown tool"),
-    pytest.param(lambda: _zos_values(toolResearch={"tools": ["no_such_tool"]}), TOOLS_CATALOGUE,
-                 id="unknown tool with the mode off"),
-    pytest.param(lambda: _tools_values(zos={"enabled": False}), TOOLS_NEEDS_ZOS,
-                 id="z/OS tool with z/OS reads off"),
-    pytest.param(lambda: {**json.loads(json.dumps(OWUI_ON)),
-                          "toolResearch": {"enabled": True, "tools": ["dataset_read"]}},
-                 TOOLS_NEEDS_ZOS, id="z/OS tool on a chart with no z/OS block"),
-    pytest.param(lambda: _tools_values({"tools": ["manuals_search", "dataset_read"]}, zos={"enabled": False}),
-                 TOOLS_NEEDS_ZOS, id="both tools with z/OS reads off"),
-    pytest.param(lambda: _tools_alone_values({"tools": ["manuals_search", "dataset_read"]}),
-                 TOOLS_NEEDS_ZOS, id="both tools on a chart with no z/OS block"),
-    pytest.param(lambda: _tools_values({"pipeSecret": {"secretName": ""}}), TOOLS_NEED_SECRET,
-                 id="the z/OS tool with z/OS reads on and no entry Secret"),
-    pytest.param(lambda: _zos_values(toolResearch={"enabled": True, "tools": ["dataset_read"]}),
-                 TOOLS_NEED_SECRET, id="the z/OS tool with z/OS reads on and no entry Secret block"),
-    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": ""}}), TOOLS_NEED_SECRET,
-                 id="the manuals search alone and no entry Secret"),
-    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": ""}}, openwebui={"enabled": False}),
-                 TOOLS_NEED_SECRET, id="no entry Secret with Open WebUI off too"),
-    *[pytest.param(lambda name=name: _tools_values({"pipeSecret": {"secretName": name}}), TOOLS_SECRET_REUSED,
-                   id=f"the entry Secret is {name}") for name in ("zos-read", "zos-bridge", "zos-pipe", "zos-audit")],
-    pytest.param(lambda: _tools_alone_values({"pipeSecret": {"secretName": "rag-tools-audit"}}),
-                 TOOLS_SECRET_REUSED, id="the entry Secret is the entry's audit Secret"),
-    pytest.param(lambda: _tools_alone_values({"auditKey": {"secretName": ""}}), TOOLS_NEED_AUDIT,
-                 id="the manuals search alone and no audit Secret"),
-    pytest.param(lambda: _tools_alone_values({"auditKey": {"secretName": "rag-tools-audit", "key": ""}}),
-                 "toolResearch.auditKey.key must not be empty", id="an empty audit data key"),
-    pytest.param(lambda: _tools_values({"auditKey": {"secretName": "rag-tools-audit"}}), TOOLS_ONE_AUDIT_KEY,
-                 id="a second audit Secret with z/OS reads on"),
-    pytest.param(lambda: _tools_values({"auditKey": {"secretName": "zos-audit", "key": "other-key"}}),
-                 TOOLS_ONE_AUDIT_KEY, id="another data key of the read's audit Secret"),
-])
-def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
-    """ADR-0017 D10: a tool switch without the mode switch or without its render guards (D4)
-    is refused, as is a name outside the closed catalogue (D3). Nothing renders, and no tool
-    name or other value is echoed."""
-    stderr = _tools_fail(zos_chart, values())
-    assert want in stderr
-    for value in ("gitlab_search", "no_such_tool", "zos-pipe", "zos-audit", "zos-read",
-                  "zos-bridge", "rag-tools-pipe", "rag-tools-audit", "other-key"):
-        assert value not in stderr.split("execution error")[-1]
-
-
 def test_tool_research_with_zos_reads_on_takes_the_reads_audit_key_named_again_or_not(zos_chart):
     """One audit key per deployment: with z/OS reads on the entry's tag is the read's, so the
     entry's audit Secret may stay empty, or name the read's Secret and key again (a site that
@@ -5016,29 +3641,6 @@ def test_tool_research_with_zos_reads_on_takes_the_reads_audit_key_named_again_o
                              chart=zos_chart)
     assert again == plain
     assert "RAG_TOOL_RESEARCH_AUDIT_KEY" not in env_map(plain["Deployment", "rag-openwebui"], "openwebui")
-
-
-@pytest.mark.parametrize(("top", "zos", "want"), [
-    pytest.param({"route": {"enabled": True}}, None,
-                 "at '/route': additional properties 'enabled' not allowed", id="agent Route on"),
-    pytest.param({"networkPolicy": {"enabled": False}}, None,
-                 "zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY)",
-                 id="agent NetworkPolicy off"),
-    pytest.param({"networkPolicy": {"allowedNamespaces": ["tools"]}}, None,
-                 "zosRead.enabled=true refused with networkPolicy.allowedNamespaces set", id="extra namespace"),
-    pytest.param({"tunables": {"agent": {"ZOS_TOOL_GROUPS": "staff,docs-admins"}}}, None,
-                 "zosRead.enabled=true refused: every role in openwebui.oidc.adminRoles must be listed in "
-                 "tunables.agent.ZOS_TOOL_GROUPS", id="admin role outside the groups"),
-    pytest.param({}, {"pipeSecret": {"secretName": ""}},
-                 "zosRead.enabled=true refused without zosRead.pipeSecret.secretName", id="no Pipe secret"),
-    pytest.param({}, {"auditKey": {"secretName": ""}},
-                 "zosRead.enabled=true refused without zosRead.auditKey.secretName", id="no audit key"),
-])
-def test_tool_research_never_renders_with_an_open_caller_path_or_an_admin_role_outside_the_groups(zos_chart, top, zos, want):
-    """ADR-0017 D4: the tool switch is refused unless every admin role is among its source's groups
-    and the caller paths of ADR-0012 D3(c) are closed: the z/OS read's own refusals, by their one
-    owner, are the guard."""
-    assert want in _tools_fail(zos_chart, _tools_values(zos=zos, **top))
 
 
 def test_tool_research_keeps_the_monitoring_namespace_out_of_the_agent(zos_chart):
@@ -5054,21 +3656,15 @@ def test_tool_research_keeps_the_monitoring_namespace_out_of_the_agent(zos_chart
 
 def test_tool_research_chart_catalogue_is_the_agents():
     """The chart's refusal names the catalogue; it is the agent's closed tool table, so a tool
-    the agent gains fails here until the chart accepts it."""
+    the agent gains fails here until the chart accepts it. Its source is what the guards ask for."""
     from rosetta.agent.answer_tools import SOURCE_TOOLS
     from rosetta.config import TOOL_RESEARCH_TOOL_NAMES
 
     helpers = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
-    (listed,) = re.findall(r'\$catalogue := list((?: "[a-z_]+")+) -', helpers)
-    assert tuple(re.findall(r'"([a-z_]+)"', listed)) == TOOL_RESEARCH_TOOL_NAMES == tuple(SOURCE_TOOLS)
+    (table,) = re.findall(r'define "rosetta.toolNames" -\}\}(.+)\{\{- end -\}\}\n', helpers)
+    assert list(json.loads(table)["source"].items()) == list(SOURCE_TOOLS.items())
     assert TOOLS_CATALOGUE.startswith(
         f"toolResearch.tools must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
-    # The names whose source is the bridge, which must register a tool before the agent
-    # offers it (answer_tools.start_catalogue); the manuals search and the Splunk search
-    # need no registration.
-    (bridged,) = re.findall(r'\$bridged := list((?: "[a-z_]+")+) -', helpers)
-    assert tuple(re.findall(r'"([a-z_]+)"', bridged)) == tuple(
-        name for name, source in SOURCE_TOOLS.items() if source == "zos")
     # The listing rule names no tool: a listed z/OS tool the bridge does not register is
     # refused before it, by the rule that follows that list.
     entry = helpers.split('define "rosetta.toolResearchEntry"')[1].split("{{- end -}}\n{{- end -}}")[0]
@@ -5077,8 +3673,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
 
 # Each source's render decisions (ADR-0017 D4, D6, D10): the refusals its tools get with a need
 # taken away, and whether listing one closes the agent's caller paths (no agent ServiceMonitor, no
-# monitoring ingress). The chart cannot read the agent's table, so its guards name tools; a source
-# added to the table needs an entry here, which is its decision. A z/OS tool is refused without
+# monitoring ingress). A source added to the table needs an entry here, which is its decision. A z/OS tool is refused without
 # zosRead.enabled, whose own rule closes the paths; the manuals search is the agent's own retrieval.
 _METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
 _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
@@ -5094,7 +3689,7 @@ _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object
                lambda tool: _splunk_tool_values(tools=("splunk_search", tool), gateway={"config": _splunk_config(catalogue={})})
                if tool == "splunk_explore" else _splunk_tool_values(tools=(tool,))),
     "gitlab": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-                 "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true"),),
+                 f"{GITLAB_NAMED} without teamTools.gitlab.enabled=true"),),
                lambda tool: _gitlab_tool_values(tools=(tool,))),
 }
 
@@ -5136,59 +3731,28 @@ def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monit
     assert _render_misses(owui_chart, {"read_memo": "memo"}) == ["chart: no render decision for source memo (read_memo)"]
 
 
-def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_chart(owui_chart, tmp_path):
-    """A Splunk tool added to the chart's catalogue only (what the catalogue test forces) is not
-    covered by guards that name splunk_search: the check above names each guard it misses."""
+def test_a_second_tool_of_a_source_gets_its_guards_from_the_charts_table_alone(owui_chart, tmp_path):
+    """A Splunk tool added to the chart's generated table, and to nothing else of the chart, gets its
+    source's refusals and closes the monitoring path; outside the table the check above names each miss."""
     import shutil
 
+    stub = {"splunk_stub": "splunk"}
+    assert _render_misses(owui_chart, stub) == [
+        "chart: splunk_stub is refused otherwise (toolResearch.tools names splunk_search without t)",
+        "chart: splunk_stub is refused otherwise (toolResearch.tools names splunk_search before AD)",
+        "chart: splunk_stub listed leaves the agent's monitoring path open"]
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" "dataset_lines" -}}'
-    before = helpers.read_text(encoding="utf-8")
-    helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
-    assert helpers.read_text(encoding="utf-8") != before
-    assert _render_misses(chart, {"splunk_stub": "splunk"}) == [
-        "chart: splunk_stub is not refused (toolResearch.tools names splunk_search without t)",
-        "chart: splunk_stub is not refused (toolResearch.tools names splunk_search before AD)",
-        "chart: splunk_stub listed leaves the agent's monitoring path open"]
-
-
+    helpers.write_text(helpers.read_text(encoding="utf-8").replace(
+        '{"source": {', '{"source": {"splunk_stub": "splunk", ', 1), encoding="utf-8")
+    assert _render_misses(chart, stub) == []
 
 # --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D4) ---
 
 SPLUNK_SMF30 = {"index": "app_test", "sourcetype": "st:a", "retention_days": 30, "job": "F1", "step": "F2",
                 "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
 SPLUNK_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-splunk", "key": "agent-secret"}}
-SPLUNK_TOOL_D6 = (
-    "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
-    "answer that may take longer than 300 s (D10 step 5). It needs "
-    "toolResearch.splunk.pacedCheck=true (LONG_ANSWER_CHECK_PASSED, set once sh "
-    "scripts/airgap/long_answer_check.sh has passed) and an operation deadline above 300 s and below route.timeoutSeconds: set "
-    "route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 "
-    "and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
-SPLUNK_TOOL_GATEWAY_OFF = (
-    "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the "
-    "Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true "
-    "in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS")
-SPLUNK_TOOL_NO_SECRET = (
-    "toolResearch.tools names splunk_search without toolResearch.splunk.secretName: the agent calls the Splunk "
-    "gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key "
-    "agent-secret) and set it (TOOL_RESEARCH_SPLUNK_SECRET in airgap.env), or remove splunk_search from "
-    "TOOL_RESEARCH_TOOLS")
-SPLUNK_TOOL_SECRET_REUSED = (
-    "toolResearch.splunk.secretName must differ from teamTools.splunk.secretName, toolResearch.pipeSecret.secretName, "
-    "toolResearch.auditKey.secretName and every zosRead Secret: the agent's gateway secret has its own Secret, "
-    "rotation and readers")
-SPLUNK_TOOL_NO_SMF = (
-    "toolResearch.tools names splunk_search with nothing to search with: set a block in toolResearch.splunk.smf "
-    "(TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env; the "
-    "gateway's SMF templates have no default site names, ADR-0017 D3), or mark a template of your own with "
-    "offer_to_agent in teamTools.splunk.config, or remove splunk_search from TOOL_RESEARCH_TOOLS")
-SPLUNK_TOOL_SMF30_KEYS = (
-    "toolResearch.splunk.smf.smf30 must have exactly the keys index, sourcetype, retention_days, job, step, procstep, "
-    "program, completion, abend, subtype, and optionally subtype_value, good_code, job_number (ADR-0017 D3); names and values are not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
-    "in airgap.env)")
 
 
 def _splunk_tool_values(mode: str = "bearer", splunk_tool: dict | None = None, tools=("manuals_search", "splunk_search"),
@@ -5304,64 +3868,9 @@ def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
         assert "SPLUNK_SMF" not in named.stdout and "agent-secret" not in named.stdout
 
 
-@pytest.mark.parametrize(("values", "want"), [
-    pytest.param(lambda: _splunk_tool_values(gateway={"enabled": False}), SPLUNK_TOOL_GATEWAY_OFF,
-                 id="the gateway off"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"smf": {"smf30": dict(SPLUNK_SMF30)}}),
-                 SPLUNK_TOOL_NO_SECRET, id="no agent Secret"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "splunk-gw", "smf": {"smf30": SPLUNK_SMF30}}),
-                 SPLUNK_TOOL_SECRET_REUSED, id="the agent Secret is Open WebUI's"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {}}),
-                 SPLUNK_TOOL_NO_SMF, id="no SMF block"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
-        "smf30": {k: v for k, v in SPLUNK_SMF30.items() if k != "abend"}}}), SPLUNK_TOOL_SMF30_KEYS,
-                 id="a block without one of its names"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
-        "smf30": {**SPLUNK_SMF30, "dataset": "F8"}}}), SPLUNK_TOOL_SMF30_KEYS, id="a block with another name"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
-        "smf30": {**SPLUNK_SMF30, "job": "1st"}}}),
-                 "toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9, "
-                 "'_' or single dots between them; the value is not shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)",
-                 id="a field name of another shape"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
-        "smf30": {**SPLUNK_SMF30, "good_code": "0004"}}}),
-                 "toolResearch.splunk.smf.smf30.good_code must be text matching 0{1,8}; the value is not shown "
-                 "(TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)", id="a good code above zero"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
-        "smf30": {**SPLUNK_SMF30, "index": "idx_other"}}}),
-                 "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of "
-                 "teamTools.splunk.config: the gateway refuses to start otherwise (ADR-0015 D2); the value is not "
-                 "shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)", id="an index the gateway may not search"),
-    pytest.param(lambda: {**_splunk_tool_values(), "networkPolicy": {"enabled": False, "allowedNamespaces": []}},
-                 "toolResearch.tools names splunk_search with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): "
-                 "the agent's callers are limited to this namespace", id="the agent NetworkPolicy off"),
-    pytest.param(lambda: {**_splunk_tool_values(), "networkPolicy": {"enabled": True, "allowedNamespaces": ["staff"]}},
-                 "toolResearch.tools names splunk_search with networkPolicy.allowedNamespaces set "
-                 "(AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES)", id="another namespace admitted to the agent"),
-    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
-        "smf30": dict(SPLUNK_SMF30)}, "pacedCheck": False}), SPLUNK_TOOL_D6, id="the paced check not recorded"),
-    pytest.param(lambda: {**_splunk_tool_values(), "requestDeadlineSeconds": 300}, SPLUNK_TOOL_D6,
-                 id="an operation deadline at the route timeout"),
-    pytest.param(lambda: set_path(_splunk_tool_values(), "tunables.agent.TOOL_RESEARCH_DEADLINE_S", 299),
-                 SPLUNK_TOOL_D6, id="the mode's own deadline below the route timeout"),
-])
-def test_splunk_search_refusals_are_fixed_messages(owui_chart, values, want):
-    """ADR-0017 D4: splunk_search is refused without the gateway, without the agent's own
-    Secret and without SMF site names in their exact shape (who may use it is the gateway's own
-    guard). No name or value is echoed."""
-    stderr = _tools_fail(owui_chart, values())
-    assert want in stderr
-    shown = stderr.split("execution error")[-1]
-    for value in ("rag-tools-splunk", "splunk-gw", "idx_other", "st:a", "1st", "F8", "staff", "docs-admins"):
-        assert value not in shown, value
-
-
-# --- read_file and read_job_log: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+# --- the GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
 
 GITLAB_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-gitlab", "key": "agent-secret"}}
-_GITLAB_TOOL_REMOVE = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
-_GITLAB_TOOL_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; "
-                      f"ADR-0012 D3 guard (c)); change it, {_GITLAB_TOOL_REMOVE}")
 _GITLAB_READS = ("manuals_search", "read_file", "read_job_log")
 
 
@@ -5439,39 +3948,6 @@ def test_gitlab_reads_not_listed_render_their_values_nowhere(owui_chart):
         assert "rag-tools-gitlab" not in named_r.stdout and "agent-secret" not in named_r.stdout
 
 
-@pytest.mark.parametrize(("values", "want"), [
-    pytest.param(lambda: _gitlab_tool_values(tools=("read_job_log",), gateway={"enabled": False}),
-                 "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true: the tools "
-                 "read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Deploy the gateway "
-                 f"(GITLAB_GATEWAY_ENABLED=true in airgap.env), {_GITLAB_TOOL_REMOVE}", id="the gateway off, one read"),
-    pytest.param(lambda: {**_gitlab_tool_values(), "networkPolicy": {"enabled": False, "allowedNamespaces": []}},
-                 "toolResearch.tools names read_file or read_job_log with networkPolicy.enabled=false "
-                 f"(AGENT_NETWORK_POLICY): {_GITLAB_TOOL_PATHS}", id="the agent NetworkPolicy off"),
-    pytest.param(lambda: {**_gitlab_tool_values(), "networkPolicy": {"enabled": True, "allowedNamespaces": ["staff"]}},
-                 "toolResearch.tools names read_file or read_job_log with networkPolicy.allowedNamespaces set "
-                 f"(AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): {_GITLAB_TOOL_PATHS}",
-                 id="another namespace admitted to the agent"),
-    pytest.param(lambda: _gitlab_tool_values(secret=None),
-                 "toolResearch.tools names read_file or read_job_log without toolResearch.gitlab.secretName: the agent "
-                 "calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create "
-                 "the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), "
-                 + _GITLAB_TOOL_REMOVE, id="no agent Secret"),
-    pytest.param(lambda: _gitlab_tool_values(secret="gitlab-gw"),
-                 "toolResearch.gitlab.secretName must differ from teamTools.gitlab.secretName, "
-                 "toolResearch.splunk.secretName, toolResearch.pipeSecret.secretName, toolResearch.auditKey.secretName "
-                 "and every zosRead Secret: the agent's gateway secret has its own Secret, rotation and readers",
-                 id="the agent Secret is Open WebUI's"),
-])
-def test_gitlab_reads_refusals_are_fixed_messages(owui_chart, values, want):
-    """ADR-0017 D4: the GitLab reads are refused without the gateway, with open caller paths,
-    and without the agent's own Secret (who may use them is the gateway's own guard). No name or
-    value is echoed."""
-    stderr = _tools_fail(owui_chart, values())
-    assert want in stderr
-    shown = stderr.split("execution error")[-1]
-    for value in ("rag-tools-gitlab", "gitlab-gw", "staff", "docs-admins"):
-        assert value not in shown, value
-
 _BOTH_TOOLS = ["dataset_read", "manuals_search"]
 
 
@@ -5509,37 +3985,6 @@ def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_
     assert listed is bool(offered), (tools, registered, offered)
     # Written out as well, so the agent's rule cannot move both sides at once unseen.
     assert listed is bool(tools)
-
-
-@pytest.mark.parametrize(("tool", "zos"), [
-    ("dataset_read", {"enabledTools": ["job_status"], "jesJobnamePrefixes": ["TEAM"]}),
-    ("member_list", {"libraryAllowlist": ["USER.JCL"]}),  # zosRead.enabledTools unset: the chart's default
-])
-def test_tool_research_refuses_a_z_os_tool_the_bridge_does_not_register(zos_chart, tool, zos):
-    """ADR-0017 D3: a listed z/OS tool the bridge's list does not name would leave the agent's
-    catalogue empty and the mode refusing every turn, so each z/OS tool of the table is refused
-    at render, beside another tool, with Open WebUI on and in a dry run without it. No value is
-    echoed."""
-    for dry in (False, True):
-        values = _tools_values({"tools": ["manuals_search", tool]}, zos={**zos, **({"dryRun": True} if dry else {})},
-                               **({"openwebui": {"enabled": False}} if dry else {}))
-        stderr = _tools_fail(zos_chart, values)
-        assert TOOLS_NOT_REGISTERED in stderr, stderr
-        shown = stderr.split("execution error")[-1]
-        assert "TEAM" not in shown and "USER.JCL" not in shown
-
-
-@pytest.mark.parametrize("block", [
-    {"enabled": "true"}, {"enabled": 1}, {"tools": "dataset_read"}, {"tools": [1]},
-    {"tools": ["dataset_read", "dataset_read"]}, {"tools": ["Dataset Read"]}, {"tools": [""]},
-    {"tiers": []}, {"enabled": True, "deadlineSeconds": 400},
-    {"pipeSecret": "rag-tools-pipe"}, {"pipeSecret": {"secretName": "Bad_Name"}},
-    {"pipeSecret": {"secretName": "rag-tools-pipe", "value": "x" * 40}}, {"pipeSecret": {"key": "pipe-secret"}},
-    {"auditKey": {"secretName": "rag-tools-audit", "key": "bad key"}}, {"auditKey": {"value": "x" * 40}},
-])
-def test_tool_research_schema_refuses_invalid_selection(zos_chart, block):
-    r = _helm_template_with_values(merge_values(base_values(), _zos_values(toolResearch=block)), chart=zos_chart)
-    assert r.returncode != 0 and "toolResearch" in r.stderr
 
 
 def test_tool_research_switch_renders_with_the_shipped_pipe():
@@ -5640,28 +4085,6 @@ def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zo
             if key[0] == "NetworkPolicy":
                 selector = policy["spec"]["podSelector"].get("matchLabels") or {}
                 assert selector and any(pod_labels.get(k) != v for k, v in selector.items()), key
-
-
-def test_every_kept_claim_and_no_other_carries_the_argo_cd_guards(zos_chart):
-    """Argo CD does not read Helm's keep policy when it prunes (ADR-0016 D3): each claim the
-    chart keeps also carries the Argo CD guards, and a claim Helm may delete does not. The kept
-    claims are counted in the template sources, so one this render leaves out fails here. Only the
-    evaluation claim is out of the health check: it stays Pending until the first night mounts it."""
-    values = merge_values(_every_agent_env_values(enabled=True),
-                          {"ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
-    notes = {name: doc["metadata"].get("annotations") or {}
-             for (kind, name), doc in run_new_template(values, chart=zos_chart).items()
-             if kind == "PersistentVolumeClaim"}
-    kept = {name for name, found in notes.items() if found.get("helm.sh/resource-policy") == "keep"}
-    sources = "".join(path.read_text() for path in (CHART / "templates").rglob("*.yaml"))
-    assert len(kept) == len(re.findall(r"helm\.sh/resource-policy['\"]?:", sources)) > 0
-    assert set(notes) - kept, "a claim without the policy is rendered too"
-    argo = "argocd.argoproj.io/"
-    guards = {f"{argo}sync-options": "Prune=false,Delete=false", f"{argo}compare-options": "IgnoreExtraneous"}
-    unmounted = {"rag-site-eval": {f"{argo}ignore-healthcheck": "true"}}
-    assert {name: {key: value for key, value in found.items() if key.startswith(argo)}
-            for name, found in notes.items()} == {
-        name: {**guards, **unmounted.get(name, {})} if name in kept else {} for name in notes}
 
 
 # The Secret references the evaluation pod may hold: the read-only Qdrant key and the gateway's
@@ -5944,7 +4367,7 @@ def test_site_eval_claim_is_kept_rwo_1gi_on_the_data_class():
     and keeps the claim: helm.sh/resource-policy keep, like the chart's other data claims."""
     on = run_new_template({"siteEval": {"enabled": True}, "storage": {"className": "block-rwo"}})
     claim = on["PersistentVolumeClaim", "rag-site-eval"]
-    assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    assert claim["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
     assert claim["metadata"]["labels"] == {"app": "rag-site-eval"}
     assert claim["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "block-rwo",
                              "resources": {"requests": {"storage": "1Gi"}}}
@@ -5977,24 +4400,6 @@ def test_site_eval_never_renders_in_the_ingest_or_generations_render(tmp_path):
             assert "rag-site-eval" not in renders[1] and "CronJob" not in renders[1]
 
 
-@pytest.mark.parametrize("site", [
-    {"start": "25:00"}, {"start": "1:30"}, {"start": "24:00"}, {"start": "12:60"}, {"start": ""},
-    {"start": "01:30:00"}, {"windowMinutes": 5}, {"windowMinutes": 29}, {"windowMinutes": 721},
-    {"windowMinutes": 240.5}, {"maxCalls": 20001}, {"maxCalls": -1}, {"maxCalls": 0}, {"maxCalls": 101}, {"rows": 47}, {"rows": 401},
-    {"pauseSeconds": 61}, {"pauseSeconds": -1}, {"pauseSeconds": "2"}, {"enabled": "true"},
-    {"arms": "x"}, {"arms": "ANSWER_HIT_LIMIT:32,"}, {"arms": "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true"},
-    {"storageSize": "2Gi"}, {"resources": {}},
-    # An explicit null drops the value; the key must not render a zero or "<nil>".
-    {"start": None}, {"windowMinutes": None}, {"maxCalls": None}, {"pauseSeconds": None}, {"rows": None},
-    {"concurrency": 0}, {"concurrency": 5}, {"concurrency": 1.5}, {"concurrency": None},
-    {"stopAfterFailures": 0}, {"stopAfterFailures": 11}, {"stopAfterFailures": None},
-])
-def test_site_eval_schema_refuses_invalid_selection(site):
-    values = merge_values(base_values(), {"siteEval": {"enabled": True, **site}})
-    r = _helm_template_with_values(values)
-    assert r.returncode != 0 and "siteEval" in r.stderr, site
-
-
 def test_site_eval_objects_are_in_the_deploy_ownership_inventory():
     """The next deploy adopts what this one created: every object the release renders with the
     key on passes the application ownership preflight."""
@@ -6008,11 +4413,391 @@ def test_site_eval_objects_are_in_the_deploy_ownership_inventory():
     check_app_ownership.check({"kind": "List", "items": items}, "ns")
 
 
-@pytest.mark.parametrize(("tools", "catalogue", "refusal"), [
-    (("manuals_search", "splunk_explore"), {"catalogue": {}}, "names splunk_explore without splunk_search"),
-    (("splunk_search", "splunk_explore"), {}, "names splunk_explore without a catalogue"),
-])
-def test_the_general_splunk_search_renders_only_beside_the_fixed_one_and_with_a_catalogue(owui_chart, tools, catalogue, refusal):
-    values = _splunk_tool_values(tools=tools, gateway={"config": _splunk_config(**catalogue)})
-    r = _helm_template_with_values(merge_values(base_values(), values), chart=owui_chart)
-    assert r.returncode != 0 and refusal in r.stderr
+# ---- what the values schema refuses
+
+# Wrong values by part and key. The schema speaks before any template and names every refused place of one render, so
+# all of these share a handful of renders.
+WRONG_VALUES = {
+    "models.reasoning": {
+        "maxModelLen": [511, 1048577, "16384"], "reservedOutputTokens": [127], "thinkingReserveTokensComplex": [65537],
+        "reasoningEffortSimple": ["unsupported"], "reasoningEfforts": ["low,maximal", "low, medium", ""], "stream": ["true"],
+        "chatMaxPriorTurnChars": [199, 200001, "4000"], "chatMaxTurns": [0, 201], "answerHitLimit": [0, 101, "16"],
+        "retrieveMaxChunksPerDoc": [0, 101], "imageTokenReserve": [255, 65537, "6144"], "answerSelectEnabled": ["false"],
+        "answerExpandEnabled": ["true"], "chatImageMaxBytes": [1023, 20971521], "chatImageMaxCount": [0, 9],
+        "chatImageMaxPixels": [4095, "4194304"], "followupAnchorEnabled": ["true"],
+        "tokenCountSource": ["usage", "", "Tokenize"], "effortTransport": ["template"], "extraBody": ["{}"]},
+    "models.embedding": {"dimension": [0], "revision": ["   "], "maxInputChars": [-1, 999, 1000001, 1000.5, "1000"]},
+    "models.rerank": {"endpointOrder": ["nope"]},
+    "": {"requestDeadlineSeconds": [-1, 3601, "300", 1.5], "requestMaxConcurrent": [-1, 1001, "2"], "requestQueueMax": [1.5],
+         "requestQueueWaitSeconds": [301, -1], "requestMaxBodyBytes": [1048575, 268435457, "25165824", 25165824.5],
+         "requestBodyBudgetBytes": [1048575, 4294967297, "134217728"], "gateway.apiKeySecretName": ["Bad_Name!"],
+         "storage.className": ["nfs-client"], "route.timeoutSeconds": [0], "tracing.endpoint": ["oo:4318"],
+         "metrics.enabled": ["false"], "metrics.collector.enabled": ["false"], "qdrantRelease": [""]},
+    "images": {"agent.repository": [""], "agent.tag": ["HEAD"], "agent.digest": ["sha256:abc"], "ingest.tag": ["latest"], "openobserve.digest": ["v1.1.2"],
+               "openobserve.tag": [""], "otelcol.tag": [""]},
+    "ingest": {"workers": [0], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote']], "collectionPolicy.shardNumber": [0],
+               "embedTimeoutSeconds": [9, 601, "60"], "qdrantIngestTimeoutSeconds": [29, 601, 30.5],
+               "generations.args": [["list", "a b"], ["list", "$(id)"], "list"]},
+    "networkPolicy": {"enabled": ["false"], "allowedNamespaces": [["Bad_Name"], ["mcp", "mcp"], ["a" * 64], [""], "mcp"]},
+    "feedback": {"enabled": ["true"], "secretName": ["Bad_Name"], "storageSize": ["ten", "0Gi"], "retentionDays": [0, 3651, "180"]},
+    "siteEval": {
+        "enabled": ["true"], "start": ["25:00", "1:30", "24:00", "12:60", "", "01:30:00"], "windowMinutes": [5, 29, 721, 240.5],
+        "maxCalls": [20001, -1, 0, 101], "rows": [47, 401], "pauseSeconds": [61, -1, "2"], "concurrency": [0, 5, 1.5],
+        "stopAfterFailures": [0, 11], "arms": ["x", "ANSWER_HIT_LIMIT:32,", "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true"]},
+    "openwebui": {
+        "enabled": ["true"], "secretName": ["Bad_Name"], "host": ["https://docs.example"], "retentionDays": [0, 3651, "30"],
+        "storageSize": ["lots"], "chats.share": ["yes"], "chats.temporaryEnforced": [1],
+        "oidc.providerUrl": ["http://idp.example/.well-known/openid-configuration", "https://idp.example/realms/x"],
+        "oidc.groupClaim": ["", " "], "oidc.rolesClaim": ["", " "],
+        "oidc.emailClaim": ["", " "], "oidc.usernameClaim": [""],
+        "oidc.scopes": ["", " ", "email profile", "openid,email", "openid  email", "openidx email"],
+        "idpEgress.cidrs": [["0.0.0.0/33"], ["idp.example"]], "idpEgress.port": [0, "443", "", " "]},
+    "teamTools": {
+        "splunk.authMode": ["basic"], "splunk.splunkEgress.port": [0], "splunk.splunkEgress.cidrs": [["splunk.example.test"]],
+        "splunk.secretName": ["Bad_Name"], "gitlab.authMode": ["basic"], "gitlab.gitlabEgress.port": [0],
+        "gitlab.gitlabEgress.cidrs": [["gitlab.example.test"]], "gitlab.secretName": ["Bad_Name"]},
+    "tunables.agent": {"SPLUNK_TOOL_GROUPS": [["docs-admins", "docs-owners"], "docs-admins,docs-owners ", "docs-admins,,docs-owners"]},
+    "zosRead": {
+        "datasetAllowlist": [["sys1.parmlib"], ["SYS1.*"], ["SYS1.GDG(-1)"], ["'SYS1.PARMLIB'"], ["SYS1.PARMLIB,SYS1.PROCLIB"]],
+        "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB"], "enabledTools": [["write_dataset"], ["dataset_read", "uss_read"]], "datasetAttributes": ["true"],
+        "jesJobnamePrefixes": [["PAY*"]], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
+        "ftp.port": [0], "ftp.host": ["ftp://192.0.2.44"], "ftp.maxSessions": [33], "ftp.memberForm": ["'{dsn}{member}'"], "ftp.datasetForm": ["AUTO"], "secretName": ["Bad_Name"], "securityProductDecides": [["libraries"]],
+        "auditKey.secretName": ["Bad_Name"], "bridgeToken.secretName": ["Bad_Name"], "pipeSecret.secretName": ["Bad_Name"],
+        "auditKey.key": ["bad key"], "nodeNames": [["worker_a!"], ["a" * 64], "worker-a"]},
+    "toolResearch": {
+        "enabled": ["true", 1], "tools": ["dataset_read", [1], ["dataset_read", "dataset_read"], ["Dataset Read"], [""]],
+        "pipeSecret.secretName": ["Bad_Name"], "auditKey.key": ["bad key"]},
+}
+# Keys the schema does not know: retired ones, and places where a password or a pattern must never stand.
+UNKNOWN_KEYS = (
+    "ui", "route.enabled", "models.reasoning.condenseEnabled", "ingest.aliasPublish", "ingest.generations.extra", "tracing.backend",
+    "tracing.jaeger", "images.jaeger", "images.oauthProxy", "networkPolicy.extra", "feedback.extra", "siteEval.storageSize",
+    "siteEval.resources", "openwebui.replicas", "openwebui.extra", "openwebui.chats.openSharing", "teamTools.groupId",
+    "teamTools.splunk.approvedRoles", "teamTools.gitlab.approvedRoles", "teamTools.gitlab.tokenScopes", "zosRead.approvedRoles", "zosRead.mock", "toolResearch.tiers",
+    "toolResearch.deadlineSeconds", "toolResearch.pipeSecret.value", "toolResearch.pipeSecret.key", "toolResearch.auditKey.value",
+)
+# Keys that a null may not take away: the pod would run with a default that no check has seen.
+NEEDED_KEYS = (
+    "requestQueueWaitSeconds", "requestMaxBodyBytes", "requestBodyBudgetBytes", "openwebui.oidc.groupClaim", "openwebui.oidc.rolesClaim",
+    "openwebui.idpEgress.port", *(f"siteEval.{key}" for key in (
+        "start", "windowMinutes", "maxCalls", "pauseSeconds", "rows", "concurrency", "stopAfterFailures")),
+)
+
+
+def _everything() -> dict:
+    """Values with every part on, so that a rule which asks for a neighbour finds it."""
+    values = merge_values(base_values(), _gitlab_values(splunk=True))
+    merge_values(values, _splunk_tool_values(tools=("dataset_read", "splunk_search", "read_file")))
+    merge_values(values, {
+        **FEEDBACK_ON, "zosRead": _zos_values()["zosRead"], "siteEval": {"enabled": True},
+        "toolResearch": {"auditKey": {"secretName": "zos-audit"}, "gitlab": {"secretName": "rag-tools-gitlab"}}})
+    return json.loads(json.dumps(values))  # a caller changes them
+
+
+def _refused_places(values: dict) -> set[str]:
+    """The places that the schema names, dotted: "+" stands before a key it does not know, "-" before one it misses."""
+    done = _helm_template_with_values(values)
+    assert (done.returncode, done.stdout) == (1, ""), done.stderr
+    places = set()
+    for pointer, reason in re.findall(r"- at '([^']*)': (.*)", done.stderr):
+        place, names = pointer.strip("/").replace("/", "."), re.findall(r"'([^']*)'", reason)
+        if kind := {"additional": "+", "missing": "-"}.get(reason.split()[0]):
+            places |= {kind + f"{place}.{name}".strip(".") for name in names}
+        elif reason.startswith("invalid propertyName"):
+            places.add("+" + names[0])  # helm names no place for this rule
+        elif place and not re.fullmatch(r"(validation|'(allOf|anyOf|oneOf)') failed", reason):
+            places.add(re.sub(r"\.\d+$", "", place))
+    return places
+
+
+def test_the_schema_refuses_every_wrong_unknown_or_missing_value_by_name():
+    rows = {f"{part}.{key}".strip("."): wrong for part, keys in WRONG_VALUES.items() for key, wrong in keys.items()}
+    rows["storage"] = [{"className": wrong} for wrong in rows.pop("storage.className")]  # the rule stands one place higher
+    rounds = [({path: wrong[turn] for path, wrong in rows.items() if turn < len(wrong)}, "") for turn in range(max(map(len, rows.values())))]
+    for wrong, kind in [*rounds, (dict.fromkeys(UNKNOWN_KEYS, 1), "+"), (dict.fromkeys(NEEDED_KEYS), "-")]:
+        values = _everything()
+        for path, value in wrong.items():
+            set_path(values, path, value)
+        assert _refused_places(values) == {kind + path for path in wrong}
+
+
+def test_the_schema_refuses_a_value_whose_partner_is_missing_and_request_fields_with_an_owner():
+    values = merge_values(_everything(), {
+        "models": {"reasoning": {"model": "foo", "baseUrl": "", "effortTransport": "chat_template",
+                                 "extraBody": {"chat_template_kwargs": {"reasoning_effort": "low"}}}},
+        "ingest": {"enabled": True, "corpusPVC": "", "authorizeFromCatalog": True},
+        "networkPolicy": {"enabled": False, "allowedNamespaces": ["mcp"]},
+        "feedback": {"secretName": ""}, "requestQueueWaitSeconds": 0})
+    assert _refused_places(values) == {
+        "models.reasoning.baseUrl", "models.reasoning.effortTransport", "ingest.corpusPVC", "ingest.retireDocs",
+        "networkPolicy.allowedNamespaces", "feedback.secretName", "requestQueueWaitSeconds"}
+    owned = ("model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature", "reasoning_effort")
+    values = _everything()
+    values["models"]["reasoning"] = {"baseUrl": "http://vllm:8000/v1", "model": "", "extraBody": {
+        **dict.fromkeys(owned, 1), "chat_template_kwargs": "text"}}
+    values["toolResearch"]["pipeSecret"] = "rag-tools"
+    assert _refused_places(values) == {
+        "toolResearch.pipeSecret", "models.reasoning.model", "models.reasoning.extraBody.chat_template_kwargs", "-models.reasoning.effortTransport",
+        *(f"+{name}" for name in owned)}
+
+
+# ---- what the templates refuse
+
+PRIVATE_KEY = f"-----BEGIN PRIVATE KEY-----\n{SECRET_KEY_BODY}\n-----END PRIVATE KEY-----\n"
+CA_BUNDLES = ("openwebui.oidc.caBundle", "teamTools.splunk.caBundle", "teamTools.gitlab.caBundle", "zosRead.ftp.caBundle")
+NO_PEM = tuple(f"{path} must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" for path in CA_BUNDLES)
+OWUI_MISSING = "Open WebUI is enabled by default (ADR-0008) but required site inputs are missing: "
+WILD_ROLE = "openwebui.oidc.allowedRoles and adminRoles must not contain * or the baseline role signed-in"
+OWN_KEY = ("teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared "
+           "gateway.apiKeySecretKey or another model leg's key")
+SPLUNK_MISSING, GITLAB_MISSING, ZOS_MISSING = (
+    f"{part}.enabled=true but required inputs are missing: " for part in ("teamTools.splunk", "teamTools.gitlab", "zosRead"))
+NOT_REGISTERED = "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools does not name"
+DECIDES = "zosRead.securityProductDecides names a kind (datasets, jobs) that has a list"
+TOKEN_SHARED = "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName"
+PIPE_SHARED = "zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName and zosRead.auditKey.secretName"
+ENTRY_SHARED = "toolResearch.pipeSecret.secretName must differ from every zosRead Secret and from toolResearch.auditKey.secretName"
+LONG_ANSWER = "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds"
+ONE_AUDIT_KEY = "toolResearch.auditKey must be empty or name the Secret and key of zosRead.auditKey while zosRead.enabled=true"
+LIVE = ("zosRead", "teamTools.splunk", "teamTools.gitlab")
+READERS = ("zosRead.enabled=true refused", "toolResearch.tools names splunk_search", GITLAB_NAMED)
+
+
+def _each(text: str, *parts: str) -> tuple[str, ...]:
+    return tuple(text.format(part) for part in parts)
+
+
+# Deployments with every part on, each wrong in many places at once: how each message starts, and what calls for it.
+REFUSED = {
+    "a front end without its names, numbers that do not fit": [
+        (OWUI_MISSING + "openwebui.secretName, openwebui.host, openwebui.oidc.providerUrl, openwebui.oidc.clientId. Set them, or opt out",
+         {"openwebui.secretName": "", "openwebui.host": "", "openwebui.oidc.providerUrl": "", "openwebui.oidc.clientId": ""}),
+        (WILD_ROLE, {"openwebui.oidc.allowedRoles": "staff,*"}),
+        (NO_PEM[0], {"openwebui.oidc.caBundle": "  \n"}),
+        ("openwebui.ratings.enabled=true requires feedback.enabled=true", {"openwebui.ratings": {"enabled": True}, "feedback.enabled": False}),
+        ("metrics.collector.enabled=true requires metrics.enabled=true", {"metrics.collector": {"enabled": True}}),
+        ("metrics.serviceMonitor.enabled=true requires metrics.enabled=true", {"metrics.serviceMonitor": {"enabled": True}}),
+        ("openobserve.credentialsSecretName is required", {"openobserve.credentialsSecretName": ""}),
+        ("requestBodyBudgetBytes must be at least requestMaxBodyBytes", {"requestMaxBodyBytes": 268435456, "requestBodyBudgetBytes": 268435455}),
+        ("DEPARTMENT_KEY_GROUPS needs CALLER_MODEL_KEYS_ENABLED=true", {"tunables.agent.DEPARTMENT_KEY_GROUPS": "A=a"}),
+        (("DEPARTMENT_KEY_GROUPS needs groupStatement.secretName", *_each("{}.enabled=true refused without groupStatement.secretName", *LIVE)),
+         {"groupStatement.secretName": ""}),
+        (("tunables.agent.TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without toolResearch.splunk.pacedCheck=true",
+          LONG_ANSWER),
+         {"toolResearch.splunk.pacedCheck": False, "tunables.agent.TOOL_RESEARCH_DEADLINE_S": 300}),
+        ((SPLUNK_MISSING + "teamTools.splunk.secretName, teamTools.splunk.splunkEgress.cidrs, gateway.apiKeySecretName. ",
+          GITLAB_MISSING + "teamTools.gitlab.secretName, teamTools.gitlab.gitlabEgress.cidrs, gateway.apiKeySecretName. "),
+         {"teamTools.splunk.secretName": "", "teamTools.splunk.splunkEgress.cidrs": [], "teamTools.gitlab.secretName": "",
+          "teamTools.gitlab.gitlabEgress.cidrs": [], "gateway.apiKeySecretName": ""}),
+        (ZOS_MISSING + "zosRead.ftp.host, zosRead.ftp.hostIp, zosRead.ftp.passivePorts, zosRead.ftp.caBundle. ",
+         {"zosRead.ftp.host": "", "zosRead.ftp.hostIp": "", "zosRead.ftp.passivePorts": {"first": 0, "last": 0}, "zosRead.ftp.transportMode": "ftps"}),
+        ("zosRead.enabled=true refused without zosRead.auditKey.secretName", {"zosRead.auditKey.secretName": ""}),
+        ("zosRead.auditKey.key must not be empty", {"zosRead.auditKey.key": ""}),
+        ("zosRead.enabled=true refused without zosRead.bridgeToken.secretName", {"zosRead.bridgeToken.secretName": ""}),
+        ("toolResearch.tools names splunk_search without toolResearch.splunk.secretName", {"toolResearch.splunk.secretName": ""}),
+        ("toolResearch.tools names splunk_search with nothing to search with", {"toolResearch.splunk.smf": {}}),
+        (f"{GITLAB_NAMED} without toolResearch.gitlab.secretName", {"toolResearch.gitlab.secretName": ""}),
+    ],
+    "nobody named and no network policy": [
+        ((OWUI_MISSING + "openwebui.oidc.allowedRoles, openwebui.oidc.adminRoles, openwebui.idpEgress.cidrs, route.destinationCA. Set them, or opt out",
+          f"{GITLAB_NAMED} without openwebui.oidc.allowedRoles"),
+         {"openwebui.oidc.allowedRoles": "", "openwebui.oidc.adminRoles": "", "openwebui.idpEgress.cidrs": [], "route.destinationCA": "  "}),
+        (("zosRead.enabled=true refused without tunables.agent.ZOS_TOOL_GROUPS", "teamTools.splunk.enabled=true refused without tunables.agent.SPLUNK_TOOL_GROUPS",
+          "teamTools.gitlab.enabled=true refused without tunables.agent.GITLAB_TOOL_GROUPS"), {"tunables.agent": {}}),
+        (("feedback.enabled=true requires networkPolicy.enabled=true", *_each("{} with networkPolicy.enabled=false (AGENT_NETWORK_POLICY)", *READERS)),
+         {"networkPolicy.enabled": False}),
+        (NO_PEM, {"zosRead.ftp.transportMode": "ftps", **dict.fromkeys(CA_BUNDLES, SPLUNK_CA + PRIVATE_KEY)}),
+        (_each("{}.enabled=true with gateway.caConfigMapName", "teamTools.splunk", "teamTools.gitlab"), {"gateway.caConfigMapName": "site-ca"}),
+        ("the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must be below route.timeoutSeconds",
+         {"route.timeoutSeconds": 301}),
+        ("metrics.collector.enabled=true requires metrics.enabled=true",
+         {"metrics.enabled": True, "metrics.collector": {"enabled": True}, "tracing.endpoint": "http://collector.platform:4318"}),
+        (ZOS_MISSING + "zosRead.secretName, zosRead.datasetAllowlist. ", {"zosRead.secretName": "", "zosRead.datasetAllowlist": []}),
+        ("zosRead.ftp.passivePorts.first must not be above zosRead.ftp.passivePorts.last", {"zosRead.ftp.passivePorts": {"first": 50100, "last": 50000}}),
+        ("zosRead.ftp.host is an IPv4 address that differs from zosRead.ftp.hostIp", {"zosRead.ftp.host": "192.0.2.45"}),
+        ("zosRead.enabledTools must name at least one approved tool", {"zosRead.enabledTools": []}),
+    ],
+    "admin roles and namespaces outside the groups": [
+        (_each("{} with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES)", *READERS), {"networkPolicy.allowedNamespaces": ["tools"]}),
+        # The second role, the first role, and a role that only begins like a group.
+        (_each("{}.enabled=true refused: every role in openwebui.oidc.adminRoles must be listed in tunables.agent.", *LIVE),
+         {"openwebui.oidc.adminRoles": "zq-leads,zq-it", "tunables.agent.ZOS_TOOL_GROUPS": "zq-leads", "tunables.agent.SPLUNK_TOOL_GROUPS": "zq-it",
+          "tunables.agent.GITLAB_TOOL_GROUPS": "zq-lead,zq-it"}),
+        ("openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused while a live source (z/OS, Splunk or GitLab) is on for only some",
+         {"openwebui.chats.share": True}),
+        (WILD_ROLE, {"openwebui.oidc.allowedRoles": "signed-in"}),
+        (NO_PEM, {"zosRead.ftp.transportMode": "ftps", **dict.fromkeys(CA_BUNDLES, PRIVATE_KEY + SPLUNK_CA)}),
+        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "embed-api-key"}),
+        (("teamTools.splunk.config: key gateway must be \"splunk\"", "teamTools.splunk.config: backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt",
+          "teamTools.splunk.config: key auth is required in oidc mode",
+          "teamTools.splunk.config: token_exchange.client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"),
+         {"teamTools.splunk.authMode": "oidc", "teamTools.splunk.config": json.dumps({
+             "gateway": "gitlab", "backend": {"ca_file": "/etc/pki/site-ca/ca.pem"}, "token_exchange": {"client_secret_env": "OTHER_ENV"}})}),
+        (("teamTools.gitlab.config: key gateway must be \"gitlab\"", "teamTools.gitlab.config: backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt",
+          "teamTools.gitlab.config: key auth is required in oidc mode",
+          "teamTools.gitlab.config: token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"),
+         {"teamTools.gitlab.authMode": "oidc", "teamTools.gitlab.config": json.dumps({
+             "gateway": "splunk", "backend": {}, "token_exchange": {"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"}})}),
+        ((SPLUNK_MISSING + "teamTools.splunk.idpEgress.cidrs. ", GITLAB_MISSING + "teamTools.gitlab.idpEgress.cidrs. "),
+         {"teamTools.splunk.idpEgress.cidrs": [], "teamTools.gitlab.idpEgress.cidrs": []}),
+        (TOKEN_SHARED, {"zosRead.bridgeToken.secretName": "zos-audit"}),
+        (PIPE_SHARED, {"zosRead.pipeSecret.secretName": "zos-read"}),
+        (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "rag-tools-audit"}),
+        (ONE_AUDIT_KEY, {"toolResearch.auditKey.secretName": "rag-tools-audit"}),
+        ("toolResearch.splunk.secretName must differ from teamTools.splunk.secretName, ", {"toolResearch.splunk.secretName": "splunk-gw"}),
+        ("toolResearch.gitlab.secretName must differ from teamTools.gitlab.secretName, toolResearch.splunk.secretName, ", {"toolResearch.gitlab.secretName": "gitlab-gw"}),
+        ("toolResearch.tools must be a subset of dataset_read, manuals_search,", {"toolResearch.tools": ["dataset_read", "splunk_search", "read_file", "gitlab_search"]}),
+        (DECIDES, {"zosRead.securityProductDecides": ["jobs"], "zosRead.jesJobnamePrefixes": ["TEAM"]}),
+        (ZOS_MISSING + "zosRead.datasetAllowlist. ", {"zosRead.datasetAllowlist": []}),  # the word opens its own kind only
+        (NOT_REGISTERED, {"zosRead.enabledTools": ["job_status"]}),
+        (LONG_ANSWER, {"tunables.agent.TOOL_RESEARCH_DEADLINE_S": 299}),  # the mode's own deadline goes before the request's
+    ],
+    "names that only look alike": [
+        # Another case, a role that a group begins with, and a group that the role begins with.
+        (_each("{}.enabled=true refused: every role in openwebui.oidc.adminRoles must be listed in tunables.agent.", *LIVE),
+         {"openwebui.oidc.adminRoles": "zq-lead", "tunables.agent.ZOS_TOOL_GROUPS": "ZQ-LEAD", "tunables.agent.SPLUNK_TOOL_GROUPS": "zq-leads",
+          "tunables.agent.GITLAB_TOOL_GROUPS": "zq"}),
+        ("openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused", {"openwebui.chats.shareWithAllUsers": True}),
+        (WILD_ROLE, {"openwebui.oidc.allowedRoles": "staff,signed-in"}),
+        (NO_PEM[0], {"openwebui.oidc.caBundle": "-----BEGIN CERTIFICATE-----\n%%%\n-----END CERTIFICATE-----\n"}),
+        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "rerank-api-key"}),
+        (_each("teamTools.{}.config must be one JSON object", "splunk", "gitlab"), {"teamTools.splunk.config": "{not json", "teamTools.gitlab.config": "{not json"}),
+        ("zosRead.auditKey.secretName must not be zosRead.secretName", {"zosRead.auditKey.secretName": "zos-read"}),
+        (PIPE_SHARED, {"zosRead.pipeSecret.secretName": "zos-bridge"}),
+        ("toolResearch.splunk.smf.smf30 must have exactly the keys index, sourcetype, ",
+         {"toolResearch.splunk.smf": {"smf30": {key: value for key, value in SPLUNK_SMF30.items() if key != "abend"}}}),
+        ("zosRead.ftp.transportMode=plain requires zosRead.ftp.plainAccepted=true", {"zosRead.ftp.plainAccepted": False}),
+        (LONG_ANSWER, {"requestDeadlineSeconds": 300}),
+        (DECIDES, {"zosRead.securityProductDecides": ["datasets"]}),
+        ("zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both empty",
+         {"zosRead.enabledTools": ["dataset_read", "job_status"]}),  # the word opens its own kind only
+    ],
+    "z/OS reads off beside its tool": [
+        ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true",
+         {"zosRead.enabled": False}),
+        ("toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false", {"toolResearch.auditKey.secretName": ""}),
+        ("toolResearch.auditKey.key must not be empty", {"toolResearch.auditKey.key": ""}),
+        (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-pipe"}),
+        # Each gateway needs a caller of its own: the other one's tool is not one.
+        (SPLUNK_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "read_job_log"], "teamTools.model.egress.cidrs": []}),
+        (WILD_ROLE, {"openwebui.oidc.adminRoles": "signed-in"}),
+        (NO_PEM[0], {"openwebui.oidc.caBundle": SPLUNK_CA + "trailing junk\n"}),
+        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "context-llm-api-key"}),
+        ("teamTools.splunk.config must be one JSON object", {"teamTools.splunk.config": "[]"}),
+        (("ingest.generations.args renders the generations Job and is exclusive with ingest.enabled",
+          "ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose"),
+         {"ingest.enabled": True, "ingest.corpusPVC": "pvc", "ingest.generations": {"args": ["--execute", "dispose"]}}),
+    ],
+    "the mode off beside its tools": [
+        (("toolResearch.tools is set while toolResearch.enabled=false", "toolResearch.tools must be a subset of dataset_read, manuals_search,"),
+         {"toolResearch.enabled": False, "toolResearch.tools": ["dataset_read", "no_such_tool"]}),
+        (tuple(f"{missing}{part}.config, {part}.caBundle, teamTools.model.egress.cidrs, models.reasoning.baseUrl, models.reasoning.model. "
+               for missing, part in ((SPLUNK_MISSING, "teamTools.splunk"), (GITLAB_MISSING, "teamTools.gitlab"))),
+         {"teamTools.splunk.config": "", "teamTools.splunk.caBundle": "", "teamTools.gitlab.config": "", "teamTools.gitlab.caBundle": "",
+          "teamTools.model.egress.cidrs": [], "models.reasoning.baseUrl": "", "models.reasoning.model": ""}),
+        (WILD_ROLE, {"openwebui.oidc.adminRoles": "docs-admins,*"}),
+        (NO_PEM[0], {"openwebui.oidc.caBundle": "not a certificate"}),
+        (TOKEN_SHARED, {"zosRead.bridgeToken.secretName": "zos-read"}),
+        (PIPE_SHARED, {"zosRead.pipeSecret.secretName": "zos-audit"}),
+        (DECIDES, {"zosRead.securityProductDecides": ["datasets"], "zosRead.datasetAllowlist": [], "zosRead.libraryAllowlist": ["TEAM"]}),
+        ("ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose",
+         {"ingest.generations": {"args": ["purge", "--progress", "/work/inventory.jsonl"]}}),
+    ],
+    "the front end off": [
+        ((*_each("{}.enabled=true requires openwebui.enabled=true", "teamTools.splunk", "teamTools.gitlab"),
+          "zosRead.enabled=true with openwebui.enabled=false is accepted only with zosRead.dryRun=true"), {"openwebui.enabled": False}),
+        ("zosRead.enabled=true refused without zosRead.pipeSecret.secretName", {"zosRead.pipeSecret.secretName": ""}),
+        ("toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName", {"toolResearch.pipeSecret.secretName": ""}),
+        ("toolResearch.splunk.smf.smf30 must have exactly the keys index,", {"toolResearch.splunk.smf.smf30.dataset": "F8"}),
+        (GITLAB_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "splunk_search"], "teamTools.model.egress.cidrs": []}),
+        (DECIDES, {"zosRead.securityProductDecides": ["jobs"], "zosRead.jesOwnerPrefixes": ["TEAM"]}),
+    ],
+    "the front end off, a dry run, Splunk off": [
+        (PIPE_SHARED, {"openwebui.enabled": False, "zosRead.dryRun": True, "zosRead.pipeSecret.secretName": "zos-bridge"}),
+        ("toolResearch.tools names splunk_search without teamTools.splunk.enabled=true", {"teamTools.splunk.enabled": False}),
+        (OWN_KEY, {"gateway.apiKeySecretKey": "api-key", "teamTools.model.apiKeySecretKey": "api-key"}),
+        (NOT_REGISTERED, {"toolResearch.tools": ["member_list", "splunk_search"]}),
+        (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-read"}),
+        (ONE_AUDIT_KEY, {"toolResearch.auditKey.key": "other-key"}),
+    ],
+    "GitLab off": [
+        (f"{GITLAB_NAMED} without teamTools.gitlab.enabled=true", {"teamTools.gitlab.enabled": False}),
+        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "llm-api-key"}),
+        ("zosRead.ftp.transportMode must be ftps or plain", {"zosRead.ftp.transportMode": ""}),
+        (("toolResearch.tools names splunk_explore without splunk_search", "toolResearch.tools names splunk_explore without a catalogue"),
+         {"toolResearch.tools": ["dataset_read", "read_job_log", "splunk_explore"]}),
+        (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-bridge"}),
+        ("zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty", {"zosRead.enabledTools": ["dataset_read", "member_list"]}),
+        (("toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of", "toolResearch.splunk.smf.smf30.good_code must be text matching 0{1,8}",
+          "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of teamTools.splunk.config"),
+         {"toolResearch.splunk.smf.smf30.job": "1st", "toolResearch.splunk.smf.smf30.good_code": "0004", "toolResearch.splunk.smf.smf30.index": "idx_other"}),
+        ("teamTools.splunk.config: auth.allowed_groups must name only groups of tunables.agent.SPLUNK_TOOL_GROUPS",
+         {"teamTools.splunk.authMode": "oidc", "teamTools.splunk.config": _splunk_config("oidc"), "tunables.agent.SPLUNK_TOOL_GROUPS": "staff,docs-admins,docs-owners"}),
+    ],
+    "Splunk off": [
+        ("teamTools.gitlab.config: auth.allowed_groups must name only groups of tunables.agent.GITLAB_TOOL_GROUPS",
+         {"teamTools.splunk.enabled": False, "teamTools.gitlab.authMode": "oidc", "teamTools.gitlab.config": _gitlab_config("oidc"),
+          "tunables.agent.GITLAB_TOOL_GROUPS": "staff,docs-admins,docs-owners"}),
+        (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-audit", "toolResearch.auditKey.secretName": ""}),
+    ],
+}
+# What only a null calls for: lint puts the chart's default back, so these are renders.
+TAKEN_AWAY = [
+    (lambda: _owui_values(), ("openwebui.oidc.emailClaim", "openwebui.oidc.usernameClaim", "openwebui.oidc.scopes"), "Open WebUI settings must not be empty or null: "),
+    (lambda: _owui_values(), ("openwebui.retentionDays",), "openwebui.retentionDays is required when openwebui.enabled=true"),
+    *[(build, (*own, "teamTools.model.egress.port", "teamTools.model.apiKeySecretKey"), "Team-tool settings must not be empty or null: ")
+      for build, own in ((_splunk_values, ("teamTools.splunk.splunkEgress.port",)), (_gitlab_values, ("teamTools.gitlab.gitlabEgress.port",)))],
+    *[(_zos_values, (path,), "zosRead.ftp.port and zosRead.ftp.encoding must not be empty or null") for path in ("zosRead.ftp.port", "zosRead.ftp.encoding")],
+]
+# Guards that no values reach, because the schema refuses first (above). tests/test_systems_file.py holds the connectors
+# and tests/test_cross_process_contracts.py the limits that agent and bridge share.
+GUARDS_ELSEWHERE = (
+    "images.%s.", "qdrantRelease is required", "feedback.secretName is required", "teamTools.splunk.authMode must be", "teamTools.gitlab.authMode must be",
+    "zosRead.enabledTools must be a subset", "ingest.authorizeFromCatalog requires", "ingest.corpusPVC is required", "zosRead.connectors",
+    "zosRead.enabled=true refused: zosRead.ftp.maxBytes", "zosRead.enabled=true refused: ZOWE_MCP_MAX_BYTES",
+    "zosRead.enabled=true refused: MCP_FTP_SPOOL_STREAM_MAX_S", *(start for _, _, start in TAKEN_AWAY))
+SYNTHETIC = (
+    "zos-", "rag-tools-", "splunk-gw", "gitlab-gw", "site-ca", "idx_other", "st:a", "1st", "F8", "zq-", "docs-admins", "staff", "TEAM",
+    "team-example", "gitlab_search", "no_such_tool", "other-key", "OTHER_ENV", "SYS1", ".example", "192.0.2", "26843545", SECRET_KEY_BODY,
+    "PRIVATE KEY", "junk", "%%%", "not json", "not a certificate", "app_test")
+
+
+def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):
+    """Every guard of the templates is asked for by a row, so a new one needs its row here."""
+    assert refusals(_everything()) == set()
+    seen = set()
+    for state, rows in REFUSED.items():
+        values, wanted = _everything(), []
+        for starts, wrong in rows:
+            wanted += [starts] if isinstance(starts, str) else starts
+            for path, value in wrong.items():
+                set_path(values, path, value)
+        messages = refusals(values)
+        assert [start for start in wanted if not any(message.startswith(start) for message in messages)] == [], state
+        seen |= messages
+    chart = tmp_path / "rosetta"
+    shutil.copytree(CHART, chart)
+    pipe = chart / "files" / "openwebui" / "docs_pipe.py"
+    pipe.write_text(OWUI_PIPE, encoding="utf-8")
+    untagged = refusals(_everything(), chart)
+    assert [message[:69] for message in untagged] == ["zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag"[:69]]
+    pipe.unlink()
+    missing = refusals(_everything(), chart)
+    assert any(message.startswith("openwebui.enabled=true needs the repository-owned docs Pipe") for message in missing)
+    seen |= untagged | missing
+    assert [word for word in SYNTHETIC if any(word in message for message in seen)] == []
+    templates = "".join(path.read_text(encoding="utf-8") for path in (CHART / "templates").iterdir() if path.is_file())
+    guards = {json.loads(text) for text in re.findall(r'\b(?:fail|required) (?:\(printf )?("(?:[^"\\]|\\.)*")', templates)}
+    patterns = {guard: re.escape(guard).replace("%s", ".*") for guard in guards if not guard.startswith(GUARDS_ELSEWHERE)}
+    assert len(patterns) > 80 and [guard for guard, pattern in patterns.items() if not any(re.fullmatch(pattern, message) for message in seen)] == []
+
+
+@pytest.mark.parametrize(("build", "gone", "start"), TAKEN_AWAY, ids=[gone[0] for _, gone, _ in TAKEN_AWAY])
+def test_a_null_that_takes_a_default_away_stops_the_render(build, gone, start):
+    """A null port would open an egress rule to every TCP port. A list in the message names each key, in order."""
+    values = merge_values(base_values(), build())
+    for path in gone:
+        set_path(values, path, None)
+    done = _helm_template_with_values(values)
+    assert (done.returncode, done.stdout) == (1, "")
+    assert (start + ", ".join(gone) + " (" if start.endswith(": ") else start) in done.stderr

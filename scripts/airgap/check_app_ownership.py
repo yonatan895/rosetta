@@ -3,10 +3,8 @@
 
 Input: kubectl get -f <rendered app> --ignore-not-found -o json, never Secrets; empty stdout means
 no objects, so the caller must reject a failed kubectl first, and must serialize app operations in
-its namespace. Only the fixed first-party inventory can be adopted from the old renderer. Reads
-ARGOCD_PROJECT: with it, this namespace's own Application is the owner every caller expects."""
+its namespace. Only the fixed first-party inventory can be adopted from the old renderer."""
 import json
-import os
 import re
 import sys
 
@@ -83,6 +81,8 @@ ALLOWED = {
     ('v1', 'Service', 'rag-mcp-ftp'),
     ('v1', 'ConfigMap', 'rag-mcp-ftp'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-mcp-ftp'),
+    # Where a model writes programs (ADR-0028); kept (helm.sh/resource-policy: keep).
+    ('v1', 'PersistentVolumeClaim', 'rag-mcp-ftp'),
     # and rag-mcp-ftp-ID of each connector of a systems file (_CONNECTOR below).
     # Scheduled site evaluation, default off. Neither is a disabled-cleanup entry:
     # SITE_EVAL_ENABLED=false lets the release prune the CronJob, and the claim
@@ -124,11 +124,6 @@ def check(document, namespace, disabled=False):
             raise Refused('application resource belongs to another Helm namespace', item)
         if labels.get('app.kubernetes.io/managed-by', 'Helm') != 'Helm':
             raise Refused('application resource has another deployment manager', item)
-        # Argo CD writes <namespace>_<Application> here; no Helm release name can hold a "_".
-        tracked = labels.get('app.kubernetes.io/instance', '')
-        if '_' in tracked and not (os.environ.get('ARGOCD_PROJECT') and tracked == f'{namespace}_rosetta'):
-            raise Refused('application resource is deployed by Argo CD, not by this deploy '
-                          '(ARGOCD_PROJECT and the way back: docs/deploy.md#argo-cd)', item)
         if meta.get('ownerReferences'):
             raise Refused('application resource has a controller owner', item)
 

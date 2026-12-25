@@ -6,18 +6,16 @@ aggregation only. The live tier runs via `sh scripts/tools/run-task.sh eval:chat
 
 from __future__ import annotations
 
-import httpx2
 import pytest
 
 from rosetta.eval.chat import (
-    DEFAULT_FOLLOW_UP,
     arm_entry,
     follow_up_query,
     select_entries,
     session_messages,
 )
 from rosetta.eval.datasets import GoldenEntry
-from rosetta.eval.follow_up import FOLLOW_UPS, RESTATE_FOLLOW_UPS
+from rosetta.eval.follow_up import DEFAULT_FOLLOW_UP, FOLLOW_UPS, RESTATE_FOLLOW_UPS
 
 
 def _entry(entry_id: str = "g-1", query_class: str = "message_id") -> GoldenEntry:
@@ -83,14 +81,7 @@ def test_evaluate_sessions_preserves_both_arms_and_anchoring_accounting(monkeypa
 
     class Storage:
         def __init__(self, **kwargs):
-            assert kwargs == {
-                "url": "http://synthetic.invalid",
-                "api_key": None,
-                "timeout": 9,
-                "limits": httpx2.Limits(
-                    max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0
-                ),
-            }
+            assert (kwargs["url"], kwargs["timeout"]) == ("http://synthetic.invalid", 9)
 
         def close(self):
             events.append(("close", "storage"))

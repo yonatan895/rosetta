@@ -8,7 +8,7 @@ import yaml
 from scripts import agent_models
 from scripts import local_selection as ls
 
-from tests.devtools import selection as one_pass
+from tests.helpers_airgap import copy_repo_files
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,6 +21,11 @@ TREE = {
     'src/rosetta/contracted.py': 'X = 1\n',
     'src/rosetta/orphan.py': 'Y = 1\n',
     'src/rosetta/static/app.js': '// asset\n',
+    'src/rosetta/harnessed.py': 'Z = 1\n',
+    'scripts/a.py': '',
+    'scripts/a/__init__.py': '',
+    'scripts/a/b.py': '',
+    'scripts/x/foo.py': '',
     'scripts/runner.py': 'import rosetta.api\n',
     'scripts/tool.sh': 'true\n',
     'tests/__init__.py': '',
@@ -30,11 +35,12 @@ TREE = {
     'tests/test_rel.py': 'import rosetta.rel.mod\n',
     'tests/test_runner.py': 'from tests import helpers_run\n',
     'tests/test_tool.py': 'SCRIPT = ("scripts", "tool.sh")\n',
-    'tests/test_toolbox.py': 'NAME = "my_tool.sh"\n',
+    'tests/test_toolbox.py': 'NAMES = ("my_tool.sh", "tool.shx")\n',
+    'tests/test_names.py': 'PATHS = ("see foo.py", "scripts.a.b", "scripts/a.py-x")\n',
     'tests/test_static.py': 'ASSET = "app.js"\n',
     'tests/test_other.py': '',
     'tests/test_ingest_publish.py': '',
-    'tests/test_local_verify.py': '',
+    'tests/test_local_verify.py': 'HARNESS = ("src/rosetta/harnessed.py", "scripts/tool.sh")\n',  # never selected
     'docs/agent-workflow.md': (
         '<!-- context-map:start -->\n'
         '| Contract | Canonical owner | Boundaries to inspect | Evidence home |\n'
@@ -57,7 +63,10 @@ def tree(tmp_path):
     # Import closure through an importing module and a relative import, plus a
     # script that imports it and is run by path from a helper the test imports.
     (['src/rosetta/core.py'], ['tests/test_api.py', 'tests/test_rel.py', 'tests/test_runner.py']),
-    (['scripts/tool.sh'], ['tests/test_tool.py']),  # basename; my_tool.sh is a different file
+    (['scripts/tool.sh'], ['tests/test_tool.py']),  # basename; my_tool.sh and tool.shx are different files
+    (['scripts/x/foo.py'], ['tests/test_names.py']),  # basename of a script inside a sentence
+    (['scripts/a/b.py'], ['tests/test_names.py']),  # module name
+    (['scripts/a.py'], ['tests/test_names.py']),  # path; what follows it is no word character
     (['src/rosetta/static/app.js'], ['tests/test_static.py']),
     (['src/rosetta/contracted.py'], ['tests/test_other.py']),  # context-map evidence
     (['tests/test_other.py'], ['tests/test_other.py']),
@@ -65,7 +74,7 @@ def tree(tmp_path):
 def test_each_rule_selects_exactly_the_exercising_tests(tree, changed, expected):
     selection = ls.select(changed, root=tree)
     assert (selection.tier, list(selection.tests), selection.unmapped) == ('T1', expected, ())
-    assert all(selection.reasons[t] == tuple(changed) for t in expected)
+    assert selection.reasons == {test: tuple(changed) for test in expected}
 
 
 def test_unmapped_guarded_change_is_reported_but_prose_and_deletions_are_not(tree):
@@ -97,46 +106,36 @@ def test_selection_is_deterministic_and_sorted(tree):
     assert first.as_record()['reasons']['tests/test_api.py'] == ['src/rosetta/core.py']
 
 
-@pytest.fixture(scope='module')
-def repo_graph():
-    return ls.build_graph(ROOT)
+def _graph(root: Path, *files: str) -> ls.Graph:
+    """The graph of these files of the repository, read as they are; the whole tree takes seconds to parse."""
+    copy_repo_files(root, 'docs/agent-workflow.md', *files)
+    return ls.build_graph(root)
 
 
 @pytest.mark.parametrize('changed, required', [
-    # A port-forward supervisor change with its Taskfile contract test.
-    (['scripts/kube_forward.py', 'tests/test_kube_forward.py', 'tests/test_taskfile_contracts.py'],
-     {'tests/test_kube_forward.py', 'tests/test_taskfile_contracts.py'}),
-    # An answer-parser change (structured decline).
-    (['src/rosetta/agent/answer.py'], {'tests/test_agent_api.py', 'tests/test_eval_answers.py'}),
+    ('scripts/kube_forward.py', ('tests/test_kube_forward.py', 'tests/test_taskfile_contracts.py')),
+    ('src/rosetta/agent/answer.py', ('tests/test_agent_api.py', 'tests/test_eval_answers.py')),
 ])
-def test_real_session_diffs_select_their_owning_suites(repo_graph, changed, required):
-    selection = ls.select(changed, graph=repo_graph)
-    assert selection.tier == 'T1' and not selection.unmapped
-    assert required <= set(selection.tests)
-
-
-@pytest.mark.parametrize('changed', ['scripts/local_verify.py', 'tests/test_local_verify.py', 'docs/testing.md'])
-def test_runner_self_test_is_never_auto_selected(repo_graph, changed):
-    selection = ls.select([changed], graph=repo_graph)
-    assert 'tests/test_local_verify.py' not in selection.tests
-    assert 'tests/test_local_verify.py' not in selection.reasons
-
-
-def test_runner_self_test_is_never_added_by_t2(repo_graph):
-    selection = ls.select(['pyproject.toml'], graph=repo_graph)
-    assert selection.tier == 'T2'
-    assert 'tests/test_local_verify.py' not in selection.tests
+def test_a_change_selects_its_owning_suites_as_they_are_written(tmp_path, changed, required):
+    selection = ls.select([changed], graph=_graph(tmp_path, changed, *required))
+    assert (selection.tier, selection.unmapped) == ('T1', ())
+    assert set(required) <= set(selection.tests)
 
 
 def test_harness_only_change_is_recorded_instead_of_selected(tree):
-    selection = ls.select(['tests/test_local_verify.py'], root=tree)
-    assert (selection.tests, selection.harness) == ((), ('tests/test_local_verify.py',))
-    assert selection.as_record()['harness'] == ['tests/test_local_verify.py']
+    changed = ('src/rosetta/harnessed.py', 'tests/test_local_verify.py')
+    selection = ls.select(list(changed), root=tree)
+    assert (selection.tests, selection.unmapped, selection.harness) == ((), (), changed)
+    assert selection.as_record()['harness'] == list(changed)
 
 
 @pytest.fixture(scope='module')
-def repo_index(repo_graph):
-    return one_pass.build_index(ROOT, repo_graph)
+def models_graph(tmp_path_factory):
+    """The models, their tests and what those import, and one product module with its suite."""
+    models = [path.relative_to(ROOT).as_posix() for pattern in ('specs/*.py', 'specs_agent_*.py')
+              for path in (ROOT / 'tests').glob(pattern)]
+    return _graph(tmp_path_factory.mktemp('models'), 'src/rosetta/agent/app.py', 'tests/test_agent_api.py',
+                  'tests/helpers_devkit_kit.py', *models)
 
 
 @pytest.mark.parametrize('changed, reason', [
@@ -147,13 +146,14 @@ def repo_index(repo_graph):
     ([], 'are not known'),  # an unreadable diff reads as no change
     (['src/rosetta/agent/app.py', 'docs/agents-vm.md', 'README.md'], None),
 ])
-def test_the_agents_vm_models_run_unless_every_changed_file_is_known_not_to_reach_them(repo_index, changed, reason):
-    found = agent_models.reason_to_run(changed, index=repo_index)
-    assert found is None if reason is None else reason in found
+def test_the_agents_vm_models_run_unless_every_changed_file_is_known_not_to_reach_them(models_graph, changed, reason):
+    found = agent_models.reason_to_run(changed, graph=models_graph)
+    assert found is None if reason is None else reason in (found or 'left out')
 
 
 def test_models_left_out_are_reported_as_skipped_and_run_without_a_base(tmp_path, monkeypatch, capsys):
     ran = []
+    monkeypatch.setattr(ls, 'build_graph', lambda root: ls.Graph({}, {}, {}, {}))
     monkeypatch.setattr(agent_models, 'run', lambda: ran.append(1) or 7)
     monkeypatch.setattr(agent_models, 'changed_paths', lambda base, cwd: ['README.md'])
     summary, output = tmp_path / 'summary', tmp_path / 'output'

@@ -1,15 +1,15 @@
 #!/bin/sh
 # AIR-GAP SIDE: list retained publication generations, delete the snapshots of
-# named retained builds, or dispose of one superseded build's data, as a
-# one-shot Job (usage: GENERATIONS_USAGE). The module owns every eligibility
+# named retained builds, remove one build that was never published, or dispose of
+# one superseded build's data, as a one-shot Job (usage: GENERATIONS_USAGE). The module owns every eligibility
 # rule (docs/ingest.md#retained-generations, docs/ingest.md#data-disposal).
 #
 # The Job is the ingest Job's template in generations mode (chart
 # ingest.generations.args) on the ingest-work volume, which holds the inventory,
 # the publish sidecar and the publish lock (the second exclusion against a
-# concurrent publisher). dispose-snapshots and dispose are dry runs unless
-# --execute; snapshots are never served, so dispose-snapshots needs no reader
-# stop. AIRGAP_DRYRUN=1 only renders the Job and prints the cluster calls; it
+# concurrent publisher). Every dispose command is a dry run unless --execute;
+# snapshots and a build that was never published are never served, so only
+# dispose needs a reader stop. AIRGAP_DRYRUN=1 only renders the Job and prints the cluster calls; it
 # starts no Job. Without it even the
 # module's own dry run runs as a Job.
 #
@@ -43,7 +43,7 @@
 . "$(dirname -- "$0")/one_shot_job.sh"
 . "$(dirname -- "$0")/change_lock.sh"
 
-GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | dispose-snapshots --build-id UUID... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref REF] | dispose --build-id UUID [--keep N] [--allow-below-keep] [--execute --plan-digest DIGEST --recovery-ref REF]"
+GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | dispose-snapshots --build-id UUID... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref REF] | dispose-unpublished --collection NAME [--execute --plan-digest DIGEST [--recovery-ref REF]] | dispose --build-id UUID [--keep N] [--allow-below-keep] [--execute --plan-digest DIGEST --recovery-ref REF]"
 GENERATIONS_TIMEOUT=${GENERATIONS_TIMEOUT:-3600}  # generations.wait_s of limits.yaml
 AGENT_DEPLOYMENT=rag-agent
 AGENT_SELECTOR=app=rag-agent
@@ -65,7 +65,7 @@ SITE_EVAL_APP=rag-site-eval
 GEN_COMMAND=$1
 shift
 case "$GEN_COMMAND" in
-    list|dispose-snapshots|dispose) ;;
+    list|dispose-snapshots|dispose-unpublished|dispose) ;;
     *) die "$GENERATIONS_USAGE" ;;
 esac
 # A value is one argument checked whole by `case` (a line-wise grep would pass a
@@ -91,6 +91,14 @@ gen_build_ok() {
     esac
     return 1
 }
+# The module checks the name against its alias and refuses one that is or was published.
+gen_collection_ok() {
+    case "$1" in
+        [!"$_GEN_ALNUM"]*|*[!"$_GEN_ALNUM"_-]*) return 1 ;;
+        ?*__gen?*) [ "${#1}" -le 128 ] ;;
+        *) return 1 ;;
+    esac
+}
 gen_digest_ok() {
     # shellcheck disable=SC2254 # the variable is the pattern
     case "$1" in
@@ -111,6 +119,7 @@ gen_operator_ok() {
     [ "${#1}" -le 64 ]
 }
 gen_builds=0
+gen_collections=0
 gen_digests=0
 gen_refs=0
 gen_execute=false
@@ -132,6 +141,12 @@ for _arg in "$@"; do
             gen_builds=$((gen_builds + 1))
             _expect=""
             continue ;;
+        --collection)
+            gen_collection_ok "$_arg" ||
+                die "--collection takes the data collection of one build as the listing prints it (NAME__gen...), on one line"
+            gen_collections=$((gen_collections + 1))
+            _expect=""
+            continue ;;
         --recovery-ref)
             gen_ref_ok "$_arg" ||
                 die "--recovery-ref takes a ticket or decision id ([A-Za-z0-9._:/#-], at most 128 characters, one line)"
@@ -146,30 +161,31 @@ for _arg in "$@"; do
             continue ;;
     esac
     case "$GEN_COMMAND:$_arg" in
-        *:--keep|list:--format|dispose-snapshots:--build-id|dispose-snapshots:--recovery-ref|dispose:--build-id|dispose:--recovery-ref|dispose:--plan-digest)
+        list:--keep|dispose-snapshots:--keep|dispose:--keep|list:--format|dispose-snapshots:--build-id|dispose-snapshots:--recovery-ref|dispose:--build-id|dispose:--recovery-ref|dispose:--plan-digest|dispose-unpublished:--collection|dispose-unpublished:--recovery-ref|dispose-unpublished:--plan-digest)
             _expect=$_arg ;;
         dispose-snapshots:--allow-below-keep|dispose:--allow-below-keep) ;;
-        dispose-snapshots:--execute|dispose:--execute)
+        dispose-snapshots:--execute|dispose:--execute|dispose-unpublished:--execute)
             gen_execute=true ;;
         *) die "unknown or misplaced argument for $GEN_COMMAND: $_arg ($GENERATIONS_USAGE)" ;;
     esac
 done
 [ -z "$_expect" ] || die "$_expect needs a value"
 unset _arg _expect
-if [ "$GEN_COMMAND" = dispose ]; then
+if [ "$GEN_COMMAND" = dispose ] || [ "$GEN_COMMAND" = dispose-unpublished ]; then
     # --readers-stopped is never the operator's: this script sets it once no agent pod is left.
-    [ "$gen_builds" -eq 1 ] || die "dispose takes exactly one --build-id per run"
+    [ "$GEN_COMMAND" = dispose-unpublished ] || [ "$gen_builds" -eq 1 ] || die "dispose takes exactly one --build-id per run"
+    [ "$GEN_COMMAND" = dispose ] || [ "$gen_collections" -eq 1 ] || die "dispose-unpublished takes exactly one --collection per run"
     if [ "$gen_execute" = true ]; then
         [ "$gen_digests" -eq 1 ] ||
-            die "dispose --execute needs --plan-digest once: the PLAN DIGEST its dry run printed (run it without --execute first)"
-        [ "$gen_refs" -eq 1 ] ||
+            die "$GEN_COMMAND --execute needs --plan-digest once: the PLAN DIGEST its dry run printed (run it without --execute first)"
+        [ "$GEN_COMMAND" = dispose-unpublished ] || [ "$gen_refs" -eq 1 ] ||
             die "dispose --execute needs --recovery-ref once: the ticket or decision id that says how the deleted data could be recovered"
     elif [ "$gen_digests" -ne 0 ] || [ "$gen_refs" -ne 0 ]; then
-        die "--plan-digest and --recovery-ref go with dispose --execute; the dry run takes neither"
+        die "--plan-digest and --recovery-ref go with $GEN_COMMAND --execute; the dry run takes neither"
     fi
 fi
-if [ "$GEN_COMMAND" = dispose-snapshots ] || [ "$GEN_COMMAND" = dispose ]; then
-    [ "$GEN_COMMAND" = dispose ] || [ "$gen_builds" -ge 1 ] || die "dispose-snapshots needs at least one --build-id"
+if [ "$GEN_COMMAND" != list ]; then
+    [ "$GEN_COMMAND" != dispose-snapshots ] || [ "$gen_builds" -ge 1 ] || die "dispose-snapshots needs at least one --build-id"
     if [ "$gen_execute" = true ]; then
         # The audit name: a control character (a newline above all) refuses; any
         # other unusable name falls back to the module's uid and never reaches the Job.

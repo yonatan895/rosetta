@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -85,6 +86,13 @@ def corpus_fingerprint(entries: list[tuple[str, str]]) -> str:
 def staging_name_for(collection: str, gen_fp: str, corpus_fp: str) -> str:
     """Deterministic staging address: safe charset, bounded length."""
     return f"{collection}__gen{gen_fp}{corpus_fp}"
+
+
+def is_staging_name(collection: str, name: str) -> bool:
+    """Whether name is one staging_name_for gives a build of collection, with the number that a taken
+    name adds (_fresh_staging_candidate)."""
+    return name.startswith(collection) and re.fullmatch(
+        r"__gen[0-9a-f]{28}(_[1-9][0-9]?)?", name[len(collection):]) is not None
 
 
 PUBLISH_STATE_VERSION = 2

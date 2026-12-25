@@ -64,18 +64,6 @@ resolve_qdrant_release_inputs() {
     # CI-rehearsal knob (never set in the air gap); empty keeps the git values.
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
     QDRANT_OPERATOR_SECRET_ENABLED=$(bool_flag QDRANT_OPERATOR_SECRET_ENABLED false)
-    [ -n "${ARGOCD_PROJECT:-}" ] || return 0
-    export ARGOCD_PROJECT  # for the programs: check_app_ownership.py, argocd_application.py
-    # Argo CD applies this release (ADR-0016). It renders without the cluster, so the chart must make no key.
-    check_value_syntax ARGOCD_PROJECT '[a-z0-9]([-a-z0-9.]*[a-z0-9])?' "the name of an Argo CD project"
-    [ "$QDRANT_OPERATOR_SECRET_ENABLED" = "true" ] ||
-        die "E_ARGOCD_KEYS: ARGOCD_PROJECT needs QDRANT_OPERATOR_SECRET_ENABLED=true: otherwise every render would make new Qdrant keys (docs/deploy.md#argo-cd)"
-    # Argo CD writes <namespace>_rosetta into a label, which holds 63 characters.
-    [ "${#NAMESPACE}" -le 55 ] || die "E_ARGOCD_NAMESPACE: with ARGOCD_PROJECT the name of NAMESPACE may have at most 55 characters"
-}
-
-argocd_live() {
-    $KC -n "$NAMESPACE" get applications.argoproj.io/rosetta --ignore-not-found -o json
 }
 
 # Every input of a deploy, resolved and checked before anything is rendered or read from the cluster.
@@ -110,7 +98,7 @@ resolve_deploy_inputs() {
 
 # Helm refuses an upgrade while its latest record says "pending", which a killed deploy leaves behind for good.
 refuse_pending_helm() {
-    [ -z "${ARGOCD_PROJECT:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _hp_found=$($KC -n "$NAMESPACE" get secret \
         -l "owner=helm,name in (mainframe-rag,$QDRANT_RELEASE),status in (pending-install,pending-upgrade,pending-rollback)" \
         -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null) ||
@@ -119,17 +107,6 @@ refuse_pending_helm() {
     [ -z "$_hp_found" ] ||
         die "E_HELM_PENDING: Helm's record $_hp_found says that an earlier deploy never ended, and Helm refuses the next one until that is settled. Nothing was changed. If a deploy is running elsewhere, wait for it. If it was cut off (killed, lost connection), remove that record only, then deploy again: $KC -n $NAMESPACE delete secret $_hp_found. The deploy goes on from the last complete revision, or from the start when there is none; no workload and no data are touched by this"
     unset _hp_found
-}
-
-# Before any change: Application rosetta is absent, or ours with no sync running.
-preflight_argocd() {
-    [ -n "${ARGOCD_PROJECT:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
-    [ -n "$(find_manifest)" ] ||
-        die "E_ARGOCD_RELEASE: ARGOCD_PROJECT needs a packed release: this checkout has no signed charts artifact"
-    _al_live=$(argocd_live) ||
-        die "E_ARGOCD_UNREADABLE: cannot read Application rosetta in namespace $NAMESPACE: Argo CD is not installed here, or this identity may not read Applications. Nothing was changed."
-    printf '%s' "$_al_live" | python3 -I scripts/airgap/argocd_application.py idle "$NAMESPACE" || exit 1
-    unset _al_live
 }
 
 # Before any change, the one check for every way a z/OS connector pod can be replaced (deploy.sh and validate.sh are
@@ -272,6 +249,19 @@ check_site_eval_arms() {
     python3 -I -B scripts/airgap/site_eval_arms.py || exit 1
 }
 
+# Site tunables (scripts/airgap/tunables.py): the set keys as KEY=value and the measured
+# ones away from their default, then the changed limits and the settings preset, each line after prefix $1. Prints
+# nothing while none is set, so an unset key changes no script output; a refused value is printed nowhere.
+describe_tunables() {
+    export_operator_env
+    python3 -I scripts/airgap/tunables.py --describe "$1" || exit 1
+    # Each operator key that is set and changes nothing (docs/deploy.md#no-effect): said, never a reason to stop.
+    python3 -I scripts/airgap/operator_keys.py --no-effect "$1Notice: " || true
+    [ -z "${AIRGAP_LIMITS:-}" ] || python3 -I -B scripts/airgap/limits_file.py --describe "$1" || exit 1
+    [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --describe "$1" || exit 1
+    [ -z "${SETTINGS_PRESET:-}" ] || python3 -I -B scripts/airgap/presets.py --describe "$1" || exit 1
+}
+
 # Release values (map_values.py owns their refusals), helm lint and render checks.
 # Writes $1/rosetta-release-values.yaml, $1/app-helm-render/, $1/agent-rendered.yaml.
 preflight_render() {
@@ -330,11 +320,8 @@ with_qdrant_overrides() {
             --set-string "persistence.storageClassName=$STORAGE_CLASS" \
             --set-string "snapshotPersistence.storageClassName=$SNAPSHOT_STORAGE_CLASS"
     fi
-    # Site sizing keys (validated by validate_helm_inputs); unset keys add nothing.
-    # The size check renders on when this fails, as it always has; the release refuses.
-    _sizing=$(python3 scripts/airgap/model_config.py --qdrant-sizing) || [ "$_qo_scope" = sizes ] ||
-        die "invalid Qdrant sizing"
-    for _assignment in $_sizing; do
+    # Site sizing keys, as validate_helm_inputs checked them; unset keys add nothing.
+    for _assignment in $_QDRANT_SIZING; do
         set -- "$@" --set-string "$_assignment"
     done
     [ -z "$QDRANT_EXTRA_VALUES" ] || set -- "$@" -f "$QDRANT_EXTRA_VALUES"
@@ -347,7 +334,7 @@ with_qdrant_overrides() {
             set -- "$@" --set "imagePullSecrets=null"
         fi
     fi
-    unset _qo_scope _sizing _assignment
+    unset _qo_scope _assignment
     "$@"
 }
 
@@ -455,7 +442,6 @@ preflight_cluster_state() {
     [ "$FEEDBACK_ENABLED" != "true" ] || require_secret_keys "$FEEDBACK_SECRET" service-token
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
     require_qdrant_key_secret
-    preflight_argocd
     refuse_pending_helm
     # Adopt only first-party objects this render lists, never another release's or
     # controller's. Nothing here locks: deploy.sh takes the namespace's lock (change_lock.sh) after it.

@@ -31,6 +31,7 @@ from rosetta.agent import (
     user_message,
 )
 from rosetta.agent import app as app_mod
+from rosetta.agent.source_result import SourceRead
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.config import Settings
 from rosetta.gateways import common as gateways_common
@@ -39,6 +40,7 @@ from rosetta.ports import ChatMessage
 from rosetta.retrieve import rerank
 from rosetta.retrieve.query import SearchHit
 from tests.helpers_airgap import REPO, make_bin_tree, system_path
+from tests.helpers_helm import parsed
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
 SUPPLIED = "supplied-text-never-shown"
@@ -242,7 +244,7 @@ def test_a_changed_limit_reaches_its_pods_and_restarts_no_other(tmp_path: Path, 
         assert mapped.returncode == 0, mapped.stderr
         shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
         assert shown.returncode == 0, shown.stderr
-        seen.append({(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.safe_load_all(shown.stdout) if doc})
+        seen.append(parsed(shown.stdout))
     before, after = seen
     assert before.keys() == after.keys()
     for pod in limits.INGEST_PODS[:1] if ingest else ("agent", "openwebui", "splunkGateway", "gitlabGateway", "zosBridge"):
@@ -328,9 +330,10 @@ def test_each_limit_of_the_agent_moves_what_it_limits(monkeypatch: pytest.Monkey
         (answer, "ZOS_WINDOW_SHARE", of_the_window, {0.25: 6, 0.6: 14}),
         (user_message, "MAX_DERIVED_IDENTIFIERS",
          lambda: len(set(re.findall(r"IEF\d{3}I", user_message.derive_retrieval_query(pasted, settings)))), {12: 12, 100: 100}),
-        (splunk_tool, "MAX_BYTES", lambda: splunk_tool.observation_from_result("t", 1, _framed("t", rows)).rows,
+        (splunk_tool, "MAX_BYTES", lambda: splunk_tool.observation_from_result(
+            SourceRead("splunk_search", "t", {"parameters": {"days": 1}}), _framed("t", rows)).rows,
          {65536: 66, 262144: 200}),
-        (gitlab_tool, "MAX_BYTES", lambda: gitlab_tool.observation_from_result("read_file", "f", _framed("t", long)).byte_count
+        (gitlab_tool, "MAX_BYTES", lambda: gitlab_tool.observation_from_result(SourceRead("read_file", "f"), _framed("t", long)).byte_count
          // 1024, {65536: 63, 1048576: 1023}),
         (chat_compact, "MAX_NAMES_CHARS", lambda: sum(len(one) + 2 for one in chat_compact._carried_names(
             (), [f"I use the library {one} now" for one in names])) // 100, {2000: 20, 20000: 200}),

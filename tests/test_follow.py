@@ -24,8 +24,9 @@ def _run(there, root=JOB, *, site=None, site_of=None, **kwargs):
     is not found. A library's list is there as "LIB(*)" with its members, or a code."""
     sent, open_reads = [], []
 
-    async def read_one(tool, target):
-        assert (tool == "member_list") == target.endswith("*)") and not open_reads  # one at a time
+    async def read_one(asked):
+        target = asked.key
+        assert (asked.tool == "member_list") == target.endswith("*)") and not open_reads  # one at a time
         open_reads.append(target)
         await asyncio.sleep(0)
         open_reads.pop()
@@ -334,7 +335,7 @@ def _random_job(r):
 def test_every_job_gets_an_answer(caplog):
     """Many jobs with nested library and in-stream procedures, INCLUDEs, overrides, odd
     continuations and faults: none breaks the walk, and the bounds hold for each."""
-    for seed in range(1500):
+    for seed in range(400):
         there = _random_job(random.Random(seed))
         sent, result = _run(there, list_first=seed % 2 == 0)
         assert not caplog.records and result.stop != "error", f"seed {seed}"

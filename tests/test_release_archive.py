@@ -8,26 +8,31 @@ redirects to a second origin, with injectable drop, Range-ignoring and corruptio
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
+import runpy
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import pytest
+from scripts import release_archive
 
 from tests.helpers_airgap import gen_other_pub, gen_sign_keypair, sign_sums
 
 REPO = Path(__file__).resolve().parent.parent
-SCRIPT = REPO / "scripts" / "release_archive.py"
-REPOSITORY = "ghcr.io/yonatan895/qdrant-pdf-rag-release-archive"
+SCRIPT = Path(release_archive.__file__)
 PACKAGE = "qdrant-pdf-rag-release-archive"
 
 FAKE_ORAS = r'''
@@ -303,13 +308,40 @@ def command(env, *args):
             "--registry-url", env["registry"].url, *args]
 
 
-def run(env, *args, extra=None):
+def started(env, *args, extra=None):
+    """The tool as an operator starts it, and its two programs as processes of their own."""
     return subprocess.run(command(env, *args), capture_output=True, text=True, check=False,
                           env={**env["env"], **(extra or {})}, stdin=subprocess.DEVNULL)
 
 
-def pull(env, signing, digest, out, *extra_args):
-    return run(env, "pull", "--digest", digest, "--out", str(out), "--trusted-pub", str(signing[1]),
+def run(env, *args, extra=None):
+    """The same in this process, the two stubs too: ten starts of Python are most of what a push costs."""
+    out, err, before = io.StringIO(), io.StringIO(), signal.getsignal(signal.SIGTERM)
+    with (mock.patch.dict(os.environ, {**env["env"], **(extra or {})}, clear=True), mock.patch.object(tempfile, "tempdir", None),
+          mock.patch.object(release_archive.subprocess, "run", _stub_or_program), contextlib.redirect_stdout(out),
+          contextlib.redirect_stderr(err)):
+        try:
+            code = release_archive.main(command(env, *args)[2:])
+        finally:
+            signal.signal(signal.SIGTERM, before)
+    return subprocess.CompletedProcess(args, code, out.getvalue(), err.getvalue())
+
+
+def _stub_or_program(command, *, input=None, cwd=None, text=False, _program=subprocess.run, **how):
+    stub = Path(shutil.which(command[0], path=os.environ["PATH"]))
+    if stub.parent.name != "stubs":
+        return _program(command, input=input, cwd=cwd, text=text, **how)
+    out, err = io.TextIOWrapper(io.BytesIO(), write_through=True), io.StringIO()
+    with (contextlib.chdir(cwd or "."), mock.patch.object(sys, "argv", command), contextlib.redirect_stdout(out),
+          mock.patch.object(sys, "stdin", io.StringIO((input or b"").decode())), contextlib.redirect_stderr(err),
+          pytest.raises(SystemExit) as end):
+        runpy.run_path(str(stub), run_name="__main__")
+    said = out.buffer.getvalue()
+    return subprocess.CompletedProcess(command, end.value.code, said.decode() if text else said, err.getvalue())
+
+
+def pull(env, signing, digest, out, *extra_args, how=run):
+    return how(env, "pull", "--digest", digest, "--out", str(out), "--trusted-pub", str(signing[1]),
                "--backoff", "0", *extra_args)
 
 
@@ -350,8 +382,8 @@ def write_sums(bundle: Path) -> None:
     (bundle / "SHA256SUMS").write_text("\n".join(lines) + "\n")
 
 
-def push(env, signing, bundle, sha, extra=None):
-    return run(env, "push", "--bundle", str(bundle), "--release-sha", sha,
+def push(env, signing, bundle, sha, extra=None, how=run):
+    return how(env, "push", "--bundle", str(bundle), "--release-sha", sha,
                "--trusted-pub", str(signing[1]), extra=extra)
 
 
@@ -451,7 +483,7 @@ def test_push_stops_and_does_not_record_when_package_turns_public(env, signing):
 def test_push_records_digest_then_pull_by_digest_reverifies(env, signing):
     sha = sha_of(8)
     bundle = make_bundle(env["tmp"], signing, sha, "2026-10-06T20:47:05Z")
-    result = push(env, signing, bundle, sha)
+    result = push(env, signing, bundle, sha, how=started)
     assert result.returncode == 0, result.stderr
     assert "package visibility before push: absent" in result.stdout
     assert "package visibility after push: private" in result.stdout
@@ -470,7 +502,7 @@ def test_push_records_digest_then_pull_by_digest_reverifies(env, signing):
     assert record_rows(env) == [[sha, digest, key_id, "2026-10-06T20:47:05Z"]]
 
     out = env["tmp"] / "pulled"
-    pulled = pull(env, signing, digest, out)
+    pulled = pull(env, signing, digest, out, how=started)
     assert pulled.returncode == 0, pulled.stderr
     assert "re-verified its signature" in pulled.stdout
     for member in bundle.iterdir():
@@ -680,11 +712,8 @@ def test_non_ghcr_registry_url_is_refused(env, signing, url):
     sha = sha_of(23)
     assert push(env, signing, make_bundle(env["tmp"], signing, sha), sha).returncode == 0
     digest = record_rows(env)[0][1]
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--record", str(env["record"]), "--oras", str(env["stubs"] / "oras"),
-         "--oras-pin", str(env["pin"]), "--registry-url", url, "pull", "--digest", digest,
-         "--out", str(env["tmp"] / "pulled"), "--trusted-pub", str(signing[1])],
-        capture_output=True, text=True, check=False, env=env["env"], stdin=subprocess.DEVNULL)
+    result = run(env, "--registry-url", url, "pull", "--digest", digest, "--out", str(env["tmp"] / "pulled"),
+                 "--trusted-pub", str(signing[1]))
     assert result.returncode == 2
     assert "registry URL must be https://ghcr.io (loopback only for tests)" in result.stderr
     assert env["registry"].requests == []

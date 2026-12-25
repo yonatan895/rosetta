@@ -28,11 +28,12 @@ from typing import Any
 import yaml
 
 try:
-    from scripts.airgap import model_config, models_file, operator_keys
+    from scripts.airgap import model_config, models_file, operator_keys, presets
 except ModuleNotFoundError:
     import model_config  # type: ignore[no-redef]
     import models_file  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
+    import presets  # type: ignore[no-redef]
 
 DEPLOYMENT, CONTAINER = "rag-agent", "agent"
 UNSET = "(default)"
@@ -111,7 +112,9 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
     labels = {model["id"]: model["label"] for model in source["models"]}
     keys = operator_keys.model_keys()
     models = served_models(new)
-    lines = [f"From {source['file']} (sha256 {source['digest']}); a model setting not listed keeps its default"]
+    preset = os.environ.get(presets.SELECT_KEY, "")
+    filled = f", and from preset {preset} what it leaves out" if preset else ""
+    lines = [f"From {source['file']} (sha256 {source['digest']}){filled}; a model setting not listed keeps its default"]
     for place, (name, own) in enumerate(models.items()):
         lines.append(f"Model {name}: {labels[name]}" + (" (the default)" if len(models) > 1 and place == 0 else ""))
         if name in source.get("descriptions", {}):

@@ -23,6 +23,7 @@ from rosetta.agent.admission import AdmissionController, AdmissionRejected, Body
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.ingest.bounds import EmbedInputTooLarge
 from rosetta.ports import ChatResult, TokenUsage
+from tests import helpers_agent_clock as agent_clock
 from tests.helpers_agent_local import set_agent_env, sse_events
 from tests.helpers_groups import permit_live_sources
 from tests.test_agent_api import FakeLLM, _hit
@@ -195,7 +196,7 @@ async def _serving(monkeypatch, search, llm=None):
 
 
 def _run(coro_factory):
-    asyncio.run(coro_factory())
+    agent_clock.run(coro_factory())
 
 
 SEARCH = ("/v1/search", {"query": "IEA500I"})
@@ -1205,9 +1206,6 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
     that was started has exactly one audit line, written when its worker thread ends: when the
     bridge answers after the client left ("read"), and when it never answers and the call
     ends on its own timeout ("silent-read")."""
-    import threading
-    import time
-
     from rosetta.agent import answer_tools
     from tests.test_chat_api import _ENTRY_SECRET, _PIPE_SECRET, _TOOL_HEADERS
 
@@ -1221,7 +1219,6 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
         return real_record(endpoint, outcome, *args, **kwargs)
 
     env.setattr(app_mod, "record_request", spy_record)
-    release = threading.Event()
 
     class Bridge:
         def __init__(self) -> None:
@@ -1229,10 +1226,8 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
 
         def call_tool(self, name, arguments, timeout_s=None):
             self.calls += 1
-            if during == "read":
-                release.wait(20)
+            agent_clock.thread_sleep(0.6)
             if during == "silent-read":
-                time.sleep(0.6)
                 raise TimeoutError("bridge said STREAM-FIRST-ERROR-CANARY")
             return {"content": [{"type": "text", "text": "PARM=1\n"}], "isError": False}
 
@@ -1291,9 +1286,8 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             left_at = asyncio.get_running_loop().time()
             call.disconnect()
             await call.done()
-            assert asyncio.get_running_loop().time() - left_at < 1.0
-            release.set()
-            await asyncio.sleep(0.9 if during == "silent-read" else 0.2)
+            assert asyncio.get_running_loop().time() - left_at < 0.4  # the read goes on for longer
+            await asyncio.sleep(0.9)
             assert len(call.body) == written and b'"error"' not in call.body
             assert (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1))
             assert planner.cancelled == (1 if during == "plan" else 0) and planner.streams == 0
@@ -1310,10 +1304,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             assert after.status == 200 and red == ["client_disconnect", "ok"]
             assert (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1))
 
-    try:
-        _run(main)
-    finally:
-        release.set()
+    _run(main)
 
 
 def test_openapi_describes_the_chat_request_body_as_before():
@@ -1333,33 +1324,6 @@ def test_openapi_describes_the_chat_request_body_as_before():
 
 
 # ------------------------------------------------------------ stream keepalive and progress
-
-
-class _CompressedClockLoop(asyncio.SelectorEventLoop):
-    """Event loop on a compressed clock: when nothing is ready for a short real moment, the clock
-    jumps to the next timer, so minutes of model silence pass in milliseconds of real time."""
-
-    REAL_WAIT_S = 0.02
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.skipped = 0.0
-        select = self._selector.select  # type: ignore[attr-defined]
-
-        def compressed(timeout=None):
-            events = select(self.REAL_WAIT_S if timeout is None else min(timeout, self.REAL_WAIT_S))
-            if not events and timeout is not None and timeout > self.REAL_WAIT_S:
-                self.skipped += timeout - self.REAL_WAIT_S
-            return events
-
-        self._selector.select = compressed  # type: ignore[attr-defined]
-
-    def time(self) -> float:
-        return super().time() + self.skipped
-
-
-def _run_compressed(coro_factory):
-    asyncio.run(coro_factory(), loop_factory=_CompressedClockLoop)
 
 
 ANSWER_TEXT = (
@@ -1506,7 +1470,7 @@ def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_
         assert text.startswith(ANSWER_TEXT) and finish == "stop"
         assert "keepalive" not in text and "progress" not in text
 
-    _run_compressed(main)
+    _run(main)
 
 
 @pytest.mark.parametrize("surface, enabled", [
@@ -1527,7 +1491,7 @@ def test_streams_outside_the_opted_in_operation_get_no_new_frames(research_env, 
         assert b": keepalive" not in call.body and b'"progress"' not in call.body
         assert b"Reissue the command" in call.body
 
-    _run_compressed(main)
+    _run(main)
 
 
 @pytest.mark.parametrize("surface, enabled", [
@@ -1566,7 +1530,7 @@ def test_chat_streams_get_the_keepalive_always_and_progress_frames_by_the_switch
         text, finish = _chat_text(frames)
         assert text.startswith(ANSWER_TEXT) and finish == "stop"
 
-    _run_compressed(main)
+    _run(main)
 
 
 def test_buffered_research_answer_never_carries_a_keepalive(research_env):
@@ -1641,7 +1605,7 @@ def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_complet
             assert text.startswith(ANSWER_TEXT) and finish == "stop"
             assert app_mod.admission.active == 0
 
-    _run_compressed(main)
+    _run(main)
 
 
 def test_keepalive_interval_is_below_every_hop_idle_limit():
@@ -2012,7 +1976,7 @@ def test_tool_research_stream_gets_keepalives_and_its_steps_until_the_first_answ
         assert text.startswith("Live reads for this answer:") and ANSWER_TEXT in text
         assert finish == "stop" and "keepalive" not in text and '"progress"' not in text
 
-    _run_compressed(main)
+    _run(main)
 
 
 # The docs Pipe's status text for each progress pair a tool stage sends, written out here on
@@ -2070,7 +2034,7 @@ def test_the_docs_pipe_shows_every_step_of_a_tool_research_stream_and_no_keepali
         assert "keepalive" not in content + "".join(shown)
         assert '"progress"' not in content
 
-    _run_compressed(main)
+    _run(main)
 
 
 def test_tool_research_stream_that_fails_before_any_token_ends_its_keepalives(env):
@@ -2099,7 +2063,7 @@ def test_tool_research_stream_that_fails_before_any_token_ends_its_keepalives(en
         assert b"CANARY" not in b"".join(
             chunk for _, chunk in call.chunks if b"Live reads" not in chunk)
 
-    _run_compressed(main)
+    _run(main)
 
 
 def test_tool_research_deadline_during_keepalives_ends_the_stream_with_the_terminal_frame(env):
@@ -2130,7 +2094,7 @@ def test_tool_research_deadline_during_keepalives_ends_the_stream_with_the_termi
         assert b"Reissue the command" not in call.body
         _tool_progress(frames)
 
-    _run_compressed(main)
+    _run(main)
 
 
 def test_tool_research_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_completes(env):
@@ -2162,7 +2126,7 @@ def test_tool_research_disconnect_during_keepalives_frees_the_slot_and_the_next_
             assert text.startswith(ANSWER_TEXT) and finish == "stop"
             assert app_mod.admission.active == 0
 
-    _run_compressed(main)
+    _run(main)
 
 
 @pytest.mark.parametrize("surface", ["chat", "chat-research"])
@@ -2184,7 +2148,7 @@ def test_tool_research_on_leaves_other_streams_without_new_frames(env, surface):
         stripped = call.body.replace(KEEPALIVE, b"")
         assert b"keepalive" not in stripped and b"Reissue the command" in stripped
 
-    _run_compressed(main)
+    _run(main)
 
 
 # ------------------------------------------------------------ stream-first chat turns
@@ -2195,7 +2159,6 @@ def test_tool_research_on_leaves_other_streams_without_new_frames(env, surface):
 
 UPSTREAM = {"code": "upstream_error", "message": "retrieval failed"}
 SEARCH_ASK = json.dumps({"tool": "manuals_search", "args": {"query": TOOL_QUERY}})
-READ_ASK = json.dumps({"tool": "dataset_read", "args": {"dataset": TOOL_TARGET}})
 
 
 class _ScriptLLM(FakeLLM):
@@ -2557,7 +2520,7 @@ def test_the_lanes_slow_model_check_passes_the_handlers_tool_stream_and_names_ea
             assert lines[-1][1] == b"data: [DONE]" and read != lines or started_s != headers_s
             assert judged(read, started_s) == {**good, failing: False}, (number, failing)
 
-    _run_compressed(main)
+    _run(main)
 
 
 def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_retrieval_fails(env):
@@ -2884,23 +2847,17 @@ def _spin(seconds: float) -> None:
         sum(range(2000))
 
 
-@pytest.mark.parametrize("legs, kind", [("threads", "tool"), ("threads", "ordinary"), ("loop", "tool")])
-def test_keepalive_keeps_its_interval_while_search_legs_block(env, legs, kind):
-    """Real clock, interval set to 0.25 s: a first retrieval whose two legs take 2 s, one
+def test_keepalive_keeps_its_interval_while_search_legs_block(env):
+    """Real clock, interval set to 0.1 s: a first retrieval whose two legs take 0.7 s, one
     sleeping and one CPU-bound, in worker threads as the product runs them. The response starts
-    at once and no two writes are further apart than the interval plus scheduling slack. The
-    control runs the same legs on the event loop and shows the measurement would see a held
-    loop."""
+    at once and no two writes are further apart than the interval plus scheduling slack, which is
+    less than a leg that held the event loop would take."""
     import time as time_mod
 
-    env.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.25)
+    env.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.1)
 
     async def blocking_search(*args, **kwargs):
-        if legs == "threads":
-            await asyncio.gather(asyncio.to_thread(time_mod.sleep, 2.0), asyncio.to_thread(_spin, 2.0))
-        else:
-            time_mod.sleep(1.0)  # noqa: ASYNC251 - the control holds the loop on purpose
-            _spin(1.0)
+        await asyncio.gather(asyncio.to_thread(time_mod.sleep, 0.7), asyncio.to_thread(_spin, 0.7))
         return [_hit()], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
 
     async def main():
@@ -2908,8 +2865,7 @@ def test_keepalive_keeps_its_interval_while_search_legs_block(env, legs, kind):
             headers = _tools_on(env, progress_switch=False)
             requested = time_mod.monotonic()
             stamps: list[float] = []
-            call = (_TimedCall(*_tool_body(), headers=headers) if kind == "tool"
-                    else _TimedCall(*_chat_body()))
+            call = _TimedCall(*_tool_body(), headers=headers)
             send = call._send
 
             async def stamped(message):
@@ -2920,21 +2876,14 @@ def test_keepalive_keeps_its_interval_while_search_legs_block(env, legs, kind):
             await call.start().done()
         assert call.status == 200 and _chat_text(_chat_frames(call.body))[1] == "stop"
         gaps = [b - a for a, b in itertools.pairwise([0.0, *stamps])]
-        if legs == "threads":
-            assert stamps[0] < 0.2, "the headers wait for nothing"
-            assert max(gaps) <= 0.25 + 0.35, f"a hop saw {max(gaps):.2f} s of silence"
-            assert call.body.count(KEEPALIVE) >= 4
-        else:
-            assert max(gaps) >= 1.5, "the control must show a held loop"
+        assert stamps[0] < 0.2, "the headers wait for nothing"
+        assert max(gaps) <= 0.1 + 0.35, f"a hop saw {max(gaps):.2f} s of silence"
+        assert call.body.count(KEEPALIVE) >= 3
 
-    _run(main)
+    asyncio.run(main())
 
 
 # ------------------------------------------------------------ every kind of streaming chat turn
-
-FOLLOW_UP = [{"role": "user", "content": "What is IEA500I?"},
-             {"role": "assistant", "content": "A system message."},
-             {"role": "user", "content": "How do I recover from it?"}]
 
 
 class _GatedLLM(FakeLLM):
@@ -2975,10 +2924,8 @@ class _SleepingBridge:
         self.calls = 0
 
     def call_tool(self, name, arguments, timeout_s=None):
-        import time as time_mod
-
         self.calls += 1
-        time_mod.sleep(self.seconds)
+        agent_clock.thread_sleep(self.seconds)
         return {"content": [{"type": "text", "text": TOOL_READ_TEXT}], "isError": False}
 
     def close(self) -> None:

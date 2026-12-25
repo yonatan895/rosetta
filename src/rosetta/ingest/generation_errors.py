@@ -5,7 +5,6 @@ differ from the ones `disposal` imports and a refusal would miss its handler."""
 from __future__ import annotations
 
 EXIT_OK = 0
-EXIT_USAGE = 2
 EXIT_UNREADABLE = 3
 EXIT_REFUSED = 4
 

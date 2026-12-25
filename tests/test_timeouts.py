@@ -3,8 +3,13 @@
 No live Qdrant/vLLM: clients dial only in-process loopback recorders.
 """
 
+import asyncio
+import contextlib
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx2
 import pytest
@@ -12,8 +17,11 @@ from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import HttpxLLMClient
-from rosetta.config import Settings
+from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, QDRANT_SERVER_KEEPALIVE_S, Settings
 from rosetta.ports import ChatMessage
+from tests.helpers_agent_local import set_agent_env
+
+QDRANT_POOL = httpx2.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
 
 
 def _settings(**kw) -> Settings:
@@ -114,10 +122,10 @@ def test_answer_chat_retries_nothing_on_connect_error():
 
 class _ModelServer:
     """Loopback HTTP/1.1 keep-alive chat endpoint answering SSE. While armed it holds requests
-    until `hold_for` are in flight or a short grace passes; `held` counts the requests that
+    until `hold_for` are in flight or none has come for a moment; `held` counts the requests that
     arrived while holding, so a pool cap of N shows as at most N."""
 
-    GRACE_S = 0.6
+    QUIET_S = 0.15
     FRAMES = (
         b'data: {"choices": [{"delta": {"content": "pooled"}}]}\n\n'
         b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n'
@@ -125,12 +133,10 @@ class _ModelServer:
     )
 
     def __init__(self):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
         self.lock = threading.Lock()
         self.open = self.held = self.in_flight = self.posts = 0
         self.hold_for = 0
+        self.last_came = 0.0
         self.released = threading.Event()
         self.hang = False  # answer one frame, then keep the stream open until the client leaves
         self.stop = threading.Event()
@@ -156,12 +162,14 @@ class _ModelServer:
                 with owner.lock:
                     owner.posts += 1
                     owner.in_flight += 1
+                    owner.last_came = time.monotonic()
                     if not owner.released.is_set():
                         owner.held += 1
                     if owner.in_flight >= owner.hold_for:
                         owner.released.set()
-                owner.released.wait(owner.GRACE_S)
-                owner.released.set()
+                while not owner.released.wait(owner.QUIET_S):
+                    if time.monotonic() - owner.last_came >= owner.QUIET_S:
+                        owner.released.set()
                 try:
                     if owner.hang:
                         self._hang()
@@ -234,8 +242,6 @@ _POOL = {"http_max_connections": 10, "http_max_keepalive_connections": 5, "answe
 async def test_model_client_queues_calls_beyond_the_configured_connection_limit(sync):
     """The reasoning client's own pools follow HTTP_MAX_CONNECTIONS: N+1 concurrent calls hold
     at most N connections and every call completes (the extra one waits, never fails)."""
-    import asyncio
-
     server = _ModelServer()
     llm = HttpxLLMClient(server.settings(**_POOL))
     question = [ChatMessage(role="user", content="q")]
@@ -266,8 +272,6 @@ async def test_model_client_queues_calls_beyond_the_configured_connection_limit(
 async def test_abandoned_model_streams_release_their_connections():
     """A token stream the caller closes early or cancels gives its connection back: after N such
     streams, N+1 concurrent calls still complete inside the same N-connection pool."""
-    import asyncio
-
     server = _ModelServer()
     llm = HttpxLLMClient(server.settings(**_POOL))
     question = [ChatMessage(role="user", content="q")]
@@ -314,8 +318,6 @@ async def test_abandoned_model_streams_release_their_connections():
 async def test_agent_lifespan_pools_queue_calls_beyond_the_configured_connection_limit(monkeypatch):
     """HTTP_MAX_CONNECTIONS bounds every HTTP pool the lifespan builds (shared async, shared sync,
     reasoning client): N+1 concurrent calls on each hold at most N connections and complete."""
-    import asyncio
-
     server = _ModelServer()
     url = f"http://127.0.0.1:{server.server_address_port()}/v1"
     for key, value in {
@@ -403,201 +405,17 @@ def test_agent_lifespan_timeouts_and_retries(monkeypatch):
     assert sync_closed == [True]
 
 
-def test_agent_qdrant_client_requests_uncompressed_responses(monkeypatch):
-    """Qdrant gzips with a chunked body after the headers (~40 ms delayed-ACK stalls on reads), so
-    the lifespan client must request identity encoding."""
-    import asyncio
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+@contextlib.contextmanager
+def _qdrant_on(host="127.0.0.1"):
+    """A keep-alive HTTP/1.1 server that answers as Qdrant does; yields its URL and what it was
+    asked, each request as (path, client port, headers)."""
+    asked: list[tuple[str, int, dict]] = []
 
-    from qdrant_client.async_qdrant_client import AsyncQdrantClient as RealAsyncQdrantClient
-
-    monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
-    monkeypatch.setenv("EMBED_MODE", "hash")
-    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
-    monkeypatch.setenv("LLM_MODEL_REASONING", "test-reasoning-model")
-
-    captured: dict = {}
-
-    class SpyAsyncQdrantClient:
-        def __init__(self, **kw):
-            captured.update(kw)
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", SpyAsyncQdrantClient)
-    with TestClient(app_mod.app):
-        pass
-
-    seen: list[str | None] = []
-
-    class Recorder(BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append(self.headers.get("Accept-Encoding"))
-            body = b'{"result":{"collections":[]},"status":"ok","time":0}'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        kw = {**captured, "url": f"http://127.0.0.1:{server.server_address[1]}"}
-
-        async def call():
-            client = RealAsyncQdrantClient(**kw)
-            try:
-                await client.get_collections()
-            finally:
-                await client.close()
-
-        asyncio.run(call())
-    finally:
-        server.shutdown()
-        server.server_close()
-    # Every request on the wire (the client may also probe the server version).
-    assert seen and set(seen) == {"identity"}
-
-
-def test_agent_qdrant_pool_drops_idle_connections_before_the_server_does(monkeypatch):
-    """Qdrant closes idle keep-alive connections after ~4.5-5 s, so the pool expires them first:
-    reused within the expiry, never after it."""
-    import asyncio
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    from qdrant_client.async_qdrant_client import AsyncQdrantClient as RealAsyncQdrantClient
-
-    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, QDRANT_SERVER_KEEPALIVE_S
-
-    assert QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 1.0 < QDRANT_SERVER_KEEPALIVE_S
-    monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
-    monkeypatch.setenv("EMBED_MODE", "hash")
-    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
-    monkeypatch.setenv("LLM_MODEL_REASONING", "test-reasoning-model")
-
-    captured: dict = {}
-
-    class SpyAsyncQdrantClient:
-        def __init__(self, **kw):
-            captured.update(kw)
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", SpyAsyncQdrantClient)
-    with TestClient(app_mod.app):
-        pass
-    assert captured["limits"].keepalive_expiry == QDRANT_CLIENT_KEEPALIVE_EXPIRY_S
-
-    peers: list[int] = []
-
-    class Recorder(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"  # keep-alive, like Qdrant
-
-        def do_GET(self):
-            # The client's version probe (GET /) runs on its own thread and connection at any
-            # time; only the pooled requests show what the pool reuses.
-            if self.path == "/collections":
-                peers.append(self.client_address[1])
-            body = b'{"result":{"collections":[]},"status":"ok","time":0}'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        kw = {**captured, "url": f"http://127.0.0.1:{server.server_address[1]}"}
-
-        async def phases() -> list[set[int]]:
-            client = RealAsyncQdrantClient(**kw)
-            seen: list[set[int]] = []
-            try:
-                for idle in (0.0, 0.2, QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 0.5):
-                    await asyncio.sleep(idle)  # the pool sits idle
-                    start = len(peers)
-                    await client.get_collections()
-                    seen.append(set(peers[start:]))
-            finally:
-                await client.close()
-            return seen
-
-        first, within, after = asyncio.run(phases())
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert within and within <= first  # reused inside the expiry
-    assert after and after.isdisjoint(first | within)  # fresh connection after it
-
-
-def test_healthz_qdrant_probe_never_reuses_a_pooled_connection(monkeypatch):
-    """/readyz rides the shared pool (5 s expiry) and must close each connection after a scrape,
-    so no scrape reuses one Qdrant may have closed."""
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    probes: list[tuple[int, str | None]] = []
-
-    class Qdrant(BaseHTTPRequestHandler):
+    class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self):
-            if self.path == "/readyz":
-                probes.append((self.client_address[1], self.headers.get("Connection")))
-                body = b"all shards are ready"
-            else:
-                body = b'{"result":{"collections":[]},"status":"ok","time":0}'
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Qdrant)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("QDRANT_URL", f"http://127.0.0.1:{server.server_address[1]}")
-    monkeypatch.setenv("EMBED_MODE", "hash")
-    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
-    monkeypatch.setenv("LLM_MODEL_REASONING", "test-reasoning-model")
-    try:
-        with TestClient(app_mod.app) as client:
-            for _ in range(3):
-                client.get("/healthz")
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert len(probes) == 3
-    assert len({port for port, _ in probes}) == 3  # a fresh connection per scrape
-    assert {header for _, header in probes} == {"close"}
-
-
-def _keepalive_recorder(host: str):
-    """HTTP/1.1 keep-alive server (like Qdrant) recording each request's
-    client port, so a test can tell reuse from a fresh connection."""
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    peers: list[int] = []
-
-    class Recorder(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def do_GET(self):
-            peers.append(self.client_address[1])
+            asked.append((self.path, self.client_address[1], dict(self.headers)))
             body = b'{"result":{"collections":[]},"status":"ok","time":0,"version":"1.19.2"}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -608,146 +426,163 @@ def _keepalive_recorder(host: str):
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer((host, 0), Recorder)
+    server = ThreadingHTTPServer((host, 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, peers
-
-
-@pytest.mark.parametrize("host", ["127.0.0.2", "127.0.0.1"])
-def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host):
-    """127.0.0.2 takes the remote branch; on 127.0.0.1 or localhost, qdrant-client's own
-    no-keep-alive choice is preserved."""
-    import time
-
-    from qdrant_client import QdrantClient
-
-    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
-
-    server, peers = _keepalive_recorder(host)
-    url = f"http://{host}:{server.server_address[1]}"
-    client = QdrantClient(url=url, timeout=5, limits=qdrant_pool_limits(url), check_compatibility=False)
-    seen: list[set[int]] = []
     try:
-        for idle in (0.0, 0.2, QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 0.5):
-            time.sleep(idle)
-            start = len(peers)
-            client.get_collections()
-            seen.append(set(peers[start:]))
+        yield f"http://{host}:{server.server_address[1]}", asked
     finally:
-        client.close()
         server.shutdown()
         server.server_close()
-    first, within, after = seen
-    assert after and after.isdisjoint(first | within)  # never reused past the expiry
-    if host == "127.0.0.1":
-        assert within.isdisjoint(first)  # loopback: no keep-alive at all
-    else:
-        assert within and within <= first  # remote: reused inside the expiry
 
 
-def _qdrant_construction_paths():
-    """(name, url, call) for each Qdrant client construction in src/ outside the agent; the spy
-    stops each call at construction."""
-    from rosetta.eval import chat as eval_chat
-    from rosetta.eval import retrieval as eval_retrieval
-    from rosetta.ingest import run_ingest
-
-    remote = "http://qdrant.example:6333"
-    peer = "http://qdrant-1.example:6333"
-
-    def placement():
-        settings = _settings(
-            qdrant_shard_number=6,
-            qdrant_replication_factor=3,
-            qdrant_write_consistency_factor=2,
-            qdrant_peer_urls=peer,
-        )
-        with run_ingest._placement_clients(settings, object()):
-            pass
-
-    return [
-        ("ingest-writer", remote, lambda: run_ingest._get_qdrant(_settings().model_copy(update={"qdrant_url": remote}))),
-        ("ingest-placement-peer", peer, placement),
-        ("eval-chat", remote, lambda: eval_chat.evaluate_sessions([], _settings().model_copy(update={"qdrant_url": remote}))),
-        ("eval-retrieval", remote, lambda: eval_retrieval.evaluate([], _settings().model_copy(update={"qdrant_url": remote}))),
-    ]
-
-
-@pytest.mark.parametrize("index", range(4), ids=["ingest-writer", "ingest-placement-peer", "eval-chat", "eval-retrieval"])
-def test_every_ingest_and_eval_qdrant_client_gets_the_shared_expiry(monkeypatch, index):
-    """None may keep httpx's 5 s default keep-alive expiry."""
-    import qdrant_client
-
-    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
-    from rosetta.ingest import run_ingest
-
-    class Built(Exception):
-        pass
+@pytest.fixture
+def agent_qdrant(monkeypatch):
+    """`agent_qdrant(url)`: the real Qdrant client with the arguments the agent's start gives it."""
+    from qdrant_client.async_qdrant_client import AsyncQdrantClient
 
     captured: dict = {}
 
-    class SpyQdrantClient:
+    class Spy:
         def __init__(self, **kw):
             captured.update(kw)
-            raise Built
 
-    monkeypatch.setattr(qdrant_client, "QdrantClient", SpyQdrantClient)
-    monkeypatch.setattr(run_ingest, "_worker_qdrant", None)
-    name, url, call = _qdrant_construction_paths()[index]
-    with pytest.raises(Built):
-        call()
-    assert captured["url"] == url, name
-    assert captured["limits"] == qdrant_pool_limits(url), name
-    assert captured["limits"].keepalive_expiry == QDRANT_CLIENT_KEEPALIVE_EXPIRY_S
+        def close(self):
+            pass
+
+    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", Spy)
+    set_agent_env(monkeypatch)
+    with TestClient(app_mod.app):
+        pass
+    return lambda url: AsyncQdrantClient(**{**captured, "url": url})
 
 
-def test_no_qdrant_client_in_src_bypasses_the_keepalive_expiry():
-    """Accepted: limits= via qdrant_pool_limits(...) or httpx2.Limits(keepalive_expiry=...)."""
+def test_agent_qdrant_client_requests_uncompressed_responses(agent_qdrant):
+    """Qdrant gzips with a chunked body after the headers (~40 ms delayed-ACK stalls on reads), so
+    the lifespan client must request identity encoding."""
+    async def call(url):
+        client = agent_qdrant(url)
+        await client.get_collections()
+        await client.close()
+
+    with _qdrant_on() as (url, asked):
+        asyncio.run(call(url))
+    # Every request on the wire: the client asks for no server version beside it.
+    assert [headers["Accept-Encoding"] for _, _, headers in asked] == ["identity"]
+
+
+@pytest.fixture
+def idle(monkeypatch):
+    """`idle(seconds)`: a connection pool has been idle for that long, by the clock it reads."""
+    real, passed = time.monotonic, []
+    monkeypatch.setattr(time, "monotonic", lambda: real() + sum(passed))
+    return passed.append
+
+
+# A pause a pool reuses its connection after, and one it must not.
+_IDLE_S = (0.0, 0.2, QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 0.5)
+
+
+def test_agent_qdrant_pool_drops_idle_connections_before_the_server_does(agent_qdrant, idle):
+    """Qdrant closes idle keep-alive connections after ~4.5-5 s, so the pool expires them first:
+    reused within the expiry, never after it."""
+    assert QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 1.0 < QDRANT_SERVER_KEEPALIVE_S
+
+    async def phases(url):
+        client = agent_qdrant(url)
+        for seconds in _IDLE_S:
+            idle(seconds)
+            await client.get_collections()
+        await client.close()
+
+    with _qdrant_on() as (url, asked):
+        asyncio.run(phases(url))
+    first, within, after = (port for _, port, _ in asked)
+    assert within == first != after
+
+
+def test_healthz_qdrant_probe_never_reuses_a_pooled_connection(monkeypatch):
+    """/readyz rides the shared pool (5 s expiry) and must close each connection after a scrape,
+    so no scrape reuses one Qdrant may have closed."""
+    with _qdrant_on() as (url, asked):
+        set_agent_env(monkeypatch, QDRANT_URL=url)
+        with TestClient(app_mod.app) as client:
+            for _ in range(3):
+                client.get("/healthz")
+    probes = [(port, headers.get("Connection")) for path, port, headers in asked if path == "/readyz"]
+    assert len(probes) == len({port for port, _ in probes}) == 3  # a fresh connection per scrape
+    assert {header for _, header in probes} == {"close"}
+
+
+@pytest.mark.parametrize("host", ["127.0.0.2", "127.0.0.1"])
+def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host, idle):
+    """127.0.0.2 takes the remote branch; on 127.0.0.1 or localhost, qdrant-client's own
+    no-keep-alive choice is preserved."""
+    from rosetta.qdrant_clients import new_qdrant_client
+
+    with _qdrant_on(host) as (url, asked):
+        client = new_qdrant_client(_settings(qdrant_timeout_s=5), url=url)
+        for seconds in _IDLE_S:
+            idle(seconds)
+            client.get_collections()
+        client.close()
+    first, within, after = (port for _, port, _ in asked)
+    assert after not in (first, within)  # never reused past the expiry
+    assert (within == first) is (host != "127.0.0.1")  # loopback: no keep-alive at all
+
+
+def test_a_blocking_qdrant_client_takes_its_arguments_from_settings(monkeypatch):
+    """Without the library's version check, whose thread can abort a command that ends; the placement
+    gate's client goes to its own peer, with the ingest timeout."""
+    from rosetta.ingest import run_ingest
+    from rosetta.qdrant_clients import new_qdrant_client
+
+    built: list[dict] = []
+    monkeypatch.setattr("qdrant_client.QdrantClient", lambda **arguments: built.append(arguments))
+    settings = Settings(_env_file=None, qdrant_url="http://qdrant:6333", qdrant_api_key="k", qdrant_timeout_s=7,
+                        qdrant_ingest_timeout_s=42, qdrant_shard_number=6, qdrant_replication_factor=3,
+                        qdrant_write_consistency_factor=2, qdrant_peer_urls="http://qdrant-1:6333")
+    new_qdrant_client(settings)
+    with run_ingest._placement_clients(settings, object()):
+        pass
+    shared = {"api_key": "k", "limits": QDRANT_POOL, "check_compatibility": False}
+    assert built == [{**shared, "url": "http://qdrant:6333", "timeout": 7},
+                     {**shared, "url": "http://qdrant-1:6333", "timeout": 42}]
+
+
+def test_an_async_qdrant_client_takes_its_arguments_from_settings(monkeypatch):
+    from rosetta.qdrant_clients import new_async_qdrant_client
+
+    built: list[dict] = []
+    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", lambda **arguments: built.append(arguments))
+    new_async_qdrant_client(
+        Settings(_env_file=None, qdrant_url="http://qdrant:6333", qdrant_api_key="k", qdrant_timeout_s=7))
+    assert built == [{"url": "http://qdrant:6333", "api_key": "k", "timeout": 7, "limits": QDRANT_POOL,
+                      "check_compatibility": False}]
+
+
+def test_only_one_module_of_src_makes_qdrant_clients():
+    """So every client has the pool's expiry and no version check."""
     import ast
     from pathlib import Path
 
     src = Path(__file__).resolve().parents[1] / "src"
-
-    def callee(node: ast.Call) -> str:
-        f = node.func
-        return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-
-    def carries_expiry(value: ast.expr) -> bool:
-        if not isinstance(value, ast.Call):
-            return False
-        if callee(value) == "qdrant_pool_limits":
-            return True
-        return callee(value) == "Limits" and any(
-            kw.arg == "keepalive_expiry"
-            and isinstance(kw.value, ast.Name)
-            and kw.value.id == "QDRANT_CLIENT_KEEPALIVE_EXPIRY_S"
-            for kw in value.keywords
-        )
-
-    sites, bypasses = [], []
-    for path in sorted(src.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Call) and callee(node) in ("QdrantClient", "AsyncQdrantClient"):
-                where = f"{path.relative_to(src)}:{node.lineno}"
-                sites.append(where)
-                limits = next((kw.value for kw in node.keywords if kw.arg == "limits"), None)
-                if limits is None or not carries_expiry(limits):
-                    bypasses.append(where)
-    assert len(sites) >= 5  # agent, ingest writer, placement peers, eval chat, eval retrieval
-    assert bypasses == []
+    makers = set()
+    for path in src.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "QdrantClient(" in text and any(
+            isinstance(node, ast.Call) and ast.unparse(node.func).endswith("QdrantClient")
+            for node in ast.walk(ast.parse(text))
+        ):
+            makers.add(path.relative_to(src).as_posix())
+    assert makers == {"rosetta/qdrant_clients.py"}
 
 
 def test_manifest_version_probe_opens_a_fresh_connection_per_call():
     from rosetta.manifest import get_qdrant_version
 
-    server, peers = _keepalive_recorder("127.0.0.2")
-    url = f"http://127.0.0.2:{server.server_address[1]}"
-    try:
+    with _qdrant_on("127.0.0.2") as (url, asked):
         assert [get_qdrant_version(url) for _ in range(2)] == ["1.19.2", "1.19.2"]
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert len(peers) == 2 and len(set(peers)) == 2
+    assert len(asked) == len({port for _, port, _ in asked}) == 2
 
 
 def test_connect_retries_setting_is_bounded():

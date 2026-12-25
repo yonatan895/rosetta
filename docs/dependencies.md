@@ -1,41 +1,18 @@
 # Controlled Python dependency profiles
 
-The supported wheel target is **Linux
-x86_64, CPython 3.14 GIL, experimental JIT disabled, glibc >= 2.34**. Other
-architectures, free-threading, newer Python minors, musl and source builds are
-unqualified and fail closed. This is dependency-inventory reproducibility,
-not a claim of byte-identical images or legal/security approval.
+Which Python packages this project may use, how to install them without the internet, and how to change one. Every package is
+fixed by version and sha256; nothing is built from source, and nothing falls back to a public index.
 
-The owning inputs are `locks/cp314-linux-x86_64.json` and its three complete,
-hash-pinned requirements files. The manifest records each selected wheel,
-version, SHA-256 and public origin. Versions change only through a dedicated
-reviewed refresh; every other pin stays fixed.
-The `urllib3` security pin and the directly imported `pyjwt` and `numpy` (the content
-seal's second schema; it was already locked through the Qdrant client and FastEmbed) are
-also explicit in `pyproject.toml`; their runtime/dev lock entries must agree with those project
-dependencies, and urllib3's wheel identity too.
-`hypothesis` (property tests) and its `sortedcontainers` dependency are dev-profile
-only; they are in neither the runtime nor the build closure, nor any image.
+**Supported:** Linux x86_64 with glibc 2.34 or later, CPython 3.14 with the GIL, the experimental JIT off. The tools refuse
+everything else. The locks are `locks/cp314-linux-x86_64.json` and three files that belong to it:
 
-| Profile | File | Consumers |
+| Profile | File | Used by |
 |---|---|---|
-| runtime | `requirements.lock.txt` | Runtime wheelhouse and both application images |
-| dev | `requirements.dev.lock.txt` | Local development, GitHub and GitLab verification |
-| build | `requirements.build.lock.txt` | Controlled project build tools, included in dev |
+| runtime | `requirements.lock.txt` | both application images |
+| dev | `requirements.dev.lock.txt` | local work, GitHub and GitLab; it holds the other two and the test tools |
+| build | `requirements.build.lock.txt` | the build tools of the project |
 
-The dev closure contains the identical runtime and build closures plus test and
-lint/type tools. It pins pip 26.2.2, setuptools and wheel. Runtime images keep
-the existing digest-pinned UBI base's pip 24.2; that inherited difference is
-explicit in the manifest and inventory, rather than upgrading production pip
-implicitly. Application source still runs through `/app/src` and `PYTHONPATH`;
-it is not installed as a distribution in either runtime image. Dev installs the
-editable project separately with `--no-deps --no-build-isolation` after checking
-all dependency bytes. The doctor checks the editable source tree as well as
-missing, wrong-version, duplicate-location and unexpected distributions.
-
-## Explicit preparation and verification
-
-Preparation is never a verification prerequisite that repairs itself:
+Prepare environments and check them with separate commands: a check never installs or repairs anything.
 
 ```sh
 # Connected, explicit local preparation. No source build or dependency resolution.
@@ -49,164 +26,56 @@ sh scripts/tools/run-task.sh artifacts:wheelhouse
 .venv/bin/python scripts/dependency_lock.py wheelhouse --profile runtime --directory bundles/wheelhouse
 ```
 
-`prepare_python.py` verifies every wheel before creating or modifying the target
-environment, then runs the verified pip wheel under the selected interpreter.
-It ignores inherited pip settings and disables indexes and build isolation for
-installation. It refuses local symlink environment destinations; use an owned
-venv, or explicitly select an owned CI interpreter with `--python`.
-A `--venv` run (with or without `--kit`) that creates the environment directory
-removes it again on any failure or refusal, so no partial environment is left
-for a later run; a directory it did not itself create (one that already existed,
-or that another process made while this run was downloading) is left in place.
-The wheelhouse must contain exactly the selected profile's wheels; maintain
-separate runtime and dev directories. Missing/corrupt/incompatible/unselected
-wheels fail verification before installation. The one exception is the
-explicit `--allow-extra-wheels` opt-in that only `dev:setup` passes:
-with `--venv` and `--wheelhouse` it names the unselected wheels, links the
-selected members into a staging directory inside the venv directory (created
-if absent), verifies (or, when connected,
-acquires into) that directory with the same strict owner before creating the
-environment in it, installs from it and removes it. The extras are never read and the mixed wheelhouse is
-never modified; a missing, corrupt or symlinked selected wheel still fails
-offline. Release, pack, refresh, kit, internal-index and CI preparation keep
-the exact-set rule. Connected acquisition is an
-explicit `--connected` operation and verifies downloads before replacement.
+- **A wheel folder must hold exactly the wheels of its profile,** so keep one for runtime and one for dev. Only `dev:setup`
+  accepts others beside them; it names them and leaves them alone.
+- **A run that failed leaves no half-made environment** that it created itself. Run the same command again. To change the
+  profile, use a new environment.
+- **Downloads** go one at a time; with `--connected`, `--download-workers N` takes up to 16 at the same time.- **From an internal index:** `--internal-index` with an HTTPS address in `PIP_INDEX_URL`. It takes only packages whose hash
+  is approved, and needs the pip of the dev lock in that interpreter. Never put the address or its login into Git.
 
-In the air gap the dev wheels ship once, as the dev kit image's installed
-environment (ADR-0009 §8, D-7); the image holds no wheelhouse.
-`prepare_python.py --kit --venv .venv` first requires the image's two lock files
-(`/opt/devkit/locks/`) to equal the checkout's `requirements.dev.lock.txt` and
-`locks/cp314-linux-x86_64.json`; otherwise it refuses and names the kit to
-request (`mfr-devkit-<key>`). It then creates a small venv layered over the
-image's environment. The image's `python3` is itself a venv, so a `.pth` file
-adds its site directories (`--system-site-packages` would add the empty base
-ones) and its native tools are linked, so `python -m ruff` works. That `.pth`
-sorts before the checkout's editable one, so locked distributions precede
-`src/`. Only the checkout is installed, editable, with `--no-deps` and no index.
-The result must equal the dev lock plus the checkout exactly (`dependency_lock.py
-installed --profile dev --project`), and a top-level `src/` name that a locked
-distribution provides is refused. It runs as the pod's arbitrary UID, with the
-image's `python3`, never from inside a kit venv. `--kit` never acquires, so it
-refuses `--connected`, `--internal-index` and `--python`.
-`agent_doctor.py` makes the same lock comparison in any image that has
-`/opt/devkit/locks/` and reports a mismatch as a `dev kit` finding naming the
-same kit. Outside a kit image it adds no finding.
+**In the gap** the dev packages come installed in the dev kit's image. Make a small environment on top of it, with the image's
+own `python3`:
 
-GitHub uses the same helper and manifest. GitLab jobs run on the dev kit image
-and use `--kit`, so they acquire no package and do not read
-`PIP_FIND_LINKS` or `PIP_INDEX_URL`. `--internal-index` remains for
-an explicit preparation with an internal HTTPS `PIP_INDEX_URL`: it requires pip
-26.2.2 already in the selected interpreter, downloads only hash-approved wheels,
-ignores inherited extra indexes/configuration, and suppresses download
-diagnostics that could contain mirror credentials. No mode has a public-index
-fallback. Internal mirror egress policy and trust/CA configuration remain
-platform responsibilities. Private mirror addresses and credentials never
-belong in git.
+```sh
+python3 scripts/prepare_python.py --kit --venv .venv
+```
 
-Connected GitHub preparation explicitly selects `--download-workers 8`.
-`dependency_lock.py acquire/prepare` and `prepare_python.py --connected` support
-1–16 workers; the ordinary default remains one, and offline/internal-index dev
-preparation cannot opt into this public-origin acquisition path. Each worker
-owns a distinct temporary wheel and verifies its approved hash before atomic
-member replacement. Duplicate destinations, unapproved origins and symlinks are
-refused before downloads start. The complete inventory is verified before any
-installation or preparation completion record. On failure, queued downloads
-are cancelled and active workers finish before staging cleanup; staged
-preparation preserves the previous cache. Parallel acquisition prints verified
-wheel filenames to stderr, never URLs or credentials. Cache reuse still hashes
-the actual bytes and does not authorize concurrent readers during publication.
-
-Status stamps alone do not qualify caches. Local setup rechecks installed
-inventory/source identity; wheelhouse status rechecks every member against the
-approved manifest. Separate preparation processes must own separate directories.
-Interrupted preparation is unqualified until the same command succeeds and
-verification passes. Existing unselected packages are reported, not silently
-removed; select a fresh owned environment when changing profiles.
+If the locks of the checkout are not those of the image, it refuses and names the kit to ask for (`mfr-devkit-<key>`).
 
 ## Installed image and release inventory
 
-Both Containerfiles verify runtime wheel bytes before offline hash-mode
-installation, run `pip check`, and compare actual installed metadata with the
-runtime profile plus inherited pip. The wheelhouse is bind-mounted for that one
-build step, so neither image holds a copy of the wheels; an empty or incomplete
-wheelhouse fails the step at its first command. They record that observed
-inventory under `/opt/rag-locks/installed-inventory.json`. Dev/build tools are
-not installed in runtime images. The final process still runs unprivileged.
+Both images check the wheels, install them without network, and compare what is installed with the lock. `pack.sh` then reads
+each finished image without running it, and stops before signing when a package is missing, extra or not recorded. `sbom.json`
+holds what it found. That covers Python packages only: it is no report on weaknesses of the operating system, and licences
+have [their own record](licensing.md).
 
-`python3 -I tests/helpers_image_tree.py BASELINE CANDIDATE [--removed PATH]
-[--skip PATH]` compares the installed file trees of two image archives without
-running either: names, types, modes, owners, link targets, extended attributes
-and bytes, whatever the layer count. It exits 1 on any difference other than a
-bytecode file's recorded source time, which differs between any two builds, and
-the day field of `/etc/shadow`, which can differ when either image was built before
-the user step wrote a fixed day there.
+**Keep the package step the first one on the base image, word for word the same in both Containerfiles.** Then both images,
+and all releases with the same locks and base, share one package layer that the registry and each node store once. A copied
+file or a `RUN` before it, or a file with the time of the build, gives every release a large layer of its own.
 
-`pack.sh` reads each actual shipped OCI archive through
-`scripts/image_inventory.py`; it never executes an image to inspect it. The
-reader first verifies the archive's blobs against their descriptors
-(`scripts/airgap/image_manifest.py`), then the uncompressed layer identities
-(diff_ids), applies overwrites/whiteouts,
-reads installed distribution metadata, and checks the image's lock and receipt
-against the release source. Missing/extra packages and receipt omissions fail
-before signing. `sbom.json` retains wheel identities and adds the independently
-observed `installed_python` inventories with archive/config/lock hashes. Signed
-bundle member hashes and existing image digest checks remain authoritative for
-transport; an inventory receipt does not replace those checks.
+To compare the files of two images without running them:
 
-This Python inventory distinguishes the inherited base, chart and host tools.
-It is not a complete OS vulnerability report or a rights decision for vendored
-JS, charts, skills or model/knowledge assets. Their license inventory, bundled
-notices and open owner decisions are owned by [licensing](licensing.md);
-`scripts/license_inventory.py check` reconciles that record with these locks.
+```sh
+python3 -I tests/helpers_image_tree.py BASELINE CANDIDATE [--removed PATH] [--skip PATH]
+```
 
-## Trust-store inputs
+Exit code 0: no difference; 1: a difference, which it prints; 2: an image could not be read. Times are not compared.
 
-Two locked wheels carry a CA bundle: `certifi` and `pip` (`pip/_vendor/certifi`).
-Both pins move together with the base image CA store, proven by bundle content,
-not version. Production gateway TLS uses `SSL_CERT_FILE` from the site CA
-ConfigMap when `gateway.caConfigMapName` is set (chart); certifi is the fallback
-otherwise. certifi 2026.10.19 and pip 26.2.2 drop only "emSign ECC Root CA - G3";
-the G1, C1 and C3 roots remain. The pinned UBI digest (the `9.9` tag on 2026-11-14)
-ships `ca-certificates` 2026.2.92_v9.0.319-90.3.el9_8, whose bundle keeps only
-"emSign Root CA - G1" (the 9.8 base before it had all four emSign roots), so the
-base store is now narrower than the two wheels' bundles by C1 and C3; no workaround
-is applied and the wheel pins are unchanged. Re-inspect on each base-image refresh.
+## Packages that move together
 
-## FastEmbed and Pillow
-
-`fastembed` and `pillow` move together: FastEmbed's Python 3.14 requirement
-declared `pillow<13.0` through 0.9.0, so Pillow 13 could not be locked without
-overriding that constraint. `fastembed` 0.9.1 (released 2026-10-24) declares
-`pillow<14.0,>=12.0.0` on Python 3.14; the refresh pins `fastembed==0.9.1` and
-`pillow==13.0.0` in the runtime and dev profiles. No other pin changed: the 3.14
-floors (`numpy>=2.3.0`, `onnxruntime>=1.24.2`) were already satisfied by numpy
-2.5.3 and onnxruntime 1.30.0, and no transitive package was added. Pillow 13.0.0
-is the first patched release for GHSA-5x8w-8jj5-q52h (critical) and
-GHSA-654x-cwwv-5j9c (medium); advisory status is evidence, not an approval.
-For a fixed synthetic query and document set, `SparseTextEmbedding` produced
-byte-identical BM25 document and query vectors under fastembed 0.8.0/Pillow
-12.3.0 and 0.9.1/Pillow 13.0.0.
-
-## OpenTelemetry (GHSA-mf5v-w3w3-f6cg)
-
-The nine OpenTelemetry distributions move as one set, because the SDK and
-exporters pin the API and each other exactly: the `1.45.x` line (`api`, `sdk`,
-`proto`, `exporter-otlp-proto-common`, `exporter-otlp-proto-http`) to 1.45.2 and
-the `0.66bN` line (`semantic-conventions`, `exporter-prometheus`,
-`exporter-http-transport`, `exporter-otlp-common`) to 0.66b2, in the runtime and
-dev profiles. No other pin moved and no transitive package was added.
-opentelemetry-api 1.45.2 is the first patched release for GHSA-mf5v-w3w3-f6cg
-(quadratic traceparent matching in `TraceContextTextMapPropagator.extract`, which
-`tracing.parent_context` calls for every request); it also ignores a traceparent
-over 512 characters, which now starts a new root. The SDK release also adds a
-default limit of 2000 label combinations per metric
-([observability](observability.md#inbound-trace-context)).
+| Change together | Why, and what to check |
+|---|---|
+| `certifi`, `pip` and the CA store of the base image | Each holds a list of trusted authorities. Compare the lists, not the versions, and again at each new base image. With `GATEWAY_CA_CONFIGMAP` set the gateway is checked against the site's file instead |
+| `fastembed` and `pillow` | FastEmbed limits the Pillow version. Compare the BM25 vectors of a fixed text before and after |
+| All nine `opentelemetry-*` packages | They fix each other's versions exactly |
+| `pymupdf` | [Compare the extracted text](#a-new-pymupdf-version-compare-the-extracted-text) |
 
 ## Reproduce, refresh and roll back
 
-Generation uses the existing pip 26.2.2 report format, not a new package manager.
-In a qualified target environment, reproduce the current profiles without
-installing or changing the environment:
+A refresh is a pull request of its own, made on a connected host. Never edit one requirements file alone, and never repair a
+failed check by writing its expected list anew.
+
+1. **Reproduce the present locks** without changing the environment:
 
 ```sh
 mkdir -p /tmp/lock-reports
@@ -223,69 +92,32 @@ done
 .venv/bin/python scripts/dependency_lock.py generate --reports /tmp/lock-reports
 ```
 
-Resolution is a connected maintenance operation. Reports must identify the
-qualified resolver/target and public wheel origins. Review all generated pins,
-profile differences and wheel hashes in a dedicated dependency concern.
-For an approved refresh, supply reviewed candidate constraints to that same
-resolver, keep unchanged pins fixed, generate all profiles together, and record
-the input constraints and reports in the PR evidence. Do not update requirements
-alone or repair a failed check by regenerating its expected inventory.
+2. **Resolve the change** in the same way with the reviewed new constraint. Keep all other versions, and generate all profiles
+   together. Read every changed version, hash and origin. Keep the constraint and the reports for the pull request.
+3. **Run the check below** and put its command, exit code and receipt into the pull request.
+4. **Before the approval:** install into two clean environments and compare them; try a missing, a changed and a wrong wheel;
+   build both images without network; and do what [live-stack](live-stack.md#verification-minimums) asks. Record security
+   notices and [licences](licensing.md#refresh) too: a hash proves neither.
+5. **Keep the previous release whole:** source, locks, wheels, tools, images, the BM25 files and the signed bundle. To go
+   back, select that complete release. Never use an old image or wheel folder with a new lock.
 
 ### A new PyMuPDF version: compare the extracted text
 
-PyMuPDF decides the text that ingest stores, and the stored-text fingerprint (the
-extraction-rules version, a hash of this repository's rule modules) does not contain
-the library's version. After a bump alone, ingest therefore skips every stored document
-as current, and documents ingested later can hold text read differently. A pull request that
-changes the `pymupdf` pin records a compared extraction sample: the same documents parsed
-with the old and with the new version, page texts, outlines and chunks compared, reported
-as counts only and never as text. If anything differs, the release needs a re-ingest of the
-whole corpus (`INGEST_REINGEST=true`), and its release note says so. If the last build was itself a forced
-one, run one ordinary ingest first: a second forced run right after it can take the stored documents as done.
+PyMuPDF decides the text that the ingest stores, and nothing in the stored text names its version. After a new version alone,
+the ingest therefore skips every stored document as current, and later documents can be read differently.
+
+So parse the same documents with the old and the new version, and compare page texts, outlines and chunks. Report counts only,
+never text. If anything differs, the release needs a new ingest of the whole corpus (`INGEST_REINGEST=true`), and its release
+note says so. If the last build was itself forced, run one ordinary ingest first: a second forced run right after it can take
+the stored documents as done.
 
 ### Offline candidate-lock check (required before approval)
-
-Every dependency-refresh PR records the bounded on-demand check
-(`scripts/verify_dependency_refresh.py`, reached through `qa:deps`) against
-the complete candidate wheelhouse: the command, exit code and receipt.
 
 ```sh
 sh scripts/tools/run-task.sh qa:deps \
   WHEELHOUSE=/approved/dev-wheels PY=.venv/bin/python
 ```
 
-`qa:deps` verifies the selected profile's wheelhouse bytes against the lock
-manifest, creates a temporary CPython 3.14 venv from the prepared interpreter,
-installs the complete dev profile with `--no-index --find-links` (no index or
-network), runs `pip check`, then the dependency-lock, licence-inventory,
-BM25-weights, embed-budget and hash-embed suites in that clean environment. It
-never installs into `.venv`, never edits a lock, and removes the temporary
-environment on exit. The temporary environment lives under `TMPDIR`; for a full
-dev install set `TMPDIR` to disk-backed scratch such as
-`$HOME/.cache/agent-tmp/` (the [live-stack](live-stack.md) `$SCRATCH_DIR`
-convention), not a small tmpfs. Missing, incomplete, extra, symlinked or
-tampered wheels and a missing interpreter fail closed before effects.
-`WHEELHOUSE` defaults to the prepared `.tools/python-wheels/dev`; point it at
-the candidate wheelhouse for a refresh. In a fresh worktree without `.venv`,
-pass `PY=<main>/.venv/bin/python`; it is only the base interpreter, and the
-disposable venv is created from it. `PROFILE` defaults to `dev`; the focused
-suites require it because only the dev profile contains their test runner, and
-it is a strict superset of runtime/build at identical pins. This check is
-on-demand maintenance, not an every-lane CI job; the two clean same-target
-environments below remain the approval evidence.
-
-Before approval, install into two clean same-target environments and compare
-observed dependency inventories; exercise missing, modified and incompatible
-transitive artifacts; build both images without networking; reconcile actual
-archives and the signed packaging output. Run the applicable verification from
-[live-stack](live-stack.md#verification-minimums). Record advisory database,
-version/date and qualified licensing decisions separately; hashes alone confer
-neither publisher trust nor legal approval.
-
-Retain the previous approved source/locks, complete wheel profiles, pinned
-Python/tool/image bytes, BM25 cache and signed release bundle outside git. Test
-the retained previous inputs offline in a separate workspace/environment before
-promoting the refresh. Roll back by selecting that complete approved release;
-never combine an old image/wheelhouse with a new lock or silently resolve a
-replacement inside the air gap. No deployment promotion is implied by local
-lock verification.
+It checks the wheels, installs the dev profile from them into an environment that it deletes again, and runs the tests that
+depend on the locks. `WHEELHOUSE` is the folder with the new wheels. `PY` is only the interpreter to start from; in a worktree
+without `.venv` name another one. Set `TMPDIR` to a folder on a disk: a small memory file system is too small for the install.

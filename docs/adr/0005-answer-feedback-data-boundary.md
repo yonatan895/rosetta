@@ -206,6 +206,7 @@
     | `prompt_sha256` | the digest of the instructions to the model |
     | `not_kept` | why the part holds none of the above: `live_source`, `image`, `splunk_context`, `origin_unknown`, `too_long` or `not_screened` |
 
+    *(Amendment, proposed 2026-12-25: where the request named two languages, `excerpts` also holds those in the place's label.)*
     The model, the answer level, the release and the corpus build were already in the record. Beside the part the
     store keeps `chat`, a SHA-256 of the whole chat up to and with this answer, which no export holds.
   - *Bound:* at most 64,000 characters of chat and 1,000 excerpts. A part that would hold more keeps

@@ -32,7 +32,6 @@
       "ANSWER_WINDOW_ENABLED",
       "ANSWER_WINDOW_HITS",
       "ANSWER_WINDOW_PER_SIDE",
-      "ARGOCD_PROJECT",
       "CALLER_MODEL_KEYS_ENABLED",
       "CHAT_COMPACT_AT_TOKENS",
       "CHAT_FOLLOWUP_ANCHOR_ENABLED",
@@ -249,6 +248,7 @@
       "RRF_WEIGHT_SPARSE_IDENTIFIER",
       "RRF_WEIGHT_SPARSE_NL",
       "SERVICEMONITOR_ENABLED",
+      "SETTINGS_PRESET",
       "SITE_EVAL_ARMS",
       "SITE_EVAL_CONCURRENCY",
       "SITE_EVAL_ENABLED",
@@ -357,6 +357,7 @@
     "retired_env_keys": [
       "AGENT_ROUTE",
       "ANSWER_CUT_OFF_LINE_ENABLED",
+      "ARGOCD_PROJECT",
       "CHAT_CONDENSE_ENABLED",
       "GITLAB_GATEWAY_APPROVED_ROLES",
       "INGEST_ALIAS_PUBLISH",
@@ -777,8 +778,6 @@
       "manifest app_registry",
       "manifest chart",
       "manifest chart_sha256",
-      "manifest charts_config_digest",
-      "manifest charts_digest",
       "manifest date",
       "manifest gap_base",
       "manifest gap_issue",
@@ -823,7 +822,6 @@
       "member app-agent-{IMAGE_SHA}.tar",
       "member app-ingest-{IMAGE_SHA}.tar",
       "member bootstrap.sh",
-      "member charts-image.tar",
       "member openobserve-image.tar",
       "member openwebui-image.tar",
       "member openwebui-proxy-image.tar",
@@ -844,6 +842,7 @@
     "airgap_env_keys": [
       "AGENT_ROUTE",
       "ANSWER_CUT_OFF_LINE_ENABLED",
+      "ARGOCD_PROJECT",
       "CHAT_CONDENSE_ENABLED",
       "GITLAB_GATEWAY_APPROVED_ROLES",
       "NAME_SWEEP_MAX_PAGES",
@@ -880,9 +879,12 @@
     ],
     "gap_paths": [],
     "bundle_layout": [
+      "manifest charts_config_digest",
+      "manifest charts_digest",
       "manifest oauth_proxy",
       "manifest oauth_proxy_config_digest",
       "manifest oauth_proxy_digest",
+      "member charts-image.tar",
       "member oauth-proxy-image.tar"
     ]
   }

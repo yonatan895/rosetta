@@ -1,47 +1,49 @@
-"""scripts/airgap/pack.sh against a stubbed skopeo and a real throwaway git repo.
-
-No GHCR, no network: the fail-closed gates and the happy path (a signed,
-checksummed, clone-traversable bundle with oci-archive image members).
-"""
+"""scripts/airgap/pack.sh against a stub registry and a throwaway git repository: what it refuses before it pulls an
+image, and the signed bundle that it writes. Also here: which workflow may sign, and the builder of the reference
+docs, whose archives are untrusted."""
 
 import gzip
-import hashlib
-import io
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
+import threading
 import time
-from pathlib import PurePosixPath
+from pathlib import Path
+from typing import NamedTuple
 
 import pytest
-from scripts.airgap import image_manifest
+from scripts.airgap import reference_docs
+from scripts.dependency_lock import LockError
+from scripts.image_inventory import check_containerfile_bases, inventory
 
 from tests.helpers_airgap import (
     REFDOCS_FIXTURE_SETS,
     REPO,
     copy_chart,
     copy_license_inputs,
-    gen_sign_keypair,
+    copy_repo_files,
+    gap_release_anchor,
     make_bin_tree,
     plant_stdlib_shadows,
+    release_anchor,
+    release_key,
     run_sh,
     set_openwebui_pin,
     sha256_bytes,
-    skopeo_stub,
     symlink_tools,
+    system_path,
     tar_file,
     tar_gz,
     tar_link,
     write_reference_docs_fixture,
+    write_stub,
 )
 from tests.helpers_image_inventory import (
     image_files,
     oci_archive,
-    tar_bytes,
     write_docker_archive,
     write_image,
 )
@@ -53,658 +55,415 @@ from tests.helpers_task_artifact import (
     task_archive,
 )
 
-# Stub skopeo: materialize each oci-archive:DEST from the same role's fixture
-# member; pack reads each archive itself, so it never needs `skopeo inspect`.
-STUB_SKOPEO = skopeo_stub("a", materialize=True).replace(
-    "printf 'stub-image-tar\\n' > \"$dest\"",
-    'n=$(basename "$dest"); case "$n" in app-ingest-*) n=app-ingest.tar ;; app-agent-*) n=app-agent.tar ;; esac\n'
-    '      cp "$PACK_TEST_IMAGES/$n" "$dest"')
-assert "PACK_TEST_IMAGES" in STUB_SKOPEO
+# A registry that has the archives of pack-images/. pack reads an archive itself, so a copy is its only call.
+STUB_SKOPEO = r"""#!/bin/sh
+printf '%s\n' "$*" >> "$SKOPEO_LOG"
+[ "$1" = copy ] || { echo "stub skopeo: not a call that pack makes: $*" >&2; exit 1; }
+for to in "$@"; do :; done
+member=${to##*/}
+case "$member" in app-ingest-*) member=app-ingest.tar ;; app-agent-*) member=app-agent.tar ;; esac
+cp "$PACK_TEST_IMAGES/$member" "${to#oci-archive:}"
+"""
 
-THIRD_PARTY_MEMBERS = ("qdrant-image", "openobserve-image", "otelcol-image",
-                       "openwebui-image", "openwebui-proxy-image")
+# pack finds these host tools and no other one: a CI runner has a real skopeo.
+TOOLS = ("sh", "dirname", "awk", "sed", "git", "tar", "sha256sum", "date", "basename", "cat", "chmod", "cp", "mkdir", "rm",
+         "grep", "tr", "cut", "head", "ls", "openssl", "python3", "mktemp", "uname", "gzip", "cmp")
 
 
-def write_pack_images(root, app_files=None) -> dict[str, tuple[str, str]]:
-    """Fixture registry images; returns {member stem: (manifest digest, config digest)}.
-    App images add a role layer so every image has its own config digest."""
-    images = root / "pack-images"
-    images.mkdir(exist_ok=True)
-    raws = {stem: oci_archive(images / f"{stem}.tar", f"config-{stem}".encode(), [f"layer-{stem}".encode()],
-                              compressed=True) for stem in THIRD_PARTY_MEMBERS}
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _write_app_images(root: Path, files: dict[str, bytes | None]) -> None:
+    """The registry's two app images; a layer of its own gives each its own digests."""
     for role in ("ingest", "agent"):
-        raws[f"app-{role}"] = write_image(images / f"app-{role}.tar",
-                                          [app_files or image_files(root), {f"app/{role}": role.encode()}],
-                                          compressed=True)
-    return {stem: ("sha256:" + hashlib.sha256(raw).hexdigest(), json.loads(raw)["config"]["digest"])
-            for stem, raw in raws.items()}
+        write_image(root / "pack-images" / f"app-{role}.tar", [files, {f"app/{role}": role.encode()}], compressed=True)
 
 
-# Hermetic tool PATH symlinked from the host. skopeo is absent unless the stub adds
-# it: CI runners ship a real skopeo in /usr/bin.
-TOOLS = (
-    "sh",
-    "dirname",
-    "awk",
-    "sed",
-    "git",
-    "tar",
-    "sha256sum",
-    "date",
-    "basename",
-    "cat",
-    "chmod",
-    "cp",
-    "mkdir",
-    "rm",
-    "grep",
-    "tr",
-    "cut",
-    "head",
-    "ls",
-    "openssl",
-    "python3",
-    "mktemp",
-    "uname",
-    "gzip",
-    "cmp",
-)
+@pytest.fixture(scope="module")
+def checkout(tmp_path_factory) -> Path:
+    """The clean clone on the connected host, with its tools and the registry's images. A test packs a copy of it."""
+    root = tmp_path_factory.mktemp("pack") / "checkout"
+    root.mkdir()
+    make_bin_tree(root, ["common.sh", "pack.sh", "bootstrap.sh"])
+    copy_task_tools(root)
+    copy_repo_files(root, "images.txt", "requirements.lock.txt", "scripts/dependency_lock.py", "scripts/image_inventory.py")
+    for directory in ("locks", "images"):
+        shutil.copytree(REPO / directory, root / directory)
+    copy_license_inputs(root)
+    set_openwebui_pin(root, "sha256:PENDING")
+    copy_chart(root)
+    write_reference_docs_fixture(root)
+    for relative, text in {
+            "README.md": "Hello", "AGENTS.md": "# Agents\n", "docs/architecture.md": "# Architecture\n",
+            "docs/adr/0001-fixture.md": "# ADR\n", ".agents/qdrant-skills-provenance.md": "provenance\n",
+            ".agents/skills/qdrant-sizing/SKILL.md": "# Sizing\n", "charts/rosetta/Chart.yaml": "name: rosetta\n",
+            "Taskfile.yml": "version: '3'\ntasks:\n  probe:\n    cmds: ['printf packed-task-ok']\n",
+            "airgap.env.example": "INTERNAL_REGISTRY=fixture\n"}.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text(text)
+    _git(root, "init", "-b", "main")
+    (root / ".git/info/exclude").write_text("refdocs-cache/\n")  # the operator's cache, not packed source
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "init")
+
+    symlink_tools(root, TOOLS)
+    write_stub(root / "bin/skopeo", STUB_SKOPEO)
+    (root / "pack-images").mkdir()
+    for image in ("qdrant", "openobserve", "otelcol", "openwebui", "openwebui-proxy"):
+        oci_archive(root / f"pack-images/{image}-image.tar", f"config-{image}".encode(), [f"layer-{image}".encode()],
+                    compressed=True)
+    _write_app_images(root, image_files(root))
+    return root
 
 
 @pytest.fixture
-def pack_tree(tmp_path):
-    make_bin_tree(tmp_path, ["common.sh", "pack.sh", "bootstrap.sh"])
-    copy_task_tools(tmp_path)
-    shutil.copy(REPO / "images.txt", tmp_path / "images.txt")
-    shutil.copy(REPO / "requirements.lock.txt", tmp_path / "requirements.lock.txt")
-    shutil.copytree(REPO / "locks", tmp_path / "locks")
-    copy_license_inputs(tmp_path)
-    set_openwebui_pin(tmp_path, "sha256:PENDING")
-    for script in ("dependency_lock.py", "image_inventory.py"):
-        shutil.copy(REPO / "scripts" / script, tmp_path / "scripts" / script)
-    (tmp_path / "charts/rosetta").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "charts/rosetta/Chart.yaml").write_text("name: rosetta\n")
-    copy_chart(tmp_path)
-    shutil.copytree(REPO / "images", tmp_path / "images")
-    write_reference_docs_fixture(tmp_path)
-    # Project docs that pack.sh archives from the packed commit.
-    for relative, text in (("AGENTS.md", "# Agents\n"), ("docs/architecture.md", "# Architecture\n"),
-                           ("docs/adr/0001-fixture.md", "# ADR\n"), (".agents/qdrant-skills-provenance.md", "provenance\n"),
-                           (".agents/skills/qdrant-sizing/SKILL.md", "# Sizing\n")):
-        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / relative).write_text(text)
-
-    # Throwaway git repo so IMAGE_SHA resolves to a real HEAD.
-    subprocess.run(["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True)
-    (tmp_path / ".git/info/exclude").write_text("refdocs-cache/\n")  # the operator's cache, not packed source
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
-    (tmp_path / "README.md").write_text("Hello")
-    (tmp_path / "Taskfile.yml").write_text("version: '3'\ntasks:\n  probe:\n    cmds: ['printf packed-task-ok']\n")
-    (tmp_path / "airgap.env.example").write_text("INTERNAL_REGISTRY=fixture\n")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
-    head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True
-    ).stdout.strip()
-
-    skopeo_log = tmp_path / "skopeo-args.log"
-    symlink_tools(tmp_path, TOOLS)
-    p = tmp_path / "bin" / "skopeo"
-    p.write_text(STUB_SKOPEO)
-    p.chmod(0o755)
-
-    write_pack_images(tmp_path)
-    # Throwaway signing key: pack signs and the bundle carries the derived pub.
-    key = gen_sign_keypair(tmp_path)
-    return tmp_path, skopeo_log, head, key
+def pack_tree(checkout, tmp_path) -> Path:
+    return shutil.copytree(checkout, tmp_path / "checkout", symlinks=True)
 
 
-def _run_pack(tree, *extra_env):
-    tmp_path, _skopeo_log, head, key = tree
-    env = {
-        "PATH": str(tmp_path / "bin"),
-        "SKOPEO_LOG": str(tmp_path / "skopeo-args.log"),
-        "PACK_TEST_IMAGES": str(tmp_path / "pack-images"),
-        "AIRGAP_APP_REGISTRY": "ghcr.io/pack-test",
-        "SNEAKERNET_SIGNING_KEY": str(key),
-        "AIRGAP_TASK_ARCHIVE": str(task_archive()),
-        "AIRGAP_REFDOCS_CACHE": str(tmp_path / "refdocs-cache"),
-    }
-    for k, v in extra_env:
-        env[k] = v
-    return (run_sh(tmp_path / 'scripts' / 'airgap' / 'pack.sh', env, tmp_path), head)
+def _run_pack(root: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    return run_sh(root / "scripts/airgap/pack.sh", {
+        "PATH": str(root / "bin"), "SKOPEO_LOG": str(root / "skopeo.log"),
+        "PACK_TEST_IMAGES": str(root / "pack-images"), "AIRGAP_APP_REGISTRY": "ghcr.io/pack-test",
+        "SNEAKERNET_SIGNING_KEY": str(release_key()), "AIRGAP_TASK_ARCHIVE": str(task_archive()),
+        "AIRGAP_REFDOCS_CACHE": str(root / "refdocs-cache"), **env}, root)
 
 
-def test_pack_sha_mismatch_fails_closed(pack_tree):
-    r, _head = _run_pack(pack_tree, ("IMAGE_SHA", "f" * 40))
-    assert r.returncode != 0
-    assert "is not the checked-out commit" in r.stderr
-    assert "airgap.env" in r.stderr
+# --- refused before an image is pulled ---
 
 
-@pytest.mark.parametrize("role", ["agent", "ingest", "devkit"])
-def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree, role):
-    """The shipped Containerfile FROM must equal images.txt and the lock.
-    The dev workspace image is covered too: its recipe ships in the repo."""
-    root, skopeo_log, _head, _key = pack_tree
-    containerfile = root / "images" / f"Containerfile.{role}"
-    good = containerfile.read_text()
-    containerfile.write_text(re.sub(r"@sha256:[0-9a-f]{64}", "@sha256:" + "0" * 64, good))
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode != 0
-    assert "Containerfile base digest" in result.stderr
-    assert not skopeo_log.exists()
-    assert not (root / "dist" / "SHA256SUMS.sig").exists()
-    containerfile.write_text(good)
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize("directive", [
-    # pack wires the Containerfile check; the mount forms are its unit tests'.
-    "COPY --from=evil.example/img:latest / /x",  # an external image
-    "COPY --from=docker.io/library/busybox@sha256:" + "a" * 64 + " / /x",  # digest-pinned, not in images.txt
-    "COPY --from=missingstage \\\n    / /x",     # the line-continuation edge
-], ids=["copy-external", "copy-digest-not-in-images", "continued"])
-def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(pack_tree, directive):
-    """A non-FROM image reference is as unpinned as an off-pin FROM."""
-    root, skopeo_log, _head, _key = pack_tree
-    containerfile = root / "images" / "Containerfile.agent"
-    good = containerfile.read_text()
-    containerfile.write_text(good + "\n" + directive + "\n")
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode != 0
-    assert "Containerfile base digest check failed" in result.stderr
-    assert not skopeo_log.exists()
-    containerfile.write_text(good)
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize("dirt", [
-    "modified",          # an unstaged edit to a tracked file
-    "assume-unchanged",  # the index flag h hides a change from git diff
-    "skip-worktree",     # the index flag S hides a change from git diff
-    "staged",            # a staged change
-])
-def test_pack_refuses_a_dirty_tree_before_signing(pack_tree, dirt):
-    """`git bundle` records clean HEAD, so a dirty tree must not be signed."""
-    root, _skopeo_log, _head, _key = pack_tree
-    readme = root / "README.md"
-
-    def git(*args):
-        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
-
-    if dirt == "assume-unchanged":
-        git("update-index", "--assume-unchanged", "README.md")
-    elif dirt == "skip-worktree":
-        git("update-index", "--skip-worktree", "README.md")
-    if dirt != "skip-worktree":
-        readme.write_text("tampered\n")
-    if dirt == "staged":
-        git("add", "README.md")
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode != 0
-    assert "pack tree is not the clean checked-out commit" in result.stderr
-    assert not (root / "dist" / "SHA256SUMS.sig").exists()
-    if dirt == "assume-unchanged":
-        git("update-index", "--no-assume-unchanged", "README.md")
-    elif dirt == "skip-worktree":
-        git("update-index", "--no-skip-worktree", "README.md")
-    git("checkout", "HEAD", "--", "README.md")
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode == 0, result.stderr
-
-
-def test_pack_refuses_several_chart_archives_then_passes_after_fix(pack_tree):
-    tmp_path, _skopeo_log, _head, _key = pack_tree
-    chart = next((tmp_path / "charts").glob("qdrant-*.tgz"))
-    extra = tmp_path / "charts" / "qdrant-9.9.9.tgz"
-    shutil.copy(chart, extra)
-    r, _ = _run_pack(pack_tree)
-    assert r.returncode != 0
-    assert "exactly one vendored Qdrant chart is required" in r.stderr
-    assert not (tmp_path / "dist" / "MANIFEST.txt").exists()
-    extra.unlink()
-    r, _ = _run_pack(pack_tree)
-    assert r.returncode == 0, r.stderr
-    manifest = (tmp_path / "dist" / "MANIFEST.txt").read_text()
-    assert manifest.count("chart_sha256: ") == 1
-    assert f"chart_sha256: {sha256_bytes(chart.read_bytes())}\n" in manifest
+def _refused_before_any_pull(root: Path, *messages: str, **env: str) -> None:
+    run = _run_pack(root, **env)
+    assert run.returncode != 0, run.stdout
+    assert [message for message in messages if message not in run.stderr] == [], run.stderr
+    assert not (root / "skopeo.log").exists()
+    assert not list((root / "dist").glob("SHA256SUMS*"))
 
 
 def test_pack_missing_skopeo_fails_closed(pack_tree):
-    os.remove(pack_tree[0] / "bin" / "skopeo")
-    r, _head = _run_pack(pack_tree)
-    assert r.returncode != 0
-    assert "skopeo is required on the connected pack host" in r.stderr
+    (pack_tree / "bin/skopeo").unlink()
+    _refused_before_any_pull(pack_tree, "skopeo is required on the connected pack host")
 
 
 def test_pack_missing_signing_key_fails_closed(pack_tree):
-    tmp_path, _, _, _ = pack_tree
-    (tmp_path / "signing.key").unlink()
-    r, _head = _run_pack(pack_tree)
-    assert r.returncode != 0
-    assert "SNEAKERNET_SIGNING_KEY" in r.stderr
-
-
-def test_pack_trusted_key_labels_signed_true(pack_tree):
-    tmp_path, _, _, _ = pack_tree
-    r, _head = _run_pack(pack_tree, ("SNEAKERNET_KEY_TRUSTED", "true"))
-    assert r.returncode == 0, r.stderr
-    assert "signed: true" in (tmp_path / "dist" / "MANIFEST.txt").read_text()
+    _refused_before_any_pull(pack_tree, "SNEAKERNET_SIGNING_KEY file not found",
+                             SNEAKERNET_SIGNING_KEY=str(pack_tree / "no.key"))
 
 
 def test_pack_outside_git_repo_fails_closed(pack_tree):
-    tmp_path, _, _, _ = pack_tree
-    (tmp_path / ".git").rename(tmp_path / ".git-bak")
-    try:
-        r, _head = _run_pack(pack_tree)
-    finally:
-        (tmp_path / ".git-bak").rename(tmp_path / ".git")
-    assert r.returncode != 0
-    assert "run from a git clone of the repository" in r.stderr
+    (pack_tree / ".git").rename(pack_tree / "moved")
+    _refused_before_any_pull(pack_tree, "run from a git clone of the repository")
 
 
-def test_pack_success_builds_verified_tarball(pack_tree):
-    tmp_path, skopeo_log, head, _key = pack_tree
-    r, _ = _run_pack(pack_tree)
-    assert r.returncode == 0, r.stderr
-    dist = tmp_path / "dist"
+def test_pack_sha_mismatch_fails_closed(pack_tree):
+    _refused_before_any_pull(pack_tree, "is not the checked-out commit", "airgap.env", IMAGE_SHA="f" * 40)
 
-    for name in (
-        "bootstrap.sh",
-        "repo.bundle",
-        "reference-docs.tar.gz",
-        TASK_ASSET, "task-pin.txt", "task-LICENSE",
-        "qdrant-image.tar",
-        "openobserve-image.tar",
-        "otelcol-image.tar",
-        f"app-ingest-{head}.tar",
-        f"app-agent-{head}.tar",
-        "charts-image.tar",
-        "MANIFEST.txt",
-        "PACKING_RECORD.txt",
-        "sbom.json",
-        "THIRD-PARTY-NOTICES.txt",
-        "sneakernet-signing.pub",
-        "SHA256SUMS",
-        "SHA256SUMS.sig",
-        f"qdrant-pdf-rag-{head}.tar",
-        f"qdrant-pdf-rag-{head}.tar.sha256",
-    ):
-        assert (dist / name).is_file(), name
 
-    # The charts artifact: both charts of the packed commit, the vendored one unpacked, bound by digest.
-    with tarfile.open(dist / "charts-image.tar") as archive:
-        # Without them skopeo cannot unpack the archive for a user who is not root.
-        assert {"blobs", "blobs/sha256"} <= {item.name for item in archive if item.isdir()}
-        image = image_manifest.read_archive(archive)
-        layer = json.loads(image.manifest_raw)["layers"][0]["digest"].removeprefix("sha256:")
-        blob = archive.extractfile(f"blobs/sha256/{layer}").read()
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
-        names = archive.getnames()
-        assert archive.extractfile("charts/rosetta/Chart.yaml").read() == b"name: rosetta\n"
-    assert "charts/qdrant/Chart.yaml" in names and not any(name.endswith(".tgz") for name in names)
-    assert f"charts_digest: {image.digest}" in (dist / "MANIFEST.txt").read_text().splitlines()
+def test_pack_refuses_several_chart_archives(pack_tree):
+    chart = next((pack_tree / "charts").glob("qdrant-*.tgz"))
+    shutil.copy(chart, chart.with_name("qdrant-9.9.9.tgz"))
+    _refused_before_any_pull(pack_tree, "exactly one vendored Qdrant chart is required")
 
-    # Exercise the exact archive just produced, not a reconstructed bootstrap fixture.
-    extract = tmp_path / "fresh offline extraction"
-    extract.mkdir()
-    with tarfile.open(dist / f"qdrant-pdf-rag-{head}.tar") as archive:
-        archive.extractall(extract, filter="data")
-    boot = subprocess.run(["sh", "bootstrap.sh"], cwd=extract, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
-    assert boot.returncode == 0, boot.stdout + boot.stderr
-    workspace = extract / "qdrant-pdf-rag"
-    probe = subprocess.run([str(workspace / ".tools/bin/task"), "probe"], cwd=workspace, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout == "packed-task-ok"
-    assert_reference_docs(tmp_path, head, workspace / "dist" / "reference-docs")
 
-    # MANIFEST pins this SHA, the images that were "pulled", and their digests.
-    manifest = (dist / "MANIFEST.txt").read_text()
-    assert f"sha: {head}" in manifest
-    assert f"ghcr.io/pack-test/rosetta-ingest:{head}" in manifest
-    assert f"ghcr.io/pack-test/rosetta-agent:{head}" in manifest
-    images = write_pack_images(tmp_path)  # same deterministic fixture bytes the stub copied
-    # Archive (platform manifest) digests and config digests read from each OCI
-    # layout, not the images.txt list pins the images were pulled by.
-    for role, stem in (
-        ("qdrant", "qdrant-image"),
-        ("openobserve", "openobserve-image"),
-        ("otelcol", "otelcol-image"),
-        ("ingest", "app-ingest"),
-        ("agent", "app-agent"),
-    ):
-        assert f"{role}_digest: {images[stem][0]}\n" in manifest
-        assert f"{role}_config_digest: {images[stem][1]}\n" in manifest
-    assert len({digest for digest, _ in images.values()}) == len(images)
-    assert images["qdrant-image"][0] not in (tmp_path / "images.txt").read_text()
-    assert "image_format: oci-archive\n" in manifest
-    assert "signed: ephemeral" in manifest
-    assert "sha256:PENDING: not bundled" in r.stdout
-    assert not (dist / "oauth-proxy-image.tar").exists()
-    assert "oauth_proxy" not in manifest
-    # The optional Open WebUI image is skipped while its pin is pending.
-    assert "Open WebUI pin is sha256:PENDING: not bundled" in r.stdout
-    assert not (dist / "openwebui-image.tar").exists()
-    assert "openwebui" not in manifest and "openwebui" not in (dist / "SHA256SUMS").read_text()
-    assert "Open WebUI Image" not in (dist / "PACKING_RECORD.txt").read_text()
-    assert "open-webui" not in skopeo_log.read_text()  # the build base is provenance only
-    assert f"task_sha256: {TASK_SHA256}" in manifest
-    assert f"task_binary_sha256: {TASK_BINARY_SHA256}" in manifest
-    log = skopeo_log.read_text()
-    assert log.splitlines().count("copy") == 5
-    # Every image is copied as an oci-archive with the registry's own bytes
-    # (no conversion or recompression); pack reads the layouts itself.
-    assert log.splitlines().count("--preserve-digests") == 5
-    assert len([a for a in log.splitlines() if a.startswith("oci-archive:")]) == 5
-    assert "docker-archive" not in log
-    assert "inspect" not in log
-    # Digest-only refs: tag+digest combined is not a valid reference.
-    assert "docker.io/qdrant/qdrant@sha256:" in log
-    assert "@sha256:" in log
-    # No Qdrant reference carries a tag at all, so no stale pin can slip in.
-    qdrant_refs = re.findall(r"docker\.io/qdrant/qdrant\S*", log)
-    assert qdrant_refs
-    assert all(re.fullmatch(r"docker\.io/qdrant/qdrant@sha256:[0-9a-f]{64}", r) for r in qdrant_refs), qdrant_refs
+def test_pack_refuses_a_re_added_oauth_proxy_pin_before_any_copy(pack_tree):
+    """The packer's fixed refusal is the migration for the retired member and MANIFEST fields."""
+    with (pack_tree / "images.txt").open("a") as pins:
+        pins.write("registry.redhat.io/openshift4/ose-oauth-proxy:v4.14 sha256:" + "b" * 64 + "\n")
+    _refused_before_any_pull(pack_tree, "oauth-proxy-image.tar", "ADR-0018")
+
+
+def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree):
+    """pack only asks the licence inventory; what that refuses is in its own tests."""
+    with (pack_tree / "licenses/vendored/qdrant-skills/LICENSE").open("a") as text:
+        text.write("\nchanged\n")
+    _refused_before_any_pull(pack_tree, "license inventory check failed", "license-inventory: FAIL")
+
+
+def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree):
+    """pack only asks the check of the recipes; the forms are below and in test_dependency_lock.py."""
+    recipe = pack_tree / "images/Containerfile.ingest"
+    recipe.write_text(re.sub(r"@sha256:[0-9a-f]{64}", "@sha256:" + "0" * 64, recipe.read_text()))
+    _refused_before_any_pull(pack_tree, "Containerfile base digest check failed")
+
+
+@pytest.mark.parametrize("directive", [
+    "COPY --from=evil.example/img:latest / /x",
+    "COPY --from=docker.io/library/busybox@sha256:" + "a" * 64 + " / /x",  # by digest, and not in images.txt
+    "COPY --from=missingstage \\\n    / /x",
+], ids=["copy-external", "copy-digest-not-in-images", "continued"])
+def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(tmp_path, directive):
+    """A non-FROM image reference is as unpinned as an off-pin FROM."""
+    copy_repo_files(tmp_path, "images.txt", "locks/cp314-linux-x86_64.json", "images/Containerfile.agent")
+    check_containerfile_bases(tmp_path)
+    with (tmp_path / "images/Containerfile.agent").open("a") as recipe:
+        recipe.write(f"\n{directive}\n")
+    with pytest.raises(LockError, match="copies from or mounts a non-stage image"):
+        check_containerfile_bases(tmp_path)
+
+
+@pytest.mark.parametrize("dirt", ["modified", "assume-unchanged", "skip-worktree", "staged"])
+def test_pack_refuses_a_dirty_tree_before_signing(pack_tree, dirt):
+    """The git bundle records clean HEAD, so a dirty tree must not be signed. Two index flags hide the edit."""
+    if dirt in ("assume-unchanged", "skip-worktree"):
+        _git(pack_tree, "update-index", f"--{dirt}", "README.md")
+    (pack_tree / "README.md").write_text("tampered\n")
+    if dirt == "staged":
+        _git(pack_tree, "add", "README.md")
+    _refused_before_any_pull(pack_tree, "pack tree is not the clean checked-out commit")
+
+
+def test_pack_rejects_bad_task_before_image_calls(pack_tree):
+    (pack_tree / "unapproved.tar.gz").write_bytes(b"not Task")
+    _refused_before_any_pull(pack_tree, "Task archive", AIRGAP_TASK_ARCHIVE=str(pack_tree / "unapproved.tar.gz"))
+
+
+def test_pack_refuses_a_tampered_reference_docs_archive_before_pulling_images(pack_tree):
+    with min((pack_tree / "refdocs-cache").iterdir()).open("ab") as cached:
+        cached.write(b"tampered")
+    _refused_before_any_pull(pack_tree, "cached archive does not match the pinned sha256",
+                             "reference docs could not be packed")
+
+
+# --- the bundle ---
+
+
+class Packed(NamedTuple):
+    root: Path
+    refused: subprocess.CompletedProcess[str]
+    left: set[str]  # what the refused run left in dist/
+    run: subprocess.CompletedProcess[str]
+
+
+@pytest.fixture(scope="module")
+def packed(checkout, tmp_path_factory) -> Packed:
+    """Two runs in one clone, which the tests below only read. For the first the registry has one image as a docker
+    archive, so it is refused with dist/ half filled. The second one is an ordinary pack."""
+    root = shutil.copytree(checkout, tmp_path_factory.mktemp("packed") / "checkout", symlinks=True)
+    _git(root, "branch", "other", _git(root, "commit-tree", "-p", "HEAD", "-m", "not merged", "HEAD^{tree}"))
+    member = root / "pack-images/otelcol-image.tar"
+    good = member.read_bytes()
+    write_docker_archive(member, [{"etc/otelcol": b"otelcol"}])
+    refused = _run_pack(root)
+    left = {path.name for path in (root / "dist").iterdir()}
+    member.write_bytes(good)
+    (root / "skopeo.log").unlink()
+    return Packed(root, refused, left, _run_pack(root))
+
+
+def _pinned(root: Path, image: str) -> str:
+    """The image by the digest in images.txt, without its tag: skopeo refuses a reference that has both."""
+    return re.search(rf"(?m)^(\S*{image}):\S+\s+(sha256:\S+)$", (root / "images.txt").read_text()).expand(r"\1@\2")
+
+
+def _digests(root: Path, member: str) -> tuple[str, str]:
+    """The manifest digest and the config digest of a registry image."""
+    with tarfile.open(root / "pack-images" / member) as archive:
+        entry = json.load(archive.extractfile("index.json"))["manifests"][0]
+        manifest = json.load(archive.extractfile(f"blobs/sha256/{entry['digest'][7:]}"))
+    return entry["digest"], manifest["config"]["digest"]
+
+
+def _bootstrap(root: Path, directory: Path, **env: str) -> Path:
+    """Unpack the tarball of this clone elsewhere and run the bootstrap.sh in it; returns the workspace."""
+    directory.mkdir()
+    with tarfile.open(next((root / "dist").glob("qdrant-pdf-rag-*.tar"))) as archive:
+        archive.extractall(directory, filter="data")
+    run = run_sh(Path("bootstrap.sh"), {"PATH": system_path(), **env}, directory)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return directory / "qdrant-pdf-rag"
+
+
+def test_pack_success_builds_verified_tarball(packed):
+    root, run = packed.root, packed.run
+    assert run.returncode == 0, run.stderr
+    dist, head = root / "dist", _git(root, "rev-parse", "HEAD")
+    # Work on another branch is no part of the release, so it must not travel under its signature.
+    assert _git(root, "bundle", "list-heads", "dist/repo.bundle").splitlines() == [f"{head} HEAD", f"{head} refs/heads/main"]
+
+    members = {"qdrant": "qdrant-image.tar", "openobserve": "openobserve-image.tar", "otelcol": "otelcol-image.tar",
+               "ingest": f"app-ingest-{head}.tar", "agent": f"app-agent-{head}.tar"}
+    refs = {"qdrant": _pinned(root, "qdrant/qdrant"), "openobserve": _pinned(root, "openobserve/openobserve"),
+            "otelcol": _pinned(root, "otel/opentelemetry-collector-contrib"),
+            "ingest": f"ghcr.io/pack-test/rosetta-ingest:{head}", "agent": f"ghcr.io/pack-test/rosetta-agent:{head}"}
+    # Each image as the registry has it, with no conversion. Open WebUI is not among them: its pin is pending.
+    assert (root / "skopeo.log").read_text().splitlines() == [
+        f"copy --preserve-digests docker://{refs[image]} oci-archive:{dist}/{member}" for image, member in members.items()]
+    assert "Open WebUI pin is sha256:PENDING: not bundled" in run.stdout
+
+    lines = (dist / "MANIFEST.txt").read_text().splitlines()
+    manifest = dict(line.split(": ", 1) for line in lines)
+    assert len(manifest) == len(lines), "a key stands twice"
+    assert not [key for key in manifest if key.startswith(("openwebui", "oauth_proxy"))]
+    docs_sha = sha256_bytes((dist / "reference-docs.tar.gz").read_bytes())
+    # The digests are those of the bundled archives, not the ones that images.txt has for the pull.
+    digests = {image: _digests(root, member.replace(f"-{head}", "")) for image, member in members.items()}
+    expected = {"sha": head, "image_format": "oci-archive", "signed": "ephemeral", "origin": "upstream", **refs,
+                **{f"{image}_digest": digest for image, (digest, _) in digests.items()},
+                **{f"{image}_config_digest": config for image, (_, config) in digests.items()},
+                "task_sha256": TASK_SHA256, "task_binary_sha256": TASK_BINARY_SHA256,
+                "chart_sha256": sha256_bytes(next((root / "charts").glob("qdrant-*.tgz")).read_bytes()),
+                "reference_docs_sha256": docs_sha, "reference_docs_sets": "2"}
+    assert {key: manifest.get(key) for key in expected} == expected
 
     sbom = json.loads((dist / "sbom.json").read_text())
     assert sbom["image_sha"] == head
-    assert {img["name"] for img in sbom["images"]} == {"qdrant", "openobserve", "otelcol", "app-ingest", "app-agent"}
-    assert sbom["images"][4]["digest"] == images["app-agent"][0]
-    assert sbom["host_tools"][0]["sha256"] == TASK_SHA256
-    assert sbom["host_tools"][0]["license"] == "MIT"
-    assert sbom["host_tools"][0]["license_file"] == "task-LICENSE"
-    assert "Task host tool:" in (dist / "PACKING_RECORD.txt").read_text()
-    with tarfile.open(dist / f"qdrant-pdf-rag-{head}.tar") as archive:
-        assert set(archive.getnames()) == {
-            "bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", TASK_ASSET, "task-pin.txt", "task-LICENSE",
-            "qdrant-image.tar", "openobserve-image.tar", "otelcol-image.tar", f"app-ingest-{head}.tar", f"app-agent-{head}.tar",
-            "charts-image.tar", "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "THIRD-PARTY-NOTICES.txt",
-            "sneakernet-signing.pub", "SHA256SUMS", "SHA256SUMS.sig",
-        }
-        notices = archive.extractfile("THIRD-PARTY-NOTICES.txt").read().decode()
-    assert "THIRD-PARTY-NOTICES.txt" in (dist / "SHA256SUMS").read_text()
-    # The Zero-Clause BSD text came only from the console's vendored htmx, removed with it (ADR-0018).
-    assert "Apache License" in notices and "MIT License" in notices
-    assert "Components awaiting owner decision: 0" in notices
+    assert {image["name"]: image["digest"] for image in sbom["images"]} == {
+        **{image: digests[image][0] for image in ("qdrant", "openobserve", "otelcol")},
+        **{f"app-{role}": digests[role][0] for role in ("ingest", "agent")}}
+    assert [sbom["host_tools"][0][key] for key in ("sha256", "license", "license_file")] == [TASK_SHA256, "MIT", "task-LICENSE"]
+    assert sbom["reference_docs"]["sha256"] == docs_sha
+    assert [docs["id"] for docs in sbom["reference_docs"]["sets"]] == list(REFDOCS_FIXTURE_SETS)
+
+    # The tarball holds these members and no other; the signed list has the checksum of each.
+    signed = {"bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", TASK_ASSET, "task-pin.txt", "task-LICENSE",
+              *members.values(), "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json",
+              "THIRD-PARTY-NOTICES.txt", "sneakernet-signing.pub"}
+    tarball = dist / f"qdrant-pdf-rag-{head}.tar"
+    with tarfile.open(tarball) as archive:
+        assert sorted(archive.getnames()) == sorted([*signed, "SHA256SUMS", "SHA256SUMS.sig"])
+    assert sorted((dist / "SHA256SUMS").read_text().splitlines()) == sorted(
+        f"{sha256_bytes((dist / name).read_bytes())}  {name}" for name in signed)
+    assert (dist / f"{tarball.name}.sha256").read_text() == f"{sha256_bytes(tarball.read_bytes())}  {tarball.name}\n"
+
+    notices = (dist / "THIRD-PARTY-NOTICES.txt").read_text()
+    # The fixture changes image pins, so the repository's own release approval does not hold for this inventory.
+    for text in ("Apache License", "MIT License", "Components awaiting owner decision: 0",
+                 "Owner approval of this inventory: stale\n", "docs:demo-guide  [approved]", "docs:demo-site  [approved]",
+                 "licence texts: reference-docs/sets/demo-guide/LICENSE in reference-docs.tar.gz",
+                 "licence texts: reference-docs/sets/demo-site/COPYING in reference-docs.tar.gz"):
+        assert text in notices
     assert "pymupdf==" not in notices.split("COMPONENTS")[0]
-    # The approval line states the packed inventory's own state: the fixture rebinds image pins,
-    # so the repository's release approval is stale here, as `license_inventory check` judges it.
-    from scripts import license_inventory as li
-    assert li.run_check(tmp_path, li.load_inventory(tmp_path), None, False)[2] == "stale"
-    assert "Owner approval of this inventory: stale\n" in notices
-    assert "Third-party notices: THIRD-PARTY-NOTICES.txt" in (dist / "PACKING_RECORD.txt").read_text()
-    # The reference docs member is signed, bound in MANIFEST and the SBOM, and every
-    # set is in the notices with its licence texts' place in the member.
-    member_sha = sha256_bytes((dist / "reference-docs.tar.gz").read_bytes())
-    assert f"{member_sha}  reference-docs.tar.gz\n" in (dist / "SHA256SUMS").read_text()
-    assert f"reference_docs_sha256: {member_sha}\n" in manifest
-    assert "reference_docs_sets: 2\n" in manifest
-    assert sbom["reference_docs"]["sha256"] == member_sha
-    assert [d["id"] for d in sbom["reference_docs"]["sets"]] == list(REFDOCS_FIXTURE_SETS)
-    assert "docs:demo-guide  [approved]" in notices and "docs:demo-site  [approved]" in notices
-    assert "licence texts: reference-docs/sets/demo-guide/LICENSE in reference-docs.tar.gz" in notices
-    assert "licence texts: reference-docs/sets/demo-site/COPYING in reference-docs.tar.gz" in notices
-    assert "Reference docs:      reference-docs.tar.gz (2 upstream doc sets" in (dist / "PACKING_RECORD.txt").read_text()
+    record = (dist / "PACKING_RECORD.txt").read_text()
+    for text in ("Task host tool:", "Third-party notices: THIRD-PARTY-NOTICES.txt",
+                 "Reference docs:      reference-docs.tar.gz (2 upstream doc sets"):
+        assert text in record
+    assert "Open WebUI Image" not in record
 
 
-def assert_reference_docs(tree, head, unpacked):
-    """The bootstrapped reference docs hold exactly the kept subsets, the licence files and
-    the project docs, byte for byte, with an index and a complete checksum list."""
-    expected = {}
-    for ident, spec in REFDOCS_FIXTURE_SETS.items():
-        for name, body in spec["files"].items():
-            if name in spec["license_files"] or any(PurePosixPath(name).full_match(p) for p in spec["include"]):
-                expected[f"sets/{ident}/{name}"] = body
-    for relative in ("README.md", "AGENTS.md", "LICENSE", "licenses/vendored/qdrant-skills/LICENSE", "NOTICE.qdrant-skills",
-                     "docs/architecture.md", "docs/adr/0001-fixture.md", ".agents/qdrant-skills-provenance.md",
-                     ".agents/skills/qdrant-sizing/SKILL.md"):
-        expected[f"project/{relative}"] = (tree / relative).read_bytes()
-    assert "sets/demo-guide/src/code.py" not in expected and "sets/demo-site/theme/app.js" not in expected
+def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed, tmp_path):
+    """The tarball on a bastion: its own bootstrap.sh makes a workspace whose Task runs and whose reference docs are
+    whole, and the guard of the live stages accepts the signed origin. The gap key in the upstream role is refused."""
+    both = {"SNEAKERNET_TRUSTED_PUB": str(release_anchor()), "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor())}
+    workspace = _bootstrap(packed.root, tmp_path / "fresh offline extraction", **both)
+    probe = subprocess.run([workspace / ".tools/bin/task", "probe"], cwd=workspace, env={"PATH": system_path()},
+                           capture_output=True, text=True, check=False)
+    assert (probe.returncode, probe.stdout) == (0, "packed-task-ok"), probe.stderr
+    _assert_reference_docs(packed.root, workspace / "dist/reference-docs")
+
+    def guard(**anchors: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["sh", "-c", ". scripts/airgap/common.sh; MANIFEST=dist/MANIFEST.txt; check_checkout_sha",
+             "scripts/airgap/guard"], cwd=workspace, capture_output=True, text=True, check=False,
+            env={"PATH": system_path(), "HOME": str(tmp_path), **anchors})
+
+    accepted = guard(**both)
+    assert (accepted.returncode, accepted.stderr) == (0, "")
+    swapped = guard(SNEAKERNET_TRUSTED_PUB=str(gap_release_anchor()))
+    assert swapped.returncode == 1
+    assert swapped.stderr.startswith("FAIL: bundle pubkey does not match SNEAKERNET_TRUSTED_PUB, the release "
+                                     "trust anchor for the bundle's origin (upstream)")
+
+
+def _assert_reference_docs(tree: Path, unpacked: Path) -> None:
+    """Exactly the kept subsets, the licence files and the project docs, byte for byte, with an index and a complete
+    checksum list."""
+    kept = {"demo-guide": ("LICENSE", "docs/index.md", "docs/deep/page.md"), "demo-site": ("COPYING", "content/a.md")}
+    expected = {f"sets/{ident}/{name}": REFDOCS_FIXTURE_SETS[ident]["files"][name]
+                for ident, names in kept.items() for name in names}
+    for name in ("README.md", "AGENTS.md", "LICENSE", "licenses/vendored/qdrant-skills/LICENSE", "NOTICE.qdrant-skills",
+                 "docs/architecture.md", "docs/adr/0001-fixture.md", ".agents/qdrant-skills-provenance.md",
+                 ".agents/skills/qdrant-sizing/SKILL.md"):
+        expected[f"project/{name}"] = (tree / name).read_bytes()
     found = {p.relative_to(unpacked).as_posix(): p.read_bytes() for p in unpacked.rglob("*") if p.is_file()}
-    index = found.pop("INDEX.md").decode()
-    sums = found.pop("FILES.sha256").decode()
+    sums, index = found.pop("FILES.sha256").decode(), found["INDEX.md"].decode()
+    assert sorted(sums.splitlines()) == sorted(f"{sha256_bytes(body)}  {name}" for name, body in found.items())
+    del found["INDEX.md"]
     assert found == expected
-    listed = dict(reversed(line.split("  ", 1)) for line in sums.splitlines())
-    assert listed == {name: hashlib.sha256(body).hexdigest() for name, body in {**expected, "INDEX.md": index.encode()}.items()}
-    assert f"Packed from commit `{head}`" in index
+    assert f"Packed from commit `{_git(tree, 'rev-parse', 'HEAD')}`" in index
     assert "| demo-guide | Fixture demo-guide | 1.0 | fixture/demo-guide@0123abc | MIT | `sets/demo-guide/` | 3 |" in index
     assert "| demo-site | Fixture demo-site | 1.0 | fixture/demo-site@0123abc | BSD-2-Clause | `sets/demo-site/` | 2 |" in index
     # The unlicensed upstream manuals are not shipped; the index says so.
     assert "OpenObserve (openobserve.ai/docs) are not included: upstream publishes them with no licence." in index
 
 
-def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(pack_tree, tmp_path_factory):
-    """The real pack writes one signed `origin: upstream` line and its exact archive passes the
-    real live-stage guard with both anchors; the gap key in the upstream role is refused."""
-    from tests.helpers_airgap import gap_release_anchor
-
-    tmp_path, _skopeo_log, head, key = pack_tree
-    r, _ = _run_pack(pack_tree)
-    assert r.returncode == 0, r.stderr
-    dist = tmp_path / "dist"
-    manifest = (dist / "MANIFEST.txt").read_bytes()
-    assert [line for line in manifest.decode().splitlines() if line.startswith("origin:")] == ["origin: upstream"]
-    assert f"{sha256_bytes(manifest)}  MANIFEST.txt\n" in (dist / "SHA256SUMS").read_text()
-    anchors = tmp_path_factory.mktemp("work-anchors")
-    subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(anchors / "upstream.pub")],
-                   check=True, capture_output=True)
-    both = {"SNEAKERNET_TRUSTED_PUB": str(anchors / "upstream.pub"),
-            "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor())}
-    extract = tmp_path_factory.mktemp("extracted")
-    with tarfile.open(dist / f"qdrant-pdf-rag-{head}.tar") as archive:
-        archive.extractall(extract, filter="data")
-    boot = subprocess.run(["sh", "bootstrap.sh"], cwd=extract, env={"PATH": "/usr/bin:/bin", **both},
-                          capture_output=True, text=True, check=False)
-    assert boot.returncode == 0, boot.stdout + boot.stderr
-    workspace = extract / "qdrant-pdf-rag"
-
-    def guard(env):
-        return subprocess.run(
-            ["sh", "-c", '. "$1/scripts/airgap/common.sh"; MANIFEST=dist/MANIFEST.txt; check_checkout_sha',
-             str(workspace / "scripts" / "airgap" / "guard"), str(workspace)],
-            cwd=workspace, capture_output=True, text=True, check=False,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(extract), **env})
-
-    ok = guard(both)
-    assert ok.returncode == 0, ok.stderr
-    assert ok.stderr == ""
-    swapped = guard({"SNEAKERNET_TRUSTED_PUB": str(gap_release_anchor())})
-    assert swapped.returncode == 1
-    assert swapped.stderr.startswith("FAIL: bundle pubkey does not match SNEAKERNET_TRUSTED_PUB, the release "
-                                     "trust anchor for the bundle's origin (upstream)")
+def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(packed):
+    """pack binds digests only from an archive that it has read whole. A changed blob: the load suite."""
+    assert packed.refused.returncode != 0
+    assert "otelcol-image.tar is not a single-image oci-archive" in packed.refused.stderr
+    assert "otelcol-image.tar" in packed.left and not [name for name in packed.left if name.startswith("SHA256SUMS")]
 
 
-def test_pack_refuses_a_re_added_oauth_proxy_pin_before_any_copy(pack_tree):
-    """The packer's fixed refusal is the migration for the retired member and MANIFEST fields."""
-    tmp_path, skopeo_log, _head, _key = pack_tree
-    images = tmp_path / "images.txt"
-    images.write_text(images.read_text() + "registry.redhat.io/openshift4/ose-oauth-proxy:v4.14 sha256:" + "b" * 64 + "\n")
-    subprocess.run(["git", "commit", "-qam", "re-add the console sidecar pin"], cwd=tmp_path, check=True)
-    r, _ = _run_pack(pack_tree)
-    assert r.returncode != 0
-    assert "oauth-proxy-image.tar" in r.stderr and "ADR-0018" in r.stderr
-    assert not skopeo_log.exists() or "ose-oauth-proxy" not in skopeo_log.read_text()
-
-
-def test_pack_bundles_openwebui_once_digest_recorded(pack_tree):
-    """ADR-0007: the packed archive's own bootstrap accepts the optional member."""
-    tmp_path, skopeo_log, head, _key = pack_tree
-    pin = "sha256:" + "e" * 64
-    set_openwebui_pin(tmp_path, pin)
-    subprocess.run(["git", "commit", "-qam", "record open webui pin"], cwd=tmp_path, check=True)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True,
-                          capture_output=True, text=True).stdout.strip()
-    r, _ = _run_pack(pack_tree)
-    assert r.returncode == 0, r.stderr
-    assert "Open WebUI pin is sha256:PENDING" not in r.stdout
-    dist = tmp_path / "dist"
-    assert (dist / "openwebui-image.tar").is_file()
-    ref = f"ghcr.io/yonatan895/rosetta-openwebui@{pin}"
-    assert f"docker://{ref}" in skopeo_log.read_text().splitlines()
-    manifest = (dist / "MANIFEST.txt").read_text()
-    images = write_pack_images(tmp_path)  # same deterministic fixture bytes the stub copied
-    assert f"openwebui: {ref}" in manifest.splitlines()
-    assert f"openwebui_digest: {images['openwebui-image'][0]}" in manifest.splitlines()
-    assert f"openwebui_config_digest: {images['openwebui-image'][1]}" in manifest.splitlines()
-    assert "openwebui-image.tar" in (dist / "SHA256SUMS").read_text()
-    assert f"Open WebUI Image:    {ref}" in (dist / "PACKING_RECORD.txt").read_text()
-    sbom = json.loads((dist / "sbom.json").read_text())
-    assert {"name": "openwebui", "ref": ref, "digest": images["openwebui-image"][0]} in sbom["images"]
-    # ADR-0007 E1: the allow-list proxy joins the bundle exactly when the Open WebUI member does.
-    proxy_ref = ("docker.io/nginxinc/nginx-unprivileged@sha256:"
-                 "f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03")
-    assert f"docker://{proxy_ref}" in skopeo_log.read_text().splitlines()
-    assert (dist / "openwebui-proxy-image.tar").is_file()
-    assert f"openwebui_proxy: {proxy_ref}" in manifest.splitlines()
-    assert f"openwebui_proxy_digest: {images['openwebui-proxy-image'][0]}" in manifest.splitlines()
-    assert f"openwebui_proxy_config_digest: {images['openwebui-proxy-image'][1]}" in manifest.splitlines()
-    assert "openwebui-proxy-image.tar" in (dist / "SHA256SUMS").read_text()
-    assert {"name": "openwebui-proxy", "ref": proxy_ref,
-            "digest": images["openwebui-proxy-image"][0]} in sbom["images"]
-    assert {img["name"] for img in sbom["images"]} == {
-        "qdrant", "openobserve", "otelcol", "app-ingest", "app-agent", "openwebui", "openwebui-proxy"}
-    extract = tmp_path / "owui extraction"
-    extract.mkdir()
-    with tarfile.open(dist / f"qdrant-pdf-rag-{head}.tar") as archive:
-        assert "openwebui-image.tar" in archive.getnames()
-        assert "openwebui-proxy-image.tar" in archive.getnames()
-        notices = archive.extractfile("THIRD-PARTY-NOTICES.txt").read().decode()
-        archive.extractall(extract, filter="data")
-    assert "image:openwebui  [approved]" in notices
-    assert "image:openwebui-proxy  [approved]" in notices
+def test_pack_bundles_openwebui_once_digest_recorded(pack_tree, tmp_path):
+    """ADR-0007: with a recorded pin the image and its allow-list proxy join the bundle, whose bootstrap.sh takes
+    both. The upstream image that ours is built from is never pulled. This run has a trusted key and says so."""
+    set_openwebui_pin(pack_tree, "sha256:" + "e" * 64)
+    _git(pack_tree, "commit", "-qam", "record the pin")
+    run = _run_pack(pack_tree, SNEAKERNET_KEY_TRUSTED="true")
+    assert run.returncode == 0, run.stderr
+    assert "Open WebUI pin is sha256:PENDING" not in run.stdout
+    dist = pack_tree / "dist"
+    manifest, listed, notices, record = (
+        (dist / name).read_text() for name in ("MANIFEST.txt", "SHA256SUMS", "THIRD-PARTY-NOTICES.txt", "PACKING_RECORD.txt"))
+    assert "signed: true\n" in manifest
+    calls = (pack_tree / "skopeo.log").read_text().splitlines()
+    images = json.loads((dist / "sbom.json").read_text())["images"]
+    assert len(calls) == len(images) == 7
+    for name, ref in (("openwebui", f"ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}"),
+                      ("openwebui-proxy", _pinned(pack_tree, "nginxinc/nginx-unprivileged"))):
+        assert f"copy --preserve-digests docker://{ref} oci-archive:{dist}/{name}-image.tar" in calls
+        digest, config = _digests(pack_tree, f"{name}-image.tar")
+        fact = name.replace("-", "_")
+        assert f"\n{fact}: {ref}\n{fact}_digest: {digest}\n{fact}_config_digest: {config}\n" in manifest
+        assert {"name": name, "ref": ref, "digest": digest} in images
+        assert f"  {name}-image.tar\n" in listed
+        assert f"image:{name}  [approved]" in notices
     assert "LicenseRef-Open-WebUI-License" in notices
-    boot = subprocess.run(["sh", "bootstrap.sh"], cwd=extract, env={"PATH": "/usr/bin:/bin"},
-                          capture_output=True, text=True, check=False)
-    assert boot.returncode == 0, boot.stdout + boot.stderr
-    # Only the derived image is a member: the upstream build base is never pulled.
-    assert "ghcr.io/open-webui/open-webui" not in skopeo_log.read_text()
+    assert f"Open WebUI Image:    ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}\n" in record
+    _bootstrap(pack_tree, tmp_path / "unpacked")
 
 
-def test_openwebui_base_and_derived_pin_needles_are_disjoint(pack_tree):
-    """images.txt lookups are substring matches: each Open WebUI needle must
-    select its own line and nothing else, whichever line comes first."""
-    tmp_path, _log, _head, _key = pack_tree
-    images = tmp_path / "images.txt"
-    text = images.read_text()
-    base = "ghcr.io/open-webui/open-webui:v0.13.4-slim"
-    derived = "ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim"
-    assert re.search(rf"^{re.escape(base)}\s+sha256:0c4439e7[0-9a-f]{{56}}$", text, re.MULTILINE)
-    assert re.search(rf"^{re.escape(derived)}\s+sha256:PENDING$", text, re.MULTILINE)
-    text = re.sub(rf"^({re.escape(base)})\s+\S+$", r"\1 sha256:" + "1" * 64, text, flags=re.MULTILINE)
-    images.write_text(text)
-    probe = tmp_path / "scripts" / "airgap" / "pin-probe.sh"
-    probe.write_text('. "$(dirname -- "$0")/common.sh"\n'
-                     "pin_from_images_txt open-webui:v0.13.4-slim\n"
-                     "pin_from_images_txt rosetta-openwebui\n"
-                     "if pin_recorded rosetta-openwebui; then echo derived-recorded; else echo derived-pending; fi\n"
-                     "pin_from_images_txt qdrant\n")
-    r = subprocess.run(["sh", str(probe)], cwd=tmp_path, capture_output=True, text=True,
-                       env={"PATH": "/usr/bin:/bin"}, check=False)
-    assert r.returncode == 0, r.stderr
-    base_out, derived_out, state, qdrant_out = r.stdout.split()
-    assert (base_out, derived_out, state) == (
-        "ghcr.io/open-webui/open-webui@sha256:" + "1" * 64, derived, "derived-pending")
-    # Neither line contains the qdrant needle's first match.
-    assert qdrant_out.startswith("docker.io/qdrant/qdrant@sha256:")
+def test_pack_rejects_actual_inventory_drift_before_signing(pack_tree):
+    """An app image has a package that its lock does not name."""
+    files = image_files(pack_tree)
+    files["opt/app-root/lib/python3.14/site-packages/injected-1.0.dist-info/METADATA"] = b"Name: injected\nVersion: 1.0\n"
+    _write_app_images(pack_tree, files)
+    run = _run_pack(pack_tree)
+    assert run.returncode != 0 and "SBOM reconciliation failed" in run.stderr
+    assert not list((pack_tree / "dist").glob("SHA256SUMS*"))
 
 
-def test_pack_rejects_bad_task_before_image_calls(pack_tree):
-    tree, log, _, _ = pack_tree
-    archive = tree / "unapproved.tar.gz"
-    archive.write_bytes(b"not Task")
-    result, _ = _run_pack(pack_tree, ("AIRGAP_TASK_ARCHIVE", str(archive)))
-    assert result.returncode != 0
-    assert "Task archive" in result.stderr
-    assert not log.exists()
+def test_the_sbom_refuses_an_image_receipt_that_omits_a_package(checkout, tmp_path):
+    files = image_files(checkout)
+    receipt = json.loads(files["opt/rag-locks/installed-inventory.json"])
+    receipt["packages"].popitem()
+    files["opt/rag-locks/installed-inventory.json"] = json.dumps(receipt).encode()
+    write_image(tmp_path / "image.tar", [files])
+    with pytest.raises(LockError, match="image receipt omits or misattributes installed packages"):
+        inventory(checkout, tmp_path / "image.tar")
 
 
-@pytest.mark.parametrize("corruption", [
-    "installed-only",    # a package installed but not in the receipt
-    "receipt-omission",  # a receipt entry dropped (a removed package is the unit test's)
-])
-def test_pack_rejects_actual_inventory_drift_before_signing(pack_tree, corruption):
-    root = pack_tree[0]
-    files = image_files(root)
-    if corruption == "installed-only":
-        files["opt/app-root/lib/python3.14/site-packages/injected-1.0.dist-info/METADATA"] = b"Name: injected\nVersion: 1.0\n"
-    else:
-        key = "opt/rag-locks/installed-inventory.json"
-        receipt = json.loads(files[key])
-        del receipt["packages"][next(iter(receipt["packages"]))]
-        files[key] = json.dumps(receipt).encode()
-    write_pack_images(root, files)
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode != 0
-    assert "SBOM reconciliation failed" in result.stderr
-    assert not list((root / "dist").glob("SHA256SUMS.sig"))
-
-
-@pytest.mark.parametrize("damage", ["tampered blob", "docker-archive"])
-def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(pack_tree, damage):
-    """Pack binds digests only from a verified OCI layout, before signing."""
-    root = pack_tree[0]
-    member = root / "pack-images" / "otelcol-image.tar"
-    if damage == "docker-archive":
-        write_docker_archive(member, [{"etc/otelcol": b"otelcol"}])
-    else:
-        with tarfile.open(member) as source:
-            members = {item.name: source.extractfile(item).read() if item.isfile() else None for item in source}
-        layer = next(name for name, data in members.items() if data == b"layer-otelcol-image")
-        members[layer] = b"layer-otelcol-imagf"  # same size, different bytes
-        member.write_bytes(tar_bytes(members))
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode != 0
-    expected = ("otelcol-image.tar: an image blob is missing or does not match its digest" if damage == "tampered blob"
-                else "otelcol-image.tar is not a single-image oci-archive")
-    assert expected in result.stderr
-    assert not list((root / "dist").glob("SHA256SUMS*"))
-
-
-def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree):
-    """An unreviewed licence text change blocks the transfer bundle, then the next ordinary
-    pack passes once it is reverted. pack only wires the licence inventory check: an image
-    digest or dependency change is refused by that check's own tests."""
-    root, skopeo_log, _head, _key = pack_tree
-    vendored = "licenses/vendored/qdrant-skills/LICENSE"
-    saved = {vendored: (root / vendored).read_bytes()}
-    (root / vendored).write_bytes(saved[vendored] + b"\nchanged\n")
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode != 0
-    assert "license inventory check failed" in result.stderr
-    assert "license-inventory: FAIL" in result.stderr
-    assert not skopeo_log.exists()
-    assert not (root / "dist" / "SHA256SUMS.sig").exists()
-    for name, data in saved.items():
-        (root / name).write_bytes(data)
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode == 0, result.stderr
-    assert (root / "dist" / "THIRD-PARTY-NOTICES.txt").is_file()
-
-
-@pytest.mark.parametrize("form", ["py", "pyc"])
-def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path_factory, form):
-    """Planted stdlib shadows (scripts/argparse.py, airgap/tarfile.py, a .pyc, a root json.py)
-    never run while the signing key is set: host-side python3 runs with -I."""
-    root = pack_tree[0]
-    marker = tmp_path_factory.mktemp("shadow") / "ran.log"
-    python = shutil.which("python3", path=str(root / "bin"))
-    planted = plant_stdlib_shadows(root, {"": ("json",), "scripts": ("argparse", "hashlib", "json"),
-                                          "scripts/airgap": ("argparse", "hashlib", "json", "tarfile")},
-                                   marker, form, python)
-    subprocess.run(["git", "add", "-f", *planted], cwd=root, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "group-only change"], cwd=root, check=True)
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode == 0, result.stderr
-    assert (root / "dist" / "SHA256SUMS.sig").is_file()
+def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path):
+    """The signing key is set while pack runs, so every python3 start is isolated: a module of the standard library's
+    name that a change adds beside a script or at the root, as source or as bytecode, does not run."""
+    marker = tmp_path / "ran.log"
+    python = shutil.which("python3", path=str(pack_tree / "bin"))
+    planted = [
+        *plant_stdlib_shadows(pack_tree, {"": ("json",), "scripts": ("argparse", "hashlib"),
+                                          "scripts/airgap": ("argparse", "hashlib")}, marker, "py", python),
+        *plant_stdlib_shadows(pack_tree, {"scripts": ("json",), "scripts/airgap": ("json", "tarfile")}, marker, "pyc", python)]
+    _git(pack_tree, "add", "-f", *planted)
+    _git(pack_tree, "commit", "-q", "-m", "group-only change")
+    run = _run_pack(pack_tree)
+    assert run.returncode == 0, run.stderr
+    assert (pack_tree / "dist/SHA256SUMS.sig").is_file()
     assert not marker.exists(), marker.read_text()
-    # The plant is live: the same script run without -I loads it.
-    subprocess.run([python, "scripts/license_inventory.py", "--root", str(root), "check"], cwd=root,
-                   capture_output=True, check=False)
-    assert "argparse from " in marker.read_text()
+    # Both forms are live: without -I the same script loads them.
+    subprocess.run([python, "scripts/license_inventory.py", "--root", ".", "check"], cwd=pack_tree, capture_output=True,
+                   check=False)
+    assert "/argparse.py\n" in marker.read_text() and "/json.pyc\n" in marker.read_text()
 
 
 # --- the release signing key is reachable only from the protected path
@@ -800,8 +559,6 @@ def test_openwebui_product_image_is_the_pinned_upstream_plus_one_ownership_layer
     """ADR-0007 R1: images/openwebui/Containerfile derives from exactly the upstream
     slim digest recorded in images.txt, adds no content (no COPY/ADD, no installs,
     no downloads) and ends as a non-root UID in group 0 (restricted-v2)."""
-    import re
-
     text = (REPO / "images" / "openwebui" / "Containerfile").read_text()
     instructions = [line.split(None, 1) for line in text.replace("\\\n", " ").splitlines()
                     if line.strip() and not line.lstrip().startswith("#")]
@@ -821,45 +578,46 @@ def test_openwebui_product_image_is_the_pinned_upstream_plus_one_ownership_layer
     assert derived.partition(":")[2] == upstream.partition(":")[2]
 
 
-# --- reference docs builder: archives are untrusted, pins fail closed -------------------------
+# --- the builder of the reference docs: archives are untrusted, pins fail closed ---
 
-REFDOCS_TOOL = REPO / "scripts" / "airgap" / "reference_docs.py"
 DOC_ROOT = "doc-set-0123abc"
-
-
-def _refdocs_build(tmp_path, entries, *, license_files=("LICENSE",), license="MIT", pin=None, cache=True,
-                   set_id="doc-set"):
-    """Run the real builder on one original archive; returns (result, output member)."""
-    data = tar_gz(entries)
-    store = tmp_path / "cache"
-    store.mkdir(exist_ok=True)
-    digest = sha256_bytes(data)
-    if cache:
-        (store / digest).write_bytes(data)
-    row = {"id": set_id, "component": "Doc set", "version": "1", "source": "fixture/doc-set@0123abc",
-           "url": "https://example.invalid/doc-set.tar.gz", "sha256": pin or digest, "license": license,
-           "license_files": list(license_files), "include": ["docs/**"]}
-    manifest = tmp_path / "reference-docs.json"
-    manifest.write_text(json.dumps({"schema_version": 1, "sets": [row]}))
-    project = tmp_path / "project.tar"  # what `git archive --format=tar` gives: no top-level directory
-    project.write_bytes(gzip.decompress(tar_gz([tar_file("LICENSE", b"project licence\n"), tar_file("docs/a.md", b"a\n")])))
-    out = tmp_path / "reference-docs.tar.gz"
-    result = subprocess.run(
-        [sys.executable, "-I", str(REFDOCS_TOOL), "build", "--manifest", str(manifest), "--project-tar", str(project),
-         "--cache", str(store), "--offline", "--work", str(tmp_path / "work"), "--source-sha", "a" * 40,
-         "--mtime", "1700000000", "--output", str(out)],
-        capture_output=True, text=True, check=False)
-    return result, out
-
-
 GOOD_DOC_ENTRIES = [tar_file(f"{DOC_ROOT}/LICENSE", b"MIT License\n"), tar_file(f"{DOC_ROOT}/docs/index.md", b"# Index\n"),
                     tar_file(f"{DOC_ROOT}/src/main.go", b"package main\n")]
 
 
-def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monkeypatch):
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES)
-    assert result.returncode == 0, result.stderr
-    assert "reference-docs: OK sets=1 files=" in result.stdout
+def _refdocs_build(tmp_path: Path, archives: dict[str, bytes], *options: str, **row) -> int:
+    """The builder's verdict on sets with these archives, one set each; a field given here replaces the good one."""
+    sets = [{"id": name, "component": name, "version": "1", "source": "fixture", "url": f"https://example.invalid/{name}",
+             "sha256": sha256_bytes(data), "license": "MIT", "license_files": ["LICENSE"], "include": ["docs/**"], **row}
+            for name, data in archives.items()]
+    (tmp_path / "manifest.json").write_text(json.dumps({"schema_version": 1, "sets": sets}))
+    # What git archive --format=tar gives: no top-level directory.
+    project = tar_gz([tar_file("LICENSE", b"project licence\n"), tar_file("docs/a.md", b"a\n")])
+    (tmp_path / "project.tar").write_bytes(gzip.decompress(project))
+    return reference_docs.main([
+        "build", "--manifest", str(tmp_path / "manifest.json"), "--project-tar", str(tmp_path / "project.tar"),
+        "--work", str(tmp_path / "work"), "--source-sha", "a" * 40, "--mtime", "1700000000",
+        "--output", str(tmp_path / "reference-docs.tar.gz"), *options])
+
+
+def _refdocs_cached(tmp_path: Path, entries: list, **row) -> int:
+    """One set, whose archive of these entries is in the offline cache."""
+    data = tar_gz(entries)
+    (tmp_path / "cache").mkdir(exist_ok=True)
+    (tmp_path / "cache" / sha256_bytes(data)).write_bytes(data)
+    return _refdocs_build(tmp_path, {"doc-set": data}, "--cache", str(tmp_path / "cache"), "--offline", **row)
+
+
+def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monkeypatch, capsys):
+    """What is not kept may be a link or have any name: a pinned archive has such names in its test snapshots."""
+    entries = [*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/LINK", "LICENSE"), *(
+        tar_file(f"{DOC_ROOT}/snapshots/{name}", b"left out\n")
+        for name in ("snap\N{HORIZONTAL ELLIPSIS}shot.snap", "caf\xe9.go", "c1\x85control.go", "back\\slash.go", "del\x7f.go",
+                     "new\nline.go"))]
+    out = tmp_path / "reference-docs.tar.gz"
+    assert _refdocs_cached(tmp_path, entries) == 0
+    printed = capsys.readouterr()
+    assert "reference-docs: OK sets=1 files=" in printed.out and "snapshots" not in printed.out + printed.err
     with tarfile.open(out) as archive:
         members = archive.getmembers()
         assert all(m.isreg() and m.mode == 0o644 and m.mtime == 1700000000 for m in members)
@@ -868,155 +626,91 @@ def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monk
             "reference-docs/project/docs/a.md", "reference-docs/sets/doc-set/LICENSE",
             "reference-docs/sets/doc-set/docs/index.md"]
         assert archive.extractfile("reference-docs/sets/doc-set/docs/index.md").read() == b"# Index\n"
-    # Deterministic: the same pins and commit give the same bytes, even a day
-    # later (a fixture archive carrying the build time would change its pin).
+        for name in ("FILES.sha256", "INDEX.md"):
+            assert b"snapshots" not in archive.extractfile(f"reference-docs/{name}").read()
+    # The same pins and commit give the same bytes, a day later too.
     first = out.read_bytes()
     out.unlink()
     later = time.time() + 86400
     monkeypatch.setattr(time, "time", lambda: later)
-    again, _ = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES)
-    assert again.returncode == 0 and out.read_bytes() == first
+    assert _refdocs_cached(tmp_path, entries) == 0 and out.read_bytes() == first
 
 
-@pytest.mark.parametrize(("entries", "needle"), [
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/../escape.md", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file("/etc/doc.md", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/new\nline.md", b"x")], "absolute, escapes or is unusual"),
-    # `$` also matches before a final newline, so a kept name may not end in one either.
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/trailing.md\n", b"x")], "absolute, escapes or is unusual"),
-    # Names bootstrap.sh would refuse at the site (`LC_ALL=C tar -t` escapes them) fail at pack time.
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/caf\u00e9.md", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/c1\u0085control.md", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/back\\slash.md", b"x")], "absolute, escapes or is unusual"),
-    # The same character rule holds for a kept path (ruff ships U+2026 names
-    # only outside its kept subset) and for a licence file it keeps.
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/snap\u2026shot.md", b"x")], "absolute, escapes or is unusual"),
-    # Structural refusals cover every member, kept or not (src/ is outside docs/**).
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/src/../../escape.go", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/src/./dot.go", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/src//empty.go", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file("/src/abs\u2026.go", b"x")], "absolute, escapes or is unusual"),
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/src/main.go", b"again")], "holds a member name twice"),
-    ([*GOOD_DOC_ENTRIES, tar_file("second-root/src/x\u2026.go", b"x")], "more than one top-level directory"),
-    ([*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/docs/link.md", "../../../etc/passwd")], "is a link or special file"),
-    ([*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/docs/hard.md", f"{DOC_ROOT}/LICENSE", tarfile.LNKTYPE)],
-     "is a link or special file"),
-    ([*GOOD_DOC_ENTRIES, tar_file("second-root/docs/x.md", b"x")], "more than one top-level directory"),
-    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/index.md", b"again")], "holds a member name twice"),
-], ids=["dotdot", "absolute", "newline", "trailing-newline", "non-ascii", "c1-control", "backslash", "kept-ellipsis",
-        "discarded-dotdot", "discarded-dot", "discarded-empty", "discarded-absolute", "discarded-duplicate",
-        "discarded-second-root", "symlink", "hardlink", "second-root", "duplicate"])
-def test_reference_docs_builder_refuses_an_unsafe_archive(tmp_path, entries, needle):
-    result, out = _refdocs_build(tmp_path, entries)
-    assert result.returncode == 1
-    assert "reference-docs: FAIL: set doc-set: " in result.stderr and needle in result.stderr
-    assert not out.exists() and not out.with_name(out.name + ".partial").exists()
+@pytest.mark.parametrize("broken", [None, "set-1"])
+def test_reference_docs_builder_downloads_several_sets_at_once(tmp_path, monkeypatch, broken):
+    """The downloads are most of the packing time. Two of them must be under way together (the barrier
+    ends the test otherwise), the member is the one a cache gives, and a wrong archive still refuses the pack."""
+    archives = {f"set-{n}": tar_gz([tar_file(f"{DOC_ROOT}/LICENSE", b"MIT\n"), tar_file(f"{DOC_ROOT}/docs/{n}.md", b"x\n")])
+                for n in range(2)}
+    together = threading.Barrier(2, timeout=5)
+
+    def download(url, target):
+        together.wait()
+        name = url.rpartition("/")[2]
+        target.write_bytes(b"other bytes" if name == broken else archives[name])
+
+    monkeypatch.setattr(reference_docs, "download", download)
+    out = tmp_path / "reference-docs.tar.gz"
+    assert _refdocs_build(tmp_path, archives) == (1 if broken else 0)
+    assert not list((tmp_path / "work").iterdir())
+    assert out.exists() is (broken is None)
+    if not broken:
+        downloaded = out.read_bytes()
+        out.unlink()
+        (tmp_path / "cache").mkdir()
+        for data in archives.values():
+            (tmp_path / "cache" / sha256_bytes(data)).write_bytes(data)
+        assert _refdocs_build(tmp_path, archives, "--cache", str(tmp_path / "cache"), "--offline") == 0
+        assert out.read_bytes() == downloaded
 
 
-@pytest.mark.parametrize("name", ["snap\u2026shot.snap", "caf\u00e9.go", "c1\u0085control.go", "back\\slash.go",
-                                  "del\x7f.go", "new\nline.go"],
-                         ids=["ellipsis", "non-ascii", "c1-control", "backslash", "del", "newline"])
-def test_reference_docs_builder_ignores_an_unusual_name_outside_the_kept_subset(tmp_path, name):
-    """The pinned ruff archive has U+2026 names only in unkept test snapshots: a discarded
-    member's characters neither refuse the set nor reach the output."""
-    entries = [*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/crates/snapshots/{name}", b"discarded\n")]
-    result, out = _refdocs_build(tmp_path, entries)
-    assert result.returncode == 0, result.stderr
-    with tarfile.open(out) as archive:
-        names = sorted(m.name for m in archive.getmembers())
-        listing = archive.extractfile("reference-docs/FILES.sha256").read().decode()
-        index = archive.extractfile("reference-docs/INDEX.md").read().decode()
-    assert names == [
-        "reference-docs/FILES.sha256", "reference-docs/INDEX.md", "reference-docs/project/LICENSE",
-        "reference-docs/project/docs/a.md", "reference-docs/sets/doc-set/LICENSE",
-        "reference-docs/sets/doc-set/docs/index.md"]
-    assert "crates" not in listing and "crates" not in index and "snapshots" not in result.stdout + result.stderr
+_UNSAFE = "absolute, escapes or is unusual"
 
 
-def test_reference_docs_builder_refuses_a_licence_file_name_outside_the_bundle_rule(tmp_path):
-    """A licence file is always shipped, so its name obeys the bundle rule even when
-    the archive holds it."""
-    entries = [*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/LICEN\u00c7E", b"licence\n")]
-    result, out = _refdocs_build(tmp_path, entries, license_files=("LICENSE", "LICEN\u00c7E"))
-    assert result.returncode == 1
-    assert "license_files must be plain relative paths" in result.stderr
-    assert not out.exists()
+@pytest.mark.parametrize(("entry", "needle"), [
+    # A name that bootstrap.sh would refuse at the site is refused here, where the member would keep it.
+    (tar_file(f"{DOC_ROOT}/docs/new\nline.md", b"x"), _UNSAFE),
+    (tar_file(f"{DOC_ROOT}/docs/trailing.md\n", b"x"), _UNSAFE),  # $ in a pattern also matches before a final newline
+    (tar_file(f"{DOC_ROOT}/docs/caf\xe9.md", b"x"), _UNSAFE),
+    (tar_file(f"{DOC_ROOT}/docs/back\\slash.md", b"x"), _UNSAFE),
+    (tar_link(f"{DOC_ROOT}/docs/link.md", "../../../etc/passwd"), "is a link or special file"),
+    (tar_link(f"{DOC_ROOT}/docs/hard.md", f"{DOC_ROOT}/LICENSE", tarfile.LNKTYPE), "is a link or special file"),
+    # The structure of the archive counts for every member, kept or not: src/ is not.
+    (tar_file(f"{DOC_ROOT}/src/../../escape.go", b"x"), _UNSAFE),
+    (tar_file(f"{DOC_ROOT}/src/./dot.go", b"x"), _UNSAFE),
+    (tar_file(f"{DOC_ROOT}/src//empty.go", b"x"), _UNSAFE),
+    (tar_file("/src/abs\xe9.go", b"x"), _UNSAFE),
+    (tar_file(f"{DOC_ROOT}/src/main.go", b"again"), "holds a member name twice"),
+    (tar_file("second-root/src/x\xe9.go", b"x"), "more than one top-level directory"),
+], ids=["newline", "trailing-newline", "non-ascii", "backslash", "symlink", "hardlink", "discarded-dotdot", "discarded-dot",
+        "discarded-empty", "discarded-absolute", "discarded-duplicate", "discarded-second-root"])
+def test_reference_docs_builder_refuses_an_unsafe_archive(tmp_path, capsys, entry, needle):
+    assert _refdocs_cached(tmp_path, [*GOOD_DOC_ENTRIES, entry]) == 1
+    refused = capsys.readouterr().err
+    assert "reference-docs: FAIL: set doc-set: " in refused and needle in refused
+    assert not list(tmp_path.glob("reference-docs.tar.gz*"))
 
 
-def test_reference_docs_builder_ignores_a_link_outside_the_kept_subset(tmp_path):
-    result, _ = _refdocs_build(tmp_path, [*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/LINK", "LICENSE")])
-    assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize(("kwargs", "needle"), [
-    ({"pin": "0" * 64}, "is not in the offline cache"),
-    ({"license_files": ("LICENSE", "NOTICE")}, "licence file NOTICE is missing from the archive"),
-], ids=["sha-mismatch", "missing-licence"])
-def test_reference_docs_builder_fails_closed_on_pin_or_licence_drift(tmp_path, kwargs, needle):
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1 and needle in result.stderr
-    assert not out.exists()
-
-
-def test_reference_docs_builder_refuses_a_cached_archive_with_other_bytes(tmp_path):
-    """A cache file named by the pin but holding other bytes is a sha256 mismatch."""
-    _refdocs_build(tmp_path, GOOD_DOC_ENTRIES)
-    (tmp_path / "reference-docs.tar.gz").unlink()
-    pin = next((tmp_path / "cache").iterdir())
-    pin.write_bytes(tar_gz([tar_file(f"{DOC_ROOT}/LICENSE", b"other\n"), tar_file(f"{DOC_ROOT}/docs/x.md", b"x\n")]))
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, pin=pin.name, cache=False)
-    assert result.returncode == 1
-    assert "cached archive does not match the pinned sha256" in result.stderr
-    assert not out.exists()
-
-
-@pytest.mark.parametrize(("kwargs", "needle"), [
-    ({"license_files": ()}, "a set must name its licence files"),
-    ({"license_files": (), "license": "NOASSERTION"}, "every set needs an upstream redistribution licence"),
+@pytest.mark.parametrize(("row", "needle"), [
+    ({"sha256": "0" * 64}, "is not in the offline cache"),
+    ({"sha256": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits"),  # the pin names a file of the cache
+    ({"id": "doc-set\n"}, "a reference docs set id is invalid or duplicated"),  # and the id a shipped directory
+    ({"license_files": ["LICENSE", "NOTICE"]}, "licence file NOTICE is missing from the archive"),
+    ({"license_files": ["LICENSE", "LICEN\xc7E"]}, "license_files must be plain relative paths"),  # it always ships
+    ({"license_files": []}, "a set must name its licence files"),
     ({"license": "NOASSERTION"}, "every set needs an upstream redistribution licence"),
-], ids=["no-licence-files", "unlicensed", "unlicensed-with-files"])
-def test_reference_docs_manifest_refuses_a_set_without_a_licence(tmp_path, kwargs, needle):
-    """A doc set with no upstream licence is never shipped."""
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1
-    assert needle in result.stderr
-    assert not out.exists()
+], ids=["sha-mismatch", "pin-newline", "id-newline", "missing-licence", "licence-name", "no-licence-files",
+        "unlicensed-with-files"])
+def test_reference_docs_builder_refuses_a_set_it_may_not_ship(tmp_path, capsys, row, needle):
+    assert _refdocs_cached(tmp_path, GOOD_DOC_ENTRIES, **row) == 1
+    assert needle in capsys.readouterr().err
+    assert not list(tmp_path.glob("reference-docs.tar.gz*"))
 
 
-@pytest.mark.parametrize("kwargs,needle", [
-    ({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated"),
-    ({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits"),
-], ids=["id", "pin"])
-def test_reference_docs_manifest_refuses_a_trailing_newline_in_id_or_pin(tmp_path, kwargs, needle):
-    """The set id names a shipped directory and the pin names a cache file; neither
-    may carry a final newline that a `$`-anchored pattern would accept."""
-    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-    assert result.returncode == 1 and needle in result.stderr
-    assert not out.exists()
-
-
-def test_pack_refuses_a_tampered_reference_docs_archive_before_pulling_images(pack_tree):
-    root, skopeo_log, _head, _key = pack_tree
-    cached = min((root / "refdocs-cache").iterdir())
-    good = cached.read_bytes()
-    cached.write_bytes(good + b"tampered")
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode != 0
-    assert "cached archive does not match the pinned sha256" in result.stderr
-    assert "reference docs could not be packed" in result.stderr
-    assert not skopeo_log.exists()
-    assert not (root / "dist" / "SHA256SUMS.sig").exists()
-    cached.write_bytes(good)
-    result, _ = _run_pack(pack_tree)
-    assert result.returncode == 0, result.stderr
-
-
-def test_repository_reference_docs_manifest_is_valid():
-    result = subprocess.run([sys.executable, "-I", str(REFDOCS_TOOL), "check", "--manifest",
-                             str(REPO / "scripts/airgap/reference-docs.json")], capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "reference-docs: manifest OK sets=37\n"
-    rows = json.loads((REPO / "scripts/airgap/reference-docs.json").read_text())["sets"]
-    sources = " ".join(row["url"] for row in rows)
+def test_repository_reference_docs_manifest_is_valid(capsys):
+    manifest = REPO / "scripts/airgap/reference-docs.json"
+    assert reference_docs.main(["check", "--manifest", str(manifest)]) == 0
+    assert capsys.readouterr().out == "reference-docs: manifest OK sets=37\n"
+    sources = " ".join(row["url"] for row in json.loads(manifest.read_text())["sets"])
     for unlicensed in ("qdrant/landing_page", "open-webui/docs", "openobserve/openobserve-docs"):
         assert unlicensed not in sources

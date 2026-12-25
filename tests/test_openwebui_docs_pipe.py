@@ -436,7 +436,6 @@ _UNUSABLE = "Ask a question in plain text; attachments and images are not suppor
 # Open WebUI v0.13.4 add_file_context's text part (utils/middleware.py), spelled out.
 ATTACHED = ('<attached_files>\n<file type="image" id="f1" url="/api/v1/files/f1" '
             'content_type="image/png" name="screen.png"/>\n</attached_files>\n\n')
-_IMAGE = {"type": "image_url", "image_url": {"url": "x"}}
 _EARLIER = [{"role": "user", "content": "an earlier question"},
             {"role": "assistant", "content": "an earlier answer"}]
 
@@ -2777,7 +2776,8 @@ def test_every_observation_source_the_agent_has_shows_its_own_status_part():
     """ADR-0017 G7 for every observation kind the agent has, read from the agent and never
     listed here: an observation that reached the prompt changes the final status, and a source
     shows under its own label, not the one a source the Pipe does not know gets."""
-    from rosetta.agent.answer_tools import SOURCE_CALL_CEILINGS, SOURCE_TOOLS, Observation
+    from rosetta.agent.answer_tools import SOURCE_CALL_CEILINGS, SOURCE_TOOLS
+    from rosetta.agent.tools import Observation
 
     def status(observations: list[dict[str, Any]]) -> str:
         meta = _final_meta(observations=observations)
@@ -3478,6 +3478,29 @@ def test_round_trip_a_summary_of_a_larger_window_serves_a_smaller_one(monkeypatc
     assert block is not None and block.covers > chat_compact.take_blocks(first)[1].covers
     assert "הקמת CICS" in llm.asked[calls][-1].content
     assert sum(len(m.content) for m in llm.prompts[-1]) < 4 * 49_152
+
+
+def test_each_entry_holds_a_chat_to_the_threshold_of_its_own_model(monkeypatch):
+    """The first model summarises at 32,000 tokens, the one behind High at 100,000. The first goes on from
+    the summary; High has room for the chat and gets every message, the summary beside them."""
+    from rosetta.agent import chat_compact
+    from rosetta.ports import ChatMessage
+
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, "32000")
+    monkeypatch.setenv("RAG_LEVELS", '{"high": {"images": false, "compact_at": 100000}}')
+    early, check = _history(2, 400), ""
+    for turn in early:
+        check = chat_compact.chain(check, ChatMessage(**turn))
+    block = chat_compact.render(chat_compact.Block("Goal: restart the region", 2, 2, check, 32_000))
+    messages = _next([*early, {"role": "user", "content": QUESTION}], f"The newest answer.{block}")
+    kept = {}
+    for entry in ("quick", "standard", "thorough"):
+        fake = FakeAgent()
+        run_pipe(fake, messages=messages, body_extra={"model": f"{FUNCTION_ID}.{entry}"})
+        sent = [turn["content"] for turn in fake.bodies()[0]["messages"]]
+        assert sum("Goal: restart the region" in text for text in sent) == 1
+        kept[entry] = [turn["content"] in sent for turn in early]
+    assert kept == {"quick": [False, False], "standard": [False, False], "thorough": [True, True]}
 
 
 def test_a_connection_lost_during_the_summary_leaves_a_complete_answer(compact_on):

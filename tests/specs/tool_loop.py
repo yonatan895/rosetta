@@ -11,7 +11,7 @@ Steps and the code they stand for (src/rosetta/agent/answer_tools.py, `run_tool_
 - `settle`: the loop's top (step limit, stage time, nothing left to offer, the planning
   prompt's fit), which runs before every planning call;
 - `step`: one planning call and its reply: a failed call, a reply that is no action, done,
-  or reads, each checked alone in the order named (`_refusal`: `validated_target`, the
+  or reads, each checked alone in the order named (`_refusal`: `validated_read`, the
   query screens, the repeated-read check; then `_ceiling`), then made and taken up in that
   order;
 - `ceiling`: `_ceiling`, the one rule for what is offered and what may be asked for;
@@ -72,6 +72,7 @@ STOPS: dict[str, tuple[str, bool]] = {
     "screen_trap": ("reply", True),
     "screen_too_long": ("reply", True),
     "duplicate_query": ("reply", True),
+    "code_search_refused": ("reply", True),
     "no_new_hits": ("made", True),
     "search_failed": ("top", True),
 }
@@ -96,7 +97,7 @@ def _struck(cfg: Config, s: State) -> State:
 
 # Endings this model never produces (see the header): their example tests stay.
 NOT_MODELLED = frozenset({"plan_length", "path_with_space", "screen_unsearchable", "screen_too_long",
-                          "system_not_known"})
+                          "system_not_known", "code_search_refused"})
 
 
 @dataclass(frozen=True)

@@ -15,17 +15,20 @@ import ssl
 import sys
 from collections.abc import Mapping
 from fractions import Fraction
+from typing import Any
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import limits_file, systems_file, tunables
+    from scripts.airgap import limits_file, presets, systems_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
     import limits_file  # type: ignore[no-redef]
+    import presets  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
+tool_names = tunables.tool_names
 REASONING_INTEGER_FIELDS = {
     "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 1048576),
     "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 65536),
@@ -266,6 +269,12 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "d22cca9",
         ("set SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS to group names, not ids, and remove it; a Team model's tool "
          "server is granted to the same groups"),
+    ),
+    (
+        "ARGOCD_PROJECT",
+        "02afbb7",
+        ("remove it: every deploy goes through Helm now; if Argo CD deployed this namespace, first go back to Helm "
+         "with the release that did (argo-cd in its own docs/deploy.md)"),
     ),
 )
 
@@ -836,7 +845,7 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
         "GITLAB_GATEWAY_SECRET": secret, "GITLAB_GATEWAY_CONFIG_FILE": config_file,
         "GITLAB_GATEWAY_CA_FILE": ca_file, "GITLAB_GATEWAY_EGRESS_CIDRS": gitlab_cidrs,
         # The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none.
-        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, "read_file", "read_job_log"),
+        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, *tool_names.of("gitlab")),
         "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
         "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
         "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
@@ -939,15 +948,16 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
 
 # Read-only z/OS dataset reads (pilot; ADR-0012 D3 (b)(c), D5, D7 refusals, repeated by the chart),
 # default OFF; FEEDBACK_ENABLED=true is allowed (D6). The bastion cannot import the bridge, so its
-# name, prefix and tool rules are repeated here (pinned in tests/test_map_values.py).
+# name and prefix rules are repeated here (pinned in tests/test_map_values.py).
 # Diagnostics name keys, never roles, dataset names, addresses or paths.
-ZOS_APPROVED_TOOLS = ("dataset_read", "job_status", "jes_spool_read")
-# The two lists and the search inside a data set (ADR-0012 D2 as amended): admitted beside the pilot subset. The
+ZOS_DEFAULT_TOOLS = ("dataset_read",)
+# The pilot subset, and beside it the lists and the search inside a data set (ADR-0012 D2 as amended). The
 # member listing needs the library list; a data set list shows only names either list permits, and the bridge
 # starts with neither empty; the search reads what dataset_read may read.
-ZOS_LISTING_TOOLS = ("member_list", "dataset_list", "dataset_lines")
-ZOS_DEFAULT_TOOLS = ("dataset_read",)
-ZOS_JES_TOOLS = ("job_status", "jes_spool_read")
+ZOS_APPROVED_TOOLS = (*ZOS_DEFAULT_TOOLS, *tool_names.JOB_TOOLS)
+ZOS_LISTING_TOOLS = tuple(tool for tool in tool_names.ZOS_TOOLS if tool not in ZOS_APPROVED_TOOLS)
+ZOS_ADMITTED = (f"{', '.join(ZOS_APPROVED_TOOLS)} (ADR-0012 D7), {tool_names.listed(ZOS_LISTING_TOOLS)} "
+                "(ADR-0012 D2 as amended)")
 ZOS_TRANSPORT_MODES = ("ftps", "plain")
 ZOS_DEFAULT_ENCODING = "latin-1"
 ZOS_DEFAULT_AUDIT_KEY = "audit-key"
@@ -1130,20 +1140,46 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET"):
                 if own[key] in others:
                     raise ValueError(f"{key} is the Secret of {others[own[key]]}: it must have its own")
+            programs = _programs(values, systems_file.programs_of(entry), others)
         except ValueError as exc:
             raise ValueError(f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(str(exc))}") from None
         if one is None:
             continue
         connectors.append({"id": entry["id"], "systems": entry["systems"],
                            "groups": own[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
-                           **({"jobs": {key: held for key, held in entry["jobs"].items() if key != "enabled"}}
-                              if entry.get("jobs", {}).get("enabled") else {}),
+                           **({"jobs": {key: held for key, held in entry["jobs"].items() if key not in ("enabled", "programs")}
+                              | programs} if entry.get("jobs", {}).get("enabled") else {}),
                            **{key: one.pop(key) for key in list(one)
                               if key in ("secretName", "bridgeToken", "ftp", "connection", "zosmf")}})
         shared = one
     if shared is None:
         return None
     return {**shared, "defaultSystem": held["default"], "connectors": connectors}
+
+
+def _programs(
+    values: Mapping[str, str], held: Mapping[str, Any] | None, others: Mapping[str, str],
+) -> dict[str, object]:
+    """The `programs` of a connector's jobs (ADR-0028): its worker calls the gateway of LLM_BASE_URL, and the network policy
+    names its addresses and that port."""
+    if held is None:
+        return {}
+    secret, addresses = held["key_secret"], held["gateway_ip"]
+    if len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None:
+        raise ValueError("jobs.programs.key_secret must be a DNS-subdomain Secret name")
+    if secret in others:
+        raise ValueError(f"jobs.programs.key_secret is the Secret of {others[secret]}: it must have its own")
+    url = urlsplit(values.get("LLM_BASE_URL", ""))
+    host = url.hostname or ""
+    if not host:
+        raise ValueError("jobs.programs needs LLM_BASE_URL (or GATEWAY_BASE_URL): a model writes the programs")
+    if _ipv4(host) and addresses and host not in addresses:
+        raise ValueError("jobs.programs.gateway_ip lacks the address in LLM_BASE_URL: the programs' model is called there")
+    if not addresses and not _ipv4(host):
+        raise ValueError("jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL: a network "
+                         "policy cannot match a name")
+    return {"programs": {**{key: value for key, value in held.items() if key != "enabled"}, "gateway_ip": addresses or [host],
+                         "gateway_port": url.port or (443 if url.scheme == "https" else 80)}}
 
 
 def _zosmf_connection(values: Mapping[str, str]) -> dict[str, object]:
@@ -1202,12 +1238,10 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
     allowlist = [] if "datasets" in open_kinds else zos_dataset_allowlist(
         "ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
     libraries = zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", values.get("ZOS_READ_LIBRARY_ALLOWLIST", ""))
-    tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
-                     "(ADR-0012 D7), member_list, dataset_list and dataset_lines (ADR-0012 D2 as amended); uss_read "
-                     "and any other tool stay unapproved")
     tools = zos_bridge_tools(values)
-    if not tools or any(tool not in (*ZOS_APPROVED_TOOLS, *ZOS_LISTING_TOOLS) for tool in tools):
-        raise ValueError(tools_message)
+    if not tools or any(tool not in tool_names.ZOS_TOOLS for tool in tools):
+        raise ValueError(f"ZOS_READ_ENABLED_TOOLS must be a subset of {ZOS_ADMITTED}; uss_read and any other tool "
+                         "stay unapproved")
     job_prefixes = [] if "jobs" in open_kinds else zos_jes_prefixes(
         "ZOS_READ_JES_JOBNAME_PREFIXES", values.get("ZOS_READ_JES_JOBNAME_PREFIXES", ""))
     owner_prefixes = zos_jes_prefixes("ZOS_READ_JES_OWNER_PREFIXES", values.get("ZOS_READ_JES_OWNER_PREFIXES", ""))
@@ -1318,7 +1352,7 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
         zosmf["caBundle"] = _zos_ca_bundle("zosmf.ca_file", values["zosmf.ca_file"])
     elif mode == "ftps":
         ca_bundle = _zos_ca_bundle("ZOS_FTP_CA_FILE", ca_file)
-    if set(tools) & set(ZOS_JES_TOOLS) and not job_prefixes and not owner_prefixes and "jobs" not in open_kinds:
+    if set(tools) & set(tool_names.JOB_TOOLS) and not job_prefixes and not owner_prefixes and "jobs" not in open_kinds:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
                          "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
     if "member_list" in tools and not libraries and "datasets" not in open_kinds:
@@ -1395,18 +1429,11 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
         )
 
 
-# Tool-directed research (ADR-0017 D10). The closed table of tools and their sources is the
-# agent's config.TOOL_RESEARCH_TOOL_SOURCES, and its names the chart helper's catalogue. These
-# scripts run on the bastion without the agent package and the chart cannot read Python, so each
-# keeps a copy; tests fail when they differ. The guards below are per source, so a tool of a
+# Tool-directed research (ADR-0017 D10): the agent's own table of tools and their sources, which
+# `operator_keys.py --write` writes into the chart. The guards below are per source, so a tool of a
 # source that has them is covered by them.
-TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-                              "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-                              "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk",
-                              "dataset_list": "zos", "dataset_lines": "zos"}
+TOOL_RESEARCH_TOOL_SOURCES = tool_names.SOURCES
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
-# The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
-# config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
 TOOL_RESEARCH_QUALIFIED_TOOLS = tunables.QUALIFIED_TOOLS
 # Whether listing a tool of each source closes the agent's caller paths in the deploy decision
 # (map_values.observability: no agent ServiceMonitor; ADR-0017 D4). The Splunk and GitLab tools
@@ -1527,16 +1554,6 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
                for source in template["sources"] if not set(template["needs"]) <= set(given[source])]
     keys = " and ".join(TOOL_RESEARCH_SPLUNK_SMF_KEYS[source] for source in dict.fromkeys(lacking))
     return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
-
-
-def investigation_without_tool(values: Mapping[str, str]) -> str | None:
-    """What validate says when INVESTIGATION_READS has no effect; no refusal, because the agent starts with
-    it and answers as before. Call it after tool_research_config, which checks the list of tools."""
-    if not tunables.effective(values)["investigation_reads"] or any(
-            TOOL_RESEARCH_TOOL_SOURCES[tool] != "manuals" for tool in _zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))):
-        return None
-    return ("INVESTIGATION_READS is above 0, but TOOL_RESEARCH_TOOLS lists no z/OS, Splunk or GitLab tool, so nobody can "
-            "start an investigation. List one, or take INVESTIGATION_READS out")
 
 
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
@@ -1801,25 +1818,25 @@ def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
 
 
 def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
-    """ADR-0017 D4's render guards of read_file and read_job_log, in the chart helper's order:
+    """ADR-0017 D4's render guards of the GitLab reads, in the chart helper's order:
     the agent is the GitLab gateway's second caller (ADR-0014 D4 as amended), with a bearer
     Secret of its own, closed caller paths and listed sign-in roles. Who may use the tools is
     GITLAB_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
-    remove = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+    named = f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.of('gitlab'), 'or')}"
+    remove = f"or remove {tool_names.listed(tool_names.of('gitlab'))} from TOOL_RESEARCH_TOOLS"
     if not parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without GITLAB_GATEWAY_ENABLED=true: the "
+        raise ValueError(f"{named} without GITLAB_GATEWAY_ENABLED=true: the "
                          "tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
                          f"GITLAB_GATEWAY_ENABLED=true, {remove}")
     paths = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
              f"guard (c)); change it, {remove}")
     policy_enabled, policy_namespaces = network_policy(values)
     if not policy_enabled:
-        raise ValueError(f"TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY=false: {paths}")
+        raise ValueError(f"{named} with AGENT_NETWORK_POLICY=false: {paths}")
     if policy_namespaces:
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log with "
-                         f"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
+        raise ValueError(f"{named} with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
     if not secret:
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without TOOL_RESEARCH_GITLAB_SECRET: the "
+        raise ValueError(f"{named} without TOOL_RESEARCH_GITLAB_SECRET: the "
                          "agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "
                          f"D4). Create the Secret (key agent-secret) and set it, {remove}")
     others = ("GITLAB_GATEWAY_SECRET", "TOOL_RESEARCH_SPLUNK_SECRET", "TOOL_RESEARCH_PIPE_SECRET",
@@ -1831,7 +1848,7 @@ def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
                          "z/OS read Secret: the agent's gateway secret has its own Secret, rotation and readers")
     allowed = [role.strip() for role in values.get("OPENWEBUI_OIDC_ALLOWED_ROLES", "").split(",") if role.strip()]
     if not allowed:
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without OPENWEBUI_OIDC_ALLOWED_ROLES: no "
+        raise ValueError(f"{named} without OPENWEBUI_OIDC_ALLOWED_ROLES: no "
                          "listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). "
                          f"Set the sign-in roles, {remove}")
 
@@ -1891,8 +1908,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     that owner first. A name outside the closed list is refused whatever the switch says.
     A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
     one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
-    splunk_search's guards are the gateway's caller rules (_tool_research_splunk), and
-    read_file's and read_job_log's the GitLab gateway's (_tool_research_gitlab).
+    splunk_search's guards are the gateway's caller rules (_tool_research_splunk), and the
+    GitLab reads' the GitLab gateway's (_tool_research_gitlab).
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
     pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")
@@ -1929,10 +1946,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
     if "zos" in sources and not parse_strict_bool(
             "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
+        raise ValueError(f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.ZOS_TOOLS, 'or')} without "
                          "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
-                         "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, "
-                         "dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS")
+                         "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
+                         f"{tool_names.listed(tool_names.ZOS_TOOLS)} from TOOL_RESEARCH_TOOLS")
     # The agent offers the whole list only when the bridge registers every z/OS tool on it, else
     # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
     # the bridge's would leave empty is refused instead of deployed as a mode that refuses
@@ -1940,7 +1957,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     registered = zos_bridge_tools(values)
     unregistered = {tool for tool in tools if TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered}
     if unregistered:
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that "
+        raise ValueError(f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.ZOS_TOOLS, 'or')} that "
                          "ZOS_READ_ENABLED_TOOLS does not name (dataset_read when unset): the agent offers the whole list only when the bridge "
                          "registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
                          "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "
@@ -2153,7 +2170,8 @@ def require_one_text_around_hits(values: Mapping[str, str]) -> None:
     if held["answer_near_tokens"] and held["answer_window_enabled"]:
         raise ValueError(
             "ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false"
+            + presets.origin("ANSWER_NEAR_TOKENS", values))
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
@@ -2162,9 +2180,8 @@ def validate_operator_booleans(values: Mapping[str, str]) -> None:
         parse_strict_bool(name, values.get(name, ""), False)
 
 
-def yaml_json_string(text: str) -> str:
-    """`text` as a JSON string YAML reads back byte-exact: ASCII only, surrogate pairs in YAML's
-    8-digit form (the chart's YAML reader refuses JSON's pairs) and DEL escaped; else json.dumps."""
+def _yaml_escapes(encoded: str) -> str:
+    """ASCII JSON with each surrogate pair in YAML's 8-digit form: the chart's YAML reader refuses JSON's."""
 
     def pair(match: re.Match[str]) -> str:
         if match.group(1) is None:
@@ -2172,8 +2189,12 @@ def yaml_json_string(text: str) -> str:
         high, low = int(match.group(1), 16), int(match.group(2), 16)
         return f"\\U{0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00):08X}"
 
-    quoted = re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair, json.dumps(text, ensure_ascii=True))
-    return quoted.replace("\x7f", "\\u007f")
+    return re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair, encoded)
+
+
+def yaml_json_string(text: str) -> str:
+    """`text` as a JSON string YAML reads back byte-exact (`_yaml_escapes`), DEL escaped too."""
+    return _yaml_escapes(json.dumps(text, ensure_ascii=True)).replace("\x7f", "\\u007f")
 
 
 class JsonObject(dict):
@@ -2182,15 +2203,7 @@ class JsonObject(dict):
 
     def flow(self) -> str:
         """ASCII JSON with each surrogate-pair escape in YAML's 8-digit form."""
-
-        def pair(match: re.Match[str]) -> str:
-            if match.group(1) is None:
-                return match.group(0)  # an escaped backslash, kept as is
-            high, low = int(match.group(1), 16), int(match.group(2), 16)
-            return f"\\U{0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00):08X}"
-
-        return re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair,
-                      json.dumps(self, ensure_ascii=True))
+        return _yaml_escapes(json.dumps(self, ensure_ascii=True))
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -2357,6 +2370,8 @@ def require_chat_compact_fits(values: Mapping[str, str]) -> None:
 
 # Below this room for its prompt a model still answers, from few passages or none on a long question.
 ANSWER_ROOM_LOW = 7000
+# Below this room no question fits: the instructions alone take more (served_models.ANSWER_ROOM_LEAST).
+ANSWER_ROOM_LEAST = 400
 
 
 def _answer_room(values: Mapping[str, str]) -> tuple[dict[str, int], int, int]:
@@ -2388,12 +2403,13 @@ def disabled_window_warnings(values: Mapping[str, str]) -> list[str]:
 
 def require_answer_window(values: Mapping[str, str]) -> None:
     """The agent's start-up rule for a model's window (served_models.require_answer_window): with no
-    token left for any prompt every question is refused. Call it after the owners of the keys."""
+    room left for any prompt every question is refused. Call it after the owners of the keys."""
     held, simple, complex_ = _answer_room(values)
-    if values.get("LLM_MODEL_REASONING") and max(simple, complex_) <= 0:
+    if values.get("LLM_MODEL_REASONING") and max(simple, complex_) < ANSWER_ROOM_LEAST:
         raise ValueError(
             f"LLM_MAX_MODEL_LEN is {held['LLM_MAX_MODEL_LEN']}, and the reserves leave no room in it for a "
-            f"question: LLM_RESERVED_OUTPUT_TOKENS {held['LLM_RESERVED_OUTPUT_TOKENS']}, "
+            f"question, whose instructions take at least {ANSWER_ROOM_LEAST} tokens: "
+            f"LLM_RESERVED_OUTPUT_TOKENS {held['LLM_RESERVED_OUTPUT_TOKENS']}, "
             f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {held['LLM_THINKING_RESERVE_TOKENS_SIMPLE']}, "
             f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {held['LLM_THINKING_RESERVE_TOKENS_COMPLEX']} and a margin of "
             f"{TOKEN_SAFETY_MARGIN}. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower "
@@ -2406,10 +2422,10 @@ def answer_window_notices(values: Mapping[str, str]) -> list[str]:
     for name, own in (("", values), *other_model_values(values)):
         _, simple, complex_ = _answer_room(own)
         where = f"models.{name}: " if name else ""
-        if not own.get("LLM_MODEL_REASONING") or max(simple, complex_) <= 0:
+        if not own.get("LLM_MODEL_REASONING") or max(simple, complex_) < ANSWER_ROOM_LEAST:
             continue
-        if min(simple, complex_) <= 0:
-            kind, key = (("simple", "LLM_THINKING_RESERVE_TOKENS_SIMPLE") if simple <= 0
+        if min(simple, complex_) < ANSWER_ROOM_LEAST:
+            kind, key = (("simple", "LLM_THINKING_RESERVE_TOKENS_SIMPLE") if simple < ANSWER_ROOM_LEAST
                          else ("complex", "LLM_THINKING_RESERVE_TOKENS_COMPLEX"))
             lines.append(f"{where}LLM_MAX_MODEL_LEN leaves no room for a {kind} question, so each of them is "
                          f"refused: raise it, or lower {key}")
@@ -2652,6 +2668,15 @@ def require_model_modes_on(values: Mapping[str, str]) -> None:
                              "there, or take it out of the model's list")
 
 
+def require_plain_address(name: str, value: str) -> None:
+    """A model's address stands in plain text in the rendered manifests, so it may not carry a sign-in."""
+    if not value.startswith(("http://", "https://")):
+        raise ValueError(f"{name} must begin with http:// or https://")
+    if "@" in re.split(r"[/?#]", value.split("//", 1)[1], maxsplit=1)[0]:
+        raise ValueError(f"{name} must not hold a user name or a password; store gateway keys in the cluster "
+                         "Secret named by GATEWAY_API_KEY_SECRET")
+
+
 def validate_model_config(values: Mapping[str, str]) -> None:
     require_model_tools_allowed(values)
     require_model_modes_on(values)
@@ -2660,10 +2685,8 @@ def validate_model_config(values: Mapping[str, str]) -> None:
     ingest_overrides(values)
     embedding_overrides(values)
     for name in MODEL_CONFIG_KEYS:
-        if name.endswith("BASE_URL"):
-            value = values.get(name, "")
-            if value and not value.startswith(("http://", "https://")):
-                raise ValueError(f"{name} must begin with http:// or https://")
+        if name.endswith("BASE_URL") and values.get(name):
+            require_plain_address(name, values[name])
     for name in ("EMBED_MODEL", "EMBED_BASE_URL"):
         if not values.get(name):
             raise ValueError(f"{name} is required for deploy/ingest (see airgap.env.example)")
@@ -2730,7 +2753,6 @@ def main(argv: list[str] | None = None) -> int:
             require_no_retired_keys(os.environ)
             print("\n".join(qdrant_sizing(os.environ)))
             return 0
-            return 0
         validate_operator_booleans(os.environ)
         network_policy(os.environ)
         feedback_config(os.environ)
@@ -2761,8 +2783,6 @@ def main(argv: list[str] | None = None) -> int:
         ingest_resources(os.environ)
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
-            print(f"    Notice: {said}")
-        if (said := investigation_without_tool(os.environ)) is not None:
             print(f"    Notice: {said}")
         if (said := unreached_models(os.environ)) is not None:
             print(f"    Notice: {said}")

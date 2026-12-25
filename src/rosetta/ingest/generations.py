@@ -1,5 +1,6 @@
 """Retained publication generations: read-only `list` and snapshot-only `dispose-snapshots`
-(never a collection or alias delete); data disposal (`dispose`) is `rosetta.ingest.disposal`.
+(never a collection or alias delete); data disposal (`dispose`) and the removal of a build that was
+never published (`dispose-unpublished`) are `rosetta.ingest.disposal`.
 Snapshots are node-local (Qdrant v1.19.2): every direct peer is listed and a delete is proved by
 re-listing its peer. Output never carries payloads, keys or upstream error text.
 Owner contract: docs/ingest.md (Rollback / disposal)."""
@@ -21,7 +22,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from rosetta.config import Settings, qdrant_pool_limits
+from rosetta.config import Settings
 from rosetta.ingest.build import (
     build_aliases,
     build_phase,
@@ -37,16 +38,20 @@ from rosetta.ingest.completion import (
     publish_lock_path,
     release_run_lock,
 )
-from rosetta.ingest.generation_errors import (  # noqa: F401 - the module's public names
+from rosetta.ingest.generation_errors import (
     EXIT_OK,
     EXIT_REFUSED,
     EXIT_UNREADABLE,
-    EXIT_USAGE,
     Refused,
     Unreadable,
 )
 from rosetta.ingest.placement import member_peer_ids
-from rosetta.ingest.publish import BuildAttempt, read_publication_record, read_publish_state
+from rosetta.ingest.publish import (
+    BuildAttempt,
+    is_staging_name,
+    read_publication_record,
+    read_publish_state,
+)
 from rosetta.ingest.qdrant_io import (
     dense_quantization_form,
     resolve_live_collection,
@@ -54,6 +59,7 @@ from rosetta.ingest.qdrant_io import (
 )
 from rosetta.ingest.retirement import InvalidTombstone, read_tombstone, tombstone_matches
 from rosetta.ports import QdrantSnapshotAdmin, QdrantSnapshotReader
+from rosetta.qdrant_clients import new_qdrant_client
 
 KEEP_FLOOR = 1
 DEFAULT_KEEP = 1
@@ -160,6 +166,8 @@ class Unmanaged:
     collection: str
     reason: str
     points: int | None
+    # A build of this alias that no run published: its name, no receipt and no alias on it.
+    unpublished: bool = False
 
 
 @dataclass
@@ -314,6 +322,10 @@ def read_registry(
     if registry.live_resolved and live is not None:
         controls.add(completion_collection_for(live))
     managed: set[str] = set()
+
+    def unpublished(physical: str) -> bool:
+        return is_staging_name(alias, physical) and not {physical, physical + _COMPLETIONS} & set(aliases.values())
+
     for control in sorted(controls):
         physical = control.removesuffix(_COMPLETIONS)
         if control not in names:
@@ -331,7 +343,8 @@ def read_registry(
         if binding is None or binding.alias != alias:
             reason = reason if binding is None else "OTHER_ALIAS"
             managed |= {physical, control}
-            registry.unmanaged.append(Unmanaged(physical, reason, _points(entry, physical)))
+            registry.unmanaged.append(Unmanaged(physical, reason, _points(entry, physical),
+                                                reason == "NO_RECEIPT" and unpublished(physical)))
             continue
         try:
             phase = build_phase(binding, aliases)
@@ -381,7 +394,7 @@ def read_registry(
         managed |= {physical, control}
     for name in sorted(names - managed):
         if name == alias or name.startswith(alias + "_"):
-            registry.unmanaged.append(Unmanaged(name, "NO_BUILD_BINDING", _points(entry, name)))
+            registry.unmanaged.append(Unmanaged(name, "NO_BUILD_BINDING", _points(entry, name), unpublished(name)))
     return registry
 
 
@@ -494,8 +507,19 @@ def emit_listing(registry: Registry, keep: int, fmt: str, out: Callable[[str], N
     out(f"GENERATIONS alias {registry.alias}; live {summary['live']}; keep {keep}; "
         f"sidecar {registry.sidecar_state}; peers {peers}; "
         f"snapshot view {'complete' if registry.snapshots_complete else 'INCOMPLETE (' + str(summary['peers_problem']) + ')'}")
+
+    def unpublished(physical: str) -> str:
+        """What becomes of a build no run published, by whether the publish state records it."""
+        if registry.sidecar_state not in ("absent", "present"):
+            return "never published"
+        if registry.sidecar is not None and registry.sidecar.staging == physical:
+            return "never published; the publish state records it: the next ingest finishes it"
+        return "never published and not recorded: dispose-unpublished removes it"
+
     for g in order:
         verdict = "disposable" if g.disposable else "protected " + ",".join(g.reasons)
+        if g.phase == "sealed" and not g.aliases:
+            verdict += f" ({unpublished(g.physical)})"
         out(f"{g.phase.upper()} build {g.build_id} physical {g.physical} finished {_iso(g.finished_at)} "
             f"rank {g.rank} points {g.points} control_points {g.control_points} "
             f"snapshots {len(g.snapshots)} ({g.snapshot_bytes} bytes) control snapshots "
@@ -512,7 +536,8 @@ def emit_listing(registry: Registry, keep: int, fmt: str, out: Callable[[str], N
             out(f"  CONTROL_SNAPSHOT peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name} "
                 f"{s.size_bytes} bytes created {s.creation_time}; retained (control collection, never disposed)")
     for u in registry.unmanaged:
-        out(f"NOT_MANAGED {u.collection} {u.reason} points {u.points} (never disposed by this tool)")
+        fate = unpublished(u.collection) if u.unpublished else "never disposed by this tool"
+        out(f"NOT_MANAGED {u.collection} {u.reason} points {u.points} ({fate})")
     out(f"TOTAL data snapshot bytes of listed generations: {summary['snapshot_bytes']}; control snapshots "
         f"retained: {summary['control_snapshots']} ({summary['control_snapshot_bytes']} bytes), never disposed "
         "by this tool. Collection disk bytes are not reported by Qdrant. Point-in-time view.")
@@ -727,10 +752,7 @@ def dispose_snapshots(
 
 
 def _client(url: str, settings: Settings) -> QdrantSnapshotAdmin:
-    from qdrant_client import QdrantClient
-
-    return QdrantClient(url=url, api_key=settings.qdrant_api_key, timeout=settings.qdrant_ingest_timeout_s,
-                        prefer_grpc=False, limits=qdrant_pool_limits(url))
+    return new_qdrant_client(settings, url=url, timeout=settings.qdrant_ingest_timeout_s)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -775,6 +797,18 @@ def _parser() -> argparse.ArgumentParser:
                       help="Ticket or decision id that says how the deleted data could be recovered; "
                            "required with --execute and recorded in the tombstone.")
     data.add_argument("--operator", default=None)
+    never = sub.add_parser("dispose-unpublished",
+                           help="Remove one build that was never published: its publish state, collections and "
+                                "snapshots (dry run by default).")
+    never.set_defaults(keep=DEFAULT_KEEP, build_ids=[])
+    never.add_argument("--progress", type=Path, required=True)
+    never.add_argument("--collection", required=True, help="The build's data collection, as the listing prints it.")
+    never.add_argument("--execute", action="store_true")
+    never.add_argument("--plan-digest", default=None,
+                       help="The digest the dry run printed; required with --execute.")
+    never.add_argument("--recovery-ref", default=None,
+                       help="Optional ticket or decision id recorded in the audit record with --execute.")
+    never.add_argument("--operator", default=None)
     return parser
 
 
@@ -837,6 +871,14 @@ def main(
                               "([A-Za-z0-9._:/#-], at most 128 characters)")
             if args.operator is not None and not _OPERATOR.fullmatch(args.operator):
                 raise Refused("E_OPERATOR: --operator takes a login name ([A-Za-z0-9._@-], at most 64 characters)")
+            if args.command == "dispose-unpublished":
+                from rosetta.ingest.disposal import dispose_unpublished, parse_dispose_inputs
+
+                digest, _ = parse_dispose_inputs(False, args.plan_digest, None)
+                dispose_unpublished(entry, settings, tracked, progress=args.progress, collection=args.collection,
+                                    execute=args.execute, plan_digest=digest, recovery_ref=args.recovery_ref,
+                                    operator=args.operator, out=out)
+                return EXIT_OK
             keep = KEEP_FLOOR if args.allow_below_keep else args.keep
             if args.command == "dispose":
                 from rosetta.ingest.disposal import dispose_data, parse_dispose_inputs

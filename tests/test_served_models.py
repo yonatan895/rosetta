@@ -14,8 +14,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Self
 
+import anyio
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -24,14 +26,20 @@ from scripts.openwebui.stream_probe import group_statement
 
 from rosetta.agent import answer_research, answer_tools, chat_compact
 from rosetta.agent import app as app_mod
-from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
+from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION, build_messages
 from rosetta.agent.excerpt_numbers import NUMBERS_HEADING
 from rosetta.agent.serve import _TlsMark
-from rosetta.agent.served_models import configured_levels, listed_state, other_model_settings
+from rosetta.agent.served_models import (
+    ANSWER_ROOM_LEAST,
+    configured_levels,
+    listed_state,
+    other_model_settings,
+)
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ModelCredential
+from tests import helpers_agent_clock as agent_clock
 from tests.helpers_agent_local import agent_client, agent_hit, write_certificate
 from tests.test_chat_api import _ENTRY_SECRET, _TOOL_HEADERS
 from tests.test_chat_images import _parts, _png, _url
@@ -116,6 +124,7 @@ class Gateway:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            wbufsize = -1  # head and body in one write: the second of two waits 40 ms for the client's acknowledgement
 
             def log_message(self, *_args) -> None:
                 return None
@@ -371,7 +380,7 @@ def test_five_waiting_count_checks_hold_up_the_start_as_one_does(
     document = json.loads(catalogue_env(0, 1, 2, 3, 4)["LLM_MODELS"])
     for entry in document["models"]:
         entry["settings"]["LLM_TOKEN_COUNT_SOURCE"] = "auto"
-    moment = threading.Timer(0.3, gates["gateway-0"].set)
+    moment = threading.Timer(0.05, gates["gateway-0"].set)
     moment.start()
     try:
         with agent(monkeypatch, gateway, 0, 1, 2, 3, 4, LLM_TOKEN_COUNT_SOURCE="auto",
@@ -399,8 +408,6 @@ def test_five_waiting_count_checks_hold_up_the_start_as_one_does(
 
 
 def test_a_count_check_that_raises_is_logged_and_the_later_models_are_checked(monkeypatch):
-    from types import SimpleNamespace
-
     checked, logged = [], []
 
     def check(_tokenizer, model_settings):
@@ -418,7 +425,12 @@ def test_a_count_check_that_raises_is_logged_and_the_later_models_are_checked(mo
         ("token_count_check", "m1", "RuntimeError")]
 
 
-def test_the_shutdown_leaves_a_task_that_does_not_stop():
+def test_the_shutdown_leaves_a_task_that_does_not_stop(monkeypatch):
+    """Within five seconds: the waits it asks for are added up, not waited out."""
+    real, waits = anyio.move_on_after, []
+    monkeypatch.setattr(app_mod, "anyio", SimpleNamespace(
+        move_on_after=lambda seconds, **options: (waits.append(seconds), real(0.01, **options))[1]))
+
     async def scenario() -> None:
         ended = asyncio.Event()
 
@@ -429,12 +441,14 @@ def test_the_shutdown_leaves_a_task_that_does_not_stop():
 
         task = asyncio.create_task(goes_on())
         await asyncio.sleep(0)
-        await asyncio.wait_for(app_mod._stop_task(task), 5)
-        assert not task.done()
-        ended.set()
-        await task
+        try:
+            await asyncio.wait_for(app_mod._stop_task(task), 5)
+            assert not task.done() and 0 < sum(waits) < 5
+        finally:
+            ended.set()
+            await task
 
-    asyncio.run(scenario())
+    agent_clock.run(scenario())
 
 
 def test_an_id_that_is_not_served_is_one_fixed_refusal_before_any_work(
@@ -491,6 +505,13 @@ def test_a_later_model_whose_window_its_reserves_fill_stops_the_start(monkeypatc
     with (pytest.raises(RuntimeError, match="^model m1: LLM_MAX_MODEL_LEN is 2048, and the reserves leave no room"),
           agent(monkeypatch, gateway, 0, 1, LLM_MODELS=json.dumps(document))):
         pass
+
+
+def test_the_shortest_prompt_takes_more_than_the_least_room_a_window_must_leave():
+    """So no window that answers is refused: a question of one letter with one excerpt of one letter
+    (without any the model is not called), at six characters a token, where English text has four to five."""
+    sent = build_messages("a", [agent_hit("x", heading="A", cite="A")]).messages
+    assert sum(len(message.content) for message in sent) / 6 >= ANSWER_ROOM_LEAST
 
 
 def test_a_full_model_queues_its_own_requests_and_holds_no_slot_of_another(
@@ -579,7 +600,7 @@ LEFT_OUT = "Earlier messages in this chat were not sent"
 
 class Switching:
     """One chat kept as Open WebUI keeps it, each question asked of a model by name: `large` (the
-    first) summarises at 400,000 tokens, `small` at 32,000. `through` is the docs Pipe, with the
+    first) summarises at 100,000 tokens, `small` at 32,000. `through` is the docs Pipe, with the
     thresholds the chart gives it, or a client that sends the whole chat every time."""
 
     def __init__(self, monkeypatch, gateway: Gateway, through: str, *, numbers: str = "", **env: str) -> None:
@@ -594,11 +615,11 @@ class Switching:
         self.agent = agent_client(
             monkeypatch, search=lambda *_a, **_k: ([agent_hit()], "nl", {}), tokenizer=None,
             env={**SITE, "ANSWER_SELECT_ENABLED": "false", "LLM_BASE_URL": gateway.url, "LLM_MODEL_ID": "large",
-                 **settings("large", 450_000, 400_000), "LLM_MODELS": json.dumps({"keys": KEYS, "models": [
+                 **settings("large", 150_000, 100_000), "LLM_MODELS": json.dumps({"keys": KEYS, "models": [
                      {"id": "small", "label": "Small", "settings": settings("small", 48_000, 32_000)
                       | {"LLM_MAX_CONCURRENT": "1"}}]}),
                  "LLM_LEVELS": json.dumps({"low": {"model": "small"}}), **env})
-        monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", "400000")
+        monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", "100000")
         monkeypatch.setenv("RAG_LEVELS", json.dumps({"low": {"compact_at": 32_000}}))
 
     def grow(self, topic: str, exchanges: int, words: int = 3_000) -> None:
@@ -674,16 +695,16 @@ def test_a_larger_model_uses_a_smaller_ones_summary_only_when_the_chat_is_too_lo
     """The chat outgrows the large model too. It goes on from the small model's summary, then from
     its own once it has written one, whatever the small model has summarised since."""
     with Switching(monkeypatch, gateway, through) as chat:
-        chat.grow("early", 10)
+        chat.grow("early", 6)
         assert chat.ask("small")[2]
-        chat.grow("later", 57)
+        chat.grow("later", 11)
         sent, told, summaries = chat.ask("large")
         assert f"{SUMMARY} by gateway-small" in sent and "early-0-user" not in sent
         assert "later-0-user" in sent and LEFT_OUT not in told and summaries == []
 
-        chat.grow("last", 12)
+        chat.grow("last", 6)
         assert chat.ask("large")[2]
-        chat.grow("since", 3)
+        chat.grow("since", 5)
         assert chat.ask("small")[2]
         sent, _, summaries = chat.ask("large")
         assert f"{SUMMARY} by gateway-large" in sent and f"{SUMMARY} by gateway-small" not in sent

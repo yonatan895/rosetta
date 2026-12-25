@@ -61,6 +61,8 @@ def gateway_provider(monkeypatch):
 
     module = types.ModuleType('litellm')
     module.CustomStreamWrapper = Wrapper
+    constants = types.ModuleType('litellm.constants')
+    constants.DEFAULT_CHAT_COMPLETION_PARAM_VALUES = {'reasoning_effort': None, 'stream': None}
     custom = types.ModuleType('litellm.llms.custom_llm')
     custom.CustomLLM = object
 
@@ -78,6 +80,7 @@ def gateway_provider(monkeypatch):
     adapter = types.ModuleType('litellm.llms.openai.openai')
     adapter.OpenAIChatCompletion = Adapter
     monkeypatch.setitem(sys.modules, 'litellm', module)
+    monkeypatch.setitem(sys.modules, 'litellm.constants', constants)
     monkeypatch.setitem(sys.modules, 'litellm.llms.custom_llm', custom)
     monkeypatch.setitem(sys.modules, 'litellm.llms.openai.openai', adapter)
     provider = runpy.run_path(str(SCRIPT))['strict_openai']
@@ -94,6 +97,16 @@ async def test_forwards_an_observed_provider_finish_and_closes(gateway_provider,
     chunks = [chunk async for chunk in stream]
     assert [chunk.choices[0].finish_reason for chunk in chunks] == [None, finish]
     assert response.closed
+
+
+@pytest.mark.anyio
+async def test_fields_openai_does_not_know_travel_in_the_extra_body(gateway_provider):
+    provider, _ = gateway_provider
+    template = {'enable_thinking': False, 'nested': {'a': [1]}}
+    await provider.acompletion(encoding=None, acompletion=True, optional_params={
+        'reasoning_effort': 'high', 'chat_template_kwargs': template, 'extra_body': {'top_k': 5}})
+    assert provider.adapter.calls[0]['optional_params'] == {
+        'reasoning_effort': 'high', 'stream': False, 'extra_body': {'top_k': 5, 'chat_template_kwargs': template}}
 
 
 @pytest.mark.anyio

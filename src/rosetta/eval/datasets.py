@@ -36,7 +36,7 @@ ADJUDICATED_STATUSES = frozenset({"adjudicated", "spot_checked"})
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def _is_iso_date(value: str | None) -> bool:
+def _is_iso_date(value: object) -> bool:
     if not isinstance(value, str) or not _ISO_DATE_RE.match(value):
         return False
     try:

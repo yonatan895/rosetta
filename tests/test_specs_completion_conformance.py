@@ -18,14 +18,15 @@ TRACKED = "alpha.pdf"
 WORDS = ("amber", "reactor", "cooling", "channel", "valve", "pressure", "turbine", "coolant", "pump", "sensor")
 
 
-def write_tracked(corpus, revision: int, pages: int = 40) -> None:
-    """About 20 chunks: two upsert batches at BATCH_SIZE=16, so the model's u3 and u4 are distinct."""
+def write_tracked(corpus, revision: int, parts: int = 20) -> None:
+    """One page, a chunk per part: two upsert batches at BATCH_SIZE=16, so the model's u3 and u4 are distinct."""
+    text = "\n".join(
+        f"Part {p}\nEdition {revision}. " + " ".join(f"{WORDS[(revision + p + i) % len(WORDS)]}{p}x{i}" for i in range(6))
+        for p in range(parts))
     with fitz.open() as pdf:
-        for p in range(pages):
-            words = " ".join(f"{WORDS[(revision + p + i) % len(WORDS)]}{p}x{i}" for i in range(120))
-            pdf.new_page().insert_textbox(fitz.Rect(72, 72, 520, 760), f"Part {p}, edition {revision}. {words}",
-                                          fontsize=9)
-        pdf.save(corpus / TRACKED)
+        pdf.new_page().insert_textbox(fitz.Rect(72, 72, 520, 760), text, fontsize=8)
+        pdf.set_toc([[1, f"Part {p}", 1] for p in range(parts)])
+        pdf.save(corpus / TRACKED, no_new_id=True)  # the same bytes in each process: the ids of the points follow from them
 
 
 class World:
@@ -295,7 +296,7 @@ def test_an_empty_revision_then_a_fixed_file_conforms_and_recovers(world):
 
     with fitz.open() as pdf:
         pdf.new_page()
-        pdf.save(world.corpus / TRACKED)
+        pdf.save(world.corpus / TRACKED, no_new_id=True)
     world.c.environment("edit to an empty document")
     assert world.run() == 1
     publish_state_path(world.progress, ALIAS).unlink()

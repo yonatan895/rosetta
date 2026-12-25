@@ -12,7 +12,9 @@ from fastapi.testclient import TestClient
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import TruncatedStreamError
 from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.config import Settings
 from rosetta.retrieve.query import SearchHit
+from tests import helpers_agent_clock as agent_clock
 
 _FALLBACK = FallbackTokenizer()
 
@@ -81,19 +83,23 @@ def agent_client(
     search=None,
     tokenizer=_FALLBACK,
     env: dict[str, str] | None = None,
+    no_waits: bool = False,
 ):
     """Real app lifespan over TestClient with the hermetic env. `search` is patched before the
-    lifespan builds the app, `llm`/`tokenizer` after (the lifespan assigns both)."""
+    lifespan builds the app, `llm`/`tokenizer` after (the lifespan assigns both). With `no_waits`
+    what a request waits for takes no time (tests/helpers_agent_clock.py)."""
     set_agent_env(monkeypatch, **(env or {}))
     if search is not None:
         monkeypatch.setattr(app_mod, "retrieve_search", search)
     # An ordinary chat's turn, as the docs Pipe states it: without it no chat turn is recorded.
-    with TestClient(app_mod.app, headers={"X-Rosetta-Chat": "ordinary"}) as client:
+    with TestClient(app_mod.app, headers={"X-Rosetta-Chat": "ordinary"},
+                    backend_options={"loop_factory": agent_clock.AgentLoop} if no_waits else None) as client:
         if llm is not None:
             monkeypatch.setattr(app_mod, "llm", llm)
         if tokenizer is not None:
             monkeypatch.setattr(app_mod, "tokenizer", tokenizer)
-        yield client
+        with agent_clock.no_waits(client) if no_waits else contextlib.nullcontext():
+            yield client
 
 
 def sse_events(text: str) -> list[tuple[str, dict]]:
@@ -160,3 +166,20 @@ def truncation_after_token(reason: int = 1) -> StreamStubLLM:
         ({"type": "token", "delta": "Partial ", "token": "Partial ", "ttft_ms": 12},),
         TruncatedStreamError(reason),
     )
+
+
+def model_settings(**overrides) -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_base_url="http://llm.internal/v1",
+        llm_model_reasoning="test-reasoning-model",
+        embed_mode="hash",
+        allow_hash_mode=True,
+        **overrides,
+    )
+
+
+def recording_root():
+    from opentelemetry.sdk.trace import TracerProvider
+
+    return TracerProvider().get_tracer("test").start_span("root")

@@ -1,7 +1,5 @@
-"""The turn record (docs/agent.md#turn-record): one `turn_calls` line and one span per call for
-every turn, listing each model and tool call once, in order, with its seconds, tokens and outcome,
-never a text; recorded turns through the real agent app over the qualification's fixture
-sources, and the model client over a mock transport. Hermetic."""
+"""The turn record (docs/agent.md#turn-record): one `turn_calls` line and one span per call for every turn, each model
+and tool call once, in order, with its seconds, tokens and outcome, never a text."""
 
 from __future__ import annotations
 
@@ -70,9 +68,8 @@ def recorded(monkeypatch):
     provider.add_span_processor(SimpleSpanProcessor(exporter))
 
     def traced() -> None:
-        # Every module tracer the lifespan binds (tracing.bind_module_tracer), as one provider
-        # binds them in production: a tracer left on another provider (an earlier test's)
-        # would parent a call span on a span this exporter never sees.
+        # Every module tracer the lifespan binds, as one provider binds them in production: a tracer left on another
+        # provider would parent a call span on a span this exporter never sees.
         for name, attr, scope in tracing_mod._tracer_bindings:
             if name in sys.modules:
                 monkeypatch.setattr(sys.modules[name], attr, provider.get_tracer(scope))
@@ -144,10 +141,9 @@ def _shape(line: dict) -> list[tuple]:
 
 
 def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
-    """Every tool kind in one turn: each model and tool call once, in the order they started,
-    with its outcome; the three time shares add up to the turn's wall time; one span per call
-    under the turn's span; and no marker planted in any input or reply appears in the line or
-    any span attribute."""
+    """Every tool kind in one turn: each call once, in the order they started, with its outcome; the three time
+    shares add up to the turn's wall time; no marker planted in any input or reply appears in the line or any span
+    attribute."""
     handler, exporter, traced = recorded
     row = _marked_row()
     model = _Marked({})
@@ -193,9 +189,9 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     calls = [s for s in spans if s.name in ("model.call", "tool.call")]
     assert len(calls) == len(line["calls"]) and all(under_root(s) for s in calls)
     assert root.attributes["rag.turn_model_calls"] == 8 and root.attributes["rag.turn_stop"] == "model_done"
-    # Whose turn it was: the configured name (no models file here), settings and window, on the line,
-    # the root and every model call, planning included; the citation check's state on the root
-    # (this model's finish reason is no known one, so its answer counts as unfinished).
+    # Whose turn it was: the configured name, settings and window on the line, the root and every model call; the
+    # citation check's state on the root (this model's finish reason is no known one, so its answer counts as
+    # unfinished).
     name, window = settings.llm_model_reasoning, settings.llm_max_model_len
     assert (line["model_id"], line["context_window"]) == (name, window)
     assert re.fullmatch(r"[0-9a-f]{12}", line["settings_digest"])
@@ -211,14 +207,11 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     written = {key.replace(".", "_") for s in spans for key in s.attributes or {}}
     assert len(queries) == 9
     assert set(re.findall(r"\b(?:rag|llm|gen_ai|http)_\w+", " ".join(queries))) <= written
-    # The wall time is the request's own: the root span runs inside it, from just after the
-    # request id is bound to just after the line is written.
+    # The root span runs inside the request's own wall time.
     root_ms = (root.end_time - root.start_time) / 1e6
     assert root_ms - 2 <= totals["wall_ms"] <= root_ms + 50
     assert all("prompt_tokens" not in c for c in line["calls"] if c.get("kind") == "tool_planning")
-    # The record's own surfaces: every line, every attribute of the call spans and what it sets on
-    # the turn's span (an upstream finish string the answer span already carries as it
-    # came is outside the record).
+    # The record's own surfaces: every line, every attribute of the call spans and what it sets on the turn's span.
     totals_attributes = {k: v for k, v in root.attributes.items() if k.startswith(("rag.turn_", "rag.model_id", "rag.settings_digest", "rag.verification_state"))}
     blob = json.dumps(handler.raw) + json.dumps(
         [dict(s.attributes or {}) for s in calls] + [totals_attributes], default=str)
@@ -227,9 +220,8 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
 
 def test_a_length_retry_is_recorded_as_its_own_call_of_its_kind(
         recorded, monkeypatch, synthetic_pdf, servable_representation_gate):
-    """With the length retry on, a research turn whose planning reply is cut twice and whose
-    buffered answer is cut and asked again: each call once, under its own kind, with its own
-    finish and effort, in order; the totals count all four and the stop is plan_length."""
+    """With the length retry on, a planning reply cut twice and a buffered answer cut and asked again: each call once,
+    under its own kind, with its own finish and effort; the totals count all four and the stop is plan_length."""
     from rosetta.agent import answer_research
     from rosetta.agent import app as app_mod
     from rosetta.ports import ChatResult, TokenUsage
@@ -281,9 +273,8 @@ def _post(agent, question: str) -> str:
 
 
 def test_concurrent_turns_each_record_only_their_own_calls(recorded):
-    """Two turns at once in one app over the same fixtures, one reading a member and one
-    searching the manuals, with both planning calls in flight together: each line holds its own
-    turn's calls only."""
+    """Two turns at once in one app with both planning calls in flight together: each line holds its own turn's calls
+    only."""
     handler, _, _ = recorded
     row = _marked_row()
     reading, searching = (f"{row.question} ({side})" for side in ("first", "second"))
@@ -329,10 +320,9 @@ def test_concurrent_turns_each_record_only_their_own_calls(recorded):
 
 
 def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(recorded, monkeypatch):
-    """A refused request: a line with no calls and the refusal's code. A tool-research turn whose
-    first read is refused by the allowlist, whose second read the answer reserve cuts and whose
-    third planning call the stage budget cancels: each call once, with its class, then the
-    answer; the stop is the stage budget's."""
+    """A refused request: a line with no calls and the refusal's code. A turn whose first read the allowlist refuses,
+    whose second the answer reserve cuts and whose third planning call the stage budget cancels: each call once, with
+    its class, then the answer."""
     from rosetta.agent import answer_tools
 
     handler, _, _ = recorded
@@ -353,7 +343,7 @@ def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(record
 
     monkeypatch.setattr(answer_tools, "read_bound", second_cut)
     model = StallsThird({})
-    with tq.started_agent({**_POD, "TOOL_RESEARCH_STAGE_BUDGET_S": "1"}, tq.TOOLS_ON_MAIN, llm=model,
+    with tq.started_agent({**_POD, "TOOL_RESEARCH_STAGE_BUDGET_S": "0.5"}, tq.TOOLS_ON_MAIN, llm=model,
                           tokenizer=_FALLBACK) as agent:
         refused = agent.client.post(tq.CHAT_PATH, headers=agent.headers, json={
             "messages": [{"role": "user", "content": ""}], "stream": True})
@@ -375,9 +365,8 @@ def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(record
 
 @pytest.mark.parametrize("at", ["start_span", "_span_attributes", "observation_outcome", "totals"])
 def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypatch, at):
-    """A fault where a call opens, where it closes, where a source call is read, or where the
-    turn is summed: the turn's answer, stop and steps are those of the same
-    turn recorded, and the fault is one fixed line for the turn."""
+    """A fault where a call opens, where it closes, where a source call is read, or where the turn is summed: the
+    turn's answer, stop and steps stay those of the same turn recorded, and the fault is one fixed line."""
     handler, _, _ = recorded
     row = _marked_row()
     model = Scripted({})
@@ -415,9 +404,8 @@ def test_the_parts_a_service_states_are_recorded_only_as_known_numbers(meta: obj
 
 
 def test_the_summary_names_the_largest_part_of_each_source(monkeypatch, capsys):
-    """The operator's command: one line per source over the whole log, whatever else is in it. A
-    call that waited in the agent counts with that wait; one whose service sent no parts is not
-    guessed at."""
+    """The operator's command: one line per source over the whole log. A call that waited in the agent counts with
+    that wait; one whose service sent no parts is not guessed at."""
     def call(tool: str, ms: int, **fields: object) -> dict:
         return {"type": "tool", "tool": tool, "ms": ms, "outcome": "ok", **fields}
 
@@ -496,9 +484,9 @@ async def _drain(adapter):
 
 @pytest.mark.anyio
 async def test_a_streamed_call_is_timed_to_its_last_byte_and_a_recovery_post_is_its_own_entry():
-    """A stream whose terminal frame comes 0.2 s after its first token is recorded for at least
-    those 0.2 s with its time to first token apart; an empty stream and the recovery POST that
-    follows are two attempts; a refused call and a timed-out one keep their class."""
+    """A stream whose terminal frame comes 0.2 s after its first token is recorded for at least those 0.2 s with its
+    time to first token apart; an empty stream and the recovery POST are two attempts, and so are a broken stream and
+    the one asked for after it; a refused call and a timed-out one keep their class."""
     async def slow_tail():
         yield _sse(_TOKEN)[: -len(b"data: [DONE]\n\n")]
         await asyncio.sleep(0.2)
@@ -521,6 +509,16 @@ async def test_a_streamed_call_is_timed_to_its_last_byte_and_a_recovery_post_is_
     calls = await _one_call(empty_then_post, _drain)
     assert [(c["attempt"], c["stream"], c["outcome"], c.get("finish")) for c in calls] == [
         (1, True, "fallback", None), (2, False, "ok", "length")]
+
+    broken = [_sse(json.dumps({"error": {"message": MARK}}))]
+
+    def broken_then_whole(request):
+        content = broken.pop() if broken else _sse(_TOKEN, _FINISH)
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=content)
+
+    calls = await _one_call(broken_then_whole, _drain)
+    assert [(c["attempt"], c["stream"], c["outcome"], c.get("finish")) for c in calls] == [
+        (1, True, "fallback", None), (2, True, "ok", "stop")]
 
     async def chat(adapter):
         return await adapter.chat(_MESSAGES, "low", 0.0, 64)

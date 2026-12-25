@@ -3,8 +3,6 @@
 import hashlib
 import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +12,7 @@ from scripts.eval_retrieval import main
 from rosetta.config import Settings
 from rosetta.eval.datasets import GoldenEntry
 from rosetta.eval.retrieval import _set, update_baseline
-from tests.helpers_eval_local import free_port
+from tests.helpers_eval_local import EvalRepo, free_port, hit
 from tests.helpers_eval_local import retrieval_report as _report
 
 # --- main() exit-code contract: a skipped gate is not a pass ---
@@ -551,114 +549,32 @@ def test_explicit_gate_cannot_be_bypassed_by_diagnostic_cli_modes(monkeypatch):
         assert error.value.code == 2
 
 
-def test_task_holdout_uses_real_cli_pin_validation_and_recovers(tmp_path):
-    import os
-    import subprocess
-    import sys
-
-    from tests.helpers_eval_local import REPO_ROOT as repo
-    from tests.helpers_eval_local import task_workspace
-
-    task = task_workspace(tmp_path, "eval_retrieval.py")
-    launcher = tmp_path / ".venv/bin/python"
-    # The launcher runs the actual script/main/parser; settings, evaluate() and the run manifest are faked.
-    launcher.write_text(
-        f"#!{sys.executable}\n"
-        "import importlib.util, json, os, sys\n"
-        "from pathlib import Path\n"
-        f"sys.path.insert(0, {str(repo / 'src')!r})\n"
-        "spec = importlib.util.spec_from_file_location('actual_eval_cli', sys.argv[1])\n"
-        "ev = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(ev)\n"
-        "from rosetta.config import Settings\n"
-        "ev.load_settings = lambda: Settings(_env_file=None, qdrant_collection='test-corpus')\n"
-        "def measure(entries, settings):\n"
-        "    Path('measured.json').write_text(json.dumps({'queries': [e.query for e in entries], 'mode': settings.embed_mode, 'venue': os.environ.get('VENUE')}))\n"
-        f"    return {dict(_report(), embed_mode='vllm')!r}\n"
-        "ev.evaluate = measure\n"
-        "ev.write_run_manifest = lambda *a, **k: {'git_sha': 'synthetic'}\n"
-        "raise SystemExit(ev.main(sys.argv[2:]))\n"
-    )
-    launcher.chmod(0o755)
-    evals = tmp_path / "evals"
-    evals.mkdir()
-    holdout = evals / "holdout.jsonl"
-    original = (json.dumps({"query": "Synthetic אב; $(touch SENTINEL)", "expected_doc_ids": ["synthetic"]}) + "\n").encode()
-    holdout.write_bytes(original)
-    pin = evals / "holdout.jsonl.sha256"
-    pin.write_text(hashlib.sha256(original).hexdigest() + "  evals/holdout.jsonl\n")
-    baseline = evals / "holdout-baseline.json"
-    baseline.write_text(json.dumps({"recall@1": 0.5, "_meta": {"embed_mode": "vllm", "collection": "test-corpus"}}))
-    baseline_bytes = baseline.read_bytes()
-    output_dir = "report space אב;$(touch SENTINEL)"
-    env = {"PATH": os.defpath, "HOME": str(tmp_path), "VENUE": "dev", "EMBED_MODE": "hash"}
-    command = [task, "--taskfile", str(tmp_path / "Taskfile.yml"), "eval:holdout",
-               "VENUE=dev", "EMBED_MODE=vllm", f"BUNDLE_DIR={output_dir}"]
-    def run():
-        return subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30, check=False)
-    good = run()
-    assert good.returncode == 0, good.stdout + good.stderr
-    measured = tmp_path / "measured.json"
-    expected = {"queries": ["Synthetic אב; $(touch SENTINEL)"], "mode": "vllm", "venue": "rc"}
-    assert json.loads(measured.read_text()) == expected
-    report = tmp_path / output_dir / "eval-holdout-report.json"
-    assert json.loads(report.read_text())["gate"]["status"] == "passed"
-    report_bytes = report.read_bytes()
-    measured.unlink()
-    holdout.write_bytes(b"tampered and not JSON\n")
-    bad = run()
-    assert bad.returncode != 0
-    assert "sha256 mismatch" in bad.stderr
-    assert not measured.exists()
-    assert report.read_bytes() == report_bytes
-    holdout.write_bytes(original)
-    recovered = run()
-    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
-    assert json.loads(measured.read_text()) == expected
-    assert baseline.read_bytes() == baseline_bytes
-    assert not (tmp_path / "SENTINEL").exists()
-
-
-# Parser, data acquisition, scorer, gate and writer stay real; only model/storage/manifest
-# effects are replaced.
 @pytest.fixture
-def retrieval_task_workspace(tmp_path):
-    from tests.helpers_eval_local import REPO_ROOT as repo
-    from tests.helpers_eval_local import task_workspace
+def retrieval_repo(tmp_path, monkeypatch):
+    """The repository of a run, and its searches. Parser, data acquisition, scorer, gate and writer stay real;
+    only model, storage and manifest effects are replaced."""
+    import qdrant_client
 
-    task = task_workspace(tmp_path, "eval_retrieval.py")
-    launcher = tmp_path / ".venv/bin/python"
-    launcher.write_text(f"#!{sys.executable}\n" + f"sys_path = {str(repo / 'src')!r}\n" + '''
-import importlib.util, json, os, sys
-from pathlib import Path
-sys.path.insert(0, sys_path)
-spec = importlib.util.spec_from_file_location('actual_eval_cli', sys.argv[1])
-ev = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ev)
-from rosetta.config import Settings
-from rosetta.ingest import embed, qdrant_io
-from rosetta.retrieve import query, rerank
-from rosetta.retrieve.query import SearchHit
-import qdrant_client
-ev.load_settings = lambda: Settings(_env_file=None, qdrant_collection='test-corpus')
-qdrant_client.QdrantClient = lambda **kw: object()
-embed.build_embedder = lambda settings: object()
-from rosetta.agent.serving import ServingGeneration
-from rosetta.eval import retrieval as retrieval_mod
-retrieval_mod.serving_generation = lambda c, s: ServingGeneration(s.qdrant_collection, 'compatible')
-rerank.build_reranker = lambda settings: None
-def search(client, embedder, collection, query, **kw):
-    with Path('queries.jsonl').open('a') as out:
-        out.write(json.dumps({'query': query, 'mode': kw['settings'].embed_mode, 'venue': os.environ.get('VENUE')}) + '\\n')
-    doc = 'P' if query.startswith('Paraphrase') else 'D'
-    hit = SearchHit(chunk_id='synthetic-row', doc_id=doc, text='Original evidence', score=1.0,
-                    cite='p. 1', heading='Example', title='Original', page_label='1', chunk_type='prose', message_ids=())
-    return [hit], 'nl', {}
-query.search = search
-ev.write_run_manifest = lambda *a, **kw: {'git_sha': 'synthetic'}
-raise SystemExit(ev.main(sys.argv[2:]))
-''')
-    launcher.chmod(0o755)
+    from rosetta.agent.serving import ServingGeneration
+    from rosetta.eval import retrieval
+    from rosetta.ingest import embed
+    from rosetta.retrieve import query, rerank
+
+    searches = []
+
+    def search(client, embedder, collection, text, *, settings, **kw):
+        searches.append({"query": text, "mode": settings.embed_mode, "venue": os.environ.get("VENUE")})
+        return [hit("synthetic-row", "P" if text.startswith("Paraphrase") else "D")], "nl", {}
+
+    def prepare(cli):
+        cli.load_settings = lambda: Settings(_env_file=None, qdrant_collection="test-corpus")
+        cli.write_run_manifest = lambda *a, **kw: {"git_sha": "synthetic"}
+
+    for owner, name, value in (
+            (qdrant_client, "QdrantClient", lambda **kw: None), (embed, "build_embedder", lambda settings: None),
+            (rerank, "build_reranker", lambda settings: None), (query, "search", search),
+            (retrieval, "serving_generation", lambda c, s: ServingGeneration(s.qdrant_collection, "compatible"))):
+        monkeypatch.setattr(owner, name, value)
     evals = tmp_path / "evals"
     evals.mkdir()
     for suite, filename, doc in (("Dev", "golden.jsonl", "D"), ("Paraphrase", "paraphrase.jsonl", "P")):
@@ -668,12 +584,49 @@ raise SystemExit(ev.main(sys.argv[2:]))
             (evals / f"baseline{family}{suffix}.json").write_text(json.dumps({
                 "_meta": {"collection": "test-corpus", "embed_mode": mode},
                 "recall@1": 0.5, "classes": {"table": {"n": 1, "scored": 1}}}))
-    def run(operation, *args, ambient=None):
-        env = {"PATH": os.defpath, "HOME": str(tmp_path), **(ambient or {})}
-        command = ([str(launcher), "scripts/eval_retrieval.py"] if operation == "cli" else
-                   [task, "--taskfile", str(tmp_path / "Taskfile.yml"), f"eval:{operation}"])
-        return subprocess.run([*command, *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30, check=False)
-    return tmp_path, run
+    return EvalRepo(tmp_path, "eval_retrieval.py", prepare=prepare), searches
+
+
+def _baselines(repo) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in (repo.root / "evals").glob("*.json")}
+
+
+def test_task_holdout_uses_real_cli_pin_validation_and_recovers(retrieval_repo):
+    repo, searches = retrieval_repo
+    evals = repo.root / "evals"
+    holdout = evals / "holdout.jsonl"
+    original = (json.dumps({"query": "Synthetic אב; $(touch SENTINEL)", "expected_doc_ids": ["D"]}) + "\n").encode()
+    holdout.write_bytes(original)
+    (evals / "holdout.jsonl.sha256").write_text(hashlib.sha256(original).hexdigest() + "  evals/holdout.jsonl\n")
+    (evals / "holdout-baseline.json").write_text(
+        json.dumps({"recall@1": 0.5, "_meta": {"embed_mode": "vllm", "collection": "test-corpus"}}))
+    before = _baselines(repo)
+    output = "report space אב;$(touch SENTINEL)"
+    report = repo.root / output / "eval-holdout-report.json"
+
+    def run():
+        searches.clear()
+        return repo.task("holdout", "VENUE=dev", "EMBED_MODE=vllm", f"BUNDLE_DIR={output}",
+                         ambient={"VENUE": "dev", "EMBED_MODE": "hash"})
+
+    expected = [{"query": "Synthetic אב; $(touch SENTINEL)", "mode": "vllm", "venue": "rc"}]
+    good = run()
+    assert good.returncode == 0, good.stdout + good.stderr
+    assert searches == expected
+    assert json.loads(report.read_text())["gate"]["status"] == "passed"
+    report_bytes = report.read_bytes()
+    holdout.write_bytes(b"tampered and not JSON\n")
+    bad = run()
+    assert bad.returncode != 0
+    assert "sha256 mismatch" in bad.stderr
+    assert not searches
+    assert report.read_bytes() == report_bytes
+    holdout.write_bytes(original)
+    recovered = run()
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert searches == expected
+    assert _baselines(repo) == before
+    assert not (repo.root / "SENTINEL").exists()
 
 
 @pytest.mark.parametrize("operation,args,ambient,mode,venue", [
@@ -684,120 +637,110 @@ raise SystemExit(ev.main(sys.argv[2:]))
     ("retrieval", ["EMBED_MODE="], {"EMBED_MODE": "vllm"}, "", "dev"),
     ("paraphrase", [], {}, "hash", "dev"),
 ])
-def test_task_retrieval_inputs(retrieval_task_workspace, operation, args, ambient, mode, venue):
-    root, run = retrieval_task_workspace
+def test_task_retrieval_inputs(retrieval_repo, operation, args, ambient, mode, venue):
+    repo, searches = retrieval_repo
     # Empty mode remains empty. No claim that a real backend accepts that mode.
     if mode == "":
-        for baseline in (root / "evals").glob("baseline*.json"):
+        for baseline in _baselines(repo):
             value = json.loads(baseline.read_text())
             value["_meta"]["embed_mode"] = ""
             baseline.write_text(json.dumps(value))
-    before = {p: p.read_bytes() for p in (root / "evals").glob("*.json")}
+    before = _baselines(repo)
     output = "report space אב;$(touch SENTINEL)"
-    proc = run(operation, *args, f"BUNDLE_DIR={output}", ambient=ambient)
+    proc = repo.task(operation, *args, f"BUNDLE_DIR={output}", ambient=ambient)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     family = "-paraphrase" if operation == "paraphrase" else ""
-    report = json.loads((root / output / f"eval{family}-report.json").read_text())
+    report = json.loads((repo.root / output / f"eval{family}-report.json").read_text())
     assert report["gate"]["status"] == "passed"
     assert report["embed_mode"] == mode
     assert report["n"] == report["scored"] == 1
     assert report["recall@1"] == 1.0
-    queries = [json.loads(line) for line in (root / "queries.jsonl").read_text().splitlines()]
     prefix = "Paraphrase" if operation == "paraphrase" else "Dev"
-    assert queries == [{"query": f"{prefix} אב; $(touch SENTINEL)", "mode": mode, "venue": venue}]
-    assert {p: p.read_bytes() for p in before} == before
-    assert not (root / "SENTINEL").exists()
+    assert searches == [{"query": f"{prefix} אב; $(touch SENTINEL)", "mode": mode, "venue": venue}]
+    assert _baselines(repo) == before
+    assert not (repo.root / "SENTINEL").exists()
 
 
 @pytest.mark.parametrize("mode,suffix", [("hash", ""), ("VLLM", "-vllm")])
-def test_task_retrieval_record_then_gate(retrieval_task_workspace, mode, suffix):
-    root, run = retrieval_task_workspace
-    before = {p: p.read_bytes() for p in (root / "evals").glob("*.json")}
-    proc = run("baseline", f"EMBED_MODE={mode}")
+def test_task_retrieval_record_then_gate(retrieval_repo, mode, suffix):
+    repo, _ = retrieval_repo
+    before = _baselines(repo)
+    proc = repo.task("baseline", f"EMBED_MODE={mode}")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    target = root / f"evals/baseline{suffix}.json"
-    recorded = json.loads(target.read_text())
+    target = repo.root / f"evals/baseline{suffix}.json"
+    after = _baselines(repo)
+    assert after == before | {target: after[target]}
+    recorded = json.loads(after[target])
+    assert recorded["recall@1"] == 1.0
     assert recorded["_meta"]["embed_mode"] == mode.lower()
     assert recorded["_meta"]["n"] == 1
     assert recorded["classes"]["table"]["scored"] == 1
-    assert recorded["recall@1"] == 1.0
-    for path, content in before.items():
-        if path != target:
-            assert path.read_bytes() == content
-    recorded_bytes = target.read_bytes()
-    proc = run("retrieval", f"EMBED_MODE={mode}")
+    proc = repo.task("retrieval", f"EMBED_MODE={mode}")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert json.loads((root / "bundles/eval-report.json").read_text())["gate"]["status"] == "passed"
-    assert target.read_bytes() == recorded_bytes
+    assert json.loads((repo.root / "bundles/eval-report.json").read_text())["gate"]["status"] == "passed"
+    assert _baselines(repo) == after
 
 
 @pytest.mark.parametrize("operation,family,fault", [
     ("retrieval", "", "missing"), ("retrieval", "", "mode"), ("retrieval", "", "regression"),
     ("paraphrase", "-paraphrase", "missing"),
 ])
-def test_task_retrieval_required_gate_refuses_and_recovers(retrieval_task_workspace, operation, family, fault):
-    root, run = retrieval_task_workspace
-    baseline = root / f"evals/baseline{family}-vllm.json"
+def test_task_retrieval_required_gate_refuses_and_recovers(retrieval_repo, operation, family, fault):
+    repo, _ = retrieval_repo
+    baseline = repo.root / f"evals/baseline{family}-vllm.json"
     good = baseline.read_bytes()
+    policy = json.loads(good)
     if fault == "missing":
         baseline.unlink()
-    elif fault == "corrupt":
-        baseline.write_text("not json")
     else:
-        policy = json.loads(good)
-        if fault == "mode":
-            policy["_meta"]["embed_mode"] = "hash"
-        elif fault == "empty":
-            policy = {}
-        else:
-            policy["recall@1"] = 2.0
+        policy.update({"recall@1": 2.0} if fault == "regression" else {"_meta": policy["_meta"] | {"embed_mode": "hash"}})
         baseline.write_text(json.dumps(policy))
-    proc = run(operation, "EMBED_MODE=VLLM")
+    report = repo.root / f"bundles/eval{family}-report.json"
+    proc = repo.task(operation, "EMBED_MODE=VLLM")
     assert proc.returncode != 0
-    if fault != "corrupt":
-        report = json.loads((root / f"bundles/eval{family}-report.json").read_text())
-        assert report["gate"]["status"] == ("failed" if fault == "regression" else "skipped")
+    assert json.loads(report.read_text())["gate"]["status"] == ("failed" if fault == "regression" else "skipped")
     baseline.write_bytes(good)
-    proc = run(operation, "EMBED_MODE=VLLM")
+    proc = repo.task(operation, "EMBED_MODE=VLLM")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert json.loads((root / f"bundles/eval{family}-report.json").read_text())["gate"]["status"] == "passed"
+    assert json.loads(report.read_text())["gate"]["status"] == "passed"
     assert baseline.read_bytes() == good
 
 
-def test_retrieval_cli_explicit_paths_and_required_default(retrieval_task_workspace):
-    root, run = retrieval_task_workspace
-    ambient = {"EMBED_MODE": "vllm", "VENUE": "dev"}
-    original = {p: p.read_bytes() for p in (root / "evals").glob("*.json")}
+def test_retrieval_cli_explicit_paths_and_required_default(retrieval_repo):
+    repo, _ = retrieval_repo
+    root, original = repo.root, _baselines(repo)
     baseline = root / "explicit baseline אב;$(touch SENTINEL).json"
     baseline.write_bytes((root / "evals/baseline-vllm.json").read_bytes())
     golden = root / "explicit golden אב;$(touch SENTINEL).jsonl"
     golden.write_bytes((root / "evals/golden.jsonl").read_bytes())
     args = ["--suite", "paraphrase", "--golden", str(golden), "--out", "report.json"]
-    proc = run("cli", *args, "--update-baseline", str(baseline), ambient=ambient)
+
+    def cli(*args):
+        return repo.python("scripts/eval_retrieval.py", *args, ambient={"EMBED_MODE": "vllm", "VENUE": "dev"})
+
+    def report():
+        return json.loads((root / "report.json").read_text())
+
+    proc = cli(*args, "--update-baseline", str(baseline))
     assert proc.returncode == 0, proc.stderr
     assert json.loads(baseline.read_text())["recall@1"] == 1.0
     recorded = baseline.read_bytes()
-    proc = run("cli", *args, "--check", str(baseline), ambient=ambient)
+    proc = cli(*args, "--check", str(baseline))
     assert proc.returncode == 0, proc.stderr
-    report = json.loads((root / "report.json").read_text())
-    assert report["gate"]["status"] == "passed"
-    assert report["rows"][0]["query"].startswith("Dev")
+    assert report()["gate"]["status"] == "passed"
+    assert report()["rows"][0]["query"].startswith("Dev")
     assert baseline.read_bytes() == recorded
-    assert {p: p.read_bytes() for p in original} == original
+    assert _baselines(repo) == original
     for flag in ("--check", "--update-baseline"):
-        proc = run("cli", *args, flag, "", ambient=ambient)
-        assert proc.returncode != 0  # explicit empty Path is not default intent
+        assert cli(*args, flag, "").returncode != 0  # explicit empty Path is not default intent
     for conflict in ("--update-baseline", "--no-check", "--label-draft"):
-        proc = run("cli", "--check", conflict, ambient=ambient)
-        assert proc.returncode == 2
+        assert cli("--check", conflict).returncode == 2
     # Bare required default is distinct from legacy implicit diagnostic fallback.
     (root / "evals/baseline-paraphrase-vllm.json").unlink()
-    proc = run("cli", "--suite", "paraphrase", "--check", "--out", "report.json", ambient=ambient)
-    assert proc.returncode == 2
-    assert json.loads((root / "report.json").read_text())["gate"]["status"] == "skipped"
-    proc = run("cli", "--suite", "paraphrase", "--out", "report.json", ambient=ambient)
-    assert proc.returncode == 0
-    assert json.loads((root / "report.json").read_text())["gate"]["status"] == "not_requested"
+    assert cli("--suite", "paraphrase", "--check", "--out", "report.json").returncode == 2
+    assert report()["gate"]["status"] == "skipped"
+    assert cli("--suite", "paraphrase", "--out", "report.json").returncode == 0
+    assert report()["gate"]["status"] == "not_requested"
     assert not (root / "SENTINEL").exists()
 
 

@@ -151,7 +151,8 @@ def test_a_name_copied_from_an_answer_is_the_name_it_shows(typed):
 
 
 def test_any_other_text_with_a_colon_stays_as_it_is():
-    for text in ("see https://a.example.com/x.y", "at 10:30.45 on C:temp.file.txt", "ftp foo:a.b.c", "SYST: PAY.PROD.JCL"):
+    for text in ("see https://a.example.com/x.y", "at 10:30.45 on C:temp.file.txt", "ftp foo:a.b.c", "SYST: PAY.PROD.JCL",
+                 "הקובץ: ב-PAY.PROD.JCL"):
         assert zos_systems.read_question(_CONFIG, _SITE, (text,)) == text
 
 
@@ -185,9 +186,10 @@ def _research(query, *asks, there=(), groups=("admins",), before=(), earlier=(),
 
     settings = _settings(zos_systems=json.dumps(_SYSTEMS), **{"tool_research_replan_enabled": True, **over})
 
-    async def read(tool, target, step, timeout_s):
+    async def read(asked, step, timeout_s):
+        target = asked.key
         sent.append(target)
-        kind = live_state.ZosListing if tool == "member_list" else live_state.ZosObservation
+        kind = live_state.ZosListing if asked.tool == "member_list" else live_state.ZosObservation
         return kind(target=target, outcome="complete" if target in there else "not_found",
                     code=None if target in there else "not_found", acquired_at="2026-12-23T10:00:00Z", body=there.get(target, ""))
 
@@ -339,7 +341,8 @@ def _client(sides, config=_SYSTEMS) -> SystemsZoweMCP:
 
 
 def _read(client, system, name="PAY.JCL(NIGHT1)"):
-    return live_state.read_named_dataset(_settings(zos_systems=json.dumps(_SYSTEMS)), client, "r", f"{system}:{name}", "c" * 64, step=1)
+    return live_state.read_named(_settings(zos_systems=json.dumps(_SYSTEMS)), client, "r", live_state.ZosObservation,
+                                 live_state.dataset_request({"dataset": name}).on(system), "c" * 64, step=1)
 
 
 def test_a_read_reaches_the_connector_of_its_system_with_that_connectors_token(sides, caplog):
@@ -429,7 +432,8 @@ async def test_a_round_goes_on_with_the_other_system_when_one_refuses_the_logon(
         async def chat(self, messages, **_):
             return ChatResult(content=json.dumps(replies.pop(0) if len(replies) > 1 else replies[0]), finish_reason="stop")
 
-    async def read(tool, target, step, timeout_s):
+    async def read(asked, step, timeout_s):
+        target = asked.key
         sent.append(target)
         good = target.startswith("SYST")
         return live_state.ZosObservation(target=target, outcome="complete" if good else "unavailable", code=None if good else "logon_failed",
@@ -551,15 +555,18 @@ def test_a_chat_cut_at_any_place_is_about_the_same_systems_as_the_whole_one(zos,
     for _ in range(200):
         said = [" ".join(rng.choices(_SPOKEN, k=rng.randint(1, 3))) for _ in range(rng.randint(2, 7))]
         chat = [turn for text in said for turn in ({"role": "user", "content": text}, {"role": "assistant", "content": "On SYSB."})][:-1]
+        cuts = {}
+        for at in range(2, len(chat), 2):
+            left = docs_pipe.left_out(chat, chat[at:])
+            assert left == docs_pipe.left_out([chat[1], *chat], [chat[1], *chat[at:]])  # behind a summary's block
+            cuts[at] = left["complete"], app_mod.ChatRequest.model_validate(
+                json.loads(json.dumps({"messages": chat[at:], "left_out": left}))).said_before()
         for groups in (("admins",), ("staff",), ("testers",)):
             whole = _turn(*said, groups=groups, config=config)
             changed.add(whole.systems)
-            for at in range(2, len(chat), 2):
-                left = docs_pipe.left_out(chat, chat[at:])
-                assert left == docs_pipe.left_out([chat[1], *chat], [chat[1], *chat[at:]])  # behind a summary's block
-                before = app_mod.ChatRequest.model_validate(json.loads(json.dumps({"messages": chat[at:], "left_out": left}))).said_before()
+            for at, (complete, before) in cuts.items():
                 cut = _turn(*before, *said[at // 2:], groups=groups, config=config)
-                if left["complete"]:
+                if complete:
                     assert (cut.systems, cut.why) == (whole.systems, whole.why), (said, at)
                     # A summary of the messages that were left out leads there too.
                     stated = zos_systems.from_summary(zos_systems.named_last(config, _SITE, groups, before))
@@ -747,8 +754,9 @@ def test_refused_names_and_an_incomplete_job_list_are_each_connectors_own(sides)
             side.config = _jes_config(host="127.0.0.1", port=host.port, timeout_s=1.0, call_timeout_s=1.0,
                                       spool_stream_max_s=0.1, systems=side.config.systems)
             side.connect = ftp_backend.connect_backend
-            listed[system] = live_state.read_named_job(
-                settings, client, "r", "job_status", f"{system}:PAYROLL/READER", "c" * 64, step=1)
+            listed[system] = live_state.read_named(
+                settings, client, "r", live_state.ZosJobStatus,
+                live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}).on(system), "c" * 64, step=1)
     line = "This list may be incomplete, because z/OS did not confirm the filter: JESSTATUS."
     assert {system: (one.target.partition(":")[0], one.outcome, line in one.body) for system, one in listed.items()} == {
         "SYST": ("SYST", "truncated", True), "SYSA": ("SYSA", "complete", False)}

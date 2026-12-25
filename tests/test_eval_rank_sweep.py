@@ -40,7 +40,7 @@ def _id(n: int) -> str:
 def store() -> QdrantClient:
     rng = random.Random(7)
     embedder = HashEmbedder()
-    texts = [" ".join(rng.choices(WORDS, k=12)) + f" part {n}" + " PROD.PAY.MASTER" * (n % 90 == 7) for n in range(360)]
+    texts = [" ".join(rng.choices(WORDS, k=12)) + f" part {n}" + " PROD.PAY.MASTER" * (n % 45 == 7) for n in range(130)]
     client = QdrantClient(":memory:")
     dense, sparse = embedder.dense(texts), embedder.sparse(texts)
     client.create_collection(
@@ -49,10 +49,10 @@ def store() -> QdrantClient:
     client.upsert(COLLECTION, [
         models.PointStruct(
             id=_id(n), vector={"dense": dense[n], "bm25": models.SparseVector(indices=sparse[n][0], values=sparse[n][1])},
-            payload={"doc_id": f"SA00-{n % 40:04d}-00", "title": f"Secret title {n % 40}", "heading_path": f"H{n}",
-                     "page_label": f"{n % 40}-{n // 80}", "page_start": n // 80, "page_end": n // 80, "chunk_type": "narrative",
-                     "text": texts[n], "message_ids": ["ZZQ100I"] if n % 3 == 0 else []})
-        for n in range(360)])
+            payload={"doc_id": f"SA00-{n % 13:04d}-00", "title": f"Secret title {n % 13}", "heading_path": f"H{n}",
+                     "page_label": f"{n % 13}-{n // 26}", "page_start": n // 26, "page_end": n // 26, "chunk_type": "narrative",
+                     "text": texts[n], "message_ids": ["ZZQ100I"] if n % 2 == 0 else []})
+        for n in range(130)])
     return client
 
 
@@ -104,7 +104,7 @@ def _settings(**values: Any) -> Settings:
 
 
 def _grid(**options: Any) -> dict[rs.Setting, Settings]:
-    chosen = {"depths": (50, 300), "per_page": (2,), "per_doc": (3,), "alphas": (0.5,), **options}
+    chosen = {"depths": (50, 100), "per_page": (2,), "per_doc": (3,), "alphas": (0.5,), **options}
     return {s: _settings(**s.values()) for s in rs.grid(_settings(), **chosen)}
 
 
@@ -124,7 +124,7 @@ def test_each_settings_order_is_what_the_real_search_returns_with_those_settings
     clients = sweep.clients()
     # Another question first: the state is shared, and its passages are many of the same.
     before = "which spool volume holds the job queue"
-    sweep.order(before, next(s for s in settings if s.depth == 300), 40)
+    sweep.order(before, next(s for s in settings if s.depth == 100), 40)
     del sweep.embedder.embedded[:], reranker.pairs[:]
     # Deepest first over one set of clients, as measure does: a stored answer that leaked from
     # one setting into another would show here.
@@ -156,7 +156,7 @@ def test_a_dotted_name_search_that_timed_out_once_is_ordered_as_one_that_did_not
 
     class Slow(Store):
         def query_batch_points(self, collection_name, *, requests):
-            time.sleep(0.3)
+            time.sleep(0.15)
             return super().query_batch_points(collection_name, requests=requests)
 
     sweep = _sweep(Slow(store), Reranker(), [], settings=settings)
@@ -178,8 +178,10 @@ def test_a_stopped_sweep_resumes_without_asking_a_finished_pair_again(store):
     lines: list[str] = []
     ticks = iter(range(10**6))
     first, second = Reranker(), Reranker()
-    stopped = _sweep(Store(store), first, lines, seconds=60, now=lambda: next(ticks)).run(_questions())
-    assert stopped == "time_limit" and first.pairs
+    stopped = _sweep(Store(store), first, lines, seconds=30, now=lambda: next(ticks)).run(_questions())
+    assert stopped == "time_limit"
+    finished = [line for line in lines if json.loads(line)["rank_sweep"] == "outcome"]
+    assert len({text for text, _ in first.pairs}) == len(finished) + 1 > 1  # inside a question, after others
     lines.append('{"rank_sweep": "sco')       # the connection was cut inside a line
     kept = rs.split_input("\n".join([*lines, '{"rank_sweep": "questions"}']))[0]
     resumed = rs.State(kept, lines.append, "same")
@@ -221,6 +223,7 @@ def test_a_set_that_cannot_be_scored_is_refused_whole_and_never_quoted(store, ro
     with pytest.raises(rs.Refused) as refused:
         rs.resolve(rs.parse_rows([json.dumps(good), json.dumps(row)]), store, COLLECTION)
     assert refused.value.code == code
+    assert code != "expected" or refused.value.detail == "1 of 2 questions: number 2"
     assert "SA00" not in refused.value.detail and "point" not in refused.value.detail
 
 
@@ -228,7 +231,7 @@ def test_a_document_and_page_name_every_chunk_on_that_page(store):
     rows = [{"question": "physical", "doc_id": "SA00-0001-00", "page": 1},
             {"question": "printed", "doc_id": "SA00-0001-00", "page_label": "1-4"}]
     physical, printed = rs.resolve(rs.parse_rows(map(json.dumps, rows)), store, COLLECTION)
-    assert physical.expected == {_id(1), _id(41)} and printed.expected == {_id(321)}
+    assert physical.expected == {_id(1), _id(14)} and printed.expected == {_id(105), _id(118)}
 
 
 def _outcomes(n: int, better: int, setting: rs.Setting, others: list[rs.Setting]) -> dict[str, Any]:
@@ -240,17 +243,20 @@ def _outcomes(n: int, better: int, setting: rs.Setting, others: list[rs.Setting]
 
 @pytest.mark.parametrize("better, verdict", [(60, "separated from rerank off"), (4, "NOT SEPARATED")])
 def test_the_best_setting_is_chosen_on_one_half_and_reported_on_the_other(better, verdict):
-    settings = list(_grid())
-    best = next(s for s in settings if s.id == "d300-page1-doc5-a1-ident")
+    settings = list(_grid(depths=(100,), per_page=(), per_doc=()))
+    best = next(s for s in settings if s.id == "d100-page1-doc5-a1-ident")
     outcomes = _outcomes(120, better, best, [s for s in settings if s != best])
     choosing, reporting = rs.halves(outcomes)
     assert len(choosing) == len(reporting) == 60 and not {id(o) for o in choosing} & {id(o) for o in reporting}
     lines = rs.summary(outcomes, settings, settings[0])
     assert f"best: {best.id}" in lines
     assert any(line.startswith(verdict) for line in lines)
+    if verdict == "NOT SEPARATED":  # nothing to copy into the settings for a gain that was not shown
+        assert not any("airgap.env" in line or line.startswith("RERANK_") for line in lines)
+        return
     env = lines[lines.index(next(line for line in lines if line.startswith("airgap.env lines"))):]
     assert "ranking evidence only, not proof that answers improve" in env[0]
-    assert env[1:] == ["RERANK_ENABLED=true", "RERANK_CANDIDATES=300", "RERANK_FUSION_ALPHA=1",
+    assert env[1:] == ["RERANK_ENABLED=true", "RERANK_CANDIDATES=100", "RERANK_FUSION_ALPHA=1",
                        "RERANK_IDENTIFIERS_ENABLED=true", "RETRIEVE_MAX_CHUNKS_PER_PAGE=1",
                        "RETRIEVE_MAX_CHUNKS_PER_DOC=5"]
 
@@ -261,11 +267,13 @@ def test_the_best_setting_is_chosen_on_one_half_and_reported_on_the_other(better
 def site(store, monkeypatch):
     """The module's process as the pod runs it: serving configuration from the environment with
     rerank off, the reranker over HTTP, the store in memory."""
-    seen = SimpleNamespace(requests=0, build="b1", order=[])
+    seen = SimpleNamespace(requests=0, build="b1", order=[], rejects="nothing")
 
     def answer(request: httpx2.Request) -> httpx2.Response:
         seen.requests += 1
         body = json.loads(request.content)
+        if seen.rejects in body.get("text_1", body.get("query", "")):
+            return httpx2.Response(400)
         scores = Reranker().score(body["text_1"], body["text_2"])
         return httpx2.Response(200, json={"data": [{"index": i, "score": s} for i, s in enumerate(scores)]})
 
@@ -280,7 +288,7 @@ def site(store, monkeypatch):
     return seen
 
 
-OPTIONS = ["--pause", "0", "--depths", "50,300", "--per-page", "2", "--per-doc", "3", "--alphas", "0.5"]
+OPTIONS = ["--pause", "0", "--depths", "50", "--per-page", "2", "--per-doc", "3", "--alphas", "0.5"]
 
 
 def _operator_input(state: str, questions: int = 4) -> str:
@@ -290,9 +298,9 @@ def _operator_input(state: str, questions: int = 4) -> str:
 
 def test_an_operators_questions_go_in_on_stdin_and_only_digests_and_rates_come_out(site, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(_operator_input("")))
-    assert rs.main(["--stdin", *OPTIONS, "--max-requests", "30"]) == rs.EXIT_STOPPED
+    assert rs.main(["--stdin", *OPTIONS, "--max-requests", "10"]) == rs.EXIT_STOPPED
     first = capsys.readouterr()
-    assert site.requests <= 30 and "request ceiling" in first.err and "airgap.env" not in first.err
+    assert site.requests <= 10 and "request ceiling" in first.err and "airgap.env" not in first.err
 
     monkeypatch.setattr("sys.stdin", io.StringIO(_operator_input(first.out)))
     assert rs.main(["--stdin", *OPTIONS]) == rs.EXIT_OK
@@ -301,6 +309,22 @@ def test_an_operators_questions_go_in_on_stdin_and_only_digests_and_rates_come_o
     assert "== all: 4 questions" in second.err and "NOT SEPARATED" in second.err or "no setting ranked" in second.err
     for text in (first.out, second.out, first.err, second.err):
         assert not any(word in text for word in ("spool", "SA00", "Secret", _id(0)[:20], "rerank.invalid"))
+
+
+def test_a_question_that_fails_in_two_runs_is_left_out_and_the_others_are_compared(site, monkeypatch, capsys):
+    site.rejects = "number 2"
+    state = ""
+    for expected in (rs.EXIT_STOPPED, rs.EXIT_OK):
+        monkeypatch.setattr("sys.stdin", io.StringIO(_operator_input(state)))
+        assert rs.main(["--stdin", *OPTIONS]) == expected
+        out = capsys.readouterr()
+        state += out.out
+        assert "3 of 4 questions complete" in out.err
+        assert ("== all: 3 questions" in out.err) == ("1 left out" in out.err) == (expected == rs.EXIT_OK)
+    site.rejects = "nothing"
+    monkeypatch.setattr("sys.stdin", io.StringIO(_operator_input(state)))
+    assert rs.main(["--stdin", *OPTIONS]) == rs.EXIT_OK
+    assert "== all: 4 questions" in capsys.readouterr().err
 
 
 def test_the_stored_generated_questions_of_the_serving_generation_are_swept_on_the_claim(

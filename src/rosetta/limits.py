@@ -124,7 +124,6 @@ def _variable(name: str) -> str:
 
 _TOOLS = {"TOOL_RESEARCH_ENABLED": False}
 _ZOS = {"ZOS_READ_ENABLED": False}
-_CUT = "The answer says that only part of the text was read."
 
 # The table, by name.
 LIMITS: tuple[Limit, ...] = (
@@ -175,7 +174,7 @@ LIMITS: tuple[Limit, ...] = (
         ("The least time in seconds that the deploy waits for each workload to become ready. Kubernetes then also "
          "lets a workload stand still for ten times as long before it calls it failed, because the waits follow "
          "each other. 0 keeps both as the release has them (waits of 120 to 990 as shipped)."),
-        ("\"rollout of ... did not succeed within ...\", or the same for a gateway or Argo CD: the release is "
+        ("\"rollout of ... did not succeed within ...\", or the same for a gateway: the release is "
          "applied, and the later steps of the deploy did not run."),
         ("Two hours for one workload is a fault, not a slow start. A high value only delays the message of a "
          "deploy that failed."),
@@ -314,7 +313,8 @@ LIMITS: tuple[Limit, ...] = (
         _own("reads.planner_chars", "agent"),
         ("src/rosetta/agent/answer_tools.py:PLAN_OBSERVATION_CHARS",),
         "Characters of each live read that the model sees while it chooses the next read.",
-        ("Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. How much "
+        ("Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. Of a "
+         "GitLab search or list only the rows that fit are taken, and the model can ask for the next ones. How much "
          "of the result the answer uses is a limit of its own, reads.window_share."),
         ("With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, "
          "so each step becomes slower."),
@@ -431,7 +431,7 @@ LIMITS: tuple[Limit, ...] = (
         "Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name.",
         ("The model is told that the bridge stopped reading after this many lines, so members or names may be missing. "
          "The answer says that only part of the list was used."),
-        "50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call.",
+        "50000 lines are about 4 MB in the bridge, about 70 MB over z/OSMF. The list must still arrive within the time of one z/OS call.",
         "ZOWE_MCP_TIMEOUT_S.",
         needs=_ZOS,
     ),

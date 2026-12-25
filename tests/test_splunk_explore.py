@@ -21,10 +21,12 @@ from typing import Any
 import httpx2
 import pytest
 
-from rosetta.agent import answer_tools, read_findings, splunk_explore, splunk_tool, tool_guidance
+from rosetta.agent import answer_tools, read_findings, splunk_explore, splunk_tool
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import MAX_LINE_CHARS, parse_line
+from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_gateway import search
+from rosetta.agent.tools import TOOLS
 from rosetta.gateways import splunk, splunk_compose, splunk_draft
 from rosetta.gateways.config_file import GatewayConfigError
 from rosetta.gateways.splunk_catalogue import catalogue_from_doc
@@ -752,19 +754,19 @@ async def test_a_request_reaches_the_gateway_unchanged_and_only_its_names_are_sh
     offers = await client.offers()
     request = {"form": "rows", "source": "steps", "show": ["job", "nosuch"], "earliest": "-4h",
                "filters": [{"field": "text", "op": "word", "values": ["DISK IS"]}, {"field": "job", "op": "is", "values": ["PAY#1"]}]}
-    checked = answer_tools.validated_target(answer_tools.Action("tool", tool="splunk_explore", args=request), BOTH, offers)
-    assert isinstance(checked, tuple)
+    read = answer_tools.validated_read(answer_tools.Action("tool", tool="splunk_explore", args=request), BOTH, offers)
+    assert not isinstance(read, str)
     shown = "splunk_explore form=rows source=steps fields=text,job time=-4h..now"
-    assert splunk_tool.audit_name(checked[1]) == f"{shown} (a field the catalogue does not name)"
-    refused = await search(client, offers, checked[1], TAG, 20.0)  # type: ignore[arg-type]
+    assert splunk_tool.audit_name(read) == f"{shown} (a field the catalogue does not name)"
+    refused = await search(client, offers, read, TAG, 20.0)  # type: ignore[arg-type]
     assert client.sent == [{"request": request}]
     assert (refused.outcome, refused.code) == ("denied", "request_refused")
     assert "The search was not run: show names a field that is not open in source steps;" in refused.ledger_line()
 
     del request["show"]
-    target = splunk_explore.explore_target(request, offers)
-    assert target is not None
-    found = await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
+    read = splunk_explore.explore_request(request, offers)
+    assert read is not None
+    found = await search(client, offers, read, TAG, 20.0)  # type: ignore[arg-type]
     line, (block, _) = found.ledger_line(), found.prompt_block(4000)
     assert (found.outcome, found.rows, found.tool) == ("complete", 1, "splunk_explore")
     assert line.startswith(f"[Splunk observation] {shown}: one general search, acquired_at ") and "Time range from " in line
@@ -775,9 +777,9 @@ async def test_a_request_reaches_the_gateway_unchanged_and_only_its_names_are_sh
         asked = {"form": "rows", "source": "steps", "earliest": "-4h", "filters": [
             {"field": "job", "op": "is", "values": ["PAY#1" if code == "held_back" else "NONE"]},
             {"field": "program", "op": "is_not", "values": [program]}]}
-        target = splunk_explore.explore_target(asked, offers)
-        assert target is not None
-        assert (await search(client, offers, target, TAG, 20.0)).shortfall() == code  # type: ignore[arg-type]
+        read = splunk_explore.explore_request(asked, offers)
+        assert read is not None
+        assert (await search(client, offers, read, TAG, 20.0)).shortfall() == code  # type: ignore[arg-type]
 
 
 _TAIL = (
@@ -806,10 +808,10 @@ async def test_the_answer_model_reads_one_protocol_that_is_true_of_every_search_
     offers = await client.offers()
 
     async def general(system: str, **more: object) -> Any:
-        target = splunk_explore.explore_target({"form": "rows", "source": "steps", "earliest": "-4h", "filters": [
+        read = splunk_explore.explore_request({"form": "rows", "source": "steps", "earliest": "-4h", "filters": [
             {"field": "system", "op": "is", "values": [system]}], **more}, offers)
-        assert target is not None
-        return await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
+        assert read is not None
+        return await search(client, offers, read, TAG, 20.0)  # type: ignore[arg-type]
 
     template = _splunk_obs("job=PAY1 step=STEP1\n")
     found, silent, refused = await general("SYS1"), await general("SYS2"), await general("SYS1", show=["nosuch"])
@@ -831,7 +833,7 @@ async def test_the_answer_model_reads_one_protocol_that_is_true_of_every_search_
 async def test_the_agent_sends_no_request_outside_the_closed_words(tmp_path: Path, change: dict[str, Any]) -> None:
     client = _Client(_gateway(tmp_path, [])[0])
     action = answer_tools.Action("tool", tool="splunk_explore", args={"form": "seen", "source": "steps", **change})
-    assert answer_tools.validated_target(action, BOTH, await client.offers()) == "invalid_arguments"
+    assert answer_tools.validated_read(action, BOTH, await client.offers()) == "invalid_arguments"
 
 
 @pytest.mark.anyio
@@ -843,8 +845,8 @@ async def test_a_refused_request_is_corrected_from_the_gateways_own_reason(tmp_p
     wide = {"form": "top", "source": "messages", "by": ["msg"], "earliest": "-7d"}
     model = ScriptedModel(_asked(wide), _asked({**wide, "earliest": "-16h"}), '{"done": true}')
 
-    async def read(tool: str, target: str, step: int, timeout_s: float) -> Any:
-        return await search(client, offers, target, TAG, timeout_s)  # type: ignore[arg-type]
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> Any:
+        return await search(client, offers, asked, TAG, timeout_s)  # type: ignore[arg-type]
 
     settings = _splunk_settings(tool_research_tools=",".join(BOTH), zowe_mcp_enabled=False,
                                 tool_research_max_splunk_calls=1, tool_research_guidance_enabled=True)
@@ -862,12 +864,12 @@ async def test_a_refusal_after_a_count_in_splunk_is_a_call_made_and_no_correctio
     fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": [{"count": "2500000"}]}}
     client = _Client(gateway)
     offers = await client.offers()
-    target = splunk_explore.explore_target({"form": "rows", "source": "messages", "earliest": "-4d", "filters": [
+    read = splunk_explore.explore_request({"form": "rows", "source": "messages", "earliest": "-4d", "filters": [
         {"field": "system", "op": "is", "values": ["SYS1"]}]}, offers)
-    assert target is not None
-    found = await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
+    assert read is not None
+    found = await search(client, offers, read, TAG, 20.0)  # type: ignore[arg-type]
     assert len(fake.queries) == 1 and "it would read 2500000 events" in found.ledger_line()
-    assert found.code == "refused_after_count" and found.code not in tool_guidance.UNSENT["splunk_explore"]
+    assert found.code == "refused_after_count" and found.code not in TOOLS["splunk_explore"].unsent
 
 
 @pytest.mark.anyio
@@ -982,9 +984,9 @@ async def test_the_line_of_a_search_is_one_a_later_turn_reads_whatever_it_has_to
         gateway, _ = _gateway(place, events, sources=_wide_catalogue(rng.choice((1000, 1000, 1000, 90_000_000))))
         client, request = _Client(gateway), _wide_request(rng, form, systems)
         offers = await client.offers()
-        target = splunk_explore.explore_target(request, offers)
-        assert target is not None
-        found = await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
+        read = splunk_explore.explore_request(request, offers)
+        assert read is not None
+        found = await search(client, offers, read, TAG, 20.0)  # type: ignore[arg-type]
         line, sources = found.ledger_line(), request.get("sources", _WIDE[:1])
         assert len(line) <= MAX_LINE_CHARS, (len(line), line)
         assert f"source={','.join(sources)} " in line and f", acquired_at {found.acquired_at}" in line

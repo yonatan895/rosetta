@@ -40,7 +40,6 @@ from rosetta.agent.answer_research import (
     screen_followup_query,
 )
 from rosetta.agent.answer_tools import (
-    _TOOL_LINES,
     LIVE_READS_MAX,
     PLAN_EXCERPT_CHARS,
     PLAN_LABEL_CHARS,
@@ -51,13 +50,13 @@ from rosetta.agent.answer_tools import (
     Action,
     InFlight,
     ManualsSearch,
-    Observation,
     ToolLedger,
     ToolStopReason,
+    _Admitted,
     _neutralize,
-    _Read,
     _usable_hits,
     as_search,
+    code_search_refused,
     dataset_named,
     held_text,
     job_named,
@@ -65,15 +64,15 @@ from rosetta.agent.answer_tools import (
     systems_said,
     systems_section,
     time_before_reserve,
-    validated_target,
+    validated_read,
 )
 from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow_there, site_of, taken
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
+from rosetta.agent.gitlab_tool import GitLabRows
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
-from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.member_references import Reference
 from rosetta.agent.prompt_frames import (
     EXCERPTS_DATA,
@@ -85,21 +84,23 @@ from rosetta.agent.prompt_frames import (
     neutralize_notes,
 )
 from rosetta.agent.read_parts import TurnReads, looked_for, relevant_part, source_line
-from rosetta.agent.source_result import utc_now
+from rosetta.agent.source_result import SourceRead, utc_now
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
 from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TOOL
 from rosetta.agent.splunk_tool import SplunkOffer
-from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance
+from rosetta.agent.tool_guidance import Guidance
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
-from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
-from rosetta.zos_names import on_system, split_system
+from rosetta.tool_names import JOB_TOOLS
+from rosetta.zos_lines import NOT_IN_CODE_PAGE
+from rosetta.zos_names import split_system
 from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:
@@ -180,7 +181,7 @@ class Report:
 async def run_investigation(
     start: Start, *, emit: Callable[[str], None], searched: Sequence[str], hits: Sequence[SearchHit],
     step0: ZosObservation | None, catalogue: Sequence[str],
-    read: Callable[[str, str, int, float], Awaitable[Observation]],
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]],
     search: Callable[[str, int], Awaitable[RetrievalResult]], deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None, deadline_left: Callable[[], float | None] = lambda: None,
     on_step: Callable[[str, str], None] | None = None, splunk_offers: Sequence[SplunkOffer] = (),
@@ -215,7 +216,7 @@ async def run_investigation(
 class _Round:
     def __init__(
         self, start: Start, emit: Callable[[str], None], searched: Sequence[str], hits: Sequence[SearchHit],
-        catalogue: Sequence[str], read: Callable[[str, str, int, float], Awaitable[Observation]],
+        catalogue: Sequence[str], read: Callable[[SourceRead, int, float], Awaitable[Observation]],
         search: Callable[[str, int], Awaitable[RetrievalResult]], deps: AnswerCoreDeps,
         deadline_left: Callable[[], float | None], on_step: Callable[[str, str], None] | None,
         splunk_offers: Sequence[SplunkOffer], gitlab_schemas: Mapping[str, Mapping[str, Any]] | None,
@@ -269,7 +270,7 @@ class _Round:
         self.opened = True
         if step0 is not None:
             # The read of the data set the question itself names, made before any planning.
-            planned = Planned(step0.tool, step0.target)
+            planned = Planned(SourceRead(step0.tool, step0.target, shown=step0.target, system=split_system(step0.target)[0]))
             self.calls["zos"] += 1
             self.emit(log_text.read_start(self.state.next_number, planned))
             self._take_in(planned, step0)
@@ -312,7 +313,7 @@ class _Round:
             reply = await self._ask(messages, self._left())
             shown, self.with_members = self.newest, set()
             step = Taken(False) if reply is None else self.state.take(
-                reply, source_line, self._validate, again=lambda read: read[1] in self.with_members)
+                reply, source_line, self._validate, again=lambda read: read.key in self.with_members)
             self.emit(log_text.cause_lines(self.state, step.causes) + "".join(log_text.note_line(self.state, note) for note in step.notes))
             self.faults = step.faults
             if last:
@@ -393,10 +394,10 @@ class _Round:
             return source in self.off
         return turn.lanes() <= self.off and bool(turn.systems or turn.wanted)
 
-    def _lane(self, planned: Planned) -> str:
+    def _lane(self, asked: SourceRead) -> str:
         """What a read's faults count under: its connector at a site with several, else its source."""
-        source = SOURCE_TOOLS[planned.tool]
-        return self.systems.lane(planned.target) if source == "zos" and self.systems is not None else source
+        source = SOURCE_TOOLS[asked.tool]
+        return self.systems.lane(asked.system) if source == "zos" and self.systems is not None else source
 
     def _room(self) -> int:
         return packed_room(self.settings.research_max_packed_excerpts, self.retrieved, len(self.added))
@@ -416,7 +417,7 @@ class _Round:
     def _observations(self) -> list[Observation]:
         return [cast(Observation, read.observation) for read in self.state.reads]
 
-    def _validate(self, action: Action) -> tuple[str, str] | str:
+    def _validate(self, action: Action) -> SourceRead | str:
         """The read a reply names as it may be made, or why not: the checks of tool research, and no
         call past a limit."""
         members = False
@@ -430,34 +431,37 @@ class _Round:
             if there is None:
                 return "invalid_arguments" if self.systems.systems else "system_not_known"
             action, system = replace(action, args=there[0]), there[1]
-            if self._lane(Planned(action.tool or "", on_system(system, "X"))) in self.off:
+            if self.systems.lane(system) in self.off:
                 return texts.REFUSED_NO_CALL
         naming = self._naming()
         if self.guide is not None:
             made = self._observations()
             action, unplaced = self.guide.placed(
-                action, {(one.tool, one.target) for one in made}, made,
-                [*self.searched, *(one.body for one in made)], naming, dataset_named, system)
+                action, {SourceRead(one.tool, one.target, shown=one.target) for one in made}, made,
+                [*self.searched, *(one.plain for one in made)], naming, dataset_named, system)
             if unplaced:
                 return "invalid_arguments"
-        checked = validated_target(action, self.catalogue, self.splunk_offers, self.gitlab_schemas)
+        checked = validated_read(action, self.catalogue, self.splunk_offers, self.gitlab_schemas)
         if isinstance(checked, str):
             meant = as_search(action, self.splunk_offers)
             if meant.tool == SPLUNK_TOOL and checked == "invalid_arguments":
                 self.site_lines.brings_back(meant.args)
             return checked
-        tool, target = checked
+        tool = checked.tool
         if self._refused_call(tool):
             return texts.REFUSED_NO_CALL
         if SOURCES[SOURCE_TOOLS[tool]].lane == "search":
-            return screen_followup_query(target, self.searched_keys, self.settings) or checked
-        if (tool in JOB_TOOLS and not job_named(tool, target, naming)) or (
+            return screen_followup_query(checked.key, self.searched_keys, self.settings) or checked
+        if code_search_refused(checked, self.settings):
+            return "code_search_refused"
+        if (tool in JOB_TOOLS and not job_named(checked, naming)) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
-                and not dataset_named(target, naming)):
+                and not dataset_named(checked.shown, naming)):
             return texts.REFUSED_UNNAMED
+        checked = checked.on(system)
         if members:
-            self.with_members.add(on_system(system, target))
-        return tool, on_system(system, target)
+            self.with_members.add(checked.key)
+        return checked
 
     # --- the reads of a step ---
 
@@ -468,19 +472,20 @@ class _Round:
                 self.end = "time"
             if self.end is not None:
                 break
-            if self._refused_call(planned.tool) or self._lane(planned) in self.off:
+            asked = planned.asked
+            if self._refused_call(asked.tool) or self._lane(asked) in self.off:
                 continue
-            if SOURCES[SOURCE_TOOLS[planned.tool]].lane == "search":
-                await self._search(planned.target)
-            elif planned.target in self.with_members and len(reads) == 1:
+            if SOURCES[SOURCE_TOOLS[asked.tool]].lane == "search":
+                await self._search(asked.key)
+            elif asked.key in self.with_members and len(reads) == 1:
                 await self._read_with_members(planned)
             else:
-                unread = self.state.unread.get(planned.target)
+                unread = self.state.unread.get(asked.key)
                 await self._read(planned, None if unread is None or unread.read is None else (unread.read, unread.at))
         self.emit(log_text.so_far_line(self.state, self.most))
 
     async def _read(self, planned: Planned, named_in: tuple[int, Place] | None = None) -> Observation:
-        source = SOURCE_TOOLS[planned.tool]
+        asked, source = planned.asked, SOURCE_TOOLS[planned.asked.tool]
         self.calls[source] += 1
         # In two pieces, so that the name is seen while the read runs: the docs Pipe holds the last one.
         self.mid_line = True
@@ -488,8 +493,8 @@ class _Round:
         self.emit(" ")
         self.steps.started("read")
         observation = await read_once(
-            self._read_source, _Read(planned.tool, planned.target, source, self.calls[source],
-                                     self._lane(planned) if self.systems is not None and source == "zos" else ""), self.state.step,
+            self._read_source, _Admitted(asked, self.calls[source],
+                                         self._lane(asked) if self.systems is not None and source == "zos" else ""), self.state.step,
             self.settings, self.deadline_left, self.in_flight, on_end=self.steps.ended)
         self._take_in(planned, observation, named_in)
         return observation
@@ -500,12 +505,12 @@ class _Round:
         self.newest.append(self.state.reads[-1])
         self.emit(log_text.read_end(observation))
         self.mid_line = False
-        source, library, code = observation.source, data_set_of(planned.target).partition("(")[0], observation.code
+        source, library, code = observation.source, planned.asked.shown.partition("(")[0], observation.code
         if observation.has_content:
             self.libraries.add(library)
         self.refused += code == "not_readable" and library not in self.libraries
         self.calls[source] -= code == NOT_IN_CODE_PAGE  # refused before z/OS was asked
-        lane = self._lane(planned)
+        lane = self._lane(planned.asked)
         self.busy[lane] = self.busy[lane] + 1 if code in _BUSY else 0
         # Of several z/OS connectors a fault turns off its own alone, and ends the round with the last.
         several = self.systems is not None and source == "zos"
@@ -529,24 +534,22 @@ class _Round:
     async def _read_with_members(self, planned: Planned) -> None:
         """A member with the members it uses (TOOL_RESEARCH_FOLLOW_ENABLED), each a read of this round
         with a line of its own; the names that were not reached stay for a later step."""
-        state, places = self.state, dict[str, tuple[int, Place]]()
+        state, root, places = self.state, planned.asked, dict[str, tuple[int, Place]]()
 
         def about(target: str, reference: Reference) -> None:
             if (place := state.place(reference.found_in, reference.line)) is not None:
                 places[target] = place
 
-        async def one_read(tool: str, target: str) -> ZosObservation:
-            asked = planned if target == planned.target else Planned(tool, target)
-            return cast(ZosObservation, await self._read(asked, places.get(target)))
+        async def one_read(asked: SourceRead) -> ZosObservation:
+            return cast(ZosObservation, await self._read(planned if asked == root else Planned(asked), places.get(asked.key)))
 
         self.may_follow = False  # once a round, as the offer says
         guide = self.guide
         followed = await follow_there(
-            planned.target, one_read, on_read=about,
+            root, one_read, on_read=about,
             held=[one for one in self._observations() if isinstance(one, ZosObservation)],
             more_time=lambda: self.end is None and self._left() > 0,
-            site=lambda: site_of(*(guide.site_on(planned.target) if guide is not None else (None, ())),
-                                 split_system(planned.target)[1]),
+            site=lambda: site_of(*(guide.site_on(root.key) if guide is not None else (None, ())), root.sent["dataset"]),
             limits=Limits(min(READS_MAX, self.most - len(state.reads), self.limits["zos"] - self.calls["zos"])),
             list_first=LISTING_TOOL in self.catalogue and self.settings.zos_names_unlisted("datasets"))
         self.followed_names.append(followed.names())
@@ -557,7 +560,7 @@ class _Round:
         self.calls["manuals"] += 1
         self.searched_keys.add(normalize_query(query))
         self.mid_line = True
-        self.emit(log_text.read_start(self.state.next_number, Planned("manuals_search", "")).rstrip(" "))
+        self.emit(log_text.read_start(self.state.next_number, Planned(SourceRead("manuals_search", ""))).rstrip(" "))
         self.emit(" ")
         self.steps.started("search")
         found: RetrievalResult | None = None
@@ -626,7 +629,7 @@ class _Round:
         if tool == SPLUNK_EXPLORE and (explore := explore_offered(self.splunk_offers)) is not None:
             return explore.short_line() if short else explore.line()
         if tool != SPLUNK_TOOL:
-            return GITLAB_TOOL_LINES.get(tool) or _TOOL_LINES[tool]
+            return TOOLS[tool].line
         # The usual form of the templates, or the shortest that still names every one of them.
         forms = self.site_lines.forms(self.searched, self._observations())
         at = max(at for at, form in enumerate(forms) if len(form.offers) == len(forms[0].offers)) if short else 0
@@ -671,9 +674,11 @@ class _Round:
     def _reads_made(self) -> str:
         def line(one: Read | Search) -> str:
             if isinstance(one, Read):
-                # As the ordinary planner is told: no value of a search, and why a request was refused.
+                # As the ordinary planner is told: no value of a search, why a request was refused, and
+                # where a list goes on.
                 seen = cast(Observation, one.observation)
-                return texts.ASK_READ.format(number=one.number, ledger_line=_neutralize(seen.ledger_line()))
+                said = seen.ledger_line(shown=False) if isinstance(seen, GitLabRows) else seen.ledger_line()
+                return texts.ASK_READ.format(number=one.number, ledger_line=_neutralize(said))
             return (texts.ASK_SEARCH_FAILED if one.passages is None else texts.ASK_SEARCH).format(
                 number=one.number, passages=one.passages)
 
@@ -703,7 +708,7 @@ class _Round:
         seen = read.observation
         if not seen.has_content:
             return ""
-        heading = texts.ASK_TEXT.format(number=read.number, name=_neutralize(read.name or read.planned.tool))
+        heading = texts.ASK_TEXT.format(number=read.number, name=_neutralize(read.name or read.planned.asked.tool))
         if not seen.cuttable or not seen.brought_text():
             return f"{heading}\n{seen.head_block(chars, _neutralize)}"
         part = relevant_part(seen, worth, chars)
@@ -737,7 +742,7 @@ class _Round:
             held = _head_reach(text, PLAN_EXCERPT_CHARS)
             entries.append(EvidenceEntry(
                 prompt_index=number, chunk_id=hit.chunk_id, doc_id=hit.doc_id, cite=hit.cite,
-                truncated=held < len(text), included_chars=held, source_chars=len(text), est_tokens=0))
+                truncated=held < len(text), included_chars=held, source_chars=len(text)))
         return tuple(entries)
 
     def ledger(self, word: str) -> ToolLedger:

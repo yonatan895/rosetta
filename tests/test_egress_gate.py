@@ -6,6 +6,7 @@ live rejection proof is the lane's own probe steps in e2e.yml."""
 import json
 import os
 import re
+import runpy
 import socket
 import subprocess
 import sys
@@ -22,46 +23,30 @@ PROBE = ROOT / 'scripts/ci/egress_probe.py'
 WORKFLOW = ROOT / '.github/workflows/e2e.yml'
 GID = '4242'
 
-IPTABLES_STUB = '''#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-tool = os.path.basename(sys.argv[0])
-state = Path(os.environ['STATE']) / (tool + '.rules')
-counters = Path(os.environ['STATE']) / 'counters.json'
-args = [a for a in sys.argv[1:] if a != '-w']
-rules = [line.split(' ', 1) for line in state.read_text().splitlines()] if state.exists() else []
-def save():
-    state.write_text(''.join(chain + ' ' + spec + '\\n' for chain, spec in rules))
-if args[0] == '-I':
-    chain, pos, spec = args[1], int(args[2]), ' '.join(args[3:])
-    same = [i for i, (c, _) in enumerate(rules) if c == chain]
-    at = same[pos - 1] if pos - 1 < len(same) else (same[-1] + 1 if same else len(rules))
-    rules.insert(at, [chain, spec])
-    save()
-elif args[0] in ('-C', '-D'):
-    chain, spec = args[1], ' '.join(args[2:])
-    if [chain, spec] not in rules:
-        sys.exit(1)
-    if args[0] == '-D':
-        rules.remove([chain, spec])
-        save()
-elif args[0] == '-S':
-    if args[1] == 'DOCKER-USER' and os.environ.get('NO_DOCKER_USER') == '1':
-        sys.exit(1)
-    print('-P ' + args[1] + ' ACCEPT')
-    for chain, spec in rules:
-        if chain == args[1]:
-            print('-A ' + chain + ' ' + spec)
-elif args[:4] == ['-n', '-v', '-x', '-L']:
-    print('Chain ' + args[4] + ' (policy ACCEPT 0 packets, 0 bytes)')
-    print(' pkts bytes target prot opt in out source destination')
-    hits = json.loads(counters.read_text()) if counters.exists() else {}
-    for chain, spec in rules:
-        if chain == args[4]:
-            comment = spec.split('--comment ')[1].split()[0]
-            print('%6d 0 TARGET all -- * * 0.0.0.0/0 0.0.0.0/0 /* %s */' % (hits.get(comment, 0), comment))
-else:
-    sys.exit(2)
+# Its state: a line "CHAIN SPEC" for each rule of the tool, and a line "COMMENT PACKETS" for each counter.
+IPTABLES_STUB = r'''#!/bin/sh
+[ "$1" = -w ] || exit 2
+rules=$STATE/${0##*/}.rules how=$2
+shift 2
+: >> "$rules"; : >> "$STATE/counters"
+case $how in
+-I) new=$(awk -v chain="$1" -v at="$2" -v rule="$1 $(shift 2; echo "$*")" '
+        $1 == chain && ++n == at { print rule; put = 1 } { print } END { if (!put) print rule }' "$rules")
+    printf '%s\n' "$new" > "$rules" ;;
+-C) grep -Fqx -- "$*" "$rules" ;;
+-D) left=$(awk -v rule="$*" '$0 == rule && !gone { gone = 1; next } { print } END { exit !gone }' "$rules") || exit 1
+    printf '%s' "${left:+$left
+}" > "$rules" ;;
+-S) [ "$1$NO_DOCKER_USER" != DOCKER-USER1 ] || exit 1
+    echo "-P $1 ACCEPT"
+    sed -n "s/^$1 /-A &/p" "$rules" ;;
+-n) [ "$1 $2 $3" = '-v -x -L' ] || exit 2
+    printf '%s\n' "Chain $4 (policy ACCEPT 0 packets, 0 bytes)" ' pkts bytes target prot opt in out source destination'
+    awk -v chain="$4" 'FILENAME == ARGV[1] { hits[$1] = $2; next }
+        $1 == chain { for (i = 2; i < NF && $i != "--comment"; ) i++
+                      printf "%6d 0 TARGET all -- * * 0.0.0.0/0 0.0.0.0/0 /* %s */\n", hits[$(i + 1)], $(i + 1) }' "$STATE/counters" "$rules" ;;
+*) exit 2 ;;
+esac
 '''
 
 # Like Ubuntu 26.04's sudo-rs: -E is ignored and the environment is reset to a
@@ -208,17 +193,19 @@ def test_require_hits_demands_a_rejected_packet(stubs, klass, comment):
     result = stubs('require-hits', klass)
     assert result.returncode == 1
     assert 'never exercised' in result.stderr
-    (stubs.state / 'counters.json').write_text(json.dumps({f'airgap-egress-gate:{comment}': 3}))
+    (stubs.state / 'counters').write_text(f'airgap-egress-gate:{comment} 3\n')
     result = stubs('require-hits', klass)
     assert result.returncode == 0, result.stderr
     assert 'rejected 3 packet' in result.stdout
     # Allow-rule traffic is not evidence of a rejection.
-    (stubs.state / 'counters.json').write_text(json.dumps({'airgap-egress-gate:loopback': 99}))
+    (stubs.state / 'counters').write_text('airgap-egress-gate:loopback 99\n')
     assert stubs('require-hits', klass).returncode == 1
 
 
-def probe(*args):
-    return subprocess.run([sys.executable, '-I', str(PROBE), *args], capture_output=True, text=True, check=False)
+@pytest.fixture
+def probe(capsys):
+    main = runpy.run_path(str(PROBE))['main']
+    return lambda *args: subprocess.CompletedProcess(args, main([*args]), *capsys.readouterr())
 
 
 @pytest.fixture
@@ -240,20 +227,21 @@ def closed_port():
 
 
 def test_blocked_mode_fails_when_a_connection_succeeds(listener, closed_port):
-    result = probe('blocked', closed_port, listener)
+    result = subprocess.run([sys.executable, '-I', str(PROBE), 'blocked', closed_port, listener],
+                            capture_output=True, text=True, check=False)
     assert result.returncode == 1
     assert f'REACHABLE {listener}' in result.stdout
     assert 'VIOLATED' in result.stdout
 
 
-def test_blocked_mode_accepts_refusal_and_name_resolution_failure(closed_port):
+def test_blocked_mode_accepts_refusal_and_name_resolution_failure(probe, closed_port):
     result = probe('blocked', closed_port, 'host.invalid:443')
     assert result.returncode == 0, result.stdout
     assert 'ECONNREFUSED' in result.stdout
     assert 'name-resolution-failed' in result.stdout
 
 
-def test_reachable_modes(listener, closed_port):
+def test_reachable_modes(probe, listener, closed_port):
     assert probe('reachable', listener).returncode == 0
     assert probe('reachable', listener, closed_port).returncode == 1
     assert probe('reachable-any', closed_port, listener).returncode == 0
@@ -262,13 +250,12 @@ def test_reachable_modes(listener, closed_port):
 
 @pytest.mark.parametrize('argv', [[], ['blocked'], ['maybe', '1.1.1.1:443'], ['blocked', '1.1.1.1'],
                                   ['blocked', '1.1.1.1:0'], ['blocked', ':443'], ['blocked', 'h:99999']])
-def test_probe_usage_errors(argv):
+def test_probe_usage_errors(probe, argv):
     assert probe(*argv).returncode == 2
 
 
 def kind_steps():
-    jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
-    return jobs['kind-live-rehearsal']['steps']
+    return yaml.load(WORKFLOW.read_text(), Loader=yaml.CSafeLoader)['jobs']['kind-live-rehearsal']['steps']  # Long text: libyaml.
 
 
 GATED_SHELL = 'sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}'

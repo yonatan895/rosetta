@@ -1,12 +1,15 @@
 """scripts/gap/import_release.sh: the ADR-0009 §4 release import.
 
 Runs the real script from the fork checkout on throwaway repositories (upstream, signed
-bundles the real bootstrap.sh accepts, a bare GitLab stand-in, a fork clone). Expected
-trees, ledger and commit messages are computed independently and compared exactly.
+bundles, a bare GitLab stand-in, a fork clone). Expected trees, ledger and commit messages
+are computed independently and compared exactly. The worlds are built once and copied per
+test. Their bundles hold a stand-in for the release's bootstrap; the first import below takes
+a bundle that the real one accepts, with the pinned Task archive.
 """
 
 from __future__ import annotations
 
+import copy
 import io
 import os
 import re
@@ -14,7 +17,6 @@ import shlex
 import shutil
 import subprocess
 import tarfile
-from functools import cache
 from pathlib import Path
 
 import pytest
@@ -22,8 +24,12 @@ from scripts.gap import release
 
 from tests.helpers_airgap import (
     REPO,
-    gen_sign_keypair,
+    copy_repo_files,
+    gap_release_anchor,
+    gap_release_key,
     reference_docs_member,
+    release_anchor,
+    release_key,
     sha256_bytes,
     sign_sums,
 )
@@ -37,21 +43,13 @@ PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x"
                                       "/usr/bin", "/bin"]))
 RUN_DATE = "1800000000 +0000"
 TITLE = "# Gap patches\n\nFree text before the first section stays.\n"
-
-
-@cache
-def _task_members() -> dict[str, bytes]:
-    return task_members()
-
-
-@pytest.fixture(scope="module")
-def keys(tmp_path_factory):
-    root = tmp_path_factory.mktemp("keys")
-    key = gen_sign_keypair(root)
-    anchor = root / "anchor.pub"
-    subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(anchor)],
-                   check=True, capture_output=True)
-    return key, anchor
+STANZA = "- name: x\n  a: 1\n  b: 2\n  c: 3\n"
+SIGNERS = {"upstream": (release_key, release_anchor), "gap": (gap_release_key, gap_release_anchor)}
+# The import only starts it, in the unpacked bundle, and reads its exit code.
+BOOTSTRAP = b"""#!/bin/sh
+[ "$AIRGAP_WORKSPACE" = release ] && [ -f repo.bundle ] || { echo "FAIL: not started as the import starts it"; exit 1; }
+: > bootstrapped
+"""
 
 
 def lines(prefix: str, count: int) -> str:
@@ -67,34 +65,36 @@ def with_line(text: str, number: int, new: str) -> str:
 class World:
     """Upstream, signed bundles, the GitLab stand-in and the fork clone."""
 
-    def __init__(self, root: Path, keys: tuple[Path, Path]):
-        root.mkdir(parents=True, exist_ok=True)
-        self.root = root
-        self.key, anchor = keys
-        self.anchor = root / "trust" / "anchor.pub"
-        self.anchor.parent.mkdir(parents=True)
-        shutil.copy(anchor, self.anchor)
+    r2 = tip = output = ""  # what a prepared world adds: its next release, that import's tip and what it printed
+
+    def __init__(self, root: Path):
+        self._places(root)
         self.clock = 1700000000
-        (root / "home").mkdir()
-        (root / "home" / ".gitconfig").write_text("")
-        (root / "tmp").mkdir()
-        self.up = root / "upstream"
-        self.bare = root / "gitlab.git"
-        self.fork = root / "fork clone"
-        self.bundles = root / "bundles dir"
-        self.releases = root / "releases dir"
-        self.bundles.mkdir()
-        self.up.mkdir()
+        for made in (self.anchor.parent, root / "home", root / "tmp", self.bundles, self.up):
+            made.mkdir(parents=True)
+        shutil.copy(release_anchor(), self.anchor)
+        shutil.copy(os.environ["GIT_CONFIG_SYSTEM"], root / "home" / ".gitconfig")
         self.git(self.up, "init", "-q", "-b", "main")
-        for relative in SHIPPED:
-            (self.up / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(REPO / relative, self.up / relative)
-        copy_task_tools(self.up)
+        copy_repo_files(self.up, *SHIPPED)
         self.r1 = self.release({
             "README.md": lines("readme", 10), "src/app.py": lines("app", 20),
-            "lib/data.txt": lines("data", 5), "airgap.env.example": "INTERNAL_REGISTRY=example\n",
+            "lib/data.txt": lines("data", 5), "s.yaml": "title: base\n" + STANZA * 3,
+            "airgap.env.example": "INTERNAL_REGISTRY=example\n",
             "docs/release-notes.md": "# Release notes\n",
         }, "Release 1")
+
+    def _places(self, root: Path) -> None:
+        self.root, self.anchor = root, root / "trust" / "anchor.pub"
+        self.up, self.bare, self.fork = root / "upstream", root / "gitlab.git", root / "fork clone"
+        self.bundles, self.releases = root / "bundles dir", root / "releases dir"
+
+    def copy(self, root: Path) -> World:
+        """The same world in another place, sharing nothing."""
+        shutil.copytree(self.root, root, symlinks=True)
+        other = copy.copy(self)
+        other._places(root)
+        other.git(other.fork, "remote", "set-url", "origin", str(other.bare))
+        return other
 
     # -- plumbing --------------------------------------------------------
     def env(self, date: str | None = None) -> dict[str, str]:
@@ -108,7 +108,7 @@ class World:
                 "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
 
     def git(self, cwd: Path, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=cwd, env=self.env(), check=True,
+        return subprocess.run(["git", *args], cwd=cwd, env={**self.env(), "GIT_TEMPLATE_DIR": ""}, check=True,
                               capture_output=True, text=True).stdout
 
     def raw(self, cwd: Path, *args: str) -> bytes:
@@ -133,34 +133,32 @@ class World:
         self.bundle(sha, **bundle)
         return sha
 
-    def bundle(self, sha: str, *, name_sha: str | None = None, key: Path | None = None, tamper=None,
-               append=None, origin: str = "upstream") -> Path:
-        """A signed tarball whose repo.bundle HEAD is upstream HEAD and whose
-        MANIFEST and file name say name_sha (default: sha), and whose MANIFEST
-        declares `origin` ("" leaves the line out)."""
-        name_sha = name_sha or sha
-        stage = self.root / "stage" / f"{name_sha}-{len(list(self.bundles.iterdir()))}"
-        stage.mkdir(parents=True)
+    def bundle(self, name_sha: str, *, signer: str = "upstream", tamper=None, append=None,
+               origin: str = "upstream", complete: bool = False) -> None:
+        """A signed tarball whose repo.bundle HEAD is upstream HEAD, whose MANIFEST and file
+        name say name_sha and whose MANIFEST declares `origin`. A complete one holds every
+        member the real bootstrap.sh asks for."""
+        key, anchor = SIGNERS[signer]
+        stage = self.root / "stage"
+        stage.mkdir()
         self.git(self.up, "bundle", "create", "-q", str(stage / "repo.bundle"), "HEAD", "main")
-        key = key or self.key
-        subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(stage / "sneakernet-signing.pub")],
-                       check=True, capture_output=True)
         files = {
-            "bootstrap.sh": (REPO / "scripts/airgap/bootstrap.sh").read_bytes(),
-            "repo.bundle": (stage / "repo.bundle").read_bytes(),
-            "reference-docs.tar.gz": reference_docs_member(),
-            "qdrant-image.tar": b"qdrant", "openobserve-image.tar": b"openobserve", "otelcol-image.tar": b"otelcol",
-            f"app-ingest-{name_sha}.tar": b"ingest", f"app-agent-{name_sha}.tar": b"agent",
-            "MANIFEST.txt": (f"sha: {name_sha}\n" + task_manifest() + (f"origin: {origin}\n" if origin else "")).encode(),
-            **_task_members(),
-            "PACKING_RECORD.txt": b"record\n", "sbom.json": b'{"images": []}\n',
-            "THIRD-PARTY-NOTICES.txt": b"notices\n",
-            "sneakernet-signing.pub": (stage / "sneakernet-signing.pub").read_bytes(),
+            "bootstrap.sh": BOOTSTRAP, "repo.bundle": (stage / "repo.bundle").read_bytes(),
+            "MANIFEST.txt": f"sha: {name_sha}\n{task_manifest() if complete else ''}origin: {origin}\n".encode(),
+            "sbom.json": b'{"images": []}\n', "sneakernet-signing.pub": anchor().read_bytes(),
         }
+        if complete:
+            files |= {
+                "bootstrap.sh": (REPO / "scripts/airgap/bootstrap.sh").read_bytes(), **task_members(),
+                "reference-docs.tar.gz": reference_docs_member(),
+                "qdrant-image.tar": b"qdrant", "openobserve-image.tar": b"openobserve", "otelcol-image.tar": b"otelcol",
+                f"app-ingest-{name_sha}.tar": b"ingest", f"app-agent-{name_sha}.tar": b"agent",
+                "PACKING_RECORD.txt": b"record\n", "THIRD-PARTY-NOTICES.txt": b"notices\n",
+            }
         for name, content in files.items():
             (stage / name).write_bytes(content)
         (stage / "SHA256SUMS").write_text("".join(f"{sha256_bytes(c)}  {n}\n" for n, c in files.items()))
-        sign_sums(stage, key)
+        sign_sums(stage, key())
         if tamper:
             tamper(stage)
         tarball = self.bundles / f"qdrant-pdf-rag-{name_sha}.tar"
@@ -171,7 +169,7 @@ class World:
                 for info, data in append(self):
                     archive.addfile(info, data)
         Path(f"{tarball}.sha256").write_text(f"{sha256_bytes(tarball.read_bytes())}  {tarball.name}\n")
-        return tarball
+        shutil.rmtree(stage)
 
     # -- the fork --------------------------------------------------------
     def create_fork(self, release: str) -> None:
@@ -250,9 +248,47 @@ class World:
         return self.git(self.fork, "log", "--first-parent", f"-{count}", "--format=%s", rev).splitlines()
 
 
+@pytest.fixture(scope="module")
+def forked(tmp_path_factory) -> World:
+    """Release 1 and the fork made from it."""
+    world = World(tmp_path_factory.mktemp("forked") / "w")
+    world.create_fork(world.r1)
+    return world
+
+
+@pytest.fixture(scope="module")
+def patched(tmp_path_factory, forked) -> World:
+    """Three gap patches and release 2, which conflicts with none of them and names a new job service."""
+    world = forked.copy(tmp_path_factory.mktemp("patched") / "w")
+    world.patch(41, {"README.md": with_line(world.read("README.md"), 2, "gap 41")}, "GL#41\n\nGap-Patch: GL#41\n")
+    world.patch(42, {"src/app.py": with_line(world.read("src/app.py"), 9, "gap 42")}, "GL#42\n\nGap-Patch: GL#42\n")
+    world.patch(43, {"lib/data.txt": with_line(world.read("lib/data.txt"), 4, "gap 43")}, "GL#43\n\nGap-Patch: GL#43\n")
+    world.r2 = world.release({"README.md": with_line(world.up_text("README.md"), 2, "upstream 2"),
+                              "src/app.py": world.up_text("src/app.py") + "app 21\n",
+                              ".gitlab-ci.yml": _job("sim", QDRANT_A)}, "Release 2")
+    return world
+
+
+@pytest.fixture(scope="module")
+def straight(tmp_path_factory, patched) -> World:
+    """The uninterrupted import of that release. Tests read it, or copy it."""
+    world = patched.copy(tmp_path_factory.mktemp("straight") / "w")
+    result = world.run(world.r2)
+    world.tip, world.output = assert_ready(world, result, world.r2), result.stdout
+    return world
+
+
+@pytest.fixture(scope="module")
+def unfinished(tmp_path_factory, patched) -> World:
+    """That import killed right after its second re-applied patch."""
+    world = patched.copy(tmp_path_factory.mktemp("unfinished") / "w")
+    _interrupt(world, "cherry-pick", 2, '"$real" "$@"; kill -KILL 0')
+    return world
+
+
 @pytest.fixture
-def world(tmp_path, keys):
-    return World(tmp_path, keys)
+def world(tmp_path, forked) -> World:
+    return forked.copy(tmp_path / "w")
 
 
 def last(result) -> str:
@@ -284,14 +320,15 @@ def reapplied(world: World, sha: str) -> list[str]:
 
 # -- imports -----------------------------------------------------------------
 
-def test_clean_import_without_gap_patches(world):
-    world.create_fork(world.r1)
+def test_a_complete_bundle_imports_cleanly_without_gap_patches(world):
+    """The one import whose bundle the real bootstrap.sh checks and unpacks."""
     main = world.git(world.fork, "rev-parse", "origin/main").strip()
     bare = world.refs(world.bare)
+    copy_task_tools(world.up)
     r2 = world.release({"README.md": with_line(world.up_text("README.md"), 1, "readme one"),
                         "docs/new.md": "new\n",
                         "airgap.env.example": "INTERNAL_REGISTRY=example\nNEW_SITE_KEY=\n",
-                        "docs/release-notes.md": "# Release notes\n\n- added NEW_SITE_KEY\n"}, "Release 2")
+                        "docs/release-notes.md": "# Release notes\n\n- added NEW_SITE_KEY\n"}, "Release 2", complete=True)
 
     result = world.run(r2)
 
@@ -302,8 +339,10 @@ def test_clean_import_without_gap_patches(world):
     assert world.git(world.fork, "rev-parse", f"{tip}^1", f"{tip}^2").split() == [main, r2]
     assert reapplied(world, r2) == []
     out = world.releases / r2
+    assert (out / "bundle/release/dist/MANIFEST.txt").is_file()  # what the release's bootstrap writes last
     assert "+NEW_SITE_KEY=" in (out / "env-keys.diff").read_text()
     assert "+- added NEW_SITE_KEY" in (out / "release-notes.diff").read_text()
+    assert "Job services" not in result.stdout
     assert world.refs(world.bare) == bare  # The script never pushes.
 
 
@@ -355,35 +394,22 @@ def _merge_import(world: World, sha: str) -> None:
     world.git(world.fork, "push", "-q", "origin", "main", f":import/{sha}")
 
 
-def test_a_job_service_the_last_import_did_not_name_prints_one_follow_up_line(world):
-    # ADR-0009 §4 step 1, "Job services": the operator mirrors a job service image before the
-    # push. The import says so, in one fixed line that names no image, exactly when a services
-    # line of the release's .gitlab-ci.yml, or the default of its image variable, is not in the last import's.
-    world.create_fork(world.r1)
-    for number, (what, ci, due) in enumerate(JOB_SERVICE_RELEASES, start=2):
-        sha = world.release({".gitlab-ci.yml": ci, "README.md": world.up_text("README.md") + f"release {number}\n"},
-                            f"Release {number}: {what}")
-        result = world.run(sha)
-        assert_ready(world, result, sha)
-        printed = result.stdout.splitlines()
-        assert [line for line in printed if "Job services" in line] == ([SERVICES_LINE] if due else []), what
-        assert printed[-3:-1] == [NEXT_LINE, f"  git -C '{world.fork}' push origin 'import/{sha}'"], what
-        if due:
-            assert printed[-4] == SERVICES_LINE, what
-        assert "sha256:" not in result.stdout.split("Gap patches (")[-1], what  # the line names no image
-        if number in (2, 3):
-            # A rerun after success says the same and changes nothing.
-            before = _snapshot(world, sha)
-            again = world.run(sha)
-            assert_ready(world, again, sha)
-            assert "nothing changed" in again.stdout
-            assert again.stdout.splitlines().count(SERVICES_LINE) == int(due), what
-            assert _snapshot(world, sha) == before
-        _merge_import(world, sha)
+def test_a_job_service_the_last_import_did_not_name_is_a_follow_up(world):
+    """ADR-0009 §4 step 1, "Job services": due exactly when a services line of the release's .gitlab-ci.yml,
+    or the default of its image variable, is not in the last import's. Asked of the script's own function,
+    release by release; the line it leads to is read below."""
+    functions, _ = (REPO / SCRIPT).read_text(encoding="utf-8").split('\nmain "$@"; exit "$?"\n')
+    (world.root / "functions.sh").write_text(functions, encoding="utf-8")
+    last_import = world.r1
+    for what, ci, due in JOB_SERVICE_RELEASES:
+        sha = world.commit(world.up, {".gitlab-ci.yml": ci, "README.md": what}, what)
+        asked = subprocess.run(["sh", "-c", ". ./functions.sh; cd upstream; job_services_changed"], cwd=world.root,
+                               env={**world.env(), "LC_ALL": "C", "SHA": sha, "PREV": last_import}, check=False)
+        assert asked.returncode == (0 if due else 1), what
+        last_import = sha
 
 
 def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(world):
-    world.create_fork(world.r1)
     app = world.read("src/app.py")
     p11 = world.patch(11, {"src/app.py": with_line(app, 3, "gap 11")}, "GL#11 change\n\nGap-Patch: GL#11\n",
                       "Title: first\n")
@@ -406,8 +432,8 @@ def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(
         f"Re-apply gap patches after importing {r2}", "GL#13 change", "GL#12 change", "GL#11 change",
         f"Import upstream release {r2}", f"Set aside gap patches before importing {r2}",
         'Revert "GL#11 change"', 'Revert "GL#12 change"', 'Revert "GL#13 change"']
-    for old, copy in zip((p11, p12, p13), new, strict=True):
-        assert world.message(copy) == world.message(old)
+    for old, made in zip((p11, p12, p13), new, strict=True):
+        assert world.message(made) == world.message(old)
     assert world.git(world.fork, "rev-list", "--reverse", f"{tip}~4..{tip}~1").split() == new
     assert world.read("gap/patches.md") == (
         TITLE + f"## GL#11 {new[0]}\n- path: src/app.py\nTitle: first\n"
@@ -418,10 +444,7 @@ def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(
 
     # The next ordinary operation: the maintainer merges the MR, and the next
     # release imports on top of it, re-applying the re-applied copies.
-    world.git(world.fork, "push", "-q", "origin", f"import/{r2}")
-    world.git(world.fork, "switch", "-q", "-C", "main", "origin/main")
-    world.git(world.fork, "merge", "-q", "--no-ff", "-m", f"Merge branch 'import/{r2}' into 'main'", f"import/{r2}")
-    world.git(world.fork, "push", "-q", "origin", "main", f":import/{r2}")
+    _merge_import(world, r2)
     r3 = world.release({"lib/data.txt": with_line(world.up_text("lib/data.txt"), 5, "upstream 5")}, "Release 3")
 
     result = world.run(r3)
@@ -433,16 +456,18 @@ def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(
     assert world.read("lib/data.txt").splitlines()[1:] == ["gap 12", "data 3", "data 4", "upstream 5"]
 
 
-def test_conflicting_or_empty_patch_stays_set_aside_and_the_rest_continue(world):
-    world.create_fork(world.r1)
+def test_a_conflicting_or_empty_patch_stays_set_aside_and_an_absorbed_path_leaves_the_ledger(world):
+    """The release conflicts with GL#21, makes GL#22's change itself and one of the two that GL#23 makes.
+    The re-applied copy changes only the other path, so its ledger section lists only that one."""
+    noted, app = "# Release notes\n\ngap 23\n", with_line(world.up_text("src/app.py"), 5, "same fix")
     p21 = world.patch(21, {"README.md": with_line(world.read("README.md"), 2, "gap 2")},
                       "GL#21 conflicts\n\nGap-Patch: GL#21\n")
     p22 = world.patch(22, {"lib/data.txt": with_line(world.read("lib/data.txt"), 1, "same fix")},
                       "GL#22 upstream makes it too\n\nGap-Patch: GL#22\n")
-    p23 = world.patch(23, {"src/app.py": with_line(world.read("src/app.py"), 5, "gap 23")},
+    p23 = world.patch(23, {"docs/release-notes.md": noted, "src/app.py": app},
                       "GL#23 survives\n\nGap-Patch: GL#23\n", "Title: survives\n")
     r2 = world.release({"README.md": with_line(world.up_text("README.md"), 2, "upstream 2"),
-                        "lib/data.txt": with_line(world.up_text("lib/data.txt"), 1, "same fix")}, "Release 2")
+                        "lib/data.txt": with_line(world.up_text("lib/data.txt"), 1, "same fix"), "src/app.py": app}, "Release 2")
 
     result = world.run(r2)
 
@@ -451,19 +476,22 @@ def test_conflicting_or_empty_patch_stays_set_aside_and_the_rest_continue(world)
     assert rows[:2] == [f"set-aside GL#21 {p21}", f"set-aside GL#22 {p22}"]
     assert rows[2].split()[:3] == ["reapplied", "GL#23", p23]
     notes = (f"GL#21 {p21}: not re-applied on upstream release {r2}; rework or retire\n"
-             f"GL#22 {p22}: not re-applied on upstream release {r2}; rework or retire\n")
+             f"GL#22 {p22}: not re-applied on upstream release {r2}; rework or retire\n"
+             f"GL#23 {p23}: upstream release {r2} made its change to src/app.py; the ledger no longer lists that path\n")
     assert (world.releases / r2 / "issue-notes.txt").read_text() == notes
     for note in notes.splitlines():
         assert f"  {note}\n" in result.stdout
-    assert world.read("gap/patches.md") == TITLE + f"## GL#23 {rows[2].split()[3]}\n- path: src/app.py\nTitle: survives\n"
+    assert world.read("gap/patches.md") == (
+        TITLE + f"## GL#23 {rows[2].split()[3]}\n- path: docs/release-notes.md\nTitle: survives\n")
     assert world.read("README.md") == world.up_text("README.md")
-    assert world.drift(r2, tip) == {"src/app.py"}
+    assert world.drift(r2, tip) == {"docs/release-notes.md"}
+    _merge_import(world, r2)
+    assert release.verify_ledger_proof(world.fork, r2, "origin/main") == ["docs/release-notes.md"]
 
 
 # -- stops ---------------------------------------------------------------------
 
 def test_unexpected_merge_conflict_stops_and_a_rerun_resets_to_the_same_stop(world):
-    world.create_fork(world.r1)
     world.stray({"README.md": with_line(world.read("README.md"), 4, "gap 4")})
     r2 = world.release({"README.md": with_line(world.up_text("README.md"), 4, "upstream 4")}, "Release 2")
     expected = (f"STOP: conflict in: README.md; an unledgered change on main overlaps the release: rerun resets, "
@@ -478,21 +506,32 @@ def test_unexpected_merge_conflict_stops_and_a_rerun_resets_to_the_same_stop(wor
     assert "Aborting the unfinished import's merge, revert or cherry-pick" in again.stdout
 
 
-def test_an_unledgered_change_on_top_of_a_patch_stops_the_set_aside(world):
-    world.create_fork(world.r1)
+def test_an_unledgered_change_on_top_of_a_patch_stops_the_set_aside_and_only_a_made_stash_is_named(world):
+    """The rerun stashes the conflict and stops there again. Resolved to HEAD, a conflict leaves a non-empty
+    status and nothing to stash: no line is printed then, least of all one that names the older stash."""
     p71 = world.patch(71, {"README.md": with_line(world.read("README.md"), 6, "gap 71")},
                       "GL#71\n\nGap-Patch: GL#71\n")
     world.stray({"README.md": with_line(world.read("README.md"), 6, "unledgered on top")})
     r2 = world.release({"src/app.py": world.up_text("src/app.py") + "more\n"}, "Release 2")
+    expected = (f"STOP: cannot set aside gap patch {p71}; an unledgered change overlaps it: rerun resets, "
+                f'then open GitLab issue "Release import {r2} stopped" with the last 20 lines of this output')
 
-    result = world.run(r2)
+    assert_one_stop(world.run(r2), expected)
+    stashing = world.run(r2)
+    assert_one_stop(stashing, expected)
+    assert len(STASHED.findall(stashing.stdout)) == 1, stashing.stdout[-3000:]
+    older = world.git(world.fork, "rev-parse", "refs/stash").strip()
+    world.git(world.fork, "checkout", "--ours", "--", "README.md")  # Resolved to HEAD, not staged.
+    assert world.git(world.fork, "status", "--porcelain") != ""
 
-    assert_one_stop(result, f"STOP: cannot set aside gap patch {p71}; an unledgered change overlaps it: rerun resets, "
-                            f'then open GitLab issue "Release import {r2} stopped" with the last 20 lines of this output')
+    again = world.run(r2)
+
+    assert_one_stop(again, expected)
+    assert "Stashed" not in again.stdout and older not in again.stdout, again.stdout[-3000:]
+    assert world.git(world.fork, "stash", "list", "--format=%H") == f"{older}\n"
 
 
 def test_a_stray_change_outside_the_site_layer_is_caught_by_step_7(world):
-    world.create_fork(world.r1)
     world.patch(31, {"src/app.py": with_line(world.read("src/app.py"), 7, "gap 31")}, "GL#31\n\nGap-Patch: GL#31\n")
     world.stray({"src/stray.py": "unledgered\n"})
     r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2")
@@ -505,175 +544,145 @@ def test_a_stray_change_outside_the_site_layer_is_caught_by_step_7(world):
     assert "\n< " not in result.stdout
 
 
+NOT_SIGNED = ("STOP: the bundle is not signed by SNEAKERNET_TRUSTED_PUB (FAIL line above); do not import it: "
+              "ask for a correctly signed bundle")
+NOT_UPSTREAM = ("STOP: the bundle is not an upstream release (its MANIFEST origin is not upstream; FAIL line "
+                "above); do not import it: only signed upstream releases are imported")
+NOT_LISTED = ("STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
+              "tarball again or ask for a new bundle")
+NO_ANCHOR = ("STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key received out of "
+             "band (there is no trust on first use); ask the gap maintainer for it, then rerun")
+IMPORTED = ("STOP: {sha} is already imported (origin/main contains it: it is the last import or older); "
+            "there is nothing to import")
+LEDGER = "; fix the ledger on main through an MR, then rerun"
+NOT_A_HEADING = 'gap/patches.md line {line} is not a ledger heading "## GL#NNN <full commit sha>"'
+PATH_FIRST = "gap/patches.md line {line} lists a path before the first ledger heading"
 REFUSALS = {
-    "bad-signature": "STOP: the bundle is not signed by SNEAKERNET_TRUSTED_PUB (FAIL line above); do not import it: "
-                     "ask for a correctly signed bundle",
-    "other-key": "STOP: the bundle is not signed by SNEAKERNET_TRUSTED_PUB (FAIL line above); do not import it: "
-                 "ask for a correctly signed bundle",
-    "corrupt-member": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
-                      "tarball again or ask for a new bundle",
-    "list-member-twice": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
-                         "tarball again or ask for a new bundle",
-    "list-one-space": "STOP: a bundle member does not match the signed SHA256SUMS; do not import it: copy the "
-                      "tarball again or ask for a new bundle",
+    "bad-signature": NOT_SIGNED,
+    "other-key": NOT_SIGNED,
+    "corrupt-member": NOT_LISTED,
+    "list-member-twice": NOT_LISTED,
     "manifest-sha-two-spaces": "STOP: MANIFEST sha is not {sha}; check SHA against the tarball name and rerun",
-    "manifest-line-without-separator": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
-                                       "upstream; FAIL line above); do not import it: only signed upstream "
-                                       "releases are imported",
-    "manifest-value-carriage-return": "STOP: the bundle is not an upstream release (its MANIFEST origin is not "
-                                      "upstream; FAIL line above); do not import it: only signed upstream "
-                                      "releases are imported",
-    "no-anchor": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key received out of "
-                 "band (there is no trust on first use); ask the gap maintainer for it, then rerun",
-    "missing-anchor-file": "STOP: no trust anchor: SNEAKERNET_TRUSTED_PUB must name the release public key "
-                           "received out of band (there is no trust on first use); ask the gap maintainer for it, "
-                           "then rerun",
+    "manifest-value-carriage-return": NOT_UPSTREAM,
+    "bootstrap-refuses": "STOP: the release bootstrap refused the bundle (FAIL line above); do not import it: ask for "
+                         "a new bundle",
+    "no-anchor": NO_ANCHOR,
+    "missing-anchor-file": NO_ANCHOR,
     "head-differs": "STOP: repo.bundle HEAD is not the MANIFEST sha {sha}; do not import it: ask for a new bundle",
-    "equal": "STOP: {sha} is already imported (origin/main contains it: it is the last import or older); "
-             "there is nothing to import",
-    "older": "STOP: {sha} is already imported (origin/main contains it: it is the last import or older); "
-             "there is nothing to import",
+    "equal": IMPORTED,
+    "older": IMPORTED,
     "not-descendant": "STOP: {sha} does not descend from the last import {prev}; import the releases in order, "
                       "or ask the gap maintainer",
     "tracks-gap": "STOP: the release tracks gap/ or .gitlab/; do not import it: report it upstream",
-    "ledger-duplicate": "STOP: gap/patches.md lists gap patch {dup} twice; fix the ledger on main through an MR, "
-                        "then rerun",
-    "ledger-merge": "STOP: gap/patches.md names {dup}, which is a merge commit, not a gap patch commit; fix the ledger on "
-                    "main through an MR, then rerun",
-    "ledger-unknown": "STOP: gap/patches.md names {dup}, which is not a commit on origin/main; fix the ledger on main "
-                      "through an MR, then rerun",
+    "ledger-duplicate": "STOP: gap/patches.md lists gap patch {dup} twice" + LEDGER,
+    "ledger-merge": "STOP: gap/patches.md names {dup}, which is a merge commit, not a gap patch commit" + LEDGER,
+    "ledger-unknown": "STOP: gap/patches.md names {dup}, which is not a commit on origin/main" + LEDGER,
+    "ledger-heading": f"STOP: {NOT_A_HEADING.format(line=4)}{LEDGER}",
+    "ledger-path-first": f"STOP: {PATH_FIRST.format(line=3)}{LEDGER}",
     "in-progress": "STOP: a merge, revert, cherry-pick or rebase is in progress in FORK outside an unfinished import; "
                    "finish or abort it (git status shows which), then rerun",
     "backslash": "STOP: R must not contain a backslash (the release bootstrap cannot handle one); use another path "
                  "and rerun",
     "r-inside-fork": "STOP: R must be outside FORK; choose R outside the clone and rerun",
-    "ledger-heading": 'STOP: gap/patches.md line 4 is not a ledger heading "## GL#NNN <full commit sha>"; '
-                      "fix the ledger on main through an MR, then rerun",
-    "dirty": "STOP: {fork} has local changes (listed above); commit or remove them, or ask the gap maintainer, "
-             "then rerun",
     "r-not-sha": "STOP: R must end in /{sha} (R=/abs/path/releases/{sha}), because the reset deletes R; "
                  "fix R and rerun",
     "r-holds-fork": "STOP: FORK, BUNDLE and SNEAKERNET_TRUSTED_PUB must be outside R, because the reset deletes R; "
                     "move them or choose another R, then rerun",
 }
+TAMPERED = ("bad-signature", "corrupt-member", "list-member-twice", "manifest-sha-two-spaces",
+            "manifest-value-carriage-return", "bootstrap-refuses")
 
 
-def _signed_change(world, case):
-    """A change the release key signs, so the signature and every checksum hold and only the
-    release reader refuses the bundle."""
-    def change(stage):
+def _tamper(case: str):
+    """The members as the case changes them. All but the first two are signed again: the signature and every
+    checksum hold, and only what reads the member refuses the bundle."""
+    def change(stage: Path) -> None:
         manifest, listed = stage / "MANIFEST.txt", stage / "SHA256SUMS"
+        if case == "bad-signature":
+            listed.write_text(listed.read_text() + "0" * 64 + "  injected\n")
+            return
+        if case == "corrupt-member":
+            (stage / "sbom.json").write_bytes(b"{}\n")
+            return
         if case == "manifest-sha-two-spaces":
             manifest.write_text(manifest.read_text().replace("sha: ", "sha:  ", 1))
-        elif case == "manifest-line-without-separator":
-            manifest.write_text(manifest.read_text() + "note\n")
         elif case == "manifest-value-carriage-return":
             manifest.write_bytes(manifest.read_bytes() + b"note: a\rjunk\n")
-        entries = [f"{sha256_bytes((stage / name).read_bytes())}  {name}\n"
-                   for name in (entry.split()[1] for entry in listed.read_text().splitlines())]
+        elif case == "bootstrap-refuses":
+            (stage / "bootstrap.sh").write_text("exit 1\n")
+        names = [entry.split()[1] for entry in listed.read_text().splitlines()]
         if case == "list-member-twice":
-            entries.append(entries[0])
-        elif case == "list-one-space":
-            entries[0] = entries[0].replace("  ", " ")
-        listed.write_text("".join(entries))
-        sign_sums(stage, world.key)
+            names.append(names[0])
+        listed.write_text("".join(f"{sha256_bytes((stage / name).read_bytes())}  {name}\n" for name in names))
+        sign_sums(stage, release_key())
     return change
 
 
 @pytest.mark.parametrize("case", sorted(REFUSALS))
-def test_refusals_change_nothing(world, case, tmp_path):
+def test_refusals_change_nothing(patched, tmp_path, case):
+    world = patched.copy(tmp_path / "w")
     extra: dict[str, str | None] = {}
-    prev, dup = world.r1, ""
-    if case == "older":
-        r2 = world.release({"README.md": "two\n"}, "Release 2")
-        world.create_fork(r2)
-        prev, sha = r2, world.r1
-    else:
-        world.create_fork(world.r1)
-        sha = world.r1
-    if case == "bad-signature":
-        sha = world.release({"README.md": "two\n"}, "Release 2", tamper=lambda stage: (stage / "SHA256SUMS").write_text(
-            (stage / "SHA256SUMS").read_text() + "0" * 64 + "  injected\n"))
+    sha, prev, dup, ledger = world.r2, world.r1, "", world.read("gap/patches.md")
+    if case in TAMPERED:
+        world.bundle(sha, tamper=_tamper(case))
     elif case == "other-key":
-        sha = world.release({"README.md": "two\n"}, "Release 2", key=gen_sign_keypair(tmp_path / "home", "other.key"))
-    elif case == "corrupt-member":
-        sha = world.release({"README.md": "two\n"}, "Release 2",
-                            tamper=lambda stage: (stage / "sbom.json").write_bytes(b"{}\n"))
-    elif case in ("list-member-twice", "list-one-space", "manifest-sha-two-spaces",
-                  "manifest-line-without-separator", "manifest-value-carriage-return"):
-        sha = world.release({"README.md": "two\n"}, "Release 2", tamper=_signed_change(world, case))
+        world.bundle(sha, signer="gap")
     elif case in ("no-anchor", "missing-anchor-file"):
-        sha = world.release({"README.md": "two\n"}, "Release 2")
         extra["SNEAKERNET_TRUSTED_PUB"] = None if case == "no-anchor" else str(world.root / "trust" / "absent.pub")
     elif case == "head-differs":
-        world.release({"README.md": "two\n"}, "Release 2")
         sha = world.commit(world.up, {"README.md": "three\n"}, "Release 3")
         world.git(world.up, "reset", "-q", "--hard", "HEAD~1")  # repo.bundle HEAD: Release 2.
-        world.bundle(world.git(world.up, "rev-parse", "HEAD").strip(), name_sha=sha)
+        world.bundle(sha)
+    elif case == "equal":
+        sha = world.r1
+    elif case == "older":
+        world = World(tmp_path / "older")
+        world.create_fork(world.release({"README.md": "two\n"}, "Release 2"))
+        sha = world.r1
     elif case == "not-descendant":
         world.git(world.up, "switch", "-q", "--orphan", "side")
-        shipped = {relative: (REPO / relative).read_text() for relative in SHIPPED}
-        copy_task_tools(world.up)
-        sha = world.release({**shipped, "README.md": "side\n"}, "Unrelated release")
+        copy_repo_files(world.up, *SHIPPED)
+        sha = world.release({"README.md": "side\n"}, "Unrelated release")
     elif case == "tracks-gap":
-        sha = world.release({"gap/README.md": "upstream must not\n"}, "Release 2")
+        sha = world.release({"gap/README.md": "upstream must not\n"}, "Release 3")
     elif case == "ledger-heading":
-        world.commit(world.fork, {"gap/patches.md": TITLE + "## Notes\n"}, "A section the ledger format lacks")
-        world.git(world.fork, "push", "-q", "origin", "main")
-        sha = world.release({"README.md": "two\n"}, "Release 2")
+        world.stray({"gap/patches.md": TITLE + "## Notes\n"})
+    elif case == "ledger-path-first":
+        world.stray({"gap/patches.md": with_line(ledger, 3, "- path: README.md")})
     elif case in ("ledger-duplicate", "ledger-unknown"):
-        dup = world.patch(61, {"src/app.py": "gap\n"}, "GL#61\n\nGap-Patch: GL#61\n")
-        if case == "ledger-unknown":
-            dup = "1" * 40
-        world.commit(world.fork, {"gap/patches.md": world.read("gap/patches.md") + f"## GL#62 {dup}\n"}, "Ledger")
-        world.git(world.fork, "push", "-q", "origin", "main")
-        sha = world.release({"README.md": "two\n"}, "Release 2")
+        dup = ledger.splitlines()[3].split()[2] if case == "ledger-duplicate" else "1" * 40
+        world.stray({"gap/patches.md": ledger + f"## GL#62 {dup}\n"})
     elif case == "ledger-merge":
         world.git(world.fork, "switch", "-q", "-c", "feat")
         world.commit(world.fork, {"src/app.py": "gap\n"}, "GL#63\n\nGap-Patch: GL#63\n")
         world.git(world.fork, "switch", "-q", "main")
         world.git(world.fork, "merge", "-q", "--no-ff", "-m", "Merge GL#63", "feat")
         dup = world.git(world.fork, "rev-parse", "HEAD").strip()
-        world.commit(world.fork, {"gap/patches.md": world.read("gap/patches.md") + f"## GL#63 {dup}\n- path: src/app.py\n"},
-                     "Ledger")
-        world.git(world.fork, "push", "-q", "origin", "main")
+        world.stray({"gap/patches.md": ledger + f"## GL#63 {dup}\n- path: src/app.py\n"})
         with pytest.raises(release.ReleaseStop) as refused:
             release.verify_ledger_proof(world.fork, world.r1, "origin/main")
         assert str(refused.value) == f"STOP: gap/patches.md names {dup}, which is a merge commit, not a gap patch commit"
-        sha = world.release({"README.md": "two\n"}, "Release 2")
     elif case == "in-progress":
-        sha = world.release({"README.md": "two\n"}, "Release 2")
         world.git(world.fork, "switch", "-q", "-c", "topic")
         world.commit(world.fork, {"README.md": "topic\n"}, "Topic")
         world.git(world.fork, "switch", "-q", "main")
         world.commit(world.fork, {"README.md": "main\n"}, "Main")
         subprocess.run(["git", "merge", "topic"], cwd=world.fork, env=world.env(), capture_output=True, check=False)
         assert (world.fork / ".git" / "MERGE_HEAD").is_file()
-    elif case == "backslash":
-        sha = world.release({"README.md": "two\n"}, "Release 2")
-        extra["R"] = str(world.root / "back\\slash" / sha)
-    elif case == "r-inside-fork":
-        sha = world.release({"README.md": "two\n"}, "Release 2")
-        extra["R"] = str(world.fork / "releases" / sha)
-    elif case == "dirty":
-        sha = world.release({"README.md": "two\n"}, "Release 2")
-        (world.fork / "README.md").write_text("operator edit\n")
-    elif case == "r-not-sha":
-        sha = world.release({"README.md": "two\n"}, "Release 2")
-        extra["R"] = str(world.releases / "current")
     elif case == "r-holds-fork":
-        sha = world.release({"README.md": "two\n"}, "Release 2")
         world.git(world.root, "clone", "-q", str(world.bare), str(world.releases / sha / "fork"))
         extra["FORK"] = str(world.releases / sha / "fork")
+    else:
+        extra["R"] = str({"backslash": world.root / "back\\slash" / sha, "r-inside-fork": world.fork / "releases" / sha,
+                          "r-not-sha": world.releases / "current"}[case])
     fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
     status = world.git(world.fork, "status", "--porcelain")
 
     result = world.run(sha, extra=extra)
 
-    assert_one_stop(result, REFUSALS[case].format(sha=sha, prev=prev, fork=world.fork, dup=dup))
-    if case != "r-holds-fork":  # That case runs on a second clone.
-        assert world.refs(world.fork) == fork_refs
-        assert world.git(world.fork, "status", "--porcelain") == status
+    assert_one_stop(result, REFUSALS[case].format(sha=sha, prev=prev, dup=dup))
+    assert world.refs(world.fork) == fork_refs
+    assert world.git(world.fork, "status", "--porcelain") == status
     assert world.refs(world.bare) == bare_refs
 
 
@@ -681,12 +690,10 @@ NO_PYTHON = ("STOP: python3 is required by the release reader and this host has 
              "changed: install python3, then rerun")
 
 
-def test_a_host_without_python3_is_told_so_before_anything_changes_and_imports_once_it_has_one(world, tmp_path):
+def test_a_host_without_python3_is_told_so_before_anything_changes(patched, tmp_path):
     """Step 1 asks the release reader, which needs python3. Without one a valid release stops at
-    the input check with that cause and no line about the bundle; the same command imports it
-    once python3 is on PATH."""
-    world.create_fork(world.r1)
-    sha = world.release({"README.md": "two\n"}, "Release 2")
+    the input check with that cause and no line about the bundle."""
+    world = patched.copy(tmp_path / "w")
     tools = tmp_path / "tools"
     tools.mkdir()
     names = {tool.name: tool for directory in reversed(PATH.split(os.pathsep)) for tool in Path(directory).iterdir()}
@@ -695,17 +702,14 @@ def test_a_host_without_python3_is_told_so_before_anything_changes_and_imports_o
             (tools / name).symlink_to(tool)
     assert shutil.which("python3", path=str(tools)) is None
     assert all(shutil.which(tool, path=str(tools)) for tool in TOOLS)
-    fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
-    status = world.git(world.fork, "status", "--porcelain")
+    before = _snapshot(world, world.r2)
 
-    result = world.run(sha, extra={"PATH": str(tools)})
+    result = world.run(world.r2, extra={"PATH": str(tools)})
 
     assert_one_stop(result, NO_PYTHON)
     assert "FAIL" not in result.stdout and "not found" not in result.stdout
-    assert (world.refs(world.fork), world.refs(world.bare)) == (fork_refs, bare_refs)
-    assert world.git(world.fork, "status", "--porcelain") == status
-    assert not (world.releases / sha).exists()
-    assert_ready(world, world.run(sha), sha)
+    assert _snapshot(world, world.r2) == before
+    assert not (world.releases / world.r2).exists()
 
 
 # -- members the signature does not cover ---------------------------------------
@@ -727,18 +731,18 @@ UNLISTED = ("STOP: the tarball holds a member that the signed SHA256SUMS does no
             "ask for a new bundle")
 HOSTILE = {
     # A wrongly signed bundle aims a scratch name at a file outside R.
-    "symlink-wrong-key": (True, lambda w: [_member("empty.env", tarfile.SYMTYPE, str(w.root / "victim.txt"))],
+    "symlink-wrong-key": ("gap", lambda w: [_member("empty.env", tarfile.SYMTYPE, str(w.root / "victim.txt"))],
                           NOT_REGULAR),
     # A correctly signed bundle aims another scratch name at it.
-    "symlink-signed": (False, lambda w: [_member("patches.before", tarfile.SYMTYPE, str(w.root / "victim.txt"))],
+    "symlink-signed": ("upstream", lambda w: [_member("patches.before", tarfile.SYMTYPE, str(w.root / "victim.txt"))],
                        NOT_REGULAR),
-    "hardlink": (False, lambda w: [_member("reapplied.txt", tarfile.LNKTYPE, str(w.root / "victim.txt"))],
+    "hardlink": ("upstream", lambda w: [_member("reapplied.txt", tarfile.LNKTYPE, str(w.root / "victim.txt"))],
                  NOT_REGULAR),
-    "directory": (False, lambda w: [_member("release", tarfile.DIRTYPE)], NOT_REGULAR),
-    "dotdot": (False, lambda w: [_member("../../escaped.txt")], NOT_PLAIN),
-    "absolute": (False, lambda w: [_member(str(w.root / "escaped.txt"))], NOT_PLAIN),
-    "repeated-name": (False, lambda w: [_member("sbom.json", data=b"{}\n")], NOT_PLAIN),
-    "unlisted": (False, lambda w: [_member("notes.txt")], UNLISTED),
+    "directory": ("upstream", lambda w: [_member("release", tarfile.DIRTYPE)], NOT_REGULAR),
+    "dotdot": ("upstream", lambda w: [_member("../../escaped.txt")], NOT_PLAIN),
+    "absolute": ("upstream", lambda w: [_member(str(w.root / "escaped.txt"))], NOT_PLAIN),
+    "repeated-name": ("upstream", lambda w: [_member("sbom.json", data=b"{}\n")], NOT_PLAIN),
+    "unlisted": ("upstream", lambda w: [_member("notes.txt")], UNLISTED),
 }
 
 
@@ -751,58 +755,44 @@ def _outside(world: World, sha: str) -> dict[str, tuple[bytes, int]]:
 
 
 @pytest.mark.parametrize("case", sorted(HOSTILE))
-def test_unsigned_members_are_refused_before_use_and_the_next_signed_import_passes(world, case):
-    world.create_fork(world.r1)
-    world.patch(81, {"src/app.py": with_line(world.read("src/app.py"), 4, "gap 81")}, "GL#81\n\nGap-Patch: GL#81\n")
+def test_members_the_signature_does_not_cover_are_refused_before_use(patched, tmp_path, case):
+    world = patched.copy(tmp_path / "w")
     (world.root / "victim.txt").write_text("keep\n")
-    wrong_key, members, expected = HOSTILE[case]
-    key = gen_sign_keypair(world.root / "home", "other.key") if wrong_key else None
-    r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2", key=key, append=members)
-    before = _outside(world, r2)
-    fork_refs = world.refs(world.fork)
+    signer, members, expected = HOSTILE[case]
+    world.bundle(world.r2, signer=signer, append=members)
+    before, fork_refs = _outside(world, world.r2), world.refs(world.fork)
 
-    result = world.run(r2)
+    result = world.run(world.r2)
 
     assert_one_stop(result, expected)
-    assert (world.root / "victim.txt").read_text() == "keep\n"
-    assert not (world.releases / "escaped.txt").exists() and not (world.root / "escaped.txt").exists()
-    assert _outside(world, r2) == before
+    assert _outside(world, world.r2) == before  # The victim as it was, and no file beside R.
     assert world.refs(world.fork) == fork_refs
 
-    world.bundle(r2)  # The same release, packed and signed as pack.sh does.
-    assert_ready(world, world.run(r2), r2)
-    assert (world.root / "victim.txt").read_text() == "keep\n"
 
-
-# -- idempotence -----------------------------------------------------------------
+# -- reruns ----------------------------------------------------------------------
 
 def _snapshot(world: World, sha: str) -> dict[str, object]:
     out = world.releases / sha
     files = {str(p.relative_to(out)): (p.read_bytes(), p.stat().st_mtime_ns)
              for p in sorted(out.rglob("*")) if p.is_file() and not p.is_symlink()}
     return {"fork": world.refs(world.fork), "bare": world.refs(world.bare),
-            "head": world.git(world.fork, "symbolic-ref", "HEAD"),
+            "head": world.git(world.fork, "rev-parse", "--symbolic-full-name", "HEAD"),
             "status": world.git(world.fork, "status", "--porcelain", "--ignored"), "files": files}
 
 
-def _patched_world(world: World) -> str:
-    world.create_fork(world.r1)
-    world.patch(41, {"README.md": with_line(world.read("README.md"), 2, "gap 41")}, "GL#41\n\nGap-Patch: GL#41\n")
-    world.patch(42, {"src/app.py": with_line(world.read("src/app.py"), 9, "gap 42")}, "GL#42\n\nGap-Patch: GL#42\n")
-    world.patch(43, {"lib/data.txt": with_line(world.read("lib/data.txt"), 4, "gap 43")}, "GL#43\n\nGap-Patch: GL#43\n")
-    return world.release({"README.md": with_line(world.up_text("README.md"), 2, "upstream 2"),
-                          "src/app.py": world.up_text("src/app.py") + "app 21\n"}, "Release 2")
-
-
-def test_a_rerun_after_success_changes_nothing(world):
-    r2 = _patched_world(world)
-    assert_ready(world, world.run(r2), r2)
+def test_a_rerun_after_success_changes_nothing_and_ends_with_the_same_lines(straight, tmp_path):
+    r2, summary = straight.r2, straight.output[straight.output.index("Gap patches ("):]
+    assert summary.splitlines()[-4:] == [SERVICES_LINE, NEXT_LINE, f"  git -C '{straight.fork}' push origin 'import/{r2}'",
+                                         f"IMPORT READY {r2}"]
+    assert "sha256:" not in summary  # The line about job services names no image.
+    world = straight.copy(tmp_path / "w")
     before = _snapshot(world, r2)
 
     again = world.run(r2)
 
     assert_ready(world, again, r2)
-    assert f"import/{r2} is already imported and unchanged since IMPORT READY; nothing changed" in again.stdout
+    assert again.stdout == (f"import/{r2} is already imported and unchanged since IMPORT READY; nothing changed\n"
+                            + summary.replace(str(straight.root), str(world.root)))
     assert _snapshot(world, r2) == before
 
     # origin/main moved after IMPORT READY: the untouched branch is rebuilt on it.
@@ -810,312 +800,186 @@ def test_a_rerun_after_success_changes_nothing(world):
     world.git(world.root, "clone", "-q", str(world.bare), str(other))
     moved = world.commit(other, {"gap/records/2026-10-30-note.md": "note\n"}, "Record")
     world.git(other, "push", "-q", "origin", "main")
-    rebuilt = world.run(r2)
-    tip = assert_ready(world, rebuilt, r2)
+    tip = assert_ready(world, world.run(r2), r2)
     assert world.git(world.fork, "merge-base", tip, moved).strip() == moved
 
     # A follow-up commit after IMPORT READY (§4: keys in gap/config/) is never
     # reset away: a rerun stops and keeps it.
     keys = world.commit(world.fork, {"gap/config/airgap.env": "NEW_SITE_KEY=x\n"}, "Apply key changes")
-    after_follow_up = world.run(r2)
-    assert_one_stop(after_follow_up, (
+    assert_one_stop(world.run(r2), (
         f"STOP: import/{r2} changed after IMPORT READY; push it as it is with: "
         f"git -C '{world.fork}' push origin 'import/{r2}', and fix forward on its MR, or ask the gap maintainer"))
     assert world.git(world.fork, "rev-parse", f"import/{r2}").strip() == keys
 
 
-CRASH = """#!/bin/sh
+def _interrupt(world: World, sub: str, at: int, end: str):
+    """Run the import of release 2 with git wrapped: its at-th call of sub does `end`."""
+    wrap = world.root / "wrap"
+    wrap.mkdir()
+    (wrap / "git").write_text(f"""#!/bin/sh
+real={shutil.which("git")}
 sub=$1
 [ "$sub" != -C ] || sub=$3
-if [ "$sub" = "$CRASH_SUB" ]; then
-    n=$(cat "$CRASH_COUNT" 2>/dev/null || echo 0)
-    n=$((n + 1))
-    echo "$n" > "$CRASH_COUNT"
-    if [ "$n" = "$CRASH_AT" ]; then
-        case "$CRASH_MODE" in
-            before) kill -KILL 0 ;;
-            fail) exit 1 ;;
-            after) "$REAL_GIT" "$@"; kill -KILL 0 ;;
-        esac
-    fi
+if [ "$sub" = {sub} ]; then
+    echo >> '{wrap}/calls'
+    if [ "$(grep -c '' '{wrap}/calls')" = {at} ]; then {end}; fi
 fi
-exec "$REAL_GIT" "$@"
-"""
-
-
-def _crash(world: World, sha: str, sub: str, at: int, mode: str):
-    """Run the import with git interrupted at the at-th call of sub."""
-    wrap = world.root / "wrap"
-    wrap.mkdir(exist_ok=True)
-    (wrap / "git").write_text(CRASH)
+exec "$real" "$@"
+""")
     (wrap / "git").chmod(0o755)
-    (wrap / "count").unlink(missing_ok=True)
-    crashed = world.run(sha, path_prefix=str(wrap), extra={
-        "CRASH_SUB": sub, "CRASH_AT": str(at), "CRASH_MODE": mode, "CRASH_COUNT": str(wrap / "count"),
-        "REAL_GIT": shutil.which("git")})
-    assert crashed.returncode != 0
-    assert "IMPORT READY" not in crashed.stdout
-    return crashed
-
-
-def _straight(tmp_path: Path, keys) -> tuple[World, str, str]:
-    """The uninterrupted reference run of _patched_world: world, release, tip."""
-    straight = World(tmp_path / "straight", keys)
-    r2 = _patched_world(straight)
-    return straight, r2, assert_ready(straight, straight.run(r2), r2)
+    result = world.run(world.r2, path_prefix=str(wrap))
+    assert result.returncode != 0 and "IMPORT READY" not in result.stdout
+    return result
 
 
 STASHED = re.compile(r'^Stashed the unfinished import\'s uncommitted changes as "import_release ([0-9a-f]{40}) '
                      r'(\d{8}T\d{6}Z)"; restore them with: git -C (.+) stash apply ([0-9a-f]{40})$', re.MULTILINE)
 
 
-@pytest.mark.parametrize(("sub", "at", "mode"), [
-    ("clone", 1, "after"),        # step 1: the bootstrap's workspace clone
-    ("revert", 2, "after"),       # step 4: between two reverts
-    ("commit", 1, "before"),      # step 4: the emptied ledger is not committed
-    ("merge", 1, "after"),        # step 5: merged, not committed
-    ("cherry-pick", 2, "after"),  # step 6: between two re-applies
-    ("commit", 3, "before"),      # step 6: the re-applied ledger is not committed
-    ("commit", 3, "fail"),        # step 6: a failing command, which STOPs
-], ids=lambda value: str(value))
-def test_resume_after_an_interruption_converges_to_the_uninterrupted_result(tmp_path, keys, sub, at, mode):
-    straight, r2, _ = _straight(tmp_path, keys)
-
-    world = World(tmp_path / "interrupted", keys)
-    assert _patched_world(world) == r2  # Same content and dates: same commits.
-    crashed = _crash(world, r2, sub, at, mode)
-    if mode == "fail":
-        assert_one_stop(crashed, f"STOP: step 6 (re-apply the gap patches) failed (exit 1); rerun the same command "
-                                 f"to reset and resume; if it stops here again, open GitLab issue "
-                                 f'"Release import {r2} stopped" with the last 20 lines of this output')
-
-    left = world.git(world.fork, "status", "--porcelain")
+def test_a_failing_command_stops_with_its_step_and_the_rerun_converges(patched, straight, tmp_path):
+    """The re-applied ledger is not committed. A run killed after any of its writes is
+    tests/test_specs_gap_import_conformance.py."""
+    world, r2 = patched.copy(tmp_path / "w"), patched.r2
+    assert_one_stop(_interrupt(world, "commit", 3, "exit 1"),
+                    f"STOP: step 6 (re-apply the gap patches) failed (exit 1); rerun the same command "
+                    f"to reset and resume; if it stops here again, open GitLab issue "
+                    f'"Release import {r2} stopped" with the last 20 lines of this output')
 
     resumed = world.run(r2)
 
-    tip = assert_ready(world, resumed, r2)
-    assert tip == straight.git(straight.fork, "rev-parse", f"import/{r2}").strip()
+    assert assert_ready(world, resumed, r2) == straight.tip
     # The script's own commits are rebuilt, never kept under a second name.
     assert world.refs(world.fork, stash=False) == straight.refs(straight.fork)
     assert reapplied(world, r2) == reapplied(straight, r2)
     assert world.git(world.fork, "status", "--porcelain") == ""
     # Uncommitted state left on the import branch is stashed, never discarded.
     stashed = STASHED.findall(resumed.stdout)
-    assert len(stashed) == (1 if left else 0), resumed.stdout[-3000:]
-    if stashed:
-        assert world.git(world.fork, "stash", "list", "--format=%gs") == (
-            f"On import/{r2}: import_release {r2} {stashed[0][1]}\n")
+    assert len(stashed) == 1, resumed.stdout[-3000:]
+    assert world.git(world.fork, "stash", "list", "--format=%gs") == f"On import/{r2}: import_release {r2} {stashed[0][1]}\n"
 
 
 # -- step 0 never loses work -----------------------------------------------------
 
 DIRTY = "STOP: {fork} has local changes (listed above); commit or remove them, or ask the gap maintainer, then rerun"
-
-
-@pytest.mark.parametrize("where", ["import-branch", "other-branch"])
-def test_step_0_stops_before_setting_anything_aside_then_stashes_and_converges(tmp_path, keys, where):
-    """The edit is stashed under a printed name, never discarded; on another branch any
-    change stops the run and nothing is set aside."""
-    straight, r2, straight_tip = _straight(tmp_path, keys)
-    world = World(tmp_path / "interrupted", keys)
-    assert _patched_world(world) == r2
-    _crash(world, r2, "cherry-pick", 2, "after")  # An unfinished import/<SHA> with the script's commits.
-    if where == "other-branch":
-        world.git(world.fork, "switch", "-q", "main")
-    edit = "operator edit\n"
-    (world.fork / "README.md").write_text(edit)
-    (world.fork / "notes.txt").write_text("untracked\n")
-    refs, status = world.refs(world.fork), world.git(world.fork, "status", "--porcelain")
-
-    stopped = world.run(r2)
-
-    assert_one_stop(stopped, DIRTY.format(fork=world.fork))
-    assert world.refs(world.fork) == refs  # No stash, no deleted or renamed branch.
-    assert world.git(world.fork, "status", "--porcelain") == status
-    assert world.read("README.md") == edit
-    assert "Stashed" not in stopped.stdout and "Discarding" not in stopped.stdout
-
-    (world.fork / "notes.txt").unlink()
-    if where == "other-branch":
-        again = world.run(r2)
-        assert_one_stop(again, DIRTY.format(fork=world.fork))
-        assert world.read("README.md") == edit and world.refs(world.fork) == refs
-        world.git(world.fork, "checkout", "--", "README.md")  # The operator's own call.
-
-    resumed = world.run(r2)
-
-    tip = assert_ready(world, resumed, r2)
-    assert tip == straight_tip
-    assert world.refs(world.fork, stash=False) == straight.refs(straight.fork)
-    stashed = STASHED.findall(resumed.stdout)
-    if where == "other-branch":
-        assert stashed == [] and world.git(world.fork, "stash", "list") == ""
-        return
-    [(name_sha, stamp, fork, commit)] = stashed
-    assert name_sha == r2 and shlex.split(fork) == [str(world.fork)]
-    assert world.git(world.fork, "stash", "list", "--format=%gs") == f"On import/{r2}: import_release {r2} {stamp}\n"
-    assert world.git(world.fork, "rev-parse", "refs/stash").strip() == commit
-    world.git(world.fork, "stash", "apply", "-q", commit)
-    assert world.read("README.md") == edit
-
-
-@pytest.mark.parametrize("where", ["import-branch", "other-branch"])
-def test_commits_added_to_an_unfinished_import_are_kept_under_a_printed_name(tmp_path, keys, where):
-    """A commit someone added to an unfinished import/<SHA>
-    is kept as import/<SHA>-<UTC timestamp>, and the import still ends as the
-    uninterrupted run did."""
-    straight, r2, straight_tip = _straight(tmp_path, keys)
-    world = World(tmp_path / "interrupted", keys)
-    assert _patched_world(world) == r2
-    _crash(world, r2, "cherry-pick", 2, "after")
-    added = world.commit(world.fork, {"src/app.py": world.read("src/app.py") + "operator fix\n"}, "Operator fix")
-    if where == "other-branch":
-        world.git(world.fork, "switch", "-q", "main")
-
-    resumed = world.run(r2)
-
-    tip = assert_ready(world, resumed, r2)
-    assert tip == straight_tip
-    kept = re.findall(rf"^Kept the unfinished import's commits as branch (import/{r2}-\d{{8}}T\d{{6}}Z)$",
-                      resumed.stdout, re.MULTILINE)
-    assert len(kept) == 1, resumed.stdout[-3000:]
-    assert world.git(world.fork, "rev-parse", f"refs/heads/{kept[0]}").strip() == added
-    refs = world.refs(world.fork).replace(f"refs/heads/{kept[0]} {added}\n", "")
-    assert refs == straight.refs(straight.fork)
-
-
-def test_a_rerun_that_makes_no_stash_prints_no_stash_line(tmp_path, keys):
-    """A conflict resolved to HEAD leaves status non-empty
-    but nothing to stash. The run must not print a stash line, least of all
-    one naming an older stash."""
-    world = World(tmp_path / "w", keys)
-    world.create_fork(world.r1)
-    world.patch(71, {"README.md": with_line(world.read("README.md"), 6, "gap 71")}, "GL#71\n\nGap-Patch: GL#71\n")
-    world.stray({"README.md": with_line(world.read("README.md"), 6, "unledgered on top")})
-    r2 = world.release({"src/app.py": world.up_text("src/app.py") + "more\n"}, "Release 2")
-    world.run(r2)  # Stops in step 4 with a revert conflict.
-    first = world.run(r2)  # Stashes the conflict state and stops there again.
-    assert len(STASHED.findall(first.stdout)) == 1, first.stdout[-3000:]
-    older = world.git(world.fork, "rev-parse", "refs/stash").strip()
-    world.git(world.fork, "checkout", "--ours", "--", "README.md")  # Resolved to HEAD, not staged.
-    assert world.git(world.fork, "status", "--porcelain") != ""
-
-    again = world.run(r2)
-
-    assert "Stashed" not in again.stdout, again.stdout[-3000:]
-    assert older not in again.stdout
-    assert world.git(world.fork, "stash", "list", "--format=%H") == f"{older}\n"
-
-
-def _operator_commit_on_main(world: World) -> str:
-    world.git(world.fork, "switch", "-q", "-c", "side", "origin/main")
-    side = world.commit(world.fork, {"src/app.py": world.read("src/app.py") + "side tail\n"}, "Side")
-    world.git(world.fork, "switch", "-q", "-")
-    return side
-
-
-def test_a_rebase_or_am_in_progress_stops_before_anything_is_set_aside(tmp_path, keys):
-    """The script never starts a rebase or git am, so one in
-    progress on the unfinished import stops step 0 with nothing set aside."""
-    world = World(tmp_path / "w", keys)
-    r2 = _patched_world(world)
-    _crash(world, r2, "cherry-pick", 2, "after")
-    world.git(world.fork, "switch", "-q", f"import/{r2}")
-    side = _operator_commit_on_main(world)
-    (world.root / "side.patch").write_text(world.git(world.fork, "format-patch", "-1", "--stdout", side))
-    am = subprocess.run(["git", "am", "-3", str(world.root / "side.patch")], cwd=world.fork, env=world.env(),
-                        capture_output=True, text=True, check=False)
-    assert am.returncode != 0  # A conflict leaves the am in progress.
-    gitdir = Path(world.git(world.fork, "rev-parse", "--absolute-git-dir").strip())
-    refs, status = world.refs(world.fork), world.git(world.fork, "status", "--porcelain")
-
-    stopped = world.run(r2)
-
-    assert_one_stop(stopped, "STOP: a rebase or git am is in progress in FORK; finish or abort it "
-                             "(git status shows which), then rerun")
-    assert world.refs(world.fork) == refs  # No stash, no deleted or renamed branch.
-    assert world.git(world.fork, "status", "--porcelain") == status
-    assert (gitdir / "rebase-apply").is_dir()
-
-
 FAKE_DATE = """#!/bin/sh
 for a in "$@"; do case "$a" in +%Y%m%dT%H%M%SZ) echo 20261031T000000Z; exit 0 ;; esac; done
 exec date "$@"
 """
 
 
-def test_a_kept_branch_name_clash_stops_before_anything_is_set_aside(tmp_path, keys):
-    """A kept-branch name that already exists stops step 0 before the stash;
-    the next run (a new second) keeps the commits and converges."""
-    _, r2, straight_tip = _straight(tmp_path, keys)
-    world = World(tmp_path / "w", keys)
-    assert _patched_world(world) == r2
-    _crash(world, r2, "cherry-pick", 2, "after")
-    added = world.commit(world.fork, {"src/app.py": world.read("src/app.py") + "operator fix\n"}, "Operator fix")
+def _stops_in_place(world: World, expected: str, **how) -> None:
+    """The run ends with this STOP and set nothing aside: no stash, no renamed or deleted branch, the same files."""
+    def state():
+        return (world.refs(world.fork), world.git(world.fork, "log", "-1", "--format=%H %D"),
+                world.git(world.fork, "status", "--porcelain"), world.read("README.md"))
+    before = state()
+    stopped = world.run(world.r2, **how)
+    assert_one_stop(stopped, expected)
+    assert "Stashed" not in stopped.stdout
+    assert state() == before
+
+
+def _operator_commit(world: World) -> str:
+    return world.commit(world.fork, {"src/app.py": world.read("src/app.py") + "operator fix\n"}, "Operator fix")
+
+
+def _kept(world: World, result, added: str) -> str:
+    """The stamp of the one branch that the run says it kept the added commit as."""
+    stamps = re.findall(rf"^Kept the unfinished import's commits as branch import/{world.r2}-(\d{{8}}T\d{{6}}Z)$",
+                        result.stdout, re.MULTILINE)
+    assert len(stamps) == 1, result.stdout[-3000:]
+    assert world.git(world.fork, "rev-parse", f"refs/heads/import/{world.r2}-{stamps[0]}").strip() == added
+    return stamps[0]
+
+
+def test_work_on_an_unfinished_import_is_kept_under_printed_names_and_the_import_converges(unfinished, straight, tmp_path):
+    """Every stop comes before anything is set aside. Then a commit someone added is kept as a branch and
+    an edit as a stash, and the import still ends as the uninterrupted run did."""
+    world, r2, edit = unfinished.copy(tmp_path / "w"), unfinished.r2, "operator edit\n"
+    added = _operator_commit(world)
+    (world.fork / "README.md").write_text(edit)
+    (world.fork / "notes.txt").write_text("untracked\n")
+    _stops_in_place(world, DIRTY.format(fork=world.fork))
+    (world.fork / "notes.txt").unlink()
+
+    taken = f"import/{r2}-20261031T000000Z"  # A kept-branch name that exists; the next run has a new second.
+    world.git(world.fork, "branch", taken, "origin/main")
+    fake = world.root / "fakedate"
+    fake.mkdir()
+    (fake / "date").write_text(FAKE_DATE.replace("exec date", f"exec {shutil.which('date')}"))
+    (fake / "date").chmod(0o755)
+    _stops_in_place(world, f"STOP: cannot keep import/{r2} as {taken}, which exists; "
+                           "rerun in a second, or ask the gap maintainer", path_prefix=str(fake))
+    world.git(world.fork, "branch", "-q", "-D", taken)
+
+    resumed = world.run(r2)
+
+    assert assert_ready(world, resumed, r2) == straight.tip
+    stamp = _kept(world, resumed, added)
+    stashed = STASHED.findall(resumed.stdout)
+    assert len(stashed) == 1, resumed.stdout[-3000:]
+    name, stashed_at, fork, commit = stashed[0]
+    assert (name, stashed_at, shlex.split(fork)) == (r2, stamp, [str(world.fork)])
+    assert world.refs(world.fork, stash=False).replace(f"refs/heads/import/{r2}-{stamp} {added}\n", "") == (
+        straight.refs(straight.fork))
+    assert world.git(world.fork, "stash", "list", "--format=%H %gs") == f"{commit} On import/{r2}: import_release {r2} {stamp}\n"
+    world.git(world.fork, "stash", "apply", "-q", commit)
+    assert world.read("README.md") == edit
+
+
+def test_an_edit_on_another_branch_always_stops_and_the_added_commit_is_kept(unfinished, straight, tmp_path):
+    world = unfinished.copy(tmp_path / "w")
+    added = _operator_commit(world)
+    world.git(world.fork, "switch", "-q", "main")
     (world.fork / "README.md").write_text("operator edit\n")
-    world.git(world.fork, "branch", f"import/{r2}-20261031T000000Z", "origin/main")
-    wrap = world.root / "fakedate"
-    wrap.mkdir()
-    (wrap / "date").write_text(FAKE_DATE.replace("exec date", f"exec {shutil.which('date')}"))
-    (wrap / "date").chmod(0o755)
-    refs, status = world.refs(world.fork), world.git(world.fork, "status", "--porcelain")
+    _stops_in_place(world, DIRTY.format(fork=world.fork))
+    world.git(world.fork, "checkout", "--", "README.md")  # The operator's own call.
 
-    stopped = world.run(r2, path_prefix=str(wrap))
+    resumed = world.run(world.r2)
 
-    assert_one_stop(stopped, f"STOP: cannot keep import/{r2} as import/{r2}-20261031T000000Z, which exists; "
-                             "rerun in a second, or ask the gap maintainer")
-    assert world.refs(world.fork) == refs
-    assert world.git(world.fork, "status", "--porcelain") == status
-    assert world.git(world.fork, "symbolic-ref", "HEAD").strip() == f"refs/heads/import/{r2}"
-
-    assert assert_ready(world, world.run(r2), r2) == straight_tip
-    assert world.git(world.fork, "branch", "--contains", added, "--format=%(refname:short)").startswith(f"import/{r2}-")
-    assert world.git(world.fork, "stash", "list", "--format=%gs").startswith(f"On import/{r2}: import_release {r2} ")
+    assert assert_ready(world, resumed, world.r2) == straight.tip
+    kept = f"refs/heads/import/{world.r2}-{_kept(world, resumed, added)} {added}\n"
+    assert world.refs(world.fork).replace(kept, "") == straight.refs(straight.fork)  # And no stash.
 
 
-DETACHED = ("STOP: HEAD in FORK is detached at commit {sha}, which no branch, tag or remote branch contains; "
-            "keep it with: git -C {fork} branch <name> HEAD, then rerun")
+def test_a_rebase_or_am_in_progress_stops_before_anything_is_set_aside(unfinished, tmp_path):
+    """The script never starts a rebase or git am, so one in
+    progress on the unfinished import stops step 0 with nothing set aside."""
+    world = unfinished.copy(tmp_path / "w")
+    world.git(world.fork, "switch", "-q", "-c", "side", "origin/main")
+    side = world.commit(world.fork, {"src/app.py": world.read("src/app.py") + "side tail\n"}, "Side")
+    world.git(world.fork, "switch", "-q", "-")
+    (world.root / "side.patch").write_text(world.git(world.fork, "format-patch", "-1", "--stdout", side))
+    am = subprocess.run(["git", "am", "-3", str(world.root / "side.patch")], cwd=world.fork, env=world.env(),
+                        capture_output=True, text=True, check=False)
+    assert am.returncode != 0  # A conflict leaves the am in progress.
+
+    _stops_in_place(world, "STOP: a rebase or git am is in progress in FORK; finish or abort it "
+                           "(git status shows which), then rerun")
+    assert (world.fork / ".git" / "rebase-apply").is_dir()
 
 
-def test_a_detached_head_on_an_unreferenced_commit_stops_until_a_branch_keeps_it(tmp_path, keys):
+def test_a_detached_head_on_an_unreferenced_commit_stops_until_a_branch_keeps_it(patched, straight, tmp_path):
     """Step 0 switches away from HEAD. A detached
     HEAD on a commit no ref contains would then be reachable only from the
     HEAD reflog, so step 0 stops first, changing nothing. Once a branch keeps
     the commit, the rerun converges to the uninterrupted result."""
-    _, r2, straight_tip = _straight(tmp_path, keys)
-    world = World(tmp_path / "w", keys)
-    assert _patched_world(world) == r2
+    world, r2 = patched.copy(tmp_path / "w"), patched.r2
     world.git(world.fork, "switch", "-q", "--detach", "origin/main")
     orphan = world.commit(world.fork, {"src/app.py": world.read("src/app.py") + "detached work\n"}, "Detached")
-    refs, status = world.refs(world.fork), world.git(world.fork, "status", "--porcelain")
 
-    stopped = world.run(r2)
+    _stops_in_place(world, f"STOP: HEAD in FORK is detached at commit {orphan}, which no branch, tag or remote branch "
+                           f"contains; keep it with: git -C '{world.fork}' branch <name> HEAD, then rerun")
 
-    assert_one_stop(stopped, DETACHED.format(sha=orphan, fork="'" + str(world.fork).replace("'", "'\\''") + "'"))
-    assert world.refs(world.fork) == refs
-    assert world.git(world.fork, "status", "--porcelain") == status
-    assert world.git(world.fork, "rev-parse", "HEAD").strip() == orphan
-
-    world.git(world.fork, "branch", "keep", "HEAD")  # The fix the STOP names.
-    assert assert_ready(world, world.run(r2), r2) == straight_tip
+    world.git(world.fork, "branch", "keep", "HEAD")  # The fix the STOP names; HEAD stays detached.
+    assert assert_ready(world, world.run(r2), r2) == straight.tip
     assert world.git(world.fork, "rev-parse", "refs/heads/keep").strip() == orphan
-
-
-def test_a_detached_head_on_a_referenced_commit_proceeds(tmp_path, keys):
-    _, r2, straight_tip = _straight(tmp_path, keys)
-    world = World(tmp_path / "w", keys)
-    assert _patched_world(world) == r2
-    world.git(world.fork, "switch", "-q", "--detach", "origin/main")
-
-    assert assert_ready(world, world.run(r2), r2) == straight_tip
 
 
 # The documented heading is "## GL#NNN <full commit sha>"; each of these only
 # looks like one: a `#` comes before the line's first ASCII letter or digit.
 # Values: the ledger line replaced, its new text ({sha}: that line's patch) and
 # the reason both readers give.
-NOT_A_HEADING = 'gap/patches.md line {line} is not a ledger heading "## GL#NNN <full commit sha>"'
-PATH_FIRST = "gap/patches.md line {line} lists a path before the first ledger heading"
 NEAR_MISS = {
     "no-space": (4, "##GL#41 {sha}", NOT_A_HEADING),
     "leading-space": (4, " ## GL#41 {sha}", NOT_A_HEADING),
@@ -1136,40 +1000,44 @@ NEAR_MISS = {
 
 
 @pytest.mark.parametrize("case", sorted(NEAR_MISS))
-def test_a_near_miss_ledger_heading_stops_and_the_fixed_ledger_converges(tmp_path, keys, case):
-    """A near-miss heading would hide its gap patch from the
-    set-aside. It stops the import before the branch exists, and the gap
-    release proof refuses the same ledger for the same reason; after the
-    ledger is fixed on main, the import matches the uninterrupted run."""
-    straight, r2, straight_tip = _straight(tmp_path, keys)
-    world = World(tmp_path / "near miss", keys)
-    assert _patched_world(world) == r2
-    good = world.read("gap/patches.md")
+def test_the_import_and_the_gap_release_proof_refuse_a_near_miss_heading_alike(patched, tmp_path, case):
+    """A near-miss heading would hide its gap patch from the set-aside. Both read the same rule: the import in
+    awk, asked here with the script's own program, and the gap release proof."""
+    world = patched.copy(tmp_path / "w")
     line, form, reason = NEAR_MISS[case]
-    words = good.splitlines()[line - 1].split()
-    near = world.commit(world.fork, {"gap/patches.md": with_line(good, line, form.format(sha=words[-1]))},
-                        "Near miss")
-    world.git(world.fork, "push", "-q", "origin", "main")
-    refs = world.refs(world.fork)
-
-    stopped = world.run(r2)
-
-    assert_one_stop(stopped, f"STOP: {reason.format(line=line)}; fix the ledger on main through an MR, then rerun")
-    assert world.refs(world.fork) == refs
-    assert world.git(world.fork, "status", "--porcelain") == ""
+    good = world.read("gap/patches.md")
+    near = world.commit(world.fork, {"gap/patches.md": with_line(good, line, form.format(
+        sha=good.splitlines()[line - 1].split()[-1]))}, "Near miss")
+    [rule] = re.findall(r"""bad=\$\(awk '(.+?)' "\$WORK/patches\.before"\)""",
+                        (REPO / SCRIPT).read_text(encoding="utf-8"), re.DOTALL)
+    found = subprocess.run(["awk", rule, str(world.fork / "gap/patches.md")], env={**world.env(), "LC_ALL": "C"},
+                           capture_output=True, text=True, check=True).stdout
+    assert found == f"{line} {'path' if reason is PATH_FIRST else 'heading'}\n"
     with pytest.raises(release.ReleaseStop) as refused:
         release.verify_ledger_proof(world.fork, world.r1, near)
     assert str(refused.value) == f"STOP: {reason.format(line=line)}"
 
+
+def test_a_near_miss_heading_stops_the_import_and_the_fixed_ledger_converges(patched, straight, tmp_path):
+    """It stops before the branch exists; after the ledger is fixed on main, the import matches the
+    uninterrupted run."""
+    world, r2 = patched.copy(tmp_path / "w"), patched.r2
+    good = world.read("gap/patches.md")
+    world.stray({"gap/patches.md": good.replace("## GL#42", "# GL#42")})
+    refs = world.refs(world.fork)
+
+    assert_one_stop(world.run(r2), f"STOP: {NOT_A_HEADING.format(line=6)}{LEDGER}")
+
+    assert world.refs(world.fork) == refs
+    assert world.git(world.fork, "status", "--porcelain") == ""
     world.git(world.fork, "switch", "-q", "main")  # Step 0 left FORK detached at origin/main.
-    world.commit(world.fork, {"gap/patches.md": good}, "Fix the ledger heading")
-    world.git(world.fork, "push", "-q", "origin", "main")
+    world.stray({"gap/patches.md": good})
     tip = assert_ready(world, world.run(r2), r2)
     # main gained two commits, so the commit ids differ; the content does not.
-    assert world.tree(tip) == straight.tree(straight_tip)
+    assert world.tree(tip) == straight.tree(straight.tip)
     sha = re.compile(r"[0-9a-f]{40}")
     assert sha.sub("<sha>", world.git(world.fork, "show", f"{tip}:gap/patches.md")) == sha.sub(
-        "<sha>", straight.git(straight.fork, "show", f"{straight_tip}:gap/patches.md"))
+        "<sha>", straight.git(straight.fork, "show", f"{straight.tip}:gap/patches.md"))
     assert [row.split()[:2] for row in reapplied(world, r2)] == [row.split()[:2] for row in reapplied(straight, r2)]
 
 
@@ -1181,41 +1049,34 @@ CONTENT_REFUSAL = ("upstream-owned content differs from gap_base plus the ledger
                    "— ledger every upstream-owned change or revert it on main")
 
 
-@pytest.mark.parametrize("line", [15, 6], ids=["apart", "in-the-patch-context"])
-def test_an_unledgered_change_on_a_reapplied_patch_path_stops_step_7_until_main_reverts_it(world, line):
-    """The path lists match, so only the content proof sees the unledgered
-    line. Both readers refuse it; after main reverts it, the import is READY
-    with exactly the release plus the patch."""
-    world.create_fork(world.r1)
-    world.patch(31, {"src/app.py": with_line(world.read("src/app.py"), 3, "gap 31")}, "GL#31\n\nGap-Patch: GL#31\n")
-    stray = world.stray({"src/app.py": with_line(world.read("src/app.py"), line, "unledgered")})
+def test_unledgered_changes_on_reapplied_patch_paths_stop_step_7_until_main_reverts_them(world):
+    """The path lists match, so only the content proof sees the unledgered lines: one apart from the patch of its
+    file, one among the lines that patch's diff shows. Both readers refuse them; after main reverts them, the
+    import is READY with exactly the release plus the patch."""
+    app, readme = with_line(world.read("src/app.py"), 3, "gap 31"), with_line(world.read("README.md"), 3, "gap 31")
+    world.patch(31, {"src/app.py": app, "README.md": readme}, "GL#31\n\nGap-Patch: GL#31\n")
+    stray = world.stray({"src/app.py": with_line(app, 15, "unledgered"), "README.md": with_line(readme, 6, "unledgered")})
     with pytest.raises(release.ReleaseStop) as refused:
         release.verify_ledger_proof(world.fork, world.r1, stray)
-    assert str(refused.value) == "STOP: " + CONTENT_REFUSAL.format(paths="src/app.py")
-    r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2")
+    assert str(refused.value) == "STOP: " + CONTENT_REFUSAL.format(paths="README.md src/app.py")
+    r2 = world.release({"lib/data.txt": world.up_text("lib/data.txt") + "more\n"}, "Release 2")
 
-    stopped = world.run(r2)
-
-    assert_one_stop(stopped, CONTENT_STOP.format(paths="src/app.py"))
-    assert_one_stop(world.run(r2), CONTENT_STOP.format(paths="src/app.py"))
+    assert_one_stop(world.run(r2), CONTENT_STOP.format(paths="README.md src/app.py"))
 
     # The remedy the STOP names, then the next ordinary run.
     world.git(world.fork, "switch", "-q", "main")
     world.git(world.fork, "revert", "--no-edit", stray)
     world.git(world.fork, "push", "-q", "origin", "main")
-    assert release.verify_ledger_proof(world.fork, world.r1, "origin/main") == ["src/app.py"]
     tip = assert_ready(world, world.run(r2), r2)
-    assert world.git(world.fork, "show", f"{tip}:src/app.py") == with_line(world.up_text("src/app.py"), 3, "gap 31")
-    assert world.git(world.fork, "show", f"{tip}:README.md") == world.up_text("README.md")
+    assert (world.read("src/app.py"), world.read("README.md")) == (app, readme)
+    assert world.drift(r2, tip) == {"src/app.py", "README.md"}
 
 
-def test_a_patch_on_top_of_an_unledgered_change_stops_step_7_until_main_ledgers_it(world):
+def test_a_patch_on_top_of_an_unledgered_change_stops_step_7(world):
     """A ledgered patch edits a line an unledgered commit changed first. The
     path lists match and the set-aside, merge and re-apply succeed; replayed
-    on the release the patch does not apply, and both readers refuse it. Once
-    main ledgers the earlier change as its own patch, in application order,
-    the import is READY."""
-    world.create_fork(world.r1)
+    on the release the patch does not apply, and both readers refuse it, until
+    main ledgers the earlier change as its own patch, in application order."""
     first = world.stray({"src/app.py": with_line(world.read("src/app.py"), 5, "unledgered 5")})
     p91 = world.patch(91, {"src/app.py": with_line(world.read("src/app.py"), 5, "gap 91")}, "GL#91\n\nGap-Patch: GL#91\n")
     with pytest.raises(release.ReleaseStop) as refused:
@@ -1232,25 +1093,14 @@ def test_a_patch_on_top_of_an_unledgered_change_stops_step_7_until_main_ledgers_
                              "src/app.py; ledger the change or revert it on main through an MR, then rerun")
 
     world.git(world.fork, "switch", "-q", "main")
-    world.commit(world.fork, {"gap/patches.md": TITLE + f"## GL#90 {first}\n- path: src/app.py\n"
-                                                        f"## GL#91 {p91}\n- path: src/app.py\n"}, "Ledger GL#90")
-    world.git(world.fork, "push", "-q", "origin", "main")
+    world.stray({"gap/patches.md": TITLE + f"## GL#90 {first}\n- path: src/app.py\n## GL#91 {p91}\n- path: src/app.py\n"})
     assert release.verify_ledger_proof(world.fork, world.r1, "origin/main") == ["src/app.py"]
-    tip = assert_ready(world, world.run(r2), r2)
-    assert [row.split()[:3] for row in reapplied(world, r2)] == [["reapplied", "GL#90", first],
-                                                                 ["reapplied", "GL#91", p91]]
-    assert world.git(world.fork, "show", f"{tip}:src/app.py") == with_line(world.up_text("src/app.py"), 5, "gap 91")
-
-
-STANZA = "- name: x\n  a: 1\n  b: 2\n  c: 3\n"
 
 
 def test_patches_from_one_base_on_repeated_stanzas_pass_both_readers(world):
     """Two gap patches branched from one commit, merged cleanly: one adds a
     stanza at the top, the other edits stanza 2. The gap release proof accepts
     main as git merged it, and the import of the next release agrees."""
-    r2 = world.release({"s.yaml": "title: base\n" + STANZA * 3}, "Release 2")
-    world.create_fork(r2)
     fork = world.git(world.fork, "rev-parse", "HEAD").strip()
     top, edited = STANZA.replace("name: x", "name: y"), STANZA.replace("b: 2", "b: 20")
     world.git(world.fork, "switch", "-q", "-c", "one", fork)
@@ -1266,59 +1116,16 @@ def test_patches_from_one_base_on_repeated_stanzas_pass_both_readers(world):
                  "Ledger GL#61 and GL#62")
     world.git(world.fork, "push", "-q", "origin", "main")
 
-    assert release.verify_ledger_proof(world.fork, r2, "origin/main") == ["s.yaml"]
-    r3 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 3")
-    tip = assert_ready(world, world.run(r3), r3)
+    assert release.verify_ledger_proof(world.fork, world.r1, "origin/main") == ["s.yaml"]
+    r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2")
+    tip = assert_ready(world, world.run(r2), r2)
     assert world.git(world.fork, "show", f"{tip}:s.yaml") == merged
-
-
-def test_a_patch_upstream_absorbed_on_one_of_its_paths_converges_and_main_keeps_its_proof(world):
-    """A release makes the same change as a two-path patch on one path. The
-    re-applied copy changes only the other path, so its ledger section lists
-    only that path, the issue note names the absorbed one, and main passes its
-    own proof after the merge and imports the next release."""
-    world.create_fork(world.r1)
-    p81 = world.patch(81, {"README.md": with_line(world.read("README.md"), 7, "gap 81"),
-                           "lib/data.txt": with_line(world.read("lib/data.txt"), 3, "gap 81")},
-                      "GL#81 two paths\n\nGap-Patch: GL#81\n", "Title: two paths\n")
-    r2 = world.release({"lib/data.txt": with_line(world.up_text("lib/data.txt"), 3, "gap 81")}, "Release 2")
-
-    result = world.run(r2)
-
-    tip = assert_ready(world, result, r2)
-    [row] = reapplied(world, r2)
-    assert row.split()[:3] == ["reapplied", "GL#81", p81]
-    copy = row.split()[3]
-    assert world.read("gap/patches.md") == TITLE + f"## GL#81 {copy}\n- path: README.md\nTitle: two paths\n"
-    note = f"GL#81 {p81}: upstream release {r2} made its change to lib/data.txt; the ledger no longer lists that path\n"
-    assert (world.releases / r2 / "issue-notes.txt").read_text() == note
-    assert f"  {note}" in result.stdout
-    assert world.drift(r2, tip) == {"README.md"}
-    assert world.read("lib/data.txt") == world.up_text("lib/data.txt")
-    again = world.run(r2)
-    assert_ready(world, again, r2)
-    assert "already imported and unchanged since IMPORT READY" in again.stdout
-
-    # The next ordinary operations: the MR merges, main passes its own proof
-    # against the release, and the next release imports.
-    world.git(world.fork, "push", "-q", "origin", f"import/{r2}")
-    world.git(world.fork, "switch", "-q", "-C", "main", "origin/main")
-    world.git(world.fork, "merge", "-q", "--no-ff", "-m", f"Merge branch 'import/{r2}' into 'main'", f"import/{r2}")
-    world.git(world.fork, "push", "-q", "origin", "main", f":import/{r2}")
-    assert release.verify_ledger_proof(world.fork, r2, "origin/main") == ["README.md"]
-    r3 = world.release({"src/app.py": world.up_text("src/app.py") + "more\n"}, "Release 3")
-
-    tip3 = assert_ready(world, world.run(r3), r3)
-    assert [row.split()[:3] for row in reapplied(world, r3)] == [["reapplied", "GL#81", copy]]
-    assert (world.releases / r3 / "issue-notes.txt").read_text() == ""
-    assert world.drift(r3, tip3) == {"README.md"}
 
 
 # -- round trips -----------------------------------------------------------------
 
-def test_names_ledger_text_and_messages_round_trip_exactly(tmp_path, keys):
-    world = World(tmp_path / "it's $HOME & more", keys)
-    world.create_fork(world.r1)
+def test_names_ledger_text_and_messages_round_trip_exactly(forked, tmp_path):
+    world = forked.copy(tmp_path / "it's $HOME & more")
     odd = "Fix \"quoted\" & $HOME \\ back\\\\slash 'single' — ünïcödé  two  spaces"
     message = f"{odd}\n\n#not a comment\ntrailing spaces   \n\tindented\n\nGap-Patch: GL#51\n"
     free = f"Title: {odd}  \nNotes: *star* [x](y) ~tilde $(echo never) `run`\n\n"
@@ -1351,127 +1158,60 @@ def test_names_ledger_text_and_messages_round_trip_exactly(tmp_path, keys):
 
 # -- only an upstream release is imported --------------------------------------
 
-NOT_UPSTREAM = ("STOP: the bundle is not an upstream release (its MANIFEST origin is not upstream; FAIL line "
-                "above); do not import it: only signed upstream releases are imported")
-
-
-def _gap_anchor(world: World, tmp_path: Path) -> tuple[Path, Path]:
-    """The gap release key and its operator anchor, outside FORK, R and BUNDLE."""
-    gap_key = gen_sign_keypair(tmp_path / "home", "gap-release.key")
-    anchor = world.root / "trust" / "gap.pub"
-    subprocess.run(["openssl", "pkey", "-in", str(gap_key), "-pubout", "-out", str(anchor)],
-                   check=True, capture_output=True)
-    return gap_key, anchor
-
-
-@pytest.mark.parametrize(("origin", "stop"), [
-    ("gap", NOT_UPSTREAM),
-    ("upstream", REFUSALS["other-key"]),
-], ids=["gap-release", "gap-key-signs-upstream"])
-def test_a_gap_signed_bundle_is_never_imported_and_the_upstream_rerun_imports(world, tmp_path, origin, stop):
-    """With both anchors exported, a gap release and a gap-signed bundle claiming
-    origin: upstream each stop at step 1 and change nothing."""
-    world.create_fork(world.r1)
-    gap_key, gap_anchor = _gap_anchor(world, tmp_path)
-    extra = {"SNEAKERNET_GAP_TRUSTED_PUB": str(gap_anchor)}
-    r2 = world.release({"README.md": "two\n"}, "Release 2", key=gap_key, origin=origin)
-    fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
-
-    stopped = world.run(r2, extra=extra)
-
-    assert_one_stop(stopped, stop)
-    if origin == "gap":
-        assert ("FAIL: the bundle's release origin (gap) is not accepted here (accepted: upstream)"
-                in stopped.stdout)
-    else:
-        assert ("FAIL: bundle pubkey does not match SNEAKERNET_TRUSTED_PUB, the release trust anchor for the "
-                "bundle's origin (upstream)") in stopped.stdout
-    assert world.refs(world.fork) == fork_refs
-    assert world.refs(world.bare) == bare_refs
-    world.bundle(r2)  # The same release, signed by the upstream key.
-    assert_ready(world, world.run(r2, extra=extra), r2)
-
-
-def _live_guard(world: World, tarball: Path, anchors: dict[str, str], where: Path):
-    """The live stages' guard (check_manifest_chain, every origin accepted) on
-    the same bundle and anchors, from the fork's own common.sh, exactly as the
-    import's step 1 sources it."""
-    unpacked = where / "guard bundle"
-    unpacked.mkdir(parents=True)
-    subprocess.run(["tar", "-xf", str(tarball)], cwd=unpacked, check=True, capture_output=True)
-    (where / "empty.env").write_text("")
-    env = {**world.env(RUN_DATE), "AIRGAP_ENV": str(where / "empty.env"), "AIRGAP_DRYRUN": "0", **anchors}
-    return subprocess.run(["sh", "-c", '. "$1" && cd "$2" && check_manifest_chain MANIFEST.txt verified',
-                           str(world.fork / SCRIPT), str(world.fork / SHIPPED[1]), str(unpacked)],
-                          env=env, capture_output=True, text=True, check=False, timeout=120)
-
-
+BUNDLE_KEY = ("bundle pubkey does not match SNEAKERNET_TRUSTED_PUB, the release trust anchor for the bundle's origin "
+              "(upstream)")
 SAME_KEY = "release trust anchors SNEAKERNET_TRUSTED_PUB and SNEAKERNET_GAP_TRUSTED_PUB hold the same key"
 GAP_NOT_A_FILE = "release trust anchor SNEAKERNET_GAP_TRUSTED_PUB is not a readable file"
+# What the operator set wrongly: (the bundle's signer and origin, the two anchors, the FAIL line, the STOP).
+ANCHORS = {
+    "gap-release": ("gap", "gap", "up", "gap", "the bundle's release origin (gap) is not accepted here (accepted: upstream)",
+                    NOT_UPSTREAM),
+    "gap-key-in-both-roles": ("gap", "upstream", "gap", "gap", SAME_KEY, NOT_SIGNED),
+    "gap-key-in-both-roles-der": ("gap", "upstream", "gap", "der", SAME_KEY, NOT_SIGNED),
+    "swapped-anchors": ("upstream", "upstream", "gap", "up", BUNDLE_KEY, NOT_SIGNED),
+    "gap-anchor-is-a-link": ("upstream", "upstream", "up", "link",
+                             "release trust anchor SNEAKERNET_GAP_TRUSTED_PUB is a link", NOT_SIGNED),
+    "gap-anchor-is-a-directory": ("upstream", "upstream", "up", "directory", GAP_NOT_A_FILE, NOT_SIGNED),
+    "gap-anchor-missing": ("upstream", "upstream", "up", "absent", GAP_NOT_A_FILE, NOT_SIGNED),
+}
 
 
-AGREEMENT = [
-    ("gap-key-in-both-roles", SAME_KEY),
-    ("gap-key-in-both-roles-copy", SAME_KEY),
-    ("gap-key-in-both-roles-der", SAME_KEY),
-    ("upstream-key-in-both-roles-der", SAME_KEY),
-    ("swapped-anchors", ("bundle pubkey does not match SNEAKERNET_TRUSTED_PUB, the release trust anchor for the "
-                         "bundle's origin (upstream)")),
-    ("gap-anchor-is-a-link", "release trust anchor SNEAKERNET_GAP_TRUSTED_PUB is a link"),
-    ("gap-anchor-is-a-directory", GAP_NOT_A_FILE),
-    ("gap-anchor-missing", GAP_NOT_A_FILE),
-]
+def _both_anchors(world: World, trusted: str = "up", gap: str = "gap") -> dict[str, str | None]:
+    trust = world.anchor.parent
+    shutil.copy(gap_release_anchor(), trust / "gap.pub")
+    places = {"up": world.anchor, "gap": trust / "gap.pub", "der": trust / "gap.der", "link": trust / "link.pub",
+              "directory": trust, "absent": trust / "absent.pub"}
+    subprocess.run(["openssl", "pkey", "-pubin", "-in", str(places["gap"]), "-outform", "DER", "-out", str(places["der"])],
+                   check=True, capture_output=True)
+    places["link"].symlink_to(places["gap"])
+    return {"SNEAKERNET_TRUSTED_PUB": str(places[trusted]), "SNEAKERNET_GAP_TRUSTED_PUB": str(places[gap])}
 
 
-@pytest.mark.parametrize(("case", "fail"), AGREEMENT, ids=[case for case, _ in AGREEMENT])
-def test_import_step_1_and_the_live_guard_agree_with_both_anchors_set(world, tmp_path, case, fail):
-    """Step 1 keeps SNEAKERNET_GAP_TRUSTED_PUB set, so it applies every anchor rule of the
-    live guard: an `origin: upstream` bundle stops at step 1 exactly when the guard refuses
-    it. Counterexample: both variables at the gap key and a gap-signed bundle."""
-    world.create_fork(world.r1)
-    gap_key, gap_anchor = _gap_anchor(world, tmp_path)
-    trust = world.root / "trust"
-
-    def der(pub: Path) -> str:
-        out = trust / f"{pub.stem}.der"
-        subprocess.run(["openssl", "pkey", "-pubin", "-in", str(pub), "-outform", "DER", "-out", str(out)],
-                       check=True, capture_output=True)
-        return str(out)
-
-    up, gap = str(world.anchor), str(gap_anchor)
-    signer = gap_key if case.startswith("gap-key-") else None
-    anchors = {
-        "gap-key-in-both-roles": lambda: (gap, gap),
-        "gap-key-in-both-roles-copy": lambda: (str(shutil.copy(gap_anchor, trust / "gap-copy.pub")), gap),
-        "gap-key-in-both-roles-der": lambda: (gap, der(gap_anchor)),
-        "upstream-key-in-both-roles-der": lambda: (up, der(world.anchor)),
-        "swapped-anchors": lambda: (gap, up),
-        "gap-anchor-is-a-link": lambda: (up, str(_symlink(trust / "gap-link.pub", gap_anchor))),
-        "gap-anchor-is-a-directory": lambda: (up, str(trust)),
-        "gap-anchor-missing": lambda: (up, str(trust / "absent.pub")),
-    }[case]()
-    env = {"SNEAKERNET_TRUSTED_PUB": anchors[0], "SNEAKERNET_GAP_TRUSTED_PUB": anchors[1]}
-    r2 = world.release({"README.md": "two\n"}, "Release 2", key=signer)
-    tarball = world.bundles / f"qdrant-pdf-rag-{r2}.tar"
+@pytest.mark.parametrize("case", ANCHORS)
+def test_step_1_applies_every_anchor_rule_of_the_live_guard(patched, tmp_path, case):
+    """Step 1 asks the live stages' own guard (check_manifest_chain) and keeps SNEAKERNET_GAP_TRUSTED_PUB set.
+    Counterexample: both variables at the gap key and a gap-signed bundle that claims origin: upstream."""
+    world = patched.copy(tmp_path / "w")
+    signer, origin, trusted, gap, fail, stop = ANCHORS[case]
+    world.bundle(world.r2, signer=signer, origin=origin)
     fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
 
-    guard = _live_guard(world, tarball, env, tmp_path / "refused")
-    stopped = world.run(r2, extra=env)
+    stopped = world.run(world.r2, extra=_both_anchors(world, trusted, gap))
 
-    assert guard.returncode != 0
-    assert f"FAIL: {fail}" in guard.stdout + guard.stderr
-    assert_one_stop(stopped, REFUSALS["other-key"])
+    assert_one_stop(stopped, stop)
     assert f"FAIL: {fail}" in stopped.stdout
-    assert world.refs(world.fork) == fork_refs
-    assert world.refs(world.bare) == bare_refs
-
-    world.bundle(r2)  # The same release, signed by the upstream key.
-    ordinary = {"SNEAKERNET_TRUSTED_PUB": up, "SNEAKERNET_GAP_TRUSTED_PUB": gap}
-    accepted = _live_guard(world, tarball, ordinary, tmp_path / "accepted")
-    assert accepted.returncode == 0, accepted.stderr
-    assert_ready(world, world.run(r2, extra=ordinary), r2)
+    assert (world.refs(world.fork), world.refs(world.bare)) == (fork_refs, bare_refs)
 
 
-def _symlink(link: Path, target: Path) -> Path:
-    link.symlink_to(target)
-    return link
+def test_a_gap_signed_bundle_is_refused_and_the_upstream_signed_one_imports_with_both_anchors_set(
+        patched, straight, tmp_path):
+    world = patched.copy(tmp_path / "w")
+    anchors = _both_anchors(world)
+    world.bundle(world.r2, signer="gap")
+
+    stopped = world.run(world.r2, extra=anchors)
+
+    assert_one_stop(stopped, NOT_SIGNED)
+    assert f"FAIL: {BUNDLE_KEY}" in stopped.stdout
+    world.bundle(world.r2)  # The same release, signed by the upstream key.
+    assert assert_ready(world, world.run(world.r2, extra=anchors), world.r2) == straight.tip

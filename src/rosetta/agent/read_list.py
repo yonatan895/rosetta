@@ -10,7 +10,8 @@ import json
 import time
 from collections.abc import Callable, Iterator
 
-from rosetta.agent.answer_tools import SOURCE_TOOLS, Observation
+from rosetta.agent.answer_tools import SOURCE_TOOLS
+from rosetta.agent.tools import Observation
 
 
 class ReadList:

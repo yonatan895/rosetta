@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from rosetta.eval import datasets as _datasets
 from rosetta.eval.datasets import (
     DEV,
     HOLDOUT_FILENAME,
@@ -36,9 +35,6 @@ if TYPE_CHECKING:
     from rosetta.ports import QdrantReader
 
 log = logging.getLogger(__name__)
-
-# The content identity of a candidate row lives with the readers that refuse it.
-is_candidate_record = _datasets.is_candidate_record
 
 # Classes a single passage can carry. comparative needs several documents,
 # negative is an abstain class, doc_number and version ask about the document
@@ -780,7 +776,7 @@ def main(
         refuse_output(manifest_path(args.out))
         collection = args.collection
         if client is None or model is None or collection is None:
-            from rosetta.config import load_settings, qdrant_pool_limits
+            from rosetta.config import load_settings
 
             settings = load_settings()
             collection = collection or settings.qdrant_collection
@@ -789,14 +785,9 @@ def main(
         except DatasetError:
             raise Refused("venue") from None
         if client is None:
-            from qdrant_client import QdrantClient
+            from rosetta.qdrant_clients import new_qdrant_client
 
-            client = QdrantClient(
-                url=settings.qdrant_url,
-                api_key=settings.qdrant_api_key,
-                timeout=settings.qdrant_timeout_s,
-                limits=qdrant_pool_limits(settings.qdrant_url),
-            )
+            client = new_qdrant_client(settings)
         if model is None:
             from rosetta.agent.answer import HttpxLLMClient
 

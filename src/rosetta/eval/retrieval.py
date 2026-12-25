@@ -49,16 +49,6 @@ def overlap_band(lexical_overlap: float | None) -> str | None:
     return "high"
 
 
-def is_chunk_hit(hit_chunk_id: str, entry: GoldenEntry) -> bool:
-    """Exact source-chunk match: ``gold_chunk_ids[0]``."""
-    return bool(entry.gold_chunk_ids) and hit_chunk_id == entry.gold_chunk_ids[0]
-
-
-def is_section_chunk_hit(hit_chunk_id: str, entry: GoldenEntry) -> bool:
-    """Section-level chunk match: source chunk or any recorded section sibling."""
-    return bool(entry.gold_chunk_ids) and hit_chunk_id in set(entry.gold_chunk_ids)
-
-
 def score_passage_hits(
     hits: Sequence[Any],
     entry: GoldenEntry,
@@ -825,18 +815,12 @@ def serving_generation(client, settings):
 
 def evaluate(golden: list[GoldenEntry], settings) -> dict:
     import httpx2
-    from qdrant_client import QdrantClient
 
-    from rosetta.config import qdrant_pool_limits
     from rosetta.ingest.embed import build_embedder
+    from rosetta.qdrant_clients import new_qdrant_client
     from rosetta.retrieve.query import search as retrieve_search
 
-    client = QdrantClient(
-        url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key,
-        timeout=settings.qdrant_timeout_s,
-        limits=qdrant_pool_limits(settings.qdrant_url),
-    )
+    client = new_qdrant_client(settings)
     embedder = build_embedder(settings)
     # A servable generation is measured through its validated physical name, as serving
     # binds; any other outcome yields trend numbers a gate or baseline never accepts.

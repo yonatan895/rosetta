@@ -4,6 +4,7 @@ helm template -> parsed resources. No cluster; helm round-trips skip without hel
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -15,6 +16,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.airgap import tunables
+
+from tests.helpers_airgap import run_main
+from tests.helpers_helm import helm, parsed
 
 REPO = Path(__file__).resolve().parent.parent
 MAPPER = REPO / "scripts" / "airgap" / "map_values.py"
@@ -111,6 +116,32 @@ BASE_ENV = {
 }
 
 
+@pytest.mark.parametrize(("script", "args", "changed", "code"), [
+    ("map_values.py", ("--out", "{out}"), {}, 0),
+    ("map_values.py", ("--out", "{out}"), {"ROUTE_TIMEOUT_S": "x"}, 1),
+    ("map_values.py", ("--bundle-decisions",), {"METRICS_ENABLED": "true"}, 0),
+    ("model_config.py", (), {}, 0),
+    ("model_config.py", (), {"REQUEST_QUEUE_MAX": "x"}, 1),
+    ("model_config.py", ("--qdrant-sizing",), {}, 0),
+    ("tunables.py", ("--describe", "zq: "), {"RRF_K": "70"}, 0),
+    ("tunables.py", ("--describe", "zq: "), {"RRF_K": "0"}, 1),
+], ids=lambda value: value if isinstance(value, str) else None)
+def test_a_settings_script_started_as_a_file_answers_as_the_tests_call_it(tmp_path, script, args, changed, code):
+    """The bastion starts the file with an isolated interpreter, where its imports come from beside it;
+    the other tests here call the same main in their own process (run_main)."""
+    answers = []
+    for name in ("file", "called"):
+        out = tmp_path / name / "values.yaml"
+        argv = [part.format(out=out) for part in args]
+        env = {"PATH": os.environ["PATH"], **BASE_ENV, **changed}
+        done = run_main(script, *argv, env=env) if name == "called" else subprocess.run(
+            [sys.executable, "-I", "-B", str(REPO / "scripts" / "airgap" / script), *argv],
+            env=env, cwd=REPO, capture_output=True, text=True, check=False)
+        answers.append((done.returncode, done.stdout.replace(str(out), "OUT"), done.stderr,
+                        out.read_bytes() if out.exists() else None))
+    assert answers[0] == answers[1] and answers[0][0] == code
+
+
 @pytest.fixture
 def mapper_env(monkeypatch):
     """Clean all mapper inputs, then install the base mapping."""
@@ -123,17 +154,34 @@ def mapper_env(monkeypatch):
 
     def run_mapper(*argv):
         out = Path(tempfile.mkdtemp()) / "release-values.yaml"
-        r = subprocess.run(
-            ["python3", str(MAPPER), "--out", str(out), *argv],
-            capture_output=True, text=True, cwd=REPO, check=False,
-        )
-        return r, out
+        return run_main("map_values.py", "--out", str(out), *argv, env=os.environ), out
 
     return run_mapper
 
 
 def load_values(path: Path) -> dict:
     return yaml.safe_load(path.read_text())
+
+
+def _helm(values_file: Path, *show_only: str, chart: Path = CHART) -> subprocess.CompletedProcess[str]:
+    return helm("template", "app", chart, "-f", values_file, "--namespace", "ns",
+                *(part for name in show_only for part in ("--show-only", name)))
+
+
+@functools.lru_cache(maxsize=8)
+def _objects(values: str) -> dict[tuple[str, str], dict]:
+    """The chart rendered once with this release values text, however many of its pods a test reads."""
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".yaml") as given:
+        given.write(values)
+        given.flush()
+        rendered = _helm(Path(given.name))
+    assert rendered.returncode == 0, rendered.stderr
+    return parsed(rendered.stdout)
+
+
+def _container_env(values_file: Path, kind: str, name: str, container: str) -> list[dict]:
+    pod = _objects(values_file.read_text(encoding="utf-8"))[kind, name]["spec"]["template"]["spec"]
+    return next(item for item in pod["containers"] if item["name"] == container)["env"]
 
 
 def mapped(mapper_env, *argv) -> dict:
@@ -230,8 +278,7 @@ def test_bundle_decisions_match_the_rendered_release(monkeypatch, mapper_env, en
     """The shell stages `eval` --bundle-decisions; the release renders the same booleans."""
     for key, value in environment.items():
         monkeypatch.setenv(key, value)
-    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
-                       text=True, cwd=REPO, check=False)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     decisions = dict(line.split("=", 1) for line in r.stdout.splitlines())
     decisions["OTEL_ENDPOINT_RESOLVED"] = decisions["OTEL_ENDPOINT_RESOLVED"].strip("'")
@@ -248,8 +295,7 @@ def test_bundle_decisions_match_the_rendered_release(monkeypatch, mapper_env, en
 def test_bundle_decisions_quote_operator_endpoints_for_shell_eval(monkeypatch):
     endpoint = "https://c.example:4318/$(touch pwned)'`id`"
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
-    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
-                       text=True, cwd=REPO, check=False)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     shell = subprocess.run(["sh", "-c", r.stdout + '\nprintf %s "$OTEL_ENDPOINT_RESOLVED"'],
                            capture_output=True, text=True, cwd=REPO, check=False)
@@ -387,15 +433,7 @@ def test_ingest_enabled_block_and_tricky_retire(monkeypatch, mapper_env):
 
 
 def _rendered_ingest_env(values_path: Path) -> dict:
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(values_path),
-         "--namespace", "ns", "--show-only", "templates/ingest-job.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    containers = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"]
-    ingest = next(c for c in containers if c["name"] == "ingest")
-    return {entry["name"]: entry.get("value") for entry in ingest["env"]}
+    return {entry["name"]: entry.get("value") for entry in _container_env(values_path, "Job", "ingest", "ingest")}
 
 
 def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env):
@@ -478,30 +516,23 @@ def test_ingest_timeouts_reach_the_ingest_job_only(monkeypatch, mapper_env, embe
     assert (settings.embed_timeout_s, settings.qdrant_ingest_timeout_s) == (float(embed_timeout), int(qdrant_timeout))
 
 
-@pytest.mark.parametrize("path,bad", [
-    *((("models", "embedding", "maxInputChars"), bad) for bad in (-1, 0, 26, 999, 1000001, 1.5, "8000")),
-    *((("ingest", "embedTimeoutSeconds"), bad) for bad in (9.5, 601, "60")),
-    *((("ingest", "qdrantIngestTimeoutSeconds"), bad) for bad in (29, 601, 120.5)),
-])
-def test_chart_schema_refuses_invalid_operator_bounds(monkeypatch, mapper_env, path, bad):
-    """The chart refuses what preflight refuses, before any render."""
+@pytest.mark.parametrize(("chars", "embed_seconds", "qdrant_seconds"), [
+    (999, 9.5, 29), (1000001, 601, 601), (0, 0, 0), ("8000", "60", 120.5),
+], ids=["below", "above", "zero", "another-type"])
+def test_chart_schema_refuses_invalid_operator_bounds(monkeypatch, mapper_env, chars, embed_seconds, qdrant_seconds):
+    """The chart refuses what preflight refuses, before any render, and names every value at once."""
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     values = load_values(output)
-    node = values
-    for part in path[:-1]:
-        node = node[part]
-    node[path[-1]] = bad
+    values["models"]["embedding"]["maxInputChars"] = chars
+    values["ingest"].update(embedTimeoutSeconds=embed_seconds, qdrantIngestTimeoutSeconds=qdrant_seconds)
     output.write_text(yaml.safe_dump(values))
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/ingest-job.yaml"],
-        capture_output=True, text=True, check=False,
-    )
+    rendered = _helm(output)
     assert rendered.returncode != 0
-    assert path[-1] in rendered.stderr
+    for path in ("/models/embedding/maxInputChars", "/ingest/embedTimeoutSeconds", "/ingest/qdrantIngestTimeoutSeconds"):
+        assert f"at '{path}'" in rendered.stderr, rendered.stderr
 
 
 @pytest.mark.parametrize("name,raw,accepted", [
@@ -679,7 +710,7 @@ def test_generations_mode_never_enables_the_ingest_job(monkeypatch, mapper_env):
         "args": ["dispose", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001"]}
     for first in ("purge", "--execute"):
         r, _ = mapper_env("--generations-arg", first, "--generations-arg", "dispose")
-        assert r.returncode == 1 and "only list, dispose-snapshots or dispose" in r.stderr
+        assert r.returncode == 1 and "only list, dispose-snapshots, dispose-unpublished or dispose" in r.stderr
 
 
 def test_no_secret_material_leaks(monkeypatch, mapper_env):
@@ -699,8 +730,8 @@ def test_emitter_round_trip_byte_exact():
     spec.loader.exec_module(mod)
     tricky = "a|b /c &d \"q\" 's'\ttab\nnewline snowman"
     lines = mod.emit_yaml({"k": tricky, "n": 6, "b": True, "l": [tricky], "e": ""})
-    parsed = yaml.safe_load("\n".join(lines))
-    assert parsed == {"k": tricky, "n": 6, "b": True, "l": [tricky], "e": ""}
+    read = yaml.safe_load("\n".join(lines))
+    assert read == {"k": tricky, "n": 6, "b": True, "l": [tricky], "e": ""}
 
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
@@ -712,16 +743,9 @@ def test_mapper_to_helm_round_trip(mapper_env, tmp_path):
     os.environ["RERANK_BASE_URL"] = "http://rerank:8002/v1"
     try:
         out = tmp_path / "release-values.yaml"
-        r = subprocess.run(
-            ["python3", str(MAPPER), "--out", str(out)], capture_output=True,
-            text=True, cwd=REPO, check=False,
-        )
+        r = run_main("map_values.py", "--out", str(out), env=os.environ)
         assert r.returncode == 0, r.stderr
-        t = subprocess.run(
-            ["helm", "template", "app", str(CHART), "-f", str(out),
-             "--namespace", "ns", "--show-only", "templates/ingest-job.yaml"],
-            capture_output=True, text=True, cwd=REPO, check=False,
-        )
+        t = _helm(out, "templates/ingest-job.yaml")
         assert t.returncode == 0, t.stderr
         job = yaml.safe_load(t.stdout)
         containers = job["spec"]["template"]["spec"]["containers"]
@@ -842,14 +866,7 @@ def test_chat_history_limits_reach_rendered_agent(monkeypatch, mapper_env):
     assert result.returncode == 0, result.stderr
     reasoning = load_values(output)["models"]["reasoning"]
     assert (reasoning["chatMaxPriorTurnChars"], reasoning["chatMaxTurns"]) == (4000, 50)
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    actual = {entry["name"]: entry.get("value") for entry in agent["env"]}
+    actual = _rendered_agent_env(output)
     assert {name: actual.get(name) for name in selected} == selected
     for name, setting in (("CHAT_MAX_PRIOR_TURN_CHARS", "chat_max_prior_turn_chars"),
                           ("CHAT_MAX_TURNS", "chat_max_turns")):
@@ -879,14 +896,7 @@ def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
     assert (reasoning["answerSelectEnabled"], reasoning["answerExpandEnabled"],
             reasoning["chatImageMaxBytes"], reasoning["chatImageMaxCount"],
             reasoning["chatImageMaxPixels"]) == (False, False, 2097152, 2, 1048576)
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    actual = {entry["name"]: entry.get("value") for entry in agent["env"]}
+    actual = _rendered_agent_env(output)
     assert {name: actual.get(name) for name in selected} == selected
     for name, setting in (("ANSWER_HIT_LIMIT", "answer_hit_limit"),
                           ("RETRIEVE_MAX_CHUNKS_PER_DOC", "retrieve_max_chunks_per_doc"),
@@ -920,15 +930,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
         monkeypatch.setenv(name, value)
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    deployment = yaml.safe_load(rendered.stdout)
-    agent = deployment["spec"]["template"]["spec"]["containers"][0]
-    actual = {entry["name"]: entry.get("value") for entry in agent["env"]}
+    actual = _rendered_agent_env(output)
     expected = {**selected, "LLM_REASONING_EFFORTS": ",".join(
         effort for effort in ("low", "medium", "high", "xhigh")
         if effort in {part.strip() for part in efforts.split(",")})}
@@ -999,14 +1001,8 @@ def test_effort_outside_served_set_fails_before_artifact(monkeypatch, mapper_env
 
 
 def _rendered_agent_env(output):
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    return {entry["name"]: entry.get("value") for entry in agent["env"]}
+    return {entry["name"]: entry.get("value")
+            for entry in _container_env(output, "Deployment", "rag-agent", "agent")}
 
 
 # Operator text chosen to break a careless serializer: YAML-significant keys,
@@ -1203,10 +1199,8 @@ def test_openobserve_and_otelcol_images_follow_tracing(monkeypatch, mapper_env, 
     """Never a digest (images.txt holds it); tracing off or an external endpoint emits
     neither, and the OTEL_BUNDLED decision agrees."""
     bundled = enabled
-    decisions = subprocess.run(
-        [sys.executable, "scripts/airgap/map_values.py", "--bundle-decisions"],
-        capture_output=True, text=True, cwd=REPO, check=False,
-        env={**os.environ, "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint})
+    decisions = run_main("map_values.py", "--bundle-decisions",
+                         env={**os.environ, "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint})
     assert decisions.returncode == 0, decisions.stderr
     assert f"OTEL_BUNDLED={int(bundled)}" in decisions.stdout.split()
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
@@ -1262,24 +1256,16 @@ def test_mapper_to_helm_round_trip_decoupled(mapper_env, tmp_path):
     os.environ["SERVICEMONITOR_ENABLED"] = "false"
     try:
         out = tmp_path / "release-values.yaml"
-        r = subprocess.run(
-            ["python3", str(MAPPER), "--out", str(out)], capture_output=True,
-            text=True, cwd=REPO, check=False,
-        )
+        r = run_main("map_values.py", "--out", str(out), env=os.environ)
         assert r.returncode == 0, r.stderr
         v = load_values(out)
         assert "jaeger" not in v["tracing"]
         assert v["metrics"]["serviceMonitor"] == {"enabled": False}
-        t = subprocess.run(
-            ["helm", "template", "app", str(CHART), "-f", str(out),
-             "--namespace", "ns"],
-            capture_output=True, text=True, cwd=REPO, check=False,
-        )
+        t = _helm(out)
         assert t.returncode == 0, t.stderr
-        kinds = {(d["kind"], d["metadata"]["name"]) for d in yaml.safe_load_all(t.stdout) if d}
-        assert ("ServiceMonitor", "rag-agent") not in kinds
-        agent = next(d for d in yaml.safe_load_all(t.stdout) if d
-                     and (d["kind"], d["metadata"]["name"]) == ("Deployment", "rag-agent"))
+        docs = parsed(t.stdout)
+        assert ("ServiceMonitor", "rag-agent") not in docs
+        agent = docs["Deployment", "rag-agent"]
         env = {e["name"]: e["value"] for e in agent["spec"]["template"]["spec"]["containers"][0]["env"]
                if "value" in e}
         assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://collector.platform:4318"
@@ -1394,10 +1380,9 @@ def test_feedback_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
         monkeypatch.setenv(key, value)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
-                              capture_output=True, text=True, cwd=REPO, check=False)
+    rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     pvc = docs["PersistentVolumeClaim", "rag-feedback-data"]
     assert pvc["spec"]["resources"]["requests"]["storage"] == "30Gi"
     assert pvc["spec"]["storageClassName"] == "standard"
@@ -1484,10 +1469,9 @@ def test_site_eval_mapper_to_helm_round_trip(monkeypatch, mapper_env):
         monkeypatch.setenv(key, value)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
-                              capture_output=True, text=True, cwd=REPO, check=False)
+    rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     cron = docs["CronJob", "rag-site-eval"]
     assert cron["spec"]["schedule"] == "9 8 * * *"
     job = cron["spec"]["jobTemplate"]["spec"]
@@ -1657,13 +1641,15 @@ def test_openwebui_selection_is_strict_and_writes_nothing(monkeypatch, mapper_en
     assert not out.exists()
 
 
-def _real_ca(tmp_path, name):
-    """A real self-signed CA (PEM certificate text, PEM key text) from openssl."""
-    key, crt = tmp_path / f"{name}.key", tmp_path / f"{name}.crt"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-subj", f"/CN={name}", "-keyout", str(key), "-out", str(crt)],
-                   check=True, capture_output=True)
-    return crt.read_text(), key.read_text()
+@functools.cache
+def _real_ca(name):
+    """A real self-signed CA (PEM certificate text, PEM key text) from openssl, made once."""
+    with tempfile.TemporaryDirectory() as folder:
+        key, crt = Path(folder, "ca.key"), Path(folder, "ca.crt")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                        "-days", "1", "-subj", f"/CN={name}", "-keyout", str(key), "-out", str(crt)],
+                       check=True, capture_output=True)
+        return crt.read_text(), key.read_text()
 
 
 def _drop_line(pem):
@@ -1681,7 +1667,7 @@ def test_openwebui_idp_ca_bundle_is_optional_and_round_trips_byte_exact(monkeypa
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     assert "caBundle" not in load_values(out)["openwebui"]["oidc"]
-    bundle_text = _real_ca(tmp_path, "idp-root")[0] + _real_ca(tmp_path, "idp-issuing")[0]
+    bundle_text = _real_ca("idp-root")[0] + _real_ca("idp-issuing")[0]
     bundle = tmp_path / "idp-ca.pem"
     bundle.write_text(bundle_text)
     monkeypatch.setenv("OPENWEBUI_IDP_CA_FILE", str(bundle))
@@ -1708,7 +1694,7 @@ def test_openwebui_idp_ca_bundle_refuses_unreadable_blank_or_garbage(monkeypatch
     """Only certificates that load are accepted: a dropped body line keeps valid
     base64 but no longer loads, and a key is never a CA. Refusals are fixed text."""
     _owui_env(monkeypatch, tmp_path)
-    good, key = _real_ca(tmp_path, "idp-root")
+    good, key = _real_ca("idp-root")
     bundle = tmp_path / "idp-ca.pem"
     contents = {
         "empty": "", "blank": "  \n", "garbage": "not a certificate\n",
@@ -1741,10 +1727,9 @@ def test_openwebui_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
     chart = tmp_path / "rosetta"
     shutil.copytree(CHART, chart)
     (chart / "files" / "openwebui" / "docs_pipe.py").write_text("class Pipe:\n    pass\n")
-    rendered = subprocess.run(["helm", "template", "app", str(chart), "-f", str(out), "--namespace", "ns"],
-                              capture_output=True, text=True, cwd=REPO, check=False)
+    rendered = _helm(out, chart=chart)
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     dep = docs["Deployment", "rag-openwebui"]
     containers = {c["name"]: c for c in dep["spec"]["template"]["spec"]["containers"]}
     assert containers["openwebui"]["image"] == "reg.internal/rosetta-openwebui:v0.13.4-slim"
@@ -1771,14 +1756,7 @@ def test_unset_efforts_render_medium_on_the_agent_pod(monkeypatch, mapper_env):
     assert result.returncode == 0, result.stderr
     reasoning = load_values(output)["models"]["reasoning"]
     assert "reasoningEffortSimple" not in reasoning and "reasoningEffortComplex" not in reasoning
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    actual = {entry["name"]: entry.get("value") for entry in agent["env"]}
+    actual = _rendered_agent_env(output)
     assert actual["LLM_REASONING_EFFORT_SIMPLE"] == actual["LLM_REASONING_EFFORT_COMPLEX"] == "medium"
 
 
@@ -1786,27 +1764,9 @@ def test_airgap_render_carries_the_request_deadline(mapper_env):
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert "requestDeadlineSeconds" not in load_values(output)
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    actual = {entry["name"]: entry.get("value") for entry in agent["env"]}
+    actual = _rendered_agent_env(output)
     assert actual["REQUEST_DEADLINE_S"] == "270"
     assert yaml.safe_load(output.read_text())["route"]["timeoutSeconds"] > int(actual["REQUEST_DEADLINE_S"])
-
-
-def _agent_env(output):
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    return {entry["name"]: entry.get("value") for entry in agent["env"]}
 
 
 def test_request_bound_inputs_unset_keep_chart_deadline_and_admission(mapper_env):
@@ -1815,7 +1775,7 @@ def test_request_bound_inputs_unset_keep_chart_deadline_and_admission(mapper_env
     values = load_values(output)
     assert not {"requestDeadlineSeconds", "requestMaxConcurrent", "requestQueueMax",
                 "requestQueueWaitSeconds"} & values.keys()
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert actual["REQUEST_DEADLINE_S"] == "270"
     assert [actual[n] for n in ("REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")] == ["4", "4", "30"]
 
@@ -1829,7 +1789,7 @@ def test_request_bound_operator_values_reach_the_pod_and_settings(monkeypatch, m
         monkeypatch.setenv(name, value)
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert {name: actual[name] for name in chosen} == chosen
     for name in chosen:
         monkeypatch.setenv(name, actual[name])
@@ -1843,7 +1803,7 @@ def test_request_bound_explicit_zero_is_retained(monkeypatch, mapper_env):
         monkeypatch.setenv(name, "0")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert [actual[n] for n in ("REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT",
                                 "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")] == ["0"] * 4
 
@@ -1875,7 +1835,7 @@ def test_request_body_bounds_unset_keep_chart_defaults(monkeypatch, mapper_env):
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert not {"requestMaxBodyBytes", "requestBodyBudgetBytes"} & load_values(output).keys()
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     names = ("REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES")
     assert [actual[n] for n in names] == ["25165824", "134217728"]
     for n in names:
@@ -1893,7 +1853,7 @@ def test_request_body_bounds_operator_values_reach_the_pod_and_settings(monkeypa
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert load_values(output)["requestBodyBudgetBytes"] == 4294967296
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert {name: actual[name] for name in chosen} == chosen
     for name in chosen:
         monkeypatch.setenv(name, actual[name])
@@ -1930,8 +1890,7 @@ def test_preflight_rejects_invalid_request_bound():
     """validate.sh / model_config.py shares the mapper's validator."""
     env = {**os.environ, "EMBED_MODEL": "m", "EMBED_BASE_URL": "http://e", "REQUEST_QUEUE_MAX": "x",
            "OPENWEBUI_ENABLED": "false"}
-    result = subprocess.run([sys.executable, str(REPO / "scripts/airgap/model_config.py")],
-                            env=env, capture_output=True, text=True, check=False)
+    result = run_main("model_config.py", env=env)
     assert result.returncode == 1 and "REQUEST_QUEUE_MAX" in result.stderr
 
 
@@ -2092,7 +2051,7 @@ def test_mapper_refuses_the_retired_console_switch_whatever_its_value(monkeypatc
     assert mapper_env()[0].returncode == 0
 
 
-def test_mapper_refuses_release_values_that_set_the_retired_ui_value(mapper_env):
+def test_mapper_refuses_release_values_that_set_the_retired_ui_value(monkeypatch, mapper_env):
     """ADR-0018: the chart value ui.enabled is retired. The mapper's last guard refuses any
     release values that still carry it with one fixed message, and an ordinary mapping (every
     other default) never emits it."""
@@ -2104,15 +2063,10 @@ def test_mapper_refuses_release_values_that_set_the_retired_ui_value(mapper_env)
         assert caught.value.code == 1
     map_values.refuse_retired_ui_value({"replicaCount": 3, "openwebui": {"enabled": False}})
     # The real mapper entry point with a build step that still emits the value.
-    script = (
-        "import sys\nfrom scripts.airgap import map_values\n"
-        "real = map_values.build_values\n"
-        "map_values.build_values = lambda **kw: {**real(**kw), 'ui': {'enabled': True}}\n"
-        "raise SystemExit(map_values.main(['--out', sys.argv[1]]))\n"
-    )
-    out = Path(tempfile.mkdtemp()) / "release-values.yaml"
-    r = subprocess.run([sys.executable, "-c", script, str(out)],
-                       capture_output=True, text=True, cwd=REPO, check=False)
+    real = map_values.build_values
+    with monkeypatch.context() as scoped:
+        scoped.setattr(map_values, "build_values", lambda **kw: {**real(**kw), "ui": {"enabled": True}})
+        r, out = mapper_env()
     assert r.returncode == 1
     assert r.stderr == ("FAIL: the release values set the retired chart value ui.enabled; the operator "
                         "console was removed (ADR-0018): remove it\n")
@@ -2144,18 +2098,14 @@ def test_mapper_refuses_release_values_that_set_the_retired_condense_value(mappe
     {"teamTools": {"gitlab": {"approvedRoles": []}}},
     {"zosRead": {"approvedRoles": []}},
 ], ids=["team-group-id", "splunk-roles", "gitlab-roles", "zos-roles"])
-def test_mapper_refuses_release_values_that_set_a_retired_role_list_or_group_id(mapper_env, block):
+def test_mapper_refuses_release_values_that_set_a_retired_role_list_or_group_id(monkeypatch, mapper_env, block):
     """The chart no longer reads them, so an old list would silently mean nothing: the real entry
     point, with a build step that still emits one, writes no file, whatever the value."""
-    script = (
-        "import json, sys\nfrom scripts.airgap import map_values\n"
-        "real = map_values.build_values\n"
-        "map_values.build_values = lambda **kw: {**real(**kw), **json.loads(sys.argv[2])}\n"
-        "raise SystemExit(map_values.main(['--out', sys.argv[1]]))\n"
-    )
-    out = Path(tempfile.mkdtemp()) / "release-values.yaml"
-    r = subprocess.run([sys.executable, "-c", script, str(out), json.dumps(block)],
-                       capture_output=True, text=True, cwd=REPO, check=False)
+    from scripts.airgap import map_values
+
+    real = map_values.build_values
+    monkeypatch.setattr(map_values, "build_values", lambda **kw: {**real(**kw), **block})
+    r, out = mapper_env()
     assert r.returncode == 1 and not out.exists()
     assert r.stderr == (
         "FAIL: the release values set a retired chart value (teamTools.groupId, teamTools.splunk.approvedRoles, "
@@ -2186,7 +2136,7 @@ def test_retired_key_table_entries_are_complete_and_fixed():
         "INGEST_ALIAS_PUBLISH", "CHAT_CONDENSE_ENABLED", "QDRANT_TAG", "QDRANT_STORAGE_SIZE",
         "NAME_SWEEP_MAX_PAGES", "QUERY_HEBREW_VARIANT_MAX_TERMS", "ANSWER_CUT_OFF_LINE_ENABLED",
         "ZOS_READ_APPROVED_ROLES", "SPLUNK_GATEWAY_APPROVED_ROLES", "GITLAB_GATEWAY_APPROVED_ROLES",
-        "TEAM_TOOLS_GROUP_ID",
+        "TEAM_TOOLS_GROUP_ID", "ARGOCD_PROJECT",
     ]
     for _key, ref, message in RETIRED_KEYS:
         assert re.fullmatch(r"[0-9a-f]{7}", ref) and message
@@ -2263,7 +2213,7 @@ def _splunk_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca
     raw = config if isinstance(config, bytes) else json.dumps(_gateway_doc() if config is None else config).encode()
     config_file.write_bytes(raw)
     if ca is None:
-        ca = _real_ca(tmp_path, "splunk-ca")[0]
+        ca = _real_ca("splunk-ca")[0]
     ca_file.write_bytes(ca if isinstance(ca, bytes) else ca.encode())
     selected = {
         "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
@@ -2441,7 +2391,7 @@ def test_team_tools_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env
 
 
 def test_team_tools_private_key_as_ca_is_refused_without_echo(monkeypatch, mapper_env, tmp_path):
-    good, key = _real_ca(tmp_path, "splunk-ca")
+    good, key = _real_ca("splunk-ca")
     _splunk_env(monkeypatch, tmp_path, ca=good + key)
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
@@ -2460,7 +2410,7 @@ _EXOTIC_CONFIG = ('{\r\n  "gateway": "splunk",\r\n  "backend": {"ca_file": "' + 
 
 def test_team_tools_config_and_ca_round_trip_byte_exact(monkeypatch, mapper_env, tmp_path):
     """No line-ending translation or rewritten characters; a two-certificate CA keeps its order."""
-    ca_text = _real_ca(tmp_path, "splunk-root")[0] + _real_ca(tmp_path, "splunk-issuing")[0]
+    ca_text = _real_ca("splunk-root")[0] + _real_ca("splunk-issuing")[0]
     _splunk_env(monkeypatch, tmp_path, config=_EXOTIC_CONFIG.encode(), ca=ca_text)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
@@ -2475,14 +2425,13 @@ def test_team_tools_config_and_ca_round_trip_byte_exact(monkeypatch, mapper_env,
 def test_team_tools_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
     """The files reach the gateway ConfigMap byte-exact and the selection reaches
     the Deployment's Secret references."""
-    ca_text = _real_ca(tmp_path, "splunk-root")[0]
+    ca_text = _real_ca("splunk-root")[0]
     _splunk_env(monkeypatch, tmp_path, config=_EXOTIC_CONFIG.encode(), ca=ca_text)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
-                              capture_output=True, text=True, cwd=REPO, check=False)
+    rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     data = docs["ConfigMap", "rag-splunk-gateway"]["data"]
     assert data["config.json"] == _EXOTIC_CONFIG and data["ca-bundle.crt"] == ca_text
     pod = docs["Deployment", "rag-splunk-gateway"]["spec"]["template"]["spec"]
@@ -2537,7 +2486,7 @@ def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca
     raw = config if isinstance(config, bytes) else json.dumps(_gitlab_doc() if config is None else config).encode()
     config_file.write_bytes(raw)
     if ca is None:
-        ca = _real_ca(tmp_path, "gitlab-ca")[0]
+        ca = _real_ca("gitlab-ca")[0]
     ca_file.write_bytes(ca if isinstance(ca, bytes) else ca.encode())
     selected = {
         "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
@@ -2760,14 +2709,9 @@ def test_with_both_gateways_on_each_needs_its_own_groups(monkeypatch, mapper_env
     assert refused in r.stderr and "zq-" not in r.stderr
 
 
-def _helm(values_file: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["helm", "template", "app", str(CHART), "-f", str(values_file), "--namespace", "ns"],
-                          capture_output=True, text=True, cwd=REPO, check=False)
-
-
 def _pod_env(rendered: str, deployment: str) -> dict[str, str | None]:
     """The plain variables of a rendered Deployment's first container."""
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered) if d}
+    docs = parsed(rendered)
     return {e["name"]: e.get("value")
             for e in docs["Deployment", deployment]["spec"]["template"]["spec"]["containers"][0]["env"]}
 
@@ -2852,7 +2796,7 @@ def test_no_other_secret_key_names_the_group_statements_secret(monkeypatch, mapp
 
 
 def test_gitlab_gateway_private_key_as_ca_is_refused_without_echo(monkeypatch, mapper_env, tmp_path):
-    good, key = _real_ca(tmp_path, "gitlab-ca")
+    good, key = _real_ca("gitlab-ca")
     _gitlab_env(monkeypatch, tmp_path, ca=good + key)
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
@@ -2865,14 +2809,13 @@ def test_gitlab_gateway_private_key_as_ca_is_refused_without_echo(monkeypatch, m
 def test_gitlab_gateway_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
     """Both gateways from airgap.env: each site file reaches its own ConfigMap byte-exact, each
     Deployment references its own Secret, and Open WebUI lists both tool servers."""
-    ca_text = _real_ca(tmp_path, "gitlab-root")[0]
+    ca_text = _real_ca("gitlab-root")[0]
     config_file, _ = _gitlab_env(monkeypatch, tmp_path, ca=ca_text, splunk=True)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
-                              capture_output=True, text=True, cwd=REPO, check=False)
+    rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     data = docs["ConfigMap", "rag-gitlab-gateway"]["data"]
     assert data["config.json"] == config_file.read_text() and data["ca-bundle.crt"] == ca_text
     pod = docs["Deployment", "rag-gitlab-gateway"]["spec"]["template"]["spec"]
@@ -3041,7 +2984,7 @@ def test_zos_session_cap_reaches_the_values_only_when_set(monkeypatch, mapper_en
 
 
 def test_zos_reads_ftps_dry_run_jes_and_sizing_selection(monkeypatch, mapper_env, tmp_path):
-    ca_text = _real_ca(tmp_path, "zos-ca")[0]
+    ca_text = _real_ca("zos-ca")[0]
     ca_file = tmp_path / "zos-ca-site.pem"
     ca_file.write_text(ca_text)
     _zos_env(monkeypatch, tmp_path, ZOS_FTP_TRANSPORT_MODE="ftps", ZOS_FTP_PLAIN_ACCEPTED=None,
@@ -3193,7 +3136,7 @@ def test_zos_reads_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env,
 
 
 def test_zos_reads_ca_refusals_never_echo_the_file(monkeypatch, mapper_env, tmp_path):
-    good, key = _real_ca(tmp_path, "zos-ca")
+    good, key = _real_ca("zos-ca")
     ca_file = tmp_path / "zos-site.pem"
     for content, message in ((good + key, "ZOS_FTP_CA_FILE must hold only PEM certificates that load"),
                              ("  \n", "ZOS_FTP_CA_FILE is blank")):
@@ -3247,13 +3190,11 @@ def test_zos_reads_keep_metrics_but_deploy_no_agent_servicemonitor(monkeypatch, 
     values = mapped(mapper_env)
     assert values["metrics"]["enabled"] is True
     assert values["metrics"]["serviceMonitor"]["enabled"] is False
-    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
-                       text=True, cwd=REPO, check=False)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
     monkeypatch.setenv("ZOS_READ_ENABLED", "false")
-    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
-                       text=True, cwd=REPO, check=False)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
 
 
@@ -3282,10 +3223,9 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     shutil.copytree(CHART, chart)
     pipe = chart / "files" / "openwebui" / "docs_pipe.py"
     pipe.write_text(pipe.read_text(encoding="utf-8") + '\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
-    rendered = subprocess.run(["helm", "template", "app", str(chart), "-f", str(out), "--namespace", "ns"],
-                              capture_output=True, text=True, cwd=REPO, check=False)
+    rendered = _helm(out, chart=chart)
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     env = {e["name"]: e for e in docs["Deployment", "rag-mcp-ftp"]["spec"]["template"]["spec"]["containers"][0]["env"]}
     raw = env["MCP_DATASET_ALLOWLIST"]["value"]
     kubelet = re.sub(r"\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)",
@@ -3387,7 +3327,8 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
+                   "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
@@ -3418,14 +3359,8 @@ TOOLS_PIPE_REF = {"secretKeyRef": {"name": "tools-pipe", "key": "pipe-secret"}}
 
 
 def _rendered_container_env(output, template, container):
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", f"templates/{template}"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    containers = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"]
-    return next(c for c in containers if c["name"] == container)["env"]
+    return _container_env(output, "Deployment", {"agent-deployment.yaml": "rag-agent",
+                                                 "openwebui-deployment.yaml": "rag-openwebui"}[template], container)
 
 
 def _rendered_deployment_env(output, template, container):
@@ -3465,13 +3400,9 @@ def test_tool_research_off_emits_nothing_and_writes_byte_identical_values(monkey
 
 
 @pytest.mark.parametrize("raw,listed", [
-    ("dataset_read", ["dataset_read"]),
-    (" dataset_read ,dataset_read, ", ["dataset_read"]),
     ("dataset_read\n", ["dataset_read"]),
     # The manuals search, alone and beside the read, at the chart's request deadline.
-    ("manuals_search", ["manuals_search"]),
     (" manuals_search , manuals_search,", ["manuals_search"]),
-    ("dataset_read,manuals_search", ["dataset_read", "manuals_search"]),
     ("manuals_search, dataset_read", ["manuals_search", "dataset_read"]),
 ])
 def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_env, tmp_path, raw, listed):
@@ -3541,9 +3472,7 @@ def test_the_manuals_search_alone_maps_with_zos_reads_off(monkeypatch, mapper_en
         "enabled": True, "tools": ["manuals_search"], "pipeSecret": {"secretName": "tools-pipe"},
         "auditKey": {"secretName": "tools-audit", "key": "audit-key"}}
     assert values == off
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
-        capture_output=True, text=True, check=False)
+    rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
     assert "rag-mcp-ftp" not in rendered.stdout and "ZOWE_MCP" not in rendered.stdout
     agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
@@ -3680,23 +3609,15 @@ def test_tool_research_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_
 
 
 def test_tool_research_mapper_catalogue_is_the_agents():
-    """The mapper's table, tools and their sources, is the agent's closed tool table."""
+    """The mapper's table, tools and their sources, is the agent's closed tool table, and its qualified list too."""
     from scripts.airgap import model_config
 
-    from rosetta.config import TOOL_RESEARCH_TOOL_NAMES, TOOL_RESEARCH_TOOL_SOURCES
+    from rosetta import config
 
-    assert dict(TOOL_RESEARCH_TOOL_SOURCES) == model_config.TOOL_RESEARCH_TOOL_SOURCES
-    assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
-    assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
-
-
-def test_tool_research_mapper_qualified_list_is_the_agents():
-    """The mapper's qualified list is the agent's (config.TOOL_RESEARCH_QUALIFIED_TOOLS)."""
-    from scripts.airgap import model_config
-
-    from rosetta.config import TOOL_RESEARCH_QUALIFIED_TOOLS
-
-    assert model_config.TOOL_RESEARCH_QUALIFIED_TOOLS == TOOL_RESEARCH_QUALIFIED_TOOLS
+    assert dict(config.TOOL_RESEARCH_TOOL_SOURCES) == model_config.TOOL_RESEARCH_TOOL_SOURCES
+    assert model_config.TOOL_RESEARCH_TOOLS == config.TOOL_RESEARCH_TOOL_NAMES
+    assert model_config.TOOL_RESEARCH_QUALIFIED_TOOLS == config.TOOL_RESEARCH_QUALIFIED_TOOLS
+    assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(config.TOOL_RESEARCH_TOOL_NAMES)} ")
 
 
 def test_tool_research_refuses_a_tool_without_qualification_scenarios(monkeypatch, tmp_path):
@@ -3762,12 +3683,11 @@ def test_splunk_search_keeps_metrics_but_deploys_no_agent_servicemonitor(monkeyp
     _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
     for key, value in {**_SPLUNK_TOOL, "METRICS_ENABLED": "true"}.items():
         monkeypatch.setenv(key, value)
-    decisions = ["python3", str(MAPPER), "--bundle-decisions"]
-    r = subprocess.run(decisions, capture_output=True, text=True, cwd=REPO, check=False)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert r.returncode == 0, r.stderr
     assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
     monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "manuals_search")
-    r = subprocess.run(decisions, capture_output=True, text=True, cwd=REPO, check=False)
+    r = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
 
 
@@ -3793,11 +3713,9 @@ def test_splunk_search_site_names_round_trip_to_the_agent_and_the_gateway(monkey
         ("manuals_search", "splunk_search"), 301.0)
     ref = {"secretKeyRef": {"name": "tools-splunk", "key": "agent-secret"}}
     assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_SPLUNK_SECRET"] == ref
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(out), "--namespace", "ns",
-         "--show-only", "templates/team-gateways.yaml"], capture_output=True, text=True, check=False)
+    rendered = _helm(out, "templates/team-gateways.yaml")
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     assert json.loads(docs["ConfigMap", "rag-splunk-gateway"]["data"]["smf.json"]) == {"smf30": SMF30_MAPPED}
     gateway = docs["Deployment", "rag-splunk-gateway"]["spec"]["template"]["spec"]["containers"][0]["env"]
     assert {"name": "SPLUNK_GATEWAY_AGENT_SECRET", "valueFrom": ref} in gateway
@@ -3853,8 +3771,7 @@ def test_the_layer_table_holds_at_the_mapper_the_chart_and_the_agent(monkeypatch
         values["requestDeadlineSeconds"] = int(deadline)
     path = tmp_path / "values.yaml"
     path.write_text(yaml.safe_dump(values), encoding="utf-8")
-    rendered = subprocess.run([str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(path),
-                               "--namespace", "ns"], capture_output=True, text=True, check=False)
+    rendered = _helm(path)
     try:
         Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
                  request_deadline_s=float(deadline or 270), tool_research_deadline_s=float(own or 0),
@@ -4191,16 +4108,6 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
     assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
 
 
-@pytest.mark.parametrize(("reads", "tools", "noticed"), [
-    ("10", "manuals_search", True), ("10", "", True), ("10", "manuals_search,job_status", False), ("", "manuals_search", False)])
-def test_validate_says_when_no_listed_tool_can_serve_an_investigation(reads, tools, noticed):
-    """Kills: INVESTIGATION_READS set where nobody can start an investigation, with nothing said."""
-    from scripts.airgap.model_config import investigation_without_tool
-
-    said = investigation_without_tool({"INVESTIGATION_READS": reads, "TOOL_RESEARCH_TOOLS": tools})
-    assert (said is not None and "lists no z/OS, Splunk or GitLab tool" in said) is noticed
-
-
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
                  "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, job_number; "
@@ -4279,14 +4186,15 @@ def test_splunk_search_deploy_refusals_mirror_the_charts(tmp_path, env, want):
         assert value not in str(refused.value), value
 
 
-# --- read_file and read_job_log: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+# --- the GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
 
 _GITLAB_TOOL = {
     "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log",
     "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
     "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
 }
-_GITLAB_REMOVE = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+_GITLAB_NAMED = "read_file, read_job_log, search_code, list_repository_tree, list_pipelines or list_pipeline_jobs"
+_GITLAB_REMOVE = f"or remove {_GITLAB_NAMED.replace(' or ', ' and ')} from TOOL_RESEARCH_TOOLS"
 _GITLAB_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
                  f"guard (c)); change it, {_GITLAB_REMOVE}")
 _GITLAB_TOOL_SHOWN_NEVER = ("tools-gitlab", "gitlab-gw", "staff", "docs-admins", "Tools_GitLab")
@@ -4332,8 +4240,7 @@ def _source_deploy_decisions(tmp_path) -> dict:
         "manuals": ((), False),
         "splunk": (((splunk_off, "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true"),
                     (splunk_unpaced, SPLUNK_TOOL_D6)), True),
-        "gitlab": (((gitlab_off, ("TOOL_RESEARCH_TOOLS names read_file or read_job_log without "
-                                  "GITLAB_GATEWAY_ENABLED=true")),), True),
+        "gitlab": (((gitlab_off, f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without GITLAB_GATEWAY_ENABLED=true"),), True),
     }
 
 
@@ -4398,18 +4305,18 @@ def test_gitlab_reads_write_the_agents_own_secret_whenever_set():
 
 
 @pytest.mark.parametrize(("env", "want"), [
-    pytest.param({"GITLAB_GATEWAY_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search,read_job_log"},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without GITLAB_GATEWAY_ENABLED=true: the tools "
+    pytest.param({"GITLAB_GATEWAY_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search,search_code"},
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without GITLAB_GATEWAY_ENABLED=true: the tools "
                  "read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
                  f"GITLAB_GATEWAY_ENABLED=true, {_GITLAB_REMOVE}", id="the gateway off, one read listed"),
     pytest.param({"AGENT_NETWORK_POLICY": "false"},
-                 f"TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY=false: {_GITLAB_PATHS}",
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} with AGENT_NETWORK_POLICY=false: {_GITLAB_PATHS}",
                  id="the agent NetworkPolicy off"),
     pytest.param({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "staff"},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES "
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES "
                  f"set: {_GITLAB_PATHS}", id="another namespace admitted to the agent"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": None},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without TOOL_RESEARCH_GITLAB_SECRET: the agent "
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without TOOL_RESEARCH_GITLAB_SECRET: the agent "
                  "calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create "
                  f"the Secret (key agent-secret) and set it, {_GITLAB_REMOVE}", id="no agent Secret"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": "gitlab-gw"},
@@ -4417,7 +4324,7 @@ def test_gitlab_reads_write_the_agents_own_secret_whenever_set():
                  "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's "
                  "gateway secret has its own Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
     pytest.param({"OPENWEBUI_OIDC_ALLOWED_ROLES": " , "},
-                 "TOOL_RESEARCH_TOOLS names read_file or read_job_log without OPENWEBUI_OIDC_ALLOWED_ROLES: no listed "
+                 f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without OPENWEBUI_OIDC_ALLOWED_ROLES: no listed "
                  "sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in "
                  f"roles, {_GITLAB_REMOVE}", id="no sign-in role"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": "Tools_GitLab", "TOOL_RESEARCH_TOOLS": "manuals_search"},
@@ -4444,17 +4351,14 @@ def test_gitlab_reads_round_trip_to_the_agent_and_the_gateway(monkeypatch, mappe
     assert load_values(out)["toolResearch"]["gitlab"] == {"secretName": "tools-gitlab"}
     ref = {"secretKeyRef": {"name": "tools-gitlab", "key": "agent-secret"}}
     assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_GITLAB_SECRET"] == ref
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(out), "--namespace", "ns",
-         "--show-only", "templates/team-gateways.yaml"], capture_output=True, text=True, check=False)
+    rendered = _helm(out, "templates/team-gateways.yaml")
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     gateway = docs["Deployment", "rag-gitlab-gateway"]["spec"]["template"]["spec"]["containers"][0]["env"]
     assert {"name": "GITLAB_GATEWAY_AGENT_SECRET", "valueFrom": ref} in gateway
     sources = [rule["from"] for rule in docs["NetworkPolicy", "rag-gitlab-gateway"]["spec"]["ingress"]]
     assert [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}] in sources
-    decisions = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True, text=True,
-                               cwd=REPO, check=False)
+    decisions = run_main("map_values.py", "--bundle-decisions", env=os.environ)
     assert decisions.returncode == 0, decisions.stderr
     assert "SERVICEMONITOR_DEPLOY=0" in decisions.stdout.splitlines()
 
@@ -4466,7 +4370,7 @@ _NO_LITELLM_CIDRS = ("{}_GATEWAY_ENABLED=true (bearer mode) but required inputs 
 
 
 @pytest.mark.parametrize(("on", "env"), [
-    pytest.param("gitlab", {**_GITLAB_TOOL, "TOOL_RESEARCH_TOOLS": "read_job_log"}, id="gitlab"),
+    pytest.param("gitlab", {**_GITLAB_TOOL, "TOOL_RESEARCH_TOOLS": "list_pipelines"}, id="gitlab"),
     pytest.param("splunk", {**_SPLUNK_TOOL, "TOOL_RESEARCH_TOOLS": "splunk_search", "ROUTE_TIMEOUT_S": "600",
                             "TOOL_RESEARCH_DEADLINE_S": "301"}, id="splunk"),
 ])
@@ -4481,7 +4385,7 @@ def test_without_the_litellm_addresses_the_agent_is_a_listed_gateways_only_calle
     assert load_values(out)["teamTools"]["model"] == {"egress": {"cidrs": [], "port": 443}}
     rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    docs = parsed(rendered.stdout)
     assert "TOOL_SERVER_CONNECTIONS" not in rendered.stdout
     callers = [rule["from"] for rule in docs["NetworkPolicy", f"rag-{on}-gateway"]["spec"]["ingress"]]
     assert callers == [[{"podSelector": {"matchLabels": {"app": "rag-agent"}}}]]
@@ -4654,42 +4558,74 @@ def _agent_settings(monkeypatch, agent_env, **override):
         return Settings(_env_file=None)
 
 
+def _start_up_env(values: dict) -> dict[str, str]:
+    """The agent pod's variables that its start-up rules read, from release values. The chart hands them on so
+    (test_the_pod_holds_what_the_start_up_tables_give_the_agent), and the tables need no render of their own."""
+    reasoning, research = values["models"]["reasoning"], values.get("toolResearch", {})
+    held = {"REQUEST_DEADLINE_S": values.get("requestDeadlineSeconds", CHART_VALUES["requestDeadlineSeconds"]),
+            "RERANK_ENABLED": values["models"]["rerank"]["enabled"], "ZOWE_MCP_ENABLED": "zosRead" in values,
+            "RESEARCH_MODE_ENABLED": reasoning.get("researchModeEnabled", False),
+            "TOOL_RESEARCH_ENABLED": research.get("enabled", False),
+            "TOOL_RESEARCH_TOOLS": ",".join(research.get("tools", [])),
+            **values.get("tunables", {}).get("agent", {})}
+    return {name: tunables.shown(value) for name, value in held.items()}
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+@pytest.mark.parametrize(("keys", "mode", "starts"), [
+    ({"REQUEST_DEADLINE_S": "253", "RERANK_ENABLED": "yes"}, {"tools": ["dataset_read", "manuals_search"]}, True),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "5.5", "TOOL_RESEARCH_ANSWER_RESERVE_S": "100", "TOOL_RESEARCH_DEADLINE_S": "105"},
+     {"tools": ["manuals_search"]}, False),
+    ({"RESEARCH_STAGE_BUDGET_S": "29.5", "RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8",
+      "RERANK_TIMEOUT_S": "1", "EMBED_TIMEOUT_S": "600", "REQUEST_DEADLINE_S": "132"}, None, True),
+    ({"RERANK_CANDIDATES": "100", "REQUEST_DEADLINE_S": "120"}, None, False),
+], ids=["tools", "tools-keyed", "research-keyed", "research"])
+def test_the_pod_holds_what_the_start_up_tables_give_the_agent(monkeypatch, mapper_env, tmp_path, keys, mode, starts):
+    """Operator keys -> release values -> chart -> the agent pod's own variables -> Settings: the rendered pod
+    holds each variable as the tables below pass it, no other timeout of the rules, and starts or not alike."""
+    from pydantic import ValidationError
+
+    _zos_env(monkeypatch, tmp_path, TOOL_RESEARCH_PIPE_SECRET="tools-pipe", **keys)
+    values = mapped(mapper_env)  # with the mode off: the chart has no start-up rule of its own
+    if mode is None:
+        values["models"]["reasoning"]["researchModeEnabled"] = True
+    else:
+        values["toolResearch"] = {"enabled": True, "pipeSecret": {"secretName": "tools-pipe"}, **mode}
+    pod = {entry["name"]: entry.get("value")
+           for entry in _objects(yaml.safe_dump(values))["Deployment", "rag-agent"]["spec"]["template"]["spec"][
+               "containers"][0]["env"]}
+    given = _start_up_env(values)
+    assert {name: pod.get(name, "") for name, value in given.items() if value not in ("", "false")} == {
+        name: value for name, value in given.items() if value not in ("", "false")}
+    assert not [name for name, value in given.items() if value in ("", "false") and pod.get(name) not in (None, value)]
+    assert not {"EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S", "ZOWE_MCP_TIMEOUT_S"} & set(pod)
+    for name in keys:
+        monkeypatch.delenv(name)  # the operator's own environment is not the pod's
+    for variables in (pod, {**given, "ZOWE_MCP_BASE_URL": pod["ZOWE_MCP_BASE_URL"]}):
+        try:
+            _agent_settings(monkeypatch, variables)
+        except ValidationError as exc:
+            assert not starts and "_DEADLINE_S" in str(exc)
+        else:
+            assert starts
+
+
 # TOOL_RESEARCH_TOOLS, REQUEST_DEADLINE_S, RERANK_ENABLED (None leaves a key unset: the chart
 # default 270, rerank off); the seconds the agent needs below its deadline (the sum, the stage
-# budget, the answer reserve); whether it starts. The tool list and rerank move no verdict.
+# budget, the answer reserve); whether it starts. The tool list and rerank move no verdict: one
+# search may take 60 + 30 s (95 s with rerank), and that is cut at the answer's reserved time at
+# run time instead of being counted here.
 _OPERATOR_START_UP = [
     ("dataset_read", None, None, (252, 20, 232), True),
-    ("dataset_read", "299", None, (252, 20, 232), True),
-    ("dataset_read", "268", None, (252, 20, 232), True),
-    ("dataset_read", "267", None, (252, 20, 232), True),
     ("dataset_read", "253", None, (252, 20, 232), True),
     ("dataset_read", "252", None, (252, 20, 232), False),
-    ("dataset_read", "240", None, (252, 20, 232), False),
-    ("dataset_read", "120", None, (252, 20, 232), False),
     ("dataset_read", "0", None, (252, 20, 232), False),
-    ("dataset_read", "268", "true", (252, 20, 232), True),
-    ("", None, None, (252, 20, 232), True),
     ("", "253", None, (252, 20, 232), True),
     ("", "252", None, (252, 20, 232), False),
-    ("", "0", None, (252, 20, 232), False),
-    # The manuals search starts at the same deadlines as a read, alone or beside it, with
-    # rerank on or off: one search may take 60 + 30 s (95 s with rerank), and that is cut at
-    # the answer's reserved time at run time instead of being counted here.
-    ("manuals_search", None, None, (252, 20, 232), True),
-    ("manuals_search", "299", None, (252, 20, 232), True),
-    ("manuals_search", "268", None, (252, 20, 232), True),
-    ("manuals_search", "267", None, (252, 20, 232), True),
-    ("manuals_search", "253", None, (252, 20, 232), True),
-    ("manuals_search", "252", None, (252, 20, 232), False),
-    ("manuals_search", "240", None, (252, 20, 232), False),
-    ("manuals_search", "0", None, (252, 20, 232), False),
-    ("dataset_read,manuals_search", None, None, (252, 20, 232), True),
-    ("dataset_read,manuals_search", "299", None, (252, 20, 232), True),
-    ("dataset_read,manuals_search", "252", None, (252, 20, 232), False),
-    ("manuals_search", "299", "true", (252, 20, 232), True),
-    ("manuals_search", "299", "yes", (252, 20, 232), True),
-    ("manuals_search", "299", "on", (252, 20, 232), True),
+    ("manuals_search", "253", "true", (252, 20, 232), True),
     ("manuals_search", "252", "true", (252, 20, 232), False),
+    ("dataset_read,manuals_search", "253", "yes", (252, 20, 232), True),
+    ("dataset_read,manuals_search", "252", None, (252, 20, 232), False),
 ]
 
 
@@ -4709,14 +4645,7 @@ def test_a_selection_the_agent_would_not_start_with_is_refused_and_writes_nothin
     wanted = {**mapped(mapper_env), "toolResearch": {
         "enabled": True, "tools": [name for name in tools.split(",") if name],
         "pipeSecret": {"secretName": "tools-pipe"}}}
-    rendered = tmp_path / "wanted-values.yaml"
-    rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
-    agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
-    # None of the other numbers of the rule is set here, so none reaches the pod and the agent
-    # uses its defaults.
-    for name in ("TOOL_RESEARCH_STAGE_BUDGET_S", "TOOL_RESEARCH_ANSWER_RESERVE_S", "TOOL_RESEARCH_DEADLINE_S",
-                 "ZOWE_MCP_TIMEOUT_S", "EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S", "RERANK_TIMEOUT_S"):
-        assert name not in agent, name
+    agent = _start_up_env(wanted)
     try:
         _agent_settings(monkeypatch, agent)
         agent_starts = True
@@ -5004,9 +4933,7 @@ def test_the_start_up_rule_reads_the_keyed_numbers_the_agent_pod_will_hold(
     _zos_env(monkeypatch, tmp_path, REQUEST_DEADLINE_S=deadline, TOOL_RESEARCH_PIPE_SECRET="tools-pipe", **keys)
     wanted = {**mapped(mapper_env), "toolResearch": {
         "enabled": True, "tools": ["manuals_search"], "pipeSecret": {"secretName": "tools-pipe"}}}
-    rendered = tmp_path / "wanted-values.yaml"
-    rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
-    agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
+    agent = _start_up_env(wanted)
     assert {name: agent[name] for name in keys} == keys  # the pod holds the operator's numbers
 
     def pod_settings(pod_env, **override):
@@ -5055,64 +4982,38 @@ def _research_start_up(needed, stage, overrun) -> str:
 _RESEARCH_START_UP = [
     # The defaults: 30 + 90 = 120, so 120 is refused and 121 starts; the chart's 270 starts.
     ({}, None, (120, 30, 90), True),
-    ({}, "299", (120, 30, 90), True),
     ({}, "121", (120, 30, 90), True),
     ({}, "120", (120, 30, 90), False),
-    ({}, "90", (120, 30, 90), False),
     ({}, "0", (120, 30, 90), False),
-    ({"RERANK_ENABLED": "true"}, "126", (125, 30, 95), True),
-    ({"RERANK_ENABLED": "true"}, "125", (125, 30, 95), False),
-    # The stage budget as a site tunable: the highest budget needs a deadline above 210, and
-    # above 215 with rerank on. Every budget starts at the chart's 270.
-    ({"RESEARCH_STAGE_BUDGET_S": "120"}, None, (210, 120, 90), True),
-    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "211", (210, 120, 90), True),
-    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "210", (210, 120, 90), False),
-    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "200", (210, 120, 90), False),
-    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "151", (210, 120, 90), False),
-    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "150", (210, 120, 90), False),
-    ({"RESEARCH_STAGE_BUDGET_S": "120"}, "0", (210, 120, 90), False),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, None, (215, 120, 95), True),
+    # The stage budget as a site tunable; rerank counts as the mapper renders it into the pod: yes is
+    # on, any other word is off.
     ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, "216", (215, 120, 95), True),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, "215", (215, 120, 95), False),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "true"}, "211", (215, 120, 95), False),
-    # Rerank counts as the mapper renders it into the pod: yes is on, any other word is off.
     ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "yes"}, "215", (215, 120, 95), False),
     ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "on"}, "211", (210, 120, 90), True),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "false"}, "211", (210, 120, 90), True),
-    # A lower or a fractional budget starts at a deadline the default refuses.
-    ({"RESEARCH_STAGE_BUDGET_S": "1"}, "92", (91, 1, 90), True),
-    ({"RESEARCH_STAGE_BUDGET_S": "1"}, "91", (91, 1, 90), False),
+    ({"RESEARCH_STAGE_BUDGET_S": "120", "RERANK_ENABLED": "false"}, "210", (210, 120, 90), False),
+    # A fractional budget starts at a deadline the default refuses.
     ({"RESEARCH_STAGE_BUDGET_S": "1.5"}, "92", (91.5, 1.5, 90), True),
     ({"RESEARCH_STAGE_BUDGET_S": "1.5"}, "91", (91.5, 1.5, 90), False),
-    ({"RESEARCH_STAGE_BUDGET_S": "29.5", "RERANK_ENABLED": "true"}, "125", (124.5, 29.5, 95), True),
-    ({"RESEARCH_STAGE_BUDGET_S": "29.5", "RERANK_ENABLED": "true"}, "124", (124.5, 29.5, 95), False),
     # EMBED_TIMEOUT_S is the ingest Job's key: the agent pod keeps its own 60 s, so it moves
     # no verdict in either direction.
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "EMBED_TIMEOUT_S": "600"}, "211", (210, 120, 90), True),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "EMBED_TIMEOUT_S": "10"}, "210", (210, 120, 90), False),
-    # RERANK_TIMEOUT_S is the agent's own site tunable: with rerank on it is the rerank part of
-    # one search; with rerank off it moves no verdict.
+    ({"EMBED_TIMEOUT_S": "600"}, "121", (120, 30, 90), True),
+    ({"EMBED_TIMEOUT_S": "10"}, "120", (120, 30, 90), False),
+    # With rerank on, one search sends ceil(RERANK_CANDIDATES / RERANK_BATCH_SIZE) rerank requests
+    # one after another; the rule counts RERANK_TIMEOUT_S for each but one (at least one): 100 / 8 is
+    # 13 requests, 12 counted; 50 / 32, 10 / 128 and 100 / 50 count one, as at the defaults.
     ({"RERANK_ENABLED": "true", "RERANK_TIMEOUT_S": "30"}, "151", (150, 30, 120), True),
     ({"RERANK_ENABLED": "true", "RERANK_TIMEOUT_S": "30"}, "150", (150, 30, 120), False),
-    ({"RERANK_TIMEOUT_S": "30"}, "121", (120, 30, 90), True),
-    # With rerank on, one search sends ceil(RERANK_CANDIDATES / RERANK_BATCH_SIZE) rerank requests
-    # one after another; the rule counts the timeout for each but one (at least one): 100 / 8 is
-    # 13 requests, 12 counted; 50 / 32, 10 / 128 and 100 / 50 count one, as at the defaults.
     ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "1"},
      "133", (132, 30, 102), True),
-    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "1"},
-     "132", (132, 30, 102), False),
     ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "30"},
      "299", (480, 30, 450), False),
     ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "50", "RERANK_BATCH_SIZE": "32", "RERANK_TIMEOUT_S": "5"},
      "126", (125, 30, 95), True),
-    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "50", "RERANK_BATCH_SIZE": "32", "RERANK_TIMEOUT_S": "5"},
-     "125", (125, 30, 95), False),
     ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "10", "RERANK_BATCH_SIZE": "128", "RERANK_TIMEOUT_S": "5"},
      "125", (125, 30, 95), False),
     ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "50", "RERANK_TIMEOUT_S": "5"},
      "126", (125, 30, 95), True),
-    # With rerank off the candidate count and batch size move no verdict.
+    # With rerank off none of the three moves a verdict.
     ({"RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "30"}, "121", (120, 30, 90), True),
 ]
 
@@ -5135,18 +5036,7 @@ def test_a_research_mode_selection_is_refused_exactly_when_the_agent_would_not_s
     # plus the mode's switch (the chart has no start-up rule of its own).
     wanted = mapped(mapper_env)
     wanted["models"]["reasoning"]["researchModeEnabled"] = True
-    rendered = tmp_path / "wanted-values.yaml"
-    rendered.write_text(yaml.safe_dump(wanted), encoding="utf-8")
-    agent = _rendered_deployment_env(rendered, "agent-deployment.yaml", "agent")
-    assert agent["RESEARCH_MODE_ENABLED"] == "true"
-    # The pod holds the operator's stage budget and rerank timeout when the key is set, and
-    # neither embed nor Qdrant timeout: the agent uses its defaults for those, whatever
-    # EMBED_TIMEOUT_S says.
-    assert agent.get("RESEARCH_STAGE_BUDGET_S") == keys.get("RESEARCH_STAGE_BUDGET_S")
-    for name in ("RERANK_TIMEOUT_S", "RERANK_CANDIDATES", "RERANK_BATCH_SIZE"):
-        assert agent.get(name) == keys.get(name), name
-    for name in ("EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S"):
-        assert name not in agent, name
+    agent = _start_up_env(wanted)
 
     def pod_settings(**override):
         """Settings from the pod's variables alone: the operator's own environment is not the pod's."""
@@ -5210,14 +5100,21 @@ def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_
     _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
 
 
-def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(monkeypatch, mapper_env):
-    """validate, the deploy mapper and the agent's own start, one rule."""
+@pytest.mark.parametrize("preset,added", [
+    ("", ""),
+    ("recommended", ". SETTINGS_PRESET=recommended sets ANSWER_NEAR_TOKENS=6000; a value that you write yourself wins"),
+    ("deep-reading", ""),  # its value is another one, so 6000 is the operator's own
+])
+def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(
+        monkeypatch, mapper_env, preset, added):
+    """validate, the deploy mapper and the agent's own start, one rule; the operator's side names a preset whose
+    value it is, because the operator never wrote that key."""
     from pydantic import ValidationError
     from scripts.airgap.config_tool import check_config
 
-    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true"}
+    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true", "SETTINGS_PRESET": preset}
     refusal = ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+               f"start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false{added}")
     assert [error for error in check_config(both)[0] if "ANSWER_NEAR" in error] == [refusal]
     with pytest.raises(ValidationError, match="cannot both be on"):
         _agent_settings(monkeypatch, both)

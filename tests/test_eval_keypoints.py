@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -23,6 +22,7 @@ from rosetta.agent.answer import VERIFICATION_STATES
 from rosetta.eval import keypoints as kp
 from rosetta.eval.judging import JudgeError
 from rosetta.eval.release_kit import DEFAULT_PRIVATE_DIR as RELEASE_DIR
+from tests.helpers_eval_local import silent_port
 
 KEY = "sk-sentinel-judge-key-0123"
 FENCE = chr(96) * 3
@@ -328,18 +328,14 @@ def test_judge_transport_failures_are_error_rows(tmp_path, capsys, failure):
     paths = build(tmp_path, rows=graded_rows()[4:], report={"results": [report_rows()[4]]})
     srv = {"status": StandIn(status=500), "truncated": StandIn(finish_reason="length", null_content=True)
            }.get(failure)
-    if srv is not None:
-        url = srv.url
-    else:
-        with socket.socket() as s:  # a loopback port with no listener
-            s.bind(("127.0.0.1", 0))
-            url = f"http://127.0.0.1:{s.getsockname()[1]}/v1"
-    try:
-        code = kp.main(grade_argv(paths, paths["dir"] / "g.json", tmp_path / "s.json")
-                       + ["--judge-url", url, "--judge-model", "judge-x"])
-    finally:
-        if srv is not None:
-            srv.close()
+    with silent_port() as port:
+        url = srv.url if srv is not None else f"http://127.0.0.1:{port}/v1"
+        try:
+            code = kp.main(grade_argv(paths, paths["dir"] / "g.json", tmp_path / "s.json")
+                           + ["--judge-url", url, "--judge-model", "judge-x"])
+        finally:
+            if srv is not None:
+                srv.close()
     captured = capsys.readouterr()
     s = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
     reason = {"status": "judge_http_status", "transport": "judge_transport",

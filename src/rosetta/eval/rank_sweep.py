@@ -253,8 +253,8 @@ def resolve(rows: Sequence[Mapping[str, Any]], client: QdrantReader, collection:
                 break
         pages[doc_id] = found
     questions: list[Question] = []
-    missing = 0
-    for row in rows:
+    missing: list[int] = []
+    for number, row in enumerate(rows, start=1):
         if "chunk_id" in row:
             expected = {row["chunk_id"]} & stored
         else:
@@ -262,9 +262,10 @@ def resolve(rows: Sequence[Mapping[str, Any]], client: QdrantReader, collection:
         if expected:
             questions.append(Question(row["question"].strip(), frozenset(expected)))
         else:
-            missing += 1
+            missing.append(number)
     if missing:
-        raise Refused("expected", f"{missing} of {len(rows)} questions")
+        named = ", ".join(map(str, missing[:20])) + (" and more" if len(missing) > 20 else "")
+        raise Refused("expected", f"{len(missing)} of {len(rows)} questions: number {named}")
     return list(dict.fromkeys(questions))
 
 
@@ -348,6 +349,7 @@ class State:
     def __init__(self, records: Iterable[dict[str, Any]], write: Callable[[str], None], identity: str) -> None:
         self.scores: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
         self.outcomes: dict[str, dict[str, Any]] = {}
+        self.failed: set[str] = set()       # questions a request failed for since they were last measured
         self._write = write
         found = None
         for record in records:
@@ -361,6 +363,8 @@ class State:
                     (p, (s, record["s_each"])) for p, s in zip(record["p"], record["scores"], strict=True))
             elif kind == "outcome":
                 self._merge(record)
+            elif kind == "failed":
+                self.failed.add(record["q"])
         if found is None:
             if self.scores or self.outcomes:
                 raise Refused("state")
@@ -372,6 +376,7 @@ class State:
     def _merge(self, record: dict[str, Any]) -> None:
         known = self.outcomes.setdefault(record["q"], {"class": record["class"], "at": {}})
         known["at"].update(record["at"])
+        self.failed.discard(record["q"])
 
     def add_scores(self, question: str, passages: Sequence[str], scores: Sequence[float], s_each: float) -> None:
         self._emit({MARK: "scores", "q": question, "p": list(passages), "scores": list(scores), "s_each": s_each})
@@ -381,6 +386,10 @@ class State:
         record = {MARK: "outcome", "q": question, "class": name, "at": at}
         self._emit(record)
         self._merge(record)
+
+    def add_failed(self, question: str) -> None:
+        self._emit({MARK: "failed", "q": question})
+        self.failed.add(question)
 
 
 # ---- the three stand-ins -------------------------------------------------------------------
@@ -516,7 +525,8 @@ class Sweep:
         return at
 
     def run(self, questions: Sequence[Question]) -> str | None:
-        """Every question not on file; None when all are, else the reason some are not."""
+        """Every question not on file; None when all are, else the reason some are not. One that
+        failed in the run before too is no reason: every later run would end as this one."""
         failed = False
         for question in questions:
             done = self.state.outcomes.get(question.key, {"at": {}})["at"]
@@ -526,7 +536,9 @@ class Sweep:
             try:
                 at = self.measure(question, todo)
             except EndpointFailed:
-                failed = True
+                if question.key not in self.state.failed:
+                    failed = True
+                    self.state.add_failed(question.key)
                 continue
             except Stop as stop:
                 return stop.reason
@@ -608,15 +620,14 @@ def _best(outcomes: Mapping[str, dict[str, Any]], settings: Sequence[Setting]) -
         lines.append(f"{label}: {_mean(v[name]):.3f} against {_mean(base[name]):.3f}, {delta:+.3f} [{low:+.3f}, {high:+.3f}]")
     differ = sum(a != b for a, b in zip(v["hit16"], base["hit16"], strict=True))
     separated = _difference(v["hit16"], base["hit16"])[1][0] > 0 and differ >= VERDICT_MIN_DIFFERING
-    if separated:
-        lines.append(f"separated from rerank off on hit@16 ({differ} questions differ)")
-    else:
+    if not separated:
         least = resolution(len(reporting), 0.0)
-        lines.append(f"NOT SEPARATED from rerank off on hit@16: {differ} questions differ ({VERDICT_MIN_DIFFERING} needed, with "
-                     "an interval above zero). "
-                     + ("The set is too small to show any difference." if least is None else
-                        f"The smallest gain {len(reporting)} questions can show is about {least:.2f}; use more questions."))
-    return [*lines, "airgap.env lines of that setting (ranking evidence only, not proof that answers improve):",
+        return [*lines, f"NOT SEPARATED from rerank off on hit@16: {differ} questions differ ({VERDICT_MIN_DIFFERING} needed, with "
+                "an interval above zero). "
+                + ("The set is too small to show any difference." if least is None else
+                   f"The smallest gain {len(reporting)} questions can show is about {least:.2f}; use more questions.")]
+    return [*lines, f"separated from rerank off on hit@16 ({differ} questions differ)",
+            "airgap.env lines of that setting (ranking evidence only, not proof that answers improve):",
             *best.env_lines()]
 
 
@@ -740,11 +751,11 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(args: argparse.Namespace, held: ExitStack) -> int:
     from pydantic import ValidationError
-    from qdrant_client import QdrantClient
 
-    from rosetta.config import Settings, new_http_client, qdrant_pool_limits
+    from rosetta.config import Settings, new_http_client
     from rosetta.eval.site_night import SiteIdentity
     from rosetta.ingest.embed import build_embedder
+    from rosetta.qdrant_clients import new_qdrant_client
     from rosetta.retrieve.rerank import build_reranker
 
     stdin = split_input(sys.stdin.read()) if args.stdin else None
@@ -772,8 +783,7 @@ def _main(args: argparse.Namespace, held: ExitStack) -> int:
             refused.append(setting.id)
     if not any(s.depth for s in settings):
         raise Refused("settings")
-    client = QdrantClient(url=serving.qdrant_url, api_key=serving.qdrant_api_key, timeout=serving.qdrant_timeout_s,
-                          limits=qdrant_pool_limits(serving.qdrant_url), headers={"Accept-Encoding": "identity"})
+    client = new_qdrant_client(serving, uncompressed=True)
     name = identity(serving, build, release)
     write: Callable[[str], None]
     if stdin is not None:
@@ -803,6 +813,9 @@ def _main(args: argparse.Namespace, held: ExitStack) -> int:
         return EXIT_STOPPED
     if corpus.build() != build:
         raise Refused("corpus_changed")
+    if len(done) < len(kept):
+        say(f"rank sweep: {len(kept) - len(done)} left out of all that follows: a request for each failed "
+            "in this run and in the one before")
     for line in summary(done, list(settings), serving_setting(serving)):
         say(line)
     return EXIT_OK

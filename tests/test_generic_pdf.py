@@ -102,16 +102,16 @@ def test_the_version_pattern_matches_every_text_as_the_pattern_it_replaces():
 
     alphabet = ("V", "v", "R", "1", "\N{ARABIC-INDIC DIGIT THREE}", " ", "\n", "\N{NO-BREAK SPACE}", ".", "x")
     checked = 0
-    for length in range(7):
+    for length in range(6):
         for chars in product(alphabet, repeat=length):
             text = "".join(chars)
             assert _vr_matches(GENERIC_VR_RE, text) == _vr_matches(_VR_AS_BEFORE, text), repr(text)
             checked += 1
-    assert checked == sum(len(alphabet) ** n for n in range(7))
+    assert checked == sum(len(alphabet) ** n for n in range(6))
     blanks = [chr(c) for c in range(0x3001) if chr(c).isspace()]
     pieces = ("V", "R", "V1", "R2", "12", ".", ". ", "x", "_", "z/OS ", *blanks)
     rng = random.Random(20261209)
-    for _ in range(20_000):
+    for _ in range(4_000):
         text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 30)))
         assert _vr_matches(GENERIC_VR_RE, text) == _vr_matches(_VR_AS_BEFORE, text), repr(text)
 

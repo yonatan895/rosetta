@@ -12,8 +12,7 @@ import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from types import MappingProxyType
-from typing import Annotated, Any, Literal, NewType, cast, get_args, get_origin
+from typing import Annotated, Literal, NewType, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -36,6 +35,7 @@ from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PA
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
+from rosetta.tool_names import SOURCES, ZOS_TOOLS, listed, of
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
@@ -52,14 +52,6 @@ QDRANT_CLIENT_KEEPALIVE_EXPIRY_S = 2.0
 # The agent's Qdrant client asks for uncompressed answers (agent/app.py); the ingest process's
 # clients do with INGEST_UNCOMPRESSED_READS (docs/ingest.md#uncompressed-reads).
 QDRANT_UNCOMPRESSED_HEADERS = {"Accept-Encoding": "identity"}
-
-
-def qdrant_ingest_headers(settings: Settings) -> dict[str, Any]:
-    """Keyword arguments for the ingest process's Qdrant clients: none with
-    INGEST_UNCOMPRESSED_READS off (the client as before, with its default Accept-Encoding, gzip),
-    else `headers` with the agent's header asking for identity-encoded answers, sent on every
-    request of that client."""
-    return {"headers": dict(QDRANT_UNCOMPRESSED_HEADERS)} if settings.ingest_uncompressed_reads else {}
 
 
 def qdrant_pool_limits(url: str) -> httpx2.Limits:
@@ -86,21 +78,15 @@ PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
 # LLM_REASONING_EFFORT_THOROUGH: "highest" is the highest effort LLM_REASONING_EFFORTS lists.
 ThoroughEffort = Literal["highest", "low", "medium", "high", "xhigh"]
 SplitMerge = Literal["by_document", "by_evidence"]
+# Where the parts of the answer prompt stand (answer.order_prompt_blocks).
+PromptOrder = Literal["retrieval", "stable_cache", "chat_first"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
-# (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
-# are per source, so a tool of a source that has them is covered by them. A new name is a new
-# decision record.
-TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
-    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-     "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos"}
-)
-TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
+# (tool_names.py). Start-up guards are per source, so a tool of a source that has them is covered by them.
+TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = SOURCES
+TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
-# be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
-TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
+# be listed. Equal to the tools the command's rows name (test-pinned).
+TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = TOOL_RESEARCH_TOOL_NAMES
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
@@ -340,8 +326,9 @@ class Settings(BaseSettings):
     # answer/chat search a longer message via a derived query. splunk_context truncates.
     query_max_chars: int = Field(default=2000, ge=200, le=20000)
     splunk_context_max_chars: int = Field(default=4000, ge=500, le=200_000)
-    # "stable_cache" puts the static instruction block first for vLLM prefix reuse.
-    prompt_order: Literal["retrieval", "stable_cache"] = Field(default="retrieval")
+    # For a model server that keeps the beginnings of prompts: "stable_cache" puts the static instruction
+    # block first; "chat_first" keeps a chat's system message the same (docs/agent.md#chat-first).
+    prompt_order: PromptOrder = Field(default="retrieval")
     # JCL/REXX/HLASM/C coding requests take the complex path and coding prompt extension.
     answer_coding_mode_enabled: bool = True
     # SPL requests take the complex path and SPL extension (wins over coding mode); off
@@ -659,9 +646,9 @@ class Settings(BaseSettings):
     # (below 3600 s here; validate, deploy and the chart hold it below the route timeout), and
     # splunk_search also needs an operation deadline above 300 s (decided 2026-12-10).
     tool_research_splunk_paced_check: bool = False
-    # The GitLab tools read_file and read_job_log (ADR-0017 D3, D4): the agent is a second caller
-    # of the GitLab gateway, at this URL with its own secret (32+ of A-Za-z0-9_-, never Open
-    # WebUI's), and waits for one read at most this long. Required while either is listed.
+    # The GitLab tools (ADR-0017 D3, D4): the agent is a second caller of the GitLab gateway, at
+    # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one read
+    # at most this long. Required while one of them is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
     tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=12)
@@ -1111,7 +1098,7 @@ class Settings(BaseSettings):
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
-            raise ValueError("the dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED")
+            raise ValueError(f"the {listed(ZOS_TOOLS)} tools require ZOWE_MCP_ENABLED")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())
@@ -1125,7 +1112,7 @@ class Settings(BaseSettings):
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_gitlab_secret or "").strip())
         ):
             raise ValueError(
-                "the read_file and read_job_log tools require TOOL_RESEARCH_GITLAB_URL and "
+                f"the {listed(of('gitlab'))} tools require TOOL_RESEARCH_GITLAB_URL and "
                 "TOOL_RESEARCH_GITLAB_SECRET (32+ of A-Za-z0-9_-)"
             )
         operation_deadline = self.tool_research_deadline_s or self.request_deadline_s

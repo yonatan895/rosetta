@@ -44,19 +44,6 @@ def _bootstrap_mean(
     return lo, hi
 
 
-def ci95(
-    values: Sequence[float],
-    *,
-    resamples: int = DEFAULT_RESAMPLES,
-    seed: int = DEFAULT_SEED,
-    alpha: float = DEFAULT_ALPHA,
-) -> tuple[float, float] | None:
-    """95% percentile-bootstrap CI of the mean; None for empty input, never a fabricated CI."""
-    if not values:
-        return None
-    return _bootstrap_mean(list(values), resamples, seed, alpha)
-
-
 def ci95_paired(
     pairs: Sequence[tuple[float, float]],
     *,

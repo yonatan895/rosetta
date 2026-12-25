@@ -8,8 +8,11 @@ mechanical tree/run/sign/stub plumbing lives here.
 from __future__ import annotations
 
 import base64
+import contextlib
+import functools
 import gzip
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -17,7 +20,10 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -37,6 +43,20 @@ def system_path(*front: str | os.PathLike[str], system_dirs: tuple[str, ...] = S
         if interpreter is not None:
             dirs.append(os.path.dirname(interpreter))
     return os.pathsep.join(dirs)
+
+
+def run_main(script: str, *args: str, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+    """What `python3 scripts/airgap/SCRIPT ARGS` gives under this environment, without its process: for the
+    scripts whose `main` reads only its arguments and the environment. The stage tests start them for real."""
+    main = importlib.import_module(f"scripts.airgap.{script.removesuffix('.py')}").main
+    out, err = io.StringIO(), io.StringIO()
+    with (mock.patch.dict(os.environ, env, clear=True), contextlib.chdir(REPO),
+          contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+        try:
+            code = main(list(args))
+        except SystemExit as stop:
+            code = stop.code
+    return subprocess.CompletedProcess([script, *args], code, out.getvalue(), err.getvalue())
 
 
 def set_openwebui_pin(tree: Path, digest: str) -> None:
@@ -107,8 +127,13 @@ def copy_rule_modules(tree: Path) -> None:
 # model_config.py with every module it imports: the least a tree holds whose scripts read the operator's
 # settings. A checkout has all of them; a test that builds only a part of one takes them from here.
 MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
-                      "scripts/airgap/models_file.py", "scripts/airgap/systems_file.py", "src/rosetta/levels.py", "src/rosetta/limits.py",
+                      "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py",
+                      "src/rosetta/levels.py", "src/rosetta/limits.py", "src/rosetta/tool_names.py",
                       "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py")
+# What `operator_keys.py --check` compares with the registry; `--write` rewrites the generated parts.
+CHECKED_FILES = ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example", "tests/fixtures/extension-surface.json",
+                 "charts/rosetta/values.schema.json", "charts/rosetta/templates/_helpers.tpl", "scripts/airgap/models.schema.json",
+                 "models.yaml.example", "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md")
 
 
 def copy_repo_files(tree: Path, *paths: str) -> None:
@@ -118,8 +143,34 @@ def copy_repo_files(tree: Path, *paths: str) -> None:
         shutil.copy(REPO / path, tree / path)
 
 
-def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
-    """Create bin/ + scripts/airgap/ and copy the named scripts from the repo."""
+@functools.cache
+def _bytecode() -> tempfile.TemporaryDirectory[str]:
+    """scripts/airgap and the package modules it loads, compiled once by the interpreter the scripts run under.
+
+    Without it every start of a script in a tree compiles each module it imports. This bytecode is bound to the
+    hash of its source, so a module that a test edits is compiled again."""
+    cache = tempfile.TemporaryDirectory()
+    root = Path(cache.name)
+    copy_repo_files(root, *(path.relative_to(REPO).as_posix() for path in REPO.glob("scripts/airgap/*.py")),
+                    *(path for path in MODEL_CONFIG_FILES if path.startswith("src/")))
+    subprocess.run(["python3", "-m", "compileall", "-q", "--invalidation-mode", "checked-hash", "."], cwd=root,
+                   env={"PATH": system_path()}, check=True)
+    return cache
+
+
+def _copy_bytecode(tree: Path) -> None:
+    root = Path(_bytecode().name)
+    for source in root.rglob("*.py"):
+        directory = tree / source.relative_to(root).parent
+        if (directory / source.name).is_file():
+            (directory / "__pycache__").mkdir(exist_ok=True)
+            for compiled in source.parent.glob(f"__pycache__/{source.stem}.*.pyc"):
+                shutil.copy(compiled, directory / "__pycache__")
+
+
+def make_bin_tree(tmp_path: Path, scripts: list[str], *, bytecode: bool = True) -> Path:
+    """Create bin/ + scripts/airgap/ and copy the named scripts from the repo. A test that a script writes
+    nothing beside itself asks for no bytecode, or a start that writes its own would not show."""
     (tmp_path / "bin").mkdir(exist_ok=True)
     (tmp_path / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "validate.sh", "generations.sh")):
@@ -145,7 +196,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py", "smf_templates.json"):
             shutil.copy(REPO / "src" / "rosetta" / "gateways" / name, tmp_path / "src" / "rosetta" / "gateways" / name)
     if "pack.sh" in scripts:
-        scripts = [*scripts, "reference_docs.py", "charts_image.py"]
+        scripts = [*scripts, "reference_docs.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):
         scripts = [*scripts, "image_identity.sh", "image_manifest.py"]
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh")):
@@ -154,14 +205,15 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         scripts = [*scripts, "check_qdrant_render.py"]
     if "deploy.sh" in scripts or "validate.sh" in scripts:
         # The read-only release preflight deploy shares with validate.
-        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py",
-                   "argocd_application.py"]
+        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py"]
     if "ingest.sh" in scripts:
         scripts = [*scripts, "check_ingest_patch.py"]
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh", "retire_legacy.sh", "pipeline.sh")):
         scripts = [*scripts, "one_shot_job.sh", "change_lock.sh"]
     for f in scripts:
         shutil.copy(REPO / "scripts" / "airgap" / f, tmp_path / "scripts" / "airgap" / f)
+    if bytecode:
+        _copy_bytecode(tmp_path)
     return tmp_path
 
 
@@ -520,32 +572,6 @@ def gen_other_pub(tmp_path: Path, name: str = "other") -> Path:
     return pub
 
 
-def skopeo_stub(digest_char: str, materialize: bool = False) -> str:
-    """Canned `inspect` digest + optional oci-archive materialization (pack.sh "pulls" into tars)."""
-    digest = "sha256:" + digest_char * 64
-    materialize_arm = ""
-    if materialize:
-        materialize_arm = """for arg in "$@"; do
-  case "$arg" in
-    oci-archive:*)
-      dest="${arg#oci-archive:}"
-      mkdir -p "$(dirname "$dest")"
-      printf 'stub-image-tar\\n' > "$dest"
-      ;;
-  esac
-done
-"""
-    return f"""#!/bin/sh
-if [ "$1" = "inspect" ]; then
-  printf '{digest}\\n'
-  printf '%s\\n' "$@" >> "$SKOPEO_LOG"
-  exit 0
-fi
-{materialize_arm}printf '%s\\n' "$@" >> "$SKOPEO_LOG"
-exit 0
-"""
-
-
 def assert_no_placeholders(text: str) -> None:
     assert "__" not in text
 
@@ -554,21 +580,61 @@ def assert_pull_secret_wired(rendered: str, name: str) -> None:
     assert re.search(f'^([ ]*)imagePullSecrets:\\n\\1  - name: {re.escape(name)}$', rendered, re.MULTILINE)
 
 
-def install_rendering_helm(tree: Path) -> None:
-    """Use real Helm for rendering, record rather than execute live mutations."""
+@functools.cache
+def _renders() -> tempfile.TemporaryDirectory[str]:
+    return tempfile.TemporaryDirectory()
+
+
+def install_rendering_helm(tree: Path, *, shared: bool = True) -> None:
+    """Use real Helm for rendering, record rather than execute live mutations.
+
+    Helm answers once for each content: the arguments, and what the chart and the values files they name hold.
+    A test that asks whether two renders agree takes `shared=False`: every call of its tree is a render."""
     import shlex
 
     helm = shutil.which('helm')
     if not helm:
         raise RuntimeError('pinned Helm is required for deployment render tests')
     shutil.copytree(REPO / 'charts/rosetta', tree / 'charts/rosetta', dirs_exist_ok=True)
-    write_stub(tree / 'bin/helm', '''#!/bin/sh
-if [ -n "${HELM_LOG:-}" ]; then printf '%s\\n' "$@" >> "$HELM_LOG"; fi
+    write_stub(tree / 'bin/helm', f'''#!/bin/sh
+helm={shlex.quote(helm)} renders={shlex.quote(_renders().name) if shared else "''"}
+''' + r'''if [ -n "${HELM_LOG:-}" ]; then printf '%s\n' "$@" >> "$HELM_LOG"; fi
 case "$1" in
-    template|lint|version) exec ''' + shlex.quote(helm) + ''' "$@" ;;
+    template|lint|version) [ -n "$renders" ] || exec "$helm" "$@" ;;
     upgrade) exit 0 ;;
     *) exit 2 ;;
 esac
+set -f
+words='' files='' out='' last=''
+for word; do
+    case $last in
+        --output-dir) out=$word ;;
+        *)  case $word in /*) path=$word ;; *) path=$PWD/$word ;; esac
+            [ ! -e "$path" ] || files="$files -C ${path%/*} ${path##*/}"
+            [ "$last" = -f ] || words="$words ${#word}:$word" ;;
+    esac
+    last=$word
+done
+key=$({ printf '%s\n' "$words"; [ -z "$files" ] || tar --sort=name --mtime=@0 -cf - $files 2>/dev/null || echo $$; } | sha256sum)
+kept=$renders/${key%% *}
+if [ ! -d "$kept" ]; then
+    new=$(mktemp -d "$renders/new.XXXXXX") code=0
+    "$helm" "$@" > "$new/said" 2> "$new/warned" || code=$?
+    cat "$new/warned" >&2
+    cat "$new/said"
+    [ "$code" -eq 0 ] || exit "$code"
+    if [ -n "$out" ]; then
+        cp -R "$out" "$new/files"
+        sed -i "s|^wrote $out/|wrote OUT/|" "$new/said"
+    fi
+    mv -T "$new" "$kept" 2>/dev/null
+    exit 0
+fi
+[ ! -s "$kept/warned" ] || cat "$kept/warned" >&2
+[ -n "$out" ] || exec cat "$kept/said"
+mkdir -p "$out"
+cp -R "$kept/files/." "$out"
+sed "s|^wrote OUT/|wrote $out/|" "$kept/said"
 ''')
 
 
@@ -666,13 +732,6 @@ class FakeQdrant:
         self.server.close()
 
     # -- fixtures --------------------------------------------------------
-    def add_snapshot(self, name, *, points, label="stale"):
-        """A snapshot file already listed for `name` (an older backup, or one
-        left by an earlier incarnation): valid size and checksum."""
-        entry = {"name": f"{name}-{label}-2026-10-01.snapshot", "creation_time": "2026-10-01T00:00:00",
-                 "size": 4096 + points, "checksum": hashlib.sha256(f"{name}{label}".encode()).hexdigest()}
-        self.collections[name]["snapshots"].append(entry)
-        return entry
 
     def add_collection(self, name, points, *, size=4, schema=None):
         self.collections[name] = {
@@ -861,8 +920,6 @@ def copy_gap_tools(tree: Path) -> None:
     (tree / "scripts" / "gap").mkdir(parents=True, exist_ok=True)
     for name in GAP_TOOLS:
         shutil.copy(REPO / "scripts" / "gap" / name, tree / "scripts" / "gap" / name)
-    (tree / "scripts" / "airgap").mkdir(exist_ok=True)
-    shutil.copy(REPO / "scripts/airgap/charts_image.py", tree / "scripts/airgap/charts_image.py")  # release.py imports it
 
 
 def installed_workspace(root: Path, env_text: str, manifest_text: str = "") -> Path:

@@ -9,7 +9,6 @@ text (the private review sheet and promoted JSONL hold it).
 from __future__ import annotations
 
 import argparse
-import datetime
 import hashlib
 import json
 import math
@@ -30,6 +29,7 @@ from rosetta.eval.datasets import (
     QUERY_CLASSES,
     RELEASE_SET_FILENAME,
     DatasetError,
+    _is_iso_date,
     require_rc_for_collection,
     require_rc_for_golden,
 )
@@ -46,7 +46,6 @@ REVIEW_KIND = "gold-spot-check-review"
 PROMOTED_MANIFEST_KIND = "gold-adjudicated-manifest"
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _PROTECTED_NAME_PREFIXES = (HOLDOUT_FILENAME.casefold(), RELEASE_SET_FILENAME.casefold())
 
 REFUSALS: dict[str, str] = {
@@ -102,16 +101,6 @@ class Refused(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
-
-
-def _is_iso_date(value: object) -> bool:
-    if not isinstance(value, str) or not _ISO_DATE_RE.match(value):
-        return False
-    try:
-        datetime.date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _clean_reviewer(raw: object) -> str:
@@ -736,7 +725,7 @@ def _fetch_verified_passages(
     client: QdrantReader | None,
 ) -> dict[str, str]:
     if client is None or collection is None:
-        from rosetta.config import load_settings, qdrant_pool_limits
+        from rosetta.config import load_settings
 
         settings = load_settings()
         collection = collection or settings.qdrant_collection
@@ -745,14 +734,9 @@ def _fetch_verified_passages(
         except DatasetError:
             raise Refused("venue") from None
         if client is None:
-            from qdrant_client import QdrantClient
+            from rosetta.qdrant_clients import new_qdrant_client
 
-            client = QdrantClient(
-                url=settings.qdrant_url,
-                api_key=settings.qdrant_api_key,
-                timeout=settings.qdrant_timeout_s,
-                limits=qdrant_pool_limits(settings.qdrant_url),
-            )
+            client = new_qdrant_client(settings)
     else:
         try:
             require_rc_for_collection(collection)

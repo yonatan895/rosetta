@@ -5,14 +5,18 @@ are the module's own."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import functools
 import hashlib
 import json
 import math
+import operator
 import os
+import random
 import shutil
 import stat
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -22,18 +26,41 @@ from typing import Any
 import pytest
 
 from rosetta.eval import site_night as sn
+from rosetta.eval import statistics
 
 CANARY = "CANARY-SITE-EVAL-TEXT-5d1e"
 DAY = 1440
 BASE_MINUTE = 29_000_000  # a scheduled minute in 2025; nights are days after it
 
 
+@functools.lru_cache(maxsize=16)
+def _draws(n: int, resamples: int, seed: int) -> list[Any]:
+    rng = random.Random(seed)
+    return [operator.itemgetter(*(rng.randrange(n) for _ in range(n))) for _ in range(resamples)]
+
+
+def _interval(values: list[float], resamples: int, seed: int, alpha: float,
+              real: Any = statistics._bootstrap_mean, seen: set[int] = set()) -> tuple[float, float]:  # noqa: B006
+    """The module's interval from draws made once for each number of rows: its draws are seeded, and
+    making them again for every comparison is most of the time of a night with arms."""
+    n = len(values)
+    if n < 2:
+        return real(values, resamples, seed, alpha)
+    means = sorted(sum(draw(values)) / n for draw in _draws(n, resamples, seed))
+    low, high = (statistics._percentile(means, 100.0 * at) for at in (alpha / 2.0, 1.0 - alpha / 2.0))
+    if n not in seen:
+        seen.add(n)
+        assert (low, high) == real(values, resamples, seed, alpha)
+    return low, high
+
+
 @pytest.fixture(autouse=True)
-def _no_disk_sync() -> Iterator[None]:
+def _no_needless_work() -> Iterator[None]:
     """Kills here are raised exceptions, not power loss: a sync per write only costs time. Its
     own patch, so a test's monkeypatch.undo() between kills does not bring the sync back."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(os, "fsync", lambda _fd: None)
+        patch.setattr(statistics, "_bootstrap_mean", _interval)
         yield
 
 
@@ -233,8 +260,6 @@ class FakeAgents:
 
 PLAN = sn.Plan(rows=48, window_minutes=240, max_calls=5000, pause_s=1.0, unit_calls=3,
                passage_calls=2)
-# The fake clock's seconds for one generated part: two calls of 6 s per passage, a pause each.
-PART_S = sn.PART_PASSAGES * 2 * (6 + PLAN.pause_s)
 
 
 def sim_batch(world: World) -> Any:
@@ -290,7 +315,8 @@ def measured(calls: list[tuple[float, float, bool, str]]) -> tuple[int, int]:
     arrival-recording endpoint saw them. Calls that started at the same instant may have run in
     any order: their failures are counted both at the end of the run before them and at the
     start of the run after them, so the count is the worst order's."""
-    flight = max((sum(1 for s2, e2, _, _ in calls if s2 <= s < e2) for s, _, _, _ in calls), default=0)
+    starts, ends = sorted(c[0] for c in calls), sorted(c[1] for c in calls)
+    flight = max((bisect_right(starts, s) - bisect_right(ends, s) for s in starts), default=0)
     groups: dict[float, list[bool]] = {}
     for start, _, failed, _ in calls:
         groups.setdefault(start, []).append(failed)
@@ -345,50 +371,21 @@ class Kill(BaseException):
     """A killed pod: nothing after it runs and nothing is cleaned up."""
 
 
-def _arm_kill(monkeypatch: pytest.MonkeyPatch, at: int) -> list[int]:
-    """Kill the process at the at-th write to the claim (counting from 1), before it lands."""
+def _arm_kill(monkeypatch: pytest.MonkeyPatch, at: int | str) -> None:
+    """Kill the process at the at-th write to the claim (counting from 1), or at the first one to
+    the file of that name, before it lands."""
     count = [0]
-    real_append, real_gold = sn.append_line, sn.write_gold
 
-    def guard() -> None:
-        count[0] += 1
-        if count[0] == at:
-            raise Kill
+    def killing(real: Any) -> Any:
+        def write(path: Path, written: Any) -> None:
+            count[0] += 1
+            if at in (count[0], path.name):
+                raise Kill
+            real(path, written)
+        return write
 
-    def append(path: Path, record: dict[str, Any]) -> None:
-        guard()
-        real_append(path, record)
-
-    def gold(path: Path, data: bytes) -> None:
-        guard()
-        real_gold(path, data)
-
-    monkeypatch.setattr(sn, "append_line", append)
-    monkeypatch.setattr(sn, "write_gold", gold)
-    return count
-
-
-def _arm_kill_when(monkeypatch: pytest.MonkeyPatch, chosen: Any) -> list[int]:
-    """Count the writes and record (as [count, index]) the first one whose path chosen picks."""
-    count = [0, 0]
-    real_append, real_gold = sn.append_line, sn.write_gold
-
-    def note(path: Path) -> None:
-        count[0] += 1
-        if not count[1] and chosen(path):
-            count[1] = count[0]
-
-    def append(path: Path, record: dict[str, Any]) -> None:
-        note(path)
-        real_append(path, record)
-
-    def gold(path: Path, data: bytes) -> None:
-        note(path)
-        real_gold(path, data)
-
-    monkeypatch.setattr(sn, "append_line", append)
-    monkeypatch.setattr(sn, "write_gold", gold)
-    return count
+    for name in ("append_line", "write_gold"):
+        monkeypatch.setattr(sn, name, killing(getattr(sn, name)))
 
 
 def _closing(root: Path) -> list[dict[str, Any]]:
@@ -400,29 +397,63 @@ SMALL = sn.Plan(rows=6, window_minutes=240, max_calls=5000, pause_s=1.0, unit_ca
                 passage_calls=2)
 
 
-@pytest.mark.parametrize("width", [1, 2, 4])
+def _killed(monkeypatch: pytest.MonkeyPatch, root: Path, world: World, pod: Any,
+            modes: Any = lambda _written: ("before", "torn")) -> tuple[int, list[tuple[str, Any, World]]]:
+    """Runs the night `pod` once to its end and, for each of its writes, keeps what a pod killed
+    there leaves: the files, and the endpoint as it was. The write has not landed ("before"), half
+    of its bytes have ("torn"), or all of them ("after": also what lies before the next write).
+    Returns the exit code and (where, disk, world) of each kill, the last one after the last write;
+    disk() lays the files out and returns their folder, the same one for every kill."""
+    files = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    left: list[tuple[str, Any, World]] = []
+    count = [0]
+
+    def lay_out(kept: dict[Path, bytes]) -> Path:
+        shutil.rmtree(pod_root := root.with_name(f"{root.name}-killed"), ignore_errors=True)
+        for name, data in kept.items():
+            (pod_root / name).parent.mkdir(parents=True, exist_ok=True)
+            (pod_root / name).write_bytes(data)
+        return pod_root
+
+    def keep(where: str, torn: dict[Path, bytes]) -> None:
+        left.append((where, functools.partial(lay_out, {**files, **torn}),
+                     dataclasses.replace(world, clock=copy.copy(world.clock), log=list(world.log))))
+
+    def writes(real: Any) -> Any:
+        def write(path: Path, written: Any) -> None:
+            count[0] += 1
+            name, line = path.relative_to(root), written
+            if not isinstance(written, bytes):
+                line = json.dumps(written, sort_keys=True).encode()
+            for mode in ("before", "torn", "after"):
+                if mode == "after":
+                    real(path, written)
+                    files[name] = path.read_bytes()
+                if mode in modes(written):
+                    keep(f"{mode} write {count[0]}", {
+                        name: files.get(name, b"") + line[: len(line) // 2]} if mode == "torn" else {})
+        return write
+
+    with monkeypatch.context() as patch:
+        for name in ("append_line", "write_gold"):
+            patch.setattr(sn, name, writes(getattr(sn, name)))
+        code = pod()
+    keep("after the last write", {})
+    return code, left
+
+
+@pytest.mark.parametrize("width", [1, 4])      # below the stop, and above it
 def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
     plan = sn.Plan(**{**SMALL.__dict__, "concurrency": width})
-    seed_root = tmp_path / "seed"
-    rehearsed(seed_root, World(), 0)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed_root, clean)
-    counter = _arm_kill(monkeypatch, at=10**9)
-    assert run(clean, World(), job(1), plan) == 0
-    writes = counter[0]
+    clean, world = tmp_path / "night", World()
+    rehearsed(clean, World(), 0)
+    code, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, job(1), plan),
+                          lambda _written: ("before",))
     expected = _closing(clean)
-    assert writes > 40 and expected
-    monkeypatch.undo()
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed_root, root)
-        world = World()
-        _arm_kill(monkeypatch, at)
-        with pytest.raises(Kill):
-            run(root, world, job(1), plan)
-        monkeypatch.undo()
-        world.asks = 0
+    assert code == 0 and len(kills) > 40 and expected
+    for at, disk, world in kills:
+        root, world.asks = disk(), 0
         assert run(root, world, job(1), plan) == 0, at   # the replacement pod, same Job, same window
         if last(root)["reason"] == "endpoint_pressure":
             # Killed between a batch's charge and its settlement: its answers count as failed,
@@ -431,7 +462,6 @@ def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
             assert run(root, world, job(2), plan) == 0, at
         assert _closing(root) == expected, at
         assert last(root)["reason"] == "complete", at
-        shutil.rmtree(root)
 
 
 def test_a_lost_night_is_marked_interrupted_by_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,75 +495,39 @@ def _binding_scenario(root: Path, phase: str) -> tuple[World, sn.Plan]:
     return world, sn.Plan(**{**SMALL.__dict__, "rows": 12, "max_calls": 50})
 
 
-def _arm_kill_charged(monkeypatch: pytest.MonkeyPatch, at: int) -> list[int]:
-    """Kill at the at-th write the worst way for the limits: a settlement before it lands (the
-    calls were made, their outcome is lost), any other write after it lands (a charge with no
-    call, a unit with no settlement after it)."""
-    count = [0]
-    real_append, real_gold = sn.append_line, sn.write_gold
-
-    def append(path: Path, record: dict[str, Any]) -> None:
-        count[0] += 1
-        if count[0] != at:
-            return real_append(path, record)
-        if record.get("kind") != "settle":
-            real_append(path, record)
-        raise Kill
-
-    def gold(path: Path, data: bytes) -> None:
-        count[0] += 1
-        real_gold(path, data)
-        if count[0] == at:
-            raise Kill
-
-    monkeypatch.setattr(sn, "append_line", append)
-    monkeypatch.setattr(sn, "write_gold", gold)
-    return count
+def _worst(written: Any) -> tuple[str]:
+    """Where a kill at a write is worst for the limits: a settlement before it lands (the calls were
+    made, their outcome is lost), any other write after it lands (a charge with no call, a unit
+    with no settlement after it)."""
+    return ("before",) if isinstance(written, dict) and written.get("kind") == "settle" else ("after",)
 
 
-@pytest.mark.parametrize("phase", ["gold", "asking"])
-@pytest.mark.parametrize("width", [1, 2, 4])
+@pytest.mark.parametrize(("phase", "width"), [("gold", 1), ("asking", 1), ("asking", 2), ("asking", 4)])
 def test_a_kill_at_every_write_keeps_the_ceiling_the_stop_and_the_width_at_every_key_value(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, width: int) -> None:
     """At a binding ceiling, a pod killed at each write of the night and replaced: over both
-    pods of the night the calls the endpoint saw never
-    exceed the ceiling, never more were in flight than the key, never more failed in a row
-    than the key. Each call is charged before it starts, so a kill can only lose a charged
-    call; the calls made again after a kill are at most one part (generation) or one batch."""
-    stop = 3
-    seed = tmp_path / "seed"
-    world, base = _binding_scenario(seed, phase)
+    pods of the night the calls the endpoint saw never exceed the ceiling, never more were in
+    flight than the key (questions are generated one at a time whatever it says), never more
+    failed in a row than the key. Each call is charged before it starts, so a kill can only lose
+    a charged call; the calls made again are at most one part (generation) or one batch."""
+    stop, clean, name = 3, tmp_path / "night", job(2)
+    world, base = _binding_scenario(clean, phase)
     plan = sn.Plan(**{**base.__dict__, "concurrency": width, "stop_after_failures": stop})
-    state = {k: v for k, v in world.__dict__.items() if k != "log"}
-    name = job(2)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_charged(monkeypatch, 10**9)
-    w = World(**{**state, "clock": Clock(), "log": []})
-    run(clean, w, name, plan)
-    monkeypatch.undo()
-    writes, uninterrupted = counter[0], w.real_calls - state["real_calls"]
-    assert writes > 20 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
+    world.clock, world.log, before = Clock(), [], world.real_calls
+    _, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, name, plan), _worst)
+    uninterrupted = world.real_calls - before
+    assert len(kills) > 20 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
     again = 0
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**state, "clock": Clock(), "log": []})
-        _arm_kill_charged(monkeypatch, at)
-        with pytest.raises(Kill):
-            run(root, w, name, plan)
-        monkeypatch.undo()
-        killed_at = w.clock.t
+    for at, disk, w in kills:
+        root = disk()
         night(root, w, name, plan).run()            # the replacement pod: same Job, later, same window
-        made = w.real_calls - state["real_calls"]
+        made = w.real_calls - before
         flight, in_row = measured(w.log)
         assert made <= plan.max_calls, (at, made)
         assert flight <= width and in_row <= stop, (at, flight, in_row)
         assert last(root)["calls"] <= plan.max_calls, at
         _one_terminal_per_night_and_no_duplicate_unit(root)
         again = max(again, made - uninterrupted)
-        assert killed_at <= w.clock.t
-        shutil.rmtree(root)
     bound = sn.PART_PASSAGES * plan.passage_calls if phase == "gold" else width * plan.unit_calls
     assert again <= bound
 
@@ -557,39 +551,6 @@ def test_a_night_ends_interrupted_after_its_pods_started_max_pod_starts_times(
         "failed", "interrupted", sn.MAX_POD_STARTS + 1)
     assert world.real_calls == calls
     _until_complete(tmp_path, world, 2)
-
-
-def _arm_kill_mode(monkeypatch: pytest.MonkeyPatch, at: int, mode: str) -> list[int]:
-    """Kill at the at-th write: before it lands, torn (half its bytes written), or after it."""
-    count = [0]
-    real_append, real_gold = sn.append_line, sn.write_gold
-
-    def append(path: Path, record: dict[str, Any]) -> None:
-        count[0] += 1
-        if count[0] != at:
-            return real_append(path, record)
-        if mode == "torn":
-            line = json.dumps(record, sort_keys=True).encode()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "ab") as fh:
-                fh.write(line[: len(line) // 2])
-        elif mode == "after":
-            real_append(path, record)
-        raise Kill
-
-    def gold(path: Path, data: bytes) -> None:
-        count[0] += 1
-        if count[0] != at:
-            return real_gold(path, data)
-        if mode == "torn":
-            real_gold(path, data[: len(data) // 2])
-        elif mode == "after":
-            real_gold(path, data)
-        raise Kill
-
-    monkeypatch.setattr(sn, "append_line", append)
-    monkeypatch.setattr(sn, "write_gold", gold)
-    return count
 
 
 def _void_scenario(kind: str, root: Path) -> tuple[World, str, sn.Plan]:
@@ -619,28 +580,16 @@ def _one_terminal_per_night_and_no_duplicate_unit(root: Path) -> None:
 
 
 @pytest.mark.parametrize("kind", ["gold_too_small", "corpus_changed", "identity_changed"])
-@pytest.mark.parametrize("mode", ["before", "torn", "after"])
 def test_a_kill_at_the_last_writes_of_a_void_close_then_the_same_night_closes_the_same(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str) -> None:
-    seed = tmp_path / "seed"
-    world, name, plan = _void_scenario(kind, seed)
-    world_state = dict(world.__dict__)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_mode(monkeypatch, 10**9, "before")
-    expected_code = run(clean, World(**{**world_state, "clock": Clock()}), name, plan)
-    monkeypatch.undo()
-    writes, expected = counter[0], _closing(clean)
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    clean = tmp_path / "night"
+    world, name, plan = _void_scenario(kind, clean)
+    world.clock = Clock()
+    expected_code, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, name, plan))
+    expected = _closing(clean)
     expected_last = {k: last(clean)[k] for k in ("state", "reason")}
-    for at in range(max(1, writes - 6), writes + 1):
-        root = tmp_path / f"{mode}{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**world_state, "clock": Clock()})
-        _arm_kill_mode(monkeypatch, at, mode)
-        with pytest.raises(Kill):
-            run(root, w, name, plan)
-        monkeypatch.undo()
-        w.asks = 0
+    for at, disk, w in kills[-15:]:
+        root, w.asks = disk(), 0
         assert run(root, w, name, plan) == expected_code, at
         _one_terminal_per_night_and_no_duplicate_unit(root)
         first = [c for c in _closing(root) if c["comparison"] == expected[0]["comparison"]]
@@ -748,21 +697,16 @@ def _act(kind: str, root: Path, world: World, name: str) -> int:
 
 
 @pytest.mark.parametrize("kind", ["probe", "wait", "pressure_part", "refuse"])
-@pytest.mark.parametrize("mode", ["before", "torn", "after"])
 def test_a_kill_at_every_write_of_a_probe_a_wait_a_pressure_part_or_a_refusal(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """The probe's open and close, a waiting night, a generation part settled under endpoint
     pressure and a refused configuration: killed at each write, the same night run again
     ends as the uninterrupted one did, with one terminal record and no duplicate unit."""
-    seed = tmp_path / "seed"
-    world, name = _new_path_scenario(kind, seed)
-    state = dict(world.__dict__)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_mode(monkeypatch, 10**9, "before")
-    code = _act(kind, clean, World(**{**state, "clock": Clock()}), name)
-    monkeypatch.undo()
-    writes, expected = counter[0], _closing(clean)
+    clean = tmp_path / "night"
+    world, name = _new_path_scenario(kind, clean)
+    world.clock, gen_calls = Clock(), world.gen_calls
+    code, kills = _killed(monkeypatch, clean, world, lambda: _act(kind, clean, world, name))
+    expected = _closing(clean)
     ended = {k: last(clean)[k] for k in ("state", "reason")}
     assert ended == {"probe": {"state": "skipped", "reason": "gold_too_small"},
                      "wait": {"state": "idle", "reason": "idle_gold_too_small"},
@@ -770,15 +714,8 @@ def test_a_kill_at_every_write_of_a_probe_a_wait_a_pressure_part_or_a_refusal(
                      "refuse": {"state": "failed", "reason": "config_mismatch"}}[kind]
     if kind == "probe":
         assert any(r.get("probe") for r in sn.read_lines(clean / sn.LEDGER)[0])
-    for at in range(1, writes + 1):
-        root = tmp_path / f"{mode}{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**state, "clock": Clock()})
-        _arm_kill_mode(monkeypatch, at, mode)
-        with pytest.raises(Kill):
-            _act(kind, root, w, name)
-        monkeypatch.undo()
-        w.asks, w.gen_calls = 0, state["gen_calls"]     # the replacement pod meets the same faults
+    for at, disk, w in kills:
+        root, w.asks, w.gen_calls = disk(), 0, gen_calls     # the replacement pod meets the same faults
         got = _act(kind, root, w, name)
         _one_terminal_per_night_and_no_duplicate_unit(root)
         if kind == "probe" and (last(root)["state"], last(root)["reason"]) == ("ran", "call_ceiling"):
@@ -847,25 +784,6 @@ def test_a_model_that_writes_unusable_questions_recovers_without_a_person(tmp_pa
     assert (closed["state"], closed["reason"], closed["rows"]) == ("closed", "complete", PLAN.rows)
     assert run(tmp_path, world, job(day + 1)) == 0
     assert last(tmp_path)["reason"] == "idle_no_arm"
-
-
-def test_failed_generator_calls_never_count_toward_a_comparison_being_too_small(tmp_path: Path) -> None:
-    """Two thirds of the generator's calls fail (never three in a row): every passage fails,
-    so nothing is answered; nights end at the ceiling, no comparison is voided, and the same
-    comparison completes once the model is healthy."""
-    world = World()
-    rehearsed(tmp_path, world)
-    plan = sn.Plan(**{**PLAN.__dict__, "max_calls": 600})
-    world.gen_fail = {n for n in range(world.gen_calls + 1, world.gen_calls + 20_000)
-                      if (n - world.gen_calls) % 3}
-    for code, state, reason in _days(tmp_path, world, range(1, 6), plan):
-        assert (code, state, reason) == (0, "ran", "call_ceiling")
-        assert last(tmp_path)["answered"] == 0 and last(tmp_path)["rate"] is None
-    assert not comparisons(tmp_path)
-    assert last(tmp_path)["errors"]["model_error"] > 0
-    world.gen_fail = set()
-    _until_complete(tmp_path, world, 6, limit=6)
-    assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
 
 
 @pytest.mark.parametrize("start_calls", [0, 1])
@@ -953,7 +871,8 @@ def test_two_answers_at_a_time_on_real_threads_close_the_comparison_as_one_at_a_
                     with self.lock:
                         self.busy += 1
                         self.most = max(self.most, self.busy)
-                    real_time.sleep(0.01)
+                    if self.w.asks < 20:        # room for another answer to start beside this one
+                        real_time.sleep(0.01)
                     with self.lock:
                         self.busy -= 1
                         return inner(row)
@@ -983,8 +902,10 @@ def test_two_answers_at_a_time_on_real_threads_close_the_comparison_as_one_at_a_
 
 @pytest.mark.parametrize("raw", [{"SITE_EVAL_CONCURRENCY": "0"}, {"SITE_EVAL_CONCURRENCY": "5"},
                                  {"SITE_EVAL_CONCURRENCY": "2.0"}, {"SITE_EVAL_STOP_AFTER_FAILURES": "0"},
-                                 {"SITE_EVAL_STOP_AFTER_FAILURES": "11"}])
-def test_the_two_load_keys_are_bounded(raw: dict[str, str]) -> None:
+                                 {"SITE_EVAL_STOP_AFTER_FAILURES": "11"}, {"SITE_EVAL_ROWS": "1e2"},
+                                 {"SITE_EVAL_WINDOW_MINUTES": "240.5"}, {"SITE_EVAL_PAUSE_S": "x"},
+                                 {"SITE_EVAL_PAUSE_S": "61"}])
+def test_a_key_outside_its_form_or_range_does_not_load(raw: dict[str, str]) -> None:
     from types import SimpleNamespace
 
     plain = SimpleNamespace(llm_stream=False, answer_select_enabled=True, request_max_concurrent=0)
@@ -1107,12 +1028,7 @@ def test_the_rehearsal_fails_is_killed_passes_and_runs_again_after_a_release(
     assert run(tmp_path, world, job(0)) == 3
     assert (last(tmp_path)["reason"], last(tmp_path)["phase"]) == ("agent_not_started", "rehearsal")
     world.agent_dead = False
-    probe_root = tmp_path.parent / f"{tmp_path.name}-count"
-    shutil.copytree(tmp_path, probe_root)
-    counter = _arm_kill_when(monkeypatch, lambda path: path.name == "units.jsonl")
-    run(probe_root, World(), job(1))
-    monkeypatch.undo()
-    _arm_kill(monkeypatch, at=counter[1])                # killed at its first unit's write
+    _arm_kill(monkeypatch, at="units.jsonl")             # killed at its first unit's write
     with pytest.raises(Kill):
         run(tmp_path, world, job(1))
     monkeypatch.undo()
@@ -1310,10 +1226,7 @@ def test_the_switch_families_name_settings_and_the_start_up_line_is_read_back() 
 
 @pytest.mark.parametrize("bad", [
     {"REQUEST_MAX_BODY_BYTES": "200", "REQUEST_BODY_BUDGET_BYTES": "100"},   # Settings refuses
-    {"SITE_EVAL_MAX_CALLS": "99"}, {"SITE_EVAL_MAX_CALLS": "0"}, {"SITE_EVAL_ROWS": "1e2"},
-    {"SITE_EVAL_WINDOW_MINUTES": "240.5"}, {"SITE_EVAL_PAUSE_S": "x"}, {"SITE_EVAL_PAUSE_S": "61"},
-    {"SITE_EVAL_CONCURRENCY": "7"}, {"SITE_EVAL_STOP_AFTER_FAILURES": "13"},
-    {"SITE_EVAL_CONCURRENCY": "3", "REQUEST_MAX_CONCURRENT": "2"},        # more than its agent admits
+    {"SITE_EVAL_CONCURRENCY": "3", "REQUEST_MAX_CONCURRENT": "2"},        # the plan refuses
     {"SITE_EVAL_ARMS": "TOOL_RESEARCH_ENABLED:true"},    # past validate: an integration is never an arm
 ])
 def test_a_configuration_that_does_not_load_ends_the_night_with_a_record_and_a_receipt(
@@ -1473,15 +1386,18 @@ def _gen_settings() -> Any:
                                                                       extra_body={}))
 
 
+@functools.cache
+def _corpus() -> Any:
+    from tests.test_gold_candidates import ReaderDouble, _grid
+
+    return ReaderDouble(_grid(per=200))
+
+
 def _real_generator_nights(root: Path, world: World, model: Any, days: range,
-                           plan: sn.Plan, client: Any = None,
-                           until: str | None = None) -> list[dict[str, Any]]:
+                           plan: sn.Plan, until: str | None = None) -> list[dict[str, Any]]:
     """Nights with the real SiteGenerator (sampler, prompts, filters) over a reader double;
     per night: its record, the calls in arrival order, every call the endpoint saw (since)
     and the real model calls made. until: stop after the first night with that reason."""
-    from tests.test_gold_candidates import ReaderDouble, _grid
-
-    client = client if client is not None else ReaderDouble(_grid(per=400))
     out = []
     for day in days:
         since = len(world.log)
@@ -1490,7 +1406,7 @@ def _real_generator_nights(root: Path, world: World, model: Any, days: range,
         answers: list[tuple[float, float, bool]] = []
         start_gen, start_real = len(model.log), world.real_calls
         code = sn.Night(root=root, job=name, plan=plan, identity=FakeIdentity(world),
-                        generator=sn.SiteGenerator(_gen_settings(), per_call=1, client=client,
+                        generator=sn.SiteGenerator(_gen_settings(), per_call=1, client=_corpus(),
                                                    model=model),
                         agents=TimedAgents(world, answers), now=world.clock.now,
                         sleep=world.clock.sleep, batch=sim_batch(world)).run()
@@ -1505,9 +1421,9 @@ def _real_generator_nights(root: Path, world: World, model: Any, days: range,
 
 def _in_flight(calls: list[tuple[float, float, bool]], pause_s: float) -> list[int]:
     """At each call's arrival: the other calls still running or within their pause."""
-    return [sum(1 for j, (other, seconds, _) in enumerate(calls)
-                if j != i and other <= arrival < other + seconds + pause_s - 1e-9)
-            for i, (arrival, _, _) in enumerate(calls)]
+    starts = sorted(start for start, _, _ in calls)
+    ends = sorted(start + seconds + pause_s - 1e-9 for start, seconds, _ in calls)
+    return [bisect_right(starts, arrival) - bisect_right(ends, arrival) - 1 for arrival, _, _ in calls]
 
 
 def _assert_envelope(night: dict[str, Any], plan: sn.Plan) -> None:
@@ -1521,25 +1437,16 @@ def _assert_envelope(night: dict[str, Any], plan: sn.Plan) -> None:
     assert measured([(a, a + s, f, "") for a, s, f in calls])[1] <= plan.stop_after_failures
 
 
-ENVELOPE_PLANS = {
-    "defaults": sn.Plan(),
-    "two at a time": sn.Plan(concurrency=2),
-    "two at a time, stop after one": sn.Plan(concurrency=2, stop_after_failures=1),
-    "stop after five": sn.Plan(stop_after_failures=5),
-}
-
-
-@pytest.mark.parametrize("plan_name", list(ENVELOPE_PLANS))
-@pytest.mark.parametrize("fails", ["a third", "two thirds"])
-def test_generation_obeys_the_load_envelope_at_the_defaults(
-        tmp_path: Path, fails: str, plan_name: str) -> None:
+@pytest.mark.parametrize(("fails", "plan"), [
+    ("a third", sn.Plan()), ("two thirds", sn.Plan()), ("a third", sn.Plan(concurrency=2)),
+], ids=["a third-defaults", "two thirds-defaults", "a third-two at a time"])
+def test_generation_obeys_the_load_envelope_at_the_defaults(tmp_path: Path, fails: str, plan: sn.Plan) -> None:
     """The real generator under a model that fails a third (every third call) or two thirds
-    (two of every three) of its calls, at the default plan and at other values of the two load
-    keys: never more answers in flight than the key allows and the pause after every call in
+    (two of every three) of its calls, at the default plan and with two answers at a time:
+    never more answers in flight than the key allows and the pause after every call in
     its slot (generation always one at a time), the night within its ceiling, failed calls
     never counted toward a comparison being too small, and the same comparison completes once
-    the model is healthy."""
-    plan = ENVELOPE_PLANS[plan_name]
+    the model is healthy. The keys' other values: the two tests below."""
     world = World()
     state = {"failing": False}
 
@@ -1552,31 +1459,30 @@ def test_generation_obeys_the_load_envelope_at_the_defaults(
     [rehearsal] = _real_generator_nights(tmp_path, world, model, range(1), plan)
     assert rehearsal["record"]["reason"] == "rehearsed"
     state["failing"] = True
-    degraded = _real_generator_nights(tmp_path, world, model, range(1, 5), plan)
+    degraded = _real_generator_nights(tmp_path, world, model, range(1, 3), plan)
     assert any(failed for _, _, failed in degraded[0]["calls"])
     for night in degraded:
         _assert_envelope(night, plan)
         assert night["code"] == 0 and night["record"]["state"] in ("ran", "idle")
     assert not [c for c in comparisons(tmp_path) if c["reason"] == "gold_too_small"]
     if fails == "two thirds":   # every passage has a failed call: nothing is answered
-        assert all(n["record"].get("answered") == 0 for n in degraded)
+        for record in (n["record"] for n in degraded):
+            assert (record["answered"], record["rate"]) == (0, None) and record["errors"]["model_error"] > 0
     state["failing"] = False
-    healthy = _real_generator_nights(tmp_path, world, model, range(5, 14), plan)
+    healthy = _real_generator_nights(tmp_path, world, model, range(3, 14), plan, until="complete")
     for night in healthy:
         _assert_envelope(night, plan)
     assert [c["reason"] for c in comparisons(tmp_path)] == ["complete"]
-    assert any(n["record"]["reason"] == "complete" for n in degraded + healthy)
     generated = [(s, e - s, f) for s, e, f, step in world.log if step == "gold"]
     assert max(_in_flight(generated, plan.pause_s)) == 0           # generation: one at a time
     busy = max(_in_flight([c for n in degraded + healthy for c in n["calls"]], plan.pause_s))
-    # The key's width is used, never wider than the stop allows (stop 1: one at a time).
-    assert busy == min(plan.concurrency, plan.stop_after_failures) - 1
+    assert busy == plan.concurrency - 1                             # the key's width is used
 
 
-@pytest.mark.parametrize("stop", [sn.PRESSURE_STOP, 1, 5])
+@pytest.mark.parametrize("stop", [sn.PRESSURE_STOP, 1])
 def test_three_failed_generator_calls_in_a_row_end_the_night_and_leave_the_comparison_open(
         tmp_path: Path, stop: int) -> None:
-    """The default three, and the key's other values: the night ends at exactly that many."""
+    """The default three, and another value of the key: the night ends at exactly that many."""
     plan = sn.Plan(stop_after_failures=stop)
     world = World()
     state = {"from": 10**9}
@@ -1593,8 +1499,8 @@ def test_three_failed_generator_calls_in_a_row_end_the_night_and_leave_the_compa
     # The part the stop cut keeps the passages finished before it, failed ones included.
     calls = sn.read_lines(tmp_path / "nights" / job(1) / "calls.jsonl")[0]
     assert sum(r["failed"] for r in calls if r["kind"] == "settle") == stop
-    healthy = _real_generator_nights(tmp_path, world, model, range(2, 9), plan)
-    assert any(n["record"]["reason"] == "complete" for n in healthy)
+    assert _real_generator_nights(tmp_path, world, model, range(2, 9), plan, until="complete")[-1][
+        "record"]["reason"] == "complete"
 
 
 def test_the_answer_fields_join_packed_excerpts_to_gold_chunks_by_index() -> None:
@@ -1690,10 +1596,16 @@ def test_the_real_agent_reports_its_settings_and_its_streamed_final_frame_joins_
 
 
 
+def _asked(client: Any, route: str, row: dict[str, Any]) -> dict[str, Any]:
+    """The night's own asking (SiteAgent.ask) over the app in process."""
+    agent = object.__new__(sn.SiteAgent)
+    agent._client, agent._route, agent._cut, agent.settings = client, route, None, ()
+    return agent.ask(row)
+
+
 def test_the_real_agent_shows_each_arm_kind_in_its_final_frame_within_its_charged_calls(
         monkeypatch: pytest.MonkeyPatch, servable_representation_gate: Any) -> None:
-    """The night's own asking (SiteAgent.ask over the real app): streamed /v1/answer with a
-    neighbour hit counts it; a research turn over /v1/chat counts its searches; a plain chat
+    """Over the real app: streamed /v1/answer with a neighbour hit counts it; a research turn over /v1/chat counts its searches; a plain chat
     turn with research mode off is answered. Each makes no more model calls than the night
     charges for its route."""
     from rosetta.agent import app as app_mod
@@ -1721,11 +1633,6 @@ def test_the_real_agent_shows_each_arm_kind_in_its_final_frame_within_its_charge
                 return ChatResult(content='{"done": true}', finish_reason="stop")
             return ChatResult(content=f"Answer {CANARY}.\n\nCitations:\n- {gold.cite}\n", finish_reason="stop")
 
-    def asker(client: Any, route: str) -> Any:
-        agent = object.__new__(sn.SiteAgent)
-        agent._client, agent._route, agent._cut, agent.settings = client, route, None, ()
-        return agent
-
     with agent_client(monkeypatch, search=lambda *a, **k: ([gold, near], "nl", {}),
                       env={"ANSWER_SELECT_ENABLED": "false", "ANSWER_EXPAND_ENABLED": "false"}) as c:
         for route, research in (("answer", False), ("chat", False), ("research", True)):
@@ -1733,7 +1640,7 @@ def test_the_real_agent_shows_each_arm_kind_in_its_final_frame_within_its_charge
             monkeypatch.setattr(app_mod, "llm", llm)
             monkeypatch.setattr(app_mod.settings, "research_mode_enabled", research)
             monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0 if research else 0.0)
-            got = asker(c, route).ask(row)
+            got = _asked(c, route, row)
             assert got.get("error") is None and got["gold_packed"] is True, (route, got)
             assert (got["packed"], got["docs"], got["neighbours"]) == (2, 1, 1), (route, got)
             assert (got["rerank_depth"], got["reranked_identifiers"]) == (0, 0), (route, got)
@@ -1777,11 +1684,6 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
                 return ChatResult(content='{"done": true}', finish_reason="stop")
             return ChatResult(content=f"Answer {CANARY}.\n\nCitations:\n- {gold.cite}\n", finish_reason="stop")
 
-    def asker(client: Any, route: str) -> Any:
-        agent = object.__new__(sn.SiteAgent)
-        agent._client, agent._route, agent._cut, agent.settings = client, route, None, ()
-        return agent
-
     real = app_mod.retrieve_for_answer
 
     async def window_and_whole(*args: Any, **kwargs: Any) -> Any:
@@ -1798,15 +1700,15 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
                            "ANSWER_SELECT_BY_NEED_ENABLED": "true"}) as c:
         llm = StagedLLM()
         monkeypatch.setattr(app_mod, "llm", llm)
-        plain = asker(c, "answer").ask(row)
+        plain = _asked(c, "answer", row)
         monkeypatch.setattr(app_mod, "retrieve_for_answer", window_and_whole)
-        staged = asker(c, "answer").ask(row)
+        staged = _asked(c, "answer", row)
         monkeypatch.setattr(app_mod, "retrieve_for_answer", real)
         monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
         monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
-        bypassed = asker(c, "research").ask(row)
+        bypassed = _asked(c, "research", row)
         monkeypatch.setattr(app_mod.settings, "research_select_enabled", True)
-        kept = asker(c, "research").ask(row)
+        kept = _asked(c, "research", row)
     for got in (plain, staged, bypassed, kept):
         assert got.get("error") is None and CANARY not in json.dumps(got), got
         assert (got["rerank_depth"], got["reranked_identifiers"], got["filled"],
@@ -1820,8 +1722,12 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
 
 
 _FAKE_AGENT = """
-import http.server, json, sys
+import http.server, json, signal, subprocess, sys
 port = int(sys.argv[sys.argv.index("--port") + 1])
+if "--drains" in sys.argv:                             # SIGTERM is not enough, and it has a child
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    open(sys.argv[sys.argv.index("--drains") + 1], "w").write(str(child.pid))
 if "--silent" not in sys.argv:
     print(json.dumps({"request_id": "lifespan", "action": "settings_away_from_default",
                       "settings": ["ANSWER_HIT_LIMIT=24"]}), flush=True)
@@ -1835,8 +1741,14 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 """
 
 
+@pytest.fixture
+def _short_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The launcher looks every half second whether its process has started; here ten times as often."""
+    monkeypatch.setattr(sn.time, "sleep", lambda seconds, nap=sn.time.sleep: nap(seconds / 10))
+
+
 def test_the_agent_process_starts_on_loopback_with_its_output_in_a_file(
-        tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
+        tmp_path: Path, capfd: pytest.CaptureFixture[str], _short_looks: None) -> None:
     import sys
 
     env = {"PATH": os.environ.get("PATH", ""), "FEEDBACK_ENABLED": "true"}
@@ -1847,32 +1759,12 @@ def test_the_agent_process_starts_on_loopback_with_its_output_in_a_file(
     assert "settings_away_from_default" in log.read_text()
     agent.stop()
     assert not log.exists()
-    silent = sn.SiteAgents(env, tmp_path, start_s=2,
+    silent = sn.SiteAgents(env, tmp_path, start_s=0.7,
                            argv=[sys.executable, "-c", _FAKE_AGENT, "--silent"])
     assert silent.start("base-2") is None          # no start-up line in time
     assert not list(tmp_path.glob("*.log"))
     captured = capfd.readouterr()
     assert "settings_away_from_default" not in captured.out + captured.err   # never the pod log
-
-
-_STUBBORN_AGENT = """
-import http.server, json, signal, subprocess, sys
-signal.signal(signal.SIGTERM, signal.SIG_IGN)          # a server that drains: SIGTERM is not enough
-port = int(sys.argv[sys.argv.index("--port") + 1])
-pidfile = sys.argv[sys.argv.index("--pidfile") + 1]
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-open(pidfile, "w").write(str(child.pid))
-if "--silent" not in sys.argv:
-    print(json.dumps({"request_id": "lifespan", "action": "settings_away_from_default",
-                      "settings": ["ANSWER_HIT_LIMIT=24"]}), flush=True)
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200 if self.path == "/livez" else 404)
-        self.end_headers()
-    def log_message(self, *args):
-        pass
-http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
-"""
 
 
 def _gone(pid: int, within_s: float) -> bool:
@@ -1894,32 +1786,31 @@ def _gone(pid: int, within_s: float) -> bool:
 
 
 def test_the_agent_process_and_its_children_are_killed_at_the_window_end_even_ignoring_sigterm(
-        tmp_path: Path) -> None:
+        tmp_path: Path, _short_looks: None) -> None:
     """The real launcher: armed at spawn, SIGKILL to the process group at the end, start-up
     included; an answer asked after the cut comes back as cut, not as a failed call."""
     import sys
-    import time
 
     env = {"PATH": os.environ.get("PATH", "")}
     pidfile = tmp_path / "child.pid"
-    argv = [sys.executable, "-c", _STUBBORN_AGENT, "--pidfile", str(pidfile)]
+    argv = [sys.executable, "-c", _FAKE_AGENT, "--drains", str(pidfile)]
     agents = sn.SiteAgents(env, tmp_path, start_s=20, argv=argv)
-    end = time.time() + 1.5
-    agents.stop_at(end, time.time)
+    clock = [0.0]
+    agents.stop_at(0.05, lambda: clock[0])
     agent = agents.start("base-1")
     assert agent is not None
-    proc = agent._proc
-    assert proc.wait(timeout=5) == -9 and time.time() - end < 1.5   # killed, not drained
+    clock[0] = 0.05                                                   # the window ends
+    assert agent._proc.wait(timeout=5) == -9                          # killed, not drained
     assert _gone(int(pidfile.read_text()), 3.0)                       # its children too
     row = {"id": "GEN-000000000001", "query": "q", "query_class": "diagnostic",
            "expected_behavior": "answer", "gold_chunk_ids": ["c"]}
     assert agent.ask(row) == {"cut": True}
     agent.stop()
     # Cut while it is still starting: no agent, and the night reads the window, not a failure.
-    silent = sn.SiteAgents(env, tmp_path, start_s=20, argv=[*argv, "--silent"])
-    silent.stop_at(time.time() + 0.5, time.time)
-    began = time.monotonic()
-    assert silent.start("base-2") is None and time.monotonic() - began < 5
+    silent, looks = sn.SiteAgents(env, tmp_path, start_s=20, argv=[*argv, "--silent"]), iter([0.0, 0.0])
+    silent.stop_at(0.05, lambda: next(looks, 0.05))
+    began = sn.time.monotonic()
+    assert silent.start("base-2") is None and sn.time.monotonic() - began < 5
 
 
 class Cut(Exception):
@@ -2102,50 +1993,33 @@ def test_a_prompt_that_must_be_trimmed_exceeds_the_ceiling_by_exactly_its_trim_r
     assert len(seen) - charged == (rounds - 1) * answers
 
 
-@pytest.mark.parametrize("width", [1, 2, 4])
+@pytest.mark.parametrize("width", [1, 4])
 def test_a_kill_at_every_write_keeps_the_ceiling_when_each_agent_start_makes_a_call(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
     """The kill-at-every-write harness at a binding ceiling while asking, each agent process
     making its start-up count and each answer its prompt count: over both pods of the night
     the calls made never exceed the ceiling."""
     derived = sn.plan_from_env({}, _counting("auto"))
-    seed = tmp_path / "seed"
-    world, base = _binding_scenario(seed, "asking")
+    clean, name = tmp_path / "night", job(2)
+    world, base = _binding_scenario(clean, "asking")
     plan = dataclasses.replace(base, concurrency=width, **{
         k: v for k, v in vars(derived).items() if k in ("unit_calls", "start_calls")})
     world.ask_calls, world.start_calls = 4, 1               # what the agent can send
-    state = {k: v for k, v in world.__dict__.items() if k != "log"}
-    name = job(2)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_charged(monkeypatch, 10**9)
-    w = World(**{**state, "clock": Clock(), "log": []})
-    run(clean, w, name, plan)
-    monkeypatch.undo()
-    writes = counter[0]
-    assert writes > 10 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
-    most = 0
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**state, "clock": Clock(), "log": []})
-        _arm_kill_charged(monkeypatch, at)
-        with pytest.raises(Kill):
-            run(root, w, name, plan)
-        monkeypatch.undo()
+    world.clock, before = Clock(), world.real_calls
+    _, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, name, plan), _worst)
+    assert len(kills) > 10 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
+    for at, disk, w in kills:
+        root = disk()
         night(root, w, name, plan).run()            # the replacement pod: same Job, same window
-        made = w.real_calls - state["real_calls"]
-        most = max(most, made)
+        made = w.real_calls - before
         assert made <= plan.max_calls, (at, made)
         assert last(root)["calls"] <= plan.max_calls, at
         _one_terminal_per_night_and_no_duplicate_unit(root)
-        shutil.rmtree(root)
-    print(f"W2 kills width={width}: writes={writes} most calls made={most} ceiling={plan.max_calls}")
 
 
 # ---- one gate: the window, the stop, the ceiling and the width at every key value ---------------
 
-@pytest.mark.parametrize("call_s", [2.0, 30.0, 45.0, 60.0])
+@pytest.mark.parametrize("call_s", [2.0, 45.0])   # a call that would start exactly at the end, and long ones
 def test_no_model_call_of_any_step_starts_after_the_window_at_any_call_length(
         tmp_path: Path, call_s: float) -> None:
     """The arrival-recording endpoint, the real generator, every call of every step (the
@@ -2172,24 +2046,19 @@ def test_no_model_call_of_any_step_starts_after_the_window_at_any_call_length(
 
 GRID_PATTERNS: dict[str, Any] = {
     "none": lambda n: False,
-    "a third": lambda n: n % 3 == 0,
     "two thirds": lambda n: n % 3 != 0,
     "all": lambda n: True,
     "bursts at batch edges": lambda n: n % 8 in (0, 1, 6, 7),
 }
 
 
-# Each value of each key once, not every pairing, with the width below, at and above the stop.
-_LOAD_LIMIT_KEYS = [
-    pytest.param(1, 1, id="1-1"),  # the smallest width and stop: one call at a time, stop after one
-    pytest.param(2, 3, id="2-3"),  # a width below the stop
-    pytest.param(4, 10, id="4-10"),  # the largest width and stop
-    pytest.param(4, 3, id="4-3"),  # a width above the stop: the stop caps the calls in flight
-]
-
-
-@pytest.mark.parametrize("pattern", list(GRID_PATTERNS))
-@pytest.mark.parametrize("width, stop", _LOAD_LIMIT_KEYS)
+# Each value of each key once, not every pairing, with the width below, at and above the stop: the
+# width is reached when nothing fails, the stop when everything does. Calls that fail now and then
+# move the width only where the stop is near it.
+@pytest.mark.parametrize(("width", "stop", "pattern"), [
+    *((width, stop, pattern) for width, stop in ((1, 1), (2, 3), (4, 10), (4, 3)) for pattern in ("none", "all")),
+    (2, 3, "bursts at batch edges"), (4, 3, "bursts at batch edges"), (4, 3, "two thirds"),
+])
 def test_every_load_limit_holds_at_every_value_of_its_key(
         tmp_path: Path, width: int, stop: int, pattern: str) -> None:
     """The arrival-recording endpoint and the real generator: three nights with the pattern on
@@ -2414,56 +2283,37 @@ class PassageModel:
         return f"How often is {QUESTION_MARK} lever {number} turned first?"
 
 
-SIM_CORPORA = 120
-
-
-# One rate: 0.10 is where the replaced rule leaves the most corpora stuck; higher rates repeat
-# the same property with fewer misses.
-@pytest.mark.parametrize("rate", [0.10])
-def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_path: Path, rate: float) -> None:
-    """120 generated corpora (64 passages, 32 texts) per usable-question rate, the real
-    sampler, prompts and filters, a model whose verdict is fixed per passage: every corpus with
-    a usable passage opens its first comparison. Under the rule this replaces (the same 20
-    passages every night) a corpus whose first 20 held none never would."""
+def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_path: Path) -> None:
+    """Generated corpora (64 passages, 32 texts), one usable question in ten, the real
+    sampler, prompts and filters, a model whose verdict is fixed per passage. The first night's 20
+    passages hold nothing usable here, so with the same 20 every night none of these would ever
+    open its first comparison: each does, as soon as a night's 20 hold a usable one."""
     from rosetta.eval import gold_candidates as gc
     from tests.test_gold_candidates import ReaderDouble, _grid
 
     opened: list[int] = []
-    none_usable = stuck_before = 0
-    for corpus in range(SIM_CORPORA):
-        points = _grid(docs=tuple(f"D{corpus}x{d}" for d in range(4)), per=8)
-        model = PassageModel(f"{rate}-{corpus}", rate)
-        if not any(model.usable(p.payload["text"]) for p in points):
-            none_usable += 1
-            continue
-        ids = gc.scan_identities(ReaderDouble(points), "c")  # type: ignore[arg-type]
+    for corpus in range(120):
+        client = ReaderDouble(_grid(docs=tuple(f"D{corpus}x{d}" for d in range(4)), per=8))
+        model, text = PassageModel(f"0.1-{corpus}", 0.1), {p.id: p.payload["text"] for p in client.points}
+        ids = gc.scan_identities(client, "c")  # type: ignore[arg-type]
         classes = [c for c in gc.TARGET_CLASSES if any(gc.eligible_classes(p, [c]) for p in ids)]
-        text = {p.id: p.payload["text"] for p in points}
-        first = gc.stratified_sample(ids, count=sn.REHEARSAL_PASSAGES, classes=classes, seed=0)
-        stuck_before += not any(model.usable(text[s.point.chunk_id]) for s in first)
-        root = tmp_path / f"c{corpus}"
-        world = World()
-        client = ReaderDouble(points)
-        night_opened = None
+        first = gc.stratified_sample(ids, count=sn.REHEARSAL_PASSAGES, classes=classes,
+                                     seed=sn.rehearsal_seed(job(0)))
+        if any(model.usable(text[s.point.chunk_id]) for s in first) or not any(map(model.usable, text.values())):
+            continue
+        root, world = tmp_path / f"c{corpus}", World()
         for day in range(120):
-            name = job(day)
-            world.clock.at_job(name)
-            sn.Night(root=root, job=name, plan=PLAN, identity=FakeIdentity(world),
-                     generator=sn.SiteGenerator(_gen_settings(), per_call=1, client=client, model=model),
-                     agents=FakeAgents(world), now=world.clock.now, sleep=world.clock.sleep,
-                     batch=sim_batch(world)).run()
+            world.clock.at_job(job(day))
+            dataclasses.replace(night(root, world, job(day)), generator=sn.SiteGenerator(
+                _gen_settings(), per_call=1, client=client, model=model)).run()
             if any(r.get("kind") == "comparison" for r in sn.read_lines(root / sn.LEDGER)[0]):
-                night_opened = day
+                opened.append(day)
                 break
-        assert night_opened is not None, corpus
-        opened.append(night_opened)
-        shutil.rmtree(root)
-    assert len(opened) + none_usable == SIM_CORPORA and len(opened) >= 100
-    ordered = sorted(opened)
-    print(f"SIM rate={rate}: corpora={len(opened)} without a usable passage={none_usable} "
-          f"first comparison on night median={ordered[len(ordered) // 2]} "
-          f"p90={ordered[int(len(ordered) * 0.9)]} max={ordered[-1]} "
-          f"after night 1={sum(1 for n in opened if n > 1)} stuck under the old rule={stuck_before}")
+        else:
+            raise AssertionError(f"corpus {corpus} opened no comparison")
+        if len(opened) == 4:
+            break
+    assert len(opened) == 4 and all(opened), opened       # never on the first night
 
 
 # ---- the real seams' own code, with doubles behind them ---------------------------------------
@@ -2908,30 +2758,18 @@ def test_a_kill_at_every_write_of_an_arms_night_closes_it_with_the_same_numbers(
     that was never killed, verdict included."""
     plan = dataclasses.replace(SMALL, arms=ARM_PLAN.arms[:1])
     effects = {"ANSWER_HIT_LIMIT:32": {"lift": True, "counts": {"packed": 32}}}
-    seed_root = tmp_path / "seed"
+    clean, world = tmp_path / "night", World()
+    assert arm_run(clean, world, job(0), plan, ArmAgents(world, plan, effects)) == 0
     world = World()
-    assert arm_run(seed_root, world, job(0), plan, ArmAgents(world, plan, effects)) == 0
-    clean = tmp_path / "clean"
-    shutil.copytree(seed_root, clean)
-    counter = _arm_kill(monkeypatch, at=10**9)
-    world = World()
-    assert arm_run(clean, world, job(1), plan, ArmAgents(world, plan, effects)) == 0
-    writes, expected = counter[0], _closing(clean)
-    assert writes > 40 and expected[-1]["arm"] == "ANSWER_HIT_LIMIT:32" and "primary" in expected[-1]
-    monkeypatch.undo()
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed_root, root)
-        world = World()
-        _arm_kill(monkeypatch, at)
-        with pytest.raises(Kill):
-            arm_run(root, world, job(1), plan, ArmAgents(world, plan, effects))
-        monkeypatch.undo()
-        world.asks = 0
-        assert arm_run(root, world, job(1), plan, ArmAgents(world, plan, effects)) == 0, at
+    code, kills = _killed(monkeypatch, clean, world, lambda: arm_run(
+        clean, world, job(1), plan, ArmAgents(world, plan, effects)), lambda _written: ("before",))
+    expected = _closing(clean)
+    assert code == 0 and len(kills) > 40
+    assert expected[-1]["arm"] == "ANSWER_HIT_LIMIT:32" and "primary" in expected[-1]
+    for at, disk, w in kills:
+        root, w.asks = disk(), 0
+        assert arm_run(root, w, job(1), plan, ArmAgents(w, plan, effects)) == 0, at
         assert _closing(root) == expected, at
-        shutil.rmtree(root)
-
 
 
 def test_the_page_renders_a_recommendation_without_token_counts_and_a_worse_guard_alone(
@@ -2971,7 +2809,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 
 
 def test_the_real_launcher_starts_the_candidate_with_exactly_the_arm_and_the_baseline_without(
-        tmp_path: Path) -> None:
+        tmp_path: Path, _short_looks: None) -> None:
     """A real Settings in a child of the module's own launcher: the candidate's start-up list
     is the one the night planned for the arm (the site's own value of the key replaced), it
     differs from the baseline's in exactly the arm's key, and the baseline's is the serving

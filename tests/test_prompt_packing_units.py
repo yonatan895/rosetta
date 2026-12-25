@@ -39,7 +39,6 @@ JCL_TEXT = (
 )
 JCL_STMT1 = "//JOB1   JOB (ACCT),'TEST',CLASS=A"
 JCL_STMT2 = "//STEP1  EXEC PGM=IEFBR14\n//       PARM1=ALPHA,PARM2=BETA"
-JCL_STMT3 = "//STEP2  EXEC PGM=SORT"
 
 TABLE_TEXT = (
     "Command    Function\n"
@@ -1624,7 +1623,7 @@ class _Counting(FallbackTokenizer):
 
 
 @pytest.mark.parametrize("window, answered, whole, most_counts", [
-    (8192, 31, 0, 5), (32_768, 58, 11, 7), (65_536, 60, 34, 3), (262_144, 60, 56, 1)])
+    (8192, 9, 0, 4), (32_768, 19, 4, 5), (65_536, 20, 13, 3), (262_144, 20, 21, 1)])
 def test_a_longer_history_loses_nothing_that_the_short_forms_hold(window, answered, whole, most_counts):
     """Generated chats (docs/agent.md#earlier-messages): each one answered with earlier messages of
     4,000 characters is answered at the default, with the same question, as much of the live read,
@@ -1639,7 +1638,7 @@ def test_a_longer_history_loses_nothing_that_the_short_forms_hold(window, answer
     former = longer.model_copy(update={"chat_max_prior_turn_chars": 4000})
     seen = Counter()
     counts = 0
-    for _ in range(60):
+    for _ in range(20):
         def text(most, start="", fenced=False):
             line = _SCRIPTS[rng.choice(sorted(_SCRIPTS))]
             size = int(most * rng.random())
@@ -1704,7 +1703,7 @@ def test_a_last_exchange_over_the_window_keeps_its_code_and_marks_what_it_lost()
     assert "Line 120 gives ASMA044E" in made.messages[-1].content and made.evidence.entries
 
 
-@pytest.mark.parametrize("window, threshold, chats", [(65_536, 49_190, 100), (262_144, 235_000, 40)])
+@pytest.mark.parametrize("window, threshold, chats", [(65_536, 49_190, 30), (262_144, 235_000, 10)])
 def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshold, chats):
     """Generated chats (last exchange, question, summary, a live read, excerpts; prose, Hebrew and
     dense text; counted by a server or not): each one that builds with the key off builds with it

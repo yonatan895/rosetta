@@ -1,4 +1,4 @@
-"""The devtools selection: equal to local_selection, catches the planted defects, labels reruns."""
+"""The devtools selection: catches the planted defects, labels reruns."""
 import os
 import signal
 import subprocess
@@ -7,90 +7,42 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from scripts import local_selection
 
 from tests.devtools import selection
+from tests.helpers_airgap import copy_repo_files
 
 ROOT = Path(__file__).resolve().parents[1]
-
-CONTEXT_MAP = """\
-<!-- context-map:start -->
-| Contract | Owner | Boundary | Evidence | Note |
-|---|---|---|---|---|
-| Thing | x | [b](../src/rosetta/b.py) | [t](../tests/test_evidence.py) | y |
-<!-- context-map:end -->
-"""
-
-SYNTHETIC = {
-    'src/rosetta/__init__.py': '',
-    'src/rosetta/a.py': 'X = 1\n',
-    'src/rosetta/b.py': 'from rosetta import a\n',
-    'src/rosetta/lonely.py': 'Y = 2\n',
-    'src/rosetta/harnessed.py': 'Z = 3\n',
-    'scripts/__init__.py': '',
-    'scripts/a.py': 'A = 1\n',
-    'scripts/a/__init__.py': '',
-    'scripts/a/b.py': 'B = 2\n',
-    'scripts/x/__init__.py': '',
-    'scripts/x/foo.py': 'F = 3\n',
-    'tests/__init__.py': '',
-    'tests/helpers_thing.py': 'from rosetta import b\n',
-    'tests/test_imports.py': 'from tests import helpers_thing\n',
-    'tests/test_names.py': "PATHS = ['scripts/x/foo.py', 'scripts.a.b', 'see foo.py', 'scripts/a.py-x']\n",
-    'tests/test_evidence.py': 'def test_e():\n    pass\n',
-    'tests/test_local_verify.py': "HARNESS = 'src/rosetta/harnessed.py'\n",
-    'docs/agent-workflow.md': CONTEXT_MAP,
+PLANTED = {
+    'default': ('src/rosetta/config.py', 'tests/test_config.py'),
+    'tunable-registry': ('scripts/airgap/tunables.py', 'tests/test_tunables_registry.py'),
+    'tunable-operator': ('scripts/airgap/tunables.py', 'tests/test_airgap_operator_config.py'),
+    'chart-template': ('charts/rosetta/templates/agent-deployment.yaml', 'tests/test_helm_chart_contracts.py'),
+    'fixture-script': ('tests/fixtures/planted/run.sh', 'tests/test_hygiene.py'),
+    'conftest-whole-tree': ('tests/conftest.py', 'tests/test_config.py'),
 }
-
-
-def test_the_one_pass_selection_equals_local_selection_on_overlapping_names(tmp_path):
-    for rel, text in SYNTHETIC.items():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding='utf-8')
-    index = selection.build_index(tmp_path)
-    changed = ['src/rosetta/a.py', 'src/rosetta/b.py', 'scripts/a.py', 'scripts/a/b.py',
-               'scripts/x/foo.py', 'tests/helpers_thing.py', 'tests/test_names.py',
-               'src/rosetta/deleted.py', 'src/rosetta/lonely.py',
-               'src/rosetta/harnessed.py', 'docs/notes.md']
-    for paths in [changed, *([p] for p in changed)]:
-        assert selection.select(index, paths) == local_selection.select(paths, root=tmp_path)
-    whole = selection.select(index, changed)
-    assert whole.unmapped == ('src/rosetta/lonely.py',)
-    assert whole.harness == ('src/rosetta/harnessed.py',)
-    assert set(whole.reasons['tests/test_names.py']) >= {'scripts/a/b.py', 'scripts/x/foo.py'}
+LANE_DESELECTS = 'tests/test_qdrant_auth.py'
 
 
 @pytest.fixture(scope='module')
-def real_tree():
-    """Shared setup, built once for the module: the real tree's graph and index (about 9 s).
-
-    The graph (local_selection.build_graph, about 3 s) and the index each parse tests/; sharing
-    that parse would save about 1 s of the 9 (parsing tests/ takes 1.0 s; the rest is the
-    graph's src/ and scripts/ parse and the literal index), and would need a copy of
-    build_graph that could drift from the rules it must equal. So the setup stays as it is.
-    """
-    return selection.build_index(ROOT), selection.durations(ROOT)
+def written(tmp_path_factory):
+    """The index of the files below as they are written; the whole tree takes seconds to parse."""
+    root = tmp_path_factory.mktemp('tree')
+    copy_repo_files(root, 'pyproject.toml', 'docs/agent-workflow.md', 'tests/unit-durations.json', LANE_DESELECTS,
+                    *(path for row in PLANTED.values() for path in row if (ROOT / path).exists()))
+    return selection.build_index(root), selection.durations(root)
 
 
-@pytest.mark.parametrize(('changed', 'expected'), [
-    ('src/rosetta/config.py', 'tests/test_config.py'),
-    ('scripts/airgap/tunables.py', 'tests/test_tunables_registry.py'),
-    ('scripts/airgap/tunables.py', 'tests/test_airgap_operator_config.py'),
-    ('charts/rosetta/templates/agent-deployment.yaml', 'tests/test_helm_chart_contracts.py'),
-    ('tests/fixtures/planted/run.sh', 'tests/test_hygiene.py'),
-    ('tests/conftest.py', 'tests/test_config.py'),
-], ids=['default', 'tunable-registry', 'tunable-operator', 'chart-template', 'fixture-script',
-        'conftest-whole-tree'])
-def test_a_planted_change_selects_the_test_that_guards_it(real_tree, changed, expected):
-    index, recorded = real_tree
+@pytest.mark.parametrize(('changed', 'expected'), PLANTED.values(), ids=PLANTED)
+def test_a_planted_change_selects_the_test_that_guards_it(written, changed, expected):
+    index, recorded = written
     ranked = selection.plan(index, [changed], recorded).ranked
     assert expected in {item.test for item in ranked}
 
 
-def test_a_file_the_lane_deselects_is_marked_before_the_run_and_costs_no_minutes(real_tree):
-    index, recorded = real_tree
-    ranked = selection.plan(index, ['tests/test_qdrant_auth.py'], recorded).ranked
-    item = next(r for r in ranked if r.test == 'tests/test_qdrant_auth.py')
+def test_a_file_the_lane_deselects_is_marked_before_the_run_and_costs_no_minutes(written):
+    index, recorded = written
+    ranked = selection.plan(index, [LANE_DESELECTS], recorded).ranked
+    item = next(r for r in ranked if r.test == LANE_DESELECTS)
     assert 'marker integration' in item.not_run
     assert item.seconds == 0
 
@@ -225,7 +177,8 @@ def test_a_rename_gives_the_old_and_the_new_path(tmp_path):
 def test_a_change_no_rule_maps_exits_non_zero(tmp_path, monkeypatch, capsys):
     tree = tmp_path / 'tree'
     tree.mkdir()
-    base = _repository(tree, {**SYNTHETIC, 'tests/unit-durations.json': '{"ms": {}}'})
+    base = _repository(tree, {'src/rosetta/lonely.py': 'Y = 2\n', 'tests/unit-durations.json': '{"ms": {}}',
+                              'docs/agent-workflow.md': '<!-- context-map:start --><!-- context-map:end -->\n'})
     (tree / 'src/rosetta/lonely.py').write_text('Y = 3\n', encoding='utf-8')
     _git(tree, 'commit', '-qam', 'change')
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))

@@ -14,23 +14,19 @@ import time
 from itertools import zip_longest
 from pathlib import Path
 
-from rosetta.config import load_settings, qdrant_pool_limits
+from rosetta.config import load_settings
 from rosetta.eval.datasets import (
     DatasetError,
     GoldenEntry,
-    VenueError,  # noqa: F401 — compatibility export
     load_golden,
     require_rc_for_collection,
     require_rc_for_golden,
 )
-from rosetta.eval.follow_up import (  # noqa: F401 — one owner; re-exported
-    DEFAULT_FOLLOW_UP,
-    FOLLOW_UPS,
-    follow_up_for,
-)
+from rosetta.eval.follow_up import follow_up_for
 from rosetta.eval.retrieval import SEARCH_LIMIT, score_entry, serving_generation
 from rosetta.manifest import write_run_manifest
 from rosetta.ports import ChatMessage
+from rosetta.qdrant_clients import new_qdrant_client
 from rosetta.retrieve.query import SearchHit
 from rosetta.retrieve.query import search as retrieve_search
 
@@ -104,17 +100,10 @@ def summarize_arms(rows: list[dict]) -> dict:
 
 
 def evaluate_sessions(entries: list[GoldenEntry], settings) -> dict:
-    from qdrant_client import QdrantClient
-
     from rosetta.ingest.embed import build_embedder
     from rosetta.retrieve.rerank import build_reranker
 
-    client = QdrantClient(
-        url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key,
-        timeout=settings.qdrant_timeout_s,
-        limits=qdrant_pool_limits(settings.qdrant_url),
-    )
+    client = new_qdrant_client(settings)
     embedder = build_embedder(settings)
     reranker = build_reranker(settings)
     # Same verdict as the retrieval eval and the agent's serving gate: a

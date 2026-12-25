@@ -25,6 +25,10 @@ from rosetta.ingest.identity import (
     prescan_doc_ids,
     source_rev_key,
 )
+from tests.helpers_builder import inline_parse  # noqa: F401 — fixture
+from tests.helpers_logging import stderr_actions as _stderr_actions
+
+pytestmark = pytest.mark.usefixtures("inline_parse")
 
 
 def _write_text_pdf(path: Path, lines: list[str]) -> Path:
@@ -42,20 +46,6 @@ def _write_text_pdf(path: Path, lines: list[str]) -> Path:
     doc.save(path)
     doc.close()
     return path
-
-
-def _stderr_actions(capsys) -> list[dict]:
-    actions = []
-    for line in capsys.readouterr().err.splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and "action" in obj:
-            actions.append(obj)
-    return actions
 
 
 def test_label_normalization_and_revision_key_identity():
@@ -133,7 +123,8 @@ def test_source_rev_is_derived_from_a_parsed_document_in_one_place():
     package = Path(identity.__file__).resolve().parents[1]
     callers = set()
     for path in sorted(package.rglob("*.py")):
-        for fn in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        source = path.read_text(encoding="utf-8")
+        for fn in ast.walk(ast.parse(source)) if "source_rev_key" in source else ():
             if not isinstance(fn, ast.FunctionDef):
                 continue
             for call in ast.walk(fn):

@@ -13,33 +13,37 @@ from __future__ import annotations
 import base64
 import codecs
 import http.server
+import io
 import json
 import re
 import ssl
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 USER, PASSWORD = "READER", "s3cret-Pw"
 CSRF = "X-CSRF-ZOSMF-HEADER"
+LOGON = "/zosmf/services/authenticate"
+NEVER = 10**9
 HEBREW = "\N{HEBREW LETTER SHIN}\N{HEBREW LETTER LAMED}\N{HEBREW LETTER VAV}\N{HEBREW LETTER FINAL MEM} 123"
 
 # IBM-1047 from Python's cp037: the six characters that differ, and the two line controls as z/OS UNIX has them.
 _SWAPS = {0xBA: chr(0xDD), 0xBB: chr(0xA8), 0xAD: "[", 0xBD: "]", 0x5F: "^", 0xB0: chr(0xAC), 0x15: chr(10), 0x25: chr(0x85)}
-_TO_TEXT = [_SWAPS.get(i, bytes([i]).decode("cp037")) for i in range(256)]
-_FROM_TEXT = {char: i for i, char in enumerate(_TO_TEXT)}
+_TO_TEXT = "".join(_SWAPS.get(i, bytes([i]).decode("cp037")) for i in range(256))
+_FROM_TEXT = codecs.charmap_build(_TO_TEXT)
 
 
 def from_ebcdic(raw: bytes, page: str = "IBM-1047") -> str:
     if page == "IBM-1047":
-        return "".join(_TO_TEXT[b] for b in raw)
+        return codecs.charmap_decode(raw, "strict", _TO_TEXT)[0]
     # GUESS: SUB for what the page lacks.
     return codecs.decode(raw, page.replace("IBM-", "cp"), "replace").replace("\N{REPLACEMENT CHARACTER}", chr(0x1A))
 
 
 def ebcdic(text: str, page: str = "IBM-1047") -> bytes:
-    return bytes(_FROM_TEXT[c] for c in text) if page == "IBM-1047" else text.encode(page.replace("IBM-", "cp"))
+    return codecs.charmap_encode(text, "strict", _FROM_TEXT)[0] if page == "IBM-1047" else text.encode(page.replace("IBM-", "cp"))
 
 
 @dataclass
@@ -80,6 +84,9 @@ class Job:
     listed: str = ""  # the same end as the FTP list writes it
     files: list[SpoolFile] = field(default_factory=list)
     readable: bool = True
+    jcl: list[str] = field(default_factory=list)  # as the internal reader got it
+    steps: list[tuple[str, str]] = field(default_factory=list)  # each step's name and how it ended, as z/OSMF writes it
+    looks: int | None = None  # after its deletion was asked for: how often it is still there
 
 
 def fixed(lines: list[str], page: str = "IBM-1047") -> list[bytes]:
@@ -135,8 +142,8 @@ class Zosmf:
     """The server. `faults` names what goes wrong; the lists hold what reached it."""
 
     def __init__(self, style: str = "book", *, password: str = PASSWORD, logon: tuple[int, int, int] | None = None,
-                 faults: set[str] | None = None) -> None:
-        self.style, self.password, self.faults = style, password, set(faults or ())
+                 faults: set[str] | None = None, slow_s: float = 0.3) -> None:
+        self.style, self.password, self.faults, self.slow_s = style, password, set(faults or ()), slow_s
         self.logon = logon  # (status, returnCode, reasonCode) of every logon, whatever its password
         self.sets, self.jobs = world()
         self.logons = 0
@@ -144,6 +151,16 @@ class Zosmf:
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.tokens: set[str] = set()
         self.open = self.most_open = 0
+        # What changes the system: the job library asks for it, a reader never does.
+        self.submitted: list[list[str]] = []  # the lines of every job that the internal reader got
+        self.run: Callable[[Zosmf, Job], None] = lambda _z, _job: None  # what a job does, all at once
+        self.volume = "WORK01"  # where a new data set lands, whatever volume was asked for
+        self.purge_looks = 0  # how often a job is still seen after its deletion was asked for
+        self.unseen = 0  # how many lists of jobs pass before a job that was submitted is there and runs
+        self.waiting: list[Job] = []
+        self.breaks = (0, "")  # (number of a request, before | half | after): its answer does not come, comes by half, does not come though the work is done
+        self.instead: dict[str, tuple[bool, int, object]] = {}  # by method and service: whether the work is done, and what is answered instead
+        self.go = threading.Event()  # what the fault "held" waits for
         self.lock = threading.Lock()
 
     def start(self, tls: ssl.SSLContext) -> int:
@@ -184,6 +201,7 @@ def _level(pattern: str) -> str:
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True  # else each answer waits 40 ms between its head and its body
     z: Zosmf
 
     def log_message(self, *_: object) -> None: ...
@@ -249,15 +267,39 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.z.logons += 1
         return base64.b64decode(given[6:]).decode() == f"{USER}:{self.z.password}"
 
-    def do_POST(self) -> None:
+    def _quietly(self, work: Callable[[], None]) -> bytes:
+        """Do the work of a request and give back the answer that it would have sent."""
+        there, self.wfile = self.wfile, io.BytesIO()
+        try:
+            work()
+            return self.wfile.getvalue()
+        finally:
+            self.wfile = there
+
+    def _play(self, work: Callable[[], None]) -> None:
         z = self.z
         z.requests.append((self.command, self.path, dict(self.headers.items())))
+        self.body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        number, where = z.breaks
+        if number != len(z.requests):
+            return work()
+        self.close_connection = True
+        if where != "before":
+            answer = self._quietly(work)
+            self.wfile.write(answer[: len(answer) // 2 if where == "half" else 0])
+        return None
+
+    def do_POST(self) -> None:
+        self._play(self._log_on if self.path == LOGON else self._answer)
+
+    def _log_on(self) -> None:
+        z = self.z
         good = self._password()
         if "logon_silent" in z.faults:
             self.close_connection = True
             return None
         if "logon_slow" in z.faults:
-            time.sleep(1.0)
+            time.sleep(z.slow_s)
         if z.logon or not good:
             status, code, reason = z.logon or (401, 8, 1)  # BOOK: 8/1 password or permission, 8/12 expired, 8/28 revoked
             return self._json(status, {"returnCode": code, "reasonCode": reason, "message": "Login failed for READER."},
@@ -273,20 +315,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             z.open += 1
             z.most_open = max(z.most_open, z.open)
         try:
-            self._get()
+            self._play(self._answer)
         finally:
             with z.lock:
                 z.open -= 1
 
-    def _get(self) -> None:
+    do_PUT = do_DELETE = do_GET
+
+    def _answer(self) -> None:
         z = self.z
-        z.requests.append((self.command, self.path, dict(self.headers.items())))
         if "drop_once" in z.faults:  # BOOK: a busy server refuses or resets, "try the request again"
             z.faults.discard("drop_once")
             self.close_connection = True
             return None
         if "slow" in z.faults:
-            time.sleep(1.0)
+            time.sleep(z.slow_s)
+        if "held" in z.faults:
+            z.go.wait(10)
         if "moved" in z.faults:
             return self._send(302, Location=f"https://localhost:{self.server.server_port}/zosmf/elsewhere")
         if "bare_404" in z.faults:  # SEEN: what the web server under z/OSMF says of a service that is not there
@@ -300,6 +345,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         asked = {k: v[0] for k, v in urllib.parse.parse_qs(query, keep_blank_values=True).items()}
         parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+        if given := z.instead.get(f"{self.command} {parts[1]}"):
+            done, status, said = given
+            if done:
+                self._quietly(lambda: self._service(parts, asked))
+            return self._send(status, said.encode(), "text/html") if isinstance(said, str) else self._json(status, said) if said else self._send(status)
+        return self._service(parts, asked)
+
+    def _service(self, parts: list[str], asked: dict[str, str]) -> None:
+        z = self.z
         if parts[:3] == ["zosmf", "restfiles", "ds"]:
             if "no_space" in z.faults:  # BOOK: no address space can be started for this user
                 return self._fault(500, 2, 16, 1141, "ServletDispatcher failed for READER.")
@@ -341,6 +395,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._list([self._attributes(z.sets[n]) if base else {"dsname": n} for n in names])  # SEEN: also names the user may not open
         name, _, member = parts[0].partition("(")
         ds, member = z.sets.get(name.upper()), member.rstrip(")")
+        if self.command == "POST":
+            return self._create(name)
         if ds is None:
             return self._fault(404, 6, 8, 0x1708020A, "Data set not found.", "IKJ56228I DATA SET NOT IN CATALOG")  # SEEN
         if not ds.readable:  # SEEN, not in the book
@@ -349,6 +405,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if self.headers.get("X-IBM-Migrated-Recall") == "error":
                 return self._fault(500, 6, 8, 0x20A, "Dynamic allocation failed.")  # GUESS
             z.recalled.append(ds.name)  # BOOK: it waits for the recall
+        if self.command == "DELETE":
+            del z.sets[ds.name]
+            return self._send(204)  # BOOK
         if parts[1:] == ["member"]:
             pattern = re.escape(asked.get("pattern", "*").upper()).replace(r"\*", ".*")
             return self._list([self._member(ds, m) for m in sorted(ds.members) if re.fullmatch(pattern, m)])
@@ -358,7 +417,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._fault(500, 6, 8, 0x201, "fopen() failed")  # GUESS
         options = self.headers.get("X-IBM-Data-Type", "text").split(";")[1:]
         page = next((o.partition("=")[2] for o in options if o.startswith("fileEncoding=")), "IBM-1047")
+        if self.command == "PUT":
+            return self._store(ds, page)
         return self._content(ds.members[member].records if member else ds.records, page, fixed=ds.recfm.startswith("F"), chunked=False)
+
+    def _create(self, name: str) -> None:
+        """BOOK: 201 with no content. SEEN: one answer for a name that is not permitted and for no space; that a name that is taken gets it too is a GUESS."""
+        if name in self.z.sets:
+            return self._fault(500, 8, 900, 7, "Dynamic allocation Error")
+        asked = json.loads(self.body)
+        self.z.sets[name] = DataSet(name, asked["dsorg"], asked["recfm"], asked["lrecl"], asked["blksize"], self.z.volume, asked["unit"])
+        return self._send(201)
+
+    def _store(self, ds: DataSet, page: str) -> None:
+        """BOOK: each line, ended by a line feed, is a record; of a text with a line that is too long a part is stored."""
+        lines = self.body.decode(self._charset()).split("\n")
+        lines = lines[:-1] if not lines[-1] else lines
+        fitting = [line for line in lines if len(line) <= ds.lrecl]
+        ds.records = [ebcdic(line.ljust(ds.lrecl), page) for line in fitting]
+        return self._send(204) if fitting == lines else self._fault(400, 6, 8, 0, "Not all data was written.")  # the numbers are a GUESS
 
     @staticmethod
     def _member(ds: DataSet, name: str) -> dict[str, object]:
@@ -368,13 +445,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return {"member": name, **({"vers": 1, "mod": 3, "c4date": "2020/01/01", "m4date": changed[0], "mtime": changed[1], "msec": "43",
                                     "cnorc": lines, "inorc": lines, "mnorc": 0, "user": "USER1"} if changed else {})}
 
+    def _charset(self) -> str:
+        found = re.search(r"charset=([\w-]+)", self.headers.get("Content-Type", ""))
+        return found[1] if found else "ISO8859-1"
+
     def _content(self, records: list[bytes], page: str, *, fixed: bool, chunked: bool) -> None:
         """BOOK: in the character set of the request's Content-Type, a newline between records, and no blanks at
         the end of fixed ones. One newline after the last is a GUESS."""
         if page not in ("IBM-1047", "IBM-037", "IBM-424"):
             return self._fault(500, 16, 121, -1037303780, "iconv_open() failed.")  # SEEN
-        found = re.search(r"charset=([\w-]+)", self.headers.get("Content-Type", ""))
-        charset = found[1] if found else "ISO8859-1"
+        charset = self._charset()
         lines = [from_ebcdic(r, page).rstrip(" ") if fixed else from_ebcdic(r, page) for r in records]
         return self._send(200, "".join(line + "\n" for line in lines).encode(charset, "replace"), f"text/plain; charset={charset}", chunked=chunked)
 
@@ -383,20 +463,41 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         def fits(pattern: str, value: str) -> bool:
             return re.fullmatch(re.escape(pattern.upper()).replace(r"\*", ".*").replace(r"\?", "."), value) is not None
 
+        if self.command == "PUT":
+            return self._submit()
         if not parts:
-            rows = [{"jobid": j.number, "jobname": j.name, "owner": j.owner, "status": j.status, "type": j.number[:3], "class": "A",
-                     "retcode": j.ended, "phase": 20, "job-correlator": None, "url": "https://x", "files-url": "https://x"} for j in self.z.jobs
+            self.z.unseen -= 1
+            self._run()
+            rows = [self._job(j) for j in self.z.jobs
                     if fits(asked.get("owner", USER), j.owner) and fits(asked.get("prefix", "*"), j.name)
                     and ("jobid" not in asked or asked["jobid"].upper() == j.number)]
             if "no_name" in self.z.faults:
                 rows = [{**row, "jobname": None} for row in rows]
             return self._json(200, rows[: min(1000, int(asked.get("max-jobs", "1000")))])  # BOOK: nothing says that there are more
         job = next((j for j in self.z.jobs if parts[:2] == [j.name, j.number]), None)
+        if job is not None and job.looks is not None:
+            job.looks -= 1
+            if job.looks < 0:
+                self.z.jobs.remove(job)
+                job = None
         if job is None:
             return self._fault(400, 6, 4, 10, "No job found for reference")  # BOOK; the status is SEEN
+        if self.command == "DELETE":
+            job.looks = self.z.purge_looks
+            return self._send(202)  # BOOK: without a header that asks for version 2.0 it is done later, and nothing is said of its end
+        if len(parts) == 2:
+            row = self._job(job)
+            if job.looks is not None:  # which status a job has while it is being deleted is not in the book: this one would mislead
+                row["status"] = "ACTIVE"
+            if asked.get("step-data") == "Y":  # BOOK, with blanks behind the name
+                row["step-data"] = [{"active": False, "smfid": "SYS1", "step-number": n, "step-name": name.ljust(8), "proc-step-name": "",
+                                     "program-name": "PGM", "completion": how} for n, (name, how) in enumerate(job.steps, 1)]
+            return self._json(200, {**row, "retcode": job.ended or "null"})  # BOOK: the word, in an example
         if len(parts) == 3:
             return self._json(200, [{"id": f.id, "ddname": f.ddname, "stepname": "JES2", "byte-count": sum(map(len, f.records)),
                                      "record-count": len(f.records)} for f in job.files])
+        if parts[3] == "JCL":
+            return self._content(variable(job.jcl), asked.get("fileEncoding", "IBM-1047"), fixed=True, chunked=True)
         file = next((f for f in job.files if str(f.id) == parts[3]), None)
         if file is None:
             return self._fault(400, 6, 4, 12, "Job does not contain spool file id")  # SEEN
@@ -404,3 +505,27 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._fault(500, 6, 12, 1, "Not authorized to access spool file")  # SEEN
         # BOOK: the code page is a query parameter here, and the answer states no length.
         return self._content(file.records, asked.get("fileEncoding", "IBM-1047"), fixed=True, chunked=True)
+
+    @staticmethod
+    def _job(job: Job) -> dict[str, object]:
+        return {"jobid": job.number, "jobname": job.name, "owner": job.owner, "status": job.status, "type": job.number[:3], "class": "A",
+                "retcode": job.ended, "phase": 20, "job-correlator": None, "url": "https://x", "files-url": "https://x"}
+
+    def _submit(self) -> None:
+        """BOOK: 201 with the job as it waits, its end not known. SEEN: 200."""
+        z = self.z
+        lines = self.body.decode("ascii").split("\n")
+        first = re.match(r"//(\S{1,8}) +JOB ", lines[0])
+        if first is None:
+            return self._fault(400, 6, 4, 13, "Job input was not recognized by system as a job")  # BOOK; the status is a GUESS
+        z.submitted.append(lines)
+        job = Job(first[1], f"JOB{4710 + len(z.submitted):05}", USER, "INPUT", None, jcl=lines)
+        z.waiting.append(job)
+        self._run()
+        return self._json(201 if z.style == "book" else 200, {**self._job(job), "status": "INPUT", "retcode": None})
+
+    def _run(self) -> None:
+        z = self.z
+        while z.waiting and z.unseen <= 0:
+            z.jobs.append(z.waiting[0])
+            z.run(z, z.waiting.pop(0))

@@ -322,17 +322,19 @@ def _write_empty_env_file(tree):
 def test_explicit_env_beats_env_file(tree):
     # The file's NFS class, non-http URL and non-integer dim would each fail, so exit 0 proves
     # the environment won those keys; the secret name and revision are valid either way, so
-    # their winners are pinned by echo.
+    # their winners are pinned by echo. It wins over the file's settings preset too.
     r = _run(
         tree,
         {
-            "AIRGAP_ENV": _write_env_file(tree, POISON_ENV_FILE),
+            "AIRGAP_ENV": _write_env_file(tree, POISON_ENV_FILE + "SETTINGS_PRESET=recommended\n"),
             "GATEWAY_API_KEY_SECRET": "explicit-secret",
+            "ANSWER_NEAR_TOKENS": "3000",
         },
     )
     assert r.returncode == 0, r.stderr
     assert "SUCCESS: Pre-flight validation passed (dry-run mode)." in r.stdout
     assert "GATEWAY_API_KEY_SECRET: explicit-secret" in r.stdout
+    assert "\n    Preset recommended: 5 keys, 1 overridden (ANSWER_NEAR_TOKENS)\n" in r.stdout
     assert "file-secret-should-lose" not in r.stdout
     assert "file-rev-should-lose" not in r.stdout
 
@@ -3094,8 +3096,10 @@ def _tools_alone_validate(tree, **env):
 
 
 def test_validate_reports_tool_research_only_while_on(tree):
-    """Off, the summary has no new line; on, it names the switch and the listed tools. The
-    entry's Secret references kept in airgap.env while the mode is off change no output."""
+    """Off, the summary has no new line; on, it names the switch and the listed tools. Each of the
+    entry's Secret references kept in airgap.env while the mode is off is named as without effect, and
+    changes nothing else."""
+    idle = "".join(f"    Notice: {key} has no effect on the service: TOOL_RESEARCH_ENABLED is off\n" for key in _TOOLS_KEPT_OFF)
     plain, plain_kept = _run(tree, {}), _run(tree, _TOOLS_KEPT_OFF)
     offs = [plain, _zos_validate(tree), _zos_validate(tree, TOOL_RESEARCH_ENABLED="false")]
     for off in offs:
@@ -3104,7 +3108,8 @@ def test_validate_reports_tool_research_only_while_on(tree):
     for kept, same in ((plain_kept, plain), (_zos_validate(tree, **_TOOLS_KEPT_OFF), offs[1]),
                        (_zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_KEPT_OFF), _zos_validate(tree, AIRGAP_DRYRUN="0"))):
         assert kept.returncode == same.returncode == 0, kept.stderr
-        assert (_shown(kept.stdout), kept.stderr) == (_shown(same.stdout), same.stderr)
+        assert kept.stdout.count(idle) == 1
+        assert (_shown(kept.stdout.replace(idle, "")), kept.stderr) == (_shown(same.stdout), same.stderr)
     on = _zos_validate(tree, **_TOOLS_ON)
     assert on.returncode == 0, on.stderr
     assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in on.stdout
@@ -3153,7 +3158,8 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     # it; the others are what validate prints and the names and switch value the shell reads itself.
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
      ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
-      "member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); tool names are not shown")),
+      "member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
+      "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); tool names are not shown")),
     ({"TOOL_RESEARCH_PIPE_SECRET": "zos-pipe"},
      ("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, ZOS_READ_PIPE_SECRET, "
       "ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the entry's secret has its own Secret, rotation and "
@@ -3436,7 +3442,7 @@ def test_validate_accepts_a_research_stage_budget_the_agent_starts_with(tree, en
 def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
     """One block from the registry (scripts/airgap/tunables.py): the set keys as KEY=value,
     then the measured ones away from their default. A refused value is printed nowhere."""
-    from scripts.airgap import tunables
+    from scripts.airgap import operator_keys, tunables
 
     chosen = {}
     for klass in tunables.CLASSES:
@@ -3447,10 +3453,14 @@ def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_non
     plain = _run(tree)
     assert plain.returncode == 0, plain.stderr
     assert "tunables" not in (plain.stdout + plain.stderr).lower()
-    r = _run(tree, chosen)
+    # The keys that are set and change nothing follow, once, as airgap:config check names them.
+    r = _run(tree, {**chosen, "RERANK_MODEL": "m"})
     assert r.returncode == 0, r.stderr
-    shown = "".join(f"    {line}\n" for line in block)
-    assert r.stdout.count(shown) == 1 and len(r.stdout.splitlines()) == len(plain.stdout.splitlines()) + 2
+    idle = operator_keys.keys_without_effect({**chosen, "RERANK_MODEL": "m"})
+    assert "RERANK_MODEL has no effect on the service: RERANK_ENABLED is off" in idle
+    shown = "".join([*(f"    {line}\n" for line in block), *(f"    Notice: {line}\n" for line in idle)])
+    assert r.stdout.count(shown) == 1 and len(r.stdout.splitlines()) == len((plain.stdout + shown).splitlines())
+    assert " has no effect " not in plain.stdout + plain.stderr + r.stderr
     entry = tunables.BY_NAME[next(iter(chosen))]
     bad = _run(tree, {**chosen, entry.name: "zz-supplied-zz"})
     assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr

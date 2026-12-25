@@ -20,6 +20,7 @@ from opentelemetry import propagate
 from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type, json_log
+from rosetta.tool_names import ZOS_TOOLS
 from rosetta.zos_systems import ZosSystems
 
 if TYPE_CHECKING:
@@ -27,12 +28,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("agent")
 
-# Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the four reads and
-# the two lists and the search inside a data set. A bridge that registers any subset of it starts the
-# agent cleanly; a tool outside it is reported at start-up and never called. Which tool is called is the caller's rule:
-# the ordinary read plans the reads only, and the last three are called only by tool research
-# when the operator lists them. Adding a tool needs a new decision record (ADR-0003).
-ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines")
+# Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the z/OS tools of tool
+# research and the read of a USS file. A bridge that registers any subset of it starts the agent
+# cleanly; a tool outside it is reported at start-up and never called. Which tool is called is the
+# caller's rule: the ordinary read plans the reads only, and the two lists and the search inside a data
+# set are called only by tool research when the operator lists them. Adding a tool needs a new decision
+# record (ADR-0003).
+ALLOWLIST = (*ZOS_TOOLS, "uss_read")
 
 _MCP_PATH = "/mcp"
 # The job orders of a user (ADR-0027): a path of its own and no tool, so no planner and no catalogue ever names it.
@@ -113,6 +115,12 @@ class HttpZoweMCP:
                 self._client = new_http_client(self._timeout, self._settings.http_connect_retries)
             return self._client
 
+    def _wait(self, bound: float) -> httpx2.Timeout:
+        """`bound` for one call. The client's own connect attempts share the configured timeout, so a
+        connector that takes no connection costs that once and not once per attempt."""
+        connect = min(bound, self._timeout) / (self._settings.http_connect_retries + 1)
+        return httpx2.Timeout(bound, connect=connect)
+
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self._auth_token is not None:
@@ -129,7 +137,7 @@ class HttpZoweMCP:
         read. The connector gets `within_s` for its work and some seconds more to say how it ended."""
         try:
             resp = self._http().post(f"{self._base_url}{_JOBS_PATH}", json={"system": system, "within_s": within_s, **request},
-                                     headers=self._headers(), timeout=within_s + JOB_REPLY_S)
+                                     headers=self._headers(), timeout=self._wait(within_s + JOB_REPLY_S))
             if 400 <= resp.status_code < 500:
                 raise ZoweMCPError("not_sent", "z/OS connector did not take the order")
             resp.raise_for_status()
@@ -147,7 +155,7 @@ class HttpZoweMCP:
         try:
             resp = self._http().post(
                 f"{self._base_url}{_MCP_PATH}", json=payload, headers=headers,
-                timeout=self._timeout if timeout_s is None else min(self._timeout, timeout_s),
+                timeout=self._wait(self._timeout if timeout_s is None else min(self._timeout, timeout_s)),
             )
             if resp.status_code in (401, 403):
                 raise ZoweMCPError("unauthorized", "live state authentication failed")

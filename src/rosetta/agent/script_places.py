@@ -124,9 +124,10 @@ async def read_places(
     request: ScriptRequest, product: str | None, version: str | None, settings: Settings,
 ) -> list[SearchHit]:
     """The passages for the first places, in their order: up to two sections of guidance and, for a new
-    script in a known language, the approved script and the manual example. One question vector, one batch
-    of searches and one read of the script found. A caller's product or version bounds them like every
-    search. A failure is raised."""
+    script in a known language, the approved script and the manual example. Two languages share the room of one:
+    each gets a section of guidance and its approved script, or a manual example where it has none.
+    One question vector, one batch of searches and one read of each script found. A caller's product or
+    version bounds them like every search. A failure is raised."""
     def _vector() -> list[float] | None:
         try:
             return embedder.dense_query([text])[0]
@@ -138,7 +139,7 @@ async def read_places(
     fields = retrieve_payload_fields(settings)
     scope = build_scope_filter(product=product, version=version)
     held = [scope] if scope else []
-    language = request.language if request.kind == "new" else None
+    languages = request.languages if request.kind == "new" else ()
 
     def _labelled(*labels: str) -> models.FieldCondition:
         return models.FieldCondition(key="product", match=models.MatchAny(any=list(labels)))
@@ -150,39 +151,64 @@ async def read_places(
 
     requests = _pair(models.Filter(must=[*held, _labelled(GUIDANCE_LABEL)]), _GUIDANCE_READ)
     each = len(requests)
-    if language is not None:
+    if languages:
         requests += _pair(models.Filter(
             must=list(held), must_not=[_labelled(GUIDANCE_LABEL, *SHELF_LABELS.values())]), _EXAMPLE_READ)
-        if vector is not None:
-            # Closeness is the vector's alone: without one no script is close enough to be sent.
-            closest = _build_prefetch_requests(
-                vector, indices, values, models.Filter(must=[*held, _labelled(SHELF_LABELS[language])]),
-                1, _dense_search_params(settings), (*fields, "source_rev"))[0]
-            closest.score_threshold = SHELF_CLOSENESS
-            requests.append(closest)
+    # Closeness is the vector's alone: without one no script is close enough to be sent.
+    for language in languages if vector is not None else ():
+        closest = _build_prefetch_requests(
+            vector, indices, values, models.Filter(must=[*held, _labelled(SHELF_LABELS[language])]),
+            1, _dense_search_params(settings), (*fields, "source_rev"))[0]
+        closest.score_threshold = SHELF_CLOSENESS
+        requests.append(closest)
     found = [r.points for r in await word_reader(client, settings).query_batch_points(collection, requests=requests)]
 
     def _ranked(start: int, limit: int) -> list[SearchHit]:
         dense, sparse = found[start:start + each] if each == 2 else ([], found[start])
         return rrf_fuse(dense, sparse, RRF_WEIGHTS_NL, settings.rrf_k, limit)
 
-    # Marked with its kind, which the prompt builder labels it by.
-    places = [hit.as_placed("guidance")
-              for hit in _of_language(_ranked(0, _GUIDANCE_READ * 2), request.language)[:GUIDANCE_PLACES]]
-    if language is not None:
-        if vector is not None and found[-1]:
-            script = await whole_script(client, collection, found[-1][0], fields, found[-1][0].score)
-            places += [] if script is None else [script]
-        places += [hit.as_placed("example") for hit in _ranked(each, _EXAMPLE_READ)
-                   if is_whole_example(language, hit.text)][:1]
+    def _label(of: Collection[str]) -> str:
+        return ", ".join(language for language in languages if language in of) if len(languages) == 2 else ""
+
+    # Marked with its kind, which the prompt builder labels it by, and with its language where the request names two.
+    places = [hit.as_placed("guidance", languages=_label(_named_by(hit)))
+              for hit in _of_languages(_ranked(0, _GUIDANCE_READ * 2), request.languages)]
+    scripts: dict[ScriptLanguage, SearchHit] = {}
+    for language, points in zip(languages, found[2 * each:], strict=False):
+        if points and (script := await whole_script(client, collection, points[0], fields, points[0].score)):
+            scripts[language] = script.as_placed("shelf", script.parts(), _label({language}))
+    scripts = _in_the_room_of_one(scripts)
+    places += scripts.values()
+    examples = _ranked(each, _EXAMPLE_READ) if languages else []
+    for language in languages:
+        if len(languages) == 1 or language not in scripts:
+            taken = {place.chunk_id for place in places}
+            places += [hit.as_placed("example", languages=_label({language})) for hit in examples
+                       if hit.chunk_id not in taken and is_whole_example(language, hit.text)][:1]
     return places
 
 
-def _of_language(hits: list[SearchHit], language: ScriptLanguage | None) -> list[SearchHit]:
-    """Guidance for the language first, by the words of its title and heading; then what names none of
+def _named_by(hit: SearchHit) -> frozenset[str]:
+    return languages_of(f"{hit.title} {hit.heading}")
+
+
+def _of_languages(hits: list[SearchHit], languages: tuple[ScriptLanguage, ...]) -> list[SearchHit]:
+    """Guidance for the languages first, by the words of its title and heading, as much for each; then what names none of
     the four. What is for another language is left out."""
-    named = [(hit, languages_of(f"{hit.title} {hit.heading}")) for hit in hits]
-    return [hit for hit, of in named if language in of] + [hit for hit, of in named if not of]
+    own = {hit.chunk_id: hit for language in languages
+           for hit in [hit for hit in hits if language in _named_by(hit)][:GUIDANCE_PLACES // len(languages)]}
+    return [*own.values(), *(hit for hit in hits if not _named_by(hit))][:GUIDANCE_PLACES]
+
+
+def _in_the_room_of_one(scripts: dict[ScriptLanguage, SearchHit]) -> dict[ScriptLanguage, SearchHit]:
+    """The approved scripts, the closer one first, where they fit together into the room of one; else the shorter one alone:
+    nothing says which of the two languages is wanted, and a part of a script is none."""
+    if (sum(len(script.text) for script in scripts.values()) <= SHELF_MAX_CHARS
+            and sum(len(script.parts()) for script in scripts.values()) <= _SHELF_READ):
+        return dict(sorted(scripts.items(), key=lambda item: -item[1].score))
+    (language, shorter), (_, longer) = sorted(scripts.items(), key=lambda item: len(item[1].text))
+    _not_placed("no room beside the approved script in the other language", longer.chunk_id)
+    return {language: shorter}
 
 
 # ---- an approved script, whole ----------------------------------------------------------------
@@ -225,11 +251,11 @@ def _not_placed(reason: str, passage: str) -> None:
     log.warning("approved script not placed (%s); passage %s", reason, passage)
 
 
-def _joined(passages: list[SearchHit]) -> str | None:
+def _joined(passages: list[SearchHit]) -> str:
     """The text that consecutive passages of a document were split from, without what the splitter
-    repeats at a seam: that opening is computed as the splitter computes it. None when a passage does
-    not open with it. Most blank lines inside code are not stored, so they are not here either; some are here
-    that the file does not have."""
+    repeats at a seam: that opening is computed as the splitter computes it. A passage that does not open with it is
+    taken whole: the pieces of a block longer than a passage repeat nothing. Most blank lines inside code are not stored,
+    so they are not here either; some are here that the file does not have."""
     text = passages[0].text
     for before, after in pairwise(passages):
         if before.heading != after.heading:
@@ -239,14 +265,11 @@ def _joined(passages: list[SearchHit]) -> str | None:
         opening = _join_items(_overlap_seed(
             [(0, before.text[s.start:s.end], s.kind == UNIT_ATOMIC) for s in spans],
             before.text, [s.start for s in spans]))[0]
-        if not after.text.startswith(opening):
-            return None
-        fresh = len(opening)
-        if opening:
-            gap = re.match(r"\n{1,2}", after.text[fresh:])
-            if gap is None:
-                return None
-            fresh += gap.end()
+        gap = re.match(r"\n{1,2}", after.text[len(opening):]) if after.text.startswith(opening) else None
+        if opening and gap is None:
+            text += f"\n\n{after.text}"
+            continue
+        fresh = len(opening) + (gap.end() if opening and gap else 0)
         statement = any(s.start == fresh and s.kind == UNIT_ATOMIC for s in _spans(after))
         text += ("\n" if statement and spans[-1].kind == UNIT_ATOMIC else "\n\n") + after.text[fresh:]
     return text

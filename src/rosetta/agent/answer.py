@@ -28,7 +28,12 @@ from rosetta.agent import caller_key, turn_record
 from rosetta.agent.chat_turn import prepare_chat_turn
 from rosetta.agent.excerpt_numbers import without_numbers
 from rosetta.agent.follow import Followed, fit, longest
-from rosetta.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
+from rosetta.agent.gitlab_tool import (
+    SYSTEM_PROMPT_GITLAB_EXTENSION,
+    SYSTEM_PROMPT_GITLAB_LISTS,
+    GitLabObservation,
+    GitLabRows,
+)
 from rosetta.agent.images import (
     SYSTEM_PROMPT_IMAGE_EXTENSION,
     ImageChatMessage,
@@ -62,7 +67,7 @@ from rosetta.agent.user_message import (
     fit_message,
     uncounted_prompt_tokens,
 )
-from rosetta.config import Settings, bearer_auth_headers
+from rosetta.config import PromptOrder, Settings, bearer_auth_headers
 from rosetta.ingest.chunk import (
     UNIT_ATOMIC,
     UNIT_PROSE,
@@ -78,8 +83,8 @@ from rosetta.ports import (
     Tokenizer,
     TokenUsage,
 )
-from rosetta.regexes import find_message_ids, find_system_codes
-from rosetta.retrieve.filters import parse_query
+from rosetta.regexes import find_system_codes
+from rosetta.retrieve.filters import names_a_message, parse_query, without_step_names
 from rosetta.retrieve.hebrew import (
     COMPARE_WORDS,
     DIFFERENCE_WORDS,
@@ -90,7 +95,7 @@ from rosetta.retrieve.hebrew import (
     marker_prefixes,
 )
 from rosetta.retrieve.query import ScriptPlace, SearchHit, window_slot
-from rosetta.zos_names import split_system
+from rosetta.zos_names import names_apart, split_system
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
 type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
@@ -168,7 +173,6 @@ class TruncatedStreamError(RuntimeError):
     def __init__(self, content_chunks: int = 0, reason: str = REASON_MISSING_DONE) -> None:
         detail = f" after {content_chunks} content chunks" if content_chunks else ""
         super().__init__(f"upstream completion incomplete ({reason}){detail}")
-        self.content_chunks = content_chunks
         self.reason = reason
 
 
@@ -531,11 +535,10 @@ def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ())
     hebrew = bool(hebrew_prefixes) and has_hebrew(query)
 
     # A message-ID query stays simple unless a complex root is present.
-    msg_ids = find_message_ids(query)
     has_complex_root = any(r in q_lower for r in COMPLEX_ROOTS) or (
         hebrew and _hebrew_complex_root(query, hebrew_prefixes)
     )
-    if msg_ids and not has_complex_root:
+    if names_a_message(query) and not has_complex_root:
         return "simple"
 
     if has_complex_root:
@@ -544,7 +547,7 @@ def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ())
     if any(k in q_lower for k in ("how to configure", "how do i configure", "how to setup", "how do i create", "step by step", "steps to", "configuration procedure")):
         return "complex"
 
-    if any(k in q_lower for k in ("versus", " vs ", "difference between")):
+    if any(k in q_lower for k in ("versus", " vs ", " vs. ", "difference between", "differences between")):
         return "complex"
 
     if any(k in q_lower for k in ("how to", "how do", "how can", "explain how", "procedure")) and any(
@@ -706,7 +709,7 @@ def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool
     if not marker and all(pattern.search(text) is None
                           for pattern in (_CODING_MARKER_RE, _CODING_OBJECT_RE, _FENCE_RE_MARKER)):
         return False
-    return produce or not find_message_ids(query)
+    return produce or not names_a_message(query)
 
 
 def coding_mode_applies(message: str, settings: Settings) -> bool:
@@ -871,7 +874,7 @@ def is_spl_request(query: str) -> bool:
         return False
     if _SPL_MARKER_RE.search(text) is None:
         return False
-    return produce or not find_message_ids(query)
+    return produce or not names_a_message(query)
 
 
 def spl_mode_applies(message: str, settings: Settings) -> bool:
@@ -933,8 +936,8 @@ SYSTEM_PROMPT_SPL_EXTENSION = (
 
 # User-message blocks (name, text), the seam ordering and prefix caching build on: "context",
 # "question", one "excerpt" per packed chunk, after its "label" when it holds a first place of a
-# request for a script, "tail" (citation instruction), and "excerpts" (the header alone, only when
-# nothing was packed).
+# request for a script, "tail" (citation instruction), "excerpts" (the header alone, only when
+# nothing was packed), and "rules" (chat_first: the system texts of this turn).
 PromptBlock = tuple[str, str]
 
 # stable_cache static block: fully deterministic so it extends the cacheable prefix; the tail
@@ -1046,6 +1049,11 @@ SCRIPT_PLACE_TEXTS: dict[ScriptPlace, tuple[str, str]] = {
               "Keep the structure of the approved script and change only what this request needs."),
     "example": ("an example from a manual", "Use the manual example for syntax only."),
 }
+# In that line, when labels name a language: the request names two (proposed 2026-12-25).
+SCRIPT_PLACES_OF_TWO = (
+    "The request names two languages: write what it asks for, in the language it asks for. "
+    "An excerpt whose label names a language is only for code in that language. "
+)
 # Tail worked example: synthetic, deliberately not corpus-derived.
 TAIL_EXAMPLE_CITE = (
     "SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17"
@@ -1055,7 +1063,7 @@ TAIL_EXAMPLE_CITE = (
 class EvidenceEntry:
     """One chunk supplied in the final prompt: chunk_id + doc_id and the retained range
     [start_char, included_chars) of the stripped text, never the text. Unit counts are whole units,
-    so a cut statement or row cannot hide in `included_chars`; `est_tokens` is estimator-only."""
+    so a cut statement or row cannot hide in `included_chars`."""
 
     prompt_index: int
     chunk_id: str
@@ -1064,7 +1072,6 @@ class EvidenceEntry:
     truncated: bool
     included_chars: int
     source_chars: int
-    est_tokens: int
     units_total: int = 0
     units_retained: int = 0
     start_char: int = 0
@@ -1128,17 +1135,18 @@ def _excerpt_header(index: int, hit: SearchHit) -> str:
 def _place_label(index: int, hit: SearchHit) -> str:
     """The code-written line above the frame of an excerpt in a first place, "" for any other. It
     stands outside the frame, which no document text can close (`prompt_frames`)."""
-    kind = hit.placed_as()
-    return f"Excerpt {index} is {SCRIPT_PLACE_TEXTS[kind][0]}:" if kind else ""
+    kind, languages = hit.placed_as(), hit.placed_for()
+    return f"Excerpt {index} is {SCRIPT_PLACE_TEXTS[kind][0]}{f' ({languages})' if languages else ''}:" if kind else ""
 
 
 def _places_line(hits: Iterable[SearchHit]) -> str:
     """The tail's line on the first places among `hits`, "" without one."""
-    held = {hit.placed_as() for hit in hits}
-    present = [texts for kind, texts in SCRIPT_PLACE_TEXTS.items() if kind in held]
+    held = {(hit.placed_as(), hit.placed_for()) for hit in hits}
+    present = [texts for kind, texts in SCRIPT_PLACE_TEXTS.items() if kind in {place for place, _ in held}]
     if not present:
         return ""
     return (f"Excerpts labelled above their frames: {', then '.join(name for name, _ in present)}. "
+            f"{SCRIPT_PLACES_OF_TWO if any(languages for _, languages in held) else ''}"
             f"{' '.join(sentence for _, sentence in present)}\n")
 
 
@@ -1209,7 +1217,6 @@ class PackedExcerpt:
             truncated=self.truncated,
             included_chars=end,
             source_chars=len(source),
-            est_tokens=estimate_tokens(_shipped_excerpt(self.index, self.hit, self.body)),
             units_total=len(spans),
             units_retained=sum(1 for sp in spans if start <= sp.start and sp.end <= end),
             start_char=start,
@@ -1331,6 +1338,8 @@ class PreparedPrompt:
 
     messages: list[ChatMessage]
     evidence: PromptEvidence
+    # Every system text of the turn as one, wherever `prompt_order` places its parts.
+    system_text: str
     budget_verified: bool = False
     supplied: tuple[SuppliedExcerpt, ...] = ()
     prompt_tokens: int | None = None
@@ -1842,15 +1851,16 @@ def order_prompt_blocks(
     instructions: str = STABLE_CACHE_INSTRUCTIONS,
 ) -> list[PromptBlock]:
     """Pure block ordering: every policy frames excerpts in escaped delimiters and keeps the block
-    multiset. "retrieval" keeps assembly order; "stable_cache" prepends `instructions`, then
-    context, excerpts, question, tail. Unknown policies fail closed."""
+    multiset. "retrieval" and "chat_first" keep assembly order, in which the rules of a chat_first
+    turn come first; "stable_cache" prepends `instructions`, then context, excerpts, question,
+    tail. Unknown policies fail closed."""
     framed = [
         (name, f"{EXCERPT_OPEN}\n{neutralize_frames(text)}\n{EXCERPT_CLOSE}")
         if name == "excerpt"
         else (name, text)
         for name, text in blocks
     ]
-    if policy == "retrieval":
+    if policy in ("retrieval", "chat_first"):
         ordered = framed
     elif policy == "stable_cache":
         head = [block for block in framed if block[0] in ("context", "excerpts", "label", "excerpt")]
@@ -1863,7 +1873,7 @@ def order_prompt_blocks(
             ("tail", tail),
         ]
     else:
-        raise ValueError(f"unknown prompt order policy: {policy!r}; known: retrieval, stable_cache")
+        raise ValueError(f"unknown prompt order policy: {policy!r}; known: retrieval, stable_cache, chat_first")
     expected = sorted(name for name, _ in blocks)
     if policy == "stable_cache":
         expected = sorted([*expected, "instructions"])
@@ -1879,10 +1889,12 @@ def _assemble_blocks(
     question_text: str,
     packed: list[PackedExcerpt],
     tail_part: str,
+    rules: str = "",
 ) -> list[PromptBlock]:
     """Core-order blocks; the section header rides on the first excerpt (or stands alone as
-    "excerpts"), so the "\\n\\n" join is the message the estimator prices."""
-    blocks: list[PromptBlock] = []
+    "excerpts"), so the "\\n\\n" join is the message the estimator prices. `rules` stand before
+    every text that is data."""
+    blocks: list[PromptBlock] = [("rules", rules)] if rules else []
     if context_entries:
         blocks.append(("context", "\n\n".join(context_entries)))
     blocks.append(("question", question_text))
@@ -1942,7 +1954,7 @@ def build_messages(
     complexity: str | None = None,
     tokenizer: Tokenizer | None = None,
     settings: Settings | None = None,
-    order: Literal["retrieval", "stable_cache"] = "retrieval",
+    order: PromptOrder = "retrieval",
     *,
     reasoning_effort: str | None = None,
     temperature: float | None = None,
@@ -1993,15 +2005,17 @@ def _split_history_turns(history: list[ChatMessage]) -> list[list[ChatMessage]]:
 def resolved_code_note(query: str) -> str:
     """Question-frame line naming each system code whose retrieval form differs from the query
     token (`SAFB` as `AFB`); empty when none. Never contains chunk text."""
+    query = without_step_names(query)
     pairs: list[str] = []
     seen: set[str] = set()
+    typed = names_apart(query)
     for code in find_system_codes(query):
         forms = re.compile(rf"\bS{re.escape(code)}\b|\bX'{re.escape(code)}'", re.IGNORECASE)
         # Only when these literal tokens are what retrieval resolved: blanked, the code must be gone
         # (S370 is a model number; a separate `abend 370` is another source).
-        if code in find_system_codes(forms.sub(" ", query)):
+        if code in find_system_codes(forms.sub(" ", typed)):
             continue
-        for m in forms.finditer(query):
+        for m in forms.finditer(typed):
             if m.group(0).casefold() not in seen:
                 seen.add(m.group(0).casefold())
                 pairs.append(f"{m.group(0)} = {code}")
@@ -2100,7 +2114,7 @@ def _build_prompt(
     complexity: str | None = None,
     tokenizer: Tokenizer | None = None,
     settings: Settings | None = None,
-    order: Literal["retrieval", "stable_cache"] = "retrieval",
+    order: PromptOrder = "retrieval",
     *,
     history: list[ChatMessage] | None = None,
     reasoning_effort: str | None = None,
@@ -2221,6 +2235,8 @@ def _build_prompt(
             system_content += splunk_protocol(zos_blocks)
         if any(observation.source == "gitlab" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_GITLAB_EXTENSION
+            if any(isinstance(observation, GitLabRows) for observation in zos_blocks):
+                system_content += SYSTEM_PROMPT_GITLAB_LISTS
         # After the source protocols; priced below wherever the system prompt is.
         if evidence:
             system_content += SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
@@ -2362,6 +2378,14 @@ def _build_prompt(
             context_entries.insert(0, entry)
             parts = [*context_entries, question_text]
 
+    # PROMPT_ORDER=chat_first (docs/agent.md#chat-first): a chat's system message is the same text in every
+    # turn, and what this turn adds to it opens the last message. The line ends around the moved part become
+    # the blank line between two blocks, and it is priced as `system_content` everywhere, so no plan and no
+    # count changes. Without a chat nothing stands between the two, so the prompt stays as it is.
+    system_message, rules = system_content, ""
+    if is_chat and order == "chat_first":
+        system_message, rules = SYSTEM_PROMPT, system_content.removeprefix(SYSTEM_PROMPT).strip("\n")
+
     packed: list[PackedExcerpt] = []
     requested = _requested_identifiers(search_text)
 
@@ -2450,12 +2474,12 @@ def _build_prompt(
 
     def candidate() -> list[ChatMessage]:
         content = _user_content(
-            _assemble_blocks(context_entries, question_text, packed, tail_part),
+            _assemble_blocks(context_entries, question_text, packed, tail_part, rules),
             order,
             instructions,
         )
         return [
-            ChatMessage(role="system", content=system_content),
+            ChatMessage(role="system", content=system_message),
             *(m for turn in older_turns for m in turn),
             *antecedent,
             ImageChatMessage(role="user", content=content, image_urls=image_urls)
@@ -2642,6 +2666,7 @@ def _build_prompt(
     return PreparedPrompt(
         messages=final,
         evidence=_prompt_evidence(packed, len(hits)),
+        system_text=system_content,
         budget_verified=budget_verified,
         supplied=_supplied_excerpts(
             packed,
@@ -3155,29 +3180,36 @@ class HttpxLLMClient:
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True)
 
         t0 = time.monotonic()
-        state = _SseStreamState()
         yielded_tokens = 0
 
-        async with self._stream_http(
-            "POST",
-            f"{base_url.rstrip('/')}/chat/completions",
-            json=body,
-            headers=headers,
-        ) as stream_resp:
-            await caller_key.acheck(stream_resp, credential)
-            stream_resp.raise_for_status()
-            async for line in stream_resp.aiter_lines():
-                delta = _feed_sse_line(state, line, t0)
-                if state.terminal_seen():
-                    break
-                if delta:
-                    yielded_tokens += 1
-                    yield {
-                        "type": "token",
-                        "delta": delta,
-                        "token": delta,
-                        "ttft_ms": state.ttft_ms,
-                    }
+        for once_more in (True, False):
+            state = _SseStreamState()
+            async with self._stream_http(
+                "POST",
+                f"{base_url.rstrip('/')}/chat/completions",
+                json=body,
+                headers=headers,
+            ) as stream_resp:
+                await caller_key.acheck(stream_resp, credential)
+                stream_resp.raise_for_status()
+                async for line in stream_resp.aiter_lines():
+                    delta = _feed_sse_line(state, line, t0)
+                    if state.terminal_seen():
+                        break
+                    if delta:
+                        yielded_tokens += 1
+                        yield {
+                            "type": "token",
+                            "delta": delta,
+                            "token": delta,
+                            "ttft_ms": state.ttft_ms,
+                        }
+            if not once_more or yielded_tokens or state.error is None:
+                break
+            # Over the stream the person sees the second answer as it is written; the POST below shows
+            # nothing until all of it is there.
+            log.warning("streaming chat failed before any text (%s); asking once more over the stream", state.error)
+            turn_record.note_fallback(stream=True)
 
         # Recovery only before any token was yielded: a later retry would duplicate content,
         # so it raises instead of shipping the prefix as "stop".
@@ -3494,7 +3526,7 @@ def names_subject(text: str) -> bool:
     retrieval filters on none of the latter."""
     from rosetta.retrieve.filters import names_a_number
 
-    return names_identifier(text) or bool(_ABEND_RE.search(text)) or names_a_number(text)
+    return names_identifier(text) or bool(_ABEND_RE.search(names_apart(text))) or names_a_number(text)
 
 
 @_refuses_no_shared_read
@@ -3511,7 +3543,7 @@ def build_chat_messages(
     complexity: str | None = None,
     tokenizer: Tokenizer | None = None,
     settings: Settings | None = None,
-    order: Literal["retrieval", "stable_cache"] = "retrieval",
+    order: PromptOrder = "retrieval",
     *,
     reasoning_effort: str | None = None,
     temperature: float | None = None,

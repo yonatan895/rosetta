@@ -24,12 +24,18 @@ def test_repo_contains_no_pdf_or_adobe_catalogs():
     assert bad == [], f"binaries must not be committed: {bad}"
 
 
+def test_no_file_holds_a_conflict_that_a_merge_left():
+    """Git writes these lines where two branches differ. In a document nothing else notices them."""
+    found = subprocess.run(["git", "grep", "-lE", "^(<<<<<<<|>>>>>>>) "], cwd=ROOT, check=False, capture_output=True, text=True)
+    assert (found.stdout, found.returncode) == ("", 1)
+
+
 def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:
     """Root-relative paths of files importing litellm (strings/URLs do not count)."""
     bad = []
     for p in paths:
-        tree = ast.parse(p.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        text = p.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(text)) if "litellm" in text else ():
             imported = (
                 [a.name for a in node.names]
                 if isinstance(node, ast.Import)
@@ -244,7 +250,6 @@ CITATION_LINES = (
 # Client error and log text is a fixed contract: operators, tests and hand-copied
 # Splunk searches match it byte for byte, so these exact strings keep their
 # citation. Each entry allows that many occurrences in that file only.
-FIXED_CONTRACT = "fixed contract: client error or log text"
 GUARD = "tests/test_hygiene.py"
 CITATION_FIXED: dict[tuple[str, str], int] = {
     ('charts/rosetta/templates/_helpers.tpl',
@@ -313,10 +318,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      '{staging}: cluster {cluster.state}: {detail} (issue #360)'): 1,
     ('src/rosetta/ingest/qdrant_io.py',
      'migrate with a snapshot-gated replica operation (issue #360) or '): 1,
-    ('tests/test_helm_chart_contracts.py',
-     'docs Pipe (#1072)'): 1,
-    ('tests/test_helm_chart_contracts.py',
-     "for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "): 1,
     ('tests/test_local_stack_sh.py',
      '#1193'): 1,
     ('tests/test_map_values.py',

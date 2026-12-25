@@ -4,11 +4,10 @@
                                        [--host-factor F] [--rates FILE]
 
 Changed paths: committed since the merge-base with --base (git diff --no-renames, so a rename
-gives its old and its new path), plus every dirty path (each file of an untracked directory). The selection is scripts/local_selection.py's, unchanged in meaning (import
-closure, string references to a changed file, context-map evidence suites, broad inputs select
-the whole tree), computed in one pass over an index of the word-boundary substrings of every
-string literal, plus the repository-reference rule below. Inside it, tests are ranked by class,
-cheapest first within each class (CI seconds from tests/unit-durations.json, times a host factor):
+gives its old and its new path), plus every dirty path (each file of an untracked directory). The selection is scripts/local_selection.py's (import closure, string references to a
+changed file, context-map evidence suites, broad inputs select the whole tree), plus the
+repository-reference rule below. Inside it, tests are ranked by class, cheapest first within each
+class (CI seconds from tests/unit-durations.json, times a host factor):
 
   A  changed test files
   B  tests whose own literals name a changed file, that import a changed module directly, or
@@ -78,7 +77,6 @@ WRAPPER = Path.home() / '.local/bin/mfr-pytest'
 WRAPPER_MEMORY_MB = '2000'
 REPORT_ENV = 'DEVTOOLS_SELECTION_REPORT'
 MAX_RERUNS = 25
-_RUN = re.compile(r'[\w./-]+')
 _PATH_CONTINUATIONS = {'parent', 'parents', 'resolve', 'absolute', 'joinpath'}
 _SCAN_METHODS = {'glob': False, 'rglob': True, 'iterdir': False}
 _PATH_CALLS = ('Path', 'PurePath', 'PurePosixPath', 'str')
@@ -353,39 +351,12 @@ def tree_dirs(root: Path) -> frozenset[str]:
 class Index:
     root: Path
     graph: ls.Graph
-    words: dict[str, frozenset[str]]       # word-boundary substring -> modules whose literal holds it
     references: tuple[Reference, ...]
     which: frozenset[str]                  # tool names the tests look up with which()
     test_counts: dict[str, int]            # test path -> test functions (for unrecorded files)
     seconds: dict[str, float]              # graph and index build seconds
     marks: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)  # module pytestmark
     lane: tuple[str | None, dict[str, str]] = (None, {})   # addopts -m expression, marker texts
-    _closures: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
-    _file_hits: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
-    _odd: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
-
-    def closure(self, module: str) -> frozenset[str]:
-        if module not in self._closures:
-            self._closures[module] = frozenset(ls._closure(self.graph, {module}))
-        return self._closures[module]
-
-    def naming(self, words: list[str]) -> set[str]:
-        """Modules with a literal naming one of the words under local_selection's boundaries."""
-        found: set[str] = set()
-        for word in words:
-            if _RUN.fullmatch(word):
-                found |= self.words.get(word, frozenset())
-                continue
-            if word not in self._odd:
-                pattern = re.compile(r'(?<![\w.-])' + re.escape(word) + r'(?![\w])')
-                self._odd[word] = frozenset(m for m, lits in self.graph.strings.items()
-                                            if any(pattern.search(s) for s in lits))
-            found |= self._odd[word]
-        return found
-
-    def tests_of(self, modules: set[str] | frozenset[str]) -> set[str]:
-        paths = self.graph.paths
-        return {paths[m] for m in modules if m in paths and ls.is_test_module(paths[m])}
 
     def not_run_here(self, test: str) -> str:
         """Why the lane's marker expression deselects every test of the file; '' when it runs."""
@@ -411,38 +382,6 @@ class Index:
         note = f' ({described[names[0]]})' if described.get(names[0]) else ''
         return f"marker {', '.join(names)}, deselected here by -m '{expr}'{note}"
 
-    def file_hits(self, path: str) -> frozenset[str]:
-        """Test paths reached through the modules that name the file, and their importers."""
-        if path not in self._file_hits:
-            modules: set[str] = set()
-            for module in self.naming(words_of(path)):
-                modules |= self.closure(module)
-            self._file_hits[path] = frozenset(self.tests_of(modules))
-        return self._file_hits[path]
-
-
-def words_of(path: str) -> list[str]:
-    """The words local_selection._tokens builds patterns from, for one file."""
-    words = [path]
-    name = ls.module_name(path)
-    if name:
-        words.append(name)
-    base = PurePosixPath(path).name
-    if (path.startswith('scripts/') or not path.endswith('.py')) and base != '__init__.py':
-        words.append(base)
-    return words
-
-
-def _candidates(literal: str) -> set[str]:
-    """Every substring a word could match at local_selection's word boundaries."""
-    found: set[str] = set()
-    for run in _RUN.finditer(literal):
-        text = run.group()
-        starts = [0] + [i + 1 for i, c in enumerate(text) if c == '/']
-        ends = [i for i, c in enumerate(text) if c in './-'] + [len(text)]
-        found.update(text[a:b] for a in starts for b in ends if b > a)
-    return found
-
 
 def lane(root: Path) -> tuple[str | None, dict[str, str]]:
     """The -m expression in pyproject.toml's pytest addopts, and each marker's description."""
@@ -461,16 +400,12 @@ def lane(root: Path) -> tuple[str | None, dict[str, str]]:
     return expr, described
 
 
+@ls.uncollected()
 def build_index(root: Path = ROOT, graph: ls.Graph | None = None,
                 dirs: frozenset[str] | None = None) -> Index:
     started = time.perf_counter()
     graph = graph or ls.build_graph(root)
     graph_s = time.perf_counter() - started
-    words: dict[str, set[str]] = defaultdict(set)
-    for module, literals in graph.strings.items():
-        for literal in literals:
-            for candidate in _candidates(literal):
-                words[candidate].add(module)
     dirs = tree_dirs(root) if dirs is None else dirs
     modules, which, counts, marks = {}, set(), {}, {}
     for module, rel in graph.paths.items():
@@ -499,44 +434,10 @@ def build_index(root: Path = ROOT, graph: ls.Graph | None = None,
     refs = set()
     for module, mod in modules.items():
         refs |= references(mod, envs[module], dirs, module)
-    return Index(root, graph, {k: frozenset(v) for k, v in words.items()},
-                 tuple(sorted(refs, key=lambda r: (r.owner, r.path, r.pattern or '', r.recursive))),
+    return Index(root, graph, tuple(sorted(refs, key=lambda r: (r.owner, r.path, r.pattern or '', r.recursive))),
                  frozenset(which), counts,
                  {'graph': round(graph_s, 2), 'index': round(time.perf_counter() - started - graph_s, 2)},
                  marks, lane(root))
-
-
-def select(index: Index, changed: list[str], *, force_t2: bool = False) -> ls.Selection:
-    """local_selection.select, computed from the index (equal output, one pass over literals)."""
-    root, graph = index.root, index.graph
-    reasons: dict[str, set[str]] = defaultdict(set)
-    broad, unmapped, harness = [], [], []
-    for path in sorted(set(changed)):
-        if ls._match_any(path, ls.BROAD_PATTERNS):
-            broad.append(path)
-            continue
-        name = ls.module_name(path)
-        affected = index.closure(name) if name else frozenset()
-        files = {path} | {graph.paths[m] for m in affected if m in graph.paths}
-        hits = index.tests_of(affected)
-        for file in files:
-            hits |= index.file_hits(file)
-        hits |= set(graph.evidence.get(path, ()))
-        for test in hits:
-            reasons[test].add(path)
-        if hits and hits <= ls.HARNESS_TESTS:
-            harness.append(path)
-        if not hits and (root / path).exists() and ls._match_any(path, ls.GUARDED_PATTERNS):
-            unmapped.append(path)
-    tier = 'T2' if broad or force_t2 else 'T1'
-    tests = set(reasons) - ls.HARNESS_TESTS
-    if tier == 'T2':
-        tests |= {t for t in ls.all_unit_modules(root)
-                  if t not in ls.SLOW_MODULES and t not in ls.HARNESS_TESTS}
-    return ls.Selection(tier, tuple(sorted(tests)),
-                        {k: tuple(sorted(v)) for k, v in sorted(reasons.items())
-                         if k not in ls.HARNESS_TESTS},
-                        tuple(broad), tuple(unmapped), tuple(harness))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -569,8 +470,8 @@ def durations(root: Path, path: Path | None = None) -> tuple[dict[str, float], f
 
 def plan(index: Index, changed: list[str], recorded: tuple[dict[str, float], float]) -> Plan:
     started = time.perf_counter()
-    selection = select(index, changed)
     graph, (per_file, default_s) = index.graph, recorded
+    selection = ls.select(changed, root=index.root, graph=graph)
     narrow = [p for p in sorted(set(changed)) if p not in selection.broad]
     rank: dict[str, tuple[str, str]] = {}
 
@@ -581,7 +482,7 @@ def plan(index: Index, changed: list[str], recorded: tuple[dict[str, float], flo
     for path in narrow:
         if ls.is_test_module(path) and (index.root / path).exists():
             offer(path, 'A', 'changed test file')
-        for test in index.tests_of(index.naming(words_of(path))):
+        for test in graph.tests_of(graph.naming(path)):
             offer(test, 'B', f'names {path}')
         for test in graph.evidence.get(path, ()):
             offer(test, 'B', f'context map suite for {path}')
@@ -592,7 +493,7 @@ def plan(index: Index, changed: list[str], recorded: tuple[dict[str, float], flo
         for distance in (1, 2):
             frontier = {i for m in frontier for i in graph.importers.get(m, ()) if i not in seen}
             seen |= frontier
-            for test in index.tests_of(frontier):
+            for test in graph.tests_of(frontier):
                 offer(test, 'B' if distance == 1 else 'C', f'imports {name} (distance {distance})')
     for test in selection.tests:
         if test in selection.reasons:
@@ -604,7 +505,7 @@ def plan(index: Index, changed: list[str], recorded: tuple[dict[str, float], flo
         if hit is None:
             continue
         owner = graph.paths[ref.owner]
-        tests = {owner} if ls.is_test_module(owner) else index.tests_of(index.closure(ref.owner))
+        tests = {owner} if ls.is_test_module(owner) else graph.tests_of(graph.closure(ref.owner))
         if tests - ls.HARNESS_TESTS:
             covered |= {p for p in selection.unmapped if ref.matches(p)}
         for test in tests:

@@ -33,6 +33,7 @@ from rosetta.gateways.common import (
     ToolOutput,
     UpstreamClient,
     UpstreamTail,
+    auth_mode,
     clean_text,
     configure_gateway_logging,
     create_gateway_app,
@@ -50,7 +51,6 @@ GATEWAY: Final = "gitlab"
 AUTH_MODE_ENV: Final = "GITLAB_AUTH_MODE"
 BEARER_SECRET_ENV: Final = "GITLAB_GATEWAY_BEARER_SECRET"
 TOKEN_ENV: Final = "GITLAB_TOKEN"
-AUTH_MODES: Final = ("oidc", "bearer")
 API_PREFIX: Final = "/api/v4"
 
 # The only scopes the team token may hold (ADR-0014 E4): an allowlist, so a scope
@@ -73,11 +73,18 @@ NEUTRALIZED_MARKER: Final = "[neutralized-gateway-marker]"
 # Bearer mode (ADR-0014 D4): every Open WebUI user is the one caller
 # `service:openwebui`, so per-caller limits are instance-wide.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
-# The agent as a second caller (ADR-0017 D4): its own secret, two of the tools with exact
+# The agent as a second caller (ADR-0017 D4): its own secret, six of the tools with exact
 # arguments only, and for itself the bearer-mode sizing; the gateway-wide caps count both callers.
 AGENT_SECRET_ENV: Final = "GITLAB_GATEWAY_AGENT_SECRET"
 AGENT_LIMITS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
-AGENT_TOOLS: Final = ("read_file", "read_job_log")
+AGENT_TOOLS: Final = (
+    "read_file", "read_job_log",
+    # The proposed amendments of 2026-12-24 to ADR-0014 D4 and ADR-0017 D3.
+    "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs",
+)
+# Arguments of these tools that are not the agent's: how much of a log's end is read, and a list of
+# a whole tree instead of one directory.
+_NOT_THE_AGENTS: Final = frozenset({"tail_bytes", "recursive"})
 
 # Descriptions and note bodies are long documents (runbooks): 32768 characters per
 # string, and a 128 KiB result cap that holds a full field of up to three-byte characters.
@@ -1167,22 +1174,15 @@ class Gateway:
 
 
 def agent_tools(tools: Sequence[Tool]) -> list[Tool]:
-    """The agent's tools: read_file as listed, and read_job_log without `tail_bytes` (the
-    gateway's default tail), so the listed schema is the agent's exact-argument contract."""
+    """The agent's tools as listed but for the arguments it is not given (`_NOT_THE_AGENTS`: the
+    gateway's default applies), so the listed schema is the agent's exact-argument contract."""
     chosen = []
     for tool in tools:
         if tool.name in AGENT_TOOLS:
-            props = {k: v for k, v in tool.input_schema["properties"].items() if k != "tail_bytes"}
+            props = {k: v for k, v in tool.input_schema["properties"].items() if k not in _NOT_THE_AGENTS}
             chosen.append(Tool(tool.name, tool.description, _schema(props, tool.input_schema["required"]),
                                tool.handler))
     return chosen
-
-
-def auth_mode(environ: Mapping[str, str]) -> str:
-    mode = environ.get(AUTH_MODE_ENV, "oidc").strip().lower() or "oidc"
-    if mode not in AUTH_MODES:
-        raise GatewayConfigError(f"{AUTH_MODE_ENV} must be oidc or bearer")
-    return mode
 
 
 def build_gateway(
@@ -1194,7 +1194,7 @@ def build_gateway(
     """Read the configuration and secrets, then assemble the app. Tests pass
     `transport` (a fake GitLab) and `jwks`; nothing here touches the network."""
     env = os.environ if environ is None else environ
-    mode = auth_mode(env)
+    mode = auth_mode(env, AUTH_MODE_ENV)
     config = load_config(
         GATEWAY,
         env,

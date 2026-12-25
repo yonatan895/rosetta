@@ -4154,10 +4154,9 @@ Nothing is removed from the extension surface.
 - Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
   "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
-- Where the first places of a request for a script are on: a request that names two languages, in its words or by the code in it, gets no
-  approved script, no example and no guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec", and also
-  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). Name only the
-  language you want.
+- Where the first places of a request for a script are on: a request that names two languages gets guidance and a script for both, and the
+  request decides which is written: "Write a job that runs this exec", "Convert this job to REXX". A job or a step counts as JCL, an exec
+  as REXX.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
@@ -4281,6 +4280,18 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-25 A model writes a REXX program and tests it on a z/OS test system, off by default (proposed 2026-12-24)
+
+- **New, for a site that allows it.** A user writes "new rexx program on SYST" and under it what the program is to do. The answer shows the tests, and the user agrees to them or changes them.
+  Then a model writes the program, each version runs on the test system once for each test, and the model corrects it by what was found, until all tests pass or a limit ends the work.
+- **You do nothing if you do not want it.** Without `programs` in the `jobs` block of the systems file nothing changes, on z/OS or in any prompt, answer or object.
+- **To try it:** follow the [first set-up](deploy.md#zos-programs). It needs [jobs](deploy.md#zos-jobs) that work, a gateway key of its own and a claim of 1 GiB.
+- **What you should know first:** programs that nobody has read run with every right of the jobs' z/OS user, so its profile is the only fence. "Passes" speaks of the agreed tests and of nothing else.
+  It was tested with a stand-in, never with a real z/OS system.
+- To turn it off: `enabled: false` under `programs`, and deploy. The claim stays.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job
 
 For sites with tool research or investigations on. No key is added.
@@ -4314,14 +4325,174 @@ Nothing is removed from the extension surface.
   file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
-- Known limits: a request that names two languages, or one beside code in another, gets no approved script, no example and no guidance for
-  a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert this job to
-  REXX". A job or a step counts as JCL, an exec as REXX, and a C that stands alone as C ("class C"). A language that is ruled out and is the
-  only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only the language you want.
+- Known limits: two approved scripts for one request share the room of one, so the longer can be left out. Three languages, or one without
+  a folder (COBOL, SQL), get only the guidance that names none. A language that is ruled out and is the only one named ("REXX is no
+  option. Write a script") can still be taken.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
   counts every setting that shapes an answer.
 - To go back, remove the key and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Answers in long chats can begin sooner, off by default (proposed 2026-12-24)
+
+For sites that keep long chats whole with `CHAT_COMPACT_AT_TOKENS`. No key is added: `PROMPT_ORDER` takes a third value, `chat_first`.
+
+- **What was slow.** The instructions for one kind of question (code, SPL, a live read) stand at the very beginning of the prompt. When the next question
+  was of another kind, the model server read the whole chat again before it wrote the first word.
+- **With `PROMPT_ORDER=chat_first`** these instructions open the last message and the beginning of a chat stays the same. A model server that keeps the
+  beginnings of prompts then reads only what is new. The prompt has the same words and the same length as before.
+- **You do nothing if you do not want it.** With the key unset, or set to `retrieval` or `stable_cache`, every prompt is the same as before.
+- **It needs** a model server that keeps the beginnings of prompts, and a gateway that sends every question of a chat to the same replica of the model
+  ([what to check](deploy.md#prompt-order-chat-first)). Short chats and single questions gain nothing.
+- **Answers were not compared yet.** A model can keep less strictly to an instruction in a message than to one in the system text. Compare the answers of long
+  chats in both orders before you keep the value.
+- To go back: take the line out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A setting that has no effect says so (proposed 2026-12-24)
+
+- **New: one line for each key that is set and changes nothing**, with the reason, from `airgap:config -- check`, `airgap:validate` and `airgap:deploy`. For example:
+  `RERANK_CANDIDATES has no effect on the service: RERANK_ENABLED is off`. Nothing is refused for it, and no exit code changes ([rules](deploy.md#no-effect)).
+  The notice about `INVESTIGATION_READS` without a z/OS, Splunk or GitLab tool is now such a line.
+- **A model window without room for any question is refused before the deployment**, for the site and for each model. Until now a window that left
+  1 to 399 tokens beside the reserves passed with a notice, the agent started, and every question was refused ([window](deploy.md#window-reserves)).
+- **Unknown names in the operator file** are now one notice together, not one each.
+- You do nothing. The first run may name keys that you set long ago: switch their feature on, or take them out.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 One line for five measured search and reading settings, off by default (proposed 2026-12-24)
+
+- **New, optional: `SETTINGS_PRESET`** in `airgap.env`, `recommended` or `deep-reading`. It sets five existing keys to values that were
+  measured together. `deep-reading` reads up to twice as much further text ([keys, values and the shipped ones](deploy.md#settings-preset)).
+- **You do nothing if you do not want it.** Without the line every rendered object and every prompt is as before.
+- **What it brings:** on our test questions more of the facts that an answer needs reach the model. The answers themselves were not measured.
+  The prompt gets longer, so the first word can come later.
+- **To try it:** set `SETTINGS_PRESET=recommended`, run `airgap:validate` and `airgap:deploy`. No index is built.
+- **A key that you write yourself wins,** and `airgap:config -- show` says where each value comes from.
+- **To go back:** remove the line and deploy. An earlier release does not know the key: it says so, ignores the line and runs as shipped.
+- **A new notice in `airgap:validate`,** with or without a preset: when `ANSWER_HIT_LIMIT` is at or above `ANSWER_SELECT_CANDIDATES`, the
+  call that lets the model choose its passages never runs. That was so before; now it is said.
+- **What a preset sets** changes in a later release only with a line here.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A build that was given up is removed with one command, and small faults corrected (proposed 2026-12-24)
+
+No key is added and no default changes. You do nothing, but for the first point when you need it.
+
+- **Removing a build that never served.** A refused or abandoned ingest leaves a full copy of the corpus on the Qdrant disks. Now
+  `sh scripts/airgap/generations.sh dispose-unpublished --collection NAME` shows what it would remove, and the same command with
+  `--execute --plan-digest DIGEST` removes the build, its snapshots and its record on the work volume. It refuses a build that is or ever was
+  published, and no reader stops. It replaces the deletions by hand that earlier guides described
+  ([runbook](install_and_ops.md#remove-an-unpublished-build)).
+- **Interrupted ingest with `INGEST_DENSE_REUSE`.** One failed request in the sample check of a resumed build made it embed every document again.
+  Now nothing is dropped: the ingest stops and says so, and the same ingest run again goes on.
+- **First installation.** Before the first ingest the smoke test names the next step and no longer fails, and the pipeline's last line says that the
+  ingest did not run.
+- **z/OS job logs over FTP.** A log was called absent although only part of the job's list could be read. It is now a failed read. A log that a listed
+  job does not have no longer counts among a person's 4 refused names in 15 minutes.
+- **Chat.** When an answer breaks off before its first word, the second try is shown while it is written. A z/OS connector that takes no connection
+  holds a question for one timeout, not three. A very long list on one line no longer stops the other chats of the pod for seconds.
+  "Differences between" and "vs." are read as a comparison, as "difference between" was.
+- **Dashboard.** A library read without a member counts as `empty`, no longer as `unavailable`.
+- **Tools for operators.** The rank sweep prints its comparison although one question always fails.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A tool makes the documents of approved scripts (proposed 2026-12-25)
+
+`python3 -m rosetta.tools.approved_scripts` makes the documents for the `scripts-` folders from your members; you write a title and a purpose
+for each ([steps](install_and_ops.md#approved-scripts)). It says `ready` or what to do, and points at lines that may show a user id or a
+password. It does not find every one: read each member first.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A name after a Hebrew prefix is read as a name (proposed 2026-12-25)
+
+- A Hebrew prefix may touch a data set, job, system, message or book number, or stand before it with a hyphen or a maqaf:
+  `ב-PROD.X.JCL(ABC)` reads `PROD.X.JCL(ABC)`. Such a read was refused. A name that stands in no text still is.
+- You do nothing. English is read as before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
+
+- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- A deletion can be answered with "was asked for": then ask again.
+- With FTP nothing changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 OpenObserve is open to its own namespace only (proposed 2026-12-25)
+
+Pods of other namespaces no longer reach OpenObserve on port 5080. Traces, metrics, the dashboard and the console through
+`port-forward` work as before, and no pod restarts. For a sender in another namespace, add a policy of your own: policies add
+up. `AGENT_NETWORK_POLICY=false` lifts the rule. [Going back](install_and_ops.md#going-back) as usual.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A command that cannot reach Qdrant keeps its own exit code (proposed 2026-12-25)
+
+When Qdrant is away, a short command such as the listing of generations could rarely end with exit code 134 instead of its own, or
+with a library's warning behind its message. It now keeps both. The library's version warnings no longer appear: a release brings
+client and server together, and deploy checks the image.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 The names of the live tools stand in one file
+
+You do nothing: keys, defaults, refusals and rendered objects are as before. For the GitLab fork:
+`src/rosetta/tool_names.py` runs on the bastion, so it is on the protected list
+(`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Searching GitLab from a question, off by default (proposed 2026-12-24)
+
+Four more names for `TOOL_RESEARCH_TOOLS` find the GitLab file or job that a question does not name exactly:
+`search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` ([how to try them](deploy.md#gitlab-search)).
+Without them nothing changes but two texts: refusals about the GitLab tools' settings name all six, and the gateway's
+start-up line counts six tools for the agent.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Pasted JCL and dumps are read right; a password in a model address is refused (proposed 2026-12-24)
+
+- **Chat.** A step named `S010`, in pasted JCL or in a question, is no completion code; the codes of a pasted dump are read. A line of
+  a long paste that opens with a message number and asks something is searched. The reply to a message that only looks like a job
+  order also comes behind a greeting.
+- **Live reads.** A gateway that has no free place now says "other tool calls are still running; try again shortly", and the note beside
+  a Splunk search for the use of data sets names what SMF 14 and 15 records hold.
+- The rank sweep prints no settings when no combination was shown to be better.
+- **Check first:** a model address in `airgap.env` that holds a user name or password is refused.
+- An ingest no longer logs each request to the store.
+
+No key, default or index changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 Argo CD is no longer an option for a deploy (proposed 2026-12-25)
+
+- **Check first:** if `airgap.env` names `ARGOCD_PROJECT`, remove the line. The deploy refuses it before any change. If Argo CD deployed
+  this namespace, first go back to Helm with the release that did, by the section "argo-cd" of its own `docs/deploy.md`.
+- Every deploy goes through Helm, as before. The next one takes Argo CD's annotations off the kept volume claims; volumes and data stay.
+- A bundle no longer holds `charts-image.tar`.
+- For the GitLab fork: `python3 -I scripts/gap_codeowners.py refresh` after the import.
+
+- removed `airgap_env_keys:ARGOCD_PROJECT`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `bundle_layout:member charts-image.tar`; retired by ADR-0009
+- removed `bundle_layout:manifest charts_digest`; retired by ADR-0009
+- removed `bundle_layout:manifest charts_config_digest`; retired by ADR-0009
+
+## 2026-12-25 A model can write HLASM programs too, off by default (proposed 2026-12-25)
+
+- Where a model writes programs on a test system, `languages: [rexx, hlasm]` adds HLASM: a user writes "new hlasm program on SYST".
+  Each version is assembled, bound and run, and corrected by the messages or by the statement at which it failed.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this. Without `hlasm` in the list no such program runs.
 
 Nothing is removed from the extension surface.

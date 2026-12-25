@@ -12,9 +12,6 @@ pod template is the one Helm recorded.
   python3 -I check_agent_rollout.py template NAMESPACE MANIFEST     stdin: the same workload listing
       MANIFEST is helm get manifest for that revision. Compares COMPARED of the live Deployment's
       pod template with the recorded one and prints "<containers> <env> <mounts> <volumes>".
-  python3 -I check_agent_rollout.py applied NAMESPACE      stdin: the same workload listing
-      The same comparison for every Deployment and StatefulSet Argo CD applied, each with the manifest
-      Argo CD recorded on it: Argo CD shows no field that was only added. Prints "<workloads>" and those counts.
 
 Exit 1: the rule does not hold. Exit 2: an input could not be read, so nothing was judged. The
 messages are fixed but for counts and field paths; a path names containers, variables, volumes and
@@ -57,8 +54,6 @@ NOT_READY = "FAIL: {count} of {desired} agent pod(s) of the current revision are
 NOT_DEPLOYED = "FAIL: Helm's latest revision of the release is not deployed (status {status}); the agent pod template was not compared"
 BAD_RECORD = ("FAIL: the agent Deployment cannot be read from Helm's record or from the workload listing; "
               "the agent pod template was not compared")
-NOT_APPLIED = "FAIL: Argo CD applied no workload of this namespace; no pod template was compared"
-ADDED_BY_HAND = "FAIL: a pod template is not the one Argo CD applied ({count} field(s) differ; first {named}: {paths})"
 NO_YAML = "FAIL: python3 cannot import yaml (PyYAML), which reads Helm's recorded manifest; the agent pod template was not compared"
 TEMPLATE_DIFFERS = "FAIL: the agent pod template is not the one Helm recorded ({count} field(s) differ; first {named}: {paths})"
 HELM_STATUSES = ("deployed", "failed", "pending-install", "pending-upgrade", "pending-rollback", "superseded",
@@ -247,24 +242,6 @@ def _pod_spec(deployment: dict) -> dict:
     return spec
 
 
-def applied_differences(document: object, namespace: str) -> tuple[list[str], list[int]]:
-    """(paths that differ, [workloads, containers, variables, mounts, volumes]) for what Argo CD applied."""
-    paths: list[str] = []
-    totals = [0] * 5
-    for item in agent_deployment(document, namespace)[1]:
-        meta = item["metadata"]
-        if item.get("kind") not in ("Deployment", "StatefulSet") or (
-                (meta.get("labels") or {}).get("app.kubernetes.io/instance") != f"{namespace}_rosetta"):
-            continue
-        recorded = json.loads((meta.get("annotations") or {})["kubectl.kubernetes.io/last-applied-configuration"])
-        found, counts = template_differences(_pod_spec(recorded), _pod_spec(item))
-        paths += [f"{shown(str(meta.get('name')))}: {path}" for path in found]
-        totals = [a + b for a, b in zip(totals, (1, *counts), strict=True)]
-    if not totals[0]:
-        raise Unreadable(NOT_APPLIED)
-    return paths, totals
-
-
 def main(argv: list[str]) -> int:
     try:
         if argv[:1] == ["pods"] and len(argv) == 2:
@@ -297,22 +274,13 @@ def main(argv: list[str]) -> int:
                 return 1
             print(*counts)
             return 0
-        if argv[:1] == ["applied"] and len(argv) == 2:
-            paths, totals = applied_differences(json.load(sys.stdin), argv[1])
-            if paths:
-                print(ADDED_BY_HAND.format(count=len(paths), named=min(len(paths), PATHS_NAMED),
-                                           paths=", ".join(paths[:PATHS_NAMED])), file=sys.stderr)
-                return 1
-            print(*totals)
-            return 0
     except Unreadable as exc:
         print(exc, file=sys.stderr)
         return 2
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
-        print(BAD_RECORD if argv[:1] in (["template"], ["revision"]) else NOT_APPLIED if argv[:1] == ["applied"]
-              else NO_DEPLOYMENT, file=sys.stderr)
+        print(BAD_RECORD if argv[:1] in (["template"], ["revision"]) else NO_DEPLOYMENT, file=sys.stderr)
         return 2
-    print("usage: check_agent_rollout.py pods NAMESPACE | revision | template NAMESPACE MANIFEST | applied NAMESPACE", file=sys.stderr)
+    print("usage: check_agent_rollout.py pods NAMESPACE | revision | template NAMESPACE MANIFEST", file=sys.stderr)
     return 2
 
 

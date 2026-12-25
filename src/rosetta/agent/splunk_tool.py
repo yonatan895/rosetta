@@ -40,10 +40,10 @@ from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
     Shortfall,
+    SourceRead,
     SourceResult,
     gateway_body,
     screened,
-    stated,
     utc_now,
 )
 
@@ -129,7 +129,6 @@ _SITE_PARAM_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _SITE_TEXT_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
 _IDENTIFIER_PATTERN: Final = "^[A-Za-z0-9_.:-]{1,64}$"
 _IDENTIFIER_RE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
-_INTEGER_TEXT_RE: Final = re.compile(r"-?[0-9]{1,10}")
 _TIME_PATTERN: Final = r"now|-([1-9][0-9]{0,4})([smhdw])(?:@([smhdw]))?|@([smhdw])"
 _TIME_RE: Final = re.compile(_TIME_PATTERN)
 _UNIT_S: Final = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
@@ -228,6 +227,17 @@ class SmfOffer:
     optional: Mapping[str, str]
     max_days: int
 
+    @property
+    def order(self) -> tuple[str, ...]:
+        """What a call may give, as its search is named."""
+        return (*self.params, *self.optional, "days")
+
+    def admits(self, given: Mapping[str, Any]) -> bool:
+        """Whether a call gives exactly this template's parameters, each inside its grammar and the window."""
+        return (
+            {*self.params, "days"} <= set(given) <= set(self.order) and _int_ok(given["days"], 1, self.max_days)
+            and all(valid_value(kind, given[name]) for name, kind in {**self.params, **self.optional}.items() if name in given))
+
     def line(self) -> str:
         args = [f'"{name}": "{KIND_TEXT[kind]}"' for name, kind in self.params.items()]
         args.append(f'"days": <1 to {self.max_days}>')
@@ -290,6 +300,21 @@ class SiteOffer:
     default_earliest: str | None = None
     # A counting template: an empty count of it is not proof of none, which its observations say.
     counts_indexed: bool = False
+
+    @property
+    def order(self) -> tuple[str, ...]:
+        """What a call may give, as its search is named: the window and the rows first."""
+        return (*SITE_WINDOW_KEYS, *(param.name for param in self.params))
+
+    def admits(self, given: Mapping[str, Any]) -> bool:
+        """Whether a call gives exactly this template's window and parameters, each inside its kind and the
+        offer's bounds."""
+        needed = {"earliest", "latest", *(param.name for param in self.params if param.required)}
+        return (
+            needed <= set(given) <= set(self.order)
+            and all(param.admits(given[param.name]) for param in self.params if param.name in given)
+            and window_fits(given["earliest"], given["latest"], self.max_window_s)
+            and ("rows" not in given or _int_ok(given["rows"], 1, self.max_rows)))
 
     def line(self) -> str:
         required = [f'"{p.name}": {p.text()}' for p in self.params if p.required]
@@ -581,121 +606,29 @@ def tool_line(
     return "\n".join(lines)
 
 
-def _site_target(offer: SiteOffer, given: Mapping[str, Any]) -> str | None:
-    """A site template's canonical target: its name, the window, the rows when given, then its
-    parameters in the listed order; None for a missing or extra key, a value outside its kind, or
-    a window or row count outside the offer's bounds."""
-    names = {param.name for param in offer.params}
-    keys = set(given)
-    if not ({p.name for p in offer.params if p.required} | {"earliest", "latest"}
-            <= keys <= names | set(SITE_WINDOW_KEYS)):
-        return None
-    if not all(param.admits(given[param.name]) for param in offer.params if param.name in keys):
-        return None
-    earliest, latest = given["earliest"], given["latest"]
-    if not window_fits(earliest, latest, offer.max_window_s):
-        return None
-    if "rows" in given and not _int_ok(given["rows"], 1, offer.max_rows):
-        return None
-    parts = [offer.name, f"earliest={earliest}", f"latest={latest}"]
-    if "rows" in given:
-        parts.append(f"rows={given['rows']}")
-    parts += [f"{p.name}={given[p.name]}" for p in offer.params if p.name in keys]
-    return " ".join(parts)
-
-
-def is_site_target(target: str) -> bool:
-    """Whether a canonical target is a site template's (its window follows its name)."""
-    return target.partition(" ")[2].startswith("earliest=")
-
-
-def shown_target(target: str) -> str:
-    """What the ledger, the prompts, the response and the audit line name of a call: a site
-    template's name and window, never a parameter value; an SMF target as it is; of a general
-    search what splunk_explore shows."""
-    from rosetta.agent import splunk_explore
-
-    if splunk_explore.is_explore_target(target):
-        return splunk_explore.shown(target)
-    return " ".join(target.split(" ")[:3]) if is_site_target(target) else target
-
-
-def audit_name(target: str) -> str:
-    """The audit line's name of a search: an SMF template's name, a site template's name and
-    window (ADR-0017 S13), a general search's shown target."""
-    from rosetta.agent import splunk_explore
-
-    if is_site_target(target) or splunk_explore.is_explore_target(target):
-        return shown_target(target)
-    return target.partition(" ")[0]
-
-
-def site_window(target: str) -> str:
-    """The stated window of a site template's search."""
-    _, earliest, latest = (part.partition("=")[2] for part in target.split(" ")[:3])
-    return f"the window from {earliest} to {latest}"
-
-
-def _template(name: object, offers: Sequence[SplunkOffer]) -> SmfOffer | SiteOffer | None:
+def template_named(name: object, offers: Sequence[SplunkOffer]) -> SmfOffer | SiteOffer | None:
     """The offered template of this name; the general search is no template."""
     return next((o for o in offers if isinstance(o, (SmfOffer, SiteOffer)) and o.name == name), None)
 
 
-def is_template(name: object, offers: Sequence[SplunkOffer]) -> bool:
-    return _template(name, offers) is not None
+def template_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> SourceRead | None:
+    """The search of an offered template with exactly its parameters (`admits`), None for anything else.
+    Nothing is trimmed, case-folded or repaired. Of a site template's search only the name and the window
+    are shown, never a parameter value (ADR-0017 S13)."""
+    offer, given = template_named(args.get("template"), offers), args.get("parameters")
+    if len(args) != 2 or offer is None or not isinstance(given, dict) or not offer.admits(given):
+        return None
+    sent = {name: given[name] for name in offer.order if name in given}
+    words = [offer.name, *(f"{name}={value}" for name, value in sent.items())]
+    return SourceRead(TOOL, " ".join(words), {"template": offer.name, "parameters": sent},
+                " ".join(words[:3] if isinstance(offer, SiteOffer) else words))
 
 
-def validated_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> str | None:
-    """The canonical target of a permitted call (template, then its parameters in the template's
-    order, then days; a site template's in `_site_target`'s order), or None: unknown template,
-    a missing or extra key, a value outside its grammar or the window. Nothing is trimmed,
-    case-folded or repaired."""
-    if set(args) != {"template", "parameters"}:
-        return None
-    name, given = args["template"], args["parameters"]
-    offer = _template(name, offers)
-    if offer is None or not isinstance(given, dict):
-        return None
-    if isinstance(offer, SiteOffer):
-        return _site_target(offer, given)
-    keys = set(given) - {"days"}
-    if not (set(offer.params) <= keys <= set(offer.params) | set(offer.optional)) or "days" not in given:
-        return None
-    kinds = {**offer.params, **offer.optional}
-    if not all(valid_value(kinds[k], given[k]) for k in keys):
-        return None
-    days = given["days"]
-    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= offer.max_days:
-        return None
-    ordered = [k for k in (*offer.params, *offer.optional) if k in keys]
-    return " ".join([offer.name, *(f"{k}={given[k]}" for k in ordered), f"days={days}"])
-
-
-def parse_target(
-    target: str, offers: Sequence[SplunkOffer]
-) -> tuple[SmfOffer | SiteOffer, dict[str, Any]] | None:
-    """The offer and the gateway arguments of a canonical target, None for anything else."""
-    name, _, rest = target.partition(" ")
-    offer = _template(name, offers)
-    if offer is None:
-        return None
-    pairs = [part.partition("=") for part in rest.split(" ")] if rest else []
-    given: dict[str, Any] = {k: v for k, _, v in pairs}
-    if isinstance(offer, SiteOffer):
-        numbers = {"rows", *(p.name for p in offer.params if p.kind == "integer")}
-        for key in numbers & set(given):
-            if not _INTEGER_TEXT_RE.fullmatch(given[key]):
-                return None
-            given[key] = int(given[key])
-        if validated_target({"template": name, "parameters": given}, offers) != target:
-            return None
-        return offer, given
-    if not given.get("days", "").isdigit():
-        return None
-    given["days"] = int(given["days"])
-    if validated_target({"template": name, "parameters": given}, offers) != target:
-        return None
-    return offer, given
+def audit_name(read: SourceRead) -> str:
+    """The audit line's name of a search: an SMF template's name, a site template's name and
+    window (ADR-0017 S13), what is shown of a general search."""
+    smf = read.tool == TOOL and "earliest" not in read.sent["parameters"]
+    return str(read.sent["template"]) if smf else read.shown
 
 
 @dataclass(frozen=True, slots=True)
@@ -718,7 +651,7 @@ class SplunkObservation(SourceResult):
     byte_count: int = 0
     rows: int = 0
     received: int = 0
-    # A site template's search (ADR-0017 S13): its stated window (`site_window`), and the lag
+    # A site template's search (ADR-0017 S13): its stated window (`_window`), and the lag
     # line when the window can end inside the lag its operator declared. None: an SMF search.
     window: str | None = None
     lag_s: int | None = field(default=None)
@@ -726,6 +659,14 @@ class SplunkObservation(SourceResult):
     counted: bool = False
     # An SMF search whose rows carry a job number.
     numbered: bool = False
+
+    @staticmethod
+    def _asked(read: SourceRead) -> dict[str, Any]:
+        """Its name and its window: an SMF template's days, or in words a site template's own."""
+        given = read.sent["parameters"]
+        if "earliest" in given:
+            return {"target": read.shown, "days": 0, "window": f"the window from {given['earliest']} to {given['latest']}"}
+        return {"target": read.shown, "days": given["days"]}
 
     @property
     def stated_window(self) -> str:
@@ -833,35 +774,9 @@ class SplunkObservation(SourceResult):
         }
 
 
-def failed(target: str, days: int, code: str, acquired_at: str | None = None) -> SplunkObservation:
-    """The observation of a search that brought no rows: its fixed outcome for `code`. A site
-    template's search is named by its name and window only."""
-    from rosetta.agent import splunk_explore
-
-    if splunk_explore.is_explore_target(target):
-        return splunk_explore.failed(target, code, acquired_at)
-    outcome, known = stated(_OUTCOMES, code)
-    site = is_site_target(target)
-    return SplunkObservation(
-        target=shown_target(target), days=0 if site else days, outcome=outcome, code=known,
-        acquired_at=acquired_at, window=site_window(target) if site else None,
-    )
-
-
 def window_text(days: int) -> str:
     """The stated window of a search: the last N days, or the last day."""
     return "the last day" if days == 1 else f"the last {days} days"
-
-
-def target_days(target: str) -> int:
-    """The window of a canonical target, in days (0 when it names none)."""
-    days_text = target.rpartition("days=")[2]
-    return int(days_text) if days_text.isdigit() else 0
-
-
-def cut_short(target: str) -> SplunkObservation:
-    """A search the stage stopped waiting for: `unavailable` (`timeout`), no rows."""
-    return failed(target, target_days(target), "timeout")
 
 
 def kept_rows(rows: Sequence[object]) -> list[str]:
@@ -879,34 +794,30 @@ def kept_rows(rows: Sequence[object]) -> list[str]:
 
 
 def observation_from_result(
-    target: str, days: int, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
+    read: SourceRead, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
     """The observation of one gateway answer: its framed rows, capped at MAX_ROWS and MAX_BYTES,
-    `truncated` when the gateway or the agent cut them or the search reached its row cap. A site
-    template's search is named by its name and window only; `lag_s` is its operator's declared
-    lag when its window can end inside it, `counted` whether it is a counting template's."""
-    acquired = utc_now()
-    site = is_site_target(target)
-    if site:
-        days = 0
+    `truncated` when the gateway or the agent cut them or the search reached its row cap. Of a site
+    template's search `lag_s` is its operator's declared lag when its window can end inside it, and
+    `counted` whether it is a counting template's."""
+    acquired, asked = utc_now(), SplunkObservation._asked(read)
     body, after = gateway_body(result) or ({}, "")
-    rows = body.get("rows")
+    rows, window = body.get("rows"), asked.get("window")
     if not isinstance(rows, list):
-        return failed(target, days, "upstream_error", acquired)
+        return SplunkObservation.failed(read, "upstream_error", acquired)
     capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
     step_ends = None if rows else next((code for code, line in STEP_ENDS_LINES.items() if after.endswith(line)), None)
     lines = kept_rows(rows)
     cut = capped or len(lines) < len(rows)
     if not rows:
-        shown = f"No rows: not seen in the window ({site_window(target) if site else window_text(days)})."
+        shown = f"No rows: not seen in the window ({window or window_text(asked['days'])})."
         shown += f" {STEP_ENDS_LINES[step_ends]}" if step_ends else ""
     else:
         shown = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])])
     return SplunkObservation(
-        target=shown_target(target), days=days, outcome="truncated" if cut else "complete",
+        **asked, outcome="truncated" if cut else "complete",
         code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
-        window=site_window(target) if site else None, lag_s=lag_s if site else None,
-        counted=counted and site,
-        numbered=not site and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
+        lag_s=lag_s, counted=counted,
+        numbered=window is None and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )

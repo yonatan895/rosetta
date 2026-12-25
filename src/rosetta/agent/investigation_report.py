@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Final
 
 from rosetta.agent import investigation_texts as texts
+from rosetta.agent.gitlab_tool import GitLabRows
 from rosetta.agent.investigation import (
     OTHER,
     Claim,
@@ -68,14 +69,14 @@ def _why(state: Investigation, read: Read) -> str:
         return seen.failure
     if seen.shortfall() not in _WHOLE:
         return texts.NOT_CHECKED_BECAUSE["in_part"]
-    if isinstance(seen, SplunkObservation) and not seen.received:
+    if (isinstance(seen, SplunkObservation) and not seen.received) or (isinstance(seen, GitLabRows) and not seen.rows):
         return texts.NOT_CHECKED_BECAUSE["nothing_found"]
     return texts.NOT_CHECKED_BECAUSE["in_part"] if read.number in state.shown_in_part else ""
 
 
 def _not_checked(state: Investigation, end: texts.End | None) -> list[str]:
     left: texts.NotChecked = "no_reads" if end == "reads_used" else "no_time" if end == "time" else "not_asked"
-    named = [(read.name or read.planned.tool, why) for read in state.reads if (why := _why(state, read))]
+    named = [(read.name or read.planned.asked.tool, why) for read in state.reads if (why := _why(state, read))]
     named += [(name, texts.NOT_CHECKED_BECAUSE[left]) for name in state.unread]
     lines = [texts.NOT_CHECKED_NAME.format(name=shown_name(name), reason=why)
              for name, why in named[:NOT_CHECKED_MAX]]

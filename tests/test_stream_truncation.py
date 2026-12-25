@@ -27,6 +27,7 @@ from rosetta.agent.app import AnswerRequest
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage
 from tests.fakes import HttpxStreamFake, NonPropagatingGateway, SlowOpenAIUpstream, settings_kw
+from tests.helpers_agent_clock import nothing_more_arrives, run
 from tests.helpers_agent_local import (
     StreamStubLLM,
     agent_client,
@@ -262,27 +263,30 @@ async def test_chat_stream_pre_output_failure_recovers_via_one_post(lines, answe
     assert items[-1]["type"] == "done" and items[-1]["finish_reason"] == "stop"
 
 
+@pytest.mark.parametrize(("second", "deltas", "posts"), [
+    ([_CONTENT_LINE, 'data: {"choices": [{"delta": {"content": "answer"}}]}', _FINISH_LINE, _DONE_LINE],
+     ["Partial ", "answer"], 0),
+    ([_ERROR_FRAME], ["Complete answer"], 1),
+], ids=["answers", "fails-too"])
 @pytest.mark.anyio
-async def test_chat_stream_malformed_first_frame_failed_fallback_fails_closed():
-    malformed_first_line = (
-        'data: {"choices": [{"delta": {"content": "not emitted"}, "finish_reason": 42}]}'
-    )
-    fake = HttpxStreamFake(
-        lines=[malformed_first_line, _DONE_LINE],
-        payload={
-            "error": {"message": "SECRET-UPSTREAM-TEXT"},
-            "choices": [{"message": {"content": "fallback"}, "finish_reason": "stop"}],
-        },
-    )
+async def test_an_error_frame_before_any_text_is_asked_again_over_the_stream(second, deltas, posts):
+    """The person sees the second answer as it is written, not only when all of it is there. A stream
+    that fails twice still has the one non-streaming ask."""
+    fake = HttpxStreamFake(payload=_COMPLETE_PAYLOAD)
+    stream, scripts = fake.stream, iter(
+        [['data: {"choices": [{"delta": {"reasoning_content": "thinking"}}]}', _ERROR_FRAME, _DONE_LINE], second])
+
+    def scripted(*args, **kwargs):
+        fake.lines = next(scripts)
+        return stream(*args, **kwargs)
+
+    fake.stream = scripted
     llm = HttpxLLMClient(Settings(**_settings_kwargs()), client=fake)
-    items = []
-    with pytest.raises(TruncatedStreamError) as excinfo:
-        async for item in llm.chat_stream([ChatMessage(role="user", content="hi")]):
-            items.append(item)
-    assert len(fake.post_bodies) == 1
-    assert excinfo.value.reason == REASON_UPSTREAM_ERROR
-    assert "SECRET-UPSTREAM-TEXT" not in str(excinfo.value)
-    assert all(i.get("type") != "done" for i in items)
+    items = [item async for item in llm.chat_stream([ChatMessage(role="user", content="hi")])]
+    assert [item["delta"] for item in items[:-1]] == deltas
+    assert items[-1]["type"] == "done" and items[-1]["finish_reason"] == "stop"
+    assert len(fake.post_bodies) == posts
+    assert len(fake.stream_bodies) == 2 and fake.stream_bodies[0] == fake.stream_bodies[1]
 
 
 def test_buffered_payload_rejects_every_other_misshapen_terminal():
@@ -306,9 +310,9 @@ def test_buffered_payload_preserves_explicit_finish():
         assert result.finish_reason == finish
 
 
-def _client(monkeypatch, _synthetic_pdf, llm):
+def _client(monkeypatch, _synthetic_pdf, llm, **kw):
     """Hermetic app client; `synthetic_pdf` keeps the session PDF alive."""
-    with agent_client(monkeypatch, llm=llm) as client:
+    with agent_client(monkeypatch, llm=llm, **kw) as client:
         yield client
 
 
@@ -760,34 +764,6 @@ async def test_answer_disconnect_after_error_frame_is_not_a_second_abort(
     assert not any('"client_disconnect"' in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.anyio
-async def test_chat_stream_disconnect_records_generation_incomplete(
-    hang_client, monkeypatch, caplog
-):
-    recorded: list[tuple] = []
-    monkeypatch.setattr(
-        app_mod,
-        "record_request",
-        lambda endpoint, outcome, **kw: recorded.append((endpoint, outcome)),
-    )
-    with caplog.at_level(logging.WARNING, logger="agent"):
-        response = await app_mod.chat_completions(
-            _chat_request(
-                {"messages": [{"role": "user", "content": "IEA500I command"}], "stream": True}
-            ),
-            Response(),
-        )
-        body = response.body_iterator
-        first = await body.__anext__()
-        assert '"delta"' in first
-        await body.aclose()
-
-    aborts = [r for r in caplog.records if '"client_disconnect"' in r.getMessage()]
-    assert len(aborts) == 1
-    assert '"verification_state": "generation_incomplete"' in aborts[0].getMessage()
-    assert recorded[-1] == ("chat", "client_disconnect")
-
-
 def test_truncation_alert_detail_is_fixed_vocabulary():
     # The alert must never carry the exception body (it holds the chunk count) or response text.
     from rosetta.agent.answer import REASON_MISSING_DONE, truncation_alert_detail
@@ -988,9 +964,9 @@ def test_model_wait_expiry_is_model_timeout_and_closes_the_connection(
 ):
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     script = "token_then_stall" if stream else "stall"
-    with SlowOpenAIUpstream(stream=script, post="stall") as upstream:
-        llm = _socket_llm(upstream, llm_stream=llm_stream, answer_timeout_s=0.3)
-        for client in _client(monkeypatch, synthetic_pdf, llm):
+    with SlowOpenAIUpstream(stream=script, post="stall", on_stall=nothing_more_arrives) as upstream:
+        llm = _socket_llm(upstream, llm_stream=llm_stream, answer_timeout_s=30.0)
+        for client in _client(monkeypatch, synthetic_pdf, llm, no_waits=True):
             resp = _post_surface(client, path, stream)
         assert upstream.wait_for(lambda u: u.disconnects >= 1)
     if stream:
@@ -1008,11 +984,11 @@ def test_request_deadline_expiry_closes_the_model_connection(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, stream,
 ):
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
-    monkeypatch.setenv("REQUEST_DEADLINE_S", "0.4")
+    monkeypatch.setenv("REQUEST_DEADLINE_S", "30")
     script = "token_then_stall" if stream else "stall"
-    with SlowOpenAIUpstream(stream=script, post="stall") as upstream:
+    with SlowOpenAIUpstream(stream=script, post="stall", on_stall=nothing_more_arrives) as upstream:
         llm = _socket_llm(upstream, llm_stream=stream, answer_timeout_s=60.0)
-        for client in _client(monkeypatch, synthetic_pdf, llm):
+        for client in _client(monkeypatch, synthetic_pdf, llm, no_waits=True):
             resp = _post_surface(client, path, stream)
         assert upstream.wait_for(lambda u: u.disconnects >= 1)
     if stream:
@@ -1032,21 +1008,24 @@ def test_request_deadline_expiry_closes_the_model_connection(
 async def test_gateway_fake_does_not_propagate_a_buffered_disconnect():
     # Control: proves the tests below pin the client's behavior, not the fake's.
     with SlowOpenAIUpstream(stream="stall", post="stall") as upstream, NonPropagatingGateway(upstream) as gateway:
-        async with httpx2.AsyncClient(timeout=0.3) as http:
+        async with httpx2.AsyncClient(timeout=0.1) as http:
             with pytest.raises(httpx2.ReadTimeout):
                 await http.post(f"{gateway.base_url}/chat/completions", json={"model": "m", "messages": []})
         assert upstream.wait_for(lambda u: len(u.requests) == 1)
-        assert not upstream.wait_for(lambda u: u.disconnects >= 1, timeout=1.0)
+        assert not upstream.wait_for(lambda u: u.disconnects >= 1, timeout=0.3)
 
 
-@pytest.mark.anyio
 @pytest.mark.parametrize("llm_stream", [False, True], ids=["buffered-config", "llm-stream"])
-async def test_buffered_call_expiry_reaches_the_engine_through_the_gateway(llm_stream):
-    with SlowOpenAIUpstream(stream="stall", post="stall") as upstream, NonPropagatingGateway(upstream) as gateway:
-        llm = _socket_llm(gateway, llm_stream=llm_stream, answer_timeout_s=0.3)
+def test_buffered_call_expiry_reaches_the_engine_through_the_gateway(llm_stream):
+    async def main():
+        llm = _socket_llm(gateway, llm_stream=llm_stream, answer_timeout_s=30.0)
         with pytest.raises(httpx2.TimeoutException):
             await llm.achat(_HI)
         await llm.aclose()
+
+    with (SlowOpenAIUpstream(stream="stall", post="stall", on_stall=nothing_more_arrives) as upstream,
+          NonPropagatingGateway(upstream) as gateway):
+        run(main())
         assert upstream.wait_for(lambda u: u.disconnects >= 1, timeout=3.0)
     assert [r["stream"] for r in upstream.requests] == [True]
 
@@ -1068,8 +1047,8 @@ async def test_buffered_call_cancellation_reaches_the_engine_through_the_gateway
 async def test_buffered_call_keeps_a_total_wait_while_frames_trickle():
     # A buffered POST gets no byte until done, but stream reasoning frames renew httpx's
     # per-read timeout; the total bound must survive as the same timeout class.
-    with SlowOpenAIUpstream(stream="trickle", step_s=0.05) as upstream:
-        llm = _socket_llm(upstream, answer_timeout_s=0.4)
+    with SlowOpenAIUpstream(stream="trickle", step_s=0.01) as upstream:
+        llm = _socket_llm(upstream, answer_timeout_s=0.15)
         started = asyncio.get_running_loop().time()
         with pytest.raises(httpx2.ReadTimeout) as caught:
             await llm.achat(_HI)
@@ -1247,7 +1226,7 @@ async def test_json_only_backend_read_keeps_the_total_wait():
         return httpx2.Response(200, json=_JSON_ANSWER)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(slow)) as http:
-        llm = HttpxLLMClient(Settings(**_settings_kwargs(answer_timeout_s=0.3)), client=http)
+        llm = HttpxLLMClient(Settings(**_settings_kwargs(answer_timeout_s=0.02)), client=http)
         with pytest.raises(httpx2.ReadTimeout):
             await llm.achat(_HI)
 

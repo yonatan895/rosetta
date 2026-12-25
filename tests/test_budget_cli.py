@@ -1,5 +1,5 @@
-"""Budget resolve CLI as a subprocess: stdout is exactly the KEY='v' set the launcher evals;
-failures exit nonzero with diagnostics on stderr and nothing eval-able on stdout."""
+"""Budget resolve CLI: stdout is exactly the KEY='v' set the launcher evals; failures exit
+nonzero with diagnostics on stderr and nothing eval-able on stdout. One case is a process."""
 
 import os
 import re
@@ -7,13 +7,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from rosetta.serve import PROFILES, resolve
 from rosetta.serve.budget import ProfileBundle
+from rosetta.serve.cli import main
 
 _ASSIGN = re.compile(r"^([A-Z_]+)='([A-Za-z0-9._-]*)'$")
 
 
-def _run(*argv: str) -> subprocess.CompletedProcess[str]:
+def _process(*argv: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "rosetta.serve", *argv],
         # This checkout's code, not an editable install elsewhere.
@@ -23,6 +26,15 @@ def _run(*argv: str) -> subprocess.CompletedProcess[str]:
         timeout=120,
         check=False,
     )
+
+
+@pytest.fixture
+def _run(capsys):
+    def run(*argv: str) -> subprocess.CompletedProcess[str]:
+        code = main(argv)
+        return subprocess.CompletedProcess(argv, code, *capsys.readouterr())
+
+    return run
 
 
 def _assignments(proc: subprocess.CompletedProcess[str]) -> dict[str, str]:
@@ -35,7 +47,7 @@ def _assignments(proc: subprocess.CompletedProcess[str]) -> dict[str, str]:
     return parsed
 
 
-def test_cli_matches_library_for_every_profile_server():
+def test_cli_matches_library_for_every_profile_server(_run):
     for profile in PROFILES.values():
         for spec in profile.servers:
             parsed = _assignments(_run("resolve", "--profile", profile.name, "--role", spec.role))
@@ -48,11 +60,12 @@ def test_cli_matches_library_for_every_profile_server():
             assert parsed["BUDGET_CONVERT"] == server.convert
             assert parsed["BUDGET_BATCHED_TOKENS"] == str(server.max_num_batched_tokens or "")
             assert parsed["BUDGET_EAGER"] == ("1" if server.enforce_eager else "0")
+            assert parsed["BUDGET_PREFIX_CACHE"] == ("1" if server.enable_prefix_caching else "0")
             assert parsed["BUDGET_SEQS"] == str(server.max_num_seqs)
             assert parsed["BUDGET_HOST_MEM_MB"] == str(server.host_mem_mb or "")
 
 
-def test_unknown_profile_fails_closed():
+def test_unknown_profile_fails_closed(_run):
     proc = _run("resolve", "--profile", "NOPE", "--role", "embed")
     assert proc.returncode == 2
     assert "NOPE" in proc.stderr
@@ -60,7 +73,7 @@ def test_unknown_profile_fails_closed():
     assert proc.stdout.strip() == ""
 
 
-def test_unknown_role_fails_closed():
+def test_unknown_role_fails_closed(_run):
     proc = _run("resolve", "--profile", "LOCAL_RT_8GB", "--role", "rerank")
     assert proc.returncode == 2
     assert "rerank" in proc.stderr
@@ -68,7 +81,7 @@ def test_unknown_role_fails_closed():
     assert proc.stdout.strip() == ""
 
 
-def test_check_pack_refuses_unfitting_pack_that_single_resolve_emits():
+def test_check_pack_refuses_unfitting_pack_that_single_resolve_emits(_run):
     """At 5000 MiB the embed server alone fits (free 4744 >= 2650) but the
     LOCAL pack does not (reasoning goes eager at 3584, leaving 1160 < 2650)."""
     single = _run(
@@ -83,7 +96,8 @@ def test_check_pack_refuses_unfitting_pack_that_single_resolve_emits():
     assert single.returncode == 0, single.stderr
     assert "BUDGET_GPU_MEM='0.53'" in single.stdout.splitlines()
 
-    checked = _run(
+    # As the launcher runs it: the exit code and the two streams of a process.
+    checked = _process(
         "resolve",
         "--profile",
         "LOCAL_RT_8GB",
@@ -99,7 +113,7 @@ def test_check_pack_refuses_unfitting_pack_that_single_resolve_emits():
     assert checked.stdout.strip() == ""
 
 
-def test_deficit_host_override_fails_closed_with_remedies():
+def test_deficit_host_override_fails_closed_with_remedies(_run):
     proc = _run(
         "resolve",
         "--profile",
@@ -115,7 +129,7 @@ def test_deficit_host_override_fails_closed_with_remedies():
     assert proc.stdout.strip() == ""
 
 
-def test_check_pack_on_a_fitting_pack_emits_the_same_flags_as_single_resolve():
+def test_check_pack_on_a_fitting_pack_emits_the_same_flags_as_single_resolve(_run):
     plain = _assignments(_run("resolve", "--profile", "LOCAL_RT_8GB", "--role", "embed"))
     checked = _assignments(
         _run("resolve", "--profile", "LOCAL_RT_8GB", "--role", "embed", "--check-pack")

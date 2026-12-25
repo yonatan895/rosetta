@@ -89,10 +89,11 @@ def replay_part(output: AnswerCoreOutput, *, live: bool, at_level: bool) -> Repl
         history=[ReplayMessage(role=m.role, content=m.content) for m in earlier if m.role != "system"],
         excerpts=[ReplayExcerpt(id=e.chunk_id, sha256=text_digest(hits[e.chunk_id].text),
                                 start=e.start_char, end=e.included_chars,
-                                placed_as=hits[e.chunk_id].placed_as() or None) for e in entries],
+                                placed_as=hits[e.chunk_id].placed_as() or None,
+                                placed_for=hits[e.chunk_id].placed_for() or None) for e in entries],
         product=asked.product, version=asked.version,
         reasoning_effort=None if at_level else asked.reasoning_effort,
         temperature=asked.temperature, research_mode=asked.research_mode,
         tool_research=asked.tool_research,
-        prompt_sha256=None if prompt is None else text_digest(prompt.messages[0].content),
+        prompt_sha256=None if prompt is None else text_digest(prompt.system_text),
     )
