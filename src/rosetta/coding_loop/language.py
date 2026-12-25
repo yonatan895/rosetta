@@ -13,6 +13,7 @@ from typing import Protocol
 
 from rosetta.coding_loop.agreement import OUTPUT_CHARS
 from rosetta.zos_jobs.connection import RECORD_CHARS
+from rosetta.zos_jobs.joblog import Step
 
 # What a model is told of a program that the step GO starts (`templates/go.jcl`), as far as it holds in every language.
 ONCE = "- In a batch job, once for each test, with the test's argument."
@@ -25,7 +26,7 @@ PATH = """\
 
 
 class Left(Protocol):
-    """What a job left that can say why the system refused its program."""
+    """What a job left that can say why the system refused its program, or how the program ended."""
 
     @property
     def path(self) -> str:
@@ -39,6 +40,10 @@ class Left(Protocol):
 
     def log(self, ddname: str) -> Sequence[str]:
         """The lines of a file of the job's own log, which no program can write; none where the way to the system shows no log."""
+
+    @property
+    def steps(self) -> Sequence[Step]:
+        """How each step of the program ended, those of procedures too, as the job's log tells it; none where there is no log."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,5 +65,8 @@ class Language:
     # when that speaks against no part of the program: then the fault is ours or the site's.
     refused: Callable[[Left], Sequence[str]]
     how: str  # what the model that writes a program is told of how it runs
-    wrote: str  # begins what a program wrote besides OUT
+    wrote: str  # begins what a program wrote besides OUT, after the lines of `ended`
     copies: tuple[str, ...]  # a program that writes its input as it is, for the self-test
+    # Asked when a program ended, with its return code, or None after an abnormal end: what the job left that says where and why. It stands in
+    # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
+    ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()

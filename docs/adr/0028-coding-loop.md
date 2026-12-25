@@ -45,19 +45,23 @@
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
    steps make a data set that must be new, so a job that the system starts again ends before the program. A record that is missing beside
    others, doubled or different makes the run "not known", never a pass. With data sets the program's return code comes from which of the
-   later steps ran. On the spool it is the one in the job's log. A program can write such a line there too, but MVS puts a sign before it,
-   and the system's own line comes after it. A log without codes (`MSGLEVEL`) makes the run "not known", and the self-test names that.
+   later steps ran. On the spool it is the one in the job's log, and of a program of several steps the highest, those of its procedures
+   included. A program can write such a line there too, but MVS puts a sign before it, and the system's own line comes after it. A log
+   without codes (`MSGLEVEL`) makes the run "not known", and the self-test names that. So does an operator's cancel. A program that
+   used up the time of the whole job ended abnormally.
    Decisions 6 and 7 are two proofs, for a connection that states no return code of a step. The loop, the store and the
    comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
    gets its own proof and its own steps around the program. Each proof owes five things: the job's end was seen, the job is this
-   run's, the agreed system had it, program and input are unchanged, and the output was read to its end or to the agreed limit. One test puts all of them to it, with every language.
+   run's, the agreed system had it, program and input are unchanged, and the output was read to its end or to the agreed limit. After an
+   abnormal end the output may be missing, because nothing passes then. One test puts all of them to it, with every language.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
    test runs in steps of its own only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
 8. **One loop for every language, and a record for each.** The record says what differs: the steps that make a program ready and start it,
-   what is wrong with a text for certain, what the system said against a program that it refused, and what the model is told. The loop, the
-   job around the program, the proofs, the limits and the texts name no language, so what is corrected there is right for all. Another
-   language is one module, its steps and one row in a table, which says from which results its end can be proven.
+   what is wrong with a text for certain, what the system said against a program that it refused, what a job left that says where and why a
+   program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and the texts name no language,
+   so what is corrected there is right for all. Another language is one module, its steps and one row in a table, which says from which
+   results its end can be proven.
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
    It costs a version, as any other does.
