@@ -50,12 +50,12 @@ EXPANDED = [*LISTING[:8], f" {'':<8} {'':<32}{27:>7} {SOURCE[8]:<80}", f" 000000
 MNOTE = " ** ASMA254I *** MNOTE ***                     31+     12,*** IHB001 AREA NOT SPECIFIED                       02-IHBERMAC"
 
 
-def left(*steps, **sets):
+def left(*steps, program=SOURCE, **sets):
     def data_set(kind):
         if isinstance(found := sets.get(kind, ()), Exception):
             raise found
         return found
-    return types.SimpleNamespace(path=PATH, program=SOURCE, steps=steps, data_set=data_set)
+    return types.SimpleNamespace(path=PATH, program=program, steps=steps, data_set=data_set)
 
 
 def test_what_the_assembler_said_is_told_with_the_programs_own_lines():
@@ -110,6 +110,7 @@ def dump(code="SYSTEM = 0C7", cause="ILC 6  INTC 0007", offset="0000001E", modul
     (left(LISTING=[line.replace(" 000000", " 000001", 1) for line in LISTING], DUMP=dump("SYSTEM = 322", "ILC 4  INTC 0013", "0000001E")),
      ["S322 (its time was over), in line 11: L     15,=V(SUBR)"]),
     (left(LISTING=LISTING[:-1], DUMP=dump()), ["S0C7 (a field held no packed decimal number)."]),
+    (left(LISTING=LISTING * 2, DUMP=dump(), program=SOURCE * 2), ["S0C7 (a field held no packed decimal number)."]),
     (left(LISTING=LISTING, DUMP=dump(module="ADDRESS = 00C40000  OFFSET = {}  NAME=IGG019AQ")),
      ["S0C7 (a field held no packed decimal number), in the module IGG019AQ."]),
     (left(LISTING=LISTING, DUMP=dump("SYSTEM = 0C1", "ILC 6  INTC 0001")[:-1]),
@@ -119,7 +120,7 @@ def dump(code="SYSTEM = 0C7", cause="ILC 6  INTC 0007", offset="0000001E", modul
                "found), and SB37, SD37 and SE37 (a data set was full).")]),
     (left(DUMP=["ANOTHER REPORT"]), []),
     (left(DUMP=UpstreamError("550")), []),
-], ids=["behind the instruction", "at the instruction", "in a macro", "in a loop, with START 256", "a listing that was cut", "in another module", "nowhere",
+], ids=["behind the instruction", "at the instruction", "in a macro", "in a loop, with START 256", "a listing that was cut", "two modules, both from 0", "in another module", "nowhere",
         "no dump, a log", "neither", "of another form", "not readable"])
 def test_an_abnormal_end_is_told_with_its_code_and_the_statement(job, told):
     assert list(hlasm.LANGUAGE.ended(job, None)) == told
