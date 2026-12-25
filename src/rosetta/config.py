@@ -93,14 +93,16 @@ SplitMerge = Literal["by_document", "by_evidence"]
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
      "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos"}
+     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos",
+     "search_code": "gitlab", "list_repository_tree": "gitlab", "list_pipelines": "gitlab", "list_pipeline_jobs": "gitlab"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
+    "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines",
+    "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs")
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
@@ -655,9 +657,9 @@ class Settings(BaseSettings):
     # (below 3600 s here; validate, deploy and the chart hold it below the route timeout), and
     # splunk_search also needs an operation deadline above 300 s (decided 2026-12-10).
     tool_research_splunk_paced_check: bool = False
-    # The GitLab tools read_file and read_job_log (ADR-0017 D3, D4): the agent is a second caller
-    # of the GitLab gateway, at this URL with its own secret (32+ of A-Za-z0-9_-, never Open
-    # WebUI's), and waits for one read at most this long. Required while either is listed.
+    # The GitLab tools (ADR-0017 D3, D4): the agent is a second caller of the GitLab gateway, at
+    # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one read
+    # at most this long. Required while one of them is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
     tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=12)
@@ -1121,7 +1123,8 @@ class Settings(BaseSettings):
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_gitlab_secret or "").strip())
         ):
             raise ValueError(
-                "the read_file and read_job_log tools require TOOL_RESEARCH_GITLAB_URL and "
+                "the read_file, read_job_log, search_code, list_repository_tree, list_pipelines and "
+                "list_pipeline_jobs tools require TOOL_RESEARCH_GITLAB_URL and "
                 "TOOL_RESEARCH_GITLAB_SECRET (32+ of A-Za-z0-9_-)"
             )
         operation_deadline = self.tool_research_deadline_s or self.request_deadline_s

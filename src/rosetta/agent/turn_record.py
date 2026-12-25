@@ -60,6 +60,7 @@ TOOL_NAMES: Final = frozenset({
     "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
     "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
     "near_passages", "document_front", "read_whole", "splunk_explore", "dataset_list", "dataset_lines", "not_filed",
+    "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",

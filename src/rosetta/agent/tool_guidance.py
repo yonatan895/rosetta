@@ -19,6 +19,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
+from rosetta.agent.gitlab_tool import ROW_TOOLS
 from rosetta.agent.live_state import exact_dataset_name, member_prefix
 from rosetta.agent.source_result import age_text
 from rosetta.config import Settings
@@ -57,7 +58,7 @@ UNSENT: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
     LINES_TOOL: _BEFORE_LOGON | {NOT_IN_CODE_PAGE},
     "job_status": frozenset({"invalid_request"}),
     "jes_spool_read": frozenset({"invalid_request", "names_held"}),
-    **dict.fromkeys(("splunk_search", "read_file", "read_job_log"), frozenset({"invalid_arguments"})),
+    **dict.fromkeys(("splunk_search", "read_file", "read_job_log", *ROW_TOOLS), frozenset({"invalid_arguments"})),
     "splunk_explore": frozenset({"invalid_arguments", "request_refused"}),
 })
 
@@ -239,6 +240,23 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     ),
     "read_job_log": (
         'read_job_log takes "project" and "job_id", the job\'s number without quotes.'
+    ),
+    # The next four proposed 2026-12-24, each sent only while its tool is offered.
+    "search_code": (
+        'search_code takes "project" and "query", a plain text of 2 to 200 characters, and optionally '
+        '"ref" and "start", a whole number from 0.'
+    ),
+    "list_repository_tree": (
+        'list_repository_tree takes "project", and optionally "path", one exact directory without a '
+        'leading or closing slash and without a blank, "ref" and "start", a whole number from 0.'
+    ),
+    "list_pipelines": (
+        'list_pipelines takes "project", and optionally "ref", "status", one of the words listed above, '
+        'and "start", a whole number from 0.'
+    ),
+    "list_pipeline_jobs": (
+        'list_pipeline_jobs takes "project" and "pipeline_id", the pipeline\'s number without quotes, '
+        'and optionally "start", a whole number from 0.'
     ),
     "manuals_search": 'manuals_search takes exactly one argument, "query": the text to search for.',
 })

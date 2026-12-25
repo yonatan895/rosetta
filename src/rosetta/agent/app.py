@@ -1624,7 +1624,7 @@ async def _gitlab_read(
     observation: GitLabObservation | None = None
     try:
         observation = await gitlab_read(gitlab_gateway, gitlab_schemas or {}, tool, target, tag,
-                                        timeout_s)
+                                        timeout_s, max_chars=PLAN_OBSERVATION_CHARS)
         return observation
     finally:
         # A read the stage stopped waiting for is audited as the timeout it is stated as.
