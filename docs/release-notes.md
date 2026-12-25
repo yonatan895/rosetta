@@ -4390,7 +4390,7 @@ No key is added and no default changes. You do nothing, but for the first point 
   holds a question for one timeout, not three. A very long list on one line no longer stops the other chats of the pod for seconds.
   "Differences between" and "vs." are read as a comparison, as "difference between" was.
 - **Dashboard.** A library read without a member counts as `empty`, no longer as `unavailable`.
-- **Tools for operators.** The Argo CD helpers run with Python 3.9. The rank sweep prints its comparison although one question always fails.
+- **Tools for operators.** The rank sweep prints its comparison although one question always fails.
 
 Nothing is removed from the extension surface.
 
@@ -4451,3 +4451,10 @@ Nothing is removed from the extension surface.
 No key, default or index changes.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 Argo CD is no longer an option for a deploy (proposed 2026-12-25)
+
+- **Check first:** if `airgap.env` names `ARGOCD_PROJECT`, remove the line. The deploy refuses it before any change.
+- Every deploy goes through Helm, as before. The next one takes Argo CD's annotations off the kept volume claims; volumes and data stay.
+
+- removed `airgap_env_keys:ARGOCD_PROJECT`; migration: retired-key in `scripts/airgap/model_config.py`

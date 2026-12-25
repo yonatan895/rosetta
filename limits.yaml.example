@@ -39,8 +39,8 @@
 #   #   990 as shipped).
 #   # Range: 0 to 7200. Two hours for one workload is a fault, not a slow start. A high value only
 #   #   delays the message of a deploy that failed. The highest value is not measured.
-#   # When reached: "rollout of ... did not succeed within ...", or the same for a gateway or Argo
-#   #   CD: the release is applied, and the later steps of the deploy did not run.
+#   # When reached: "rollout of ... did not succeed within ...", or the same for a gateway: the
+#   #   release is applied, and the later steps of the deploy did not run.
 #   # Moves with: Nothing.
 #   rollout_wait_s: 0
 

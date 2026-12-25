@@ -35,8 +35,6 @@ done
 [ "$UNATTENDED" = 0 ] || [ -n "$CONFIRM" ] || die "$usage"
 refuse_retired_keys
 [ "${AIRGAP_DRYRUN:-0}" != "1" ] || die "AIRGAP_DRYRUN=1 reads no cluster, so there is nothing to compare with: use --show, which changes nothing"
-[ -z "${ARGOCD_PROJECT:-}" ] ||
-    die "E_APPLY_ARGOCD: ARGOCD_PROJECT is set, and there Argo CD keeps the record that this command compares with. Use sh scripts/tools/run-task.sh airgap:deploy, then sh scripts/airgap/prove.sh"
 refuse_shell_settings
 
 resolve_deploy_inputs

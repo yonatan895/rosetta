@@ -269,6 +269,12 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         ("set SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS to group names, not ids, and remove it; a Team model's tool "
          "server is granted to the same groups"),
     ),
+    (
+        "ARGOCD_PROJECT",
+        "228db7f",
+        ("remove it: every deploy goes through Helm now; if Argo CD deployed this namespace, first go back to Helm "
+         "with the release that did (argo-cd in its own docs/deploy.md)"),
+    ),
 )
 
 

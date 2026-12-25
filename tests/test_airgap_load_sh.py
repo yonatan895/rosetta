@@ -126,7 +126,7 @@ def _write_member(path: Path, image: str) -> bytes:
 
 
 def _stage_stub_images(artdir: Path, sha: str, oauth: bool = False,
-                       openwebui: bool = False, charts: bool = False) -> dict[str, str]:
+                       openwebui: bool = False) -> dict[str, str]:
     """Write each image member as an oci-archive; return the MANIFEST digest per image.
     The archive keeps the registry's manifest bytes (pack uses --preserve-digests)."""
     stub = artdir / ".skopeo-stub"
@@ -144,8 +144,6 @@ def _stage_stub_images(artdir: Path, sha: str, oauth: bool = False,
     if openwebui:
         tars["openwebui"] = "openwebui-image.tar"
         tars["openwebui_proxy"] = "openwebui-proxy-image.tar"  # ADR-0007 E1: rides with it
-    if charts:
-        tars["charts"] = "charts-image.tar"
     digests = {}
     for image, tar in tars.items():
         raw = _write_member(artdir / tar, image)
@@ -155,13 +153,13 @@ def _stage_stub_images(artdir: Path, sha: str, oauth: bool = False,
 
 
 IMAGE_MEMBERS = ("qdrant-image.tar", "openobserve-image.tar", "otelcol-image.tar", "oauth-proxy-image.tar",
-                 "openwebui-image.tar", "openwebui-proxy-image.tar", "charts-image.tar")
+                 "openwebui-image.tar", "openwebui-proxy-image.tar")
 
 
 def _make_artifacts(artdir: Path, sha: str = IMAGE_SHA, corrupt: bool = False, oauth: bool = False,
-                    openwebui: bool = False, charts: bool = False):
+                    openwebui: bool = False):
     artdir.mkdir(parents=True, exist_ok=True)
-    digests = _stage_stub_images(artdir, sha, oauth, openwebui, charts)
+    digests = _stage_stub_images(artdir, sha, oauth, openwebui)
     files = {
         **task_members(),
         "repo.bundle": b"bundle-content\n",
@@ -189,9 +187,6 @@ def _make_artifacts(artdir: Path, sha: str = IMAGE_SHA, corrupt: bool = False, o
             f"openwebui_proxy_digest: {digests['openwebui_proxy']}\n"
             f"openwebui_proxy_config_digest: {_config_of('openwebui_proxy')}\n"
         ).encode()
-    if charts:
-        files["MANIFEST.txt"] += (f"charts_digest: {digests['charts']}\n"
-                                  f"charts_config_digest: {_config_of('charts')}\n").encode()
     for name, content in files.items():
         (artdir / name).write_bytes(content)
     members = [*files, *(name for name in sorted(p.name for p in artdir.glob("*.tar"))
@@ -974,30 +969,6 @@ def test_load_verifies_optional_signed_member_like_the_others(load_tree, selecti
     second = _run_load(load_tree)
     assert second.returncode == 1
     assert f"registry image {ref} is not the packed image" in second.stderr
-
-
-CHARTS_REF = f"{REGISTRY}/rosetta-charts:{IMAGE_SHA}"
-
-
-def test_the_charts_artifact_is_pushed_only_for_argo_cd_and_must_keep_its_exact_digest(load_tree):
-    """ADR-0016: without ARGOCD_PROJECT load needs no new registry repository. With it, a registry that
-    rewrites the manifest (same config, which load accepts for an image) is refused: Argo CD reads by digest."""
-    root, log = load_tree
-    artdir = root / "dist"
-    _make_artifacts(artdir, charts=True)
-    helm = _run_load(load_tree)
-    assert helm.returncode == 0, helm.stderr
-    assert "Loaded 5 images" in helm.stdout and "rosetta-charts" not in log.read_text()
-    argo = _run_load(load_tree, ("ARGOCD_PROJECT", "apps"))
-    assert argo.returncode == 0, argo.stderr
-    assert "Loaded 6 images" in argo.stdout
-    pushed = next(line for line in log.read_text().splitlines() if CHARTS_REF in line and "copy" in line)
-    assert "--preserve-digests" in pushed
-    raw = _archive_manifest(artdir, "charts-image.tar")
-    (artdir / ".skopeo-stub/pushed/charts-image.tar.raw").write_bytes(raw + b"\n")
-    rewritten = _run_load(load_tree, ("ARGOCD_PROJECT", "apps"))
-    assert rewritten.returncode != 0
-    assert "the registry changed it" in rewritten.stderr
 
 
 def test_load_ignores_the_retired_oauth_proxy_member_of_an_older_signed_bundle(load_tree):

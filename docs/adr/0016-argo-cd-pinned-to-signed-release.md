@@ -1,14 +1,14 @@
 # ADR-0016: Deployment through the platform's Argo CD, pinned to the signed release commit
 
-- **Status:** deferred (withdrawn from delivery path, 2026-12-08 / 2026-12-12;
-  confirmed 2026-12-19), except for the amendment of 2026-12-22 below. The
-  D6 flow was never accepted onto the delivery path.
-  **Amendment ACCEPTED 2026-12-22 (maintainer's decision), for a new
-  development namespace only:** `airgap:deploy` can hand its apply to Argo CD,
-  off by default. "Amendment (2026-12-22)" at the end is the design in force;
-  it replaces D2, D6, the prune rule of D3, the release rollback of D8 and
-  maintainer decisions 1 and 3. Helm stays the default and the path of every
-  other namespace.
+- **Status:** withdrawn; every namespace is deployed with Helm. The D6 flow was
+  never accepted onto the delivery path (2026-12-08 / 2026-12-12; confirmed
+  2026-12-19). The mode of the amendment of 2026-12-22, in which
+  `airgap:deploy` handed its apply to Argo CD, was built, never used at a
+  site, and removed on 2026-12-25 by the maintainer's decision. To find it:
+  `git show 8934baf5:scripts/airgap/argocd_application.py`.
+  **Reopen it when all three hold:** a site has made three deployments with
+  `apply.sh` without a repair by hand, its platform controls who may point an
+  Application elsewhere, and the Helm path can then be deleted everywhere.
   Amendment 2026-12-08 (maintainer's decision): this record stays off the
   delivery path; the delivery decisions in ADR-0009 do not depend on it.
   Amendment 2026-12-12 (maintainer's decision): a reopening of the pilot was
@@ -734,9 +734,9 @@ path could be deleted everywhere.
 
 ## Amendment (2026-12-22): `airgap:deploy` hands its apply to Argo CD
 
-- **Status:** ACCEPTED by the maintainer on 2026-12-22 for a new development
-  namespace, off by default. `airgap:deploy` with Helm stays the default and
-  the only path everywhere else; production needs its own decision (G1).
+- **Status:** withdrawn and removed on 2026-12-25, as the status at the top
+  says. The maintainer had accepted it on 2026-12-22 for a new development
+  namespace, off by default. The text below describes the mode as it was built.
 - **A first version, to learn how it works.** Two things are strict already:
   with the key unset nothing changes, and no path loses data, keys or
   volumes. The rest may be rough; what the first weeks show decides the
@@ -789,8 +789,8 @@ path could be deleted everywhere.
   release with Helm and the operator's own Qdrant key Secret (D4), then select
   Argo CD and deploy the same release again. With the same release on both
   sides nothing is dropped at the move; Argo CD would not remove such an
-  object, because it never labelled it. The way back is in
-  [`docs/deploy.md`](../deploy.md#argo-cd).
+  object, because it never labelled it. The way back is in the `docs/deploy.md`
+  of a release with the mode (`git show 8934baf5:docs/deploy.md`, "argo-cd").
 - **P7, rollback (narrows D8).** The previous release's own `airgap:deploy`,
   as today. A release without this mode needs the way back first.
 - **P8, one new key.** `ARGOCD_PROJECT`, the platform's project name, selects
