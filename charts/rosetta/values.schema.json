@@ -783,7 +783,7 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "systems", "groups", "secretName", "bridgeToken", "ftp"],
+            "required": ["id", "systems", "groups", "secretName", "bridgeToken"],
             "properties": {
               "id": { "type": "string", "pattern": "^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$" },
               "systems": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" } },
@@ -803,6 +803,18 @@
               },
               "secretName": { "$ref": "#/properties/zosRead/properties/secretName" },
               "bridgeToken": { "$ref": "#/properties/zosRead/properties/bridgeToken" },
+              "connection": { "type": "string", "enum": ["ftp", "zosmf"], "description": "What the bridge reads over; unset: ftp. The other block then renders nothing." },
+              "zosmf": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "host": { "$ref": "#/properties/zosRead/properties/ftp/properties/host" },
+                  "port": { "$ref": "#/properties/zosRead/properties/ftp/properties/port" },
+                  "hostIp": { "$ref": "#/properties/zosRead/properties/ftp/properties/hostIp" },
+                  "caBundle": { "type": "string", "description": "PEM certificates of the site CA; required, the certificate is always checked." },
+                  "codePage": { "type": "string", "pattern": "^$|^IBM-[0-9]{3,5}$", "description": "The EBCDIC code page of the texts; empty: z/OSMF's own default." }
+                }
+              },
               "ftp": { "$ref": "#/properties/zosRead/properties/ftp" }
             }
           }

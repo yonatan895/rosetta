@@ -57,6 +57,17 @@ FIELDS: dict[str, tuple[str, Mapping[str, object]]] = {
     "ftp.member_form": ("ZOS_FTP_MEMBER_FORM", _TEXT),
     "ftp.max_sessions": ("ZOS_FTP_MAX_SESSIONS", {"type": "integer", "minimum": 0, "maximum": 32}),
 }
+CONNECTIONS = ("ftp", "zosmf")
+# What only this file can say, held under its own name: no operator key has it.
+ZOSMF_FIELDS: dict[str, Mapping[str, object]] = {
+    "zosmf.host": _TEXT,
+    "zosmf.host_ip": _TEXT,
+    "zosmf.port": _PORT,
+    "zosmf.ca_file": _TEXT,
+    "zosmf.code_page": _TEXT,
+}
+_OF_FIELD = {**FIELDS, **{field: (field, spec) for field, spec in ZOSMF_FIELDS.items()},
+             "connection": ("connection", {"type": "string", "enum": CONNECTIONS})}
 # The access rule of ours that a site with one system may still have, and what replaces it here.
 DECIDED = {"ZOS_READ_DATASET_ALLOWLIST": "security-product", "ZOS_READ_JES_JOBNAME_PREFIXES": "security-product"}
 _LISTS = (*DECIDED, "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_JES_OWNER_PREFIXES")
@@ -121,24 +132,25 @@ def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
                     raise models_file.Refused(one.line, f"each entry of {place} must have name and says, and nothing else")
                 found["hints"].append({"name": _line(pair["name"], f"{place} name", HINT_NAME_MAX),
                                        "says": _line(pair["says"], f"{place} says", HINT_MAX)})
-        elif key.text == "ftp":
+        elif key.text in CONNECTIONS:
             if value.kind != "mapping":
                 raise models_file.Refused(value.line, f"{place} must be a mapping of fields")
             for sub, held in models_file.fields(value, place):
-                if f"ftp.{sub.text}" not in FIELDS:
+                if f"{key.text}.{sub.text}" not in _OF_FIELD:
                     raise _unknown(sub, place)
-                name, spec = FIELDS[f"ftp.{sub.text}"]
+                name, spec = _OF_FIELD[f"{key.text}.{sub.text}"]
                 settings[name] = models_file.leaf(held, spec, f"{place}.{sub.text}")
-        elif key.text in FIELDS:
-            name, spec = FIELDS[key.text]
+        elif key.text in _OF_FIELD:
+            name, spec = _OF_FIELD[key.text]
             settings[name] = models_file.leaf(value, spec, place)
         else:
             raise _unknown(key, where)
+    host = f"{settings.get('connection', 'ftp')}.host"
     for needed, there in (("systems", "systems" in found), ("groups", GROUPS_KEY in settings),
                           ("user_secret", FIELDS["user_secret"][0] in settings),
-                          ("token_secret", FIELDS["token_secret"][0] in settings), ("ftp", "ZOS_FTP_HOST" in settings)):
+                          ("token_secret", FIELDS["token_secret"][0] in settings), (host, _OF_FIELD[host][0] in settings)):
         if not there:
-            raise models_file.Refused(node.line, f"{where} must set {needed if needed != 'ftp' else 'ftp.host'}")
+            raise models_file.Refused(node.line, f"{where} must set {needed}")
     settings.update(DECIDED)
     return found
 
@@ -246,9 +258,11 @@ def describe(values: Mapping[str, str]) -> list[str]:
              + (f", default {held['default']}" if held["default"] else "")]
     for entry in held["connectors"]:
         own = entry["settings"]
+        reached = f"{own.get('ZOS_FTP_HOST')} port {own.get('ZOS_FTP_PORT', '21')}, {own.get('ZOS_FTP_TRANSPORT_MODE', '?')}"
+        if own.get("connection") == "zosmf":
+            reached = f"{own['zosmf.host']} port {own.get('zosmf.port', '443')}, z/OSMF"
         lines.append(f"  {entry['id']}: " + ("" if entry["enabled"] else "NOT DEPLOYED (enabled: false); ")
-                     + f"systems {', '.join(entry['systems'])}; groups {own[GROUPS_KEY]}; {own['ZOS_FTP_HOST']} port "
-                     f"{own.get('ZOS_FTP_PORT', '21')}, {own.get('ZOS_FTP_TRANSPORT_MODE', '?')}; Secrets "
+                     + f"systems {', '.join(entry['systems'])}; groups {own[GROUPS_KEY]}; {reached}; Secrets "
                      f"{own['ZOS_READ_SECRET']}, {own['ZOS_BRIDGE_TOKEN_SECRET']}; {len(entry['hints'])} hints")
     return lines
 

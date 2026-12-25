@@ -962,6 +962,7 @@ _ZOS_MEMBER = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
 _ZOS_HOST = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?")
 _IPV4 = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
+_ZOSMF_CODE_PAGE = re.compile(r"IBM-[0-9]{3,5}")  # as rosetta.mcp.bridge checks it
 _ZOS_ENCODING = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 # The bridge's wire name forms, restated from src/rosetta/mcp/name_forms.py (this module is
 # stdlib-only); tests/test_mcp_ftp_bridge.py refuses the same malformed forms in both.
@@ -1135,11 +1136,40 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             continue
         connectors.append({"id": entry["id"], "systems": entry["systems"],
                            "groups": own[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
-                           **{key: one.pop(key) for key in ("secretName", "bridgeToken", "ftp")}})
+                           **{key: one.pop(key) for key in list(one)
+                              if key in ("secretName", "bridgeToken", "ftp", "connection", "zosmf")}})
         shared = one
     if shared is None:
         return None
     return {**shared, "defaultSystem": held["default"], "connectors": connectors}
+
+
+def _zosmf_connection(values: Mapping[str, str]) -> dict[str, object]:
+    """The `zosmf` block of a systems file's entry, its shapes checked. A certificate authority has no
+    default and no way round it: the bridge sends the password to a server it has verified or not at all."""
+    host, host_ip = values.get("zosmf.host", ""), values.get("zosmf.host_ip", "")
+    if host and (len(host) > 253 or _ZOS_HOST.fullmatch(host) is None):
+        raise ValueError("zosmf.host must be a host name or an IPv4 address (no scheme, port or path)")
+    if host_ip and not _ipv4(host_ip):
+        raise ValueError("zosmf.host_ip must be one IPv4 address (no prefix length)")
+    if not host_ip and _ipv4(host):
+        host_ip = host
+    if _ipv4(host) and host != host_ip:
+        raise ValueError("zosmf.host is an IPv4 address that differs from zosmf.host_ip: the bridge reaches one z/OS host")
+    page = values.get("zosmf.code_page", "")
+    if page and _ZOSMF_CODE_PAGE.fullmatch(page) is None:
+        raise ValueError("zosmf.code_page must be written as IBM-1047 is: IBM- and 3 to 5 digits")
+    return {"host": host, "port": _tcp_port("zosmf.port", values.get("zosmf.port", ""), 443), "hostIp": host_ip,
+            # Written only when set: unset, z/OSMF's own default holds.
+            **({"codePage": page} if page else {})}
+
+
+def _zos_ca_bundle(key: str, path: str) -> str:
+    bundle = _site_text(key, path)
+    if not pem_certificates(bundle):
+        raise ValueError(f"{key} must hold only PEM certificates that load "
+                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    return bundle
 
 
 def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
@@ -1212,6 +1242,10 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
     dataset_form = zos_name_form("ZOS_FTP_DATASET_FORM", values.get("ZOS_FTP_DATASET_FORM", ""), member=False)
     member_form = zos_name_form("ZOS_FTP_MEMBER_FORM", values.get("ZOS_FTP_MEMBER_FORM", ""), member=True)
     max_sessions = zos_max_sessions(values.get("ZOS_FTP_MAX_SESSIONS", ""))
+    # Only an entry of a systems file has these. The connection it does not name may stand in the file,
+    # for the day it changes: its shape is checked and it renders nothing.
+    over_zosmf = values.get("connection") == "zosmf"
+    zosmf = _zosmf_connection(values)
     resources = _chart_resources(values, "ZOS_BRIDGE")
     nodes = zos_bridge_nodes(values.get("ZOS_BRIDGE_NODES", ""))
     if not enabled:
@@ -1253,7 +1287,7 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
     if pipe_secret in (secret, token_secret, audit_secret):
         raise ValueError("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and "
                          "ZOS_READ_AUDIT_SECRET: the Pipe secret has its own Secret, rotation and readers")
-    if not mode:
+    if not mode and not over_zosmf:
         raise ValueError(mode_message)
     ca_file = values.get("ZOS_FTP_CA_FILE", "")
     # Either list admits reads; with both empty the existing message names the member list.
@@ -1264,6 +1298,9 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
     }
     if mode == "ftps":
         required["ZOS_FTP_CA_FILE"] = ca_file
+    if over_zosmf:
+        required = {**{key: held for key, held in required.items() if not key.startswith("ZOS_FTP_")},
+                    "zosmf.host_ip": zosmf["hostIp"], "zosmf.ca_file": values.get("zosmf.ca_file", "")}
     missing = [key for key, value in required.items() if not value]
     if missing:
         raise ValueError(f"ZOS_READ_ENABLED=true but required inputs are missing: {', '.join(missing)}. "
@@ -1271,15 +1308,14 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
     if _ipv4(host) and host != host_ip:
         raise ValueError("ZOS_FTP_HOST is an IPv4 address that differs from ZOS_FTP_HOST_IP: the bridge "
                          "reaches one z/OS host")
-    if mode == "plain" and not plain_accepted:
+    if mode == "plain" and not plain_accepted and not over_zosmf:
         raise ValueError("ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true: the site security "
                          "owner's written acceptance of plain FTP (ADR-0012 D5)")
     ca_bundle = ""
-    if mode == "ftps":
-        ca_bundle = _site_text("ZOS_FTP_CA_FILE", ca_file)
-        if not pem_certificates(ca_bundle):
-            raise ValueError("ZOS_FTP_CA_FILE must hold only PEM certificates that load "
-                             "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    if over_zosmf:
+        zosmf["caBundle"] = _zos_ca_bundle("zosmf.ca_file", values["zosmf.ca_file"])
+    elif mode == "ftps":
+        ca_bundle = _zos_ca_bundle("ZOS_FTP_CA_FILE", ca_file)
     if set(tools) & set(ZOS_JES_TOOLS) and not job_prefixes and not owner_prefixes and "jobs" not in open_kinds:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
                          "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
@@ -1302,7 +1338,7 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
         "datasetAttributes": dataset_attributes,
         "jesJobnamePrefixes": job_prefixes,
         "jesOwnerPrefixes": owner_prefixes,
-        "ftp": {
+        **({"connection": "zosmf", "zosmf": zosmf} if over_zosmf else {"ftp": {
             "host": host,
             "port": port,
             "hostIp": host_ip,
@@ -1316,7 +1352,7 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
             **({"memberForm": member_form} if member_form else {}),
             # Written only when set: unset or 0, the bridge keeps no session limit.
             **({"maxSessions": max_sessions} if max_sessions else {}),
-        },
+        }}),
         "resources": resources,
         # Written only when set, so an unpinned deployment's values stay as they were.
         **({"nodeNames": nodes} if nodes else {}),

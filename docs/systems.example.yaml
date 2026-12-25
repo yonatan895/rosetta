@@ -32,3 +32,5 @@ connectors:
       transport: ftps
       ca_file: zos-ca.pem
     # enabled: false                  # leaves this one out of the next deploy
+    # connection: zosmf               # reads over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
+    # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}
