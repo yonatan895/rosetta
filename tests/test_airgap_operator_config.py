@@ -769,8 +769,8 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
 
     common = tmp_path / "scripts/airgap/common.sh"
     before = common.read_text(encoding="utf-8")
-    assert before.count(" TRACE_TIMEOUT ") == 1  # only in OPERATOR_ENV_KEYS
-    common.write_text(before.replace(" TRACE_TIMEOUT ", " "), encoding="utf-8")
+    assert before.count("\nTRACE_TIMEOUT\n") == 1  # only in OPERATOR_ENV_KEYS
+    common.write_text(before.replace("\nTRACE_TIMEOUT\n", "\n"), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("OPERATOR_ENV_KEYS" in f and "TRACE_TIMEOUT" in f for f in findings)
 

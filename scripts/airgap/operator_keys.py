@@ -1962,9 +1962,10 @@ def example_keys() -> tuple[str, ...]:
     return tuple(sorted(entry.name for entry in OPERATOR_KEYS if "example" in entry.surfaces))
 
 
-def render_operator_env_keys_line() -> str:
-    """Exact `OPERATOR_ENV_KEYS="..."` assignment line for `scripts/airgap/common.sh`."""
-    return f'OPERATOR_ENV_KEYS="{" ".join(operator_env_keys())}"'
+def render_operator_env_keys() -> str:
+    """Exact `OPERATOR_ENV_KEYS="..."` assignment for `scripts/airgap/common.sh`: one key a line, so that git
+    merges two branches that each add a key."""
+    return "\n".join(['OPERATOR_ENV_KEYS="', *operator_env_keys(), '"'])
 
 
 def render_taskfile_bridge() -> str:
@@ -2229,10 +2230,11 @@ def write_generated(root: Path) -> None:
         if new != old:
             path.write_text(new, encoding="utf-8")
 
-    replace(root / "scripts" / "airgap" / "common.sh", r'^OPERATOR_ENV_KEYS="[^"]+"', render_operator_env_keys_line())
+    replace(root / "scripts" / "airgap" / "common.sh", r'^OPERATOR_ENV_KEYS="[^"]+"', render_operator_env_keys())
     replace(root / "airgap.env.example",
             re.escape(_tunables.EXAMPLE_BEGIN) + r".*?" + re.escape(_tunables.EXAMPLE_END), _tunables.example_block())
-    replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "tunables": [^\n]*$', _tunables.schema_line())
+    replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "tunables": [^\n]*(\n      "[A-Z][^\n]*)*$',
+            _tunables.schema_lines())
     replace(root / "airgap.env.example",
             re.escape(SITE_SETS_BEGIN) + r".*?" + re.escape(SITE_SETS_END), site_sets_block())
     replace(root / MODELS_DOC, re.escape(MODELS_DOC_BEGIN) + r".*?" + re.escape(MODELS_DOC_END), models_doc())
@@ -2249,7 +2251,7 @@ def write_generated(root: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Air-gap operator configuration key registry.")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--operator-env-keys", action="store_true", help="Print canonical common.sh OPERATOR_ENV_KEYS line.")
+    group.add_argument("--operator-env-keys", action="store_true", help="Print canonical common.sh OPERATOR_ENV_KEYS.")
     group.add_argument("--taskfile-bridge", action="store_true", help="Print canonical taskfiles/airgap.yml operator_env block.")
     group.add_argument("--check", action="store_true", help="Verify all surfaces match the registry.")
     group.add_argument("--write", action="store_true",
@@ -2259,7 +2261,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.operator_env_keys:
-        print(render_operator_env_keys_line())
+        print(render_operator_env_keys())
         return 0
     if args.taskfile_bridge:
         print(render_taskfile_bridge())

@@ -1406,9 +1406,10 @@ def schema() -> dict[str, object]:
         for pod in PODS}}
 
 
-def schema_line() -> str:
-    """values.schema.json carries the subtree on this one generated line."""
-    return f'    "tunables": {json.dumps(schema(), separators=(", ", ": "))},'
+def schema_lines() -> str:
+    """The subtree as values.schema.json carries it: one key a line, so that git merges two branches that each add one."""
+    text = json.dumps({"tunables": schema()}, separators=(", ", ": "))[1:-1]
+    return "    " + re.sub(r' ?("[A-Z][A-Z0-9_]*": )', r"\n      \1", text) + ","
 
 
 def example_block() -> str:
