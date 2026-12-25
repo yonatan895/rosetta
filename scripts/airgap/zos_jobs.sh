@@ -1,11 +1,12 @@
 #!/bin/sh
 # The operator's look at the jobs of one z/OS test system (docs/deploy.md#zos-jobs).
 #
-#   CONNECTOR=<its name in the systems file> CHECK=jcl [KIND=assemble|disassemble] sh scripts/airgap/zos_jobs.sh
+#   CONNECTOR=<its name in the systems file> CHECK=jcl [KIND=assemble|disassemble|program] sh scripts/airgap/zos_jobs.sh
 #   CONNECTOR=<its name in the systems file> CHECK=self-test sh scripts/airgap/zos_jobs.sh
 #
 # jcl prints the finished job as z/OS would get it, with an example id, and sends nothing. self-test writes, reads and deletes one
 # data set under the prefix, runs one job that copies a line, reads its output and deletes it, and prints one line for each stage.
+# Where a model writes programs, it also writes their store and asks the model for one word.
 # Both run in the connector's pod, which has the z/OS password; this shell never sees it. It needs exec on the namespace.
 # Exit codes: 0 done, 1 a stage failed, 2 refused or no answer.
 
@@ -30,8 +31,8 @@ case "$CONNECTOR" in
     ''|*[!a-z0-9-]*) refused "CONNECTOR must be the name of an entry in the systems file" ;;
 esac
 case "$KIND" in
-    assemble|disassemble) ;;
-    *) refused "KIND must be assemble or disassemble" ;;
+    assemble|disassemble|program) ;;
+    *) refused "KIND must be assemble, disassemble or program" ;;
 esac
 case "$CHECK" in
     jcl) set -- jcl "$KIND" ;;

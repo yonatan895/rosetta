@@ -4281,6 +4281,18 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-25 A model writes a REXX program and tests it on a z/OS test system, off by default (proposed 2026-12-24)
+
+- **New, for a site that allows it.** A user writes "new rexx program on SYST" and under it what the program is to do. The answer shows the tests, and the user agrees to them or changes them.
+  Then a model writes the program, each version runs on the test system once for each test, and the model corrects it by what was found, until all tests pass or a limit ends the work.
+- **You do nothing if you do not want it.** Without `programs` in the `jobs` block of the systems file nothing changes, on z/OS or in any prompt, answer or object.
+- **To try it:** follow the [first set-up](deploy.md#zos-programs). It needs [jobs](deploy.md#zos-jobs) that work, a gateway key of its own and a claim of 1 GiB.
+- **What you should know first:** programs that nobody has read run with every right of the jobs' z/OS user, so its profile is the only fence. "Passes" speaks of the agreed tests and of nothing else.
+  It was tested with a stand-in, never with a real z/OS system.
+- To turn it off: `enabled: false` under `programs`, and deploy. The claim stays.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job
 
 For sites with tool research or investigations on. No key is added.
