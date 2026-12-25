@@ -32,6 +32,7 @@ from rosetta.ingest.generations import (
     SnapshotEntry,
     _iso,
     _labels,
+    _listed,
     _publish_lock,
     _record,
     assess,
@@ -286,14 +287,6 @@ def _exists(peer: Peer, collection: str) -> bool:
     except Exception:  # noqa: BLE001 - fixed text
         raise Unreadable(f"E_PEER_UNREADABLE: peer {peer.index} ({peer.label}) could not be asked whether "
                          f"{collection} exists; rerun when every peer answers") from None
-
-
-def _listed(peer: Peer, collection: str) -> list[Any]:
-    try:
-        return list(peer.client.list_snapshots(collection))
-    except Exception:  # noqa: BLE001 - fixed text
-        raise Unreadable(f"E_PEER_UNREADABLE: peer {peer.index} ({peer.label}) snapshot listing of "
-                         f"{collection} could not be read; rerun when every peer answers") from None
 
 
 def step_snapshots(run: Run) -> None:
