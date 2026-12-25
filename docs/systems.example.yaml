@@ -45,5 +45,12 @@ connectors:
     #     // MSGLEVEL=(1,1),TIME=(1,0)
     #   macro_libraries: [SYS1.MACLIB, SYS1.MODGEN]
     #   volume_hints: {SHR001: shared with SYSA}
+    #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
+    #   #   enabled: true               # job_card then needs the line //*MAIN FAILURE=CANCEL
+    #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
+    #   #   gateway_ip: 192.0.2.40      # the one address behind the host name in LLM_BASE_URL
+    #   #   prefix: DEMO.RUNS           # of their data sets; without it, the prefix above with .RUNS
+    #   #   tasks_a_day: 10             # for each user
+    #   #   keep_days: 30
     # connection: zosmf               # reads over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}

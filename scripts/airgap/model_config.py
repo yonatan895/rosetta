@@ -15,6 +15,7 @@ import ssl
 import sys
 from collections.abc import Mapping
 from fractions import Fraction
+from typing import Any
 from urllib.parse import urlsplit
 
 try:
@@ -1130,20 +1131,46 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET"):
                 if own[key] in others:
                     raise ValueError(f"{key} is the Secret of {others[own[key]]}: it must have its own")
+            programs = _programs(values, systems_file.programs_of(entry), others)
         except ValueError as exc:
             raise ValueError(f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(str(exc))}") from None
         if one is None:
             continue
         connectors.append({"id": entry["id"], "systems": entry["systems"],
                            "groups": own[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
-                           **({"jobs": {key: held for key, held in entry["jobs"].items() if key != "enabled"}}
-                              if entry.get("jobs", {}).get("enabled") else {}),
+                           **({"jobs": {key: held for key, held in entry["jobs"].items() if key not in ("enabled", "programs")}
+                              | programs} if entry.get("jobs", {}).get("enabled") else {}),
                            **{key: one.pop(key) for key in list(one)
                               if key in ("secretName", "bridgeToken", "ftp", "connection", "zosmf")}})
         shared = one
     if shared is None:
         return None
     return {**shared, "defaultSystem": held["default"], "connectors": connectors}
+
+
+def _programs(
+    values: Mapping[str, str], held: Mapping[str, Any] | None, others: Mapping[str, str],
+) -> dict[str, object]:
+    """The `programs` of a connector's jobs (ADR-0028): its worker calls the gateway of LLM_BASE_URL, and the network policy
+    names that one address and port."""
+    if held is None:
+        return {}
+    secret, address = held["key_secret"], held["gateway_ip"]
+    if len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None:
+        raise ValueError("jobs.programs.key_secret must be a DNS-subdomain Secret name")
+    if secret in others:
+        raise ValueError(f"jobs.programs.key_secret is the Secret of {others[secret]}: it must have its own")
+    url = urlsplit(values.get("LLM_BASE_URL", ""))
+    host = url.hostname or ""
+    if not host:
+        raise ValueError("jobs.programs needs LLM_BASE_URL (or GATEWAY_BASE_URL): a model writes the programs")
+    if _ipv4(host) and address and host != address:
+        raise ValueError("jobs.programs.gateway_ip differs from the address in LLM_BASE_URL: the programs' model is called there")
+    if not address and not _ipv4(host):
+        raise ValueError("jobs.programs must set gateway_ip, the one IPv4 address behind the host name in LLM_BASE_URL: a network "
+                         "policy cannot match a name")
+    return {"programs": {**{key: value for key, value in held.items() if key != "enabled"}, "gateway_ip": address or host,
+                         "gateway_port": url.port or (443 if url.scheme == "https" else 80)}}
 
 
 def _zosmf_connection(values: Mapping[str, str]) -> dict[str, object]:

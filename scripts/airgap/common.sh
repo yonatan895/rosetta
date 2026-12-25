@@ -1511,6 +1511,10 @@ require_zos_connector_secrets() {
     done <<EOF
 $_zc_all
 EOF
+    _zc_keys=$(python3 -I -B scripts/airgap/systems_file.py --program-keys) || exit 1
+    for _zc_key in $_zc_keys; do
+        require_secret_keys "$_zc_key" llm-api-key
+    done
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _zc_same=$(printf '%s\n' "$_zc_all" | while read -r _zc_name _zc_user _zc_token; do
         printf '%s ' "$_zc_name"
@@ -1532,7 +1536,7 @@ for line in sys.stdin:
 ') || die "the Secrets of the z/OS connectors could not be compared"
     [ -z "$_zc_same" ] ||
         die "E_ZOS_SHARED_SECRET: $_zc_same: no two connectors may hold one password or one token, or a refused logon would be repeated and one leaked token would open two systems; the values are not shown"
-    unset _zc_all _zc_same _zc_name _zc_user _zc_token
+    unset _zc_all _zc_same _zc_name _zc_user _zc_token _zc_keys _zc_key
 }
 
 # Bridge, agent and Open WebUI Secrets, before mutation: key presence plus the

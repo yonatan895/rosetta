@@ -158,7 +158,11 @@
 {{- range .Values.zosRead.connectors }}
 {{- $entry := dict "id" .id "systems" .systems "groups" .groups "hints" (.hints | default list) "url" (printf "http://rag-mcp-ftp-%s:8081" .id) }}
 {{- with .jobs }}
-{{- $_ := set $entry "jobs" (dict "system" .system "groups" .groups) }}
+{{- $jobs := dict "system" .system "groups" .groups }}
+{{- if .programs }}
+{{- $_ := set $jobs "programs" true }}
+{{- end }}
+{{- $_ := set $entry "jobs" $jobs }}
 {{- end }}
 {{- $systems = append $systems $entry }}
 - name: ZOWE_MCP_AUTH_TOKEN_{{ .id | upper | replace "-" "_" }}

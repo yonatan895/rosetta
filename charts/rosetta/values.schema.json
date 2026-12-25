@@ -818,7 +818,21 @@
                   "macro_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
                   "step_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
                   "volume_hints": { "type": "object", "maxProperties": 12, "additionalProperties": { "type": "string", "maxLength": 160 } },
-                  "max_kept": { "type": "integer", "minimum": 1, "maximum": 200 }
+                  "max_kept": { "type": "integer", "minimum": 1, "maximum": 200 },
+                  "programs": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A model writes programs for these groups and tests them on this system (ADR-0028, docs/deploy.md#zos-programs); absent: none.",
+                    "required": ["key_secret", "gateway_ip", "gateway_port", "prefix", "tasks_a_day", "keep_days"],
+                    "properties": {
+                      "key_secret": { "type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" },
+                      "gateway_ip": { "type": "string", "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$" },
+                      "gateway_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                      "prefix": { "type": "string", "maxLength": 26, "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7})+$" },
+                      "tasks_a_day": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                      "keep_days": { "type": "integer", "minimum": 1, "maximum": 3650 }
+                    }
+                  }
                 }
               },
               "secretName": { "$ref": "#/properties/zosRead/properties/secretName" },

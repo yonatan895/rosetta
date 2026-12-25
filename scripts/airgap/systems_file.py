@@ -4,6 +4,7 @@
 
   systems_file.py ENV_FILE NAME CLI_KEYS   print the shell assignments common.sh evaluates
   systems_file.py --connectors             print "DEPLOYMENT USER_SECRET TOKEN_SECRET" for each connector
+  systems_file.py --program-keys           print the Secret with the model's key, for each connector with programs
   systems_file.py --describe PREFIX        print what validate and deploy show
 
 ZOS_SYSTEMS_FILE names the file; common.sh runs this right after the operator file. Each entry is held
@@ -16,6 +17,7 @@ never what the file holds there.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -91,6 +93,12 @@ _JOBS_TEXT = {"prefix": "", "volume": "", "job_prefix": "", "job_card": "", "cod
 _JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
 _JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
+# The fields of the programs block in it (ADR-0028); `prefix` is that of the jobs with one qualifier more where none is set.
+_PROGRAMS: dict[str, tuple[Mapping[str, object], str | int]] = {
+    "key_secret": (_TEXT, ""), "gateway_ip": (_TEXT, ""), "prefix": (_TEXT, ""),
+    "tasks_a_day": ({"type": "integer", "minimum": 1, "maximum": job_form.TASKS_A_DAY_MAX}, 10),
+    "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30)}
+_RUNS = ".RUNS"
 _VOLUME = re.compile(r"[A-Z0-9#$@]{1,6}")
 _NARROWS = re.compile(r"(?:allow|permit|dataset|data_set|librar|prefix|job_?name|member)")
 
@@ -128,6 +136,38 @@ def _groups(node: models_file.Node, where: str) -> list[str]:
     return groups
 
 
+def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> dict[str, Any]:
+    """A programs block (docs/deploy.md#zos-programs), judged by the rules of the service that runs them, also while it is off."""
+    if node.kind != "mapping":
+        raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
+    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()}
+    lines = {}
+    for key, value in models_file.fields(node, where):
+        name, place = key.text, f"{where}.{key.text}"
+        lines[name] = value.line
+        if name == "enabled":
+            held[name] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
+        elif name in _PROGRAMS:
+            spec, default = _PROGRAMS[name]
+            text = models_file.leaf(value, spec, place)
+            held[name] = int(text) if isinstance(default, int) else text
+        else:
+            raise models_file.Refused(key.line, f"a field that {where} does not take (docs/deploy.md#zos-programs lists them)")
+    for needed in ("enabled", "key_secret"):
+        if needed not in lines:
+            raise models_file.Refused(node.line, f"{where} must set {needed}")
+    held["prefix"] = held["prefix"] or jobs["prefix"] + _RUNS
+    try:
+        job_form.check_programs(**{name: held[name] for name in ("prefix", "tasks_a_day", "keep_days")})
+        if held["gateway_ip"]:
+            ipaddress.IPv4Address(held["gateway_ip"])
+    except job_form.FormError as exc:
+        raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
+    except ipaddress.AddressValueError:
+        raise models_file.Refused(lines["gateway_ip"], f"{where}.gateway_ip must be one IPv4 address (no prefix length)") from None
+    return held
+
+
 def _jobs(node: models_file.Node, where: str, systems: Sequence[str]) -> dict[str, Any]:
     """A jobs block (docs/deploy.md#zos-jobs), judged by the rules of the service that runs the jobs. A block that is off
     is judged too, so that switching it on shows nothing new."""
@@ -135,11 +175,14 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str]) -> dict[st
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
     held: dict[str, Any] = {**_JOBS_TEXT, **_JOBS_LISTS, "enabled": False, "volume_hints": {}, "max_kept": 0, "system": ""}
     lines = {"job_card": node.line}
+    programs: models_file.Node | None = None
     for key, value in models_file.fields(node, where):
         name, place = key.text, f"{where}.{key.text}"
         lines[name] = value.line
         if name == "enabled":
             held[name] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
+        elif name == "programs":
+            programs = value
         elif name == "system":
             held[name] = _system(value, place)
         elif name == "groups":
@@ -178,8 +221,12 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str]) -> dict[st
             "prefix", "volume", "job_prefix", "code_page", "results", "macro_libraries", "step_libraries", "max_kept")})
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
+    if programs is not None:
+        held["programs"] = _programs(programs, f"{where}.programs", held)
     try:
-        jobstatement.JobStatement.parse(held["job_card"])
+        statement = jobstatement.JobStatement.parse(held["job_card"])
+        if programs is not None and held["programs"]["enabled"]:
+            statement.require_one_run()
     except jobstatement.JobStatementError as exc:
         # The first line of a block text stands under its field.
         raise models_file.Refused(lines["job_card"] + exc.line, f"{where}.job_card: {exc}") from None
@@ -234,6 +281,9 @@ def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
         if found["jobs"]["enabled"] and settings.get("connection") == "zosmf":
             raise models_file.Refused(jobs.line, f"{where} reads over z/OSMF, and jobs run over FTP only: take connection: zosmf "
                                                  "out, or set enabled: false in the jobs block")
+        if programs_of(found) and settings.get(FIELDS["ftp.max_sessions"][0]) == "1":
+            raise models_file.Refused(jobs.line, f"{where}.jobs.programs needs ftp.max_sessions of 2 or more, or none: a program that "
+                                                 "runs keeps one session until its end, up to 30 minutes")
     return found
 
 
@@ -266,6 +316,10 @@ def load(text: str) -> dict[str, Any]:
                                                     "its own, so that no two processes hold one password")
             secret_of[secret] = f"connectors.{key.text}.{field}"
         connectors.append(entry)
+    for entry in connectors:
+        if (programs := entry.get("jobs", {}).get("programs")) and programs["key_secret"] in secret_of:
+            raise models_file.Refused(body.line, f"connectors.{entry['id']}.jobs.programs.key_secret is the Secret of "
+                                                 f"{secret_of[programs['key_secret']]}: the model's key has a Secret of its own")
     default = _system(blocks["default_system"], "default_system") if "default_system" in blocks else ""
     if default and default not in system_of:
         raise models_file.Refused(blocks["default_system"].line, "default_system names a system that no connector speaks for")
@@ -351,6 +405,11 @@ def describe(values: Mapping[str, str]) -> list[str]:
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "
                 f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
                 f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
+            if programs := jobs.get("programs"):
+                lines.append("    programs that a model writes: " + (
+                    f"ON for the same groups, each user sees their own; at most {programs['tasks_a_day']} a day for each user, kept "
+                    f"{programs['keep_days']} days; run under {programs['prefix']}; model key from Secret {programs['key_secret']}"
+                    if jobs["enabled"] and programs["enabled"] else "off (enabled: false)"))
     # The file cannot show whether systems share disks, and on separate ones the same prefix is right.
     under: dict[str, list[str]] = {}
     for entry in connectors(values):
@@ -362,6 +421,13 @@ def describe(values: Mapping[str, str]) -> list[str]:
     return lines
 
 
+def programs_of(entry: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The programs block of a connector whose programs are on."""
+    jobs: dict[str, Any] = entry.get("jobs") or {}
+    held: dict[str, Any] = jobs.get("programs") or {}
+    return held if jobs.get("enabled") and held.get("enabled") else None
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--describe"]:
         for line in describe(os.environ):
@@ -370,6 +436,11 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--connectors"]:
         for entry in connectors(os.environ):
             print(f"rag-mcp-ftp-{entry['id']}", entry["settings"]["ZOS_READ_SECRET"], entry["settings"]["ZOS_BRIDGE_TOKEN_SECRET"])
+        return 0
+    if argv[:1] == ["--program-keys"]:
+        for entry in connectors(os.environ):
+            if programs := programs_of(entry):
+                print(programs["key_secret"])
         return 0
     try:
         import yaml  # noqa: F401
