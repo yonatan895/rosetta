@@ -753,7 +753,7 @@ One agent can serve every model of the operator's [models file](deploy.md#models
 
 This section says where a setting is explained, what a new setting needs, and which settings a site cannot change.
 
-- **All settings** are fields of `Settings` in `src/rosetta/config.py`, each with its default, its range and a comment.
+- **All settings** are fields of `Settings` in `src/rosetta/config.py`, with their defaults, most with a range and a comment.
   The environment name is the field name in capitals. No timeout, retry count or limit is written at a call site.
 - **Settings with a key in `airgap.env`** are explained in [deploy](deploy.md#site-tunables). `airgap.env.example` lists
   every key with its range, and `airgap:config -- show` prints the values in effect. Some limits are set in
@@ -795,20 +795,19 @@ stand in [deploy](deploy.md#site-tunables) and `config.py`.
 
 | Highest value | Why not more |
 |---|---|
-| `LLM_MAX_MODEL_LEN` 1,048,576 | the largest window that a model offers. It must never be above the window that is really served |
-| `LLM_RESERVED_OUTPUT_TOKENS`, `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `_COMPLEX` 65,536 | what is kept for the answer is missing in the prompt, and their sum is asked from the gateway at every answer |
-| `ANSWER_HIT_LIMIT`, `ANSWER_SELECT_CANDIDATES` 100 | one search at its usual depth finds at most 80 passages, with rerank `RERANK_CANDIDATES`; a higher value changes nothing |
+| `LLM_MAX_MODEL_LEN` 1,048,576 | a window of one million tokens. The value must never be above the window that is really served |
+| `LLM_RESERVED_OUTPUT_TOKENS`, `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `_COMPLEX` 65,536 | what is kept for the answer is missing in the prompt. The first plus the one of the question's [path](#query-complexity) is the `max_tokens` of the answer call |
+| `ANSWER_HIT_LIMIT`, `ANSWER_SELECT_CANDIDATES` 100 | at its default depth one search finds at most 80 passages, 100 with rerank; there a higher value adds nothing |
 | `ANSWER_EXPAND_BUDGET` 128 | each page of a hit is a read in Qdrant |
 | `prompt_max_chunk_chars` 10,000 | a stored passage has at most about 4,000 characters; a higher value changes nothing |
 | `RESEARCH_MAX_ROUNDS` 6, `RESEARCH_MAX_SEARCHES` 7 | each round is a model call and one search; the first search counts too |
 | `RESEARCH_MAX_PACKED_EXCERPTS` 256 | that many whole passages are about 300,000 tokens |
 | `TOOL_RESEARCH_MAX_STEPS` 30, `_MAX_ZOS_CALLS` 20, `_MAX_SEARCHES` 4 | each step is a model call; reads on z/OS are work under one user; each search is a whole search |
 | `CHAT_MAX_TURNS` 200, `CHAT_MAX_PRIOR_TURN_CHARS` 200,000 | the [size limit](#long-messages) of a chat ends it first |
-| `LLM_TOKENIZE_TIMEOUT_S` 60 | a count [by completion](#token-count-sources) reads the whole prompt; near 900,000 tokens expect the estimate |
-| `ANSWER_TIMEOUT_S` 300, no key | a prompt that fills the largest window must be read by the model in this time: about 3,100 tokens a second |
+| `ANSWER_TIMEOUT_S` 300, no key | a prompt that fills the largest window must be read by the model in this time: about 3,500 tokens a second |
 
-**What bounds a turn,** from outside to inside. Each limit must be below the one before it, and the agent, the mapper and validate refuse
-values that do not fit:
+**What bounds a turn,** from outside to inside. Each limit must be below the one before it. The mapper and validate refuse other values;
+the agent does not know the route and checks only the third against the second:
 
 1. The route: `ROUTE_TIMEOUT_S` (300). The proxy in front of Open WebUI cuts after 600 silent seconds, or after the route's time if that
    is longer; the Pipe after 300 silent seconds.
@@ -839,9 +838,12 @@ So more rounds need more budget. Set the keys in one deploy: `ROUTE_TIMEOUT_S`, 
 ## 8. Log and trace contract
 
 This section says what the logs may hold and which lines other programs read. Spans and metrics are in the
-[metric contract](metric-contract.md). A log line is one JSON object (`logs.py`), and one about a request has `request_id` and
-`action`. The feedback service and both MCP servers over HTTP (`python -m rosetta.mcp`, `python -m rosetta.mcp.knowledge`) log the same
-way. Over stdio an MCP server writes no log to stdout, which carries its frames. The first lines of a start are plain text.
+[metric contract](metric-contract.md).
+
+A log line is one JSON object (`logs.py`), and one about a request has `request_id` and `action`; the warning of an optional stage that
+failed has only a `message`. The first lines of a start are plain text. The feedback service logs the same way. The MCP servers over
+HTTP (`python -m rosetta.mcp`, `python -m rosetta.mcp.knowledge`) do so for warnings and errors; their own lines, such as
+`mcp tools/call name=…`, are plain text.
 
 **Never in a log or a span:** the text of a question, prompt, excerpt or answer, headers, secrets, messages of exceptions, and on spans
 names of documents. An error is logged by its class name, an unhandled one also with file, function and line of each frame, because the
@@ -853,8 +855,9 @@ message of an exception can hold a question, an address or text of another servi
 | Line (`action`) | What it has |
 |---|---|
 | `search` | kind of question, hits, times of the stages |
-| `answer`, `chat` | the same, with complexity, `finish_reason`, `verification_state`, tokens, `evidence` (excerpts in the prompt), and why citations were rejected (`cites_rejected_…`) |
-| `answer_alert` | an answer with hits did not end with `stop`, or its stream broke |
+| `answer`, `chat` | the same; with hits also complexity, `finish_reason`, `verification_state`, tokens, `evidence` (excerpts in the prompt), and why citations were rejected (`cites_rejected_…`) |
+| `search`, `answer`, `answer_stream`, `chat_retrieval`, `chat_answer`, `chat_stream` with `error` | the search or the answer of this request failed; `error` is the class of the exception |
+| `answer_alert` | an answer did not end properly; `alert` is `finish_reason_non_stop`, `stream_truncated` or `client_disconnect`. A chat stream has the first only as `finish_reason` in its `chat` line |
 | `turn_calls` | the [turn record](#turn-record) |
 | `settings_away_from_default` | once at the start: every setting that is not at its default. Numbers and closed words with their value, texts, addresses and secrets only by name |
 
@@ -863,11 +866,12 @@ A chat stream that failed after its beginning has status 200 in it: look at the 
 
 <a id="settings-digest"></a>
 **Settings digest.** 12 hex digits that name the configuration an answer came from: equal digests mean equal settings. It is in the start
-line, in every answer's log line and [feedback record](#answer-feedback), and on `/metrics` as `rag_settings_info`
+line, beside `digest_settings` (the changed settings that count for it), in every answer's log line and
+[feedback record](#answer-feedback), and on `/metrics` as `rag_settings_info`
 ([comparing two configurations](install_and_ops.md#compare-configurations)).
 
-- Every setting counts that can change a successful answer, also models, time limits and queues. Secrets, addresses, image limits, health
-  and feedback settings do not. `answer_settings.py` puts each setting into one of the two groups; a new one needs an entry there.
+- Every setting counts that can change a successful answer, also models, time limits and queues. Secrets, addresses, image limits, feedback
+  settings and most health settings do not. `answer_settings.py` puts each setting into one of the two groups; a new one needs an entry there.
 - Defaults count as well, so a release that changes one gives a new digest under the same settings file.
 - Each [served model](#served-models) has its own digest.
 - Beside it stands `corpus_build`, the build of the index, and with a models file `model_id`.
@@ -892,10 +896,10 @@ action `turn_calls` at its end, however it ended (`agent/turn_record.py`). It is
 | Field | Meaning |
 |---|---|
 | `at_ms`, `ms` | start of the call after the beginning of the turn, and its duration |
-| `outcome` | `ok`, `empty` (worked, found nothing), `refused` (by a rule), `unavailable`, `timeout`, `cancelled` (its budget or the turn ended), `error`, `fallback` (this attempt failed, the next entry is another), `unfinished` (still running at the end) |
+| `outcome` | `ok`, `empty` (worked, found nothing), `refused` (by a rule), `unavailable`, `timeout`, `cancelled` (its budget or the turn ended), `error`, `fallback` (failed, and the turn went on another way), `unfinished` (still running at the end) |
 | `kind` of a model call | `answer`, `tool_planning`, `research_planning`, `candidate_selection`, `image_read`, `state_of_play`, `chat_compact`, `prompt_count`, `other` |
 | `attempt`, `cap`, `effort`, `finish` | which HTTP request of the call this is; the `max_tokens` and the effort that were sent; why the model stopped |
-| `ttft_ms` | streams only: from the start of the call to the first text that a user sees, with all reasoning before it |
+| `ttft_ms` | streams only: from the start of the call to its first text outside the reasoning |
 | `prompt_tokens` and the other tokens | what the endpoint reported; missing when it reported nothing |
 | `tool` | `retrieval`, `manuals_search`, an optional stage (`identifier_lookups`, `neighbour_expansion`, `near_passages`, `document_front`, `read_whole`, `not_filed`, `script_places`) or a live tool by its name |
 | `step`, `items`, `new_items`, `chars`, `bytes`, `tokens`, `kept_chars` | step of tool research; hits, rows or names; those new to the turn; size; what the source read; tokens added; how much of a reading the prompt kept |
@@ -903,12 +907,20 @@ action `turn_calls` at its end, however it ended (`agent/turn_record.py`). It is
 | `legs` of a live read | `queue_ms` waiting for a slot, `session_ms` connection and logon, `source_ms` the source at work, `transfer_ms` its answer arriving, `pause_ms` before another try. Missing from an older gateway |
 | `tries`, `run_ms`, `scanned`, `events` | of Splunk: tries, its own run time, events scanned and matched |
 | `slot_ms` | wait for a slot of the agent before the read; not part of `ms` |
-| `word_search_only`, `rerank_failed`, `would_skip` | only when true. The last: the source had failed three times in a row, the last under 30 seconds ago. Nothing is skipped; the mark shows what such a rule would do |
+| `word_search_only`, `rerank_failed`, `would_skip` | only when true. The last: Splunk or GitLab could not be reached three times in a row, the last time under 30 seconds ago. Nothing is skipped; the mark shows what such a rule would do |
 | `totals` | `wall_ms` is `model_ms` + `tool_ms` + `unattributed_ms` (prompt building, checks, sending). Calls at the same time count once. Tokens leave out `prompt_count`. `outcome` is that of `rag.requests.total` |
-| `stop`, `refused`, `first_read` | of research: why the stage ended; reads refused before a call, as step and reason; with a site map, whether the first z/OS read brought something (`hit`, `miss`) |
+| `model_id`, `context_window` | the configured model, never the name that an endpoint reported, and its `LLM_MAX_MODEL_LEN`, to compare `prompt_tokens` with |
+| `stop`, `refused`, `first_read` | of research: why the stage ended; reads refused before a call, as step and reason, but only with several reads in a step, replanning or guidance on; with a site map, whether the first z/OS read brought something (`hit`, `miss`) |
 
-Each call is also a span, `model.call` or `tool.call`, with these values as `gen_ai.…` or `rag.call_…`; the totals are on the root span as
-`rag.turn_…`. The [evaluation](eval.md#tool-research-qualification) reports the split.
+Each call is also a span, `model.call` or `tool.call`. A dashboard finds there:
+
+- `rag.call_ms`, `rag.call_kind`, `gen_ai.tool.name`, `rag.call_outcome`, `rag.call_attempt`, `rag.call_effort`, `rag.call_step`,
+  `rag.call_items`, `rag.call_chars`, `rag.call_bytes`;
+- `gen_ai.request.model`, `gen_ai.request.max_tokens`, `gen_ai.request.stream`, `rag.context_window`,
+  `gen_ai.response.finish_reasons`, `gen_ai.response.time_to_first_chunk` (seconds);
+- `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.reasoning.output_tokens`.
+
+The totals are on the root span as `rag.turn_…`. The [evaluation](eval.md#tool-research-qualification) reports the split.
 
 *Rules.* The record holds only numbers, closed words and the configured model: no text, name of a data set, query, user or address. It never
 changes a turn: a fault in it is logged once as `turn_record_fault`.
@@ -935,10 +947,13 @@ This section is the contract of the read-only client for operators and scripts: 
 - *Former names:* `mainframe-rag-ops`, `MAINFRAME_RAG_URL` and `MAINFRAME_RAG_API_KEY` work in this release with a line on stderr, and
   not in the next ([ADR-0024](adr/0024-one-name-rosetta.md)).
 
-**Output.** `--format text` (default) or `json`: one object `{"ok", "command", "exit_code", "data"}`, after a failure with
-`"error": {"code", "message", "status", "server_code"}`. `data` has the fields of the route. Text output numbers PDF pages from 1 and marks a
-script "REVIEW REQUIRED, NOT VALIDATED". With `--stream` only the complete answer is printed, never a part of one. Use it when
-`finish_reason` matters, which a buffered answer does not have.
+**Output.** `--format text` (default) or `json`: one object `{"ok", "command", "exit_code", "data"}`. After a failure it has
+`"error": {"code", "message"}`, with `status` when the agent answered and `server_code` when its code is one of the older ones, and `data`
+when a report or an answer arrived. A wrong option prints its usage, not JSON.
+
+`data` holds a fixed part of the route's fields, without `models`, `units`, `supplied_evidence`, `evidence_omitted` and
+`message_omitted_chars`. Text output numbers PDF pages from 1 and marks a script "REVIEW REQUIRED, NOT VALIDATED". With `--stream` only the
+complete answer is printed, never a part of one. Use it when `finish_reason` matters, which a buffered answer does not have.
 
 | Exit | Meaning (`error.code`) |
 |---|---|
