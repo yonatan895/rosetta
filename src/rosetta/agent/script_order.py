@@ -120,7 +120,7 @@ _SOURCE: Final = r"(?:(?P<source>[^\s,:]+" + _BESIDE + r"{0,8}?)[ ,]+|(?=(?i:in|
 _REMADE_RE: Final = re.compile(
     r"(?:" + _TURN + _AGAIN + r" |" + _WRITE + r"(?=(?i:this|that|these|it|the same|my|our|the)\b))" + _SOURCE
     + r"(?:(?:(?i:(?:in|as|into) (?:an? )?|(?:to )?an? )" + _INNER + r"{0,3}?|(?i:to ))" + BEFORE + LANGUAGE + AFTER + r"(?: " + _NAMED_KIND + r"\b)?"
-    r"|(?:(?i:(?:as|into) (?:an? )?|(?:to )?(?:an?|two|three|some|several) )" + _INNER + r"{0,2}?|(?i:to ))" + _IS_KIND + r")"
+    r"|(?:(?i:(?:as|into) (?:an? )?|(?:to )?an? )" + _INNER + r"{0,2}?|(?i:to ))" + _IS_KIND + r")"
     r"(?= ?[:,(]| ?$| (?i:that|which|so|and|but|with|without|for|to|if|when|using|from|instead|again|this|please|pls)\b)")  # not "in a JCL library"
 # Turned into something else, whatever it is: "into a program", "as a small tool", "to some other C".
 _INTO_RE: Final = re.compile(
@@ -290,13 +290,13 @@ def ordered_thing(message: str, hebrew: bool = False) -> Ordered | None:
                  if (order := _ordered(sentence, number == 0, hebrew)) is not None), None)
 
 
-def _remade(sentence: str, hebrew: bool, into: bool = False) -> Existing | None:
+def _remade(sentence: str, hebrew: bool) -> Existing | None:
     sentence = sentence.rstrip(".!?; ")
     match = _REMADE_RE.match(sentence) or (_HE_REMADE_RE.match(sentence) if hebrew else None)
     if match is not None and match.lastgroup == "C" and _LETTER_AFTER_RE.search(
             _LETTER_BEFORE_RE.sub(" ", sentence[:match.start("C")])):
         return None
-    if match is None and into:
+    if match is None:
         match = _INTO_RE.match(sentence) or (_HE_INTO_RE.match(sentence) if hebrew else None)
     if match is None:
         return None
@@ -308,7 +308,7 @@ def remade(message: str, hebrew: bool = False) -> Existing | None:
     """The code that is to be written again and the language for it: "write this in REXX", "our exec as a C program".
     The language is "" where the words do not say it: "into a program"."""
     hebrew = hebrew and has_hebrew(message)
-    return next((found for sentence in _sentences(message, hebrew) if (found := _remade(sentence, hebrew, into=True)) is not None), None)
+    return next((found for sentence in _sentences(message, hebrew) if (found := _remade(sentence, hebrew)) is not None), None)
 
 
 def _part(sentence: str) -> Existing | None:

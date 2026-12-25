@@ -1649,7 +1649,7 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   procedure counts as JCL, an exec as REXX) and hold a word of negation or contrast anywhere ("no", "not", "without", "instead", "but",
   `לא`, `אל`, `בלי`, `במקום` and the like), the language is left open, also when the order is clear: "Write a C program without assembler
   macros". When they name one, it is left open only if such a word stands directly before it ("not in REXX"). So "I am not good at
-  REXX. Write an exec" is REXX, and "REXX is no option, write a script" is still read as REXX.
+  REXX. Write an exec" is REXX, and "REXX is no option. Write a script" is still read as REXX.
 - *Code turned into something else* ("Convert this job into a program") is in the language of the target, which is left open when the
   words do not say it, and never in that of the code.
 - *Code in the message* never replaces the language that the words order: "Write a REXX exec that submits this JCL" with a job

@@ -478,6 +478,8 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     (f"Convert this job to plain old C\n{_JOB}", ScriptRequest("new", None)),
     (f"תהפוך את הג'וב הזה לתוכנית\n{_JOB}", ScriptRequest("new", None)),
     (f"Change this job to call another library\n{_JOB}", ScriptRequest("change", "JCL")),
+    (f"Change this exec to submit jobs\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
+    ("אסור לנו להשתמש ב-C, כתוב באסמבלר שגרה שמחזירה את התאריך", None),
     # Two languages and a word of contrast leave it open; one is ruled out by such a word directly before it.
     ("Write a REXX exec that submits the job and does not wait", ScriptRequest("new", None)),
     (f"Change this job so that it no longer runs the exec\n{_JOB}", ScriptRequest("change", None)),
