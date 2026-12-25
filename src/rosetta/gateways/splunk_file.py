@@ -332,12 +332,6 @@ class MacroCall:
     args: tuple[str, ...] = ()
     in_terms: bool = True
 
-    @property
-    def stanza(self) -> str:
-        """The macro's definition name: Splunk names a macro with arguments
-        `name(<count>)`."""
-        return self.name if not self.args else f"{self.name}({len(self.args)})"
-
 
 def backtick_spans(text: str, mask: Sequence[bool], where: str) -> list[tuple[int, int]]:
     """The (start, end) of each backtick span outside strings. A backtick
