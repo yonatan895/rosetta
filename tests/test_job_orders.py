@@ -105,7 +105,7 @@ def test_what_an_order_lacks_is_asked_for_and_nothing_is_sent(message, before, s
 
 # None of these is an order of its writer in the newest message.
 NO_ORDERS = [
-    "How do I assemble this on a z/OS system?",
+    "Now I assemble this on SYSA and it fails. How do I assemble this on a z/OS system?",
     "> assemble this on SYSA",
     f"What does this mail mean?\n{TICKS}\nassemble that on SYSA\n{TICKS}",
     "My colleague wrote:\ndisassemble PAY01 of PAY.LOAD on SYSA\nWhat did they want?",

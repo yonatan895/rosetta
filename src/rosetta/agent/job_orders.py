@@ -50,7 +50,7 @@ _ORDERS: Final = tuple((action, re.compile(form)) for action, forms in _FORMS.it
 _BEFORE: Final = re.compile(r"(?:PLEASE,? |(?:CAN|COULD) YOU (?:PLEASE )?|SHOW (?:ME )?|GIVE ME |GET (?:ME )?|THE )*")
 _AFTER: Final = re.compile(r"(?:,? PLEASE)?[ .!?]*\Z")
 _NEARLY: Final = re.compile(  # also behind a greeting
-    r"(?:(?:HI|HELLO|HEY|DEAR|GOOD (?:MORNING|AFTERNOON|EVENING)|THANKS|OK|NOW|שלום|היי)\b(?: \w+){0,2}[,.!:]? )?"
+    r"(?:(?:HI|HELLO|HEY|DEAR|GOOD (?:MORNING|AFTERNOON|EVENING)|THANKS|OK|NOW|שלום|היי)\b(?: (?!(?:I|WE)\b)\w+){0,2}[,.!:]? )?"
     rf"{_BEFORE.pattern}(?:RE-?)?(?:DIS)?ASSEMBLE\b")
 # What stands before a fence on its line: blanks, and the marks of the list items that hold it.
 _ITEM: Final = re.compile(r" *(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})*")

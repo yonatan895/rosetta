@@ -1463,9 +1463,9 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   takes the `W`-prefix only inside a wait-state section, so both sides agree.
 - <a id="step-names"></a>**Read so on the question side only** (`rules_version` stays; proposed 2026-12-24). The name of a job
   step, often `S010`, is no completion code anywhere in the message (`//S010 EXEC`, `COND=(4,LT,S010)`, `IEF450I job S010 -`,
-  `step S010`), except straight after an abend phrase (`abend S013`). With none of these signs it still reads as code `010`.
-  A data set name of three or more qualifiers holds no code, message id or member (`SYS1.HASP100.LOAD`). The codes of a
-  dump are read (`SYSTEM COMPLETION CODE=0C4`, `COMPLETION CODE - SYSTEM=0C4 USER=0000`); `000` and `U0000` are not.
+  `step S010`), except straight after an abend phrase (`abend S013`); without such a sign it reads as code `010`. A data set
+  name of three or more qualifiers holds no code, message id or member (`SYS1.HASP100.LOAD`). A dump's codes are read
+  (`SYSTEM COMPLETION CODE=0C4`, `COMPLETION CODE - SYSTEM=0C4 USER=0000`), `000` and `U0000` are not.
 - **Front/back-matter titles** `SKIP_ALWAYS_RE`: notices, trademarks,
   reader comments, bibliography, copyright, index — the whole title, alone or
   after an appendix or chapter number ("Appendix A. Notices"). A longer title
