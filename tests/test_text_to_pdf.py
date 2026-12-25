@@ -194,8 +194,8 @@ def test_long_member_splits_within_budget_and_tiny_member_stays_whole(library):
 def test_output_is_byte_deterministic(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
-    a = convert_library(tmp_path / "a", standard_members())
-    b = convert_library(tmp_path / "b", standard_members())
+    a = convert_library(tmp_path / "a", {"ZZA": macro("ZZA"), "ZZJOB1": JOB})
+    b = convert_library(tmp_path / "b", {"ZZA": macro("ZZA"), "ZZJOB1": JOB})
     assert a.sha256 == b.sha256 == hashlib.sha256(a.path.read_bytes()).hexdigest()
     assert a.path.read_bytes() == b.path.read_bytes()
 

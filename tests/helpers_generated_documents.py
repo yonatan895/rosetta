@@ -191,8 +191,18 @@ def _text_chunks(path: Path) -> tuple[ParsedDoc, list[Chunk]]:
     return text.parsed, make_chunks(text.parsed, list(text.page_texts), None)
 
 
+_BUILT: dict[str, tuple[ParsedDoc, list[Chunk]]] = {}
+
+
 def generated_documents(directory: Path) -> dict[str, tuple[ParsedDoc, list[Chunk]]]:
-    """Each generated document by kind, as ingest parses and chunks it."""
+    """Each generated document by kind, as ingest parses and chunks it. Built once per process, in
+    the first caller's directory: read only, and the files may be gone."""
+    if not _BUILT:
+        _BUILT.update(_build(directory))
+    return _BUILT
+
+
+def _build(directory: Path) -> dict[str, tuple[ParsedDoc, list[Chunk]]]:
     library = member_library(directory / "library")
     markdown = directory / "text" / f"{HEBREW_STEM}.md"
     markdown.parent.mkdir(parents=True)

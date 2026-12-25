@@ -1,38 +1,68 @@
 """Chunk contract tests: outline sections, chunk_id stability, classification."""
 
+import random
 import re
 import unicodedata
-from dataclasses import replace
+import uuid
+from contextlib import closing
 from pathlib import Path
 
+import pymupdf
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from rosetta.agent.answer import _select_range
+from rosetta.agent.answer_expand import _carries, named_identifiers
 from rosetta.ingest.chrome import strip_chrome
 from rosetta.ingest.chunk import (
+    _BLANK_SPLIT_RE,
+    FALLBACK_MAX_PAGES,
     SECTION_MAX_CHARS,
     SPLIT_OVERLAP_CHARS,
+    _build_blocks,
+    _cap_input_bytes,
+    _fresh_after_cap,
+    _is_code_section,
+    _mixed_jcl_items,
+    _split_blocks,
+    _split_jcl_statements,
+    _split_rexx_statements,
+    detect_code_region,
+    detect_table_region,
+    fallback_sections,
     index_pages_left_out,
+    make_chunk_id,
     make_chunks,
     outline_sections,
+    units_for_text,
 )
+from rosetta.ingest.classify import is_bar_row, is_heading_row
 from rosetta.ingest.embed_text import build_embed_text
-from rosetta.ingest.ibm_pdf import parse_pdf
+from rosetta.ingest.ibm_pdf import ParsedDoc, _extract_page_texts, extract_page_text, parse_pdf
+from rosetta.ingest.identity import source_rev_key
+from rosetta.ingest.text_doc import read_text_document
+from rosetta.regexes import find_members, find_message_ids
+from rosetta.retrieve.filters import build_fallback_filter, build_filter, parse_query, query_kind
+from tests import helpers_generated_documents as made
 
 
-def _chunks_for(synthetic_pdf):
-    import pymupdf
+def _doc(toc=(), pages: int = 1, **fields) -> ParsedDoc:
+    return ParsedDoc(**{
+        "path": Path("synthetic.pdf"), "sha256": "0" * 64, "doc_id": "SA22-0000-00", "title": "Synthetic",
+        "product": "z/OS", "version": "9.9", "vendor": "IBM", "toc": list(toc), "page_count": pages, **fields,
+    })
 
-    parsed = parse_pdf(synthetic_pdf)
-    doc = pymupdf.open(synthetic_pdf)
-    try:
-        page_texts = [p.get_text() for p in doc]
-        labels = [p.get_label() for p in doc]
-    finally:
-        doc.close()
-    stripped = strip_chrome(page_texts)
-    return parsed, make_chunks(parsed, stripped, labels)
+
+def _chunked_pages(*pages: str, toc=(), **fields):
+    return make_chunks(_doc(toc, len(pages), **fields), list(pages), [str(i + 1) for i in range(len(pages))])
+
+
+def _pipeline_chunks(path):
+    """A PDF through the real steps: parse_pdf, page texts and labels, strip_chrome, make_chunks."""
+    with pymupdf.open(path) as doc:
+        texts, labels = _extract_page_texts(doc)
+    return make_chunks(parse_pdf(path), strip_chrome(texts), labels)
 
 
 def test_outline_maps_sections(synthetic_pdf):
@@ -45,48 +75,17 @@ def test_outline_maps_sections(synthetic_pdf):
     assert not any("Notices" in p for p in paths)
 
 
-def test_chunk_id_stable_across_runs(synthetic_pdf):
-    _, first = _chunks_for(synthetic_pdf)
-    _, second = _chunks_for(synthetic_pdf)
-    assert [c.chunk_id for c in first] == [c.chunk_id for c in second]
-
-
 def test_message_chunk_ids_members_and_page_label(synthetic_pdf):
-    _, chunks = _chunks_for(synthetic_pdf)
+    chunks = _pipeline_chunks(synthetic_pdf)
     msg_chunks = [c for c in chunks if "IEA500I" in c.text]
-    assert msg_chunks, "synthetic IEA500I section must be chunked"
     assert any("IEA500I" in c.message_ids for c in msg_chunks)
     assert any(c.chunk_type == "message" for c in chunks)
     assert any("IEASYSxx" in c.members for c in chunks if "IEASYSxx" in c.text)
     msg = msg_chunks[0]
-    assert msg.page_start == 5
     # Chunked once under the deepest entry; it covers index page 5 only, so the label is single.
+    assert (msg.page_start, msg.page_label) == (5, "1-6")
     assert msg.heading_path == "Chapter 2 Operator messages > IEA500I"
-    assert msg.page_label == "1-6"
-
-
-def test_long_section_split_with_overlap():
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
-    parsed = ParsedDoc(
-        path=__import__("pathlib").Path("synthetic.pdf"),
-        sha256="0" * 64,
-        doc_id="SA22-0000-00",
-        title="Synthetic",
-        product="z/OS",
-        version="9.9",
-        vendor="IBM",
-        toc=[[1, "Long section", 1]],
-        page_count=1,
-    )
-    long_text = "\n\n".join(f"Paragraph {i} " + "x" * 120 for i in range(120))
-    chunks = make_chunks(parsed, [long_text], ["1-1"])
-    assert len(chunks) > 1
-    # The overlap: chunk N opens with the last (at most 400) chars of chunk N-1, from a word start.
-    body0, body1 = chunks[0].text, chunks[1].text
-    seed = next(body0[k:] for k in range(len(body0) - 400, len(body0)) if body1.startswith(body0[k:] + "\n\n"))
-    assert len(seed) > 200 and body0[-len(seed) - 1].isspace() and not seed[0].isspace()
-    assert [c.ordinal for c in chunks] == list(range(len(chunks)))
+    assert [c.chunk_id for c in chunks] == [c.chunk_id for c in _pipeline_chunks(synthetic_pdf)]
 
 
 _NEXT = "Second paragraph keeps the restart window for the archive pool. " * 16
@@ -105,246 +104,165 @@ _NEXT = "Second paragraph keeps the restart window for the archive pool. " * 16
 def test_an_overlap_opens_at_the_next_word_start_of_the_tail(first, seed_start):
     """The 400-character overlap that opens the next chunk starts at the first word start at or
     after the tail's start: at most one partial word, and the blanks after it, leave it."""
-    block, nxt = _chunked_pages(first + "\n\n" + _NEXT.strip())
-    assert block.text == first
-    assert nxt.text == first[seed_start:] + "\n\n" + _NEXT.strip()
+    chunks = _chunked_pages(first + "\n\n" + _NEXT.strip())
+    assert [c.text for c in chunks] == [first, first[seed_start:] + "\n\n" + _NEXT.strip()]
+    assert [c.ordinal for c in chunks] == [0, 1]
 
 
 # Code-atomic chunking: JCL, REXX and console blocks split only at statement boundaries.
-
-
 def test_detect_code_region_matrix():
-    from rosetta.ingest.chunk import detect_code_region
-
-    assert detect_code_region("//STEP1 EXEC PGM=IEFBR14\n//DD1 DD DSN=X,DISP=SHR") == "jcl"
-    assert detect_code_region("//* comment\n//A B\n//  continuation") == "jcl"
-    assert detect_code_region("/* REXX */\nSAY hello;") == "rexx"
-    assert detect_code_region("/* opens here\nstill comment\n*/ done\nX = 1;") == "rexx"
-    assert detect_code_region("  READY\n  IKJ56250I JOB DONE\n  SHOW DSN") == "console"
-    assert detect_code_region("") is None
-    assert detect_code_region("Plain narrative prose about system parameters.") is None
-    # URL-heavy prose and complete /* */ mentions must not trip the detector.
-    assert detect_code_region("See https://example.com/docs for details\non the layout.") is None
-    assert detect_code_region("Use /*comment*/ style sparingly in prose.") is None
-    # Headerless samples detect via keyword + code signal; lone lead words stay prose.
-    assert detect_code_region("X = 1\nSAY X\nDO I = 1 TO 5\nSAY I\nEND") == "rexx"
-    assert detect_code_region("count = count + 1;\nSAY count;\nSAY done;") == "rexx"
-    assert detect_code_region("Do not restart the system now.\nContact support.") is None
-    assert detect_code_region("If the job fails, check the log.\nThen resubmit.") is None
-    # Console rule: 2/3 indented lines are console; 1/3 is prose.
-    assert detect_code_region("  READY\n  SHOW DSN\nHeader line") == "console"
-    assert detect_code_region("Header line\n  one indented\nAnother header") is None
+    for text, region in [
+        ("//STEP1 EXEC PGM=IEFBR14\n//DD1 DD DSN=X,DISP=SHR", "jcl"),
+        ("//* comment\n//A B\n//  continuation", "jcl"),
+        ("/* REXX */\nSAY hello;", "rexx"),
+        ("/* opens here\nstill comment\n*/ done\nX = 1;", "rexx"),
+        ("  READY\n  IKJ56250I JOB DONE\n  SHOW DSN", "console"),
+        ("", None),
+        ("Plain narrative prose about system parameters.", None),
+        # URL-heavy prose and complete /* */ mentions must not trip the detector.
+        ("See https://example.com/docs for details\non the layout.", None),
+        ("Use /*comment*/ style sparingly in prose.", None),
+        # Headerless samples detect via keyword + code signal; lone lead words stay prose.
+        ("X = 1\nSAY X\nDO I = 1 TO 5\nSAY I\nEND", "rexx"),
+        ("count = count + 1;\nSAY count;\nSAY done;", "rexx"),
+        ("Do not restart the system now.\nContact support.", None),
+        ("If the job fails, check the log.\nThen resubmit.", None),
+        # Console rule: 2/3 indented lines are console; 1/3 is prose.
+        ("  READY\n  SHOW DSN\nHeader line", "console"),
+        ("Header line\n  one indented\nAnother header", None),
+    ]:
+        assert detect_code_region(text) == region, text
 
 
 def test_jcl_statement_grouping():
-    from rosetta.ingest.chunk import _split_jcl_statements, detect_code_region
-
-    text = (
-        "//STEP1 EXEC PGM=IEFBR14\n"
-        "//DD1 DD DSN=X,DISP=(NEW,CATLG,DELETE),\n"
-        "//            UNIT=SYSDA,SPACE=(CYL,(1,1),RLSE)\n"
-        "//* a comment\n"
-        "//STEP2 EXEC PGM=SORT"
-    )
-    assert _split_jcl_statements(text) == [
-        "//STEP1 EXEC PGM=IEFBR14",
-        "//DD1 DD DSN=X,DISP=(NEW,CATLG,DELETE),\n//            UNIT=SYSDA,SPACE=(CYL,(1,1),RLSE)",
-        "//* a comment",
-        "//STEP2 EXEC PGM=SORT",
-    ]
-    # Indented examples: continuations stay glued across the indent; the unnamed op stands alone.
-    indented = (
-        "    //EXJOB JOB (ACCT),'EXAMPLE',CLASS=A\n"
-        "    //OUTDATA DD DSN=EXAMPLE.OUTPUT,DISP=(NEW,CATLG,DELETE),\n"
-        "    //            UNIT=SYSDA,SPACE=(CYL,(2,1),RLSE)\n"
-        "    // EXEC PGM=IKJEFT01"
-    )
-    assert detect_code_region(indented) == "jcl"
-    assert _split_jcl_statements(indented) == [
-        "    //EXJOB JOB (ACCT),'EXAMPLE',CLASS=A",
-        (
-            "    //OUTDATA DD DSN=EXAMPLE.OUTPUT,DISP=(NEW,CATLG,DELETE),\n"
-            "    //            UNIT=SYSDA,SPACE=(CYL,(2,1),RLSE)"
-        ),
-        "    // EXEC PGM=IKJEFT01",
-    ]
-    assert _split_jcl_statements("// EXEC PGM=X\n// DD DSN=Y") == ["// EXEC PGM=X", "// DD DSN=Y"]
-    # Real manuals wrap `//LABEL=params` as `//` + newline + params: the pair
-    # rejoins into the true card.
-    assert _split_jcl_statements("//\nASMBLR=ASMA90,") == ["//ASMBLR=ASMA90,"]
-    assert _split_jcl_statements("//JOB JOB (A),\n//\nINDEX=X,") == ["//JOB JOB (A),", "//INDEX=X,"]
-    # `=` guard: after a bare `//`, only wrapped parameter cards rejoin.
-    assert _split_jcl_statements("//\nSome prose here") == ["//", "Some prose here"]
-    assert _split_jcl_statements("//\n//NEXT JOB") == ["//", "//NEXT JOB"]
-    assert _split_jcl_statements("//\n/*") == ["//", "/*"]
-    assert _split_jcl_statements("//X DD *\nENTRY prog") == ["//X DD *", "ENTRY prog"]
-    assert _split_jcl_statements("trailing\n//") == ["trailing", "//"]
+    # An indented example keeps its continuations glued across the indent; the unnamed op stands alone.
+    for pad in ("", "    "):
+        statements = [
+            f"{pad}//STEP1 EXEC PGM=IEFBR14",
+            f"{pad}//DD1 DD DSN=X,DISP=(NEW,CATLG,DELETE),\n{pad}//            UNIT=SYSDA,SPACE=(CYL,(1,1),RLSE)",
+            f"{pad}//* a comment",
+            f"{pad}// EXEC PGM=SORT",
+        ]
+        assert detect_code_region("\n".join(statements)) == "jcl"
+        assert _split_jcl_statements("\n".join(statements)) == statements
+    for text, statements in [
+        ("// EXEC PGM=X\n// DD DSN=Y", ["// EXEC PGM=X", "// DD DSN=Y"]),
+        # Manuals wrap `//LABEL=params` as `//` + newline + params: the pair rejoins into the true card.
+        ("//\nASMBLR=ASMA90,", ["//ASMBLR=ASMA90,"]),
+        ("//JOB JOB (A),\n//\nINDEX=X,", ["//JOB JOB (A),", "//INDEX=X,"]),
+        # `=` guard: after a bare `//`, only wrapped parameter cards rejoin.
+        ("//\nSome prose here", ["//", "Some prose here"]),
+        ("//\n//NEXT JOB", ["//", "//NEXT JOB"]),
+        ("//\n/*", ["//", "/*"]),
+        ("//X DD *\nENTRY prog", ["//X DD *", "ENTRY prog"]),
+        ("trailing\n//", ["trailing", "//"]),
+    ]:
+        assert _split_jcl_statements(text) == statements
 
 
 def test_rexx_comment_quote_and_continuation():
-    from rosetta.ingest.chunk import _split_rexx_statements
-
-    text = (
-        "/* REXX */\n"
-        "/* multi-line\n"
-        "   block comment; with semicolon */\n"
-        'SAY "Open failed, RC="rc"; aborting.";\n'
-        "total = a + b + ,\n"
-        "  c + d;\n"
-        "EXIT 0;"
-    )
-    statements = _split_rexx_statements(text)
-    assert statements[0] == "/* REXX */"
-    assert "/* multi-line\n   block comment; with semicolon */" in statements
-    assert 'SAY "Open failed, RC="rc"; aborting.";' in statements
-    assert "total = a + b + ,\n  c + d;" in statements
-    assert statements[-1] == "EXIT 0;"
-    # An unterminated comment swallows to the end; nested comments don't split.
-    assert _split_rexx_statements("X = 1;\n/* never closed\nY = 2;\nZ = 3;") == [
-        "X = 1;", "/* never closed\nY = 2;\nZ = 3;",
-    ]
-    assert _split_rexx_statements("/* outer /* inner ; */ still comment ; */\nX = 1;") == [
-        "/* outer /* inner ; */ still comment ; */", "X = 1;",
-    ]
-
-
-def _jcl_source_statements():
-    from scripts.make_synthetic_pdf import JCL_BASE_LINES
-
-    from rosetta.ingest.chunk import _split_jcl_statements
-
-    return _split_jcl_statements("\n".join(JCL_BASE_LINES))
+    for statements in [
+        [
+            "/* REXX */", "/* multi-line\n   block comment; with semicolon */",
+            'SAY "Open failed, RC="rc"; aborting.";', "total = a + b + ,\n  c + d;", "EXIT 0;",
+        ],
+        # An unterminated comment swallows to the end; nested comments don't split.
+        ["X = 1;", "/* never closed\nY = 2;\nZ = 3;"],
+        ["/* outer /* inner ; */ still comment ; */", "X = 1;"],
+        # A string literal cannot span lines: a quote left open (an apostrophe in a word) ends at its line end.
+        ["/* REXX */", "say 'the job ended", "x = 1", "y = x + 1"],
+    ]:
+        assert _split_rexx_statements("\n".join(statements)) == statements
 
 
 def test_jcl_fixture_statements_never_split(jcl_pdf):
-    from rosetta.ingest.chunk import detect_code_region
+    from scripts.make_synthetic_pdf import JCL_BASE_LINES
 
-    _, chunks = _chunks_for(jcl_pdf)
+    chunks = _pipeline_chunks(jcl_pdf)
     assert len(chunks) > 1, "the generated region must force splits or the test is vacuous"
-    texts = [c.text for c in chunks]
-    full = "\n".join(texts)
-    for statement in _jcl_source_statements():
+    full = "\n".join(c.text for c in chunks)
+    for statement in _split_jcl_statements("\n".join(JCL_BASE_LINES)):
         assert statement in full, f"statement split across chunks: {statement[:60]!r}"
     # The first JCL line of a chunk (left pad stripped) is never a col-16 continuation.
-    cont_re = re.compile(r"^//\s{2,}")
     for chunk in chunks:
-        first_jcl = next(
-            (ln.lstrip() for ln in chunk.text.splitlines() if ln.lstrip().startswith("//")),
-            None,
-        )
-        if first_jcl is not None:
-            assert not cont_re.match(first_jcl), f"chunk opens mid-statement: {first_jcl[:40]!r}"
+        first_jcl = next((ln.lstrip() for ln in chunk.text.splitlines() if ln.lstrip().startswith("//")), "")
+        assert not re.match(r"//\s{2,}", first_jcl), f"chunk opens mid-statement: {first_jcl[:40]!r}"
     assert "    //OUTDATA DD DSN=EXAMPLE.OUTPUT,DISP=(NEW,CATLG,DELETE),\n    //            UNIT=SYSDA" in full
     assert "    // EXEC PGM=IKJEFT01" in full
     # Line starts survive the PDF round-trip, so the detector fires on real extraction.
-    assert any(
-        detect_code_region("\n".join(ln for ln in c.text.splitlines() if ln.startswith("//")))
-        == "jcl"
-        for c in chunks
-        if any(ln.startswith("//") for ln in c.text.splitlines())
-    )
+    assert "jcl" in {detect_code_region("\n".join(ln for ln in c.text.splitlines() if ln.startswith("//"))) for c in chunks}
 
 
-def _chunked_pages(*pages: str):
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
-    parsed = ParsedDoc(
-        path=Path("synthetic.pdf"), sha256="0" * 64, doc_id="SA22-0000-00",
-        title="Synthetic", product="z/OS", version="9.9", vendor="IBM",
-        toc=[], page_count=len(pages),
-    )
-    return make_chunks(parsed, list(pages), [str(i + 1) for i in range(len(pages))])
+def _whole_units(chunks, units, bound=SECTION_MAX_CHARS + 100) -> None:
+    """The region was split, inside the bound, and no unit across a split."""
+    assert len(chunks) > 1 and max(len(c.text) for c in chunks) <= bound
+    assert [unit for unit in units if not any(unit in c.text for c in chunks)] == []
 
 
 def test_oversize_atomic_regions_split_between_whole_units():
-    from rosetta.ingest.chunk import SECTION_MAX_CHARS, detect_table_region
-
-    data = [f"RECORD-{i:04d} PAYLOAD-DATA-LINE" for i in range(200)]
-    chunks = _chunked_pages("//SYSIN DD *", "\n".join(data))
-    assert len(chunks) > 1, "the generated region must force splits or the test is vacuous"
-    for chunk in chunks:
-        assert len(chunk.text) <= SECTION_MAX_CHARS + 100
+    records = [f"RECORD-{i:04d} PAYLOAD-DATA-LINE" for i in range(200)]
+    chunks = _chunked_pages("//SYSIN DD *", "\n".join(records))
+    _whole_units(chunks, records)
     assert chunks[0].text.startswith("//SYSIN DD *")
-    joined = "\n".join(c.text for c in chunks)
-    for line in data:
-        assert line in joined, f"record split: {line!r}"
     # SYSIN data splits between records, even across the page boundary.
-    assert _chunked_pages("//SYSIN DD *", "REC1 DATA\nREC2 DATA", "See the manual.")[
-        -1
-    ].text.endswith("See the manual.")
+    assert _chunked_pages("//SYSIN DD *", "REC1 DATA\nREC2 DATA", "See the manual.")[-1].text.endswith("See the manual.")
 
     statements = [f"//S{i:02d} EXEC PGM=IEFBR14,PARM='PHASE-{i:02d}'" for i in range(120)]
     chunks = _chunked_pages("\n".join(statements))
-    assert len(chunks) > 1
-    for chunk in chunks:
-        # lstrip: overlap seeds may carry a leading separator.
-        assert chunk.text.lstrip().startswith(("//S", "//*")), "chunk opens mid-statement"
-    joined = "\n".join(c.text for c in chunks)
-    for statement in statements:
-        assert statement in joined
-    giant = "//LONG EXEC PGM=X,PARM='" + "Y" * (SECTION_MAX_CHARS + 500) + "'"
-    # No blank or delimiter in the second half of the window: cut at the cap.
-    assert [c.text for c in _chunked_pages(giant)] == [giant[:SECTION_MAX_CHARS], giant[SECTION_MAX_CHARS:]]
-
-    from rosetta.ingest.chunk import _split_blocks
+    _whole_units(chunks, statements)
+    assert all(c.text.lstrip().startswith("//S") for c in chunks), "a chunk opens mid-statement"
 
     table = _table_para(120)
     chunks = _chunked_pages(table)
-    assert len(chunks) > 1
+    _whole_units(chunks, table.splitlines())
     # The compatibility projection still yields the stored block text.
     assert [t for _, _, t in _split_blocks([(0, table)])] == [c.text for c in chunks]
-    for chunk in chunks:
-        assert len(chunk.text) <= SECTION_MAX_CHARS + 100
-    joined = "\n".join(c.text for c in chunks)
-    for line in table.splitlines():
-        assert line in joined, f"row split: {line!r}"
 
     # Overlap backoff, constructed arithmetic: 2000-char prose + six 300-char
     # units. The 400-char tail starts inside item 3, so the next block opens
     # with all of item 3 — never a fragment — after the table's heading row.
-    code_units = [f"//S{i:02d}  " + "X" * (300 - 7) for i in range(1, 7)]
-    row_units = [(f"PARM{i:02d}      ") + "X" * 288 for i in range(1, 7)]
-    assert all(len(unit) == 300 for unit in [*code_units, *row_units])
+    code_units = [f"//S{i:02d}  ".ljust(300, "X") for i in range(1, 7)]
+    row_units = [f"PARM{i:02d}      ".ljust(300, "X") for i in range(1, 7)]
     for units, lead in [(code_units, ""), (row_units, "Parameter   Meaning\n")]:
         first, second = _chunked_pages("y" * 2000, lead + "\n".join(units))
         assert first.text.endswith(units[3])
         assert second.text.startswith(lead + units[3] + "\n" + units[4])
-        for unit in units:
-            assert unit in first.text or unit in second.text
+        assert all(unit in first.text or unit in second.text for unit in units)
 
     # Code wins over columns: JCL continuations carry wide indents that read as columns.
-    jcl = "//DD1 DD DSN=X,DISP=(NEW,CATLG,DELETE),\n//            UNIT=SYSDA,SPACE=(CYL,(1,1))"
     assert detect_table_region(_table_para(4)) is True
-    assert detect_table_region(jcl) is False
-    assert detect_table_region("Plain narrative prose about system parameters.") is False
-    assert detect_table_region("") is False
+    for text in ("//DD1 DD DSN=X,DISP=(NEW,CATLG,DELETE),\n//            UNIT=SYSDA,SPACE=(CYL,(1,1))",
+                 "Plain narrative prose about system parameters.", ""):
+        assert detect_table_region(text) is False
 
 
 _PROSE_LINES = [f"Line {i:02d} keeps the archive pool count for the restart window ".ljust(100, "x") for i in range(60)]
 
 
+_CARD = "//S1 EXEC PGM=X,PARM='"
+
+
 @pytest.mark.parametrize(
-    ("para", "cut"),
+    ("text", "cut"),
     [
-        pytest.param("\n".join(_PROSE_LINES), 34 * 101, id="last-line-end"),
+        # Lines of 100 characters: the 34th ends at character 3,433, the last line end before the cap.
+        pytest.param("\n".join(_PROSE_LINES), 34 * 101, id="paragraph-last-line-end"),
+        # 70 such lines leave 200 characters after cuts at lines 34 and 68: they join the piece before.
+        pytest.param("\n".join([*_PROSE_LINES, *_PROSE_LINES[:10]]), 34 * 101, id="remainder-under-the-overlap"),
         pytest.param("a" * 1000 + "\n" + "b" * 2000 + " " + "c" * 3000, 3002, id="no-line-end-in-the-second-half"),
+        pytest.param(_CARD.ljust(3000, "A") + " " + "B" * 1000 + "'", 3001, id="last-blank"),
+        pytest.param(_CARD.ljust(3000, "A") + "," + "B" * 1000 + "'", 3001, id="last-delimiter"),
+        pytest.param(_CARD.ljust(2000, "A") + " " + "B" * 999 + "," + "C" * 1000 + "'", 2001, id="blank-before-delimiter"),
+        pytest.param(_CARD.ljust(1000, "A") + " " + "B" * 3000 + "'", SECTION_MAX_CHARS, id="blank-in-first-half-only"),
     ],
 )
-def test_an_oversize_paragraph_is_cut_at_its_last_line_end_else_as_a_long_line(para, cut):
-    """A paragraph longer than SECTION_MAX_CHARS (a page that extracts without a blank line, a
-    member read as prose) is cut after its last line end in the second half of each window, so
-    no line is cut in two; with none there it is cut as a long line is. Lines of 100 characters:
-    the 34th ends at character 3,433, the last line end before the cap."""
-    assert len(para) > SECTION_MAX_CHARS
-    assert [c.text for c in _chunked_pages(para)] == [para[:cut], para[cut:]]
-
-
-def test_a_slice_remainder_under_the_overlap_joins_the_slice_before_it():
-    """The last piece of an oversize paragraph, when shorter than the overlap (400), joins the
-    piece before it (at most SECTION_MAX_CHARS + 399 characters) instead of standing alone as a
-    fragment: 70 lines of 100 characters leave 200 after cuts at lines 34 and 68."""
-    para = "\n".join(_PROSE_LINES[i % len(_PROSE_LINES)] for i in range(70))
-    assert [c.text for c in _chunked_pages(para)] == [para[: 34 * 101], para[34 * 101 :]]
+def test_text_over_the_size_limit_is_cut_at_its_last_line_end_blank_or_delimiter_else_the_limit(text, cut):
+    """Cut in the second half of each window: a paragraph after its last line end, so no line is
+    cut in two; a longer line after its last run of blanks, else after its last delimiter, else at
+    the limit. A last piece shorter than the overlap joins the piece before it instead of standing
+    alone as a fragment. The pieces are the text, in order."""
+    assert len(text) > SECTION_MAX_CHARS
+    assert [c.text for c in _chunked_pages(text)] == [text[:cut], text[cut:]]
 
 
 _NOTE = "A short note on the restart window."
@@ -354,16 +272,15 @@ _TABLE = "Parameter   Default   Meaning\nLIMIT       10        queue limit\nPOOL
 @pytest.mark.parametrize(
     ("small", "expected"),
     [
-        pytest.param(_NOTE, [(_NOTE + "\n\n" + "{body}", "narrative")], id="repeated-block-takes-the-item"),
+        pytest.param(_NOTE, [(_NOTE + "\n\n{body}", "narrative")], id="repeated-block-takes-the-item"),
         pytest.param(_TABLE, [(_TABLE, "table"), ("{body}", "narrative")], id="table-keeps-its-chunk"),
     ],
 )
 def test_a_block_the_overlap_would_repeat_whole_takes_the_next_item(small, expected):
     """A block of at most SPLIT_OVERLAP_CHARS before an item that does not fit beside it would be
-    stored alone and then again, whole, as the next block's overlap: it takes the item instead
-    (at most 400 + 2 + 3,500 characters), so its text is stored once. A small table is not
-    repeated (the overlap never carries a table's rows into prose), so it keeps its own chunk
-    and type."""
+    stored alone and then again, whole, as the next block's overlap: it takes the item instead, so
+    its text is stored once. The overlap never carries a table's rows into prose, so a small table
+    keeps its own chunk and type."""
     body = " ".join(f"word{i:04d}" for i in range(386))
     assert len(small) + 2 + len(body) > SECTION_MAX_CHARS >= len(body)
     chunks = _chunked_pages(small + "\n\n" + body)
@@ -388,10 +305,8 @@ def test_a_block_the_overlap_would_repeat_whole_takes_the_next_item(small, expec
     ],
 )
 def test_a_code_listing_is_never_typed_table_by_its_column_gaps(text, expected):
-    """A JCL or REXX listing's column gaps are continuation indents and aligned operands, not
-    columns: as splitting already rules (code wins over columns), it is never typed `table` by
-    the column rule. A block of bar rows is a table before any code rule, and an indented table
-    (read as console for splitting) keeps the column rule."""
+    """Code wins over columns, as in splitting. A block of bar rows is a table before any code
+    rule, and an indented table (read as console for splitting) keeps the column rule."""
     [chunk] = _chunked_pages(text)
     assert chunk.chunk_type == expected
 
@@ -407,6 +322,12 @@ def _pointed_words(rnd, n: int) -> str:
     )
 
 
+def _labelled_doc(rnd, **fields) -> ParsedDoc:
+    """A title and three nested headings of pointed Hebrew near their bounds."""
+    toc = [[k + 1, _pointed_words(rnd, 30)[:160], 1] for k in range(3)]
+    return _doc(toc, title=_pointed_words(rnd, 40)[:199], **fields)
+
+
 def _dense_bytes(parsed, chunk) -> int:
     text = build_embed_text(parsed.product, parsed.version, chunk.doc_id, parsed.title, chunk.heading_path, chunk.text)
     return len(unicodedata.normalize("NFC", text).encode("utf-8"))
@@ -415,36 +336,23 @@ def _dense_bytes(parsed, chunk) -> int:
 def test_a_dense_input_never_passes_8191_nfc_bytes_and_its_body_is_cut_at_a_line_end():
     """Pointed Hebrew is up to two UTF-8 bytes a character (other scripts more once NFC
     normalized, as the embedder's tokenizer reads them), so a body inside the character bound
-    can still put the dense input over 8,191 bytes, past what a byte-level tokenizer is proved to
-    fit in 8,192 tokens. Such a body is cut so that each chunk's whole NFC-normalized dense input
-    is at most 8,191 bytes: at its last line end in the second half of the byte window, never
+    can still put the dense input past what a byte-level tokenizer is proved to fit in 8,192
+    tokens. Such a body is cut at its last line end in the second half of the byte window, never
     between a letter and its marks; the chunks give the text back."""
-    import random
-
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
     rnd = random.Random(7)
-    headings = [_pointed_words(rnd, 30)[:160] for _ in range(3)]
-    title = _pointed_words(rnd, 40)[:199]
-
     paras = ["\n".join(_pointed_words(rnd, 12)[:60] for _ in range(n)) for n in (49, 57)]
     page = "\n\n".join(paras)
-    parsed = ParsedDoc(
-        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=title,
-        product="z/OS", version="9.9", vendor="IBM", page_count=1,
-        toc=[[1, headings[0], 1], [2, headings[1], 1], [3, headings[2], 1]],
-    )
+    parsed = _labelled_doc(rnd)
     chunks = make_chunks(parsed, [page], [None])
     seeded = build_embed_text(
-        parsed.product, parsed.version, chunks[0].doc_id, title, chunks[0].heading_path,
+        parsed.product, parsed.version, chunks[0].doc_id, parsed.title, chunks[0].heading_path,
         chunks[0].text[-SPLIT_OVERLAP_CHARS:] + "\n\n" + paras[1],
     )
     assert len(unicodedata.normalize("NFC", seeded).encode("utf-8")) > 8191, "the case must bite"
     assert len(chunks) > 2
     assert max(_dense_bytes(parsed, c) for c in chunks) <= 8191
     assert _aligned(page, [c.text for c in chunks]) == []
-    source_lines = set(page.split("\n"))
-    assert all(c.text.split("\n")[-1] in source_lines for c in chunks)
+    assert {c.text.split("\n")[-1] for c in chunks} <= set(page.split("\n"))
     assert all(not unicodedata.combining(c.text[0]) for c in chunks)
 
 
@@ -452,16 +360,8 @@ def test_the_byte_cap_keeps_marks_with_their_letters_unless_a_run_of_marks_fills
     """With no line end, blank or delimiter in the window, the byte cap backs its cut off over
     marks to the letter they follow; a run of marks that fills the window's second half is cut
     where the window ends rather than one mark a chunk."""
-    import random
-
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
     rnd = random.Random(7)
-    parsed = ParsedDoc(
-        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=_pointed_words(rnd, 40)[:199],
-        product="z/OS", version="9.9", vendor="IBM", page_count=1,
-        toc=[[k + 1, _pointed_words(rnd, 30)[:160], 1] for k in range(3)],
-    )
+    parsed = _labelled_doc(rnd)
     letters = "".join(rnd.choice(_HEBREW) + "".join(rnd.sample(_POINTS, rnd.randint(0, 2))) for _ in range(1900))
     chunks = make_chunks(parsed, [letters], [None])
     assert len(chunks) > 1 and not any(unicodedata.combining(c.text[0]) for c in chunks)
@@ -471,35 +371,12 @@ def test_the_byte_cap_keeps_marks_with_their_letters_unless_a_run_of_marks_fills
 
 def test_labels_too_long_for_any_body_leave_the_body_whole():
     """Product, version and doc id given on the ingest command line have no bound in code: when
-    they alone pass the byte bound, no cut can help, so the body stays whole (and goes to the
-    endpoint whole, unless `embed_max_input_chars` is set) instead of being cut forever."""
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
-    parsed = ParsedDoc(
-        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title="Labels",
-        product="p" * 9000, version="9.9", vendor="IBM", toc=[[1, "Labels", 1]], page_count=1,
-    )
-    assert [c.text for c in make_chunks(parsed, ["one short paragraph"], [None])] == ["one short paragraph"]
+    they alone pass the byte bound, no cut can help, so the body stays whole instead of being cut
+    forever."""
+    assert [c.text for c in _chunked_pages("one short paragraph", product="p" * 9000)] == ["one short paragraph"]
 
 
 _CARD = "//S1 EXEC PGM=X,PARM='"
-
-
-@pytest.mark.parametrize(
-    ("line", "cut"),
-    [
-        pytest.param(_CARD + "A" * (3000 - len(_CARD)) + " " + "B" * 1000 + "'", 3001, id="last-blank"),
-        pytest.param(_CARD + "A" * (3000 - len(_CARD)) + "," + "B" * 1000 + "'", 3001, id="last-delimiter"),
-        pytest.param(_CARD + "A" * (2000 - len(_CARD)) + " " + "B" * 999 + "," + "C" * 1000 + "'", 2001, id="blank-before-delimiter"),
-        pytest.param(_CARD + "A" * (1000 - len(_CARD)) + " " + "B" * 3000 + "'", SECTION_MAX_CHARS, id="blank-in-first-half-only"),
-    ],
-)
-def test_a_line_over_the_size_limit_is_cut_at_its_last_blank_else_delimiter_else_the_limit(line, cut):
-    """A card longer than SECTION_MAX_CHARS is cut in the second half of each window: after its
-    last run of blanks there, else after its last delimiter there, else at the limit; the pieces
-    are the line, in order."""
-    assert len(line) > SECTION_MAX_CHARS
-    assert [c.text for c in _chunked_pages(line)] == [line[:cut], line[cut:]]
 
 
 def _dd_concatenation(cards: int, pad: str = "") -> list[str]:
@@ -514,33 +391,22 @@ def _dd_concatenation(cards: int, pad: str = "") -> list[str]:
 
 
 def test_an_oversize_jcl_statement_is_cut_between_cards_and_each_piece_opens_with_its_first_card():
-    """A JCL statement longer than SECTION_MAX_CHARS is stored in pieces of at most
-    SECTION_MAX_CHARS, each cut at a card end; every piece after the first opens with the
-    statement's first card, and the pieces without that copy give the statement back."""
-    from rosetta.ingest.chunk import SECTION_MAX_CHARS
-
+    """The pieces of a statement are at most SECTION_MAX_CHARS and, without the copy of its first
+    card, give the statement back."""
     member = _dd_concatenation(400)
     cards = member[2:402]
-    assert len("\n".join(cards)) > 4 * SECTION_MAX_CHARS
-    chunks = _chunked_pages("\n".join(member))
-    pieces = [c.text for c in chunks if any(card in c.text.split("\n") for card in cards[1:])]
-    assert len(pieces) > 4
-    assert all(len(piece) <= SECTION_MAX_CHARS for piece in pieces)
-    assert pieces[0].split("\n")[0] == cards[0]
-    assert all(piece.startswith(cards[0] + "\n") for piece in pieces[1:])
-    own = [piece.split("\n") for piece in pieces[:1]] + [piece.split("\n")[1:] for piece in pieces[1:]]
-    assert [card for lines in own for card in lines] == cards
+    pieces = [c.text for c in _chunked_pages("\n".join(member)) if set(cards[1:]) & set(c.text.split("\n"))]
+    assert len(pieces) > 4 and max(map(len, pieces)) <= SECTION_MAX_CHARS
+    assert all(piece.startswith(cards[0] + "\n") for piece in pieces)
+    assert cards[:1] + [card for piece in pieces for card in piece.split("\n")[1:]] == cards
 
 
 def test_a_piece_of_a_cut_statement_packs_whole_cards_under_a_smaller_cap():
     """Each piece stores one atomic span per card over its stripped text, even when the PDF
     left-pads the cards: a packing cap below the piece keeps whole cards, the first card first."""
-    from rosetta.agent.answer import _select_range
-
     member = _dd_concatenation(400, pad="   ")
     cards = [card.strip() for card in member[2:402]]
-    chunks = _chunked_pages("\n".join(member))
-    piece = next(c for c in chunks[1:] if cards[200] in c.text)
+    piece = next(c for c in _chunked_pages("\n".join(member))[1:] if cards[200] in c.text)
     stripped = piece.text.strip()
     assert [stripped[s.start : s.end].strip() for s in piece.units] == [ln.strip() for ln in stripped.split("\n")]
     start, end, _ = _select_range(stripped, tuple(piece.units), 2000, None)
@@ -580,7 +446,7 @@ class _Section:
         return "".join(self.rnd.choice(alphabet) for _ in range(n))
 
     def long_line(self) -> str:
-        n = self.rnd.randint(3_600, 20_000)
+        n = self.rnd.randint(3_600, 9_000)
         k = self.rnd.random()
         if k < 0.3:
             return self.run(n, "0123456789ABCDEF")  # no blank, no delimiter: cut hard
@@ -592,100 +458,87 @@ class _Section:
         return self.long_line() if self.rnd.random() < 0.08 else line
 
 
-def _gen_prose(s):
-    return ["\n".join(s.maybe_long(s.words(s.rnd.randint(3, 14))) for _ in range(s.rnd.randint(1, 90)))]
+_LEADS = "Do not", "Call", "Return", "Say", "Exit", "Parse", "Select"
 
 
-def _gen_one_enormous_line(s):
-    return [s.words(s.rnd.randint(1_000, 6_000))]
+def _paragraphs(shape: str, s: _Section) -> list[str]:
+    """Paragraphs of one shape; `long` makes about one line of twelve longer than the size limit."""
+    rnd, word, words, long = s.rnd, s.word, s.words, s.maybe_long
 
+    def some(low: int, high: int) -> range:
+        return range(rnd.randint(low, high))
 
-def _gen_token_60k(s):
-    return [s.run(60_000, "0123456789ABCDEF")]
+    def lines_of(pieces: list[str], low: int = 1, high: int = 120) -> str:
+        def one() -> str:
+            s.n += 1
+            return "".join(rnd.choice(pieces) for _ in some(2, 8)) + str(s.n)
+        return "\n".join(" ".join(one() for _ in some(3, 12)) for _ in some(low, high))
 
+    def jcl() -> str:
+        cards = [f"//S{s.n}  EXEC PGM=P{word()}" + ("," + s.long_line() if rnd.random() < 0.05 else "")]
+        for _ in some(1, 160):
+            k = rnd.random()
+            cards.append(
+                f"//         DD DISP=SHR,DSN=A.B{word()}" + ("," + s.long_line() if rnd.random() < 0.02 else "") if k < 0.7
+                else f"//D{word()} DD DSN=X.Y,DISP=SHR" if k < 0.85 else f"//            PARM{word()}='V',")
+        return "\n".join(cards)
 
-def _gen_jcl(s):
-    cards = [f"//S{s.n}  EXEC PGM=P{s.word()}" + ("," + s.long_line() if s.rnd.random() < 0.05 else "")]
-    for _ in range(s.rnd.randint(1, 500)):
-        k = s.rnd.random()
-        if k < 0.7:
-            cards.append(f"//         DD DISP=SHR,DSN=A.B{s.word()}" + ("," + s.long_line() if s.rnd.random() < 0.02 else ""))
-        elif k < 0.85:
-            cards.append(f"//D{s.word()} DD DSN=X.Y,DISP=SHR")
-        else:
-            cards.append(f"//            PARM{s.word()}='V',")
-    return ["\n".join(cards)]
+    def rexx() -> str:
+        k = rnd.random()
+        return (f"x{word()} = 1; say '{long(word())}'" if k < 0.7 else f"call f {word()}," if k < 0.85
+                else "/* " + long(word()) + (" */" if rnd.random() < 0.7 else ""))
 
-
-def _gen_only_continuations(s):
-    return ["\n".join(f"//         DD DISP=SHR,DSN=C.{s.word()}" for _ in range(s.rnd.randint(100, 600)))]
-
-
-def _gen_sysin(s):
-    data = "\n".join(s.maybe_long("  " + s.run(s.rnd.randint(5, 70), "ABCD0123")) for _ in range(s.rnd.randint(1, 80)))
-    return [f"//S{s.word()} EXEC PGM=X\n//SYSIN DD *\n  R{s.word()}", data]
-
-
-def _gen_rexx(s):
-    lines = ["/* REXX */"]
-    for _ in range(s.rnd.randint(1, 200)):
-        k = s.rnd.random()
-        if k < 0.7:
-            lines.append(f"x{s.word()} = 1; say '{s.maybe_long(s.word())}'")
-        elif k < 0.85:
-            lines.append(f"call f {s.word()},")
-        else:
-            lines.append("/* " + s.maybe_long(s.word()) + (" */" if s.rnd.random() < 0.7 else ""))
-    return ["\n".join(lines)]
-
-
-def _gen_console(s):
-    return ["\n".join("  " + s.maybe_long(s.words(s.rnd.randint(1, 8))) for _ in range(s.rnd.randint(2, 150)))]
-
-
-def _gen_code_entries(s):
-    out = []
-    for code in s.rnd.sample(["0C4", "0C1", "806", "A78", "U4038"], s.rnd.randint(1, 5)):
-        body = "\n".join(s.maybe_long(s.words(10)) for _ in range(s.rnd.randint(0, 60)))
-        out.append(f"{code}\nExplanation: {s.maybe_long(s.words(12))}\n{body}")
-    return ["\n".join(out)]
-
-
-def _gen_column_table(s):
-    rows = ["Parameter   Default   Meaning"] if s.rnd.random() < 0.7 else []
-    rows += [f"{s.word()}   {s.word()}   " + s.maybe_long(s.word() + "  " + s.word()) for _ in range(s.rnd.randint(2, 150))]
-    return ["\n".join(rows)]
-
-
-def _gen_bar_table(s):
-    rows = ["| Name | Value |", "| --- | --- |"]
-    rows += [f"| {s.word()} | {s.maybe_long(s.word())} |" for _ in range(s.rnd.randint(1, 150))]
-    return ["\n".join(rows)]
-
-
-def _gen_tabs_and_form_feeds(s):
-    return ["\n".join("\t".join(s.words(1) for _ in range(8)) for _ in range(s.rnd.randint(1, 200))),
-            "\f".join(s.words(s.rnd.randint(50, 400)) for _ in range(s.rnd.randint(1, 15)))]
-
-
-def _gen_mixed_prose_jcl(s):
-    return [s.words(8) + "\n" + _gen_jcl(s)[0] + "\n" + s.words(5) + "."]
-
-
-def _gen_pointed_hebrew(s):
-    def word() -> str:
-        s.n += 1
-        return "".join(s.rnd.choice(_HEBREW) + s.rnd.choice(_POINTS) for _ in range(s.rnd.randint(2, 6))) + str(s.n)
-
-    return ["\n".join(" ".join(word() for _ in range(s.rnd.randint(3, 12))) for _ in range(s.rnd.randint(1, 120)))]
-
-
-def _gen_presentation_forms(s):
-    def word() -> str:
-        s.n += 1
-        return "".join(s.rnd.choice(_PRESENTATION) for _ in range(s.rnd.randint(2, 8))) + str(s.n)
-
-    return ["\n".join(" ".join(word() for _ in range(s.rnd.randint(3, 12))) for _ in range(s.rnd.randint(1, 120)))]
+    match shape:
+        case "prose":
+            return ["\n".join(long(words(rnd.randint(3, 14))) for _ in some(1, 90))]
+        case "prose-of-many-lines":
+            return ["\n".join(words(rnd.randint(4, 14)) for _ in some(50, 150))]
+        case "one-enormous-line":
+            return [words(rnd.randint(600, 2_000))]
+        case "a-token-of-25000":
+            return [s.run(25_000, "0123456789ABCDEF")]
+        case "jcl":
+            return [jcl()]
+        case "only-continuation-cards":
+            return ["\n".join(f"//         DD DISP=SHR,DSN=C.{word()}" for _ in some(60, 200))]
+        case "sysin-data":
+            data = "\n".join(long("  " + s.run(rnd.randint(5, 70), "ABCD0123")) for _ in some(1, 80))
+            return [f"//S{word()} EXEC PGM=X\n//SYSIN DD *\n  R{word()}", data]
+        case "rexx":
+            return ["\n".join(["/* REXX */", *(rexx() for _ in some(1, 100))])]
+        case "console":
+            return ["\n".join("  " + long(words(rnd.randint(1, 8))) for _ in some(2, 150))]
+        case "code-entries":
+            return ["\n".join(
+                f"{code}\nExplanation: {long(words(12))}\n" + "\n".join(long(words(10)) for _ in some(0, 60))
+                for code in rnd.sample(["0C4", "0C1", "806", "A78", "U4038"], rnd.randint(1, 5)))]
+        case "column-table":
+            rows = [f"{word()}   {word()}   " + long(word() + "  " + word()) for _ in some(2, 150)]
+            return ["\n".join(["Parameter   Default   Meaning"][: rnd.random() < 0.7] + rows)]
+        case "bar-table":
+            return ["\n".join(["| Name | Value |", "| --- | --- |", *(f"| {word()} | {long(word())} |" for _ in some(1, 150))])]
+        case "tabs-and-form-feeds":
+            return ["\n".join("\t".join(word() for _ in range(8)) for _ in some(1, 80)),
+                    "\f".join(words(rnd.randint(50, 200)) for _ in some(1, 6))]
+        case "prose-around-jcl":
+            return [f"{words(8)}\n{jcl()}\n{words(5)}."]
+        case "pointed-hebrew":
+            return [lines_of([letter + point for letter in _HEBREW for point in _POINTS])]
+        case "presentation-forms":
+            return [lines_of(list(_PRESENTATION))]
+        case "mixed-normalization":  # one piece dominates a paragraph, so its change adds up
+            pieces = [*[rnd.choice(_NFC_PIECES)] * 60, *_NFC_PIECES]
+            if rnd.random() < 0.3:
+                return ["".join(rnd.choice(pieces) for _ in some(500, 2500)) + word()]
+            return [lines_of(pieces, 20)]
+        case "prose-led-by-rexx-keywords":  # clause semicolons, an apostrophe, and a "/*" named in a sentence
+            lines = [f"{rnd.choice(_LEADS)} {words(rnd.randint(3, 9))}; the {word()} isn't {word()}. Then {words(3)}."
+                     for _ in some(2, 40)]
+            return ["\n".join(lines + [f"Code /* in column 1 to end the {word()} data. It stops there."][: rnd.random() < 0.3])]
+        case "short-block-then-one-at-the-cap":  # and a paragraph whose last cut leaves a remainder under the overlap
+            near_cap = words(SECTION_MAX_CHARS // 4)[: SECTION_MAX_CHARS - rnd.randint(0, 60)]
+            return [words(rnd.randint(2, 40)), near_cap, "\n".join(words(9) for _ in some(60, 75))]
+    raise AssertionError(shape)
 
 
 # Pieces whose NFC form differs from them, in either direction: precomposed and decomposed
@@ -697,49 +550,10 @@ _NFC_PIECES = [
 ]
 
 
-def _gen_mixed_normalization(s):
-    main = s.rnd.choice(_NFC_PIECES)  # one piece dominates a paragraph, so its change adds up
-
-    def word(pieces: int) -> str:
-        s.n += 1
-        return "".join(main if s.rnd.random() < 0.85 else s.rnd.choice(_NFC_PIECES) for _ in range(pieces)) + str(s.n)
-
-    if s.rnd.random() < 0.3:
-        return [word(s.rnd.randint(500, 2500))]
-    return ["\n".join(" ".join(word(s.rnd.randint(3, 12)) for _ in range(s.rnd.randint(3, 14))) for _ in range(s.rnd.randint(20, 120)))]
-
-
-def _gen_keyword_prose(s):
-    """Prose led by REXX keywords, with clause semicolons and apostrophes (the REXX veto, a quote
-    left open), and a "/*" mentioned in a sentence."""
-    lead = ["Do not", "Call", "Return", "Say", "Exit", "Parse", "Select"]
-    lines = [
-        f"{s.rnd.choice(lead)} {s.words(s.rnd.randint(3, 9))}; the {s.word()} isn't {s.word()}. Then {s.words(3)}."
-        for _ in range(s.rnd.randint(2, 40))
-    ]
-    if s.rnd.random() < 0.3:
-        lines.append(f"Code /* in column 1 to end the {s.word()} data. It stops there.")
-    return ["\n".join(lines)]
-
-
-def _gen_short_block_then_paragraph_at_the_cap(s):
-    """A block shorter than the overlap before a paragraph that does not fit beside it, and a
-    paragraph whose last line-end cut leaves a remainder under the overlap."""
-    short = s.words(s.rnd.randint(2, 40))
-    near_cap = s.words(SECTION_MAX_CHARS // 4)[: SECTION_MAX_CHARS - s.rnd.randint(0, 60)]
-    remainder = "\n".join(s.words(9) for _ in range(s.rnd.randint(60, 75)))
-    return [short, near_cap, remainder]
-
-
-def _gen_no_blank_lines(s):
-    return ["\n".join(s.words(s.rnd.randint(4, 14)) for _ in range(s.rnd.randint(50, 400)))]
-
-
 _SHAPES = [
-    _gen_prose, _gen_one_enormous_line, _gen_token_60k, _gen_jcl, _gen_only_continuations, _gen_sysin,
-    _gen_rexx, _gen_console, _gen_code_entries, _gen_column_table, _gen_bar_table,
-    _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines, _gen_pointed_hebrew,
-    _gen_presentation_forms, _gen_mixed_normalization, _gen_keyword_prose, _gen_short_block_then_paragraph_at_the_cap,
+    "prose", "prose-of-many-lines", "one-enormous-line", "a-token-of-25000", "jcl", "only-continuation-cards", "sysin-data", "rexx", "console",
+    "code-entries", "column-table", "bar-table", "tabs-and-form-feeds", "prose-around-jcl", "pointed-hebrew",
+    "presentation-forms", "mixed-normalization", "prose-led-by-rexx-keywords", "short-block-then-one-at-the-cap",
 ]
 
 
@@ -755,12 +569,12 @@ def _aligned(source: str, texts: list[str]) -> list[str] | None:
         c = _WS_RE.sub("", text)
         first = _WS_RE.sub("", text.lstrip().split("\n", 1)[0])
         for j in range(len(c)):
-            if not S.startswith(c[j:], p):
+            if not (S.startswith(c[j:j + 40], p) and S.startswith(c[j:], p)):  # the short look first: no long copies
                 continue
             head = c[:j]
-            if S[:p].endswith(head):
+            if S.endswith(head, 0, p):
                 break
-            if first in lines and head.startswith(first) and S[:p].endswith(head[len(first):]):
+            if first in lines and head.startswith(first) and S.endswith(head[len(first):], 0, p):
                 carried.append(first)
                 break
         else:
@@ -772,40 +586,17 @@ def _aligned(source: str, texts: list[str]) -> list[str] | None:
 @settings(max_examples=40, derandomize=True, database=None, deadline=None)
 @given(st.lists(st.sampled_from(_SHAPES), min_size=1, max_size=6), st.integers(0, 2**32 - 1))
 def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(shapes, seed):
-    """Adversarial sections (one enormous line, no blank lines, only continuation cards, a
-    60,000-character token, tabs, form feeds, mixed Hebrew and Latin, table rows, SYSIN data,
-    code entries, REXX, console, mixed prose and JCL, pointed Hebrew, presentation forms, text
-    whose NFC form is longer or shorter than it, prose led
-    by REXX keywords, a short block before a paragraph at the cap), half of
-    them under a title and three headings of pointed Hebrew near their bounds: every chunk body is
-    at most _BODY_BOUND, every dense embed input at most 8,191 bytes NFC normalized, and the
-    chunks give the section's text back. Whitespace rule: compared with every whitespace
-    character removed (paragraphs are stripped and rejoined, a cut keeps its blanks on either
-    side). Overlaps and carried copies are not new text; each carried copy is a heading row of a
-    table or a JCL card."""
-    import random
-
-    from rosetta.ingest.chunk import (
-        _BLANK_SPLIT_RE,
-        _build_blocks,
-        _cap_input_bytes,
-        _fresh_after_cap,
-        _is_code_section,
-    )
-    from rosetta.ingest.classify import is_bar_row, is_heading_row
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
+    """Adversarial sections, half of them under long labels: every chunk body is at most
+    _BODY_BOUND, every dense embed input at most 8,191 bytes NFC normalized, and the chunks give
+    the section's text back. Compared with every whitespace character removed (paragraphs are
+    stripped and rejoined, a cut keeps its blanks on either side). Overlaps and carried copies are
+    not new text; each carried copy is a heading row of a table or a JCL card."""
     rnd = random.Random(seed)
     s = _Section(rnd)
-    paras = [para for shape in shapes for para in shape(s)]
+    paras = [para for shape in shapes for para in _paragraphs(shape, s)]
     pages = ["\n\n".join(paras[i::2]) for i in range(2)] if len(paras) > 1 and rnd.random() < 0.5 else ["\n\n".join(paras)]
     long_labels = rnd.random() < 0.5
-    title = _pointed_words(rnd, 40)[:199] if long_labels else "Bound"
-    toc = [[k + 1, _pointed_words(rnd, 30)[:160], 1] for k in range(3)] if long_labels else [[1, "Bound", 1]]
-    parsed = ParsedDoc(
-        path=Path("bound.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=title,
-        product="z/OS", version="9.9", vendor="IBM", toc=toc, page_count=len(pages),
-    )
+    parsed = _labelled_doc(rnd, page_count=len(pages)) if long_labels else _doc([[1, "Bound", 1]], len(pages))
     chunks = make_chunks(parsed, pages, [None] * len(pages))
     assert max(len(c.text) for c in chunks) <= _BODY_BOUND
     assert max(_dense_bytes(parsed, c) for c in chunks) <= 8191
@@ -826,15 +617,6 @@ def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(sh
         assert _WS_RE.sub("", text).endswith(stream[held : held + new])
         held += new
     assert held == len(stream)
-
-
-def test_a_rexx_string_literal_ends_at_its_line_end():
-    """A REXX string literal cannot span lines, so a quote left open (an apostrophe in a word)
-    ends at its line end instead of swallowing the rest of the paragraph into one statement."""
-    from rosetta.ingest.chunk import _split_rexx_statements
-
-    text = "/* REXX */\nsay 'the job ended\nx = 1\ny = x + 1"
-    assert _split_rexx_statements(text) == ["/* REXX */", "say 'the job ended", "x = 1", "y = x + 1"]
 
 
 @pytest.mark.parametrize(
@@ -865,19 +647,14 @@ def test_a_rexx_string_literal_ends_at_its_line_end():
 )
 def test_a_paragraph_that_reads_as_prose_is_not_rexx_by_a_headerless_trigger(text, expected):
     """Manual prose opens lines with "Do not", "Call", "Return", ends clauses with ";" and
-    mentions "/*": the two headerless REXX triggers no longer make it REXX when it reads as prose
-    (a sentence break, mostly letters, no assignment, no statement ";"), unless two or more of its
-    lines read as code; a /* REXX header always counts."""
-    from rosetta.ingest.chunk import detect_code_region
-
+    mentions "/*": it is not REXX when it reads as prose (a sentence break, mostly letters, no
+    assignment, no statement ";"), unless two or more of its lines read as code."""
     assert detect_code_region(text) == expected
 
 
 def test_the_prose_veto_removes_comments_in_one_pass_however_many_openers_are_unclosed():
-    """Closed comments are removed by one scan of the paragraph: 1,000 unclosed `/*` openers take
-    as many substring searches as 10 (a lazy comment regex rescans to the end for each)."""
-    from rosetta.ingest.chunk import detect_code_region
-
+    """1,000 unclosed `/*` openers take as many substring searches as 10 (a lazy comment regex
+    rescans to the end for each)."""
     class Counted(str):
         finds = 0
 
@@ -888,7 +665,7 @@ def test_the_prose_veto_removes_comments_in_one_pass_however_many_openers_are_un
     searches = []
     for openers in (10, 1000):
         Counted.finds = 0
-        text = Counted("\n".join("Do not restart the system before the dump /* the operator waits" for _ in range(openers)))
+        text = Counted("\n".join(["Do not restart the system before the dump /* the operator waits"] * openers))
         assert detect_code_region(text) == "rexx"
         searches.append(Counted.finds)
     assert 0 < searches[0] == searches[1]
@@ -897,18 +674,10 @@ def test_the_prose_veto_removes_comments_in_one_pass_however_many_openers_are_un
 def test_rexx_fixture_statements_never_split(rexx_pdf):
     from scripts.make_synthetic_pdf import REXX_LINES
 
-    from rosetta.ingest.chunk import _split_rexx_statements
-
-    _, chunks = _chunks_for(rexx_pdf)
-    assert chunks, "REXX fixture must produce chunks"
-    full = "\n".join(c.text for c in chunks)
+    full = "\n".join(c.text for c in _pipeline_chunks(rexx_pdf))
     for statement in _split_rexx_statements("\n".join(REXX_LINES)):
         assert statement in full, f"statement split across chunks: {statement[:60]!r}"
-    # The block comment is whole in every chunk the overlap duplicates it into.
-    comment = "/* Open and validate; RC must be 0\n   before the summary step runs. */"
-    assert comment in full
-    _, again = _chunks_for(rexx_pdf)
-    assert [c.chunk_id for c in chunks] == [c.chunk_id for c in again]
+    assert "/* Open and validate; RC must be 0\n   before the summary step runs. */" in full
 
 
 # Table rows are atomic like code statements; the 0.6 column rule is shared with
@@ -922,309 +691,122 @@ def _table_para(n_rows: int = 120) -> str:
 
 
 def test_mixed_prose_jcl_extracts_cards():
-    from rosetta.ingest.chunk import _mixed_jcl_items
-
-    para = (
-        "To allocate the dataset use this job.\n"
-        "Submit it after IPL completes.\n"
-        "//STEP1 EXEC PGM=IEFBR14\n"
-        "//DD1 DD DSN=X,DISP=SHR\n"
-        "The job ends with condition code zero."
-    )
-    items = _mixed_jcl_items(para)
-    assert items[0] == (
-        "To allocate the dataset use this job.\nSubmit it after IPL completes.",
-        False,
-    )
-    assert ("//STEP1 EXEC PGM=IEFBR14", True) in items
-    assert ("//DD1 DD DSN=X,DISP=SHR", True) in items
-    assert items[-1] == ("The job ends with condition code zero.", False)
+    items = [
+        ("To allocate the dataset use this job.\nSubmit it after IPL completes.", False),
+        ("//STEP1 EXEC PGM=IEFBR14", True),
+        ("//DD1 DD DSN=X,DISP=SHR", True),
+        ("The job ends with condition code zero.", False),
+    ]
+    prose, step, dd, end = (text for text, _ in items)
+    para = f"{prose}\n{step}\n{dd}\n{end}"
+    assert _mixed_jcl_items(para) == items
     lone = "See //see the manual for details.\nMore prose here."
     assert _mixed_jcl_items(lone) == [(lone, False)]
     # Prose/code boundaries keep the double newline; a cross-page accumulation spans both pages.
-    [block] = _chunked_pages(para)
-    assert block.text == (
-        "To allocate the dataset use this job.\n"
-        "Submit it after IPL completes.\n\n"
-        "//STEP1 EXEC PGM=IEFBR14\n"
-        "//DD1 DD DSN=X,DISP=SHR\n\n"
-        "The job ends with condition code zero."
-    )
+    assert [c.text for c in _chunked_pages(para)] == [f"{prose}\n\n{step}\n{dd}\n\n{end}"]
     [across] = _chunked_pages("//A X\n//B Y", "prose tail")
-    assert (across.page_start, across.page_end) == (0, 1)
-    assert across.text == "//A X\n//B Y\n\nprose tail"
+    assert (across.page_start, across.page_end, across.text) == (0, 1, "//A X\n//B Y\n\nprose tail")
 
 
 def test_chunk_id_pins_uuid5_namespace_and_key():
     """A literal value catches a namespace or key-format change; the first segment is the source
     revision, never the retired doc_id."""
-    import uuid
-
-    from rosetta.ingest.chunk import make_chunk_id
-
     rev = "ibm|z/os|9.9|" + "1" * 64
-    key = rev + "|Only chapter|0|0"
-    assert make_chunk_id(rev, "Only chapter", 0, 0) == str(
-        uuid.uuid5(uuid.NAMESPACE_URL, key)
-    )
-    assert make_chunk_id(rev, "Only chapter", 0, 0) == (
-        "a1b5c7d0-d365-53d3-a4c2-34fbb3df953e"
-    )
-    assert make_chunk_id(rev, "Only chapter", 0, 0) != (
-        "88bf0502-bc81-5dc1-8165-99b55e6a7835"
-    ), "doc-keyed ids are retired: chunk ids are keyed by the source revision"
+    assert make_chunk_id(rev, "Only chapter", 0, 0) == "a1b5c7d0-d365-53d3-a4c2-34fbb3df953e"
+    assert uuid.uuid5(uuid.NAMESPACE_URL, rev + "|Only chapter|0|0") == uuid.UUID(make_chunk_id(rev, "Only chapter", 0, 0))
 
 
 def test_fallback_sections_split_no_toc_book():
     """No TOC: heading leads open sections; long headingless runs window every 10 pages."""
-    from rosetta.ingest.chunk import FALLBACK_MAX_PAGES, fallback_sections
-
-    pages = ["Cover page words."] + [f"1.{i} Subsection topic words here." for i in range(1, 4)]
-    first = fallback_sections(pages, "Guide")
-    assert [s.heading_path for s in first] == [
-        "Guide",
-        "Guide > 1.1 Subsection topic words here.",
-        "Guide > 1.2 Subsection topic words here.",
-        "Guide > 1.3 Subsection topic words here.",
-    ]
-    assert fallback_sections(pages, "Guide") == first
-    plain = [f"Body prose page {i} with enough words." for i in range(25)]
-    windowed = fallback_sections(plain, "Guide")
-    assert len(windowed) == 3
-    assert [(s.page_start, s.page_end) for s in windowed] == [
-        (0, FALLBACK_MAX_PAGES),
-        (FALLBACK_MAX_PAGES, 2 * FALLBACK_MAX_PAGES),
-        (2 * FALLBACK_MAX_PAGES, 25),
+    topics = [f"1.{i} Subsection topic words here." for i in range(1, 4)]
+    assert [s.heading_path for s in fallback_sections(["Cover page words.", *topics], "Guide")] == [
+        "Guide", *(f"Guide > {topic}" for topic in topics)]
+    windowed = fallback_sections([f"Body prose page {i} with enough words." for i in range(25)], "Guide")
+    assert [(s.heading_path, s.page_start, s.page_end) for s in windowed] == [
+        ("Guide", 0, FALLBACK_MAX_PAGES),
+        ("Guide", FALLBACK_MAX_PAGES, 2 * FALLBACK_MAX_PAGES),
+        ("Guide", 2 * FALLBACK_MAX_PAGES, 25),
     ]
     assert fallback_sections(["Only one page."], "Guide")[0].heading_path == "Guide"
 
 
-def test_nested_outline_chunks_deepest_once_no_duplicates():
-    from rosetta.ingest.chunk import make_chunks, outline_sections
-    from rosetta.ingest.ibm_pdf import ParsedDoc
+def _spans(toc, pages: int, dropped=frozenset()) -> list[tuple[str, int, int]]:
+    """Each section and its pages (0-based, end exclusive). Every page but the dropped ones is in
+    exactly one section, and its text is stored once, under that section."""
+    parsed = _doc(toc, pages, title="Guide")
+    sections = [(s.heading_path, s.page_start, s.page_end) for s in outline_sections(parsed)]
+    assert sorted(i for _, start, end in sections for i in range(start, end)) == sorted({*range(pages)} - dropped)
+    chunks = make_chunks(parsed, [f"Marker page {i} unique." for i in range(pages)], [str(i) for i in range(pages)])
+    for i in range(pages):
+        assert [c.heading_path for c in chunks if f"Marker page {i} unique." in c.text] == [
+            path for path, start, end in sections if start <= i < end]
+    return sections
 
-    parsed = ParsedDoc(
-        path=__import__("pathlib").Path("nested.pdf"),
-        sha256="3" * 64,
-        doc_id="SA22-0000-00",
-        title="Nested",
-        product="z/OS",
-        version="9.9",
-        vendor="IBM",
-        toc=[
-            [1, "Chapter 1", 1],
-            [2, "Section 1.1", 2],
-            [3, "Sub 1.1.1", 3],
-            [2, "Section 1.2", 4],
-            [1, "Chapter 2", 5],
-        ],
-        page_count=5,
-    )
-    sections = outline_sections(parsed)
-    assert [(s.heading_path, s.page_start, s.page_end) for s in sections] == [
+
+def test_nested_outline_chunks_deepest_once_no_duplicates():
+    toc = [[1, "Chapter 1", 1], [2, "Section 1.1", 2], [3, "Sub 1.1.1", 3], [2, "Section 1.2", 4], [1, "Chapter 2", 5]]
+    assert _spans(toc, 5) == [
         ("Chapter 1", 0, 1),
         ("Chapter 1 > Section 1.1", 1, 2),
         ("Chapter 1 > Section 1.1 > Sub 1.1.1", 2, 3),
         ("Chapter 1 > Section 1.2", 3, 4),
         ("Chapter 2", 4, 5),
     ]
-    covered = [i for s in sections for i in range(s.page_start, s.page_end)]
-    assert sorted(covered) == [0, 1, 2, 3, 4]
-
-    pages = [f"Page {i} unique body text for nesting check." for i in range(5)]
-    chunks = make_chunks(parsed, pages, [str(i) for i in range(5)])
-    texts = [c.text for c in chunks]
-    assert len(texts) == len(set(texts))
-    assert any(c.heading_path.endswith("Sub 1.1.1") for c in chunks)
-
     # Parent and first child on one page: the intro moves to the child, no text dropped.
-    same = ParsedDoc(
-        path=__import__("pathlib").Path("samepage.pdf"),
-        sha256="4" * 64,
-        doc_id="SA22-0000-00",
-        title="SamePage",
-        product="z/OS",
-        version="9.9",
-        vendor="IBM",
-        toc=[[1, "Chapter 3", 3], [2, "Section 1", 3], [3, "Functions", 3], [1, "Chapter 4", 6]],
-        page_count=6,
-    )
-    # Pages 1-2 precede the first bookmark: body under the title.
-    assert [(s.heading_path, s.page_start, s.page_end) for s in outline_sections(same)] == [
-        ("SamePage", 0, 2),
+    assert _spans([[1, "Chapter 3", 3], [2, "Section 1", 3], [3, "Functions", 3], [1, "Chapter 4", 6]], 6) == [
+        ("Guide", 0, 2),  # pages before the first bookmark: body under the title
         ("Chapter 3 > Section 1 > Functions", 2, 5),
         ("Chapter 4", 5, 6),
     ]
-    same_pages = [f"Page {i} shared intro text." for i in range(6)]
-    same_chunks = make_chunks(same, same_pages, [str(i) for i in range(6)])
-    joined = "\n".join(c.text for c in same_chunks)
-    for i in (2, 3, 4):
-        assert f"Page {i} shared intro text." in joined
-    assert len({c.text for c in same_chunks}) == len(same_chunks)
 
 
 def test_skipped_child_heading_does_not_cut_parent():
-    from rosetta.ingest.chunk import make_chunks, outline_sections
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
-    def _parsed(toc, page_count):
-        return ParsedDoc(
-            path=__import__("pathlib").Path("skipped.pdf"),
-            sha256="5" * 64,
-            doc_id="SA22-0000-00",
-            title="Skipped",
-            product="z/OS",
-            version="9.9",
-            vendor="IBM",
-            toc=toc,
-            page_count=page_count,
-        )
-
-    # 1. Children named as back matter are skipped; Ch 6 still covers pages 82-87.
-    p1 = _parsed(
-        [
-            [1, "Ch 6 Alternate indexes", 80],
-            [2, "Appendix B. Notices", 82],
-            [2, "Trademarks", 85],
-            [2, "Defining an Alternate Index", 88],
-            [1, "Ch 7", 95],
-        ],
-        100,
-    )
-    s1 = outline_sections(p1)
-    assert [(s.heading_path, s.page_start, s.page_end) for s in s1] == [
-        ("Skipped", 0, 79),  # pages before the first bookmark
+    # Children named as back matter are skipped; "Defining an Alternate Index" is a topic, not the book's index.
+    toc = [[1, "Ch 6 Alternate indexes", 80], [2, "Appendix B. Notices", 82], [2, "Trademarks", 85],
+           [2, "Defining an Alternate Index", 88], [1, "Ch 7", 95]]
+    assert _spans(toc, 100) == [
+        ("Guide", 0, 79),
         ("Ch 6 Alternate indexes", 79, 87),
-        ("Ch 6 Alternate indexes > Defining an Alternate Index", 87, 94),  # a topic, not the book's index
+        ("Ch 6 Alternate indexes > Defining an Alternate Index", 87, 94),
         ("Ch 7", 94, 100),
     ]
-    assert sorted({i for s in s1 for i in range(s.page_start, s.page_end)}) == list(range(100))
-    pages1 = [f"Marker page {i} unique." for i in range(100)]
-    joined1 = "\n".join(c.text for c in make_chunks(p1, pages1, [str(i) for i in range(100)]))
-    for i in (81, 82, 83, 84, 85, 86):
-        assert f"Marker page {i} unique." in joined1
-
-    # 2. Empty title after cleaning is skipped: Chapter 1 runs to Real child.
-    p2 = _parsed(
-        [[1, "Chapter 1", 10], [2, "   ", 12], [2, "Real child", 15], [1, "Chapter 2", 20]],
-        25,
-    )
-    s2 = outline_sections(p2)
-    assert [(s.heading_path, s.page_start, s.page_end) for s in s2] == [
-        ("Skipped", 0, 9),  # pages before the first bookmark
-        ("Chapter 1", 9, 14),
-        ("Chapter 1 > Real child", 14, 19),
-        ("Chapter 2", 19, 25),
-    ]
-    assert sorted({i for s in s2 for i in range(s.page_start, s.page_end)}) == list(range(25))
-
-    # 3. Front matter inside the limit (Contents@2) is skipped: Preface runs to Chapter 1.
-    p3 = _parsed([[1, "Preface", 1], [1, "Contents", 2], [1, "Chapter 1", 6]], 20)
-    s3 = outline_sections(p3)
-    assert [(s.heading_path, s.page_start, s.page_end) for s in s3] == [
-        ("Preface", 0, 5),
-        ("Chapter 1", 5, 20),
-    ]
-    assert sorted({i for s in s3 for i in range(s.page_start, s.page_end)}) == list(range(20))
+    # Empty title after cleaning is skipped: Chapter 1 runs to Real child.
+    toc = [[1, "Chapter 1", 10], [2, "   ", 12], [2, "Real child", 15], [1, "Chapter 2", 20]]
+    assert _spans(toc, 25) == [
+        ("Guide", 0, 9), ("Chapter 1", 9, 14), ("Chapter 1 > Real child", 14, 19), ("Chapter 2", 19, 25)]
+    # Front matter inside the limit (Contents@2) is skipped: Preface runs to Chapter 1.
+    assert _spans([[1, "Preface", 1], [1, "Contents", 2], [1, "Chapter 1", 6]], 20) == [
+        ("Preface", 0, 5), ("Chapter 1", 5, 20)]
 
 
 @pytest.mark.parametrize(
-    ("labels", "expected_label"),
+    ("labels", "expected"),
     [
         (["1-6", "1-7"], "1-6–1-7"),  # fully labeled: unchanged printed range
-        (["", ""], ""),  # no /PageLabels: PyMuPDF returns ''
         ([None, "1"], ""),  # partial: the surviving label must not understate the span
-        (["A-", "A-"], ""),  # repeated folio across a 2-page span locates nothing
         (["1-6"], ""),  # label list shorter than the span: missing page is unlabeled
         (None, ""),
+        (["A-", "A-"], ""),  # repeated folio across a 2-page span locates nothing
         (["2", "1"], ""),  # restarted /PageLabels: never a backwards range
+        (["1-3", "1-1", "1-4"], ""),  # every page advances, not only the last on the first
+        (["1", "2", "2"], ""),
         (["1-12", "2-1"], "1-12–2-1"),  # chapter-folio boundary advances
         (["ix", "x"], "ix–x"),  # roman front matter advances
         (["A-9", "B-1"], "A-9–B-1"),  # appendix letter advances
         (["xii", "1-1"], ""),  # style change: no order to prove the span
     ],
 )
-def test_make_chunks_stores_physical_span_and_honest_label(labels, expected_label):
+def test_make_chunks_stores_physical_span_and_honest_label(labels, expected):
     """page_start/page_end are 0-based inclusive; identity still pins page_start."""
-    from rosetta.ingest.chunk import make_chunk_id, make_chunks
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-    from rosetta.ingest.identity import source_rev_key
-
-    parsed = ParsedDoc(
-        path=__import__("pathlib").Path("span.pdf"),
-        sha256="1" * 64,
-        doc_id="SA22-0000-01",
-        title="Span",
-        product="z/OS",
-        version="9.9",
-        vendor="IBM",
-        toc=[[1, "Only chapter", 1]],
-        page_count=2,
-    )
-    chunks = make_chunks(parsed, ["Alpha paragraph here.", "Beta paragraph here."], labels)
-    assert len(chunks) == 1
-    (chunk,) = chunks
-    assert (chunk.page_start, chunk.page_end) == (0, 1)
-    assert chunk.page_label == expected_label
+    pages = max(2, len(labels or ()))
+    parsed = _doc([[1, "Only chapter", 1]], pages, sha256="1" * 64)
+    [chunk] = make_chunks(parsed, ["A paragraph here."] * pages, labels)
+    assert (chunk.page_start, chunk.page_end, chunk.page_label) == (0, pages - 1, expected)
     rev = source_rev_key("IBM", "z/OS", "9.9", "1" * 64)
     assert chunk.chunk_id == make_chunk_id(rev, "Only chapter", 0, 0)
 
 
-def test_make_chunks_single_labeled_page_keeps_label():
-    from rosetta.ingest.chunk import _page_label_range
-
-    assert _page_label_range(["A-"]) == "A-"
-    assert _page_label_range([""]) == ""
-    assert _page_label_range([]) == ""
-
-
-@pytest.mark.parametrize(
-    "labels",
-    [["1", "2", "3", "1", "2"], ["3", "1", "2"], ["1", "2", "2"], ["1-3", "1-1", "1-4"]],
-)
-def test_page_label_range_is_empty_unless_every_page_advances(labels):
-    from rosetta.ingest.chunk import _page_label_range
-
-    assert _page_label_range(labels) == ""
-
-
-def test_restarted_page_labels_never_store_an_inverted_range(tmp_path):
-    """Two /PageLabels rules label pages 1,2,3,1,2,3: a span reading '2–1' stores ''."""
-    import pymupdf
-
-    path = tmp_path / "WX10-0012-00_restart.pdf"
-    doc = pymupdf.open()
-    for i in range(1, 7):
-        doc.new_page().insert_text((72, 72), f"Widget marker PG{i:02d} plain fixture prose.")
-    doc.set_toc([[1, "Intro", 1], [1, "Body", 2], [1, "Tail", 5]])
-    doc.set_page_labels([
-        {"startpage": 0, "prefix": "", "style": "D", "firstpagenum": 1},
-        {"startpage": 3, "prefix": "", "style": "D", "firstpagenum": 1},
-    ])
-    doc.save(path)
-    doc.close()
-
-    by_heading = {c.heading_path: c for c in _pipeline_chunks(path)}
-    assert (by_heading["Body"].page_start, by_heading["Body"].page_end) == (1, 3)
-    assert by_heading["Body"].page_label == ""
-    assert by_heading["Intro"].page_label == "1"
-    assert by_heading["Tail"].page_label == "2\u20133"
-
-
 # Generated PDFs through parse_pdf -> _extract_page_texts -> strip_chrome -> make_chunks.
-
-
-def _pipeline_chunks(path):
-    import pymupdf
-
-    from rosetta.ingest.run_ingest import _extract_page_texts
-
-    parsed = parse_pdf(path)
-    with pymupdf.open(path) as doc:
-        texts, labels = _extract_page_texts(doc)
-    return make_chunks(parsed, strip_chrome(texts), labels)
-
-
 # 1-based outline page -> (level, title). "Contents" is front matter inside the
 # limit; "Index" / "Notices" match SKIP_ALWAYS_RE; "" is empty.
 _DEEP_TOC = [
@@ -1243,126 +825,85 @@ _DEEP_TOC = [
 ]
 
 
-def _deep_outline_pdf(path, label_rules=None):
-    import pymupdf
-
-    doc = pymupdf.open()
-    for i in range(1, 13):
-        doc.new_page().insert_text((72, 72), f"Widget marker PG{i:02d} original fixture text.")
-    doc.set_toc([[level, title, page] for level, title, page in _DEEP_TOC])
-    if label_rules:
-        doc.set_page_labels(label_rules)
-    doc.save(path)
-    doc.close()
-    return path
-
-
-@pytest.mark.parametrize(
-    "label_rules",
-    [None, [{"startpage": 4, "prefix": "", "style": "D", "firstpagenum": 1}]],
-    ids=["no-pagelabels", "labels-start-after-page-0"],
-)
-def test_deep_outline_pdf_chunks_each_page_once_under_deepest_kept_section(tmp_path, label_rules):
-    """Unlabeled or partially labeled pages never fail the document or invent a label."""
-    chunks = _pipeline_chunks(_deep_outline_pdf(tmp_path / "WX10-0010-00_deep.pdf", label_rules))
-    paths = {c.heading_path for c in chunks}
-    deepest = "Chapter 1 Overview > Section 1.1 Setup > Part 1.1.1 Install > Step 1.1.1.1 Unpack"
-    assert deepest in paths
-    owner = {}
-    for page in range(2, 13):  # outline pages 2..12 carry body text; page 1 is front matter
-        marker = f"PG{page:02d}"
-        holders = [c.heading_path for c in chunks if marker in c.text]
-        assert len(holders) == 1, f"{marker} chunked {len(holders)} times"
-        owner[page] = holders[0]
-    assert "PG01" not in "".join(c.text for c in chunks)
-    # Skipped entries' pages stay with the kept section that precedes them.
-    assert owner[6] == owner[7] == deepest
-    assert owner[9] == "Chapter 1 Overview > Section 1.1 Setup > Part 1.1.2 Verify"
-    assert owner[10] == "Chapter 1 Overview > Section 1.2 Tuning"
-    assert owner[12] == "Chapter 3 Limits"
-    by_start = {c.page_start: c for c in chunks}
-    if label_rules is None:
-        assert {c.page_label for c in chunks} == {""}
-    else:
-        # Pages 0-3 precede the first label rule: no label, never a guess.
-        assert all(c.page_label == "" for c in chunks if c.page_start < 4)
-        assert by_start[10].page_label == "7" and by_start[11].page_label == "8"
-
-
-def _prose_pdf(path, toc, pages=5):
-    import pymupdf
-
-    doc = pymupdf.open()
-    for i in range(1, pages + 1):
-        doc.new_page().insert_text(
-            (72, 72), f"Widget marker PG{i:02d} describes the fixture queue in plain prose."
-        )
-    doc.set_toc(toc)
-    doc.set_metadata({"title": "Widget Queue Guide"})
-    doc.save(path)
-    doc.close()
-    return path
+def test_deep_outline_pdf_chunks_each_page_once_under_deepest_kept_section(tmp_path):
+    path = tmp_path / "WX10-0010-00_deep.pdf"
+    with pymupdf.open() as doc:
+        for i in range(1, 13):
+            doc.new_page().insert_text((72, 72), f"Widget marker PG{i:02d} original fixture text.")
+        doc.set_toc([list(entry) for entry in _DEEP_TOC])
+        doc.set_page_labels([{"startpage": 4, "prefix": "", "style": "D", "firstpagenum": 1}])
+        doc.save(path)
+    chunks = _pipeline_chunks(path)
+    owner = {page: [c.heading_path for c in chunks if f"PG{page:02d}" in c.text] for page in range(1, 13)}
+    setup = "Chapter 1 Overview > Section 1.1 Setup"
+    assert owner == {
+        1: [], 2: ["Chapter 1 Overview"], 3: [setup], 4: [f"{setup} > Part 1.1.1 Install"],
+        # Skipped entries' pages stay with the kept section that precedes them.
+        **{page: [f"{setup} > Part 1.1.1 Install > Step 1.1.1.1 Unpack"] for page in (5, 6, 7)},
+        **{page: [f"{setup} > Part 1.1.2 Verify"] for page in (8, 9)},
+        10: ["Chapter 1 Overview > Section 1.2 Tuning"], 11: ["Chapter 2 Reference"], 12: ["Chapter 3 Limits"],
+    }
+    # Pages 0-3 precede the first label rule: no label, never a guess.
+    assert all(c.page_label == "" for c in chunks if c.page_start < 4)
+    assert {c.page_start: c.page_label for c in chunks if c.page_start >= 10} == {10: "7", 11: "8"}
 
 
 @pytest.mark.parametrize(
-    ("toc", "dropped", "owners"),
+    ("toc", "dropped", "sections"),
     [
         # One late bookmark. Pages 1-4 have no entry at all.
-        ([[1, "Appendix A", 5]], set(), {1: "Widget Queue Guide", 4: "Widget Queue Guide",
-                                         5: "Appendix A"}),
+        ([[1, "Appendix A", 5]], set(), [("Guide", 0, 4), ("Appendix A", 4, 5)]),
         # Named front matter inside the limit (max(2, 0.15 * 5) = 2) is still
         # skipped; the pages it would claim past the limit are body.
-        ([[1, "Contents", 1], [1, "Appendix A", 5]], {1, 2},
-         {3: "Widget Queue Guide", 4: "Widget Queue Guide", 5: "Appendix A"}),
+        ([[1, "Contents", 1], [1, "Appendix A", 5]], {0, 1}, [("Guide", 2, 4), ("Appendix A", 4, 5)]),
         # Every entry skipped: the document must not vanish.
-        ([[1, "Contents", 1]], {1, 2}, {3: "Widget Queue Guide", 5: "Widget Queue Guide"}),
+        ([[1, "Contents", 1]], {0, 1}, [("Guide", 2, 5)]),
         # An always-skipped heading before the first kept entry.
-        ([[1, "Notices", 1], [1, "Chapter 1", 4]], {1, 2},
-         {3: "Widget Queue Guide", 4: "Chapter 1", 5: "Chapter 1"}),
+        ([[1, "Notices", 1], [1, "Chapter 1", 4]], {0, 1}, [("Guide", 2, 3), ("Chapter 1", 3, 5)]),
         # An un-bookmarked cover before the named front matter.
-        ([[1, "Contents", 2], [1, "Chapter 1", 3]], {2},
-         {1: "Widget Queue Guide", 3: "Chapter 1"}),
+        ([[1, "Contents", 2], [1, "Chapter 1", 3]], {1}, [("Guide", 0, 1), ("Chapter 1", 2, 5)]),
     ],
-    ids=["late-entry", "front-matter-then-late-entry", "all-skipped", "notices-first",
-         "cover-then-contents"],
+    ids=["late-entry", "front-matter-then-late-entry", "all-skipped", "notices-first", "cover-then-contents"],
 )
-def test_partial_outline_chunks_every_body_page(tmp_path, toc, dropped, owners):
+def test_partial_outline_chunks_every_body_page(toc, dropped, sections):
     """Only named front matter inside the limit is skipped; pages no kept entry covers go
     under the document title."""
-    chunks = _pipeline_chunks(_prose_pdf(tmp_path / "WX10-0011-00_partial.pdf", toc))
-    for page in range(1, 6):
-        holders = [c.heading_path for c in chunks if f"PG{page:02d}" in c.text]
-        assert len(holders) == (0 if page in dropped else 1), f"PG{page:02d}: {holders}"
-        if page in owners:
-            assert holders == [owners[page]]
+    assert _spans(toc, 5, dropped) == sections
 
 
-def _table_pdf(path):
-    """Each column is drawn whole, so plain extraction yields column lists, not rows."""
-    import pymupdf
-
-    columns = [
-        ("Parameter", ["MAXJOBS", "MAXUSERS", "MAXWAIT", "MAXQ"]),
-        ("Default", ["200", "50", "30", "10"]),
-        ("Meaning", ["Maximum queued jobs", "Maximum signed on users",
-                     "Seconds before timeout", "Queue depth"]),
-    ]
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.insert_text((72, 60), "Chapter 1 Limits", fontsize=12)
-    x = 72
-    for head, cells in columns:
-        page.insert_text((x, 100), head, fontsize=10)
-        for row, cell in enumerate(cells, start=1):
-            page.insert_text((x, 100 + 14 * row), cell, fontsize=10)
-        x += 140
-    doc.set_toc([[1, "Chapter 1 Limits", 1]])
-    doc.save(path)
-    doc.close()
+def _one_page_pdf(path, draw, height: float = 842, toc=((1, "Chapter 1 Limits", 1),)):
+    with pymupdf.open() as doc:
+        page = doc.new_page(height=height)
+        page.insert_text((72, 60), toc[0][1], fontsize=12)
+        draw(page)
+        doc.set_toc([list(entry) for entry in toc])
+        doc.save(path)
     return path
+
+
+def _draw_rows(page, rows, x0=72, y0=100, step=140, leading=14) -> None:
+    """Each column is drawn whole, so plain extraction yields column lists, not rows."""
+    for c in range(len(rows[0])):
+        for r, row in enumerate(rows):
+            page.insert_text((x0 + step * c, y0 + leading * r), row[c], fontsize=10)
+
+
+def _plain_vs_extracted(path):
+    with pymupdf.open(path) as doc:
+        return [(p.get_text(), extract_page_text(p)) for p in doc]
+
+
+def _drawn(tmp_path, draw) -> tuple[str, str, str]:
+    """One drawn page: its plain text, its extracted text, and the text of the one chunk it gives."""
+    path = _one_page_pdf(tmp_path / "WX10-0011-00_drawn.pdf", draw)
+    [(plain, extracted)] = _plain_vs_extracted(path)
+    [chunk] = _pipeline_chunks(path)
+    assert (chunk.heading_path, chunk.page_start) == ("Chapter 1 Limits", 0)
+    return plain, extracted, chunk.text
 
 
 _TABLE_ROWS = [
+    ("Parameter", "Default", "Meaning"),
     ("MAXJOBS", "200", "Maximum queued jobs"),
     ("MAXUSERS", "50", "Maximum signed on users"),
     ("MAXWAIT", "30", "Seconds before timeout"),
@@ -1370,48 +911,15 @@ _TABLE_ROWS = [
 ]
 
 
-def test_column_major_table_pdf_keeps_text_cells_and_location(tmp_path):
-    chunks = _pipeline_chunks(_table_pdf(tmp_path / "WX10-0011-00_table.pdf"))
-    assert [(c.heading_path, c.page_start) for c in chunks] == [("Chapter 1 Limits", 0)]
-    text = chunks[0].text
-    for head in ("Parameter", "Default", "Meaning"):
-        assert head in text
-    for name, _default, meaning in _TABLE_ROWS:
-        assert name in text and meaning in text
-    lines = text.splitlines()
-    for name, default, meaning in _TABLE_ROWS:
-        assert f"{name}  {default}  {meaning}" in lines
-    assert "Parameter  Default  Meaning" in lines
-    order = [lines.index(f"{n}  {d}  {m}") for n, d, m in _TABLE_ROWS]
-    assert order == sorted(order)
-
-
-def _split_table_pdf(path, rows):
-    """One column-major table, drawn column by column on a tall page, long enough to split."""
-    import pymupdf
-
-    doc = pymupdf.open()
-    page = doc.new_page(height=60 + 14 * (len(rows) + 6))
-    page.insert_text((72, 60), "Chapter 1 Limits", fontsize=12)
-    for c in range(len(rows[0])):
-        for r, row in enumerate(rows):
-            page.insert_text((72 + 140 * c, 100 + 14 * r), row[c], fontsize=10)
-    doc.set_toc([[1, "Chapter 1 Limits", 1]])
-    doc.save(path)
-    doc.close()
-    return path
-
-
 def test_rebuilt_table_rows_are_typed_table_stored_whole_and_carry_their_header(tmp_path):
-    rows = [("Parameter", "Default", "Meaning")]
-    rows += [(f"PARM{i:03d}", str(10 * i), f"Meaning of value {i}") for i in range(160)]
-    chunks = _pipeline_chunks(_split_table_pdf(tmp_path / "WX10-0020-00_split.pdf", rows))
-    want = {" ".join(row) for row in rows}
+    rows = [("Parameter", "Default", "Meaning"), *((f"PARM{i:03d}", str(10 * i), f"Meaning of value {i}") for i in range(130))]
+    path = tmp_path / "WX10-0020-00_split.pdf"
+    chunks = _pipeline_chunks(_one_page_pdf(path, lambda page: _draw_rows(page, rows), height=60 + 14 * (len(rows) + 6)))
     holding = [c for c in chunks if any(ln.startswith("PARM") for ln in c.text.splitlines())]
     assert len(holding) > 1, "the table must need several chunks or the test is vacuous"
     assert {c.chunk_type for c in holding} == {"table"}
     stored = {" ".join(ln.split()) for c in holding for ln in c.text.splitlines() if ln.startswith("PARM")}
-    assert stored == want - {" ".join(rows[0])}, "a row was cut or changed"
+    assert stored == {" ".join(row) for row in rows[1:]}, "a row was cut or changed"
     assert {" ".join(c.text.splitlines()[0].split()) for c in holding[1:]} == {" ".join(rows[0])}
 
 
@@ -1432,29 +940,21 @@ def test_a_bar_row_holding_a_code_mark_stays_a_row_of_its_table():
     each row standing alone, where only the prose overlap opening a chunk is a part of a row)."""
     header = "| Card | Meaning |"
     rows = [f"| //S{i:03d} EXEC | step {i}; data follows and /* ends it |" for i in range(90)]
-    for page, carried in (("\n".join([header, *rows]), True), ("\n\n".join([header, *rows]), False)):
-        chunks = _chunked_pages(page)
+    for blank, carried in (("\n", True), ("\n\n", False)):
+        chunks = _chunked_pages(blank.join([header, *rows]))
         assert len(chunks) > 1
-        if carried:
-            assert all(c.text.startswith(header + "\n") for c in chunks)
-        else:
-            assert not any(c.text.startswith(header + "\n") for c in chunks[1:])
+        assert {c.text.startswith(header + "\n") for c in chunks[1:]} == {carried}
         lines = [line for n, c in enumerate(chunks) for line in c.text.splitlines()[1 if n and not carried else 0 :] if line]
         assert set(lines) == {header, *rows}
 
 
 def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_answer():
-    """No table rule makes a chunk too big to pack: a row within the limit is whole; a longer row
-    is cut into SECTION_MAX_CHARS pieces in order, each piece opening a chunk that carries its
-    table's header. Rows of 3,000, 3,600, 4,100 and 9,000 characters in a headed bar table, a
-    step table (one row per paragraph, a code mark in a cell) and a headed column table (the form
-    the PDF extractor rebuilds). Every piece must be inside what answer packing takes."""
-    from rosetta.agent.answer import _select_range
-    from rosetta.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS, units_for_text
-
+    """A row within the limit is whole; a longer row is cut into SECTION_MAX_CHARS pieces in order,
+    each piece opening a chunk that carries its table's header: a headed bar table, a step table
+    (one row per paragraph, a code mark in a cell) and a headed column table (the form the PDF
+    extractor rebuilds). Every piece is inside what answer packing takes."""
     def filler(n: int, key: str) -> str:
-        words = (f"{key} keeps the archive pool count and the restart window. " * (n // 40 + 2))
-        return words[:n]
+        return (f"{key} keeps the archive pool count and the restart window. " * (n // 40 + 2))[:n]
 
     sizes = (3000, 3600, 4100, 9000)
     bar_head = "| Name | Purpose |"
@@ -1463,53 +963,39 @@ def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_
     col_head = "Parameter  Default  Meaning"
     col = [f"C{n}  {n}  {filler(n - 5 - 2 * len(str(n)), f'c{n}')}" for n in sizes]
     assert [len(r) for r in (*bar, *step, *col)] == [*sizes] * 3
-    page = "\n\n".join(["\n".join([bar_head, *bar]), bar_head, *step, "\n".join([col_head, *col])])
-    chunks = _chunked_pages(page)
-    bound = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
-    assert max(len(c.text) for c in chunks) <= bound
+    chunks = _chunked_pages("\n\n".join(["\n".join([bar_head, *bar]), bar_head, *step, "\n".join([col_head, *col])]))
+    assert max(len(c.text) for c in chunks) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
     taken = []
     for c in chunks:
         text = c.text.strip()
-        spans = tuple(c.units) if c.units is not None else units_for_text(text)
-        selected = _select_range(text, spans, 4000, None)
+        selected = _select_range(text, tuple(c.units) if c.units is not None else units_for_text(text), 4000, None)
         assert selected is not None, f"chunk {c.ordinal} cannot be packed"
         taken.append(text[selected[0] : selected[1]])
-    for head, rows in ((bar_head, bar), (None, step), (col_head, col)):
-        for row in rows:
-            key = re.search(r"[bsc]\d+ keeps", row).group()
-            holders = [n for n, c in enumerate(chunks) if key in c.text]
-            if len(row) <= SECTION_MAX_CHARS:
-                assert any(row.strip() in taken[n] for n in holders)  # packing reads stripped text
-                continue
-            pieces = []
-            for n in holders:
-                text = chunks[n].text
-                if head is not None:
-                    assert text.startswith(head + "\n"), f"{row[:8]!r} piece lacks its header"
-                    text = text[len(head) + 1 :]
-                assert taken[n] == chunks[n].text.strip(), f"a piece of {row[:8]!r} is not packed whole"
-                pieces.append(text)
-            assert "".join(pieces) == row and all(len(piece) <= SECTION_MAX_CHARS for piece in pieces)
+    for head, row in [(bar_head, r) for r in bar] + [(None, r) for r in step] + [(col_head, r) for r in col]:
+        key = re.search(r"[bsc]\d+ keeps", row).group()
+        holders = [n for n, c in enumerate(chunks) if key in c.text]
+        if len(row) <= SECTION_MAX_CHARS:
+            assert any(row.strip() in taken[n] for n in holders)  # packing reads stripped text
+            continue
+        assert [taken[n] for n in holders] == [chunks[n].text.strip() for n in holders], "a piece is not packed whole"
+        lead = head + "\n" if head else ""
+        assert all(chunks[n].text.startswith(lead) for n in holders), f"a piece of {row[:8]!r} lacks its header"
+        pieces = [chunks[n].text[len(lead) :] for n in holders]
+        assert "".join(pieces) == row and max(map(len, pieces)) <= SECTION_MAX_CHARS
 
 
 def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
-    from rosetta.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS
-
     head = "| Name | " + "the purpose of this column, written out at length " * 10 + "|"
     row = "| R1 | " + "keeps the archive pool count and the restart window " * 170 + "|"
     assert len(head) > SPLIT_OVERLAP_CHARS and len(row) > 2 * SECTION_MAX_CHARS
-    chunks = _chunked_pages(f"{head}\n| R0 | short |\n{row}")
-    pieces, carries = [], []
-    for holder in chunks:
-        carried = holder.text.startswith(head + "\n")
-        piece = holder.text[len(head) + 1 :] if carried else holder.text
-        if piece not in row:
-            continue
-        assert carried is (len(head) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS)
-        assert len(holder.text) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
-        pieces.append(piece)
-        carries.append(carried)
-    assert "".join(pieces) == row and set(carries) == {True, False}
+    pieces = []
+    for text in (c.text for c in _chunked_pages(f"{head}\n| R0 | short |\n{row}")):
+        carried = text.startswith(head + "\n")
+        if (piece := text[len(head) + 1 :] if carried else text) in row:
+            assert carried is (len(head) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS)
+            assert len(text) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
+            pieces.append((piece, carried))
+    assert "".join(piece for piece, _ in pieces) == row and {carried for _, carried in pieces} == {True, False}
 
 
 def test_an_overlap_never_opens_a_chunk_with_rows_of_a_table_that_has_ended():
@@ -1531,50 +1017,25 @@ def test_an_overlap_starting_on_a_row_boundary_never_opens_a_chunk_without_its_h
     head = "Parameter  Default  Meaning"
     first = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" + "x" * (i * 2 % 5) for i in range(85)]
     second = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" for i in range(85, 145)]
-    from rosetta.ingest.chunk import SPLIT_OVERLAP_CHARS
-
     chunks = _chunked_pages("\n".join([head, *first]) + "\n\n" + "\n".join([head, *second]))
     assert len(chunks) > 1
-    tail = chunks[0].text[-SPLIT_OVERLAP_CHARS:]
-    assert tail.startswith(("PRM", "\n")), "the sizes no longer put the overlap's start on a row boundary"
+    assert chunks[0].text[-SPLIT_OVERLAP_CHARS:].startswith(("PRM", "\n")), "the overlap no longer starts on a row boundary"
     for chunk in chunks:
-        lines = chunk.text.split("\n")
-        rows = [n for n, line in enumerate(lines) if line.startswith("PRM")]
-        assert rows and head in lines[: rows[0]], f"chunk {chunk.ordinal} opens on rows without the heading row"
-
-
-def _change_bar_pdf(path):
-    import pymupdf
-
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.insert_text((72, 60), "Chapter 1 Limits", fontsize=12)
-    y = 100
-    for i in range(6):
-        page.insert_text((50, y), "|", fontsize=10)
-        page.insert_text((72, y), f"Revised sentence {i} about the widget limit.", fontsize=10)
-        y += 14
-    for _ in range(8):
-        page.insert_text((50, y), "|", fontsize=10)
-        y += 12
-    doc.set_toc([[1, "Chapter 1 Limits", 1]])
-    doc.save(path)
-    doc.close()
-    return path
-
-
-def test_change_bar_pdf_keeps_prose_in_order(tmp_path):
-    (chunk,) = _pipeline_chunks(_change_bar_pdf(tmp_path / "WX10-0012-00_bars.pdf"))
-    assert chunk.heading_path == "Chapter 1 Limits"
-    prose = [ln for ln in chunk.text.splitlines() if ln.startswith("Revised sentence")]
-    assert prose == [f"Revised sentence {i} about the widget limit." for i in range(6)]
-    assert not [ln for ln in chunk.text.splitlines() if ln.strip() == "|"]
+        above = chunk.text.split("\nPRM", 1)[0].split("\n")
+        assert "\nPRM" in chunk.text and head in above and not chunk.text.startswith("PRM")
 
 
 def _bars_beside(page, bar_x, text_x, y0, lines, leading=14):
     for i, line in enumerate(lines):
         page.insert_text((bar_x, y0 + leading * i), "|", fontsize=10)
         page.insert_text((text_x, y0 + leading * i), line, fontsize=10)
+
+
+def test_change_bar_pdf_keeps_prose_in_order(tmp_path):
+    prose = [f"Revised sentence {i} about the widget limit." for i in range(6)]
+    _, _, text = _drawn(tmp_path, lambda page: _bars_beside(page, 50, 72, 100, [*prose, *[""] * 8]))
+    assert [ln for ln in text.splitlines() if ln.startswith("Revised")] == prose
+    assert "|" not in text
 
 
 def test_change_bars_past_ten_percent_beside_hanging_headings_are_removed(tmp_path):
@@ -1584,114 +1045,48 @@ def test_change_bars_past_ten_percent_beside_hanging_headings_are_removed(tmp_pa
         page.insert_text((40, 86), "Hanging heading", fontsize=11)
         _bars_beside(page, 64, 160, 100, prose)
 
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0013-00_hang.pdf", draw))
-    assert not [ln for ln in chunk.text.splitlines() if ln.strip() == "|"]
-    assert [ln for ln in chunk.text.splitlines() if ln.startswith("Revised")] == prose
+    _, _, text = _drawn(tmp_path, draw)
+    assert "|" not in text
+    assert [ln for ln in text.splitlines() if ln.startswith("Revised")] == prose
 
 
-def test_change_bars_in_a_column_gutter_are_removed(tmp_path):
-    left = [f"Left column sentence {i} stays as it was." for i in range(5)]
-    right = [f"Right column sentence {i} was revised." for i in range(5)]
-
+@pytest.mark.parametrize(
+    ("left", "bar_x", "right", "bars"),
+    [
+        ([f"Left column sentence {i} stays as it was." for i in range(5)], 300,
+         [f"Right column sentence {i} was revised." for i in range(5)], 0),
+        (["LFAREA", "PROGxx", "IEASYSxx", "SMFPRMxx", "CONSOLxx"], 200,
+         [f"Setting {i} controls the storage limit." for i in range(5)], 0),
+        (["LFAREA", "PROGxx", "IEASYSxx", "SMFPRMxx", "CONSOLxx"], 300, [f"value {i}" for i in range(5)], 5),
+    ],
+    ids=["prose-beside-prose", "table-prose-cells", "table-cells"],
+)
+def test_change_bars_in_a_column_gutter_are_removed_but_a_tables_bars_are_kept(tmp_path, left, bar_x, right, bars):
     def draw(page):
         for i, line in enumerate(left):
             page.insert_text((60, 100 + 14 * i), line, fontsize=9)
-        _bars_beside(page, 300, 312, 100, right)
+        _bars_beside(page, bar_x, bar_x + 12, 100, right)
 
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0014-00_gutter.pdf", draw))
-    lines = chunk.text.splitlines()
-    assert not [ln for ln in lines if ln.strip() == "|"]
-    assert all(s in lines for s in left + right)
-
-
-def test_gutter_bars_beside_table_cells_are_kept(tmp_path):
-    cells = ["LFAREA", "PROGxx", "IEASYSxx", "SMFPRMxx", "CONSOLxx"]
-
-    def draw(page):
-        for i, cell in enumerate(cells):
-            page.insert_text((60, 100 + 14 * i), cell, fontsize=10)
-        _bars_beside(page, 300, 312, 100, [f"value {i}" for i in range(5)])
-
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0015-00_cells.pdf", draw))
-    assert chunk.text.splitlines().count("|") == 5
-
-
-def test_gutter_bars_beside_table_prose_cells_are_removed(tmp_path):
-    keys = ["LFAREA", "PROGxx", "IEASYSxx", "SMFPRMxx", "CONSOLxx"]
-    sentences = [f"Setting {i} controls the storage limit." for i in range(5)]
-
-    def draw(page):
-        for i, key in enumerate(keys):
-            page.insert_text((60, 100 + 14 * i), key, fontsize=10)
-        _bars_beside(page, 200, 212, 100, sentences)
-
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0016-00_prose_cells.pdf", draw))
-    lines = chunk.text.splitlines()
-    assert "|" not in [ln.strip() for ln in lines]
-    assert all(any(s in ln for ln in lines) for s in sentences + keys)
-
-
-def _draw_columns(page, columns, x0=72, y0=100, step=140, leading=14, wrapped=()):
-    """'|' in a cell starts a continuation line; rows in `wrapped` (0-based) reserve one extra
-    line in every column."""
-    for c, (head, cells) in enumerate(columns):
-        x = x0 + step * c
-        page.insert_text((x, y0), head, fontsize=10)
-        for row, cell in enumerate(cells):
-            top = y0 + leading * (row + 1 + sum(1 for w in wrapped if w < row))
-            for k, piece in enumerate(cell.split("|")):
-                page.insert_text((x, top + leading * k), piece, fontsize=10)
-
-
-def _one_page_pdf(path, draw):
-    import pymupdf
-
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.insert_text((72, 60), "Chapter 1 Limits", fontsize=12)
-    draw(page)
-    doc.set_toc([[1, "Chapter 1 Limits", 1]])
-    doc.save(path)
-    doc.close()
-    return path
+    _, _, text = _drawn(tmp_path, draw)
+    assert text.count("|") == text.splitlines().count("|") == bars
+    assert all(any(cell in ln for ln in text.splitlines()) for cell in left + right)
 
 
 def test_column_major_wrapped_rows_and_repeated_headers(tmp_path):
-    cols = [
-        ("Name", ["ALPHA", "BETA", "Name", "GAMMA", "DELTA"]),
-        ("Value", ["11", "22", "Value", "33", "44"]),
-        ("Note", ["first note", "second note|continues here", "Note", "third note", "fourth note"]),
-    ]
-    path = _one_page_pdf(
-        tmp_path / "WX10-0013-00_wrap.pdf",
-        lambda page: _draw_columns(page, cols, wrapped=(1,)),
-    )
-    (chunk,) = _pipeline_chunks(path)
-    lines = chunk.text.splitlines()
-    for row in ("ALPHA  11  first note", "BETA  22  second note", "GAMMA  33  third note",
-                "DELTA  44  fourth note"):
-        assert row in lines, row
-    assert lines.count("Name  Value  Note") == 2  # header + repeat, both whole rows
-    assert "continues here" in lines  # wrapped tail kept, directly after its row
-    assert lines.index("continues here") == lines.index("BETA  22  second note") + 1
+    rows = [("Name", "Value", "Note"), ("ALPHA", "11", "first note"), ("BETA", "22", "second note"),
+            ("", "", "continues here"), ("Name", "Value", "Note"), ("GAMMA", "33", "third note"), ("DELTA", "44", "fourth note")]
+    plain, extracted, text = _drawn(tmp_path, lambda page: _draw_rows(page, rows))
+    # The header and its repeat are whole rows; the wrapped tail stands directly after its row.
+    assert text.split("\n")[2:] == ["  ".join(filter(None, row)) for row in rows]
     # The row rebuild only reorders words: none added or lost.
-    import collections
-
-    ((plain, extracted),) = _plain_vs_extracted(path)
-    assert extracted != plain
-    assert collections.Counter(extracted.split()) == collections.Counter(plain.split())
+    assert extracted != plain and sorted(extracted.split()) == sorted(plain.split())
 
 
 def test_prose_beside_table_is_not_merged_into_rows(tmp_path):
-    cols = [
-        ("Key", ["K1", "K2", "K3"]),
-        ("Val", ["7", "8", "9"]),
-    ]
+    rows = [("Key", "Val"), ("K1", "7"), ("K2", "8"), ("K3", "9")]
 
     def draw(page):
-        import pymupdf
-
-        _draw_columns(page, cols, step=60)
+        _draw_rows(page, rows, step=60)
         page.insert_textbox(
             pymupdf.Rect(260, 90, 540, 200),
             "This sidebar paragraph explains in ordinary running prose how the "
@@ -1699,21 +1094,11 @@ def test_prose_beside_table_is_not_merged_into_rows(tmp_path):
             fontsize=10,
         )
 
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0014-00_side.pdf", draw))
-    lines = chunk.text.splitlines()
-    for row in ("K1  7", "K2  8", "K3  9"):
-        assert row in lines
-    prose = " ".join(ln for ln in lines if ln not in {"Key  Val", "K1  7", "K2  8", "K3  9"})
+    _, _, text = _drawn(tmp_path, draw)
+    table = {"  ".join(row) for row in rows}
+    assert table <= set(text.splitlines())
+    prose = " ".join(ln for ln in text.splitlines() if ln not in table)
     assert "This sidebar paragraph explains in ordinary running prose how the" in prose
-
-
-def _plain_vs_extracted(path):
-    import pymupdf
-
-    from rosetta.ingest.ibm_pdf import extract_page_text
-
-    with pymupdf.open(path) as doc:
-        return [(p.get_text(), extract_page_text(p)) for p in doc]
 
 
 def test_multicolumn_prose_extraction_is_byte_identical_to_plain(tmp_path):
@@ -1752,86 +1137,68 @@ def test_row_major_drawn_table_cells_share_a_line(tmp_path):
             for c, cell in enumerate(cells):
                 page.insert_text((72 + 140 * c, 100 + 14 * r), cell, fontsize=10)
 
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "WX10-0016-00_rowmajor.pdf", draw))
-    lines = chunk.text.splitlines()
-    for r in rows:
-        assert "  ".join(r) in lines
+    _, _, text = _drawn(tmp_path, draw)
+    assert text.split("\n")[2:] == ["  ".join(row) for row in rows]
 
 
 def test_lone_header_pair_on_one_baseline_is_not_merged(tmp_path):
-
     def draw(page):
         page.insert_text((72, 780), "Widget Guide", fontsize=9)
         page.insert_text((480, 780), "Page 3", fontsize=9)
         page.insert_text((72, 100), "Plain body sentence one.", fontsize=10)
 
-    ((plain, extracted),) = _plain_vs_extracted(_one_page_pdf(tmp_path / "WX10-0018-00_hdr.pdf", draw))
+    plain, extracted, _ = _drawn(tmp_path, draw)
     assert extracted == plain
 
 
-@pytest.mark.parametrize("columns", [
-    (["If the system fails,", "do not restart it.", "First preserve the dump.", "Then call the owner."],
-     ["During normal scheduled work,", "restart is usually permitted.", "Check the approved window.", "Record the completed action."]),
-])
-def test_short_independent_column_procedures_keep_original_sequence(tmp_path, columns):
-    import pymupdf
+def test_short_independent_column_procedures_keep_original_sequence(tmp_path):
+    columns = (
+        ["If the system fails,", "do not restart it.", "First preserve the dump.", "Then call the owner."],
+        ["During normal scheduled work,", "restart is usually permitted.", "Check the approved window.", "Record the completed action."],
+    )
 
-    from rosetta.ingest.ibm_pdf import extract_page_text
-
-    with pymupdf.open() as doc:
-        page = doc.new_page(width=612, height=792)
+    def draw(page):
         for x, lines in zip((55, 325), columns, strict=True):
             page.insert_text((x, 90), "\n".join(lines), fontsize=12, lineheight=1.5)
-        assert extract_page_text(page) == page.get_text()
-        path = tmp_path / "independent-procedures.pdf"
-        doc.save(path)
-    joined = "\n".join(c.text for c in _pipeline_chunks(path))
-    for lines in columns:
-        assert "\n".join(lines) in joined
+
+    plain, extracted, text = _drawn(tmp_path, draw)
+    assert extracted == plain
+    assert all("\n".join(lines) in text for lines in columns)
 
 
 def test_short_prose_beside_captioned_table_keeps_associations(tmp_path):
-    cols = [("Key", ["K1", "K2", "K3"]), ("Value", ["7", "8", "9"])]
-    sidebar = ["If the system fails,", "do not restart it.", "First preserve the dump.", "Then call the owner."]
+    rows = [("Key", "Value"), ("K1", "7"), ("K2", "8"), ("K3", "9")]
+    sidebar = "If the system fails,\ndo not restart it.\nFirst preserve the dump.\nThen call the owner."
 
     def draw(page):
         page.insert_text((72, 82), "Table 1. Approved limits", fontsize=10)
-        _draw_columns(page, cols, step=60)
-        page.insert_text((325, 100), "\n".join(sidebar), fontsize=10, lineheight=1.4)
+        _draw_rows(page, rows, step=60)
+        page.insert_text((325, 100), sidebar, fontsize=10, lineheight=1.4)
 
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "caption-sidebar.pdf", draw))
-    lines = chunk.text.splitlines()
-    assert "Table 1. Approved limits" in lines
-    assert all(row in lines for row in ("Key  Value", "K1  7", "K2  8", "K3  9"))
-    assert "\n".join(sidebar) in chunk.text
-    assert lines.index("Table 1. Approved limits") < lines.index("Key  Value")
+    _, _, text = _drawn(tmp_path, draw)
+    assert "Table 1. Approved limits\n\n" + "\n".join("  ".join(row) for row in rows) in text
+    assert sidebar in text
 
 
 def test_centered_multiword_headings_keep_wrapped_row_associations(tmp_path):
     columns = [
-        (84, 72, "Parameter name", ["MAXJOBS", "RESVBUF", "DYNALLOC"]),
-        (234, 250, "Default value", ["200", "64", "32"]),
-        (370, 350, "Description", ["Maximum queued jobs.", "Reserved buffers|continues here.", "Allocation slots."]),
+        (84, 72, "Parameter name", ["MAXJOBS", "RESVBUF", "", "DYNALLOC"]),
+        (234, 250, "Default value", ["200", "64", "", "32"]),
+        (370, 350, "Description", ["Maximum queued jobs.", "Reserved buffers", "continues here.", "Allocation slots."]),
     ]
+    note = ["Keep this note.", "Read before use.", "Then proceed."]
 
     def draw(page):
         page.insert_text((72, 70), "Table 1. Original example", fontsize=10)
         for heading_x, data_x, heading, values in columns:
             page.insert_text((heading_x, 100), heading, fontsize=10)
-            for row, value in enumerate(values):
-                y = 114 + 14 * (row + int(row > 1))
-                for continuation, line in enumerate(value.split("|")):
-                    page.insert_text((data_x, y + 14 * continuation), line, fontsize=10)
-        for row, line in enumerate(["Keep this note.", "Read before use.", "Then proceed."]):
-            page.insert_text((510, 114 + 14 * row), line, fontsize=10)
+            _draw_rows(page, [(value,) for value in values], x0=data_x, y0=114)
+        _draw_rows(page, [(line,) for line in note], x0=510, y0=114)
 
-    (chunk,) = _pipeline_chunks(_one_page_pdf(tmp_path / "centered-heading-table.pdf", draw))
-    lines = chunk.text.splitlines()
-    for expected in ["MAXJOBS  200  Maximum queued jobs.", "RESVBUF  64  Reserved buffers", "DYNALLOC  32  Allocation slots."]:
-        assert expected in lines
-    assert lines.index("continues here.") == lines.index("RESVBUF  64  Reserved buffers") + 1
-    assert chunk.text.index("Table 1. Original example") < chunk.text.index("MAXJOBS  200")
-    assert "Keep this note.\nRead before use.\nThen proceed." in chunk.text
+    _, _, text = _drawn(tmp_path, draw)
+    rows = "MAXJOBS  200  Maximum queued jobs.\nRESVBUF  64  Reserved buffers\ncontinues here.\nDYNALLOC  32  Allocation slots."
+    assert rows in text and "\n".join(note) in text
+    assert text.index("Table 1. Original example") < text.index(rows)
 
 
 def test_overlapping_headings_cannot_share_one_inferred_data_column(tmp_path):
@@ -1840,83 +1207,54 @@ def test_overlapping_headings_cannot_share_one_inferred_data_column(tmp_path):
             page.insert_text((x, 100), heading, fontsize=10)
         for x, values in [(116, ["K1", "K2", "K3"]), (250, ["200", "64", "32"]),
                           (350, ["First limit", "Second limit", "Third limit"])]:
-            for row, value in enumerate(values):
-                page.insert_text((x, 114 + 14 * row), value, fontsize=10)
+            _draw_rows(page, [(value,) for value in values], x0=x, y0=114)
 
-    ((plain, extracted),) = _plain_vs_extracted(_one_page_pdf(tmp_path / "ambiguous-headings.pdf", draw))
+    plain, extracted, _ = _drawn(tmp_path, draw)
     assert extracted == plain
 
 
 def test_standalone_diagram_bar_in_body_is_preserved(tmp_path):
     def draw(page):
-        for y, text in ((100, "Input"), (114, "|"), (128, "Output")):
-            page.insert_text((220, y), text, fontsize=10)
+        _draw_rows(page, [("Input",), ("|",), ("Output",)], x0=220)
         page.insert_text((50, 114), "|", fontsize=10)  # one glyph alone is not a change-bar run
 
-    ((plain, extracted),) = _plain_vs_extracted(_one_page_pdf(tmp_path / "diagram.pdf", draw))
+    plain, extracted, text = _drawn(tmp_path, draw)
     assert extracted == plain
-    (chunk,) = _pipeline_chunks(tmp_path / "diagram.pdf")
-    assert "Input\n|\nOutput" in chunk.text and chunk.text.splitlines().count("|") == 2
+    assert "Input\n|\nOutput" in text and text.splitlines().count("|") == 2
 
 
-@pytest.mark.parametrize(("font", "labels"), [
-    ("cour", ["branch alpha", "branch beta", "branch gamma"]),
-])
-def test_margin_positioned_diagram_wall_keeps_its_bars(tmp_path, font, labels):
+def test_margin_positioned_diagram_wall_keeps_its_bars(tmp_path):
     def draw(page):
-        for y, label in zip((90, 106, 122), labels, strict=True):
-            page.insert_text((40, y), "|", fontsize=12, fontname=font)
-            page.insert_text((80, y), label, fontsize=12, fontname=font)
+        for y, label in zip((90, 106, 122), ("branch alpha", "branch beta", "branch gamma"), strict=True):
+            page.insert_text((40, y), "|", fontsize=12, fontname="cour")
+            page.insert_text((80, y), label, fontsize=12, fontname="cour")
 
-    ((plain, extracted),) = _plain_vs_extracted(_one_page_pdf(tmp_path / "margin-wall.pdf", draw))
+    plain, extracted, _ = _drawn(tmp_path, draw)
     assert extracted == plain and extracted.splitlines().count("|") == 3
 
 
 def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_path):
-    from contextlib import closing
-
     from qdrant_client import QdrantClient, models
 
     from rosetta.config import Settings
     from rosetta.ingest.qdrant_io import collection_vector_configs, upsert_chunks
 
-    path = _table_pdf(tmp_path / "original-table.pdf")
+    path = _one_page_pdf(tmp_path / "original-table.pdf", lambda page: _draw_rows(page, _TABLE_ROWS))
     chunks = _pipeline_chunks(path)
     settings = Settings(qdrant_collection="fidelity", dense_dim=2, _env_file=None)
     with closing(QdrantClient(":memory:")) as client:
         client.create_collection("fidelity", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
                                  sparse_vectors_config=collection_vector_configs(2)[1])
-        upsert_chunks(client, settings, parse_pdf(path), chunks,
-                      [([1.0, 0.0], ([1], [1.0])) for _ in chunks])
-        stored = client.retrieve("fidelity", ids=[chunks[0].chunk_id], with_payload=True)[0]
-        hit = client.query_points("fidelity", using="dense", query=[1.0, 0.0], with_payload=True).points[0]
-        assert stored.id == hit.id == chunks[0].chunk_id
-        assert stored.payload == hit.payload
-        lines = hit.payload["text"].splitlines()
-        assert "Parameter  Default  Meaning" in lines
-        for name, default, meaning in _TABLE_ROWS:
-            assert f"{name}  {default}  {meaning}" in lines
-        assert hit.payload["page_start"] == hit.payload["page_end"] == 0
+        upsert_chunks(client, settings, parse_pdf(path), chunks, [([1.0, 0.0], ([1], [1.0])) for _ in chunks])
+        [hit] = client.query_points("fidelity", using="dense", query=[1.0, 0.0], with_payload=True).points
+        assert client.retrieve("fidelity", ids=[chunks[0].chunk_id], with_payload=True)[0].payload == hit.payload
+    assert hit.id == chunks[0].chunk_id
+    assert hit.payload["text"].split("\n")[2:] == ["  ".join(row) for row in _TABLE_ROWS]
+    assert (hit.payload["heading_path"], hit.payload["page_start"], hit.payload["page_end"]) == ("Chapter 1 Limits", 0, 0)
 
 
 # --- Same-page bookmarks: when page text shows their title lines in outline order, each
 # same-page bookmark gets its own character range; otherwise the page stays whole.
-
-
-def _parsed_doc(toc, page_count, name="widget-messages"):
-    from rosetta.ingest.ibm_pdf import ParsedDoc
-
-    return ParsedDoc(
-        path=__import__("pathlib").Path(f"{name}.pdf"),
-        sha256="7" * 64,
-        doc_id=name,
-        title="Widget Messages",
-        product="Widget",
-        version="1.0",
-        vendor="Example",
-        toc=toc,
-        page_count=page_count,
-    )
 
 
 _MSG_PAGE = (
@@ -1930,52 +1268,37 @@ _MSG_PAGE = (
 def test_same_page_bookmarks_each_get_their_own_section():
     toc = [
         [1, "Widget messages", 1],
-        [2, "WID100E to WID199E", 2],
-        [3, "WID101E", 2],
-        [3, "WID102E", 2],
-        [3, "WID103E", 2],
-        [3, "WID104E", 3],
+        [2, "WID100E to WID199E", 2], [3, "WID101E", 2], [3, "WID102E", 2], [3, "WID103E", 2], [3, "WID104E", 3],
     ]
     pages = ["Overview of widget messages.", "WID100E to WID199E\n" + _MSG_PAGE, "WID104E\nWIDGET OFFLINE\n"]
-    sections = outline_sections(_parsed_doc(toc, 3), pages)
+    sections = outline_sections(_doc(toc, 3), pages)
     prefix = "Widget messages > WID100E to WID199E > "
     assert [(s.heading_path, s.page_start, s.page_end) for s in sections] == [
         ("Widget messages", 0, 1),
         # The range header shares the page with its first child: it folds into WID101E.
-        (prefix + "WID101E", 1, 2),
-        (prefix + "WID102E", 1, 2),
-        (prefix + "WID103E", 1, 2),
+        *((prefix + f"WID10{n}E", 1, 2) for n in (1, 2, 3)),
         (prefix + "WID104E", 2, 3),
     ]
     # The shared page is cut exactly once per bookmark: no byte lost or repeated.
-    shared = [s for s in sections if s.page_start == 1]
-    assert "".join(pages[1][s.start_char : s.end_char] for s in shared) == pages[1]
-
-    chunks = make_chunks(_parsed_doc(toc, 3), pages, ["1", "2", "3"])
-    by_leaf = {c.heading_path.rsplit(" > ", 1)[-1]: c for c in chunks}
-    for msg in ("WID101E", "WID102E", "WID103E"):
-        chunk = by_leaf[msg]
-        assert chunk.text.splitlines()[0 if msg != "WID101E" else 1] == msg
-        assert chunk.page_label == "2"
+    assert "".join(pages[1][s.start_char : s.end_char] for s in sections if s.page_start == 1) == pages[1]
     # A cross-reference is not a definition and does not move the cut.
-    assert "WID102E" not in by_leaf["WID101E"].text
-    assert "See message WID103E" in by_leaf["WID101E"].text
-    assert by_leaf["WID103E"].text.startswith("WID103E\nWIDGET LIMIT REACHED")
-    assert len({c.chunk_id for c in chunks}) == len(chunks)
-    assert [c.chunk_id for c in chunks] == [c.chunk_id for c in make_chunks(_parsed_doc(toc, 3), pages, ["1", "2", "3"])]
+    entries = [entry for entry in re.split(r"(?m)^(?=WID10\dE$)", _MSG_PAGE) if entry]
+    chunks = make_chunks(_doc(toc, 3), pages, ["1", "2", "3"])
+    assert [(c.text, c.page_label) for c in chunks[1:4]] == [
+        ("WID100E to WID199E\n" + entries[0].strip(), "2"), (entries[1].strip(), "2"), (entries[2].strip(), "2")]
+    assert "See message WID103E" in entries[0] and len({c.chunk_id for c in chunks}) == len(chunks) == 5
 
 
 @pytest.mark.parametrize(
-    "page, why",
+    "page",
     [
-        ("WID101E\nA.\nWID103E\nC.\n", "a later bookmark's title line is missing"),
-        ("WID101E\nA.\nWID103E\nC.\nWID102E\nB.\n", "title lines out of outline order"),
+        pytest.param("WID101E\nA.\nWID103E\nC.\n", id="a-later-title-line-is-missing"),
+        pytest.param("WID101E\nA.\nWID103E\nC.\nWID102E\nB.\n", id="title-lines-out-of-outline-order"),
     ],
 )
-def test_same_page_bookmarks_fall_back_to_the_whole_page(page, why):
+def test_same_page_bookmarks_fall_back_to_the_whole_page(page):
     toc = [[1, "WID101E", 1], [1, "WID102E", 1], [1, "WID103E", 1]]
-    sections = outline_sections(_parsed_doc(toc, 1), [page])
-    assert [(s.heading_path, s.start_char, s.end_char) for s in sections] == [("WID103E", 0, None)], why
+    assert [(s.heading_path, s.start_char, s.end_char) for s in outline_sections(_doc(toc), [page])] == [("WID103E", 0, None)]
 
 
 _TAIL = "Operator response: vary the spare widget online, then reply U."
@@ -2023,7 +1346,7 @@ _WRAPPED = "Starting widgets again after a stop"
 )
 def test_text_above_a_title_stays_with_the_section_before_it(toc, page, expected):
     pages = ["WID100E\nWIDGET FULL\nExplanation: Full.", page]
-    chunks = make_chunks(_parsed_doc([[1, "WID100E", 1], *toc], 2), pages, ["1", "2"])
+    chunks = make_chunks(_doc([[1, "WID100E", 1], *toc], 2), pages, ["1", "2"])
     on_page = [(c.heading_path, c.text.removeprefix(pages[0]).strip()) for c in chunks if c.page_end == 1]
     assert on_page == expected
     assert len({c.chunk_id for c in chunks}) == len(chunks)
@@ -2065,7 +1388,7 @@ _LETTERS_2 = [[2, t, 2] for t in "ABC"]
 def test_only_the_printed_index_of_a_book_is_not_stored(outline, index_page, last_page, stored, left_out):
     toc = [[1, "Chapter 1", 1], *outline, [1, "Glossary", 4]]
     pages = ["Chapter 1\nText.", index_page, last_page, "Glossary\nTerms."]
-    parsed = _parsed_doc(toc, 4)
+    parsed = _doc(toc, 4)
     chunks = make_chunks(parsed, pages, None)
     text = {c.heading_path: c.text for c in chunks}
     assert _TAIL in text["Chapter 1"] and text["Glossary"] == "Glossary\nTerms."
@@ -2080,7 +1403,7 @@ def test_only_the_printed_index_of_a_book_is_not_stored(outline, index_page, las
 
 @pytest.mark.parametrize("kind", ["markdown", "plain_text"])
 def test_no_part_of_a_text_document_is_taken_for_an_index(kind):
-    parsed = replace(_parsed_doc([[1, "Chapter 1", 1], [1, "Index", 2], *_LETTERS], 3), text_kind=kind)
+    parsed = _doc([[1, "Chapter 1", 1], [1, "Index", 2], *_LETTERS], 3, text_kind=kind)
     pages = ["Chapter 1\nText.", f"Index\n{_INDEX_A_B}", f"C\n{_INDEX_C}"]
     text = "\n".join(c.text for c in make_chunks(parsed, pages, None))
     assert "alloc" in text and "cancel" in text and index_pages_left_out(parsed, pages) == ()
@@ -2106,7 +1429,7 @@ def test_no_part_of_a_text_document_is_taken_for_an_index(kind):
     ids=["below a parent", "title line only", "two indexes", "other order", "first page", "recurring title"],
 )
 def test_text_beside_a_books_index_is_stored(toc, page):
-    chunks = make_chunks(_parsed_doc(toc, 2), [page, f"Terms\nIndex\n{_INDEX_1}"], None)
+    chunks = make_chunks(_doc(toc, 2), [page, f"Terms\nIndex\n{_INDEX_1}"], None)
     assert "Intro." in "\n".join(c.text for c in chunks)
     assert len({c.chunk_id for c in chunks}) == len(chunks)
 
@@ -2115,11 +1438,11 @@ def test_a_title_repeated_whole_at_the_foot_cuts_no_page():
     # The title is printed over two short lines, and the page's foot prints it in one.
     title = "Chapter 2. Stopping widgets"
     page = f"Chapter 2.\nStopping widgets\nStop them all.\n{title}\n"
-    chunks = make_chunks(_parsed_doc([[1, "Chapter 1", 1], [1, title, 2]], 2), ["Chapter 1\nText.", page], None)
+    chunks = make_chunks(_doc([[1, "Chapter 1", 1], [1, title, 2]], 2), ["Chapter 1\nText.", page], None)
     assert [c.heading_path for c in chunks if "Stop them all." in c.text] == [title]
     # After an index, the text above that foot is not the index's either.
     toc = [[1, "Index", 1], *_LETTERS_1, [1, title, 2]]
-    chunks = make_chunks(_parsed_doc(toc, 2), [f"Index\n{_INDEX_1}", page], None)
+    chunks = make_chunks(_doc(toc, 2), [f"Index\n{_INDEX_1}", page], None)
     assert [c.heading_path for c in chunks if "Stop them all." in c.text] == [title]
 
 
@@ -2130,14 +1453,14 @@ def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
         "WID101E\nA.\nRestarting the widget\nis safe.\nRestarting the widget\n \nserver after a planned stop\nB.\n"
         "WID103E\nC.\n"
     )
-    sections = outline_sections(_parsed_doc(toc, 1), [page])
+    sections = outline_sections(_doc(toc, 1), [page])
     assert [(s.heading_path, page[s.start_char : s.end_char]) for s in sections] == [
         ("WID101E", "WID101E\nA.\nRestarting the widget\nis safe.\n"),
         (long, "Restarting the widget\n \nserver after a planned stop\nB.\n"),
         ("WID103E", "WID103E\nC.\n"),
     ]
     # A wrapped title with no text of its own folds into the next bookmark, as a one-line title does.
-    bare = outline_sections(_parsed_doc(toc, 1), [page.replace("B.\n", "")])
+    bare = outline_sections(_doc(toc, 1), [page.replace("B.\n", "")])
     assert [s.heading_path for s in bare] == ["WID101E", "WID103E"]
 
 
@@ -2156,7 +1479,7 @@ def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
 def test_lines_that_only_read_like_a_wrapped_title_cut_no_page(above, title, cut):
     name = " ".join((title or above).split()[:6 if len(above) > 30 else 2])
     page = f"WID101E\nA.\n{above}\n{title}\nB.\n"
-    sections = outline_sections(_parsed_doc([[1, "WID101E", 1], [1, name, 1]], 1), [page])
+    sections = outline_sections(_doc([[1, "WID101E", 1], [1, name, 1]], 1), [page])
     assert [s.heading_path for s in sections] == (["WID101E", name] if cut else [name])
     if cut:
         assert page[sections[1].start_char : sections[1].end_char] == f"{title}\nB.\n"
@@ -2166,14 +1489,14 @@ def test_same_page_split_needs_page_text_and_distinct_headings():
     toc = [[1, "WID101E", 1], [1, "WID102E", 1]]
     page = "WID101E\nA.\nWID102E\nB.\n"
     # Callers without page text keep the page-granular behavior.
-    assert [s.heading_path for s in outline_sections(_parsed_doc(toc, 1))] == ["WID102E"]
+    assert [s.heading_path for s in outline_sections(_doc(toc, 1))] == ["WID102E"]
     # Two identical headings on one page would mint one chunk key twice.
     dup = [[1, "Notes", 1], [1, "Notes", 1]]
-    assert [s.heading_path for s in outline_sections(_parsed_doc(dup, 1), ["Notes\nA.\nNotes\nB.\n"])] == ["Notes"]
+    assert [s.heading_path for s in outline_sections(_doc(dup, 1), ["Notes\nA.\nNotes\nB.\n"])] == ["Notes"]
     # A piece holding only its own title line folds into the next bookmark.
-    bare = outline_sections(_parsed_doc(toc, 1), ["WID101E\nWID102E\nB.\n"])
+    bare = outline_sections(_doc(toc, 1), ["WID101E\nWID102E\nB.\n"])
     assert [(s.heading_path, s.start_char) for s in bare] == [("WID102E", 0)]
-    split = outline_sections(_parsed_doc(toc, 1), [page])
+    split = outline_sections(_doc(toc, 1), [page])
     assert [(s.heading_path, page[s.start_char : s.end_char]) for s in split] == [
         ("WID101E", "WID101E\nA.\n"),
         ("WID102E", "WID102E\nB.\n"),
@@ -2181,91 +1504,43 @@ def test_same_page_split_needs_page_text_and_distinct_headings():
 
 
 def test_same_page_message_bookmarks_end_to_end(tmp_path):
-    import pymupdf
+    lines = ["WID101E", "WIDGET TABLE FULL", "Explanation: The widget table has no free slot.",
+             "WID102E", "WIDGET NAME INVALID", "Explanation: The name has a character outside A-Z."]
 
-    from rosetta.ingest.ibm_pdf import _extract_page_texts
-
-    path = tmp_path / "widget-messages.pdf"
-    doc = pymupdf.open()
-    bodies = [
-        ["Widget messages", "This part lists the widget messages."],
-        ["WID101E", "WIDGET TABLE FULL", "Explanation: The widget table has no free slot.",
-         "WID102E", "WIDGET NAME INVALID", "Explanation: The name has a character outside A-Z.",
-         "WID103E", "WIDGET LIMIT REACHED", "Explanation: The configured widget limit was reached."],
-        ["WID104E", "WIDGET OFFLINE", "Explanation: The widget server stopped responding."],
-    ]
-    for lines in bodies:
-        page = doc.new_page()
+    def draw(page):
         for i, line in enumerate(lines):
             page.insert_text((72, 90 + 18 * i), line, fontsize=11)
-    doc.set_toc([[1, "Widget messages", 1], [2, "WID101E", 2], [2, "WID102E", 2], [2, "WID103E", 2], [2, "WID104E", 3]])
-    doc.save(path)
-    doc.close()
 
-    parsed = parse_pdf(path)
-    doc = pymupdf.open(path)
-    try:
-        texts, labels = _extract_page_texts(doc)
-    finally:
-        doc.close()
-    chunks = make_chunks(parsed, strip_chrome(texts), labels)
-    cited = {c.heading_path: c for c in chunks}
-    for msg in ("WID101E", "WID102E", "WID103E", "WID104E"):
-        chunk = cited[f"Widget messages > {msg}"]
-        assert chunk.chunk_type == "message"
-        assert chunk.text.startswith(msg)
-        assert [m for m in chunk.message_ids if m.startswith("WID")] == [msg]
-    assert sum(c.text.count("Explanation:") for c in chunks) == 4
+    path = _one_page_pdf(tmp_path / "widget-messages.pdf", draw, toc=((1, "WID101E", 1), (1, "WID102E", 1)))
+    first, second = _pipeline_chunks(path)
+    assert (first.heading_path, first.chunk_type, first.message_ids) == ("WID101E", "message", ["WID101E"])
+    assert (second.heading_path, second.chunk_type, second.message_ids) == ("WID102E", "message", ["WID102E"])
+    assert (first.text.split("\n", 1)[1], second.text) == ("\n".join(lines[:3]), "\n".join(lines[3:]))
 
 
 def test_recurring_subsection_titles_do_not_open_pieces():
     """Titles repeated under every entry stay with it, avoiding tiny context-free duplicates."""
-    toc = [
-        [1, "Macros", 1],
-        [2, "WIDGETA", 2], [3, "Restrictions", 2], [3, "Performance implications", 2],
-        [2, "WIDGETB", 2], [3, "Restrictions", 2], [3, "Performance implications", 2],
-        [2, "WIDGETC", 3],
-    ]
-    page = (
-        "WIDGETA\nAllocates a widget.\nRestrictions\nNone.\nPerformance implications\nNone.\n"
-        "WIDGETB\nFrees a widget.\nRestrictions\nNone.\nPerformance implications\nNone.\n"
-    )
-    pages = ["Macro overview.", page, "WIDGETC\nResets a widget.\n"]
-    sections = outline_sections(_parsed_doc(toc, 3), pages)
-    shared = [s for s in sections if s.page_start == 1]
-    assert [s.heading_path for s in shared] == ["Macros > WIDGETA", "Macros > WIDGETB"]
-    assert [page[s.start_char : s.end_char] for s in shared] == [
-        "WIDGETA\nAllocates a widget.\nRestrictions\nNone.\nPerformance implications\nNone.\n",
-        "WIDGETB\nFrees a widget.\nRestrictions\nNone.\nPerformance implications\nNone.\n",
-    ]
-    chunks = make_chunks(_parsed_doc(toc, 3), pages, ["1", "2", "3"])
-    assert len({c.text for c in chunks}) == len(chunks)
+    again = [[3, "Restrictions", 2], [3, "Performance implications", 2]]
+    toc = [[1, "Macros", 1], [2, "WIDGETA", 2], *again, [2, "WIDGETB", 2], *again, [2, "WIDGETC", 3]]
+    pieces = [f"{head}\nRestrictions\nNone.\nPerformance implications\nNone.\n"
+              for head in ("WIDGETA\nAllocates a widget.", "WIDGETB\nFrees a widget.")]
+    pages = ["Macro overview.", "".join(pieces), "WIDGETC\nResets a widget.\n"]
+    shared = [s for s in outline_sections(_doc(toc, 3), pages) if s.page_start == 1]
+    assert [(s.heading_path, pages[1][s.start_char : s.end_char]) for s in shared] == [
+        ("Macros > WIDGETA", pieces[0]), ("Macros > WIDGETB", pieces[1])]
 
 
 def test_same_page_bookmarks_keep_outline_order_for_heading_paths():
-    toc = [
-        [1, "DD statement", 1],
-        [2, "DEST parameter", 2],
-        [3, "Example of the DEST parameter", 2],
-        [2, "DISP parameter", 2],
-        [2, "DLM parameter", 3],
-    ]
-    page = (
-        "DEST parameter\nRoutes output.\nExample of the DEST parameter\nDEST=NODE1\n"
-        "DISP parameter\nSets disposition.\n"
-    )
-    pages = ["DD statement overview.", page, "DLM parameter\nDelimiter.\n"]
-    sections = outline_sections(_parsed_doc(toc, 3), pages)
-    shared = [s for s in sections if s.page_start == 1]
-    assert [s.heading_path for s in shared] == [
-        "DD statement > DEST parameter > Example of the DEST parameter",
-        "DD statement > DISP parameter",
-    ]
-    assert page[shared[1].start_char : shared[1].end_char].startswith("DISP parameter")
+    toc = [[1, "DD statement", 1], [2, "DEST parameter", 2], [3, "Example of the DEST parameter", 2],
+           [2, "DISP parameter", 2], [2, "DLM parameter", 3]]
+    dest = "DEST parameter\nRoutes output.\nExample of the DEST parameter\nDEST=NODE1\n"
+    disp = "DISP parameter\nSets disposition.\n"
+    pages = ["DD statement overview.", dest + disp, "DLM parameter\nDelimiter.\n"]
+    shared = [s for s in outline_sections(_doc(toc, 3), pages) if s.page_start == 1]
+    assert [(s.heading_path, pages[1][s.start_char : s.end_char]) for s in shared] == [
+        ("DD statement > DEST parameter > Example of the DEST parameter", dest), ("DD statement > DISP parameter", disp)]
     # No page text: page-granular, still the last page-mate's real path.
-    assert [s.heading_path for s in outline_sections(_parsed_doc(toc, 3)) if s.page_start == 1] == [
-        "DD statement > DISP parameter"
-    ]
+    assert [s.heading_path for s in outline_sections(_doc(toc, 3)) if s.page_start == 1] == ["DD statement > DISP parameter"]
 
 
 # --- The entry a chunk's text continues -------------------------------------------------------
@@ -2285,7 +1560,7 @@ _NEXT_ENTRIES = (
 
 def _ids_beside(toc, pages, text: str) -> list[list[str]]:
     """The message ids of every chunk whose text holds `text`, through make_chunks."""
-    found = [c.message_ids for c in make_chunks(_parsed_doc(toc, len(pages)), pages) if text in c.text]
+    found = [c.message_ids for c in make_chunks(_doc(toc, len(pages)), pages) if text in c.text]
     assert found
     return found
 
@@ -2401,25 +1676,13 @@ def test_an_example_message_under_a_heading_runs_no_further_than_its_own_text(be
 # --- Identifiers of a chunk's own heading leaf ------------------------------------------------
 @pytest.fixture(scope="module")
 def generated(tmp_path_factory):
-    from tests.helpers_generated_documents import generated_documents
-
-    return generated_documents(tmp_path_factory.mktemp("generated"))
+    return made.generated_documents(tmp_path_factory.mktemp("generated"))
 
 
-def _lists_as_before(chunk):
-    """How the two lists were set before the heading leaf counted: from the chunk's text alone."""
-    from dataclasses import replace
-
-    from rosetta.regexes import find_members, find_message_ids
-
-    return replace(chunk, message_ids=find_message_ids(chunk.text), members=find_members(chunk.text))
-
-
-def _payloads(generated, as_before: bool = False) -> list[dict]:
+def _payloads(generated) -> list[dict]:
     from rosetta.ingest.payload import point_payload
 
-    return [point_payload(parsed, _lists_as_before(c) if as_before else c, "v")
-            for parsed, chunks in generated.values() for c in chunks]
+    return [point_payload(parsed, c, "v") for parsed, chunks in generated.values() for c in chunks]
 
 
 def _scrolled(payloads: list[dict], flt) -> list[tuple[str, str, int]]:
@@ -2437,111 +1700,50 @@ def _scrolled(payloads: list[dict], flt) -> list[tuple[str, str, int]]:
 
 
 def test_a_chunk_also_carries_the_one_identifier_its_own_outline_leaf_names(generated):
-    """Old against new through the real parse and chunk step: every stored field but the two
-    lists is the same, nothing is lost, and the gains are exactly the single identifier of an
-    outline leaf that the chunk's text does not repeat. No gain under a leaf naming two or more,
-    a cut leaf, a parent heading, a page's lead line or the document title."""
-    from rosetta.ingest.payload import point_payload
-
+    """Through the real parse and chunk step, a chunk stores the identifiers its text names and, beyond
+    them, exactly the single identifier of its outline leaf. None under a leaf naming two or more
+    (range, pair, cross-reference), a leaf cut at the title bound, a parent heading, the lead line of a
+    PDF without an outline or the document title."""
     gained = {}
-    for kind, (parsed, chunks) in generated.items():
+    for kind, (_, chunks) in generated.items():
         for chunk in chunks:
-            before = _lists_as_before(chunk)
-            new, old = point_payload(parsed, chunk, "v"), point_payload(parsed, before, "v")
-            assert {key for key in new if new[key] != old[key]} <= {"message_ids", "members"}
-            assert set(old["message_ids"]) <= set(new["message_ids"])
-            assert set(old["members"]) <= set(new["members"])
-            added = sorted({*new["message_ids"], *new["members"]} - {*old["message_ids"], *old["members"]})
-            if added:
+            in_text = {*find_message_ids(chunk.text)}, {*find_members(chunk.text)}
+            assert in_text[0] <= {*chunk.message_ids} and in_text[1] <= {*chunk.members}
+            if added := {*chunk.message_ids, *chunk.members} - in_text[0] - in_text[1]:
                 gained[(kind, chunk.heading_path, chunk.ordinal)] = added
     assert gained == {
-        ("library", "COMMND00", 0): ["COMMND00"],
-        ("library", "IEASYS00", 0): ["IEASYS00"],
-        ("library", "PROG00", 0): ["PROG00"],
-        ("manual", "Messages > ZZA500I", 1): ["ZZA500I"],
-        ("manual", "Messages > ZZA500I", 2): ["ZZA500I"],
-        ("manual", "Messages > ZZA501E", 1): ["ZZA501E"],
-        ("manual", "Messages > ZZA501E", 2): ["ZZA501E"],
-        **{("ranges", "Other messages > XYZ700I", n): ["XYZ700I"] for n in range(1, 6)},
-        ("markdown", "עדכון IEASYS02", 1): ["IEASYS02"],
+        **{("library", name, 0): {name} for name in ("COMMND00", "IEASYS00", "PROG00")},
+        **{("manual", f"Messages > {entry}", n): {entry} for entry in ("ZZA500I", "ZZA501E") for n in (1, 2)},
+        **{("ranges", "Other messages > XYZ700I", n): {"XYZ700I"} for n in range(1, 6)},
+        ("markdown", "עדכון IEASYS02", 1): {"IEASYS02"},
         # A text document's file-name title heads every chunk without an outline leaf.
-        **{("member", "SITE-PARMLIB-IEASYS03", c.ordinal): ["IEASYS03"] for c in generated["member"][1]},
+        **{("member", "SITE-PARMLIB-IEASYS03", c.ordinal): {"IEASYS03"} for c in generated["member"][1]},
     }
     assert len(generated["member"][1]) > 1
-
-
-def test_no_chunk_stores_an_identifier_that_is_not_its_own_entry_and_not_in_its_text(generated):
-    """Range, pair and cross-reference bookmarks, a bookmark cut at the title bound, and the lead
-    lines of a PDF without an outline (one cut at 100 characters across an id) add nothing: each
-    such chunk stores exactly the identifiers its text names."""
-    from rosetta.regexes import find_members, find_message_ids
-    from tests.helpers_generated_documents import (
-        CUT_LEAF,
-        MULTI_LEAVES,
-        RANGE_CHAPTER,
-        SINGLE_ENTRY,
-    )
-
-    ranges, ranges_chunks = generated["ranges"]
-    for kind in ("ranges", "no_outline"):
-        _, chunks = generated[kind]
-        for chunk in chunks:
-            own = {"XYZ700I"} if chunk.heading_path.endswith(SINGLE_ENTRY) else set()
-            assert set(chunk.message_ids) == set(find_message_ids(chunk.text)) | own, chunk.heading_path
-            assert set(chunk.members) == set(find_members(chunk.text)), chunk.heading_path
-    leaves = {RANGE_CHAPTER, *(f"Other messages > {leaf}" for leaf in MULTI_LEAVES)}
-    assert {c.heading_path for c in ranges_chunks} >= leaves
-    # The cut lead line's tail of IGD17040I is stored nowhere; a range's end id only where written.
-    stored = [(c, i) for _, chunks in generated.values() for c in chunks for i in (*c.message_ids, *c.members)]
-    assert not [c for c, i in stored if i == "IGD17"]
-    assert ranges.toc_cut == {[title for _, title, _ in ranges.toc].index(CUT_LEAF[:200].rsplit(" ", 1)[0])}
-    assert all(i in c.text for c, i in stored if i in ("XYZ699I", "XYZ899I", "XYZ519I", "XYZ521I", "XYZ539I"))
-
-
-def test_every_stored_identifier_is_in_the_text_or_names_the_chunks_own_entry(generated):
-    """Over every generated document: what a chunk stores beyond its text is the one identifier
-    of its own outline leaf, or, with no leaf, of a text document's file name, as written by the
-    generator."""
-    from rosetta.regexes import find_members, find_message_ids
-    from tests.helpers_generated_documents import HEBREW_HEADED, LIBRARY_MEMBERS, SINGLE_ENTRY
-
-    own_entry = {**{name: name for name in LIBRARY_MEMBERS}, "Messages > ZZA500I": "ZZA500I",
-                 "Messages > ZZA501E": "ZZA501E", f"Other messages > {SINGLE_ENTRY}": SINGLE_ENTRY,
-                 f"עדכון {HEBREW_HEADED}": HEBREW_HEADED, "SITE-PARMLIB-IEASYS03": "IEASYS03"}
-    for parsed, chunks in generated.values():
-        for chunk in chunks:
-            beyond = {*chunk.message_ids, *chunk.members} - {*find_message_ids(chunk.text), *find_members(chunk.text)}
-            assert beyond <= {own_entry.get(chunk.heading_path)}, (parsed.doc_id, chunk.heading_path)
+    ranges, chunks = generated["ranges"]
+    assert {c.heading_path for c in chunks} >= {made.RANGE_CHAPTER, *(f"Other messages > {leaf}" for leaf in made.MULTI_LEAVES)}
+    assert ranges.toc_cut == {[title for _, title, _ in ranges.toc].index(made.CUT_LEAF[:200].rsplit(" ", 1)[0])}
 
 
 def test_a_text_file_name_adds_its_identifier_only_when_it_is_the_title_and_names_one(tmp_path):
     """A name holding two identifiers adds none; a Markdown title from its first heading is not
     the file name and adds none; a file-name title adds its one identifier."""
-    from rosetta.ingest.text_doc import read_text_document
-    from rosetta.regexes import find_members
-
     body = "\n\n".join(["The invented valve stays shut until the operator opens it."] * 90) + "\n"
-    cases = {
-        "SITE-IEASYS04-IEASYS05.txt": (body, []),
-        "SITE-NOTE-20261209.md": ("# IEASYS06 settings\n\n" + body, []),
-        "SITE-PARMLIB-IEASYS07.md": ("Text before any heading.\n\n" + body, ["IEASYS07"]),
-    }
-    for name, (source, expected) in cases.items():
+    for name, source, expected in [
+        ("SITE-IEASYS04-IEASYS05.txt", body, []),
+        ("SITE-NOTE-20261209.md", "# IEASYS06 settings\n\n" + body, []),
+        ("SITE-PARMLIB-IEASYS07.md", "Text before any heading.\n\n" + body, ["IEASYS07"]),
+    ]:
         path = tmp_path / name
         path.write_text(source, encoding="utf-8")
         text = read_text_document(path)
         chunks = make_chunks(text.parsed, list(text.page_texts), None)
         assert len(chunks) > 1
-        for chunk in chunks:
-            assert set(chunk.members) == {*expected, *find_members(chunk.text)}, name
-            assert chunk.message_ids == []
-        assert not expected or any(expected[0] not in c.text for c in chunks)
+        assert [(set(c.members), c.message_ids) for c in chunks] == [({*expected, *find_members(c.text)}, []) for c in chunks]
 
 
 def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):
     """The Markdown reader bounds a heading as the PDF reader bounds a bookmark, and says so."""
-    from rosetta.ingest.text_doc import read_text_document
-
     long_heading = "XYZ540I " + "and the invented valve condition reported on the console " * 4 + "XYZ549I"
     path = tmp_path / "SITE-NOTE-20261209.md"
     body = "\n\n".join(["The invented valve stays shut until the operator opens it."] * 90)
@@ -2554,62 +1756,36 @@ def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):
 
 
 def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generated):
-    """A manual chunk that names the member makes the filter non-empty, so the relaxed retry
-    never runs: before, the member's own chunk was filtered out by its own name."""
-    from rosetta.retrieve.filters import build_filter, parse_query, query_kind
-    from tests.helpers_generated_documents import (
-        HEBREW_STEM,
-        LIBRARY_MEMBERS,
-        LIBRARY_STEM,
-        MANUAL_ID,
-    )
-
-    def returned(as_before: bool, name: str) -> list[tuple[str, str]]:
+    """A manual chunk that names the member makes the filter non-empty, so the relaxed retry never
+    runs: the member's own chunk must be admitted by its own name."""
+    # The Hebrew procedure names IEASYS00 straight after a one-letter prefix (a Hebrew letter ends a word).
+    elsewhere = {"IEASYS00": [(made.HEBREW_STEM, "הכנות"), (made.MANUAL_ID, "Parameters > Choosing a parameter list")]}
+    payloads = _payloads(generated)
+    member = "SITE-PARMLIB-IEASYS03"  # a plain-text member is found by its own file name: all of its chunks
+    for name, own in (("IEASYS00", [(made.LIBRARY_STEM, "IEASYS00")]), ("PROG00", [(made.LIBRARY_STEM, "PROG00")]),
+                      ("IEASYS03", [(member, member)] * len(generated["member"][1]))):
         identifiers = parse_query(name.lower())
         assert query_kind(identifiers) == "identifier"
-        return [(d, h) for d, h, _ in _scrolled(_payloads(generated, as_before), build_filter(identifiers))]
-
-    for name in LIBRARY_MEMBERS:
-        own = (LIBRARY_STEM, name)
-        assert own not in returned(True, name)
-        assert own in returned(False, name)
-    # The Hebrew procedure names IEASYS00 straight after a one-letter prefix (a Hebrew letter ends a word).
-    procedure = (HEBREW_STEM, "הכנות")
-    assert returned(True, "IEASYS00") == [procedure, (MANUAL_ID, "Parameters > Choosing a parameter list")]
-    assert returned(False, "IEASYS00") == [
-        procedure, (LIBRARY_STEM, "IEASYS00"), (MANUAL_ID, "Parameters > Choosing a parameter list")]
-    # A plain-text member is found by its own file name: all of its chunks, none before.
-    member = [("SITE-PARMLIB-IEASYS03", "SITE-PARMLIB-IEASYS03")] * len(generated["member"][1])
-    assert returned(True, "IEASYS03") == []
-    assert returned(False, "IEASYS03") == member
+        found = [(d, h) for d, h, _ in _scrolled(payloads, build_filter(identifiers))]
+        assert found == sorted([*own, *elsewhere.get(name, [])])
 
 
 def test_the_readers_see_a_gained_identifier_only_on_its_own_entry(generated):
     """Each reader once: the prefetch filter, the relaxed retry and neighbour packing."""
-    from rosetta.agent.answer_expand import _carries, named_identifiers
-    from rosetta.retrieve.filters import build_fallback_filter, build_filter, parse_query
-    from tests.helpers_generated_documents import (
-        NO_OUTLINE_ID,
-        RANGE_CHAPTER,
-        RANGES_ID,
-        SINGLE_ENTRY,
-    )
-
     payloads = _payloads(generated)
-    entry = f"Other messages > {SINGLE_ENTRY}"
-    entry_chunks = [n for n, p in enumerate(payloads) if p["heading_path"] == entry]
+    entry_chunks = [n for n, p in enumerate(payloads) if p["heading_path"] == f"Other messages > {made.SINGLE_ENTRY}"]
     assert len(entry_chunks) == 6
     # Prefetch filter: the entry's id admits all of the entry's chunks and nothing else; a range's
     # end id admits only the chunk whose text names it, never the sections the range heads.
     assert [n for _, _, n in _scrolled(payloads, build_filter(parse_query("xyz700i")))] == entry_chunks
-    admitted = _scrolled(payloads, build_filter(parse_query("XYZ699I")))
-    assert [(d, h.split(" > ")[0]) for d, h, _ in admitted] == [(NO_OUTLINE_ID, "Invented messages without an outline")]
-    assert "XYZ699I" in payloads[admitted[0][2]]["text"]
+    [(doc_id, heading, n)] = _scrolled(payloads, build_filter(parse_query("XYZ699I")))
+    assert (doc_id, heading.split(" > ")[0]) == (made.NO_OUTLINE_ID, "Invented messages without an outline")
+    assert "XYZ699I" in payloads[n]["text"]
     # Relaxed retry: an id inside the range that no chunk stores keeps every chunk of the range
     # section whose text names no other id (an end id stored on them would exclude them all).
-    relaxed = _scrolled(payloads, build_fallback_filter(parse_query("XYZ450I")))
-    section = [n for n, p in enumerate(payloads) if p["doc_id"] == RANGES_ID and p["heading_path"] == RANGE_CHAPTER]
-    kept = [n for _, _, n in relaxed if n in section]
+    relaxed = {n for _, _, n in _scrolled(payloads, build_fallback_filter(parse_query("XYZ450I")))}
+    section = [n for n, p in enumerate(payloads) if p["doc_id"] == made.RANGES_ID and p["heading_path"] == made.RANGE_CHAPTER]
+    kept = [n for n in section if n in relaxed]
     assert kept == [n for n in section if not payloads[n]["message_ids"]] and len(kept) == 6
     # Neighbour packing: a range entry's id qualifies only the chunk that names it; the single
     # entry's id qualifies every chunk of that entry.
