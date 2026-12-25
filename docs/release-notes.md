@@ -4154,12 +4154,9 @@ Nothing is removed from the extension surface.
 - Some orders are still not recognised: those that do not name the script ("same idea, but run REPORT when UPDATE ends with 4"),
   "how about a REXX that ...", and "add a step that ..." without the job in the message. Start with
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
-- Where the first places of a request for a script are on: a conversion with a named target gets the places of the target. With a job
-  below, "Write this in REXX" and "I need our job as a REXX exec" get those for REXX; "Convert this exec to a job" gets those for JCL.
-  Any other request that names two languages, in its words or by the code in it, gets no approved script, no example and no
-  guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec" with the exec below. The same holds for a
-  conversion with a word such as "not", "without" or "instead". A job or a step counts as JCL, an exec as REXX. Name only the language
-  you want.
+- Where the first places of a request for a script are on: a request that names two languages, in its words or by the code in it, gets no
+  approved script, no example and no guidance for a language, in English and in Hebrew alike: "Write a job that runs this exec", and also
+  "Convert this job to REXX". A job or a step counts as JCL, an exec as REXX. Name only the language you want.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
@@ -4185,7 +4182,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 A z/OS job is not called absent when the search for it was refused (proposed 2026-12-24)
+## 2026-12-24 A z/OS job is not called absent when the search for it was refused
 
 For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and for `member_list`. No key is added.
 
@@ -4239,11 +4236,11 @@ Nothing is removed from the extension surface.
 - To see it: turn the key on, deploy, ask a question and a follow-up, rate the second answer Bad, then run the command.
 - **Exports:** an ordinary export leaves the chat messages out and says so; add `--with-replay` for a backup.
 - **Going back** to an earlier release: take the key out of `airgap.env` first. The store opens there as it is.
-- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment, proposed).
+- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment).
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 A data set that an earlier answer read can be read again (proposed 2026-12-24)
+## 2026-12-24 A data set that an earlier answer read can be read again
 
 For sites with `TOOL_RESEARCH_EARLIER_READS_ENABLED` on where the security product alone decides which data sets are read. No key is added.
 
@@ -4316,11 +4313,10 @@ Nothing is removed from the extension surface.
   file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
-- Known limits: a request that names two languages gets no approved script, no example and no guidance for a language, in English and in
-  Hebrew alike, unless it asks for a conversion with a named target ("Convert this job to REXX"). A job or a step counts as JCL and an
-  exec as REXX, and code in the message counts too: "Write a job that runs this exec" with the exec below gets none of them. A language
-  that is ruled out and is the only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only
-  the language you want.
+- Known limits: a request that names two languages, or one beside code in another, gets no approved script, no example and no guidance for
+  a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert this job to
+  REXX". A job or a step counts as JCL and an exec as REXX. A language that is ruled out and is the only one named ("REXX is no option.
+  Write a script") can still be taken for the one you want. Name only the language you want.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
