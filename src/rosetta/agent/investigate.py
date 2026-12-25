@@ -737,7 +737,7 @@ class _Round:
             held = _head_reach(text, PLAN_EXCERPT_CHARS)
             entries.append(EvidenceEntry(
                 prompt_index=number, chunk_id=hit.chunk_id, doc_id=hit.doc_id, cite=hit.cite,
-                truncated=held < len(text), included_chars=held, source_chars=len(text), est_tokens=0))
+                truncated=held < len(text), included_chars=held, source_chars=len(text)))
         return tuple(entries)
 
     def ledger(self, word: str) -> ToolLedger:

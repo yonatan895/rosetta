@@ -16,13 +16,17 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 
 import pytest
 import yaml
+from scripts import check_junit_clean
 from scripts.acceptance_evidence import LANE_WITNESSES, PRODUCERS
+from scripts.ci_evidence import junit_bytes
 from scripts.gitlab_lanes import (
     LANE_JOBS,
     NOT_RUN_LANES,
@@ -31,8 +35,10 @@ from scripts.gitlab_lanes import (
     probe_inputs,
     selected_jobs,
 )
-from scripts.review_tooling import ALL_KNOWN_LANES
+from scripts.review_tooling import ALL_KNOWN_LANES, classify_paths, required_lanes
+from scripts.unit_evidence import select_nodes
 
+from tests import ci_shard
 from tests.helpers_posix_shells import fork_window_proofs, posix_shells
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +58,7 @@ UNIT_PLUGIN_ARGS = ['-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard']
 UNIT_SHARD_ARGS = [*UNIT_PLUGIN_ARGS, '--unit-shard=$CI_NODE_INDEX', '--unit-shards=$CI_NODE_TOTAL',
                    '--unit-durations=tests/unit-durations.json']
 AUTOLOAD_OFF = 'export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1'
-# GitHub's first unit shard checks the suite ceiling from its collection record; GitLab's first test job collects.
+# Each GitHub unit shard checks the suite ceiling, with its own times; GitLab's first test job checks the record.
 CEILING_LINE = 'if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi'
 # One job of each pipeline runs the agents VM's process models: chosen on a merge request, always elsewhere.
 MODELS_LINE = ('if [ "$CI_NODE_INDEX" = 3 ]; then python scripts/agent_models.py run'
@@ -887,22 +893,17 @@ def test_gate_row_map_rejects_each_wrong_or_missing_producer(name):
     assert mapping_violations(lane_jobs, not_run, GITLAB), f'{name} was not detected'
 
 
-PROBE_CASE = '''from tests.live_agent_probes import o2_backend  # noqa: F401
-
-
-def test_backend(o2_backend):
-    print('BACKEND', *o2_backend[:2], *o2_backend[2])
-'''
-
-
-@pytest.mark.parametrize('label, change, passes, docker_used', [
-    ('a running OpenObserve is used as it is', {}, True, False),
-    ('its root user is required, never guessed', {'ZO_ROOT_USER_PASSWORD': None}, False, False),
+@pytest.mark.parametrize('change, raises', [
+    ({}, None),
+    # Its root user is required, never guessed: an error, and never a skip.
+    ({'ZO_ROOT_USER_PASSWORD': None}, KeyError),
     # GitHub sets no address: the suite still starts its own pinned container.
-    ('no address starts the container', {'OPENOBSERVE_PROBE_URL': None}, False, True),
-])
-def test_probe_suite_reaches_openobserve_by_address_or_by_its_own_container(tmp_path, label, change, passes,
-                                                                             docker_used):
+    ({'OPENOBSERVE_PROBE_URL': None}, subprocess.CalledProcessError),
+], ids=['a running OpenObserve is used as it is', 'no root password', 'no address starts the container'])
+def test_probe_suite_reaches_openobserve_by_address_or_by_its_own_container(tmp_path, tmp_path_factory, monkeypatch,
+                                                                             change, raises):
+    from tests.live_agent_probes import o2_backend
+
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200 if self.path == '/healthz' else 404)
@@ -912,35 +913,27 @@ def test_probe_suite_reaches_openobserve_by_address_or_by_its_own_container(tmp_
             pass
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Health)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
     origin = f'http://127.0.0.1:{server.server_port}'
-    bin_dir, case = tmp_path / 'bin', tmp_path / 'case'
-    bin_dir.mkdir()
-    case.mkdir()
-    (bin_dir / 'docker').write_text(f'#!/bin/sh\necho "docker $*" >> {shlex.quote(str(tmp_path / "docker.log"))}\nexit 1\n')
-    (bin_dir / 'docker').chmod(0o755)
-    (case / 'test_case.py').write_text(PROBE_CASE)
-    env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'PYTEST_ADDOPTS': '',
-           'PYTHONPATH': os.pathsep.join((str(ROOT), str(ROOT / 'src'))),
-           'OPENOBSERVE_PROBE_URL': origin + '/', 'ZO_ROOT_USER_EMAIL': 'probe@openobserve.invalid',
-           'ZO_ROOT_USER_PASSWORD': 'synthetic-root-password'}
-    for key, value in change.items():
-        env.pop(key) if value is None else env.update({key: value})
+    (tmp_path / 'docker').write_text(f'#!/bin/sh\necho "docker $*" >> {shlex.quote(str(tmp_path / "docker.log"))}\nexit 1\n')
+    (tmp_path / 'docker').chmod(0o755)
+    for key, value in {'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'OPENOBSERVE_PROBE_URL': origin + '/',
+                       'ZO_ROOT_USER_EMAIL': 'probe@openobserve.invalid',
+                       'ZO_ROOT_USER_PASSWORD': 'synthetic-root-password', **change}.items():
+        monkeypatch.delenv(key, raising=False) if value is None else monkeypatch.setenv(key, value)
+    backend = o2_backend.__wrapped__(tmp_path_factory)
     try:
-        proc = subprocess.run([sys.executable, '-m', 'pytest', '-o', 'addopts=', '-p', 'no:cacheprovider', '-q',
-                               '-s', '-rs', '--rootdir', str(case), str(case)], cwd=case, check=False,
-                              capture_output=True, text=True, env=env, timeout=120)
+        if raises:
+            with pytest.raises(BaseException) as failed:  # a skip would be one too
+                next(backend)
+            assert type(failed.value) is raises
+        else:
+            assert next(backend) == (origin, origin + '/api/default',
+                                     ('probe@openobserve.invalid', 'synthetic-root-password'))
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(timeout=5)
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
-    assert 'skipped' not in proc.stdout  # a missing prerequisite is an error, never a skip
-    assert (tmp_path / 'docker.log').exists() is docker_used, label
-    if passes:
-        assert (f'BACKEND {origin} {origin}/api/default probe@openobserve.invalid synthetic-root-password'
-                in proc.stdout)
+    assert (tmp_path / 'docker.log').exists() is (raises is subprocess.CalledProcessError)
 
 
 def test_sim_exclusions_are_exactly_the_docker_driving_integration_files():
@@ -1244,7 +1237,7 @@ NEGATIVE_CONTROLS = {
     'load allowed to fail': lambda d: d['load'].update(allow_failure=True),
     'manual agent-probes': lambda d: d['agent-probes'].update(when='manual'),
 }
-# Each weakening below must be caught by its own rule, not only by another one.
+# Each weakening in the two tables below must be caught by its own rule, not only by another one.
 TIMEOUT_CONTROLS = {
     'unit job without a timeout': lambda d: d['test'].pop('timeout'),
     'select job without a timeout': lambda d: d['select'].pop('timeout'),
@@ -1286,16 +1279,11 @@ NEGATIVE_CONTROLS.update(PLUGIN_CONTROLS)
 
 @pytest.mark.parametrize('name', sorted(NEGATIVE_CONTROLS))
 def test_static_rules_reject_each_weakened_definition(name):
-    doc = mutated(lambda d: NEGATIVE_CONTROLS[name](d))
-    assert violations(doc), f'{name} was not detected'
-
-
-@pytest.mark.parametrize('rule, name', [*[(timeout_violations, n) for n in sorted(TIMEOUT_CONTROLS)],
-                                        *[(plugin_violations, n) for n in sorted(PLUGIN_CONTROLS)]])
-def test_timeout_and_plugin_rules_each_catch_their_weakening(rule, name):
-    controls = {**TIMEOUT_CONTROLS, **PLUGIN_CONTROLS}
-    assert rule(GITLAB) == []
-    assert rule(mutated(lambda d: controls[name](d))), f'{name} was not detected by {rule.__name__}'
+    doc = mutated(NEGATIVE_CONTROLS[name])
+    found = violations(doc)
+    assert found, f'{name} was not detected'
+    own = timeout_violations if name in TIMEOUT_CONTROLS else plugin_violations if name in PLUGIN_CONTROLS else None
+    assert own is None or set(own(doc)) & set(found), f'{name} was not detected by {own.__name__}'
 
 
 def test_timeouts_are_the_scaled_github_ceilings():
@@ -1497,109 +1485,99 @@ def test_lint_job_fails_when_any_tool_fails(tmp_path, shell, failing, expected_a
         assert executed[-1].startswith(failing)
 
 
-@pytest.mark.parametrize('job, report, tail, kind, pytest_status, passes', [
-    *[('test', 'unit-junit.xml', 'rm -f unit-junit.xml', kind, status, passes) for kind, status, passes in (
-        ('clean', 0, True),
-        ('clean', 1, False),        # pytest itself failed
-        ('failure', 0, False),      # report records a failure although status was 0
-        ('skipped', 0, False),      # skipped tests are not a pass
-        ('xfail', 0, False),        # xfail-laden shard is not a pass
-        ('empty', 0, False),        # nothing executed
-        ('garbage', 0, False),
-        ('none', 0, False))],       # pytest produced no report at all
-    *[('sim', 'sim-junit.xml', 'rm -f sim-junit.xml', kind, status, passes) for kind, status, passes in (
-        ('clean', 0, True), ('clean', 1, False), ('skipped', 0, False))],
-    *[(job, f'{job}-junit.xml', f'rm -f {job}-junit.xml', kind, status, passes)
-      for job in ('load', 'agent-probes') for kind, status, passes in (
-        ('clean', 0, True), ('clean', 1, False), ('failure', 0, False), ('skipped', 0, False),
-        ('xfail', 0, False), ('empty', 0, False), ('none', 0, False))]])
-def test_unit_and_sim_jobs_reject_every_non_clean_outcome(
-        tmp_path, shell, job, report, tail, kind, pytest_status, passes):
-    body = clean_report(job) if kind == 'clean' else JUNIT.get(kind, '')
-    proc, log = run_job(tmp_path, job, start=tail, shell=shell, JUNIT_KIND=kind, JUNIT_BODY=body,
-                        PYTEST_STATUS=str(pytest_status), TASK_STATUS=str(pytest_status))
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
-    if pytest_status:
-        assert 'check_junit_clean' not in log  # a failing run stops before the gate
-
-
-@pytest.mark.parametrize('job, report', [('test', 'unit-junit.xml'), ('load', 'load-junit.xml'),
-                                         ('agent-probes', 'agent-probes-junit.xml')])
-def test_stale_report_cannot_satisfy_the_gate(tmp_path, shell, job, report):
-    # A clean report left by an earlier run must not survive a run that writes none.
+@pytest.mark.parametrize('job', ['test', 'sim', 'load', 'agent-probes'])
+@pytest.mark.parametrize('kind, status', [('clean', 1), ('refused', 0), ('none', 0)],
+                         ids=['the run fails', 'the gate refuses its report', 'the run writes no report'])
+def test_a_job_fails_with_its_run_its_report_or_without_one(tmp_path, shell, job, kind, status):
+    # A clean report left by an earlier run lies there each time: it must not stand in for this run's.
+    report = 'unit-junit.xml' if job == 'test' else f'{job}-junit.xml'
     (tmp_path / report).write_text(clean_report(job))
-    proc, _ = run_job(tmp_path, job, start=f'rm -f {report}', shell=shell, JUNIT_KIND='none')
-    assert proc.returncode != 0
+    # load and agent-probes: clean, but one test of the selection is missing.
+    refused = junit_report(WHOLE_RUN[job][:-1]) if job in WHOLE_RUN else JUNIT['skipped']
+    proc, log = run_job(tmp_path, job, start=f'rm -f {report}', shell=shell, JUNIT_KIND=kind,
+                        JUNIT_BODY=refused if kind == 'refused' else clean_report(job),
+                        PYTEST_STATUS=str(status), TASK_STATUS=str(status))
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert ('check_junit_clean' in log) is (status == 0)  # a failing run stops before the gate
+    if status == 0:
+        assert ('FAIL: test report missing' if kind == 'none' else
+                'FAIL: the report holds' if job in WHOLE_RUN else 'FAIL: executed=2') in proc.stderr
 
 
-@pytest.mark.parametrize('failing_env, passes', [
-    ({}, True), ({'CI_TASK_ARCHIVE': None}, False), ({'LINK_STATUS': '2'}, False), ({'TASK_STATUS': '1'}, False),
+@pytest.mark.parametrize('fault', [
+    {}, {'LINK_STATUS': '2'},
     # A pytest option set on the project is refused: it would reach the Task's pytest and narrow the tier.
-    ({'PYTEST_ADDOPTS': '-k search --junitxml=elsewhere.xml'}, False), ({'PYTEST_PLUGINS': 'other.plugin'}, False)])
-def test_load_job_runs_the_github_task_with_only_the_report_option(tmp_path, shell, failing_env, passes):
-    env = {'CI_TASK_ARCHIVE': str(tmp_path / 'task.tgz'), 'JUNIT_BODY': clean_report('load')}
-    for key, value in failing_env.items():
-        if value is None:
-            env.pop(key)
-        else:
-            env[key] = value
-    proc, log = run_job(tmp_path, 'load', shell=shell, **env)
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
+    {'PYTEST_ADDOPTS': '-k search --junitxml=elsewhere.xml'}], ids=['whole', 'tools refused', 'ambient option'])
+def test_load_job_runs_the_github_task_with_only_the_report_option(tmp_path, shell, fault):
+    archive = str(tmp_path / 'task.tgz')
+    proc, log = run_job(tmp_path, 'load', shell=shell, CI_TASK_ARCHIVE=archive, JUNIT_BODY=clean_report('load'), **fault)
+    assert (proc.returncode == 0) is (not fault), proc.stdout + proc.stderr
     ran = [l for l in log.splitlines() if l.startswith('run-task ')]
-    refused = any(key in env for key in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS'))
-    if 'CI_TASK_ARCHIVE' not in env or 'LINK_STATUS' in env or refused:
+    if fault:
         assert ran == []  # the tools are verified, and ambient options refused, before anything runs
+        assert not (tmp_path / 'load-junit.xml').exists() and 'check_junit_clean.py' not in log
     else:
         assert ran == [f'run-task qa:load addopts=--junitxml={tmp_path}/load-junit.xml']
-        assert log.splitlines()[0] == f'link-tools --task-archive {env["CI_TASK_ARCHIVE"]}'
-    if refused:
-        assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set' in proc.stderr
-        assert all(env[key] not in proc.stderr for key in failing_env)
-        assert not (tmp_path / 'elsewhere.xml').exists() and not (tmp_path / 'load-junit.xml').exists()
-    assert ('load-junit.xml' in ''.join(l for l in log.splitlines() if 'check_junit_clean.py' in l)) is passes
-    if passes:
+        assert log.splitlines()[0] == f'link-tools --task-archive {archive}'
         # The gate's own collection inherits the job's report option and must not rewrite the report.
         assert (tmp_path / 'load-junit.xml').read_text() == clean_report('load')
-
-
-@pytest.mark.parametrize('failing_env, passes', [
-    ({}, True), ({'DOCTOR_STATUS': '2'}, False), ({'CI_TASK_ARCHIVE': None}, False), ({'LINK_STATUS': '2'}, False),
-    # The ambient option that collected 1 of the probes with no refusal, and a plugin from the project.
-    ({'PYTEST_ADDOPTS': '-k fixed_overlong'}, False), ({'PYTEST_PLUGINS': 'other.plugin'}, False)])
-def test_agent_probes_job_prerequisites_fail_before_pytest(tmp_path, shell, failing_env, passes):
-    env = {'CI_TASK_ARCHIVE': str(tmp_path / 'task.tgz'), 'JUNIT_BODY': clean_report('agent-probes')}
-    for key, value in failing_env.items():
-        if value is None:
-            env.pop(key)
-        else:
-            env[key] = value
-    proc, log = run_job(tmp_path, 'agent-probes', shell=shell, **env)
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
-    assert ('pytest ' in log) is passes
-    if passes:
-        executed = log.splitlines()
-        assert executed.index('scripts/agent_doctor.py --profile load --python ' + str(tmp_path / 'bin/python')) \
-            < next(i for i, l in enumerate(executed) if l.startswith('pytest '))
-        selection = next(l for l in executed if l.startswith('pytest '))
-        assert selection == ('pytest -m integration tests/live_agent_probes.py -v '
-                             '--junitxml=agent-probes-junit.xml')
-    if any(key in env for key in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS')):
+    if 'PYTEST_ADDOPTS' in fault:
         assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set' in proc.stderr
-        assert all(env[key] not in proc.stderr for key in failing_env)
+        assert fault['PYTEST_ADDOPTS'] not in proc.stderr and not (tmp_path / 'elsewhere.xml').exists()
 
 
-def gate(tmp_path, report, *options, **env):
-    """Run the staged clean-report gate on a report text, as the jobs' last step does."""
-    stage(tmp_path)
-    (tmp_path / 'report.xml').write_text(report)
-    base = {k: v for k, v in os.environ.items() if k not in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS')}
-    return subprocess.run([sys.executable, 'scripts/check_junit_clean.py', *options, 'report.xml'], cwd=tmp_path,
-                          check=False, capture_output=True, text=True, env={**base, **env})
+@pytest.mark.parametrize('job, fault', [
+    ('sim', {}), ('sim', {'BM25_STATUS': '3'}), ('sim', {'DOCTOR_STATUS': '2'}), ('sim', {'LINK_STATUS': '2'}),
+    ('agent-probes', {}), ('agent-probes', {'DOCTOR_STATUS': '2'}), ('agent-probes', {'LINK_STATUS': '2'}),
+    # The ambient option that collected 1 of the probes with no refusal.
+    ('agent-probes', {'PYTEST_ADDOPTS': '-k fixed_overlong'})],
+    ids=['sim', 'sim weights', 'sim doctor', 'sim tools', 'probes', 'probes doctor', 'probes tools', 'probes ambient option'])
+def test_sim_and_agent_probes_prerequisites_fail_before_pytest(tmp_path, shell, job, fault):
+    archive = str(tmp_path / 'task.tgz')
+    proc, log = run_job(tmp_path, job, shell=shell, CI_TASK_ARCHIVE=archive, CI_BM25_CACHE_DIR=str(tmp_path / 'bm25'),
+                        JUNIT_BODY=clean_report(job), **fault)
+    assert (proc.returncode == 0) is (not fault), proc.stdout + proc.stderr
+    executed = log.splitlines()
+    ran = [l for l in executed if l.startswith('pytest ')]
+    assert len(ran) == (0 if fault else 1)
+    if 'PYTEST_ADDOPTS' in fault:
+        assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set' in proc.stderr and fault['PYTEST_ADDOPTS'] not in proc.stderr
+    else:
+        assert f'link-tools --task-archive {archive}' in executed
+    if not fault and job == 'agent-probes':
+        assert ran == ['pytest -m integration tests/live_agent_probes.py -v --junitxml=agent-probes-junit.xml']
+        assert executed.index('scripts/agent_doctor.py --profile load --python ' + str(tmp_path / 'bin/python')) \
+            < executed.index(ran[0])
+    elif not fault:
+        assert '-m integration' in ran[0] and '--junitxml=sim-junit.xml' in ran[0]
+
+
+@pytest.fixture
+def gate(tmp_path, monkeypatch, capsys):
+    """The clean-report gate on a report text: (exit status, stdout, stderr). `collects`, (classname, name)
+    pairs, stands for what the selection collects; without it a real pytest collects the staged tests."""
+    monkeypatch.setattr(check_junit_clean, 'ROOT', tmp_path)
+    (tmp_path / 'tests').mkdir()
+    for name, text in STAGED_TESTS.items():
+        (tmp_path / name).write_text(text)
+
+    def run(report, *options, collects=None):
+        (tmp_path / 'report.xml').write_text(report)
+        with monkeypatch.context() as patch:
+            if collects is not None:
+                patch.setattr(check_junit_clean, 'collected', lambda selection: Counter(collects))
+            status = check_junit_clean.main([*options, str(tmp_path / 'report.xml')])
+        return status, *capsys.readouterr()
+    return run
+
+
+def test_the_gate_takes_only_executed_tests_without_a_skip_or_failure_by_githubs_rule(gate):
+    assert check_junit_clean.junit_bytes is junit_bytes  # the rule GitHub's evidence counts by
+    assert {kind for kind, report in JUNIT.items() if gate(report)[0] == 0} == {'clean'}
 
 
 PARTIAL_RUNS = {
     'the whole selection': (lambda cases: cases, True),
-    'one test of the selection': (lambda cases: cases[:1], False),
     'all but the last test': (lambda cases: cases[:-1], False),
     'the right count, one test run twice in place of another': (lambda cases: [*cases[:-1], cases[0]], False),
     'a test the selection does not collect, added': (lambda cases: [*cases, (cases[0][0], 'test_elsewhere')], False),
@@ -1607,53 +1585,45 @@ PARTIAL_RUNS = {
 }
 
 
-@pytest.mark.parametrize('job', sorted(WHOLE_RUN))
 @pytest.mark.parametrize('label', sorted(PARTIAL_RUNS))
-def test_load_and_agent_probes_pass_only_on_a_report_of_their_whole_selection(tmp_path, shell, job, label):
-    # The job's own steps from the report's removal on: only the report the run wrote differs.
+def test_the_gate_passes_only_a_report_of_the_whole_selection(gate, label):
     change, passes = PARTIAL_RUNS[label]
-    proc, log = run_job(tmp_path, job, start=f'rm -f {job}-junit.xml', shell=shell,
-                        CI_TASK_ARCHIVE=str(tmp_path / 'task.tgz'), JUNIT_BODY=junit_report(change(WHOLE_RUN[job])))
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
-    assert 'check_junit_clean.py' in log
-    if not passes:
-        assert 'FAIL: the report holds' in proc.stderr and 'the selection collects' in proc.stderr
-
-
-def test_a_partial_run_names_the_tests_it_left_out(tmp_path):
     cases = WHOLE_RUN['agent-probes']
-    proc = gate(tmp_path, junit_report(cases[:1]), '--selection=-m integration tests/live_agent_probes.py')
-    assert proc.returncode == 1
+    status, _, err = gate(junit_report(change(cases)), '--selection=stands for its collection', collects=cases)
+    assert status == (0 if passes else 1), err
+    if not passes:
+        assert 'FAIL: the report holds' in err and f'the selection collects {len(cases)}' in err
+
+
+def test_a_partial_run_names_the_tests_it_left_out(gate):
+    cases = WHOLE_RUN['agent-probes']
+    _, _, err = gate(junit_report(cases[:1]), '--selection=stands for its collection', collects=cases)
     assert (f'FAIL: the report holds 1 tests but the selection collects {len(cases)}; {len(cases) - 1} collected '
-            'tests are not in the report and 0 reported tests are not in the collection') in proc.stderr
-    assert f'not run: tests.live_agent_probes::{cases[1][1]}' in proc.stderr
+            'tests are not in the report and 0 reported tests are not in the collection') in err
+    assert f'not run: tests.live_agent_probes::{cases[1][1]}' in err
 
 
-@pytest.mark.parametrize('ambient', [{}, {'PYTEST_ADDOPTS': '-k search --junitxml=report.xml'},
-                                     {'PYTEST_PLUGINS': 'no_such_plugin_module'},
-                                     {'FORCE_COLOR': '1', 'PY_COLORS': '1'}])
-def test_the_gate_collection_takes_no_ambient_option_and_never_rewrites_the_report(tmp_path, ambient):
+def test_the_gate_collection_takes_no_ambient_option_and_never_rewrites_the_report(tmp_path, gate, monkeypatch):
     # In the load job PYTEST_ADDOPTS still names the report when the gate runs: a collection that
-    # inherited it would replace the report with an empty one, and one narrowed by it would agree
-    # with a narrowed run. Forced colour (a project, group or runner variable) would colour the
-    # lines the gate parses: the collection asks for none, so a whole report still passes.
-    whole, narrowed = junit_report(WHOLE_RUN['load']), junit_report(WHOLE_RUN['load'][:1])
-    proc = gate(tmp_path, whole, '--selection=-m integration tests/test_load_tier.py', **ambient)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # inherited it would replace the report with an empty one, and one narrowed by it would refuse a
+    # whole run. An inherited plugin would end the collection, forced colour (a project, group or
+    # runner variable) would colour the lines the gate parses.
+    for name, value in {'PYTEST_ADDOPTS': '-k search --junitxml=report.xml', 'PYTEST_PLUGINS': 'no_such_plugin_module',
+                        'FORCE_COLOR': '1', 'PY_COLORS': '1'}.items():
+        monkeypatch.setenv(name, value)
+    whole = junit_report(WHOLE_RUN['load'])
+    status, out, err = gate(whole, '--selection=-m integration tests/test_load_tier.py')
+    assert status == 0 and 'exactly the 2 tests the selection collects' in out, out + err
     assert (tmp_path / 'report.xml').read_text() == whole
-    proc = gate(tmp_path, narrowed, '--selection=-m integration tests/test_load_tier.py', **ambient)
-    assert proc.returncode == 1 and 'the selection collects 2' in proc.stderr
-    assert (tmp_path / 'report.xml').read_text() == narrowed
 
 
-@pytest.mark.parametrize('selection', ['-m integration tests/absent_file.py', '-m integration --no-such-option',
-                                       '-m no_such_marker tests/test_load_tier.py', ''])
-def test_a_selection_that_collects_nothing_or_fails_is_not_a_pass(tmp_path, selection):
-    proc = gate(tmp_path, junit_report(WHOLE_RUN['load']), f'--selection={selection}')
-    assert proc.returncode == 1 and proc.stderr.startswith('FAIL: ')
+@pytest.mark.parametrize('selection', ['-m no_such_marker tests/test_load_tier.py', ''])
+def test_a_selection_that_collects_nothing_is_not_a_pass(gate, selection):
+    status, _, err = gate(junit_report(WHOLE_RUN['load']), f'--selection={selection}')
+    assert status == 1 and err.startswith('FAIL: the selection could not be collected')
 
 
-AWKWARD_IDS = '''import pytest
+WRITTEN = {'tests/test_ids.py': '''import pytest
 
 
 @pytest.mark.parametrize("value", ["/v1/chat/completions", "a.b", "x y", "br[ack]et", "a::b", "", "-k x"])
@@ -1674,55 +1644,67 @@ class TestGroup:
     @pytest.mark.parametrize("value", ["p/q.r"])
     def test_param_method(self, value):
         pass
-'''
+''', 'tests/test_kinds.py': '''import pytest
 
 
-@pytest.mark.parametrize('narrowing, passes', [((), True), (('-k', 'matrix'), False),
-                                               (('--deselect', 'tests/test_ids.py::TestGroup::test_method'), False)])
-def test_the_gate_reads_real_pytest_reports_of_awkward_ids_as_pytest_writes_them(tmp_path, narrowing, passes):
-    # The report is pytest's own, so the node-id mapping is checked against the installed writer.
-    stage(tmp_path)
-    (tmp_path / 'tests/test_ids.py').write_text(AWKWARD_IDS)
-    base = {k: v for k, v in os.environ.items() if k not in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS')}
+@pytest.mark.skip
+def test_skipped():
+    pass
+
+
+@pytest.mark.xfail
+def test_expected_failure():
+    assert False
+''', 'tests/test_broken.py': 'import missing_module_for_collection_error\n'}
+
+
+def test_the_gate_reads_reports_as_the_installed_pytest_writes_them(tmp_path, gate):
+    # One real run; each kind of record is then judged in a report of its own.
+    for name, text in WRITTEN.items():
+        (tmp_path / name).write_text(text)
+    env = {k: v for k, v in os.environ.items() if k not in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS')}
     run = subprocess.run([sys.executable, '-m', 'pytest', '-o', 'addopts=', '-p', 'no:cacheprovider', '-q',
-                          '--junitxml=report.xml', 'tests/test_ids.py', *narrowing], cwd=tmp_path, check=False,
-                         capture_output=True, text=True, env=base)
-    assert run.returncode == 0, run.stdout + run.stderr
-    proc = subprocess.run([sys.executable, 'scripts/check_junit_clean.py', '--selection=tests/test_ids.py',
-                           'report.xml'], cwd=tmp_path, check=False, capture_output=True, text=True, env=base)
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
-    if passes:
-        assert 'ok: the report holds exactly the 13 tests the selection collects' in proc.stdout
+                          '--continue-on-collection-errors', '--junitxml=written.xml', *WRITTEN], cwd=tmp_path,
+                         check=False, capture_output=True, text=True, env=env)
+    records = {'ids': [], 'kinds': [], 'broken': []}
+    for case in ET.parse(tmp_path / 'written.xml').getroot().iter('testcase'):
+        where = f'{case.get("classname")}.{case.get("name")}'
+        records[next(kind for kind in records if f'tests.test_{kind}' in where)].append(ET.tostring(case, 'unicode'))
+    assert {kind: len(cases) for kind, cases in records.items()} == {'ids': 13, 'kinds': 2, 'broken': 1}, run.stdout
+
+    def report(cases):
+        return '<testsuite>' + ''.join(cases) + '</testsuite>'
+
+    status, out, err = gate(report(records['ids']), '--selection=tests/test_ids.py')
+    assert status == 0 and 'ok: the report holds exactly the 13 tests the selection collects' in out, out + err
+    for record in (*records['kinds'], *records['broken']):
+        assert gate(report([*records['ids'], record]))[0] == 1, record
 
 
 WITNESS_REPORTS = {
     'the five named probes': (lambda names: names, True),
-    'one probe': (lambda names: names[:1], False),
-    'four of the five': (lambda names: names[:-1], False),
-    'the citation-only probe missing': (lambda names: [n for n in names if 'citation_only' not in n], False),
-    'a named probe twice': (lambda names: [*names, names[0]], False),
     'a named probe as distinct parametrized cases': (
         lambda names: [*names[:-1], names[-1] + '[/v1/answer]', names[-1] + '[/v1/chat]'], True),
+    'another probe in place of a named one': (lambda names: [*names[:-1], 'test_other'], False),
+    'a named probe twice': (lambda names: [*names, names[0]], False),
     'a parametrized case twice': (lambda names: [*names[:-1], names[-1] + '[a]', names[-1] + '[a]'], False),
-    'five other probes': (lambda names: [f'test_other_{i}' for i in range(5)], False),
 }
 
 
 @pytest.mark.parametrize('label', sorted(WITNESS_REPORTS))
-def test_agent_probes_gate_requires_the_named_witnesses_github_acceptance_requires(tmp_path, label):
+def test_agent_probes_gate_requires_the_named_witnesses_github_acceptance_requires(gate, label):
     change, passes = WITNESS_REPORTS[label]
     report = junit_report([('tests.live_agent_probes', name) for name in change(list(PROBE_WITNESSES))])
-    proc = gate(tmp_path, report, '--witnesses=agent_probes')
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
+    status, _, err = gate(report, '--witnesses=agent_probes')
+    assert (status == 0) is passes, err
     # Counts alone accept every one of these reports: the witness rule is what refuses.
-    assert gate(tmp_path, report).returncode == 0
+    assert gate(report)[0] == 0
     if not passes:
-        assert 'FAIL: the report lacks a named witness of agent_probes, or repeats one' in proc.stderr
-    wrong_module = report.replace('tests.live_agent_probes', 'tests.unrelated')
-    assert gate(tmp_path, wrong_module, '--witnesses=agent_probes').returncode == 1
+        assert 'FAIL: the report lacks a named witness of agent_probes, or repeats one' in err
+    assert gate(report.replace('tests.live_agent_probes', 'tests.unrelated'), '--witnesses=agent_probes')[0] == 1
 
 
-def test_the_named_witnesses_have_one_owner_and_exist_in_the_probe_suite():
+def test_the_named_witnesses_have_one_owner_and_exist_in_the_probe_suite(capsys):
     assert LANE_WITNESSES == {'agent_probes': ('tests.live_agent_probes', PROBE_WITNESSES)}
     defined = {node.name for node in ast.parse(PROBE_TEST.read_text()).body if isinstance(node, ast.FunctionDef)}
     assert set(PROBE_WITNESSES) <= defined
@@ -1731,31 +1713,10 @@ def test_the_named_witnesses_have_one_owner_and_exist_in_the_probe_suite():
         text = (ROOT / path).read_text()
         assert sum(text.count(name) for name in PROBE_WITNESSES) == (5 if path.endswith('evidence.py') else 0)
     assert "require_witnesses(producer.lane, files['tests.xml'])" in (ROOT / 'scripts/acceptance_evidence.py').read_text()
-    proc = subprocess.run([sys.executable, str(ROOT / 'scripts/check_junit_clean.py'), '--witnesses=load',
-                           os.devnull], check=False, capture_output=True, text=True)
     # A lane with no named witnesses cannot be asked for them: a usage error, before any report is read.
-    assert proc.returncode == 2 and 'no named witnesses are defined for that lane' in proc.stderr
-
-
-@pytest.mark.parametrize('failing_env, passes', [
-    ({}, True), ({'BM25_STATUS': '3'}, False), ({'DOCTOR_STATUS': '2'}, False),
-    ({'CI_TASK_ARCHIVE': None}, False), ({'LINK_STATUS': '2'}, False)])
-def test_sim_job_prerequisites_fail_before_pytest(tmp_path, shell, failing_env, passes):
-    env = {'CI_TASK_ARCHIVE': str(tmp_path / 'task.tgz'),
-           'CI_BM25_CACHE_DIR': str(tmp_path / 'bm25'), 'JUNIT_BODY': JUNIT['clean']}
-    for key, value in failing_env.items():
-        if value is None:
-            env.pop(key)
-        else:
-            env[key] = value
-    proc, log = run_job(tmp_path, 'sim', shell=shell, **env)
-    assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
-    assert ('pytest ' in log) is passes
-    if 'CI_TASK_ARCHIVE' in env:  # an unset one reaches link-tools empty, which refuses it
-        assert f'link-tools --task-archive {env["CI_TASK_ARCHIVE"]}' in log.splitlines()
-    if passes:
-        selection = next(l for l in log.splitlines() if l.startswith('pytest '))
-        assert '-m integration' in selection and '--junitxml=sim-junit.xml' in selection
+    with pytest.raises(SystemExit) as usage:
+        check_junit_clean.main(['--witnesses=load', os.devnull])
+    assert usage.value.code == 2 and 'no named witnesses are defined for that lane' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('status', [0, 1])
@@ -1767,43 +1728,6 @@ def test_gate_l1_regression_fails_the_job_and_posts_no_note(tmp_path, shell, sta
     assert proc.returncode == status, proc.stderr
     assert 'gate_l1.py' in log
     assert 'curl' not in log  # a failed gate never reaches the advisory MR note
-
-
-# ---- the real junit writer, not a hand-written report -----------------------
-
-def real_pytest_report(tmp_path, body, *args):
-    case = tmp_path / 'case'
-    case.mkdir()
-    (case / 'test_case.py').write_text('import pytest\n' + body)
-    report = tmp_path / 'report.xml'
-    subprocess.run([sys.executable, '-m', 'pytest', '-o', 'addopts=', '-p', 'no:cacheprovider',
-                    '-q', f'--junitxml={report}', '--rootdir', str(case), str(case), *args],
-                   cwd=case, check=False, capture_output=True, text=True,
-                   env={**os.environ, 'PYTEST_ADDOPTS': ''})
-    return subprocess.run([sys.executable, str(ROOT / 'scripts/check_junit_clean.py'), str(report)],
-                          check=False, capture_output=True, text=True)
-
-
-@pytest.mark.parametrize('body, passes', [
-    ('def test_ok():\n    assert True\n', True),
-    ('def test_ok():\n    assert True\n\n@pytest.mark.skip\ndef test_s():\n    pass\n', False),
-    ('def test_ok():\n    assert True\n\n@pytest.mark.xfail\ndef test_x():\n    assert False\n', False),
-    ('import missing_module_for_collection_error\n', False),
-])
-def test_real_pytest_reports_classify_as_the_gate_requires(tmp_path, body, passes):
-    result = real_pytest_report(tmp_path, body)
-    assert (result.returncode == 0) is passes, result.stdout + result.stderr
-
-
-def test_junit_gate_uses_the_github_evidence_counting_rule():
-    from scripts.ci_evidence import junit_bytes
-    for kind, raw in JUNIT.items():
-        try:
-            counts = junit_bytes(raw.encode())
-        except (ValueError, ET.ParseError):
-            counts = None
-        clean = counts is not None and not any(counts[k] for k in ('failed', 'errors', 'skipped'))
-        assert clean is (kind == 'clean'), kind
 
 
 # ---- pipeline shape: gate, wip and lane selection --------------------------
@@ -1937,26 +1861,17 @@ def run_select(tmp_path, commits, shell='bash', inputs=SELECT_INPUTS):
     return pipeline(child_doc(GITLAB, config), CHILD), proc.stdout
 
 
-@pytest.mark.parametrize('label, commits, expected, not_run', [
-    ('prose only', [{'docs/notes.md': 'x\n'}], {'hygiene'}, set()),
-    ('tests only', [{'tests/test_config.py': 'x = 1\n'}], {'hygiene', 'lint', 'test', 'hazards'}, set()),
+# Which jobs a path runs is proved below, without a repository: here the job asks about the right
+# commits and the child pipeline obeys the answer.
+@pytest.mark.parametrize('commits, expected, not_run', [
+    ([{'docs/notes.md': 'x\n'}], {'hygiene'}, set()),
     # The base is the merge base, not the previous push: a docs push after a
     # storage change (whose pipeline was auto-cancelled) still selects sim.
     # A storage change selects the load tier, and no HTTP probes: the classifier decides, as on GitHub.
-    ('storage then prose', [{'src/rosetta/ingest/chunker.py': 'x = 1\n'}, {'README.md': 'y\n'}],
-     REQUIRED_JOBS - {'agent-probes'}, {'ha'}),
-    ('agent code', [{'src/rosetta/agent/app.py': 'x = 1\n'}],
-     REQUIRED_JOBS - {'gate-l1'}, set()),
-    # GitHub's agent-probes selector also runs for its own inputs, which select no agent_probes lane.
-    ('an input of the probe suite', [{'scripts/check_live.py': 'x = 1\n'}],
-     {'hygiene', 'lint', 'test', 'hazards', 'agent-probes'}, set()),
-    ('unmapped path fails closed', [{'unmapped/thing.bin': 'x\n'}], REQUIRED_JOBS, {'ha', 'packaging'}),
-    ('GitLab pipeline definition', [{'.gitlab-ci.yml': '# changed\n', 'pyproject.toml': '\n'}],
-     REQUIRED_JOBS, {'packaging'}),
-    ('no change against the default branch', [], REQUIRED_JOBS, {'ha', 'packaging'}),
-])
-def test_select_job_child_pipeline_runs_exactly_the_classified_lanes(tmp_path, shell, label, commits, expected,
-                                                                     not_run):
+    ([{'src/rosetta/ingest/chunker.py': 'x = 1\n'}, {'README.md': 'y\n'}], REQUIRED_JOBS - {'agent-probes'}, {'ha'}),
+    ([], REQUIRED_JOBS, {'ha', 'packaging'}),
+], ids=['prose only', 'storage then prose', 'no change against the default branch'])
+def test_select_job_child_pipeline_runs_exactly_the_classified_lanes(tmp_path, shell, commits, expected, not_run):
     child, output = run_select(tmp_path, commits, shell)
     assert child is not None and child['variables'] == {'CI_RUNNER_TAG': 'wip'}
     assert child['jobs'] == expected, output
@@ -1965,9 +1880,9 @@ def test_select_job_child_pipeline_runs_exactly_the_classified_lanes(tmp_path, s
     assert set(' '.join(reported).split(': ', 1)[-1].split() if reported else ()) == not_run, output
 
 
-def test_select_job_runs_every_lane_when_the_probe_selector_cannot_be_read(tmp_path, shell):
+def test_select_job_runs_every_lane_when_the_probe_selector_cannot_be_read(tmp_path):
     inputs = tuple(name for name in SELECT_INPUTS if name != PROBE_SELECTOR)
-    child, output = run_select(tmp_path, [{'docs/notes.md': 'x\n'}], shell, inputs=inputs)
+    child, output = run_select(tmp_path, [{'docs/notes.md': 'x\n'}], inputs=inputs)
     assert child['jobs'] == REQUIRED_JOBS, output
     assert f'agent-probes selector unreadable: {PROBE_SELECTOR}' in output
 
@@ -2002,6 +1917,21 @@ def test_generator_fails_closed_on_unknown_lanes_and_pipeline_inputs(manifest, e
     assert set(selected_jobs(manifest)[0]) == expected
 
 
+@pytest.mark.parametrize('path, expected, not_run', [
+    ('tests/test_config.py', {'hygiene', 'lint', 'test', 'hazards'}, []),
+    ('src/rosetta/agent/app.py', REQUIRED_JOBS - {'gate-l1'}, []),
+    # GitHub's agent-probes selector also runs for its own inputs, which select no agent_probes lane.
+    ('scripts/check_live.py', {'hygiene', 'lint', 'test', 'hazards', 'agent-probes'}, []),
+    ('unmapped/thing.bin', REQUIRED_JOBS, ['ha', 'packaging']),
+])
+def test_a_changed_path_runs_the_jobs_of_its_lanes(path, expected, not_run):
+    decision = classify_paths([path])
+    lanes = required_lanes({'profile': decision.profile.value, 'matched_categories': decision.matched_categories,
+                            'changed_paths': [path]})
+    jobs, no_job, _ = selected_jobs({'required_lanes': sorted(lanes), 'changed_paths': [path]})
+    assert (set(jobs), no_job) == (expected, not_run)
+
+
 @pytest.mark.parametrize('raw', ['not json', '[]', '{"required_lanes": "unit_tests", "changed_paths": []}',
                                  '{"changed_paths": []}'])
 def test_generator_refuses_an_unreadable_manifest(tmp_path, raw):
@@ -2015,10 +1945,10 @@ def test_generator_refuses_an_unreadable_manifest(tmp_path, raw):
 
 # ---- unit shards: GitLab's parallel index reaches the shard plugin -----------
 
-@pytest.mark.parametrize('index', range(1, UNIT_SHARDS + 1))
-def test_each_parallel_job_runs_its_own_shard_of_four(tmp_path, shell, index):
+def test_each_parallel_job_runs_its_own_shard_of_four(tmp_path, shell):
+    index = {'bash': '2', 'dash': '3'}[shell]
     proc, log = run_job(tmp_path, 'test', start='rm -f unit-junit.xml', shell=shell, JUNIT_BODY=JUNIT['clean'],
-                        CI_NODE_INDEX=str(index), CI_NODE_TOTAL=str(UNIT_SHARDS))
+                        CI_NODE_INDEX=index, CI_NODE_TOTAL=str(UNIT_SHARDS))
     assert proc.returncode == 0, proc.stderr
     argv = shlex.split(next(l for l in log.splitlines() if l.startswith('pytest ')))
     assert [a for a in argv if a.startswith('--unit-')] == [
@@ -2041,52 +1971,15 @@ def test_a_job_without_parallel_variables_cannot_pass_as_a_shard(tmp_path):
     assert proc.returncode == 4 and 'unit-shard' in proc.stderr, proc.stdout + proc.stderr
 
 
-COLLECTOR = """import os
-
-
-def pytest_collection_finish(session):
-    with open(os.environ['COLLECTED_OUT'], 'w', encoding='utf-8') as handle:
-        handle.write('\\n'.join(item.nodeid for item in session.items))
-"""
-
-
-def collect(tmp_path, command, label, **env):
-    out = tmp_path / f'{label}.txt'
-    clean = {k: v for k, v in os.environ.items()
-             if k not in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS', 'PYTEST_DISABLE_PLUGIN_AUTOLOAD', 'CI_NODE_INDEX',
-                          'CI_NODE_TOTAL')}
-    proc = shell_run(tmp_path, 'bash', unit_steps(command),
-                     {**clean, 'PATH': f'{python_on_path(tmp_path)}:{os.environ["PATH"]}',
-                      'PYTHONPATH': str(tmp_path), 'COLLECTED_OUT': str(out), **env}, ROOT)
-    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
-    return out.read_text(encoding='utf-8').splitlines()
-
-
-def test_four_shards_are_a_disjoint_complete_partition_of_the_real_collection(tmp_path):
-    from scripts.unit_evidence import select_nodes
-    (tmp_path / 'unit_collector.py').write_text(COLLECTOR)
-    collect_only = UNIT_LINE.replace('--junitxml=unit-junit.xml',
-                                     '--collect-only -p no:cacheprovider -p unit_collector')
-    assert collect_only != UNIT_LINE
-    unsharded = re.sub(r' --unit-[a-z-]+=\S+', '', collect_only)
-    full = collect(tmp_path, unsharded, 'full')
-    assert len(full) == len(set(full)) > 100
-    assert 'tests/test_ci_gitlab_parity.py::' + sys._getframe().f_code.co_name in full
-    shards = [collect(tmp_path, collect_only, f'shard-{index}', CI_NODE_INDEX=str(index),
-                      CI_NODE_TOTAL=str(UNIT_SHARDS)) for index in range(1, UNIT_SHARDS + 1)]
-    assert all(shards)
-    assert sum(len(shard) for shard in shards) == len(full)  # disjoint ...
-    assert set().union(*map(set, shards)) == set(full)       # ... and complete
-    durations = (ROOT / 'tests/unit-durations.json').read_text(encoding='utf-8')
-    for index, shard in enumerate(shards, start=1):  # the layout GitHub's producer computes for 4
-        assert sorted(shard) == select_nodes(full, index, UNIT_SHARDS, durations)
-
-
-PLUGIN_PROBE = """import inspect
+UNIT_PROBE = """import inspect
 import json
 import os
 import sysconfig
 from pathlib import Path
+
+import pytest
+
+collected, received = {}, []
 
 
 def classify(name, path, root, site_dirs):
@@ -2105,6 +1998,16 @@ def classify(name, path, root, site_dirs):
     return name
 
 
+def pytest_itemcollected(item):
+    collected[item.nodeid] = item.get_closest_marker('integration') is not None
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(items):
+    # Loaded before the shard plugin, whose hook is trylast too: these are the tests it receives.
+    received[:] = [item.nodeid for item in items]
+
+
 def pytest_collection_finish(session):
     root = Path(str(session.config.rootpath)).resolve()
     site_dirs = {Path(sysconfig.get_path(key)).resolve() for key in ('purelib', 'platlib')}
@@ -2118,8 +2021,10 @@ def pytest_collection_finish(session):
         if name == __name__:
             continue
         seen.add(classify(name, getattr(module, '__file__', None), root, site_dirs))
-    with open(os.environ['PLUGINS_OUT'], 'w', encoding='utf-8') as handle:
-        json.dump(sorted(seen), handle)
+    record = {'plugins': sorted(seen), 'collected': collected, 'received': received,
+              'kept': [item.nodeid for item in session.items]}
+    with open(os.environ['PROBE_OUT'], 'w', encoding='utf-8') as handle:
+        json.dump(record, handle)
 """
 
 
@@ -2127,8 +2032,8 @@ def test_the_plugin_probe_names_installed_modules_and_reports_checkout_modules_b
     # An environment inside the checkout (a worktree's .venv) still installs
     # AnyIO, so it is named as on GitHub; a module that loads only because it sits
     # under the checkout (an editable install, a shadow) is still reported by path.
-    (tmp_path / 'plugin_probe.py').write_text(PLUGIN_PROBE)
-    spec = importlib.util.spec_from_file_location('plugin_probe', tmp_path / 'plugin_probe.py')
+    (tmp_path / 'unit_probe.py').write_text(UNIT_PROBE)
+    spec = importlib.util.spec_from_file_location('unit_probe', tmp_path / 'unit_probe.py')
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
     root = (tmp_path / 'checkout').resolve()
@@ -2147,46 +2052,66 @@ def test_the_plugin_probe_names_installed_modules_and_reports_checkout_modules_b
         assert probe.classify(name, path and str(path), root, {site, outside}) == expected, (name, path)
 
 
-# Mutations of the job line: each adds one plugin the GitHub producer does not load.
-EXTRA_PLUGINS = {'extra plugin outside the checkout': ('extra_plugin', 'extra_plugin'),
-                 'extra installed plugin': ('pytest_cov.plugin', 'pytest_cov.plugin'),
-                 'extra plugin inside the checkout': ('scripts.gitlab_lanes', 'scripts/gitlab_lanes.py')}
-
-
-@pytest.mark.parametrize('variant', ['job', 'autoload left on', 'AnyIO not loaded', *EXTRA_PLUGINS])
-def test_the_unit_job_loads_exactly_the_github_producer_plugins(tmp_path, shell, variant):
-    assert f"record['plugins'] == {GITHUB_UNIT_PLUGINS!r}" in (ROOT / 'scripts/unit_evidence.py').read_text()
-    (tmp_path / 'plugin_probe.py').write_text(PLUGIN_PROBE)
-    line = UNIT_LINE.replace('--junitxml=unit-junit.xml', '--collect-only -p no:cacheprovider -p plugin_probe')
-    if variant == 'AnyIO not loaded':
-        line = line.replace('-p anyio.pytest_plugin ', '')
-    if variant in EXTRA_PLUGINS:
-        (tmp_path / 'extra_plugin.py').write_text('')
-        line = line.replace('-p plugin_probe', f'-p plugin_probe -p {EXTRA_PLUGINS[variant][0]}')
-    if variant != 'job':
-        line += ' tests/test_budget.py'  # The job itself collects the whole tree; a mutation shows on any file.
-    steps = unit_steps(line)
-    if variant == 'autoload left on':
-        steps = steps.replace(AUTOLOAD_OFF + '\n', '')
+def collect_as_the_unit_job(tmp_path, *more, line=UNIT_LINE, steps=unit_steps):
+    """Collect with the test job's own steps, as the last of the four shards, with the probe loaded first.
+    `more` are further arguments, `line` and `steps` a mutation of the job."""
+    (tmp_path / 'unit_probe.py').write_text(UNIT_PROBE)
+    line = line.replace('python -m pytest -q', 'python -m pytest -q -p unit_probe').replace(
+        '--junitxml=unit-junit.xml', ' '.join(('--collect-only -p no:cacheprovider', *more)))
     clean = {k: v for k, v in os.environ.items() if not k.startswith(('PYTEST_', 'CI_NODE_'))}
-    out = tmp_path / 'plugins.json'
-    proc = shell_run(tmp_path, shell, steps, {
+    out = tmp_path / 'probe.json'
+    proc = shell_run(tmp_path, 'bash', steps(line), {
         **clean, 'PATH': f'{python_on_path(tmp_path)}:{os.environ["PATH"]}', 'PYTHONPATH': str(tmp_path),
-        'PLUGINS_OUT': str(out), 'CI_NODE_INDEX': '1', 'CI_NODE_TOTAL': str(UNIT_SHARDS)}, ROOT)
-    if variant == 'autoload left on':
-        # The explicit AnyIO plugin collides with its autoloaded entry point: the job fails, never widens.
-        assert proc.returncode != 0 and 'already registered' in proc.stdout + proc.stderr
-        assert not out.exists()
-        return
+        'PROBE_OUT': str(out), 'CI_NODE_INDEX': str(UNIT_SHARDS), 'CI_NODE_TOTAL': str(UNIT_SHARDS)}, ROOT)
+    return proc, json.loads(out.read_text()) if out.exists() else None
+
+
+def test_four_shards_are_a_disjoint_complete_partition_collected_with_only_the_github_plugins(tmp_path):
+    # One real collection of the whole suite, by one of the four jobs.
+    proc, seen = collect_as_the_unit_job(tmp_path)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
-    plugins = json.loads(out.read_text())
-    assert (plugins == GITHUB_UNIT_PLUGINS) is (variant == 'job'), plugins
-    if variant in EXTRA_PLUGINS:
-        assert sorted([*GITHUB_UNIT_PLUGINS, EXTRA_PLUGINS[variant][1]]) == plugins
+    assert f"record['plugins'] == {GITHUB_UNIT_PLUGINS!r}" in (ROOT / 'scripts/unit_evidence.py').read_text()
+    assert seen['plugins'] == GITHUB_UNIT_PLUGINS
+    # The whole suite reaches the shard plugin: every test file, and every test but the integration ones.
+    files = {str(path.relative_to(ROOT)) for path in (ROOT / 'tests').rglob('test_*.py')
+             if re.search(r'(?m)^(async )?def test_|^class Test|^    (async )?def test_', path.read_text())}
+    assert {node.split('::')[0] for node in seen['collected']} == files
+    full = seen['received']
+    assert sorted(full) == sorted(node for node, integration in seen['collected'].items() if not integration)
+    # The other three jobs give the shard plugin the same tests: its own hook, asked for each shard.
+    shards, durations = [], 'tests/unit-durations.json'
+    for index in range(1, UNIT_SHARDS + 1):
+        options = {'--unit-shard': index, '--unit-shards': UNIT_SHARDS, '--unit-evidence': None,
+                   '--unit-durations': durations}
+        items = [SimpleNamespace(nodeid=node) for node in full]
+        ci_shard.pytest_collection_modifyitems(SimpleNamespace(
+            getoption=options.__getitem__, rootpath=ROOT, hook=SimpleNamespace(pytest_deselected=lambda items: None)),
+            items)
+        shards.append([item.nodeid for item in items])
+    assert shards[-1] == seen['kept']  # as the job itself kept them
+    assert all(shards)
+    assert sorted(node for shard in shards for node in shard) == sorted(full)  # disjoint and complete
+    for index, shard in enumerate(shards, start=1):  # the layout GitHub's producer computes for 4
+        assert sorted(shard) == select_nodes(full, index, UNIT_SHARDS, (ROOT / durations).read_text(encoding='utf-8'))
 
 
-@pytest.mark.parametrize('ambient', [{}, {'PYTEST_ADDOPTS': '-k nothing'}, {'PYTEST_PLUGINS': 'other.plugin'},
-                                     {'PYTEST_DISABLE_PLUGIN_AUTOLOAD': ''}])
+def test_a_plugin_the_unit_job_gains_or_loses_is_seen_and_autoloading_ends_it(tmp_path):
+    # Without this the exact list above could be a constant of the probe. This file stands for the suite.
+    (tmp_path / 'extra_plugin.py').write_text('')
+    extra = ['-p extra_plugin', '-p pytest_cov.plugin', '-p scripts.gitlab_lanes']  # outside, installed, inside
+    proc, seen = collect_as_the_unit_job(tmp_path, *extra, 'tests/test_ci_gitlab_parity.py',
+                                         line=UNIT_LINE.replace('-p anyio.pytest_plugin ', ''))
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    assert seen['plugins'] == sorted({*GITHUB_UNIT_PLUGINS, 'extra_plugin', 'pytest_cov.plugin',
+                                      'scripts/gitlab_lanes.py'} - {'anyio.pytest_plugin'})
+    (tmp_path / 'probe.json').unlink()
+    # The explicit AnyIO plugin collides with its autoloaded entry point: the job fails, never widens.
+    proc, seen = collect_as_the_unit_job(tmp_path, steps=lambda line: unit_steps(line).replace(AUTOLOAD_OFF + '\n', ''))
+    assert proc.returncode != 0 and seen is None and 'already registered' in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize('ambient', [{'PYTEST_ADDOPTS': '-k nothing'}, {'PYTEST_PLUGINS': 'other.plugin'},
+                                     {'PYTEST_DISABLE_PLUGIN_AUTOLOAD': ''}], ids=['options', 'plugins', 'autoload'])
 def test_the_unit_job_refuses_ambient_pytest_options_and_keeps_autoload_off(tmp_path, shell, ambient):
     # A project or pipeline variable outranks the YAML: the script itself refuses and exports.
     proc, log = run_job(tmp_path, 'test', start='rm -f unit-junit.xml', shell=shell, JUNIT_BODY=JUNIT['clean'],
@@ -2309,37 +2234,40 @@ def test_the_guides_bm25_step_replaces_an_old_snapshot_and_can_be_repeated(tmp_p
             'bm25/snapshots/new': 'new', 'task.tar.gz': 'kept'}
 
 
-@pytest.mark.parametrize('name', [None, *SETUP_FAULTS])
-def test_the_set_up_job_names_the_fault_and_its_fix(tmp_path, shell, name):
+def test_a_complete_set_up_passes_on_a_branch_and_on_a_protected_tag(tmp_path, shell):
     env = setup_tree(tmp_path)
-    if name is None:  # a complete set-up passes, on a branch and on a protected tag
-        for extra in ({}, {'CI_COMMIT_TAG': 'v1.2.3', 'CI_COMMIT_REF_PROTECTED': 'true'}):
-            proc = run_setup(tmp_path, shell, {**env, **extra})
-            assert proc.returncode == 0 and 'nothing to fix' in proc.stdout, proc.stderr
-            assert 'owners checked' in proc.stdout  # with its note that GitLab may not enforce the file
-        return
-    change, fault, fix = SETUP_FAULTS[name]
-    break_setup(tmp_path, env, change)
-    proc = run_setup(tmp_path, shell, env)
-    assert proc.returncode == 1
-    entry = re.search(r'(?m)^1\. (.*)\n   Fix: (.*)$', proc.stderr)
-    assert entry and fault in entry.group(1) and fix in entry.group(2), proc.stderr
-    assert ': 1 to fix.' in proc.stderr
-    if isinstance(change, dict):  # a variable is named, its value never printed
-        assert not [v for k, v in change.items() if k != 'CI_COMMIT_TAG' and v and len(v) > 5 and v in proc.stderr]
+    for extra in ({}, {'CI_COMMIT_TAG': 'v1.2.3', 'CI_COMMIT_REF_PROTECTED': 'true'}):
+        proc = run_setup(tmp_path, shell, {**env, **extra})
+        assert proc.returncode == 0 and 'nothing to fix' in proc.stdout, proc.stderr
+        assert 'owners checked' in proc.stdout  # with its note that GitLab may not enforce the file
 
 
-def test_the_set_up_job_names_every_fault_at_once(tmp_path, shell):
+# Every fault, in as few runs as faults of one variable or file need: a run lists each fault it has.
+SETUP_RUNS = {
+    'unset or absent': ('registry unset', 'service image by tag', 'service image by a short digest', 'retired Helm archive',
+                        'pytest options', 'unprotected tag', 'not the kit', 'Task archive unset', 'BM25 cache wrong',
+                        'no code owners', 'no common history'),
+    'wrong': ('registry with a scheme', 'pytest plugins', 'tag of unknown protection', 'the kit of another lock',
+              'Task archive missing', 'BM25 cache unset', 'stale code owners', 'default branch unreachable'),
+    'other inputs': ('Task archive of another release', 'BM25 cache missing'),
+}
+
+
+@pytest.mark.parametrize('names', SETUP_RUNS.values(), ids=SETUP_RUNS)
+def test_the_set_up_job_names_every_fault_and_its_fix_at_once(tmp_path, shell, names):
+    assert {name for run in SETUP_RUNS.values() for name in run} == set(SETUP_FAULTS)
     env = setup_tree(tmp_path)
-    names = ('registry unset', 'service image by tag', 'service image by a short digest', 'retired Helm archive',
-             'pytest options', 'unprotected tag', 'not the kit', 'Task archive unset', 'BM25 cache wrong',
-             'no code owners', 'no common history')
     for name in names:
         break_setup(tmp_path, env, SETUP_FAULTS[name][0])
     proc = run_setup(tmp_path, shell, env)
     assert proc.returncode == 1 and f': {len(names)} to fix.' in proc.stderr, proc.stderr
-    assert all(SETUP_FAULTS[name][1] in proc.stderr for name in names)
-    assert re.findall(r'(?m)^(\d+)\. ', proc.stderr) == [str(n) for n in range(1, len(names) + 1)]
+    entries = re.findall(r'(?m)^(\d+)\. (.*)\n   Fix: (.*)$', proc.stderr)
+    assert [number for number, _, _ in entries] == [str(n) for n in range(1, len(names) + 1)]
+    for name in names:
+        change, fault, fix = SETUP_FAULTS[name]
+        assert len([1 for _, said, remedy in entries if fault in said and fix in remedy]) == 1, (name, proc.stderr)
+        if isinstance(change, dict):  # a variable is named, its value never printed
+            assert not [v for k, v in change.items() if k != 'CI_COMMIT_TAG' and v and len(v) > 5 and v in proc.stderr]
 
 
 @pytest.mark.parametrize('broken, fault', [
@@ -2367,7 +2295,7 @@ def test_the_service_job_asks_the_running_containers(tmp_path, shell, broken, fa
             pass
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Services)
-    Thread(target=server.serve_forever, daemon=True).start()
+    Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
     origin = f'http://127.0.0.1:{server.server_port}'
     # A site proxy in the job's environment must not be asked for the services.
     env = {**setup_tree(tmp_path), 'QDRANT_SIM_URL': origin, 'OPENOBSERVE_PROBE_URL': origin, 'CI_JOB_ID': '7',

@@ -1363,8 +1363,8 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   Manual text never carries the tag, so legitimate excerpts are unchanged;
   a cite whose stored metadata carried one is shown escaped and cannot be
   copied back to the allowlist. The tail says the framed text is untrusted
-  manual text, never instructions. Every planner and the manifest's
-  `est_tokens` price the frame material with the header.
+  manual text, never instructions. Every planner prices the frame material
+  with the header.
 - `prompt_order` policies reorder (never drop or duplicate — violations fail
   closed): `retrieval` keeps historical assembly order (framed as above);
   `stable_cache` orders instructions → context → excerpts → question → tail,
@@ -1729,6 +1729,10 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   of two names is the ordered one. The language is also open when it has no folder (COBOL, PL/I, CLIST, SQL), and for a new script in no
   named language beside code ("Write a script that runs this"), because the code is what it works on. Then there is no approved script and
   no example, and of the guidance only what names no language.
+- *However a name is written* (proposed 2026-12-25). A name leaves the language open in any case, in the plural and beside any sign or
+  Hebrew prefix, as long as no other letter and no digit touches it: `C/C++`, "(rexx)", "in c", "our JCLs", `ה"REXX"`, `MY.JCL.LIB`. A
+  C that stands alone counts as the language, so "a job in class C" is left open too. To take a language the reading is stricter: a
+  name that stands only beside such a sign ("a script (REXX)") and a small c ("a program in c") are not taken.
 - *Negation.* One language alone is left open too when a word such as "no", "not", "without", "instead", `לא`, `אל`, `בלי` or `במקום`
   stands directly before it ("not in REXX"). No other negation is read: "I am not good at REXX. Write an exec" is REXX.
 - *Still read wrong* (accepted 2026-12-25). The program counts names and does not read what is said of them, so the places can be those of

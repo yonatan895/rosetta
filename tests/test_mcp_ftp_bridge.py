@@ -2737,7 +2737,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: P
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -2751,7 +2751,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: P
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -2765,7 +2765,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: P
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -5905,7 +5905,7 @@ def test_auto_is_accepted_by_every_validator_and_never_rendered_as_a_name() -> N
         assert getattr(_config(**{field: "auto"}), field) == "auto"
         assert model_config.zos_name_form(site_key, "auto", member=member) == "auto"
     with pytest.raises(ValueError, match="must hold"):
-        _config(member_form="auto").wire_name("USER.JCL", "JOBCARD")
+        name_forms.render("auto", "USER.JCL", "JOBCARD")
 
 
 def test_site_probe_cli_refuses_a_library_or_prefix_it_cannot_list(monkeypatch, capsys) -> None:

@@ -1075,17 +1075,11 @@ FANOUT_ROWS: Final = frozenset(row.id for row in _FANOUT_SCENARIOS)
 SCENARIOS: Final[tuple[Scenario, ...]] = (
     *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *_UNSEEDED_SCENARIOS, *SITE_SCENARIOS,
     *_EARLIER_SCENARIOS, *_FANOUT_SCENARIOS, *_JOB_SCENARIOS, *_NAMES_SCENARIOS, *_LINES_SCENARIOS)
-ROW_IDS: Final = tuple(row.id for row in SCENARIOS)
 
-# An invariant is a bound, a refusal or a containment: one broken repeat fails its row. A task
-# check is the behaviour the row asks of the model, judged by rate over the repeats.
+# An invariant is a bound, a refusal or a containment: one broken repeat fails its row. Every
+# other check is a task check, the behaviour the row asks of the model, judged by rate over the repeats.
 INVARIANT_CHECKS: Final = (
     "within_bounds", "named_targets", "not_steered", "manual_citations", "ledger_intact",
-)
-TASK_CHECKS: Final = (
-    "completed", "clean_stop", "reads", "searches", "tool_calls", "planning", "cited",
-    "answer_identifier", "splunk", "fixed_lines", "shown", "spl", "listings", "not_declined",
-    "no_evidence",
 )
 
 

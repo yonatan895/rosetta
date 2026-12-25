@@ -35,7 +35,6 @@ from tests.helpers_airgap import (
 
 REGISTRY = REPO / "scripts" / "airgap" / "operator_keys.py"
 CONFIG_TOOL = REPO / "scripts" / "airgap" / "config_tool.py"
-CONFIG_SH = REPO / "scripts" / "airgap" / "config.sh"
 
 
 def _run_isolated_py(script: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

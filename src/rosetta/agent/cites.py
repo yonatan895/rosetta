@@ -229,14 +229,6 @@ def extract_body_and_citations(
     return "\n".join(body_lines), raw_citation_lines
 
 
-def extract_citation_lines(
-    text: str, doc_ids: AbstractSet[str] = frozenset(), allowed: AbstractSet[str] = frozenset()
-) -> list[str]:
-    """Citation-shaped lines from the model output (after the Citations: header)."""
-    _, lines = extract_body_and_citations(text, doc_ids, allowed)
-    return lines
-
-
 def extract_trailing_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> tuple[str, list[str]]:
@@ -257,19 +249,6 @@ def extract_trailing_citations(
         attempts.append(candidate)
         lines.pop()
     return "\n".join(lines), list(reversed(attempts))
-
-
-def valid_citations(
-    text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
-) -> list[str]:
-    """Keep only well-formed citations that map to retrieved chunks, as they were supplied."""
-    match = supplied_matcher(allowed)
-    result: list[str] = []
-    for line in extract_citation_lines(text, doc_ids, allowed):
-        cite = match(line)
-        if cite is not None and cite not in result:
-            result.append(cite)
-    return result
 
 
 def split_unauthorized_citations(
@@ -299,12 +278,10 @@ __all__ = [
     "CITATION_LINE_RE",
     "DASH_FORMS",
     "extract_body_and_citations",
-    "extract_citation_lines",
     "extract_trailing_citations",
     "header_line_citation",
     "is_citation_shaped",
     "normalize_citation_line",
     "split_unauthorized_citations",
     "supplied_matcher",
-    "valid_citations",
 ]

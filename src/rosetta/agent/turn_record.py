@@ -191,10 +191,6 @@ class TurnRecord:
                 span.end()
 
 
-def current() -> TurnRecord | None:
-    return _TURN.get()
-
-
 @contextmanager
 def bound(request_id: str, started: float) -> Iterator[TurnRecord]:
     """The request's record, current for everything the request runs (set and reset in the

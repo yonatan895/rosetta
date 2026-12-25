@@ -4057,9 +4057,11 @@ variable: manifests, release values, the output of validate and deploy, and ever
 - **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
   guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
   this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
-  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A new script in no named language beside code
-  ("Write a script that runs this") gets the same. Name only the language you want, and put code between lines of three backticks: outside
-  them a word in the code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
+  count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25). A
+  new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
+  in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
+  code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
   and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
   called from REXX" and "Write a CSECT that C programs call", and that of the code in `תכתוב שני צעדים שמריצים את זה`. Guidance and an
   approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
@@ -6559,7 +6561,7 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - At most 4 calls are served at once by each connector, because z/OSMF reads data sets in TSO address spaces, of which z/OS admits few. Further calls wait as under [the session limit](#zos-session-cap).
   The first read after a pause may be slow: the address space starts.
 - Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
-- A read of a library without a member ends as a failed request, not as "not found". A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
+- A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
 - Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
 - [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
   runs jobs stays on FTP for its reads too.

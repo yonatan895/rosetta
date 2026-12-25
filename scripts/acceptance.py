@@ -44,6 +44,7 @@ VERIFICATION_INPUTS = (
     'scripts/review_tooling.py', 'scripts/ci_evidence.py', 'Taskfile.yml',
     'scripts/tools/run-task.sh', 'scripts/tools/task-pin.txt',
     'scripts/check_hazard_sensitivity.py', 'tests/hazards/critical.json',
+    'scripts/suite_ceiling.py', 'tests/suite-ceiling.json',
 )
 
 

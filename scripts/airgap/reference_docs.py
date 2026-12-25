@@ -434,7 +434,7 @@ def build(args: argparse.Namespace) -> int:
         pool = ThreadPoolExecutor(SETS_AT_ONCE)
         try:
             ready = [pool.submit(keep_set, doc, args, scratch_dir, top / "sets" / doc.id) for doc in sets]
-            for doc, done in zip(sets, ready, strict=True):
+            for doc, done in zip(sets, ready):  # noqa: B905  (Python 3.9 hosts)
                 kept[doc.id] = done.result()
                 print(f"reference-docs: {doc.id}: {len(kept[doc.id].files)} files, {human(kept[doc.id].size)}")
         finally:

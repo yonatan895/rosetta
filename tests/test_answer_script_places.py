@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 import logging
 import re
+import string
 import time
 from pathlib import Path
 
@@ -413,6 +414,7 @@ def test_only_a_whole_script_of_the_language_is_an_example(language, text, whole
     ("Write a program that runs in CLASS=C", None), ("Write a program in class C", None),
     ("Write a job with one step, EXEC PGM=IEFBR14, that deletes a data set", "JCL"),
     ("תכתוב סקריפט שמעתיק קובץ, ב-REXX", "REXX"), ("תכתוב לי סטפ שמעתיק קובץ", "JCL"), ("תכתוב לי סטפים שמעתיקים קובץ", "JCL"),
+    ("תכתוב REXX שמגיש ג’וב", None),
     ("תכתוב REXX שעובר צעד אחר צעד על הקבצים", "REXX"),
 ])
 def test_the_language_is_the_only_one_that_the_message_names(asked, language):
@@ -453,6 +455,8 @@ def test_the_language_is_the_only_one_that_the_message_names(asked, language):
     (f"Write a job that runs this exec\n{_PASTED_EXEC}", ScriptRequest("new", None)),
     (f"Write a COBOL program that does the same\n{_JOB}", ScriptRequest("new", None)),
     ("Write a JCL job that calls it\n```c\nint x;\n```", ScriptRequest("new", None)),
+    ("Write a JCL job that calls it\n```{.rexx}\nsay 1\n```", ScriptRequest("new", None)),
+    (f"rewrite this in c\n{_PASTED_EXEC}", ScriptRequest("change", None)),
     ("Write a REXX exec that calls it\nCOPYIT   CSECT\n         BR    14", ScriptRequest("new", None)),
     (f"הנה ה-JCL שלנו:\n{_JOB}\n\nכתוב סקריפט ב-REXX שעושה את אותו הדבר", ScriptRequest("new", None)),
     (f"תכתוב לי ג'וב שמריץ את ה-REXX הזה\n{_PASTED_EXEC}", ScriptRequest("new", None)),
@@ -464,7 +468,8 @@ def test_the_language_is_the_only_one_that_the_message_names(asked, language):
     (f"Write this in REXX\n{_JOB}", ScriptRequest("new", None)),
     (f"Write this job in COBOL\n{_JOB}", ScriptRequest("new", None)),
     (f"Write this in JCL with a procedure\n{_JOB}", ScriptRequest("change", "JCL")),
-    (f"Write this job in class C\n{_JOB}", ScriptRequest("change", "JCL")),
+    (f"Write this job in class B\n{_JOB}", ScriptRequest("change", "JCL")),
+    (f"Write this job in class C\n{_JOB}", ScriptRequest("change", None)),  # a C that stands alone may be the language
     (f"כתוב את זה ב-REXX\n{_JOB}", ScriptRequest("new", None)),
     (f"כתוב את זה מחדש ב-REXX\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
     # Code below a new script is what it works on; a version or a part of that code is a change of it, a part of other code is new.
@@ -559,6 +564,17 @@ def test_two_languages_never_give_one_whatever_the_words_say_of_them_and_beside_
         requests = [(text, request) for text in asked if (request := script_request.script_request(text, _HEBREW)) is not None]
         assert [text for text, request in requests if request.language is not None] == []
         assert len(requests) > 0.9 * len(asked)  # nearly all of them are read, so "none" is no way out
+
+
+def test_a_second_language_counts_in_any_case_beside_any_sign_and_behind_a_hebrew_prefix():
+    names = {"JCL": "JCL", "JCLs": "JCL", "REXX": "REXX", "HLASM": "HLASM", "assembler": "HLASM", "assembly": "HLASM", "asm": "HLASM", "C": "C", "C++": "", "COBOL": "",
+             "PL/I": "", "PLI": "", "PL1": "", "CLIST": "", "SQL": "", "job": "JCL", "exec": "REXX"}
+    around = [pair for sign in (*string.punctuation, *"־–’”") for pair in ((sign, ""), ("", sign), (f"x{sign}", f"{sign}y"))]
+    around += [(prefix + sign, "") for prefix in ("ה", "ב", "וה", "שב") for sign in ("", "-", "־", '"', "('")]
+    orders = itertools.cycle([("a JCL procedure", "JCL"), ("a REXX exec", "REXX"), ("an HLASM routine", "HLASM"), ("a C program", "C")])
+    asked = [f"Write {next(thing for thing, its in orders if its != language)} that copies a file, as our {before}{spelled}{after} does"
+             for (name, language), (before, after) in itertools.product(names.items(), around) for spelled in (name.upper(), name.lower())]
+    assert [text for text in asked if script_request.script_request(text, _HEBREW) != ScriptRequest("new", None)] == []
 
 
 def test_the_time_of_every_pattern_grows_with_the_length_of_the_message():

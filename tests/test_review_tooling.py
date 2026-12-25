@@ -760,14 +760,17 @@ class TestCiUnitPartition(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch("sys.stdout", new_callable=io.StringIO) as log:
             root = pathlib.Path(directory)
             self.coverage_tree(root, "import time\ndef test_a_waits():\n    time.sleep(60)\ndef test_b():\n    pass\n"
-                                     "def test_c():\n    pass\ndef test_d():\n    pass\n")
+                                     "def test_c(tmp_path):\n    assert 'pytest-of-' not in str(tmp_path)\n"
+                                     "def test_d():\n    pass\n")
             plugin = root / "tests/ci_shard.py"
             plugin.write_text(plugin.read_text().replace("TEST_LIMIT_S = 240", "TEST_LIMIT_S = 1"))
             code, proof = run_shard(root, sys.executable, 1, root / "result.xml", root, processes=2)
             self.assertEqual((code, set(proof)), (1, {"schema_version", "shard", "collect"}))
             self.assertIn("It ended inside this test: tests/test_sample.py::test_a_waits", log.getvalue())
             self.assertIn("in test_a_waits", log.getvalue())  # its stack
-            self.assertEqual(len(list(ET.parse(root / "result.xml").iter("testcase"))), 1)
+            # The other process ran its share in a temporary folder of its own.
+            self.assertEqual([(case.get("name"), case.find("failure"))
+                              for case in ET.parse(root / "result.xml").iter("testcase")], [("test_c", None)])
 
     def test_shards_cover_each_selected_case_once_and_preserve_failure(self):
 

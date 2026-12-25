@@ -2195,7 +2195,6 @@ def test_tool_research_on_leaves_other_streams_without_new_frames(env, surface):
 
 UPSTREAM = {"code": "upstream_error", "message": "retrieval failed"}
 SEARCH_ASK = json.dumps({"tool": "manuals_search", "args": {"query": TOOL_QUERY}})
-READ_ASK = json.dumps({"tool": "dataset_read", "args": {"dataset": TOOL_TARGET}})
 
 
 class _ScriptLLM(FakeLLM):
@@ -2931,10 +2930,6 @@ def test_keepalive_keeps_its_interval_while_search_legs_block(env, legs, kind):
 
 
 # ------------------------------------------------------------ every kind of streaming chat turn
-
-FOLLOW_UP = [{"role": "user", "content": "What is IEA500I?"},
-             {"role": "assistant", "content": "A system message."},
-             {"role": "user", "content": "How do I recover from it?"}]
 
 
 class _GatedLLM(FakeLLM):

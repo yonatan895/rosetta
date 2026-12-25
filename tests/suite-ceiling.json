@@ -1,17 +1,4 @@
 {
-  "schema_version": 1,
-  "set_from": "4faa5cba9015ec838816b386097d55c505040faa",
-  "areas": {
-    "airgap": {"cases": 2380, "bytes": 1516016},
-    "answer": {"cases": 5759, "bytes": 2845052},
-    "ci": {"cases": 1154, "bytes": 1154368},
-    "corpus": {"cases": 2895, "bytes": 2050437},
-    "deploy": {"cases": 3416, "bytes": 1363448},
-    "devkit": {"cases": 1149, "bytes": 1465379},
-    "eval": {"cases": 1844, "bytes": 1226663},
-    "gap": {"cases": 450, "bytes": 393012},
-    "shared": {"cases": 0, "bytes": 39420},
-    "specs": {"cases": 245, "bytes": 334595},
-    "tools": {"cases": 3344, "bytes": 1597676}
-  }
+  "seconds": 6223,
+  "test_percent": 150
 }

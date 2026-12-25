@@ -138,7 +138,6 @@ class JwksCache:
     ) -> None:
         self._config = config
         self._clock = clock
-        self._owns_client = client is None and config.jwks_url is not None
         self._client = client
         self._keys: dict[str, dict[str, Any]] = {}
         self._fetched_at: float | None = None
@@ -158,10 +157,6 @@ class JwksCache:
         if jwk is None:
             raise AuthError(UNAUTHENTICATED)
         return _bind_key(jwk, alg)
-
-    async def aclose(self) -> None:
-        if self._owns_client and self._client is not None:
-            await self._client.aclose()
 
     def _usable(self) -> bool:
         if self._good_at is None:
@@ -244,7 +239,6 @@ class TokenExchanger:
             raise ValueError(f"{config.client_secret_env} is not set")
         self._config = config
         self._secret = secret
-        self._owns_client = client is None
         self._client = client or httpx2.AsyncClient(timeout=config.timeout_s, follow_redirects=False)
 
     def __repr__(self) -> str:
@@ -281,10 +275,6 @@ class TokenExchanger:
         if not isinstance(token, str) or not token or issued != config.requested_token_type:
             raise AuthError(UNAUTHENTICATED)
         return token
-
-    async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
 
 
 def _groups(claims: dict[str, Any], claim: str) -> frozenset[str]:

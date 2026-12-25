@@ -632,15 +632,6 @@ def test_model_request_arguments_operator_precedence_reaches_rendered_pod(tree, 
     assert pod["LLM_TOKEN_COUNT_SOURCE"] == "completion_usage"
 
 
-def test_unset_token_count_source_adds_no_pod_variable(tree):
-    """Unset renders no variable, so the shipped default applies."""
-    root, _log = tree
-    result = _run(tree)
-    assert result.returncode == 0, result.stderr
-    pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert "LLM_TOKEN_COUNT_SOURCE" not in pod
-
-
 def test_refused_token_count_source_stops_the_deploy_before_helm(tree):
     result = _run(tree, ("LLM_TOKEN_COUNT_SOURCE", "unsupported-private-value"))
     assert result.returncode != 0
@@ -667,30 +658,14 @@ _CHAT_FOLLOWUP_SELECTED = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS"
                            "CHAT_IMAGE_MAX_PIXELS": "1048576"}
 
 
-def test_unset_chat_followup_inputs_add_no_pod_variable(tree):
-    """Unset renders none of the variables, so the defaults apply."""
+def test_unset_answer_and_chat_inputs_add_no_pod_variable(tree):
+    """Unset renders none of the variables, so the shipped defaults apply."""
     root, _log = tree
     result = _run(tree)
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert not set(_CHAT_FOLLOWUP_SELECTED) & set(pod)
-
-
-def test_unset_coding_mode_adds_no_pod_variable(tree):
-    root, _log = tree
-    result = _run(tree)
-    assert result.returncode == 0, result.stderr
-    pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert "ANSWER_CODING_MODE_ENABLED" not in pod
-    assert "ANSWER_SPL_MODE_ENABLED" not in pod
-
-
-def test_unset_chat_images_adds_no_pod_variable(tree):
-    root, _log = tree
-    result = _run(tree)
-    assert result.returncode == 0, result.stderr
-    pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
-    assert "CHAT_IMAGES_ENABLED" not in pod
+    assert not {*_CHAT_FOLLOWUP_SELECTED, "LLM_TOKEN_COUNT_SOURCE", "ANSWER_CODING_MODE_ENABLED",
+                "ANSWER_SPL_MODE_ENABLED", "CHAT_IMAGES_ENABLED"} & set(pod)
 
 
 def test_pull_secret_bad_name_fails_closed(tree):

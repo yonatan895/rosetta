@@ -718,13 +718,6 @@ class FakeQdrant:
         self.server.close()
 
     # -- fixtures --------------------------------------------------------
-    def add_snapshot(self, name, *, points, label="stale"):
-        """A snapshot file already listed for `name` (an older backup, or one
-        left by an earlier incarnation): valid size and checksum."""
-        entry = {"name": f"{name}-{label}-2026-10-01.snapshot", "creation_time": "2026-10-01T00:00:00",
-                 "size": 4096 + points, "checksum": hashlib.sha256(f"{name}{label}".encode()).hexdigest()}
-        self.collections[name]["snapshots"].append(entry)
-        return entry
 
     def add_collection(self, name, points, *, size=4, schema=None):
         self.collections[name] = {

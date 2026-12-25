@@ -40,9 +40,6 @@ FILLED = "filled"           # turns whose identifier question had free places fi
 SELECTED_IDENTIFIERS = "selected_identifiers"   # identifier questions given to selection by its key appear or disappear
 NEEDS = "needs"             # turns whose selection reply listed needs appear or disappear
 UNSEEN = "unseen"           # no row field shows it: the process read-back alone
-KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED,
-         OFFERED, WINDOW, WINDOW_SIZE, NEAR, WHOLE, RESEARCH_SELECT, SELECT_TIMEOUT, RERANK_DEPTH,
-         RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, SELECTED_IDENTIFIERS, NEEDS, UNSEEN)
 # Kinds an arm that names them must show whatever its other keys show: beside a switch or a hit
 # limit that acted, these would otherwise be recommended without having acted.
 REQUIRED_KINDS = (RERANK_DEPTH, RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, SELECTED_IDENTIFIERS, NEEDS, NEAR)
