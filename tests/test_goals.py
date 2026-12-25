@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from collections.abc import Callable, Sequence
 from itertools import pairwise
 from pathlib import Path
@@ -76,6 +77,9 @@ def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, c
     assert len(works) == len(set(works)) == len(rig.stand.started()) and not list(rig.stand.folder.iterdir()), "each work once, nothing left"
     for text in (SECRET, "Passage 1", "REPORT KEYS", "Count the lines"):
         assert text not in caplog.text
+    assert "**Tested.**" in said(rig.order("stop")) and "8 of 60 test runs, 2 of 6 hand-ins" in said(rig.order("result")), "a late stop takes nothing back"
+    rig.order("answer", text="Sort the keys.")
+    assert "did not pass" not in said(rig.order("stop")), "these files did"
 
 
 def test_when_only_a_held_back_test_fails_twice_the_user_says_who_is_wrong(tmp_path: Path) -> None:
@@ -183,7 +187,8 @@ def test_the_runs_of_the_last_check_are_kept_and_no_run_is_made_beyond_the_limit
     rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, RUN), line(*tries), line(text="Done."), line(text="Once more.")), Limits(jobs=5, **SMALL))
     assert rig.play(new, agree) == ["proposes", "not_finished"]
     assert len(rig.stand.started()) == 5 and tool_texts(rig).count(texts.KEPT.format(n=3)) == 2
-    assert "not tested" in said(rig.order("result"))
+    page = said(rig.order("result"))
+    assert "not tested" in page and "5 of 5 test runs" in page and texts.USED_UP in page and "To go on with it" not in page
 
 
 def test_a_full_window_goes_on_from_what_was_written_down(tmp_path: Path) -> None:
@@ -259,6 +264,31 @@ def test_a_gateway_that_starts_later_than_the_worker_is_asked_again(tmp_path: Pa
     rig.sources.catalogue, rig.sources.listed = (), listed
     rig.play(new, answer("And now?"), answer("And now?"))
     assert ["dataset_read" in sent for sent in rig.model.offered] == [False, True, True] and offers == []
+
+
+def test_a_connector_that_stays_silent_lets_the_task_wait_for_its_user(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")), Limits(run_minutes=0.001, **SMALL))
+    there, rig.client = rig.client, httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: httpx2.Response(502)))
+    assert rig.play(new) == ["paused"] and texts.NO_CONNECTOR.format(system="SYSA") in said(rig.order("result"))
+    rig.client = there
+    assert rig.play(answer("go on")) == ["not_finished"]
+
+
+def test_a_log_that_cannot_be_written_ends_the_worker_instead_of_asking_the_model_again(tmp_path: Path) -> None:
+    class Full(Log):
+        def add(self, task: str, *rows: Any) -> None:
+            if any(kind in ("used", "stopped") for kind, _ in rows):
+                raise sqlite3.OperationalError("database or disk is full")
+            super().add(task, *rows)
+
+    rig = Rig(tmp_path, Script(line(text="No.")), log=Full(str(tmp_path / "goals.db")))
+
+    async def ended() -> bool:
+        new(rig)
+        running = asyncio.create_task(rig.worker.run())
+        await asyncio.wait([running], timeout=2)
+        return running.done() or not running.cancel()
+    assert asyncio.run(ended()) and len(rig.model.sent) == 1
 
 
 def test_a_refused_logon_ends_the_task_and_is_not_tried_again(tmp_path: Path) -> None:

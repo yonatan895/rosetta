@@ -26,10 +26,11 @@ from rosetta.goals.goal import (
     verdict,
 )
 from rosetta.goals.log import Row, newest, of, since
-from rosetta.goals.loop import calls_of
+from rosetta.goals.loop import calls_of, tokens_of
 
 ABOUT_CHARS = 60
 STEPS_SHOWN = 10
+ENDED = ("passed", "not_finished", "stopped")
 SMALL = ("task", "order", "question", "asked", "cannot", "doubt", "proposal", "yes", "file", "verdict", "read", "stopped", "end")  # for a list
 
 Part = tuple[str, list[str]]  # "say": our sentences; "model": words of the model; "form" and "data": a block; or the language of a file
@@ -121,7 +122,10 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = F
         _result(out, rows, proposal, told)
     if state in ("doubts", "not_finished", "paused", "stopped"):
         _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told, tests=state != "doubts")
-    _ways(out, code, state, rows, owns)
+    used = _used(rows, proposal) if proposal and state in ENDED + ("doubts", "paused") else {}
+    if used:
+        out.say(texts.USED.format(**{name: f"{took:,} of {most:,}" for name, (took, most) in used.items()}))
+    _ways(out, code, state, rows, owns, any(took >= most for took, most in used.values()))
     return out
 
 
@@ -129,7 +133,14 @@ def _told(now: Sequence[Row]) -> str:
     return next((str(body["content"]) for body in reversed(of(now, "message")) if body["role"] == "assistant" and body.get("content")), "")
 
 
-def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool) -> None:
+def _used(rows: Sequence[Row], proposal: Proposal) -> dict[str, tuple[int, int]]:
+    """What the goal took of each agreed limit, and the limit."""
+    took = {"calls": len(calls_of(of(rows, "message"))), "jobs": len(of(rows, "job")), "hand_ins": len(of(since(list(rows), "yes"), "hand_in")),
+            "tokens": tokens_of(rows)}
+    return {name: (took[name], most) for name, most in proposal.limits}
+
+
+def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, used_up: bool) -> None:
     """The orders that fit next, each as a whole line."""
     if not owns:
         return
@@ -142,7 +153,7 @@ def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool) -> 
     if shown and state == "doubts":
         lines.append(texts.TEST_IS_WRONG.format(code=shown.code, names=", ".join((newest(rows, "doubt") or {})["tests"])))
     if state in texts.TO_ANSWER:
-        lines.append(texts.TO_ANSWER[state].format(code=code))
+        lines.append(texts.USED_UP if used_up and state in ENDED else texts.TO_ANSWER[state].format(code=code))
     if state == "works":
         out.orders.append(f"result of task {code}")
         lines.append(texts.TO_SEE.format(code=code))
@@ -210,7 +221,7 @@ def _so_far(out: Page, rows: Sequence[Row], proposal: Proposal | None, why: str,
     if tests and agreed(rows):
         out.say(texts.TESTS_NOW)
         out.block("form", "\n".join(_outcomes(rows, proposal)))
-    out.say(texts.FILES_NOW)
+    out.say(texts.FILES_NOW + ("" if passed(verdict(rows, proposal)) else texts.NOT_PASSED))
     _files(out, rows, proposal)
 
 

@@ -96,6 +96,11 @@ def answered(sent: Sequence[Message]) -> set[str]:
     return {message["tool_call_id"] for message in sent if message["role"] == "tool"}
 
 
+def tokens_of(rows: Sequence[Row]) -> int:
+    """Sent and answered, over all model calls of the goal."""
+    return sum(one["in"] + one["out"] for one in of(rows, "used"))
+
+
 def size(rows: Sequence[Row]) -> float:
     """Tokens of the conversation as it stands: the last request and its answer as the server counted them, and an estimate for what was
     added since."""
@@ -186,10 +191,9 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
         if todo := [call for call in calls_of(sent) if call["id"] not in answered(sent)]:
             await make_all(todo, every)
             continue
-        tokens = sum(one["in"] + one["out"] for one in of(rows, "used"))
         asked_at = next((row.at for row in reversed(rows) if row.kind == "question"), log.clock())
         why = ("its calls are used up" if len(every) >= limits.calls
-               else "its tokens are used up" if tokens >= limits.tokens
+               else "its tokens are used up" if tokens_of(rows) >= limits.tokens
                else f"it has worked for {limits.hours:g} hours since the user's last order" if log.clock() - asked_at > limits.hours * 3600
                else "")
         last = sent[-1] if sent else {"role": "none"}

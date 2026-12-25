@@ -364,12 +364,12 @@ class Goal:
                 if seen.state not in ("waiting", "running"):
                     break
                 if self.log.clock() > until:
-                    raise _TimeOver
+                    raise TimeOver
                 await self._sleep(self.limits.look_s)
             evidence = seen.evidence
         except CannotRun as fault:
             evidence, cannot = None, f"{fault.file}: {fault.text}" if fault.file else fault.text
-        except (OtherRun, _TimeOver):
+        except (OtherRun, TimeOver):
             pass
         self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "cannot": cannot, "job": where}))
         if evidence and evidence.get("unknown") == Unknown.LOGON:
@@ -387,9 +387,9 @@ class Goal:
             try:
                 while left := await self._answered(partial(self.place.delete, run_id, number), until):
                     if self.log.clock() > until:
-                        raise _TimeOver
+                        raise TimeOver
                     await self._sleep(self.limits.look_s)
-            except _TimeOver:
+            except TimeOver:
                 raise Stop("left", texts.LEFT.format(names=", ".join(left)), final=False) from None
             self.log.add(self.task, ("cleared", {"id": run_id}))
 
@@ -469,7 +469,7 @@ class Goal:
         return "\n".join(parts + (["What was read:", *reads] if reads else []))
 
 
-class _TimeOver(Exception):
+class TimeOver(Exception):
     pass
 
 
@@ -483,7 +483,7 @@ async def answered[T](place: Place, ask: Callable[[], Awaitable[T]], until: floa
             if fault.final:
                 raise Stop("connector", texts.CONNECTOR.format(system=place.system, text=fault.text)) from None
             if clock() > until:
-                raise _TimeOver from None
+                raise TimeOver from None
         await sleep(every_s)
 
 

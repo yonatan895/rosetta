@@ -21,12 +21,12 @@ from rosetta.coding_loop.agreement import NotUsable, check_request, check_test
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
 from rosetta.goals.agreement import Proposal
-from rosetta.goals.goal import Goal, agreed, answered, proposal_of
+from rosetta.goals.goal import Goal, TimeOver, agreed, answered, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, newest, of
 from rosetta.goals.loop import Message, Reply, Stop, go
 from rosetta.goals.model import NoTools
-from rosetta.goals.page import SMALL, Page, line, page, sources, state_of, when
+from rosetta.goals.page import ENDED, SMALL, Page, line, page, sources, state_of, when
 from rosetta.goals.place import NotReady, Place
 from rosetta.goals.reads import Reads, Sources
 from rosetta.goals.second import second_tests
@@ -36,7 +36,6 @@ log = logging.getLogger("goals")
 LISTED_MOST = 20
 AGAIN_S, DAY_S = 600.0, 86_400.0
 CHECK_AGAIN_S = 60.0
-_ENDED = ("passed", "not_finished", "stopped")
 _YES = re.compile(r"\W*(?:(?:yes|i agree|agreed?|ok|okay|go ahead|start(?: it)?|do it|please)\b\W*)+", re.IGNORECASE)
 
 
@@ -130,7 +129,7 @@ class Worker:
         except NotUsable as fault:
             return _said(texts.NOT_TAKEN.format(fault=fault))
         header = {"owner": order.owner, "system": order.system, "goal": goal, "tests": [asdict(test) for test in brought or ()]}
-        open_ = {task: rows for task in self._own(order.owner) if state_of(rows := self.log.rows(task, *SMALL)) not in _ENDED}
+        open_ = {task: rows for task in self._own(order.owner) if state_of(rows := self.log.rows(task, *SMALL)) not in ENDED}
         for task, rows in open_.items():
             if rows[0].body == json.loads(json.dumps(header)):
                 return self._page(task, order)
@@ -186,7 +185,7 @@ class Worker:
                     else texts.NOT_A_YES if state == "proposes" and _YES.fullmatch(order.text) else "")
             if not said:
                 self.log.add(order.code, order.row, ("question", {"role": "user", "content": order.text.strip()}))
-        elif order.action == "stop" and state != "stopped":
+        elif order.action == "stop" and state not in ENDED:
             self.log.add(order.code, order.row, ("stopped", {"reason": "user", "text": texts.STOPPED, "final": True}))
             if working := self._at_work.get(order.code):
                 working.cancel()
@@ -215,12 +214,13 @@ class Worker:
             except Exception as fault:  # noqa: BLE001 - it is asked again
                 log.warning(json_log("goals", "model_not_checked", error=error_type(fault)))
                 await self._sleep(CHECK_AGAIN_S)
-        while not self.closed:
-            self._start()
-            await self._changed.wait()
-            self._changed.clear()
+        async with asyncio.TaskGroup() as group:  # a task that cannot even write down how it ended ends them all, and the process is started anew
+            while not self.closed:
+                self._start(group)
+                await self._changed.wait()
+                self._changed.clear()
 
-    def _start(self) -> None:
+    def _start(self, group: asyncio.TaskGroup) -> None:
         """Begin what waits, the oldest first; one user has one task at work at a time."""
         found: dict[str, list[Row]] = {}
         for task, row in self.log.all("task", "question", "end", "stopped"):
@@ -228,7 +228,7 @@ class Worker:
         for _, task in sorted((rows[-1].at, task) for task, rows in found.items() if rows[0].kind == "task" and self._waits(task, rows)):
             at_work = Counter(found[one][0].body["owner"] for one in self._at_work if one in found)
             if len(self._at_work) < self.limits.tasks_at_once and at_work[found[task][0].body["owner"]] < self.limits.tasks_of_a_user:
-                self._at_work[task] = asyncio.create_task(self._work(task))
+                self._at_work[task] = group.create_task(self._work(task))
 
     async def _work(self, task: str) -> None:
         """Until its turn ends. What ends it otherwise is a row too, but for a stop by its user, which has one already, and an end of the
@@ -262,7 +262,10 @@ class Worker:
             return reply
 
         place, reads = self._place_of(system), Reads(self.sources, self.log, task, system, limits)
-        spoken = await answered(place, place.spoken, float("inf"), self.log.clock, limits.look_s, self._sleep)
+        try:
+            spoken = await answered(place, place.spoken, self.log.clock() + limits.run_minutes * 60, self.log.clock, limits.look_s, self._sleep)
+        except TimeOver:
+            raise Stop("connector", texts.NO_CONNECTOR.format(system=system), final=False) from None
         goal = Goal(self.log, task, place, spoken, lambda *said: second_tests(ask_second, *said), limits, reads.explained, sleep=self._sleep)
         if not of(rows, "start"):
             self.log.add(task, *goal.begin(reads.about(), await reads.first_look(rows[0].body["goal"])))

@@ -182,7 +182,8 @@ class Reads:
         words = [*(name for line in said for name in MSG_RE.findall(line)), *([f"system completion code {code[1:]}"] if code.startswith("S") else [])]
         for word in [word for word in dict.fromkeys(words) if word not in before][:1]:
             with contextlib.suppress(Refused):
-                hits = await self.sources.search(word)
+                async with self.sources.place("manuals"):
+                    hits = await self.sources.search(word)
                 hit = next((hit for hit in hits if word.rpartition(" ")[2] in f"{hit['heading']} {hit['text']}"), None)
                 if hit is not None:
                     self._found(word, _book(hit))
@@ -237,7 +238,7 @@ class Reads:
         return self._without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, {name for name, shown in runs.items() if not shown})
 
     def _owner(self) -> str:
-        return str(self.log.rows(self.task)[0].body["owner"])
+        return str(self.log.rows(self.task, "task")[0].body["owner"])
 
     def _runs(self) -> dict[str, bool]:
         """The ids, job names and job numbers of all runs of this worker, each with whether the model may see that run."""

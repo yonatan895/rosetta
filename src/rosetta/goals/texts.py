@@ -138,6 +138,7 @@ STOP_FIRST: Final = "Nothing was deleted: the task is at work. Stop it first."
 STOPPED: Final = "You stopped it. What a test run left on z/OS is deleted."
 DELETED: Final = "Task {code} is deleted, with all that was kept of it."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
+NO_CONNECTOR: Final = ("The connector of {system} gives no answer, so the task waits. When its operators corrected that, answer the task: go on.")
 RIGHTS_OLD: Final = ("Your last word to this task is more than {hours} hours old. Rosetta acts with your rights only as long as you come back to it, so "
                      "the task waits.")
 SILENT: Final = "The model server gives no answer since {at}. It is asked again until it does, and the task goes on then."
@@ -206,7 +207,10 @@ TO_USE: Final = ("**To take them into use.** Rosetta put nothing into any librar
 RESTS_ON: Final = "**What it rests on:** the goal as you agreed to it, and these reads."
 LAST_WORDS: Final = "**The model's last words**, checked by nobody:"
 TESTS_NOW: Final = "**The agreed tests** on the files as they are now:"
-FILES_NOW: Final = "**The files as they are now.** They did not pass, so do not use them as they are:"
+FILES_NOW: Final = "**The files as they are now.**"
+NOT_PASSED: Final = " They did not pass, so do not use them as they are:"
+USED: Final = "Used, of what was agreed: {calls} calls, {jobs} test runs, {hand_ins} hand-ins, {tokens} tokens."
+USED_UP: Final = "What was agreed for this goal is used up. To go on, give the goal again, with what you know now."
 
 LEFT: Final = ("Data of a test run could not be deleted: {names}. No other run starts until they are gone, because a held-back test could be read "
                "there. Delete them, or ask somebody who may, and then answer the task: go on.")
