@@ -4487,46 +4487,16 @@ The statement permits nothing by itself, and every other route and client has no
 <a id="tool-groups"></a>
 ### Which live tools the user may use
 
-**Status:** built, proposed ([ADR-0017](adr/0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group)).
-**Decision owner:** `src/rosetta/agent/tool_groups.py`, asked by `_permitted` in `agent/app.py`.
-**Evidence:** the tool-group tests in [the chat API suite](../tests/test_chat_api.py).
+Each live source (z/OS, Splunk, GitLab) is open only to members of the Open WebUI groups that its key names (proposed): `ZOS_TOOL_GROUPS`, or `groups` in the [systems file](deploy.md#systems-file), `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS`. [Deploy](deploy.md#tool-groups) owns the keys and the set-up; `agent/tool_groups.py` decides.
 
-`ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` (Settings `zos_tool_groups`,
-`splunk_tool_groups`, `gitlab_tool_groups`; empty by default) name the groups whose members may use a
-source. A source is permitted when the user's proven groups and its key share a name. No key, no proven
-group and no match all refuse. What a turn may use is the site's switches, the tools listed at start-up,
-the [model's own tools](#served-models) and the user's groups, all four together.
+- **Permission.** The user's [proven groups](#user-groups) and the key must share a name. No key, no proven group and no match all refuse. The site's switches, the tools listed at start-up and the [model's own tools](#served-models) can only narrow this further.
+- **Asked twice,** when a tool is offered to the model and again before each call, on every path to a source. `/v1/answer` and `/v1/search` have no signed-in user and reach no source. The manuals need no permission.
+- **What a refused user gets.** An ordinary chat gives the answer from the manuals and no word about live sources, because that would tell that they exist. A tool-research turn runs with the tools that are left. With none left its answer opens with "Live tools are not permitted for your account. This answer uses the documentation only."
+- **Log.** `"action":"tool_permission","outcome":"refused"` with `source`, `reason` (`no_groups`, `not_in_group`, for [jobs](#zos-jobs) also `not_from_the_pipe`) and `audit_tag`, once for each source and request; never a group name.
 
-- **Asked twice:** when a tool is offered to the planner, and again right before each call.
-- **On every path to a source:** the read an ordinary chat plans, step 0 of tool research, each
-  model-named read, member listing and job read, and a step that is planned again. `/v1/answer`,
-  `/v1/search` and the evaluation have no signed-in user and reach no source. `READ_WHOLE_*` reads the index, not z/OS.
-- **What a refused user gets.** An ordinary chat is the documentation answer, exactly as with the source off.
-  A tool-research turn runs with the tools that are left. With no live tool left it is an ordinary
-  documentation turn that opens with "Live tools are not permitted for your account. This answer uses the
-  documentation only."; when the model itself has no live tool, that line is not shown. No reply names a source, a group or a target.
-- **Log.** `"action":"tool_permission","outcome":"refused"` with `source`, `reason` (`no_groups` or
-  `not_in_group`) and `audit_tag`, once for each source and request; never a group name.
-- **No list at the bridge.** `ZOWE_MCP_SECURITY_PRODUCT_DECIDES` (Setting `zowe_mcp_security_product_decides`,
-  written by the chart from `zosRead.securityProductDecides`; `datasets`, `jobs`) tells the agent that
-  the bridge has no list for that kind of name ([deploy](deploy.md#zos-no-lists)). For data sets, a name
-  that the planner writes must then stand in the question or in text already read in the turn, else the call is not made. The agent also sends the
-  audit tag with each call, so that the bridge can hold back one person's refused names; such a bridge refuses a
-  call without one, and logs that. These codes come only from such a
-  bridge: `not_readable` (absent, or not permitted) and `names_held` (no new name is sent for up to 15
-  minutes). For jobs there is a third, `not_on_spool` (proposed 2026-12-24): JES gave its list, with the filters confirmed, and the job is
-  not in it.
+**To change the key of the group statement without an outage,** copy the current value to the data key `statement-key-previous`, put a new one in `statement-key`, and restart `rag-agent`, then Open WebUI. Afterwards remove `statement-key-previous` and restart `rag-agent`.
 
-**Rotation without an outage:** copy the current value to the data key `statement-key-previous` and put
-a new one in `statement-key`; restart `rag-agent`, then Open WebUI; remove
-`statement-key-previous` and restart `rag-agent`.
-
-**How long a removed person keeps a group.** Open WebUI copies the group claim at sign-in only, so
-a change at the identity provider applies at the next sign-in; an open session lasts at most 8 hours
-(`JWT_EXPIRES_IN`). This holds only while the identity provider always sends at least one group
-value: a returning user whose claim is missing or empty signs in and keeps the stored groups. The
-condition, its proof with a test account and the way to cut access at once are in
-[deploy](deploy.md#user-group-names).
+**A person removed from a group** keeps it until their next sign-in, at most 8 hours ([how to cut access at once](deploy.md#user-group-names)).
 
 <a id="several-zos-systems"></a>
 ### Several z/OS systems
