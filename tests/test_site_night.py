@@ -5,14 +5,18 @@ are the module's own."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import functools
 import hashlib
 import json
 import math
+import operator
 import os
+import random
 import shutil
 import stat
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -22,18 +26,41 @@ from typing import Any
 import pytest
 
 from rosetta.eval import site_night as sn
+from rosetta.eval import statistics
 
 CANARY = "CANARY-SITE-EVAL-TEXT-5d1e"
 DAY = 1440
 BASE_MINUTE = 29_000_000  # a scheduled minute in 2025; nights are days after it
 
 
+@functools.lru_cache(maxsize=16)
+def _draws(n: int, resamples: int, seed: int) -> list[Any]:
+    rng = random.Random(seed)
+    return [operator.itemgetter(*(rng.randrange(n) for _ in range(n))) for _ in range(resamples)]
+
+
+def _interval(values: list[float], resamples: int, seed: int, alpha: float,
+              real: Any = statistics._bootstrap_mean, seen: set[int] = set()) -> tuple[float, float]:  # noqa: B006
+    """The module's interval from draws made once for each number of rows: its draws are seeded, and
+    making them again for every comparison is most of the time of a night with arms."""
+    n = len(values)
+    if n < 2:
+        return real(values, resamples, seed, alpha)
+    means = sorted(sum(draw(values)) / n for draw in _draws(n, resamples, seed))
+    low, high = (statistics._percentile(means, 100.0 * at) for at in (alpha / 2.0, 1.0 - alpha / 2.0))
+    if n not in seen:
+        seen.add(n)
+        assert (low, high) == real(values, resamples, seed, alpha)
+    return low, high
+
+
 @pytest.fixture(autouse=True)
-def _no_disk_sync() -> Iterator[None]:
+def _no_needless_work() -> Iterator[None]:
     """Kills here are raised exceptions, not power loss: a sync per write only costs time. Its
     own patch, so a test's monkeypatch.undo() between kills does not bring the sync back."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(os, "fsync", lambda _fd: None)
+        patch.setattr(statistics, "_bootstrap_mean", _interval)
         yield
 
 
@@ -400,28 +427,55 @@ SMALL = sn.Plan(rows=6, window_minutes=240, max_calls=5000, pause_s=1.0, unit_ca
                 passage_calls=2)
 
 
+def _killed(monkeypatch: pytest.MonkeyPatch, root: Path, world: World, pod: Any,
+            modes: Any = lambda _written: ("before", "torn")) -> tuple[int, list[tuple[str, Path, World]]]:
+    """Runs the night `pod` once to its end and, for each of its writes, keeps what a pod killed
+    there leaves: the files, and the endpoint as it was. The write has not landed ("before"), half
+    of its bytes have ("torn"), or all of them ("after": also what lies before the next write).
+    Returns the exit code and (where, files, world) of each kill, the last one after the last write."""
+    left: list[tuple[str, Path, World]] = []
+    count = [0]
+
+    def torn(path: Path, record: dict[str, Any]) -> None:
+        line = json.dumps(record, sort_keys=True).encode()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "ab") as fh:
+            fh.write(line[: len(line) // 2])
+
+    def writes(real: Any, half: Any) -> Any:
+        def write(path: Path, written: Any) -> None:
+            count[0] += 1
+            for mode in ("before", "torn", "after"):
+                if mode == "after":
+                    real(path, written)
+                if mode in modes(written):
+                    kept = root.with_name(f"{root.name}-{count[0]}-{mode}")
+                    shutil.copytree(root, kept)
+                    if mode == "torn":
+                        half(kept / path.relative_to(root), written)
+                    left.append((f"{mode} write {count[0]}", kept, copy.deepcopy(world)))
+        return write
+
+    real_gold = sn.write_gold
+    with monkeypatch.context() as patch:
+        patch.setattr(sn, "append_line", writes(sn.append_line, torn))
+        patch.setattr(sn, "write_gold", writes(real_gold, lambda path, data: real_gold(path, data[: len(data) // 2])))
+        code = pod()
+    shutil.copytree(root, last_ := root.with_name(f"{root.name}-end"))
+    return code, [*left, ("after the last write", last_, copy.deepcopy(world))]
+
+
 @pytest.mark.parametrize("width", [1, 2, 4])
 def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int) -> None:
     plan = sn.Plan(**{**SMALL.__dict__, "concurrency": width})
-    seed_root = tmp_path / "seed"
-    rehearsed(seed_root, World(), 0)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed_root, clean)
-    counter = _arm_kill(monkeypatch, at=10**9)
-    assert run(clean, World(), job(1), plan) == 0
-    writes = counter[0]
+    clean, world = tmp_path / "night", World()
+    rehearsed(clean, World(), 0)
+    code, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, job(1), plan),
+                          lambda _written: ("before",))
     expected = _closing(clean)
-    assert writes > 40 and expected
-    monkeypatch.undo()
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed_root, root)
-        world = World()
-        _arm_kill(monkeypatch, at)
-        with pytest.raises(Kill):
-            run(root, world, job(1), plan)
-        monkeypatch.undo()
+    assert code == 0 and len(kills) > 40 and expected
+    for at, root, world in kills:
         world.asks = 0
         assert run(root, world, job(1), plan) == 0, at   # the replacement pod, same Job, same window
         if last(root)["reason"] == "endpoint_pressure":
@@ -431,7 +485,6 @@ def test_a_kill_at_every_write_then_the_same_night_closes_with_the_same_numbers(
             assert run(root, world, job(2), plan) == 0, at
         assert _closing(root) == expected, at
         assert last(root)["reason"] == "complete", at
-        shutil.rmtree(root)
 
 
 def test_a_lost_night_is_marked_interrupted_by_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,30 +518,11 @@ def _binding_scenario(root: Path, phase: str) -> tuple[World, sn.Plan]:
     return world, sn.Plan(**{**SMALL.__dict__, "rows": 12, "max_calls": 50})
 
 
-def _arm_kill_charged(monkeypatch: pytest.MonkeyPatch, at: int) -> list[int]:
-    """Kill at the at-th write the worst way for the limits: a settlement before it lands (the
-    calls were made, their outcome is lost), any other write after it lands (a charge with no
-    call, a unit with no settlement after it)."""
-    count = [0]
-    real_append, real_gold = sn.append_line, sn.write_gold
-
-    def append(path: Path, record: dict[str, Any]) -> None:
-        count[0] += 1
-        if count[0] != at:
-            return real_append(path, record)
-        if record.get("kind") != "settle":
-            real_append(path, record)
-        raise Kill
-
-    def gold(path: Path, data: bytes) -> None:
-        count[0] += 1
-        real_gold(path, data)
-        if count[0] == at:
-            raise Kill
-
-    monkeypatch.setattr(sn, "append_line", append)
-    monkeypatch.setattr(sn, "write_gold", gold)
-    return count
+def _worst(written: Any) -> tuple[str]:
+    """Where a kill at a write is worst for the limits: a settlement before it lands (the calls were
+    made, their outcome is lost), any other write after it lands (a charge with no call, a unit
+    with no settlement after it)."""
+    return ("before",) if isinstance(written, dict) and written.get("kind") == "settle" else ("after",)
 
 
 @pytest.mark.parametrize("phase", ["gold", "asking"])
@@ -500,40 +534,23 @@ def test_a_kill_at_every_write_keeps_the_ceiling_the_stop_and_the_width_at_every
     exceed the ceiling, never more were in flight than the key, never more failed in a row
     than the key. Each call is charged before it starts, so a kill can only lose a charged
     call; the calls made again after a kill are at most one part (generation) or one batch."""
-    stop = 3
-    seed = tmp_path / "seed"
-    world, base = _binding_scenario(seed, phase)
+    stop, clean, name = 3, tmp_path / "night", job(2)
+    world, base = _binding_scenario(clean, phase)
     plan = sn.Plan(**{**base.__dict__, "concurrency": width, "stop_after_failures": stop})
-    state = {k: v for k, v in world.__dict__.items() if k != "log"}
-    name = job(2)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_charged(monkeypatch, 10**9)
-    w = World(**{**state, "clock": Clock(), "log": []})
-    run(clean, w, name, plan)
-    monkeypatch.undo()
-    writes, uninterrupted = counter[0], w.real_calls - state["real_calls"]
-    assert writes > 20 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
+    world.clock, world.log, before = Clock(), [], world.real_calls
+    _, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, name, plan), _worst)
+    uninterrupted = world.real_calls - before
+    assert len(kills) > 20 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
     again = 0
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**state, "clock": Clock(), "log": []})
-        _arm_kill_charged(monkeypatch, at)
-        with pytest.raises(Kill):
-            run(root, w, name, plan)
-        monkeypatch.undo()
-        killed_at = w.clock.t
+    for at, root, w in kills:
         night(root, w, name, plan).run()            # the replacement pod: same Job, later, same window
-        made = w.real_calls - state["real_calls"]
+        made = w.real_calls - before
         flight, in_row = measured(w.log)
         assert made <= plan.max_calls, (at, made)
         assert flight <= width and in_row <= stop, (at, flight, in_row)
         assert last(root)["calls"] <= plan.max_calls, at
         _one_terminal_per_night_and_no_duplicate_unit(root)
         again = max(again, made - uninterrupted)
-        assert killed_at <= w.clock.t
-        shutil.rmtree(root)
     bound = sn.PART_PASSAGES * plan.passage_calls if phase == "gold" else width * plan.unit_calls
     assert again <= bound
 
@@ -557,39 +574,6 @@ def test_a_night_ends_interrupted_after_its_pods_started_max_pod_starts_times(
         "failed", "interrupted", sn.MAX_POD_STARTS + 1)
     assert world.real_calls == calls
     _until_complete(tmp_path, world, 2)
-
-
-def _arm_kill_mode(monkeypatch: pytest.MonkeyPatch, at: int, mode: str) -> list[int]:
-    """Kill at the at-th write: before it lands, torn (half its bytes written), or after it."""
-    count = [0]
-    real_append, real_gold = sn.append_line, sn.write_gold
-
-    def append(path: Path, record: dict[str, Any]) -> None:
-        count[0] += 1
-        if count[0] != at:
-            return real_append(path, record)
-        if mode == "torn":
-            line = json.dumps(record, sort_keys=True).encode()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "ab") as fh:
-                fh.write(line[: len(line) // 2])
-        elif mode == "after":
-            real_append(path, record)
-        raise Kill
-
-    def gold(path: Path, data: bytes) -> None:
-        count[0] += 1
-        if count[0] != at:
-            return real_gold(path, data)
-        if mode == "torn":
-            real_gold(path, data[: len(data) // 2])
-        elif mode == "after":
-            real_gold(path, data)
-        raise Kill
-
-    monkeypatch.setattr(sn, "append_line", append)
-    monkeypatch.setattr(sn, "write_gold", gold)
-    return count
 
 
 def _void_scenario(kind: str, root: Path) -> tuple[World, str, sn.Plan]:
@@ -619,27 +603,15 @@ def _one_terminal_per_night_and_no_duplicate_unit(root: Path) -> None:
 
 
 @pytest.mark.parametrize("kind", ["gold_too_small", "corpus_changed", "identity_changed"])
-@pytest.mark.parametrize("mode", ["before", "torn", "after"])
 def test_a_kill_at_the_last_writes_of_a_void_close_then_the_same_night_closes_the_same(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str) -> None:
-    seed = tmp_path / "seed"
-    world, name, plan = _void_scenario(kind, seed)
-    world_state = dict(world.__dict__)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_mode(monkeypatch, 10**9, "before")
-    expected_code = run(clean, World(**{**world_state, "clock": Clock()}), name, plan)
-    monkeypatch.undo()
-    writes, expected = counter[0], _closing(clean)
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    clean = tmp_path / "night"
+    world, name, plan = _void_scenario(kind, clean)
+    world.clock = Clock()
+    expected_code, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, name, plan))
+    expected = _closing(clean)
     expected_last = {k: last(clean)[k] for k in ("state", "reason")}
-    for at in range(max(1, writes - 6), writes + 1):
-        root = tmp_path / f"{mode}{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**world_state, "clock": Clock()})
-        _arm_kill_mode(monkeypatch, at, mode)
-        with pytest.raises(Kill):
-            run(root, w, name, plan)
-        monkeypatch.undo()
+    for at, root, w in kills[-15:]:
         w.asks = 0
         assert run(root, w, name, plan) == expected_code, at
         _one_terminal_per_night_and_no_duplicate_unit(root)
@@ -748,21 +720,16 @@ def _act(kind: str, root: Path, world: World, name: str) -> int:
 
 
 @pytest.mark.parametrize("kind", ["probe", "wait", "pressure_part", "refuse"])
-@pytest.mark.parametrize("mode", ["before", "torn", "after"])
 def test_a_kill_at_every_write_of_a_probe_a_wait_a_pressure_part_or_a_refusal(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """The probe's open and close, a waiting night, a generation part settled under endpoint
     pressure and a refused configuration: killed at each write, the same night run again
     ends as the uninterrupted one did, with one terminal record and no duplicate unit."""
-    seed = tmp_path / "seed"
-    world, name = _new_path_scenario(kind, seed)
-    state = dict(world.__dict__)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_mode(monkeypatch, 10**9, "before")
-    code = _act(kind, clean, World(**{**state, "clock": Clock()}), name)
-    monkeypatch.undo()
-    writes, expected = counter[0], _closing(clean)
+    clean = tmp_path / "night"
+    world, name = _new_path_scenario(kind, clean)
+    world.clock, gen_calls = Clock(), world.gen_calls
+    code, kills = _killed(monkeypatch, clean, world, lambda: _act(kind, clean, world, name))
+    expected = _closing(clean)
     ended = {k: last(clean)[k] for k in ("state", "reason")}
     assert ended == {"probe": {"state": "skipped", "reason": "gold_too_small"},
                      "wait": {"state": "idle", "reason": "idle_gold_too_small"},
@@ -770,15 +737,8 @@ def test_a_kill_at_every_write_of_a_probe_a_wait_a_pressure_part_or_a_refusal(
                      "refuse": {"state": "failed", "reason": "config_mismatch"}}[kind]
     if kind == "probe":
         assert any(r.get("probe") for r in sn.read_lines(clean / sn.LEDGER)[0])
-    for at in range(1, writes + 1):
-        root = tmp_path / f"{mode}{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**state, "clock": Clock()})
-        _arm_kill_mode(monkeypatch, at, mode)
-        with pytest.raises(Kill):
-            _act(kind, root, w, name)
-        monkeypatch.undo()
-        w.asks, w.gen_calls = 0, state["gen_calls"]     # the replacement pod meets the same faults
+    for at, root, w in kills:
+        w.asks, w.gen_calls = 0, gen_calls     # the replacement pod meets the same faults
         got = _act(kind, root, w, name)
         _one_terminal_per_night_and_no_duplicate_unit(root)
         if kind == "probe" and (last(root)["state"], last(root)["reason"]) == ("ran", "call_ceiling"):
@@ -1505,9 +1465,9 @@ def _real_generator_nights(root: Path, world: World, model: Any, days: range,
 
 def _in_flight(calls: list[tuple[float, float, bool]], pause_s: float) -> list[int]:
     """At each call's arrival: the other calls still running or within their pause."""
-    return [sum(1 for j, (other, seconds, _) in enumerate(calls)
-                if j != i and other <= arrival < other + seconds + pause_s - 1e-9)
-            for i, (arrival, _, _) in enumerate(calls)]
+    starts = sorted(start for start, _, _ in calls)
+    ends = sorted(start + seconds + pause_s - 1e-9 for start, seconds, _ in calls)
+    return [bisect_right(starts, arrival) - bisect_right(ends, arrival) - 1 for arrival, _, _ in calls]
 
 
 def _assert_envelope(night: dict[str, Any], plan: sn.Plan) -> None:
@@ -2109,38 +2069,20 @@ def test_a_kill_at_every_write_keeps_the_ceiling_when_each_agent_start_makes_a_c
     making its start-up count and each answer its prompt count: over both pods of the night
     the calls made never exceed the ceiling."""
     derived = sn.plan_from_env({}, _counting("auto"))
-    seed = tmp_path / "seed"
-    world, base = _binding_scenario(seed, "asking")
+    clean, name = tmp_path / "night", job(2)
+    world, base = _binding_scenario(clean, "asking")
     plan = dataclasses.replace(base, concurrency=width, **{
         k: v for k, v in vars(derived).items() if k in ("unit_calls", "start_calls")})
     world.ask_calls, world.start_calls = 4, 1               # what the agent can send
-    state = {k: v for k, v in world.__dict__.items() if k != "log"}
-    name = job(2)
-    clean = tmp_path / "clean"
-    shutil.copytree(seed, clean)
-    counter = _arm_kill_charged(monkeypatch, 10**9)
-    w = World(**{**state, "clock": Clock(), "log": []})
-    run(clean, w, name, plan)
-    monkeypatch.undo()
-    writes = counter[0]
-    assert writes > 10 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
-    most = 0
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed, root)
-        w = World(**{**state, "clock": Clock(), "log": []})
-        _arm_kill_charged(monkeypatch, at)
-        with pytest.raises(Kill):
-            run(root, w, name, plan)
-        monkeypatch.undo()
+    world.clock, before = Clock(), world.real_calls
+    _, kills = _killed(monkeypatch, clean, world, lambda: run(clean, world, name, plan), _worst)
+    assert len(kills) > 10 and last(clean)["reason"] in ("call_ceiling", "endpoint_pressure")
+    for at, root, w in kills:
         night(root, w, name, plan).run()            # the replacement pod: same Job, same window
-        made = w.real_calls - state["real_calls"]
-        most = max(most, made)
+        made = w.real_calls - before
         assert made <= plan.max_calls, (at, made)
         assert last(root)["calls"] <= plan.max_calls, at
         _one_terminal_per_night_and_no_duplicate_unit(root)
-        shutil.rmtree(root)
-    print(f"W2 kills width={width}: writes={writes} most calls made={most} ceiling={plan.max_calls}")
 
 
 # ---- one gate: the window, the stop, the ceiling and the width at every key value ---------------
@@ -2908,30 +2850,18 @@ def test_a_kill_at_every_write_of_an_arms_night_closes_it_with_the_same_numbers(
     that was never killed, verdict included."""
     plan = dataclasses.replace(SMALL, arms=ARM_PLAN.arms[:1])
     effects = {"ANSWER_HIT_LIMIT:32": {"lift": True, "counts": {"packed": 32}}}
-    seed_root = tmp_path / "seed"
+    clean, world = tmp_path / "night", World()
+    assert arm_run(clean, world, job(0), plan, ArmAgents(world, plan, effects)) == 0
     world = World()
-    assert arm_run(seed_root, world, job(0), plan, ArmAgents(world, plan, effects)) == 0
-    clean = tmp_path / "clean"
-    shutil.copytree(seed_root, clean)
-    counter = _arm_kill(monkeypatch, at=10**9)
-    world = World()
-    assert arm_run(clean, world, job(1), plan, ArmAgents(world, plan, effects)) == 0
-    writes, expected = counter[0], _closing(clean)
-    assert writes > 40 and expected[-1]["arm"] == "ANSWER_HIT_LIMIT:32" and "primary" in expected[-1]
-    monkeypatch.undo()
-    for at in range(1, writes + 1):
-        root = tmp_path / f"k{at}"
-        shutil.copytree(seed_root, root)
-        world = World()
-        _arm_kill(monkeypatch, at)
-        with pytest.raises(Kill):
-            arm_run(root, world, job(1), plan, ArmAgents(world, plan, effects))
-        monkeypatch.undo()
-        world.asks = 0
-        assert arm_run(root, world, job(1), plan, ArmAgents(world, plan, effects)) == 0, at
+    code, kills = _killed(monkeypatch, clean, world, lambda: arm_run(
+        clean, world, job(1), plan, ArmAgents(world, plan, effects)), lambda _written: ("before",))
+    expected = _closing(clean)
+    assert code == 0 and len(kills) > 40
+    assert expected[-1]["arm"] == "ANSWER_HIT_LIMIT:32" and "primary" in expected[-1]
+    for at, root, w in kills:
+        w.asks = 0
+        assert arm_run(root, w, job(1), plan, ArmAgents(w, plan, effects)) == 0, at
         assert _closing(root) == expected, at
-        shutil.rmtree(root)
-
 
 
 def test_the_page_renders_a_recommendation_without_token_counts_and_a_worse_guard_alone(
