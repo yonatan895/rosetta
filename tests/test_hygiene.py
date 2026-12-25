@@ -26,7 +26,7 @@ def test_repo_contains_no_pdf_or_adobe_catalogs():
 
 def test_no_file_holds_a_conflict_that_a_merge_left():
     """Git writes these lines where two branches differ. In a document nothing else notices them."""
-    found = subprocess.run(["git", "grep", "-lE", "^(<<<<<<<|>>>>>>>) "], cwd=ROOT, capture_output=True, text=True)
+    found = subprocess.run(["git", "grep", "-lE", "^(<<<<<<<|>>>>>>>) "], cwd=ROOT, check=False, capture_output=True, text=True)
     assert (found.stdout, found.returncode) == ("", 1)
 
 
