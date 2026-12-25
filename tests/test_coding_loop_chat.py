@@ -68,16 +68,21 @@ DRAFT = "Here are the tests.\n```\n" + MINE.partition("tests:\n")[2] + "\n```"
 def _the_work_ends_with_its_test(monkeypatch):
     """The worker works as long as its process runs. Here it ends with its test: what it logged later, about files and
     systems that are gone, stood in the output of other tests."""
-    over, started, start, rest = threading.Event(), [], service.Programs.start, service.Programs._rest
+    over, started, start, rest, forever = threading.Event(), [], service.Programs.start, service.Programs._rest, service.Programs._work_forever
 
     def sleep(seconds):
         if over.wait(seconds):
-            raise SystemExit  # the end of a thread, without a word
+            raise SystemExit
 
     def rests(programs):
         rest(programs)
         sleep(0)
+
+    def works(programs):
+        with contextlib.suppress(SystemExit):  # pytest warns of a thread that ends by it
+            forever(programs)
     monkeypatch.setattr(service, "Loop", partial(service.Loop, sleep=sleep))
+    monkeypatch.setattr(service.Programs, "_work_forever", works)
     monkeypatch.setattr(service.Programs, "_rest", rests)
     monkeypatch.setattr(service.Programs, "start", lambda programs: (started.append(programs), start(programs)))
     yield
