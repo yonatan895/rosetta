@@ -1121,7 +1121,7 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Amendment (proposed 2026-12-24): reading over z/OSMF
 
-- **Status:** proposed, pending the maintainer. It amends D4, D5, D8 and D9. What is built is off: an entry of the systems file without `connection: zosmf` renders, sends and says
+- **Status:** accepted by the maintainer 2026-12-25. It amends D4, D5, D8 and D9. What is built is off: an entry of the systems file without `connection: zosmf` renders, sends and says
   what it did, byte for byte.
 - **Context.** FTP gives listings to be parsed, needs a range of passive ports and logs on for every call. z/OSMF, a part of z/OS, answers the same questions over HTTPS on one port with JSON.
 - **Decision.**
@@ -1151,7 +1151,7 @@ above with no open point remaining. The maintainer accepted this record on
   fields; held output.
 - **Sentences this amendment changes** (old, then new):
 
-  | Where | Today | Proposed |
+  | Where | Before | Now |
   |---|---|---|
   | D4 | egress to the z/OS host's control port and passive range | with z/OSMF, to one port |
   | D5 | verified FTPS, or accepted plain FTP | with z/OSMF, verified TLS only |
@@ -1163,7 +1163,7 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Amendment (proposed 2026-12-24): a library without a member, and a job that JES does not list
 
-- **Status:** proposed, pending the maintainer. Built; no key.
+- **Status:** accepted by the maintainer 2026-12-25. Built; no key.
 - **Why.** One text, "not found, or may not be read", stood for two things that z/OS had told apart. The model then asked for other names, and an
   investigation ended early.
 - **A library read without a member** is `is_library`, outcome `no_target`, when the entry that the read looks at anyway shows `PO` or `PO-E`. Nothing is
@@ -1175,7 +1175,7 @@ above with no open point remaining. The maintainer accepted this record on
   `not_readable`, and four of them in 15 minutes held back the person's next new name.
 - **Sentences this amendment changes** (old, then new):
 
-  | Where | Today | Proposed |
+  | Where | Before | Now |
   |---|---|---|
   | Amendment of 2026-12-22, the reply tells whether a data set exists | the one reply for "absent" and "not permitted" becomes one code, `not_readable` | the same for data sets and for a 550; a job that JES's own list does not hold is `not_on_spool` |
   | ADR-0003 decision 6 | "`no_target` (no exact target extracted, no call made)" | "`no_target` (no exact target: none extracted and no call made, or a library named without a member and nothing opened)" |

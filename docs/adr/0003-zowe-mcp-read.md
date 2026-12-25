@@ -25,7 +25,7 @@
   **Amendment (accepted 2026-12-24):** in ADR-0017's stage, behind a key that is
   off by default, one of the z/OS calls decision 7 bounds may read up to 12 members, one at a time
   ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses), S31 to S38).
-  **Proposed amendment (2026-12-24, pending the maintainer):**
+  **Amendment (accepted 2026-12-25):**
   [ADR-0027](0027-jobs-on-a-test-system.md) reverses "No submit, write" for a
   job service on a route of its own, in a connector whose entry has a `jobs`
   block; for everything else, the read tools included, the sentence stands.

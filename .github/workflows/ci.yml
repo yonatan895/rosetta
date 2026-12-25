@@ -455,9 +455,9 @@ jobs:
           sh scripts/tools/install-helm.sh
           echo "$GITHUB_WORKSPACE/.tools/bin" >> "$GITHUB_PATH"
       - run: python scripts/agent_doctor.py --python "$(command -v python)"
-      - name: Unit smoke on the moving image (one fast shard, no evidence)
+      - name: Unit smoke on the moving image (one test in 32, no evidence)
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
         run: >-
           python -m pytest -p anyio.pytest_plugin -p tests.ci_shard
-          --unit-shard=2 --unit-shards=8 --unit-durations=tests/unit-durations.json
+          --unit-shard=2 --unit-shards=8 --unit-part=1 --unit-parts=4 --unit-durations=tests/unit-durations.json

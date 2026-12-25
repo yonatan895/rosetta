@@ -1,9 +1,9 @@
 # ADR-0027: Assemble and disassemble on a test system, on the user's order
 
-- **Status:** proposed (2026-12-24). The maintainer approved building the job library, off, before the tests by hand
-  on a z/OS system. This record and every text a person reads await his acceptance. Built and off: without a `jobs` block in the
+- **Status:** accepted by the maintainer 2026-12-25, with every text that a person reads. The tests by hand
+  on a z/OS system are still to come. Built and off: without a `jobs` block in the
   systems file nothing loads `src/rosetta/zos_jobs/`, and every rendered object, prompt and answer is as before.
-  Amended, also proposed: the JOB statement is the site's text, results can be read from the spool, a
+  Amended since the first draft: the JOB statement is the site's text, results can be read from the spool, a
   disassembled source needs a proof that it is whole (decisions 6 to 10); the order in the chat (decisions 11 to 15). Decided by the
   maintainer on 2026-12-25: whoever may order jobs on a system sees the results of everybody there.
 - **Context:** An answer with a script says that nothing was assembled. The real messages of a site's own macros exist
@@ -52,9 +52,9 @@
    - Sizes, times and counts: 3400 lines, one job at a time being sent to a system (sent jobs run beside one another), a day of keeping,
      30 minutes until a job is called lost, and 20 kept jobs with results in data sets or 60 on the spool, which the site can set. A kept job
      in data sets holds up to 56 tracks. Only data sets of this service's own name form are deleted.
-3. **No list of jobs is kept.** An id holds the time it was made and whether the job assembles or disassembles, the data set names hold the day, and the job's last step writes a
-   finished record. An id alone finds a job after a restart. The age of a job, on which the deletion after a day and "lost" rest, is
-   counted by this service's own clock, so a clock that is wrong deletes too early or too late.
+3. **No list of jobs is kept.** An id holds the time it was made, in steps of four minutes, and whether the job assembles or disassembles, the data set names hold the day, and the job's last step writes a
+   finished record. Its second character is always a digit, so that a job's name in a question is not taken for an id. An id alone finds a job after a restart. The age of a job, on which the deletion after a day and "lost" rest, is
+   counted from the end of those four minutes by this service's own clock, so a clock that is wrong deletes too early or too late.
 4. **A message names the user's line only when the assembler does,** by the record number of `ASMA435I`. A record of a macro is
    named as the macro's.
 5. **Several systems: one block for each connector,** for one system of it. An entry without the block runs no job. There is no default system
@@ -95,7 +95,8 @@
     It also remarks on two values of the JOB statement that are the site's to choose and cost something here: a job log without return
     codes, and `COND=`, which can end a job before its last step.
 11. **Who.** A block names groups of its own. Being permitted to read on a system permits no job, and an entry without groups for jobs is refused. The agent
-    checks the signed statement of the user's groups at every order and every reading. **Whoever holds the permission reads the result, listing, log
+    checks the signed statement of the user's groups at every order and every reading. Somebody who has it nowhere is told so only when ordering a job: a message with an id is a
+    question like any other. **Whoever holds the permission reads the result, listing, log
     and source of every job that this service sent to that system,** and may delete it. That holds across groups: two groups in one block see each other's jobs. An id is
     no secret and gives nobody a right. One way round it stays: source and results in data sets lie under the prefix, where the read tools of the same connector
     can read them for a user who may only read there. No list of ours closes that; a site that minds gives jobs an entry with a z/OS user of its own. The list of jobs shows id, kind, time and state, not who sent them. To show that, the Pipe would have to

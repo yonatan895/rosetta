@@ -2082,7 +2082,7 @@ def test_four_shards_are_a_disjoint_complete_partition_collected_with_only_the_g
     shards, durations = [], 'tests/unit-durations.json'
     for index in range(1, UNIT_SHARDS + 1):
         options = {'--unit-shard': index, '--unit-shards': UNIT_SHARDS, '--unit-evidence': None,
-                   '--unit-durations': durations}
+                   '--unit-part': 1, '--unit-parts': 1, '--unit-durations': durations}
         items = [SimpleNamespace(nodeid=node) for node in full]
         ci_shard.pytest_collection_modifyitems(SimpleNamespace(
             getoption=options.__getitem__, rootpath=ROOT, hook=SimpleNamespace(pytest_deselected=lambda items: None)),
