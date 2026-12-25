@@ -37,10 +37,18 @@ class Left(Protocol):
         """The name of the run's job."""
 
     @property
+    def name(self) -> str:
+        """The program's own name, by which it is started."""
+
+    @property
+    def source(self) -> str:
+        """The name of the data set that holds its lines."""
+
+    @property
     def program(self) -> Sequence[str]: ...
 
     def data_set(self, kind: str) -> Sequence[str]:
-        """The lines of the data set with this last part of its name; none when it is not there."""
+        """The lines of the data set with this last part of its name in the language's steps; none when it is not there."""
 
     def log(self, ddname: str) -> Sequence[str]:
         """The lines of a file of the job's own log, which no program can write; none where the way to the system shows no log."""

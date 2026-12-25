@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import collections
 import contextlib
+import copy
 import ftplib
 import functools
 import itertools
@@ -117,14 +118,38 @@ class JclError(Exception):
     pass
 
 
+# By the DD name of the library in which a step finds a program: that of what such a program says.
+SAYS_TO = {"SYSEXEC": "SYSTSPRT", "SYSPROC": "SYSTSPRT", "STEPLIB": "SYSPRINT"}
+
+
 class Step:
     """What a program under test can reach: its DDs, and with the user's rights everything under the prefix. `dump` is what the system writes
     to a dump data set of the step if the program ends abnormally, and `messages` what Language Environment says in a step that has one for that."""
 
-    def __init__(self, zos, path, argument, data, name="GO"):
+    def __init__(self, zos, path, argument, data, name="GO", dds=None):
         self.zos, self.path, self.argument, self.data, self.name, self.dump, self.messages = zos, path, argument, data, name, [], []
         self.numbers = [int(line) for line in data[f"{path}.IN"][1] if line]
-        self.jcl = zos.jobs[-1]
+        self.jcl, self.dds, self.says = zos.jobs[-1], dds, "SAID"
+
+    def finds(self, name):
+        """The program of this name, and in which library of the step it stands. A library that keeps no names has one program."""
+        begins = f"./ ADD NAME={name}"
+        for dd in SAYS_TO:
+            lines = self.data[self.dds[dd].name][1] if dd in self.dds else []
+            if begins in lines:
+                lines = lines[lines.index(begins) + 1:]
+            elif not lines or lines[0].startswith("./ "):
+                continue
+            assert dd != "SYSEXEC" or "REXX" in lines[0]  # whatever stands there is run as REXX
+            return dd, lines
+        raise AssertionError(f"no library of the step has {name}")
+
+    def starts(self, name):
+        """Another file of the run, in this step. What it says goes where its own language writes."""
+        library, lines = self.finds(name)
+        called, dd = copy.copy(self), SAYS_TO[library]
+        called.says = self.dds[dd].name.rpartition(".")[2] or f"//{dd}"
+        return PROGRAMS[lines[1]](called)
 
     def put(self, kind, lines, path=None):
         self.data[f"{path or self.path}.{kind}"] = ("WORK01", lines)
@@ -133,10 +158,13 @@ class Step:
         self.put("OUT", [str(line) for line in lines])
 
     def said(self, *lines):
-        self.put("SAID", [str(line) for line in lines])
+        if self.says.startswith("//"):
+            self.prints(*lines, dd=self.says[2:])
+        else:
+            self.put(self.says, [*self.data.get(f"{self.path}.{self.says}", ("", []))[1], *map(str, lines)])
 
-    def prints(self, *lines):
-        self.zos.spool[self.zos.number()].files.append(("SYSPRINT", list(lines), self.name))
+    def prints(self, *lines, dd="SYSPRINT"):
+        self.zos.spool[self.zos.number()].files.append((dd, list(lines), self.name))
 
 
 def right(step):
@@ -345,8 +373,14 @@ class Mainframe(Zos):
             del self.data[f"{PREFIX}.{run}.{kind}"]
         self.execute(lines, number)
 
+    @staticmethod
+    def put(data, dd, lines):
+        """A step writes a data set, or one more member of a library."""
+        data[dd.name] = ("WORK01", [*data[dd.name][1], f"./ ADD NAME={dd.member}", *lines] if dd.member and not dd.new else list(lines))
+
     def steps(self, lines, job):
         codes, abended, over, data = {}, False, False, self.data if self.shares else {}
+        path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
         for name, operands, dds, asked in parsed(lines):
             condition = re.search(r"COND=(EVEN|ONLY|\((?:\([^()]*\)|[^()])*\))", operands)
             condition = condition[1] if condition else ""
@@ -365,17 +399,13 @@ class Mainframe(Zos):
                     job.over("IEF272I", name, "STEP WAS NOT EXECUTED.")
                     raise JclError
             own = re.match(r"(?:PGM=PROGRAM,PARM|(\w+),RUNS)='(.*?)'", operands)  # a step of a program that is steps itself
-            if own or name == "GO":
+            if own or name == "GO" or any(dd in dds and dds[dd].name == f"{path}.{dd}" for dd in SAYS_TO):
                 # The system names a step of a procedure with the step that calls it, and that one need not stand in the job's text.
-                library = dds.get("SYSEXEC") or dds.get("SYSPROC") or dds.get("STEPLIB")
-                assert "SYSEXEC" not in dds or "REXX" in data[library.name][1][0]  # whatever stands there is run as REXX
-                known, tested = (f"LINK {own[1]}" if own[1] else name, own[2]) if own else (name, data[library.name][1][1])
-                path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
-                typed = re.fullmatch(r"%PROGRAM (.*?) ?/\* \*/", (dds["SYSTSIN"].lines or [""])[0]) if "SYSTSIN" in dds else None  # after the PARM
-                argument = (typed or re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'|$", operands))[1]
-                step = Step(self, path, argument, data, " ".join(reversed(known.split())))
+                known = f"LINK {own[1]}" if own and own[1] else name
+                started, argument = starts(operands, dds)
+                step = Step(self, path, argument, data, " ".join(reversed(known.split())), dds)
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)|$", operands)[1]))
-                code = PROGRAMS[tested](step)
+                code = PROGRAMS[own[2] if own else step.finds(started)[1][1]](step)
                 if "CEEOPTS" in dds:
                     data[dds["SYSOUT"].name] = ("WORK01", step.messages)
                 if isinstance(code, int):
@@ -399,12 +429,12 @@ class Mainframe(Zos):
                 said, codes[name] = says(source, dds[given].name)
                 data[dds["SYSPRINT"].name] = ("WORK01", said)
                 if codes[name] <= 4:
-                    data[dds[wanted].name] = ("WORK01", list(source))
+                    self.put(data, dds[wanted], source)
                 job.tell(name, codes[name])
                 continue
-            if "SYSUT2" not in dds:  # a step that only deletes what an earlier job may have left
+            if "SYSUT2" not in dds:  # a step that only makes data sets, or deletes what an earlier job may have left
                 for dd in dds.values():
-                    data.pop(dd.name, None)
+                    self.put(data, dd, []) if dd.new else data.pop(dd.name, None)
                 job.tell(name, 0)
                 continue
             if name == "WHERE":
@@ -421,20 +451,28 @@ class Mainframe(Zos):
             if name in self.ends and codes[name] >= 8:
                 copied = []
             if (target := dds["SYSUT2"]).name:
-                data[target.name] = ("WORK01", list(copied))
+                self.put(data, target, copied)
             else:
                 job.files.append(("SYSUT2", list(copied), name))
 
 
-class Dd(collections.namedtuple("Dd", "name new lines")):
+class Dd(collections.namedtuple("Dd", "name member new lines")):
     @classmethod
     def of(cls, operands, lines):
-        name = re.search(r"DSN=([\w.&]+)", operands)
-        return cls(name[1] if name else "", None if "DISP=(MOD,DELETE)" in operands else "DISP=(NEW" in operands, lines)
+        name, member = re.search(r"DSN=([\w.&]+)(?:\((\w+)\))?|$", operands).groups()
+        return cls(name or "", member, None if "DISP=(MOD,DELETE)" in operands else "DISP=(NEW" in operands, lines)
+
+
+def starts(operands, dds):
+    """The program that a step starts, and its argument: from what TSO/E reads, from the PARM of an interpreter, or the step's own."""
+    if "SYSTSIN" in dds and dds["SYSTSIN"].lines:  # it is read after the PARM
+        return re.fullmatch(r"%(\w+) (.*?) ?/\* \*/", dds["SYSTSIN"].lines[0]).groups()
+    program, parameter = re.search(r"PGM=(\w+)|$", operands)[1] or "", re.search(r"PARM='(.*?)'|$", operands)[1] or ""
+    return re.match(r"%?(\w+) ?(.*)", parameter).groups() if program.startswith(("IRX", "IKJ")) else (program, parameter)
 
 
 def parsed(lines):
-    """(step, operands, DDs by name, the tests of the IF statements around it) in order; a library stands for its one member."""
+    """(step, operands, DDs by name, the tests of the IF statements around it) in order. Of data sets that are read as one the first counts."""
     steps, symbols, asked, depth, at = [], {}, [], [], next(at for at, line in enumerate(lines) if " EXEC " in line)
     while at < len(lines):
         if lines[at].startswith("//*"):
@@ -465,7 +503,7 @@ def parsed(lines):
         if operands == "*":
             end = lines.index("/*", at)
             data, at = lines[at:end], end + 1
-        steps[-1][2][label] = Dd.of(operands, data)
+        steps[-1][2][label or f"+{at}"] = Dd.of(operands, data)
     return steps
 
 
@@ -1764,6 +1802,7 @@ def test_a_program_that_is_steps_itself_stands_unchanged_in_its_place(tmp_path, 
     at = jcl.index("//BEGUN    EXEC PGM=IEBGENER,TIME=(0,5),")
     assert jcl[at + 2] == "//             (0,NE,OUT0),(0,NE,SAID0))"  # nothing had to be made
     assert jcl[jcl.index("/*", at) + 1:jcl.index("//SAIDC    EXEC PGM=IEBGENER,TIME=(0,5),")] == [
+        "//SRC      DD DISP=SHR,DSN=DEMO.WORK.J00A0000.SRC",  # no step begins once the program is deleted
         "//         EXPORT SYMLIST=(IN,OUT,PATH,ARG)", "//         SET IN='DEMO.WORK.J00A0000.IN'", "//         SET OUT='DEMO.WORK.J00A0000.OUT'",
         "//         SET PATH='DEMO.WORK.J00A0000'", "//         SET ARG='A b(c)'", "//         IF (BEGUN.RC = 0) THEN", *program, "//         ENDIF"]
 

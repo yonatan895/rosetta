@@ -11,6 +11,7 @@ This module knows the job library's `JobConnection` and nothing below it, and no
 from __future__ import annotations
 
 import contextlib
+import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
@@ -18,7 +19,7 @@ from dataclasses import dataclass, replace
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
-from rosetta.coding_loop.frame import OWN_STEPS, went_well
+from rosetta.coding_loop.frame import ONE, OWN_STEPS, File, went_well
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
 from rosetta.coding_loop.store import Run, Why
@@ -65,6 +66,19 @@ class Trial:
     start: str  # as the language judged it from the program
     input: tuple[str, ...] = ()
     argument: str = ""
+    name: str = ONE
+    others: tuple[File, ...] = ()  # what the program can start. They are made ready before it, in this order
+
+    @property
+    def files(self) -> tuple[File, ...]:
+        """All files, the one that is started as the last."""
+        return (*self.others, File(self.name, self.language, self.program))
+
+    @property
+    def stored(self) -> dict[str, tuple[str, ...]]:
+        """What is written before the job is sent, in this order, by the last part of its name. The input comes last: without it no job was sent."""
+        programs = {f"SRC{n if self.others else ''}": one.program for n, one in enumerate(self.files, 1)}
+        return programs | {"IN": self.input}
 
 
 class NotReady(Exception):
@@ -97,12 +111,18 @@ class RunJobs:
 
     def jcl(self, run_id: str, secret: str, trial: Trial) -> list[str]:
         """The finished job. Nothing is sent."""
-        system, language = self.system, trial.language
-        program, parameter = language.call(trial.start, trial.argument)
-        steps = self.proof.frame.around(language).render({
+        system, layout = self.system, self.proof.frame.layout(trial.files)
+        program, parameter = trial.language.call(trial.start, trial.argument)
+        if program == ONE:
+            program = trial.name
+        else:
+            parameter = re.sub(rf"\A(%?){ONE}\b", rf"\g<1>{trial.name}", parameter)
+        # A program can be bound with one that was made ready before it.
+        ours = (f"{self.prefix}.{run_id}.STEPLIB",) if trial.others else ()
+        steps = layout.template.render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
-            "PARM": parameter, "ARGUMENT": trial.argument, **went_well(language.makes),
-            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries, "CALLLIBS": system.call_libraries})
+            "PARM": parameter, "ARGUMENT": trial.argument, **went_well(layout.makes),
+            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries, "CALLLIBS": (*ours, *system.call_libraries)})
         return [*system.job_statement.render(system.job_name(run_id), run_id),
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
 
@@ -155,12 +175,12 @@ class RunSession:
         first: a job that waits or is started again then finds nothing to run. While one that is not known to have ended holds one of
         them, nothing else of it is touched."""
         path = self.path(run.id)
-        first = (f"{path}.SRC", f"{path}.IN")
+        first = re.compile(rf"{re.escape(path)}\.(?:SRC[1-9]?|IN)")
         names: list[str] = []
         for _ in range(_CLEAR_PASSES):
             found, whole = self._at().under(path)
-            names = [name for name in found if name in first and not self._at().delete(name)]
-            rest = [name for name in found if name not in first]
+            names = [name for name in found if first.fullmatch(name) and not self._at().delete(name)]
+            rest = [name for name in found if not first.fullmatch(name)]
             if run.over or (whole and not names):
                 rest = [name for name in rest if not self._at().delete(name)]
             names += rest
@@ -169,15 +189,15 @@ class RunSession:
         return tuple(names), False
 
     def write(self, run: Run, trial: Trial) -> None:
-        for kind, lines in (("SRC", list(trial.program)), ("IN", list(trial.input))):
+        for kind, lines in trial.stored.items():
             name = f"{self.path(run.id)}.{kind}"
             try:
-                self._at().write(name, lines)
+                self._at().write(name, list(lines))
             except (NoSpace, NotStored) as exc:
                 raise NotReady(Why.NOT_WRITTEN) from exc
             except NotSent as exc:
                 raise NotReady(Why.NOT_WRITTEN if exc.reply else Why.NO_CONNECTION) from exc
-            if self._at().read(name, len(lines) * (RECORD_CHARS + 2) + 1024) != lines:
+            if self._at().read(name, len(lines) * (RECORD_CHARS + 2) + 1024) != list(lines):
                 raise NotReady(Why.NOT_WRITTEN)
 
     def submit(self, run: Run, trial: Trial) -> str | None:
@@ -229,9 +249,8 @@ class RunSession:
         return {name.removeprefix(f"{path}.") for name in names}
 
     def changed(self, run: Run, kinds: AbstractSet[str], trial: Trial) -> bool:
-        """The run's program or input is not what was written: the program under test may have changed it, or something else."""
-        return any(kind not in kinds or self.data_set(run, kind, len(lines) + 1) != list(lines)
-                   for kind, lines in (("SRC", trial.program), ("IN", trial.input)))
+        """A program of the run or its input is not what was written: the program under test may have changed it, or something else."""
+        return any(kind not in kinds or self.data_set(run, kind, len(lines) + 1) != list(lines) for kind, lines in trial.stored.items())
 
     def data_set(self, run: Run, kind: str, keep: int) -> list[str]:
         """The first `keep` lines. An error, also "not found" for a name that was just listed, says nothing of the run."""

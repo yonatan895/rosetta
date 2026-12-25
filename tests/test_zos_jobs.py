@@ -140,6 +140,10 @@ class Zos:
         """The number of the job that came last."""
         return f"JOB{4710 + len(self.jobs):05}"
 
+    def named(self, pattern):
+        """The jobs that JES lists by their names, with their numbers."""
+        return [(number, job) for number, job in self.spool.items() if fnmatch.fnmatch(job.name, pattern)]
+
     def _reader(self, lines):
         self.jobs.append(lines)
         done = next((line.split()[-1] for line in lines if line.startswith("ROSETTA DONE ")), None)
@@ -210,7 +214,13 @@ class Zos:
                         reply = "250 Transfer completed successfully."
                 elif verb in ("RETR", "LIST"):
                     number, _, file = name.partition(".")
-                    if verb == "LIST" and filetype == "JES":
+                    begins = "125 go"
+                    if verb == "LIST" and filetype == "JES" and not name:
+                        rows = [job.listed(number)[1] for number, job in self.named(listed)]
+                        out = [JOB_HEADER, *rows] if rows else None
+                        begins = f"125 List started OK for JESJOBNAME={listed}, JESSTATUS=ALL and JESOWNER=DEMOJOB"  # [UG 133]
+                        absent = f"250 No tasks found for JESJOBName={listed}, JESSTATUS=ALL and JESOwner=DEMOJOB"  # [UG 146]
+                    elif verb == "LIST" and filetype == "JES":
                         job = self.spool.get(name)
                         out = job.listed(name) if job and fnmatch.fnmatch(job.name, listed) else None
                         # [UG 146], printed there for a list by owner; for one job "an error reply" [UG 139].
@@ -234,7 +244,7 @@ class Zos:
                     if out is None:
                         reply = absent
                     else:
-                        conn.sendall(b"125 go\r\n")
+                        conn.sendall(f"{begins}\r\n".encode())
                         sent = "".join(f"{part}\r\n" for part in out).encode("latin-1")
                         with self._data(passive, conn) as data:
                             data.sendall(sent[: len(sent) // 2] if at == "during" else sent)

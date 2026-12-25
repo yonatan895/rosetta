@@ -11,8 +11,9 @@ from __future__ import annotations
 import functools
 import math
 import re
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
 from rosetta.coding_loop.agreement import RETURN_CODES
@@ -24,7 +25,7 @@ from rosetta.coding_loop.evidence import (
     Ran,
     Unknown,
 )
-from rosetta.coding_loop.frame import Frame
+from rosetta.coding_loop.frame import File, Frame, Layout
 from rosetta.zos_jobs.connection import NotOurs, SpoolJob
 from rosetta.zos_jobs.joblog import CANCELLED, Step, read_ends
 from rosetta.zos_names import ZOS_SYSTEM
@@ -37,6 +38,8 @@ _NEEDED = ("//             PARM='ROSETTA @SYSNAME@ @ID@ @NONCE@'", "ROSETTA BEGU
 _CODES = {**{str(code): code for code in RETURN_CODES}, "OTHER": ANOTHER_CODE, "ABEND": None}
 _RECORDS = Evidence(Ran.NOT_KNOWN, unknown=Unknown.RECORDS)
 _NO_OUTPUT = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT)
+_NO_END = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_END)
+_NOT_RUN = Step("")
 
 
 class Proof(Protocol):
@@ -64,34 +67,103 @@ class Proof(Protocol):
 
 
 @dataclass(frozen=True)
-class _Left:
-    """`Left` of one run."""
+class _Files:
+    """What a run left, as the languages of its files read it. Of several files the lines on each stand under its name."""
 
     at: RunSession
     run: Run
     trial: Trial
+    layout: Layout
+    kinds: AbstractSet[str]
     log: Callable[[str], Sequence[str]] = lambda ddname: ()
     steps: Sequence[Step] = ()
+    # What steps of the program itself wrote to the spool, by the name of the DD statement.
+    printed: Callable[[str], Sequence[str]] = lambda ddname: ()
+
+    @functools.cached_property
+    def _all(self) -> list[_Left]:
+        return [_Left(self, file, kinds) for file, kinds in zip(self.trial.files, self.layout.kinds, strict=True)]
+
+    def _told(self, asked: Callable[[_Left], Sequence[str]], files: Sequence[_Left]) -> list[tuple[_Left, tuple[str, ...]]]:
+        """The files of which there is something to tell. What is the same of two is told once."""
+        told: dict[tuple[str, ...], _Left] = {}
+        for one in files:
+            if said := tuple(asked(one)):
+                told.setdefault(said, one)
+        return [(one, said) for said, one in told.items()]
+
+    def _under_names(self, told: Sequence[tuple[_Left, Sequence[str]]]) -> list[str]:
+        if len(self._all) == 1:
+            return [line for _, said in told for line in said]
+        return [line for one, said in told for line in (f"{one.name}:", *(f"  {text}" for text in said))]
+
+    def _refusal(self, code: int | None, told: list[tuple[_Left, tuple[str, ...]]]) -> Evidence | None:
+        if not told:
+            return None
+        (first, said), *others = told
+        return Evidence(Ran.REFUSED, code, said=(*said, *self._under_names(others))[:SAID_LINES_KEPT], file=first.name if len(self._all) > 1 else None)
+
+    def refused(self) -> Evidence | None:
+        """What the system said against the files, when the program did not run or not to its end."""
+        return self._refusal(None, self._told(lambda one: one.file.language.refused(one), self._all))
+
+    def refused_part(self, code: int) -> Evidence | None:
+        """What it said against a part of one, when the program ended with this code. A message names a line and not the file, so where two
+        have one language it is told without the line."""
+        languages = [one.file.language.name for one in self._all]
+        files = [one if languages.count(one.file.language.name) == 1 else replace(one, file=replace(one.file, program=())) for one in self._all]
+        return self._refusal(code, self._told(lambda one: one.file.language.refused_part(one), files))
+
+    def ended(self, code: int | None) -> list[str]:
+        """What the job left on the end. A program that is steps itself tells it for all that these started."""
+        return self._under_names(self._told(lambda one: one.file.language.ended(one, code), self._all[-1:] if self.layout.own_steps else self._all))
+
+    def said_apart(self) -> list[str]:
+        """What the files wrote that the program started, where that is kept apart from what it wrote itself."""
+        apart = {kind: one for one in self._all if (kind := one.kinds.get("SAID", "SAID")) in self.kinds and kind != "SAID"}
+        return self._under_names([(one, said) for one in apart.values() if (said := one.data_set("SAID"))])
+
+
+@dataclass(frozen=True)
+class _Left:
+    """`Left` of one file."""
+
+    of: _Files
+    file: File
+    kinds: Mapping[str, str]  # `Layout.kinds`
 
     @property
     def path(self) -> str:
-        return self.at.path(self.run.id)
+        return self.of.at.path(self.of.run.id)
 
     @property
     def job(self) -> str:
-        return self.at.job_name(self.run)
+        return self.of.at.job_name(self.of.run)
+
+    @property
+    def name(self) -> str:
+        return self.file.name
+
+    @property
+    def source(self) -> str:
+        return f"{self.path}.{self.kinds.get('SRC', 'SRC')}"
 
     @property
     def program(self) -> Sequence[str]:
-        return self.trial.program
+        return self.file.program
+
+    @property
+    def steps(self) -> Sequence[Step]:
+        return self.of.steps
+
+    def log(self, ddname: str) -> Sequence[str]:
+        return self.of.log(ddname)
 
     def data_set(self, kind: str) -> Sequence[str]:
-        return self.at.data_set(self.run, kind, OUTPUT_LINES_KEPT) if kind in self.at.kinds(self.run) else ()
-
-    def refused(self, code: int | None = None) -> Evidence | None:
-        """What the system said against the program, or against a part of one that ended with this code."""
-        said = tuple((self.trial.language.refused if code is None else self.trial.language.refused_part)(self))
-        return Evidence(Ran.REFUSED, code, said=said[:SAID_LINES_KEPT]) if said else None
+        kind = self.kinds.get(kind, kind)
+        if kind.startswith("//"):
+            return self.of.printed(kind[2:])
+        return self.of.at.data_set(self.of.run, kind, OUTPUT_LINES_KEPT) if kind in self.of.kinds else ()
 
 
 class DataSetMarks:
@@ -115,16 +187,17 @@ class DataSetMarks:
             return Evidence(Ran.ELSEWHERE, system=had)
         # Without the mark of its beginning the program was not started, or it deleted the mark. These two words are there in both cases,
         # so all that is told is that there is no sign of its start.
+        left = _Files(at, run, trial, self.frame.layout(trial.files), kinds)
         if begun is None and had == at.sysname and (code is None or told in ("OTHER", "ABEND")):
-            return _Left(at, run, trial).refused() or Evidence(Ran.NOT_STARTED)
+            return left.refused() or Evidence(Ran.NOT_STARTED)
         if had != at.sysname or begun != [_begun(run)] or told not in _CODES:
             return _RECORDS
         if not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial):
             return Evidence(Ran.CHANGED)
-        ended, left = _CODES[told], _Left(at, run, trial)
-        if ended is not None and (refused := left.refused(ended)):
+        ended = _CODES[told]
+        if ended is not None and (refused := left.refused_part(ended)):
             return refused
-        said = (*trial.language.ended(left, ended), *at.data_set(run, "SAID", SAID_LINES_KEPT))
+        said = (*left.ended(ended), *at.data_set(run, "SAID", SAID_LINES_KEPT), *left.said_apart())
         return Evidence(Ran.ENDED if ended is not None else Ran.ABNORMAL, ended, tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)), said[:SAID_LINES_KEPT])
 
     def ended(self, at: RunSession, run: Run) -> bool:
@@ -176,19 +249,28 @@ class SpoolMarks:
             files = _of_the_job(job, ddname)
             return at.job_file(job, files[-1]) if files else []
 
+        layout = self.frame.layout(trial.files)
         where, begun = written("WHERE"), written("BEGUN")
         log = read_ends([*of_log("JESMSGLG"), *of_log("JESYSMSG")], at.job_name(run))
         # The program's are all but those of the job around it. The names of steps that a procedure brings stand in the log only.
-        around = self.frame.steps | trial.language.makes.keys()
-        own = [step for step in log.steps if step.within or step.name not in around]
+        own = [step for step in log.steps if step.within or step.name not in layout.around]
         ours = {step.name: step for step in log.steps if step not in own}
         ran = [step for step in own if step.code is not None or step.abend]
         abend = next((step.abend for step in ran if step.abend), None)
-        left = _Left(at, run, trial, of_log, own)
+
+        def printed(ddname: str) -> list[str]:
+            """What the program's steps wrote to files with this DD name."""
+            return [line for (step, within, name), files in job.by_step.items() if name == ddname and (within or step not in layout.around)
+                    for file in files for line in at.job_file(job, file, OUTPUT_LINES_KEPT)]
+
         had = _had_it(run, where[0]) if len(where) == 1 else None
+        if not begun and not ran and had not in (None, at.sysname):  # its later steps can have failed there, so nothing more is asked for
+            return Evidence(Ran.ELSEWHERE, system=had)
+        kinds = at.kinds(run)
+        left = _Files(at, run, trial, layout, kinds, of_log, own, printed)
         if not begun and not ran and len(where) <= 1:
-            if had not in (None, at.sysname):  # its later steps can have failed there, so nothing more is asked for
-                return Evidence(Ran.ELSEWHERE, system=had)
+            if "OUT" in kinds and ours.get("OUT0", _NOT_RUN).code is None:  # another job of this run made it, and z/OS refused this one
+                return _NO_END
             return left.refused() or Evidence(Ran.NOT_STARTED)
         # Also two of them, of a job that the system started again, and two steps with one name of the frame: one can be the program's.
         if had != at.sysname or begun != [[_begun(run)]] or len(ours) + len(own) != len(log.steps):
@@ -197,9 +279,8 @@ class SpoolMarks:
             return refused
         if all(step.code is None for step in log.steps):
             return Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_CODES)
-        kinds = at.kinds(run)
         if ran and (not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial)):
-            return Evidence(Ran.CHANGED)
+            return Evidence(Ran.CHANGED, steps=tuple(ran))
         # No step runs after a cancel, nor after a step that took all the time of the job. Of the two only the second is the program's doing.
         whole = all(step in ours and ours[step].code == 0 for step in ("BEGUN", "OUTC", "SAIDC"))
         if not own or not whole and abend in (None, *CANCELLED):
@@ -207,11 +288,11 @@ class SpoolMarks:
         # A file without a line can be missing from the list, so one that is not there has none.
         output, wrote = ([line for lines in written(step) for line in lines] for step in ("OUTC", "SAIDC"))
         code = None if abend else max(step.code or 0 for step in own)
-        if code is not None and (refused := left.refused(code)):
-            return refused
-        said = [*trial.language.ended(left, code), *wrote]
-        said += _printed(at, job, [step for step in own if step.name not in around], SAID_LINES_KEPT - len(said))
-        return Evidence(Ran.ABNORMAL if abend else Ran.ENDED, code, tuple(output), tuple(said[:SAID_LINES_KEPT]), abend)
+        if code is not None and (refused := left.refused_part(code)):
+            return replace(refused, steps=tuple(ran))
+        said = [*left.ended(code), *wrote, *left.said_apart()]
+        said += _printed(at, job, [step for step in own if step.name not in layout.around], SAID_LINES_KEPT - len(said))
+        return Evidence(Ran.ABNORMAL if abend else Ran.ENDED, code, tuple(output), tuple(said[:SAID_LINES_KEPT]), abend, steps=tuple(ran))
 
     def drop(self, at: RunSession, run: Run) -> None:
         if (job := self._job(at, run)) is not None:

@@ -9,6 +9,7 @@ submit, and otherwise only a job's number: LIST, RETR of one of its output files
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import ftplib
 import re
 import ssl
@@ -52,6 +53,9 @@ SOURCE_TRACKS = 5
 # Without every one of these the text could be cut, wrapped or changed on its way.
 _WRITE_SITES = ("RECFM=FB", f"LRECL={RECORD_CHARS}", "NOTRUNCATE", "NOWRAPRECORD", "NOSBSUB", "CONDDISP=DELETE")
 _KNOWN_AS_RE = re.compile(r"known to JES as\s+([A-Z0-9]+)", re.IGNORECASE)
+# What a list of jobs was made of, as the reply to it says. A user who may not set a filter gets the one that holds instead (IP User's Guide,
+# "Changing JESSTATUS, JESJOBNAME, and JESOWNER filters").
+_FILTERS_RE = re.compile(r"JESJOBNAME=(\S+), JESSTATUS=(\S+) and JESOWNER=(\S+)", re.IGNORECASE)
 # How a full disk may be told: the reply code for it, or the system's abend codes for space.
 _NO_SPACE_RE = re.compile(r"^[45]52|\b[BDE]37\b|\b(?:no|out of|insufficient)\b.{0,20}\bspace\b", re.IGNORECASE)
 
@@ -312,6 +316,23 @@ class JobSession:
         return End.WHOLE
 
     @_own_errors()
+    def named(self, name: str) -> tuple[list[str], bool]:
+        self._switch("JES")
+        lines: list[str] = []
+        with contextlib.suppress(ftplib.Error):
+            site_reply(self._ftp, f"JESJOBNAME={name}")
+        said = " ".join(_list(self._ftp, "LIST", lines.append).split())
+        with contextlib.suppress(ftplib.Error):
+            site_reply(self._ftp, f"JESJOBNAME={self._system.job_prefix}*")
+        rows = [_parse_job_line(line) for line in lines if _names_a_job(line)]
+        if rows and not any(map(_is_level2_header, lines)):
+            raise UpstreamError("the list of jobs has no heading, so its columns are not known")
+        user, held = self._system.user.name, _FILTERS_RE.search(said.upper())
+        whole = held is not None and fnmatch.fnmatchcase(name, held[1]) and held[2] == "ALL" and held[3] in (user, "*")
+        return ([row["job_id"] for row in rows if row and row["batch"] and (row["name"], row["owner"]) == (name, user)],
+                whole and None not in rows and "JESENTRYLIMIT" not in said.upper())
+
+    @_own_errors()
     def spool_job(self, number: str, name: str) -> SpoolJob | None:
         """The job JES lists under `number`, or None: it is not there, or not for this user to see, which the server
         does not always tell apart. `NotOurs` when its name is not `name`, the one it was sent with."""
@@ -373,20 +394,22 @@ class JobSession:
         return True
 
 
-def _list(ftp: Any, command: str, on_line: Callable[[str], Any]) -> None:
+def _list(ftp: Any, command: str, on_line: Callable[[str], Any]) -> str:
     """A LIST that finds nothing can be answered at once with its final reply (IP User's Guide, "JES examples"), where
-    ftplib would wait for another one."""
-    before, send = vars(ftp).get("sendcmd"), ftp.sendcmd
+    ftplib would wait for another one. What the server said before the list and after it."""
+    before, send, said = vars(ftp).get("sendcmd"), ftp.sendcmd, list[str]()
 
     def watched(sent: str) -> str:
         reply: str = send(sent)
-        if sent == command and reply.startswith("2"):
-            raise _OnlyReply
+        if sent == command:
+            said.append(reply)
+            if reply.startswith("2"):
+                raise _OnlyReply
         return reply
 
     ftp.sendcmd = watched
     try:
-        ftp.retrlines(command, on_line)
+        said.append(ftp.retrlines(command, on_line))
     except _OnlyReply:
         pass
     finally:
@@ -394,6 +417,7 @@ def _list(ftp: Any, command: str, on_line: Callable[[str], Any]) -> None:
             del ftp.sendcmd
         else:
             ftp.sendcmd = before
+    return "\n".join(said)
 
 
 def _lines(data: bytes) -> list[str]:

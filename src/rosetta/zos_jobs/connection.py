@@ -134,6 +134,9 @@ class JobConnection(Protocol):
         """z/OSMF: the number of the user's own job of this name whose own JCL names the id. A new job may not be listed at once, so it is
         looked for again for that long. None is "not known", never "not sent"."""
 
+    def named(self, name: str) -> tuple[Sequence[str], bool]:
+        """The numbers of the user's own jobs with this name, whether they wait, run or ended, and whether the system says that these are all."""
+
     def spool_job(self, number: str, name: str) -> SpoolJob | None:
         """The user's own job under a number, or None where it is not visible. `NotOurs` when it has another name."""
 

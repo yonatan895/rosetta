@@ -290,12 +290,15 @@ class ZosmfJobSession(ZosmfSession):
             raise NotSent(str(answer.status))
         raise ReplyLost(answered=True)
 
+    def named(self, name: str) -> tuple[list[str], bool]:
+        rows, unread, cut = self._job_rows(owner=self._system.user.name, prefix=name)
+        return [number for row in rows if batch_job_number(number := _text(row, "jobid")) is not None], not (unread or cut)
+
     def find(self, name: str, job_id: str, within_s: float = 0.0) -> str | None:
         until = time.monotonic() + within_s
         while True:
-            for row in self._job_rows(owner=self._system.user.name, prefix=name)[0]:
-                number = _text(row, "jobid")
-                if batch_job_number(number) is not None and self._names_id(_job_path(name, number), job_id):
+            for number in self.named(name)[0]:
+                if self._names_id(_job_path(name, number), job_id):
                     return listed_job_id(number)
             if time.monotonic() + _FIND_AGAIN_S > until:
                 return None

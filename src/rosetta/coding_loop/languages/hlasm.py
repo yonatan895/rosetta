@@ -97,7 +97,7 @@ def _refused(left: Left) -> list[str]:
         line = _line_with(left.program, error.unresolved) if error.unresolved else None
         said.append((f"Line {line}: " if line else "") + f"{error.code} {error.text}")
     for number, piece in () if said else _pieces(left):
-        for message in scan(piece, f"{left.path}.SRC").messages():
+        for message in scan(piece, left.source).messages():
             if message.code[-1] in "ESC" or message.code == "ASMA254I":
                 place = message.line or number
                 where = (f"Line {place}" if place else "Before line 1") + (f", in {message.origin}" if message.origin else "")
@@ -129,7 +129,7 @@ def _ended(left: Left, code: int | None) -> Sequence[str]:
 def _where(left: Left, head: str, abend: str) -> str:
     module, psw = _MODULE_RE.search(head), _PSW_RE.search(head)
     name = module and (module[1] or module[3])
-    if module and psw and name == "PROGRAM":
+    if module and psw and name == left.name:
         at_itself = abend == "S322" or int(psw[2], 16) in _AT_ITSELF
         if line := _line_at(left, int(module[2], 16) - (0 if at_itself else int(psw[1]))):
             return f", in line {line}: {left.program[line - 1][:71].strip()}"

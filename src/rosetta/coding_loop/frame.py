@@ -8,22 +8,36 @@ the frame need six. So of more than two steps no COND asks, and one IF statement
 
 A language's own file has both, with the line `@BEGUN@` between them. A program that is one step names `@GO@` and goes on with its own DD
 statements. The line `//*PROGRAM` stands for the lines of a program that is steps itself.
+
+A run can have several files. Each is made ready by the steps of its language, which get the file's number behind their names and behind those of
+their data sets, and it stands under its own name in one of three libraries of the run. The languages know nothing of that: each writes its
+steps for one file.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from rosetta.coding_loop.language import Language
 from rosetta.zos_jobs.templates import JobTemplate, TemplateError
 
 OWN_STEPS = "//*PROGRAM"
+ONE = "PROGRAM"  # the name of a program that is the only file of its run
+FILES_MAX = 9  # the number of a file is one digit
 _IN_COND_MAX = 2
 _DIR = Path(__file__).with_name("templates")
-_GO = (_DIR / "go.jcl").read_text(encoding="utf-8")
+_GO, _LIBRARIES, _SYMBOLS = ((_DIR / name).read_text(encoding="utf-8") for name in ("go.jcl", "libraries.jcl", "symbols.jcl"))
+# The libraries of a run with several files. Each has the name of the DD statement by which a step finds the programs in it.
+_LIBRARY = ("SYSEXEC", "SYSPROC", "STEPLIB")
+_OF_ALL = ("IN", "OUT", "SAID")  # data sets that a run has once
 _STEP_RE = re.compile(r"^//(\S+) +EXEC\b", re.MULTILINE)
+_DD_RE = re.compile(r"^//(\S+) +DD (?:.*,\n// +)*.*\n", re.MULTILINE)
+_DATA_SET_RE = re.compile(r"(@WORK@\.@ID@\.|&&)([A-Z][A-Z0-9]*)")
+_LIB_RE = re.compile(rf"\bDSN=(?:@WORK@\.@ID@\.|&&)LIB(?!\w)(\({ONE}\))?")
+_SAID0_RE = re.compile(r"^//SAID0 .*?(?=^@MAKE@$)", re.MULTILINE | re.DOTALL)
 
 
 def steps_of(jcl: str) -> tuple[str, ...]:
@@ -37,6 +51,71 @@ def went_well(makes: Mapping[str, int]) -> dict[str, tuple[str, ...]]:
         return {"FAILED": tuple(f"({most},LT,{step})" for step, most in makes.items()), "MADE": (), "ENDIF": ()}
     tests = " &\n    ".join(f"{step}.RC <= {most}" for step, most in makes.items())
     return {"FAILED": (), "MADE": tuple(f"IF ({tests}) THEN".split("\n")), "ENDIF": ("ENDIF",)}
+
+
+def library_of(language: Language) -> str | None:
+    """The library in which other files of a run find a program in this language. None: they cannot, so it is the one that is started."""
+    return next((name for name, dd in _dds(_run_part(language)).items() if name in _LIBRARY and _LIB_RE.search(dd)), None)
+
+
+@dataclass(frozen=True, slots=True)
+class File:
+    """One file of a run, under the name by which another one of it is started."""
+
+    name: str
+    language: Language
+    program: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """The whole job for the files of a run, the last of which is started."""
+
+    template: JobTemplate
+    makes: Mapping[str, int]  # the steps that make the files ready, each with the highest return code that is still good
+    around: frozenset[str]  # the names of all steps that are not the program's
+    # For each file: what stands in the run for the last part of a data set's name in the steps of its language, where that is another one.
+    # After // it is the name of a DD statement in steps of the program itself.
+    kinds: tuple[Mapping[str, str], ...]
+    own_steps: bool  # the program is steps itself, which say what they need
+
+
+def _make_part(language: Language) -> str:
+    return language.steps.partition("@BEGUN@\n")[0]
+
+
+def _run_part(language: Language) -> str:
+    return language.steps.partition("@BEGUN@\n")[2]
+
+
+def _dds(steps: str) -> dict[str, str]:
+    """The DD statements by their names, each with the lines that belong to it: more data sets, or in-stream data."""
+    found: dict[str, str] = {}
+    name = ""
+    for line in steps.splitlines(keepends=True):
+        name = begun[1] if (begun := re.match(r"//(\S+) +DD ", line)) else name
+        if name:
+            found[name] = found.get(name, "") + line
+    return found
+
+
+def _unnamed(dd: str) -> list[str]:
+    """The lines of a DD statement as they stand behind another one."""
+    return re.sub(r"\A//\S+", lambda name: f"{'//':<{len(name[0])}}", dd).splitlines(keepends=True)
+
+
+def _of_file(steps: str, language: Language, n: int, name: str) -> str:
+    """Steps of a language for the file with this number, which stands under this name in a library of the run."""
+    for step in map(re.escape, language.makes):
+        steps = re.sub(rf"^//{step}(?: (?= +EXEC\b)|(?= EXEC\b))", lambda label: f"{label[0].rstrip()}{n}", steps, flags=re.MULTILINE)
+        steps = re.sub(rf"(?<=,){step}(?=\))|(?<![\w.]){step}(?=\.(?:RC|RUN|ABEND)\b)", lambda asked: f"{asked[0]}{n}", steps)
+
+    def fitted(dd: re.Match[str]) -> str:
+        if found := _LIB_RE.search(dd[0]):
+            disposition, member = ("OLD", f"({name})") if found[1] else ("SHR", "")
+            return f"//{dd[1]:<8} DD DISP={disposition},\n//         DSN=@WORK@.@ID@.{library_of(language)}{member}\n"
+        return _DATA_SET_RE.sub(lambda one: one[0] if one[2] in _OF_ALL else f"{one[0]}{n}", dd[0])
+    return _DD_RE.sub(fitted, steps)
 
 
 class Frame:
@@ -53,5 +132,57 @@ class Frame:
         make, begun, run = language.steps.partition("@BEGUN@\n")
         if not begun or steps_of(make) != tuple(language.makes) or self.steps.intersection(steps_of(language.steps)):
             raise TemplateError(f"the steps of {language.name} are not those of its record, or have a name of {self.name}")
+        return self._filled(language.name, make, run)
+
+    def _filled(self, what: str, make: str, run: str) -> JobTemplate:
         text = self._text.replace("@MAKE@\n", make).replace("@RUN@\n", run).replace("@GO@\n", _GO)
-        return JobTemplate(f"{self.name} with {language.name}", text, self._needed)
+        return JobTemplate(f"{self.name} with {what}", text, self._needed)
+
+    def layout(self, files: Sequence[File]) -> Layout:
+        """The job for these files. One file has the job of its language, and its name does not stand in it."""
+        *others, last = files
+        started = last.language
+        own_steps = OWN_STEPS in started.steps
+        if not others:
+            return Layout(self.around(started), started.makes, self.steps | started.makes.keys(), ({},), own_steps)
+        if len(files) > FILES_MAX or any(library_of(one.language) is None for one in others):
+            raise TemplateError(f"a run has at most {FILES_MAX} files, and all but the started one stand in a library")
+        run = _of_file(_run_part(started), started, len(files), last.name)
+        run = _SYMBOLS + run if own_steps else re.sub(rf"\b{ONE}\b", last.name, run)
+        dds = _dds(run)
+        begins = run[:run.index(next(iter(dds.values())))] if dds else run
+        # A language's DD statements stand once in the step GO, with the number of its last file.
+        number = {one.language.name: n for n, one in enumerate(files, 1)}
+        said = {started.name: "SAID"}
+        for language in {one.language.name: one.language for one in others if one.language.name != started.name}.values():
+            n = number[language.name]
+            for dd, text in _dds(_run_part(language)).items():
+                if own_steps:
+                    said |= {language.name: f"//{dd}"} if ".SAID" in text else {}
+                elif ONE not in text or dd in _LIBRARY:  # else it starts a program, and one is started already
+                    text = _of_file(text, language, n, "").replace(".SAID", f".SAID{n}")
+                    if dd not in dds:
+                        dds[dd] = text
+                    elif dd in _LIBRARY:
+                        dds[dd] += "".join(line for line in _unnamed(text) if line not in _unnamed(dds[dd]))
+                    if ".SAID" in text and (found := re.search(r"\.(SAID[1-9]?)\b", dds[dd])):
+                        said[language.name] = found[1]
+        make, makes = _LIBRARIES, dict.fromkeys(steps_of(_LIBRARIES), 0)
+        for kind in sorted({kind for kind in said.values() if kind[4:].isdigit()}):
+            first = _SAID0_RE.search(self._text)
+            assert first is not None
+            make += first[0].replace("//SAID0 ", f"//{kind} ").replace(".SAID,", f".{kind},")
+            makes[kind] = 0
+        kinds = []
+        for n, one in enumerate(files, 1):
+            language = one.language
+            make += _of_file(_make_part(language), language, n, one.name)
+            makes |= {f"{step}{n}": most for step, most in language.makes.items()}
+            once = {kind for _, kind in _DATA_SET_RE.findall(_run_part(language))}
+            kinds.append({kind: f"{kind}{number[language.name] if kind in once else n}" for _, kind in _DATA_SET_RE.findall(language.steps)
+                          if kind not in _OF_ALL} | {"SRC": f"SRC{n}", "SAID": said.get(language.name, "")})
+        template = self._filled(f"{len(files)} files", make, run if own_steps else begins + "".join(dds.values()))
+        names = steps_of("\n".join(template.lines))
+        if len(set(names)) < len(names):
+            raise TemplateError(f"with a number behind it a step has a name of {self.name}, or of another step")
+        return Layout(template, makes, frozenset(names) - {"GO"}, tuple(kinds), own_steps)
