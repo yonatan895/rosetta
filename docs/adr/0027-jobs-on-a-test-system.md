@@ -1,9 +1,9 @@
 # ADR-0027: Assemble and disassemble on a test system, on the user's order
 
-- **Status:** proposed (2026-12-24). The maintainer approved building the job library, off, before the tests by hand
-  on a z/OS system. This record and every text a person reads await his acceptance. Built and off: without a `jobs` block in the
+- **Status:** accepted by the maintainer 2026-12-25, with every text that a person reads. The tests by hand
+  on a z/OS system are still to come. Built and off: without a `jobs` block in the
   systems file nothing loads `src/rosetta/zos_jobs/`, and every rendered object, prompt and answer is as before.
-  Amended, also proposed: the JOB statement is the site's text, results can be read from the spool, a
+  Amended since the first draft: the JOB statement is the site's text, results can be read from the spool, a
   disassembled source needs a proof that it is whole (decisions 6 to 10); the order in the chat (decisions 11 to 15). Decided by the
   maintainer on 2026-12-25: whoever may order jobs on a system sees the results of everybody there.
 - **Context:** An answer with a script says that nothing was assembled. The real messages of a site's own macros exist
