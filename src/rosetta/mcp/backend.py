@@ -50,6 +50,13 @@ class JobNotListed(SourceNotFound):
     is in it. A refusal (550) is the plain ``SourceNotFound``."""
 
 
+class FileNotListed(SourceNotFound):
+    """JES listed the job and all of its files, and the one asked for is not among them. Nothing was
+    refused, so it is no refused name."""
+
+    name_refused = False
+
+
 class LogonFailed(ZosBackendError):
     """Backend authentication failed (never retried; trips the logon-failure breaker)."""
 

@@ -1319,6 +1319,21 @@ def test_refused_job_logs_count_as_refused_names_whatever_the_filters_said(refus
         assert [c for c in srv.received_commands if c.startswith("LIST")] == [f"LIST {job}" for job in jobs[:4]]
 
 
+def test_a_listed_job_that_has_lost_the_log_is_no_refused_name() -> None:
+    """JES listed the job for the user, and nothing more was sent: there is no refusal to count, and
+    the person's next new job is still asked for."""
+    fake, jobs = FakeFTP(), [f"JOB0012{n}" for n in range(8)]
+    for job in jobs:
+        fake.jes_list_by_job[job] = [_JES_HEAD, f"PAYROLL  {job} READER   OUTPUT A        RC=0000", *JES_LIST_JOB00123[2:5]]
+    cfg = _jes_config(jes_jobname_prefixes=(), jes_owner_prefixes=(), security_product_decides=("jobs",))
+    texts = [server.handle_request(
+        {**_READ_CALL, "params": {"name": "jes_spool_read", "_meta": {server.CALLER_META: "a" * 64},
+                                  "arguments": {"job_id": job, "ddname": "JESMSGLG"}}},
+        cfg, lambda _cfg: fake)["result"]["content"][0]["text"] for job in jobs]
+    assert texts == ["not_found: no such dataset, member, path, job, or spool file"] * 8
+    assert not any(command.startswith("RETR") for command in fake.commands)
+
+
 @pytest.mark.parametrize(("args", "replies", "first"), [
     # The job itself is the proof when it is asked for by its number.
     ({"job_id": "JOB00123"}, [("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n")],

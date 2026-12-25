@@ -44,6 +44,7 @@ from rosetta.mcp.backend import (
     DatasetListing,
     DatasetRow,
     DirectoryBackend,
+    FileNotListed,
     JesUnavailable,
     JobFiltersNotSet,
     JobNotListed,
@@ -1585,7 +1586,8 @@ def send_unlisted(
 ) -> dict[str, Any]:
     """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
     remembered; a new name past a limit is `names_held` and nothing is sent. A job that JES does not
-    list is counted like a refusal and reads as `not_on_spool`."""
+    list is counted like a refusal and reads as `not_on_spool`; a log that a listed job does not have
+    stays `not_found` and is not counted."""
     verdict, charge = config.refused_names.ask(name, caller)
     if verdict == "repeated":
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
@@ -1599,7 +1601,7 @@ def send_unlisted(
         refused = isinstance(result, ToolError) and result.name_refused
     finally:
         config.refused_names.settle(name, charge, refused=refused, read=read)
-    if isinstance(result, ToolError) and result.code == NOT_FOUND:
+    if isinstance(result, ToolError) and result.code == NOT_FOUND and result.name_refused:
         if result.no_job:
             return _tool_error(NOT_ON_SPOOL, NOT_ON_SPOOL_MESSAGE)
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
@@ -2107,7 +2109,7 @@ def jes_spool_read(
         if sid is None or int(sid) not in spool_dds:
             if detail.server_limit:  # the file may be one that was not listed, or not readable
                 raise UpstreamError("the job's files were not all listed")
-            raise SourceNotFound("the job has no such file")
+            raise FileNotListed("the job has no such file")
         sid_num = int(sid)
         ddname, byte_count = spool_dds[sid_num]
         if ddname not in ALLOWED_JES_DDS:

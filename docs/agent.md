@@ -4721,7 +4721,8 @@ trap queries stay on the manuals path.
   line that names the filters, and `truncated` with `filters_not_set`. With no such job the call is `jes_unavailable`, with a
   message of its own, and never "not found". A job log refused then still counts as one refused name. With the
   filters confirmed, the log of a job that is not listed is `not_found`, or `not_on_spool` where the security product decides; the bridge counts it as
-  one refused name there, and a 550 stays `not_readable`. `250 No tasks found`, or
+  one refused name there, and a 550 stays `not_readable`. A log that a listed job does not have is `not_found` and counts as no
+  refused name, because JES showed the job and nothing more was sent. `250 No tasks found`, or
   a 250 that names the three filters, with no line listed is "No matching jobs.", also when it is the only reply.
 - **Member listing and data set attributes (proposed amendment of ADR-0012
   D2, ADR-0003 decision 2 and ADR-0017 D3, pending the maintainer; off):**
