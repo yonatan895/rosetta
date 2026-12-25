@@ -139,6 +139,7 @@ case "$call" in
         scaled "$want"
         [ "$kind-${PAUSE_AT:-}" != stop-stop ] || pause ;;
     '-n test-ns get pods -l app=rag-agent '*)
+        readable agent-pods
         value pods
         while [ "$v" -gt 0 ]; do echo "pod/rag-agent-$v"; v=$((v - 1)); done
         case "$call" in *" $NOT_ENDED "*) ;; *) [ ! -e cluster/evicted ] || echo pod/rag-agent-evicted ;; esac ;;
@@ -187,6 +188,7 @@ case "$call" in
         for name in uid deleting job; do value "$name-$5"; read="$read|$v"; done
         printf %s "${read#?}" ;;
     '-n test-ns get pods -l job-name='*)
+        readable job-pods
         value "pods-${6#*=}"
         case "$call" in *' -o name '*) v=${v:+pod/of-the-job} ;; esac
         [ -z "$v" ] || echo "$v"
@@ -195,6 +197,7 @@ case "$call" in
         case "${CREATE_RACE:-}" in
             scale) scaled 1 ;;
             pod) put pods 1 ;;  # scaled up and back to 0 by hand: the count is as recorded, a pod is still there
+            unreadable) put unreadable-agent-pods '' ;;
             foreign-job) foreign_job ;;
         esac
         [ ! -e cluster/job-generations ] || refuse AlreadyExists
@@ -238,6 +241,7 @@ case "$call" in
         job 'Failed=True,' 'Failed|' ;;
     'delete --raw /apis/batch/v1/namespaces/test-ns/jobs/generations '*)
         how=; [ ! -e applied ] || how=${DELETE_JOB:-}
+        [ "${EARLIER_JOB_RACE:-}" != stays ] || how=accepted
         case "$how" in
             unreadable) put unreadable-generations ''; refuse InternalError ;;
             fails) refuse InternalError ;;
@@ -660,6 +664,7 @@ def test_a_build_that_was_never_published_is_removed_under_the_change_lock_and_n
     pytest.param({"job_ingest": None, "pods_ingest": "Succeeded|2026-11-26T00:00:00Z"}, "job/ingest exists",
                  id="ingest-pod-terminating"),
     pytest.param({"unreadable_ingest": ""}, "cannot read job/ingest", id="ingest-unreadable"),
+    pytest.param({"unreadable_job_pods": ""}, "cannot read job/ingest", id="ingest-pods-unreadable"),
     pytest.param({"pvc": None}, "ingest-work PVC does not exist", id="no-work-volume"),
 ])
 def test_cluster_preconditions_refuse_before_any_apply(gen_tree, state, needle):
@@ -1042,17 +1047,20 @@ def test_a_template_edit_during_the_drain_refuses_before_the_create(site):
 # ------------------------------------------------- the Job: created, started, deleted by its uid
 # A launcher deletes only the Job it created; a refused creation deletes nothing.
 
-@pytest.mark.parametrize("args", [pytest.param(_EXECUTE, id="dispose-execute")])
-def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(site, args):
+@pytest.mark.parametrize(("race", "needle", "left"), [
+    pytest.param("judged", "another job/generations", ("", FOREIGN_UID), id="dispose-execute"),
+    pytest.param("stays", "could not remove the earlier job/generations", ("Complete=True,", EARLIER_UID), id="still-there"),
+])
+def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(site, race, needle, left):
     """The preflight judges the earlier Job finished; right after that read another run's Job takes the
     name. The delete is conditional on the uid that was judged, not on one read again, so the other
-    run's Job stays and nothing changes."""
+    run's Job stays. Or the earlier Job is still there after the delete. Nothing changes either way."""
     tree, _ = site
     _put(tree, job_generations="Complete=True,", pods_generations="Succeeded|", uid_generations=EARLIER_UID)
-    result = _live(tree, *args, EARLIER_JOB_RACE="judged")
+    result = _live(tree, *_EXECUTE, EARLIER_JOB_RACE=race)
     assert result.returncode == 1
-    assert "another job/generations" in result.stderr
-    assert (_get(tree, "job-generations"), _get(tree, "uid-generations")) == ("", FOREIGN_UID)
+    assert needle in result.stderr
+    assert (_get(tree, "job-generations"), _get(tree, "uid-generations")) == left
     assert "patch" not in _operations(tree)
     assert _agent(tree) == UP
 
@@ -1073,12 +1081,13 @@ def test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing(
 @pytest.mark.parametrize(("race", "needle"), [
     pytest.param("scale", "changed after the held-at-0 recheck", id="scaled-back"),
     pytest.param("pod", "an agent pod appeared after the held-at-0 recheck", id="pod-appeared"),
+    pytest.param("unreadable", "cannot list the agent pods", id="pods-unreadable"),
 ])
 def test_an_agent_back_between_the_recheck_and_the_job_creation_deletes_that_job_before_it_starts(site, race, needle):
     """Nothing binds the creation of the Job to the held-at-0 recheck's read:
     the final check after the creation finds the agent scaled back, or one of
-    its pods, so the run deletes the Job it created (by its uid) while it is
-    still suspended: it never had a pod. A live count stands, a held one is restored."""
+    its pods, or cannot list them, so the run deletes the Job it created (by its uid) while
+    it is still suspended: it never had a pod. A live count stands, a held one is restored."""
     tree, agent = site
     result = _dispose(tree, CREATE_RACE=race)
     assert result.returncode == 1, result.stdout + result.stderr
