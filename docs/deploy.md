@@ -3663,7 +3663,7 @@ check").
 and a manual example in place of its last excerpts ([contract](agent.md#script-places)); the response counts
 them (`script_guidance`, `script_shelf`, `script_example`). The model keeps the script's structure: put in only
 what a reviewer accepts. Users begin with "Write a ..." and name one language.
-`approved script not placed (<reason>)` in the log: correct that document and ingest again.
+`approved script not placed (<reason>)` in the log: make and ingest that document again.
 
 <a id="script-check"></a>
 **The form check of scripts.** `ANSWER_SCRIPT_CHECK_ENABLED=true`, with `ANSWER_CODING_MODE_ENABLED` on. JCL,
