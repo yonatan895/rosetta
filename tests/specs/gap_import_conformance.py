@@ -5,14 +5,16 @@ Recording. The test runs the real `scripts/gap/import_release.sh` on the
 throwaway repositories of tests/test_gap_import_release.py with wrappers first
 on its PATH: `git`, and `rm`, `mv` and `mkdir` when an argument is `$R`
 or the marker. Each wrapper runs the real tool, keeps its exit code, then
-appends a raw snapshot to a log when it differs from the one before: the fork's
+appends a raw snapshot to a log when it differs from the one before (a git command
+that only reads takes none): the fork's
 refs, HEAD, the operation in
 progress, `git status`, the stash list, the import branch's last reflog
 entry, the marker, the `$R` files, and the GitLab stand-in's main (read with
 GIT_OPTIONAL_LOCKS=0). The test takes the same snapshot after each of its own
 environment actions. A crash is `kill -KILL` of the run's process group right
-after the n-th snapshot that differs from the one before. No product code
-changes.
+after the n-th snapshot that differs from the one before, or, for every n of one
+run at once, a copy of all it can write taken there: a killed run leaves exactly
+that. No product code changes.
 
 Projection (from stored content, never from the script's output): the import
 branch's first-parent commits above origin/main, classified by message
@@ -50,7 +52,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -188,6 +190,12 @@ if [ ! -f "$CONF_LAST" ] || ! cmp -s "$_tmp" "$CONF_LAST"; then
         while IFS= read -r _l || [ -n "$_l" ]; do printf '%s\n' "$_l"; done < "$_tmp"
     } >> "$CONF_LOG"
     mv -f "$_tmp" "$CONF_LAST"
+    if [ -n "${CONF_KEEP:-}" ]; then
+        _n=1
+        while [ -d "$CONF_KEEP/$_n" ]; do _n=$((_n + 1)); done
+        mkdir "$CONF_KEEP/$_n"
+        cp -a "$CONF_FORK" "$CONF_RELEASES" "$TMPDIR" "$CONF_KEEP/$_n"
+    fi
     if [ "${CONF_CRASH_AT:-0}" != 0 ]; then
         if [ -z "${CONF_CRASH_ON:-}" ] || [ "$_ev" = "$CONF_CRASH_ON" ]; then
             _n=0
@@ -203,10 +211,13 @@ fi
 """
 
 GIT = """#!/bin/sh
-"{real}" "$@"
-rc=$?
 sub=$1
 [ "$sub" != -C ] || sub=$3
+case "$sub" in
+    bundle|cat-file|log|ls-tree|merge-base|reflog|rev-list|rev-parse|show|status|symbolic-ref) exec "{real}" "$@" ;;
+esac
+"{real}" "$@"
+rc=$?
 set -- "git $sub"
 . "$CONF_SNAP"
 exit $rc
@@ -551,14 +562,15 @@ class Recorder:
                                       capture_output=True, text=True, check=True).stdout.strip()
         self.mark = f"{self.git_dir}/import-release-{self.sha}"
 
-    def env(self, crash_at: int | None = None, crash_on: str = "") -> dict[str, str]:
+    def env(self, crash_at: int | None = None, crash_on: str = "", keep: Path | None = None) -> dict[str, str]:
         (self.dir / "count").unlink(missing_ok=True)
         return {"CONF_SNAP": str(self.dir / "snap.sh"), "CONF_LOG": str(self.log), "CONF_GIT": self.real_git,
                 "CONF_GIT_DIR": self.git_dir, "CONF_FORK": str(self.fork), "CONF_BARE": str(self.bare),
                 "CONF_SHA": self.sha, "CONF_R": str(self.releases_dir / self.sha), "CONF_MARK": self.mark,
                 "CONF_LAST": str(self.dir / "last"), "CONF_TMP": str(self.dir / "tmp"),
                 "CONF_COUNT": str(self.dir / "count"), "CONF_CRASH_AT": str(crash_at or 0),
-                "CONF_CRASH_ON": crash_on}
+                "CONF_CRASH_ON": crash_on, "CONF_RELEASES": str(self.releases_dir),
+                "CONF_KEEP": str(keep) if keep else ""}
 
     def snapshot(self, what: str) -> None:
         subprocess.run(["sh", str(self.dir / "snap.sh"), what], env={**self.env(), "PATH": "/usr/bin:/bin"},
@@ -596,3 +608,27 @@ class Recorder:
         finally:
             c.actor = "ENV"
         return result
+
+    def crashes(self, launch: Callable[[str, dict[str, str]], subprocess.CompletedProcess[str]],
+                keep: Path) -> list[Conformance]:
+        """One run to its end, and for each of its writes the replay of a run killed right there;
+        `keep`/<n> holds what the kill after write n leaves on disk (`back_to`)."""
+        launch(str(self.bin), self.env(keep=keep))
+        c = self.conformance
+        c.actor = "R"
+        c.candidates = dict.fromkeys(c.candidates, ())
+        killed = []
+        for raw in self._drain():
+            c.event(raw)
+            at = replace(c, candidates=dict(c.candidates), trace=list(c.trace))
+            at.end("crash")
+            at.actor = "ENV"
+            killed.append(at)
+        return killed
+
+    def back_to(self, kept: Path, conformance: Conformance) -> None:
+        """Puts the world back to what `crashes` kept after one write."""
+        for place in (self.fork, self.releases_dir, self.root / "tmp"):
+            shutil.rmtree(place)
+            shutil.copytree(kept / place.name, place, symlinks=True)
+        self.conformance = conformance

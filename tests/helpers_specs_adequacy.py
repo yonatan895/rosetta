@@ -21,10 +21,10 @@ from __future__ import annotations
 import argparse
 import ast
 import copy
-import dataclasses
 import sys
 import types
 from collections.abc import Collection, Iterator, Mapping
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -32,8 +32,6 @@ _NEIGHBOUR: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.GtE: ast.Gt, ast.Gt: ast.GtE, ast.LtE: ast.Lt, ast.Lt: ast.LtE, ast.Eq: ast.NotEq,
     ast.NotEq: ast.Eq, ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is,
 }
-# A changed model may list far more turns than the model, or never end one.
-_SLACK = 4
 
 
 class Unreached(NamedTuple):
@@ -130,10 +128,14 @@ def _put(parent: ast.AST, last: tuple[str, int | None], new: ast.AST) -> None:
         getattr(parent, name)[index] = new
 
 
-def _changed(tree: ast.Module, site: _Site) -> tuple[ast.Module, str]:
-    """A copy of the model with the one change made, and the source text it changed."""
-    tree = copy.deepcopy(tree)
-    parent, last, node = _at(tree, site.trail)
+def _changed(tree: ast.Module, site: _Site) -> tuple[ast.stmt, str]:
+    """The statement of the model that holds the site, with the one change made, and the source
+    text it changed."""
+    (_, number), *trail = site.trail
+    statement = copy.deepcopy(tree.body[number])
+    if not isinstance(statement, ast.FunctionDef | ast.Assign | ast.AnnAssign):
+        raise TypeError("a rule is a function of the model, a table one of its assignments")
+    parent, last, node = _at(statement, tuple(trail))
     change, _, number = site.change.rpartition("-")
     index = int(number) if number.isdigit() else -1
     source = ast.unparse(node)
@@ -163,50 +165,55 @@ def _changed(tree: ast.Module, site: _Site) -> tuple[ast.Module, str]:
     else:
         source = repr(site.row)
         _rows(node).elts.append(ast.Constant(site.row))
-    return ast.fix_missing_locations(tree), source
+    return ast.fix_missing_locations(statement), source
 
 
-def _load(tree: ast.Module, path: Path, name: str) -> types.ModuleType:
+def _load(tree: ast.Module, path: Path) -> types.ModuleType:
+    """The model as a module of its own: a rule changed here is not changed for another test."""
+    name = "_adequacy_model"
     module = types.ModuleType(name)
     module.__file__ = str(path)
     sys.modules[name] = module  # dataclasses read their module's names from here
     try:
-        exec(compile(tree, str(path), "exec"), module.__dict__)  # noqa: S102 - the model under test, changed
+        exec(compile(tree, str(path), "exec"), module.__dict__)  # noqa: S102 - the model under test
     finally:
         del sys.modules[name]
     return module
 
 
-def _turns(module: types.ModuleType, config: str, limit: int | None = None) -> frozenset[tuple[Any, Any]]:
-    seen = set()
-    for script, outcome in module.runs(module.CONFIGS[config]):
-        seen.add((script, dataclasses.astuple(outcome)))
-        if limit is not None and len(seen) > limit:
-            raise OverflowError("far more turns than the model lists")
-    return frozenset(seen)
+def _alters(model: types.ModuleType, config: str, listed: list[tuple[Any, Any]]) -> bool:
+    """Whether the changed model lists other turns; the first one that differs decides."""
+    turns = model.runs(model.CONFIGS[config])
+    return any(turn != was for turn, was in zip_longest(turns, listed))
 
 
 def unreached(path: Path, rules: Collection[str], tables: Collection[str] = (),
               rows: Mapping[str, Collection[str]] | None = None) -> tuple[int, list[Unreached]]:
     """How many single changes of the model's `rules` and `tables` were tried, and those that
     alter the outcome of no turn any configuration lists (`rows`: per table, rows to try adding).
-    A change that makes the model raise, never end or list far more turns counts as altering."""
+    A change that makes the model raise counts as altering."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    base = _load(tree, path, "_adequacy_model")
-    listed = {name: _turns(base, name) for name in base.CONFIGS}
+    model = _load(tree, path)
+    listed = {name: list(model.runs(cfg)) for name, cfg in model.CONFIGS.items()}
     order = sorted(listed, key=lambda name: len(listed[name]))  # a small configuration tells first
     sites = _sites(tree, rules, tables, rows or {})
     missed: list[Unreached] = []
     for site in sites:
         changed, source = _changed(tree, site)
+        kept = dict(vars(model))
         try:
-            module = _load(changed, path, "_adequacy_changed")
-            alters = any(_turns(module, name, _SLACK * len(listed[name]) + 200) != listed[name] for name in order)
-        except Exception:  # noqa: BLE001 - a changed model may fail in any way; all of them are "alters"
-            alters = True
-        if not alters:
-            change = "drop-row" if site.change.startswith("drop-row-") else site.change
-            missed.append(Unreached(site.where, change, source))
+            exec(compile(ast.Module([changed], []), str(path), "exec"), vars(model))  # noqa: S102 - the changed rule
+            for name in order:
+                if _alters(model, name, listed[name]):
+                    order.insert(0, order.pop(order.index(name)))  # tells the next change of the same rule first
+                    break
+            else:
+                change = "drop-row" if site.change.startswith("drop-row-") else site.change
+                missed.append(Unreached(site.where, change, source))
+        except Exception:  # noqa: BLE001, S110 - a changed model may fail in any way; all of them alter it
+            pass
+        finally:
+            vars(model).update(kept)
     return len(sites), sorted(missed)
 
 

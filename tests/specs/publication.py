@@ -58,7 +58,7 @@ Abstractions (simplified or not modelled)
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from tests.specs.checker import CRASH, ENV, STEP, Spec, Step
@@ -535,21 +535,23 @@ def _disposes(a: Build, b: Build) -> bool:
             or (a.data and not b.data) or (a.dsnap and not b.dsnap))
 
 
+# A step that leaves the builds (or the publishers) alone keeps the same tuple: nothing moved.
 TRANSITIONS = {
-    "CutoverAgainstPlannedPredecessor": lambda s, st: all(
+    "CutoverAgainstPlannedPredecessor": lambda s, st: s.pubs is st.target.pubs or all(
         not (a.pc == "snapshotted" and b.pc == "swapped") or s.serving == a.previous
         for a, b in zip(s.pubs, st.target.pubs, strict=True)),
     # Judged against the alias's own sidecar, whatever --progress named.
-    "SidecarNamedNeverDisposed": lambda s, st: all(
+    "SidecarNamedNeverDisposed": lambda s, st: s.builds is st.target.builds or all(
         not (_named(s, MAIN, i) and _disposes(a, b))
         for i, (a, b) in enumerate(zip(s.builds, st.target.builds, strict=False))),
     # Snapshots only read the serving build, so they are not a write.
-    "ServingNeverWritten": lambda s, st: s.serving is None or s.serving != st.target.serving
+    "ServingNeverWritten": lambda s, st: s.builds is st.target.builds
+    or s.serving is None or s.serving != st.target.serving
     or _content(s.builds[s.serving]) == _content(st.target.builds[s.serving]),
-    "TombstoneMonotonic": lambda s, st: all(
+    "TombstoneMonotonic": lambda s, st: s.builds is st.target.builds or all(
         (a.tomb, b.tomb) in _TOMB_MOVES for a, b in zip(s.builds, st.target.builds, strict=False)),
     # Old point ids must never read new data under a reused name.
-    "RetiredNameNeverRefilled": lambda s, st: all(
+    "RetiredNameNeverRefilled": lambda s, st: s.builds is st.target.builds or all(
         not (a.published and not a.data and b.data) for a, b in zip(s.builds, st.target.builds, strict=False)),
 }
 
@@ -644,7 +646,7 @@ class Broken:
     catches: str
     defect: str
     fix: str
-    extra: frozenset[str] = field(default_factory=frozenset)
+    max_builds: int | None = None  # a smaller bound than the configuration's that still reaches it
 
 
 BROKEN = {
@@ -659,7 +661,7 @@ BROKEN = {
     "progress_unbound": Broken(
         "dispose-publish", "WriterExclusion",
         "found in review: another existing --progress file let dispose run beside a held publish lock",
-        "require_bound_inventory (E_PROGRESS_UNBOUND)"),
+        "require_bound_inventory (E_PROGRESS_UNBOUND)", max_builds=3),
     "reader_missing_control_reads_as_no_tombstone": Broken(
         "dispose-read", "ReaderRefusesTombstoned",
         "found in review: one false collection_exists answer served a retiring build",
@@ -667,12 +669,12 @@ BROKEN = {
     "retired_rerun_skips_audit": Broken(
         "dispose-publish", "RetiredAuditConverges",
         "found in review: a run stopped after S5 left no retired audit line; the rerun added none",
-        "_record_retired_once on the already-retired rerun"),
+        "_record_retired_once on the already-retired rerun", max_builds=3),
     "done_claim_ignores_control_snapshots": Broken(
         "dispose-publish", "DoneReportTruthful",
         "escaped to main, found in a release upgrade rehearsal: DONE said no snapshot remained while control "
         "snapshots stayed",
-        "DONE re-lists data and control snapshots on every peer"),
+        "DONE re-lists data and control snapshots on every peer", max_builds=3),
     "tombstone_skips_serving_recheck": Broken(
         "hand-alias-move", "ServingNeverWritten",
         "escaped to main, found by this model: a hand move of the serving alias onto the planned target before S1 "
@@ -701,4 +703,4 @@ def broken_config(flag: str) -> Config:
 
     b = BROKEN[flag]
     base = CONFIGS[b.config]
-    return replace(base, broken=frozenset({flag}) | b.extra)
+    return replace(base, broken=frozenset({flag}), max_builds=b.max_builds or base.max_builds)

@@ -5,6 +5,8 @@ changes one real step, in its test only, and must fail on a named event."""
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import fitz
 import httpx
 import pytest
@@ -18,14 +20,15 @@ TRACKED = "alpha.pdf"
 WORDS = ("amber", "reactor", "cooling", "channel", "valve", "pressure", "turbine", "coolant", "pump", "sensor")
 
 
-def write_tracked(corpus, revision: int, pages: int = 40) -> None:
+@lru_cache
+def tracked_pdf(revision: int) -> bytes:
     """About 20 chunks: two upsert batches at BATCH_SIZE=16, so the model's u3 and u4 are distinct."""
     with fitz.open() as pdf:
-        for p in range(pages):
-            words = " ".join(f"{WORDS[(revision + p + i) % len(WORDS)]}{p}x{i}" for i in range(120))
+        for p in range(4):
+            words = " ".join(f"{WORDS[(revision + p + i) % len(WORDS)]}{p}x{i}" for i in range(1200))
             pdf.new_page().insert_textbox(fitz.Rect(72, 72, 520, 760), f"Part {p}, edition {revision}. {words}",
-                                          fontsize=9)
-        pdf.save(corpus / TRACKED)
+                                          fontsize=4)
+        return pdf.tobytes()
 
 
 class World:
@@ -46,7 +49,7 @@ class World:
             monkeypatch.setenv(key, value)
         if client is None:
             monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: self.client)
-        write_tracked(self.corpus, 0)
+        (self.corpus / TRACKED).write_bytes(tracked_pdf(0))
         _write_source(self.corpus, "beta", TEXTS["beta"])
 
     def run(self, *extra: str):
@@ -59,7 +62,7 @@ class World:
             return "refused: residue" if "unmarked residue" in str(exc) else f"raised: {exc}"[:200]
 
     def edit(self, revision: int) -> None:
-        write_tracked(self.corpus, revision)
+        (self.corpus / TRACKED).write_bytes(tracked_pdf(revision))
         self.c.environment("edit")
 
     def restore(self, data: bytes) -> None:

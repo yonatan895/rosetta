@@ -20,12 +20,14 @@ projected: any prompt, ledger or message byte.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, lru_cache
+from unittest import mock
 
 import httpx2
 
-from rosetta.agent import answer_tools, gitlab_tool
+from rosetta.agent import answer_research, answer_tools, gitlab_tool
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.live_state import ZosObservation
@@ -262,18 +264,29 @@ async def play(cfg: model.Config, script: tuple[tuple, ...]) -> Seen:
     )
 
 
+# The estimate reads a prompt character by character, and most turns share all prompts but the last.
+_estimate = lru_cache(maxsize=256)(answer_research.conservative_tokens)
+
+
+async def _here(call: Callable[..., object], *args: object, **kwargs: object) -> object:
+    """In place of a worker thread: every blocking call of a turn is one of the doubles or fast."""
+    return call(*args, **kwargs)
+
+
 async def disagreements(cfg: model.Config, limit: int = 3) -> tuple[int, list[str]]:
     """Plays every turn of the configuration: how many were played, and the first few on which
     the loop and the model disagree, each with its replies and the fields that differ."""
     played = 0
     found: list[str] = []
-    for script, outcome in model.runs(cfg):
-        played += 1
-        want = expected(cfg, outcome)
-        got = await play(cfg, script)
-        if got != want and len(found) < limit:
-            fields = [f"  {name}: loop {getattr(got, name)!r}, model {getattr(want, name)!r}"
-                      for name in want.__dataclass_fields__ if getattr(got, name) != getattr(want, name)]
-            replies = "\n".join(f"  {number}. {reply!r}" for number, reply in enumerate(script, start=1))
-            found.append(f"{cfg.name}: after the replies\n{replies or '  (none)'}\n" + "\n".join(fields))
+    with (mock.patch.object(answer_research, "conservative_tokens", _estimate),
+          mock.patch.object(answer_tools.asyncio, "to_thread", _here)):
+        for script, outcome in model.runs(cfg):
+            played += 1
+            want = expected(cfg, outcome)
+            got = await play(cfg, script)
+            if got != want and len(found) < limit:
+                fields = [f"  {name}: loop {getattr(got, name)!r}, model {getattr(want, name)!r}"
+                          for name in want.__dataclass_fields__ if getattr(got, name) != getattr(want, name)]
+                replies = "\n".join(f"  {number}. {reply!r}" for number, reply in enumerate(script, start=1))
+                found.append(f"{cfg.name}: after the replies\n{replies or '  (none)'}\n" + "\n".join(fields))
     return played, found
