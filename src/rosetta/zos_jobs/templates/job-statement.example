@@ -48,6 +48,9 @@
 //* SYSTEM    say it here, in one of the two ways above. On a system
 //*           that is not named as "sysname" says, a job starts no
 //*           program, and its user's task ends with that.
+//* MSGLEVEL  (1,1) if results are read from the spool: a program's
+//*           return code is the one in the job log. Without it
+//*           nothing is known of a run.
 //* COND      must not be there: it could end a run before its result
 //*           is written down.
 //* CLASS     better one of its own with one initiator and a short

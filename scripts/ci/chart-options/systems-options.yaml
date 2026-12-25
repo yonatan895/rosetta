@@ -32,4 +32,4 @@ connectors:
         //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X
         //*MAIN FAILURE=CANCEL
       volume_hints: {SHR001: shared with SYSA}
-      programs: {enabled: true, key_secret: zos-programs-key, sysname: SYST, gateway_ip: 192.0.2.41, prefix: DEMO.$RUNS}
+      programs: {enabled: true, languages: [rexx], key_secret: zos-programs-key, sysname: SYST, gateway_ip: 192.0.2.41, prefix: DEMO.$RUNS}

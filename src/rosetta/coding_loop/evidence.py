@@ -21,6 +21,7 @@ class Ran(StrEnum):
     ENDED = "ended"
     ABNORMAL = "abnormal"
     CHANGED = "changed"  # it ended, and the program or the test input on the system is not what was written there
+    REFUSED = "refused"  # the system refused the program or a part of it: `said` holds what it said
     NOT_SENT = "not_sent"  # the server took nothing of the job
     ELSEWHERE = "elsewhere"  # another system than the agreed one had the job, which therefore did not start the program
     NOT_STARTED = "not_started"  # the job ended, and there is no sign that the program started
@@ -34,6 +35,7 @@ class Unknown(StrEnum):
     NOT_REACHED = "not_reached"  # the time was over, and there was no working connection to look for it
     RECORDS = "records"  # what the job's own steps should have left is missing or says something else
     NO_OUTPUT = "no_output"  # the job ended, and JES shows none of its output, or that of another job
+    NO_CODES = "no_codes"  # the job's log shows no return code of any step
     NO_NUMBER = "no_number"  # the results are on the spool, and the submit was not confirmed
     LOGON = "logon"  # the system takes no logon any more
     STOPPED = "stopped"  # a look after the user's stop found no end of the job
@@ -62,23 +64,24 @@ class Evidence:
 
 @dataclass(frozen=True, slots=True)
 class Fault:
-    """Why a run does not pass. `reached` orders the faults of one test: 0 for an abnormal end, 1 for another return code,
-    2 for another output. `text` is what may be told; `outcome` is the whole of it, which only the loop compares and nobody reads."""
+    """Why a run does not pass. `reached` orders the faults of one test: -1 for a program that the system refused, 0 for an abnormal end,
+    1 for another return code, 2 for another output. `text` is what may be told; `outcome` is the whole of it, which only the loop compares and nobody reads."""
 
     text: str
     reached: int
     outcome: str = field(repr=False)
 
 
-def compare(test: AgreedTest, evidence: Evidence, *, quiet: bool = False) -> Fault | None:
+def compare(test: AgreedTest, evidence: Evidence, *, wrote: str = "It wrote", quiet: bool = False) -> Fault | None:
     """The first difference between a run that ended and what was agreed, or None. The text of a test that is held back says only
-    that it failed and whether the program ended abnormally. `quiet`: nothing that the program wrote is in the text."""
-    found = _fault(test, evidence, False)
+    that it failed and whether the program ended abnormally. `wrote` begins what the program wrote besides its output (`Language.wrote`).
+    `quiet`: nothing that it wrote is in the text."""
+    found = _fault(test, evidence, wrote, False)
     if found is None:
         return None
     outcome, reached = found
     if test.shown:
-        told = _fault(test, evidence, quiet)
+        told = _fault(test, evidence, wrote, quiet)
         assert told is not None
         return Fault(told[0], reached, outcome)
     how = "ended abnormally" if evidence.ran is Ran.ABNORMAL else "did not give the agreed result"
@@ -86,11 +89,13 @@ def compare(test: AgreedTest, evidence: Evidence, *, quiet: bool = False) -> Fau
                  "the program not handle?", reached, outcome)
 
 
-def _fault(test: AgreedTest, evidence: Evidence, quiet: bool) -> tuple[str, int] | None:
+def _fault(test: AgreedTest, evidence: Evidence, wrote: str, quiet: bool) -> tuple[str, int] | None:
     said = "".join(f"\n  {line}" for line in evidence.said)
-    said = f"\nIt wrote with SAY, or the system wrote for it:{said}" if said else ""
+    said = f"\n{'The system said' if evidence.ran is Ran.REFUSED else wrote}:{said}" if said else ""
     if quiet:
         said = "\nWhat the program wrote is not shown, because input of a test that is held back may still be on the system."
+    if evidence.ran is Ran.REFUSED:
+        return f"Test {test.name}: the system refused the program, so it did not run to its end.{said}", -1
     if evidence.ran is Ran.CHANGED:
         return (f"Test {test.name}: after the run the program or its input was not what it was before, or a data set of the run was "
                 f"missing. The program must change none of them but OUT.{said}"), 0

@@ -43,16 +43,25 @@
    time or the user said stop. Only a look after that time that finds no end, three failed attempts to look, or a refused logon make the task
    "not known", with the id and the job number to look for.
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
-   steps make a data set that must be new, so a job that the system starts again ends before the program. The program's return code comes from which
-   of the later steps ran. A record that is missing beside others, doubled or different makes the run "not known", never a pass.
-   Decisions 6 and 7 are one kind of proof, for a connection that states no return code of a step. The loop, the store and the
+   steps make a data set that must be new, so a job that the system starts again ends before the program. A record that is missing beside
+   others, doubled or different makes the run "not known", never a pass. With data sets the program's return code comes from which of the
+   later steps ran. On the spool it is the one in the job's log. A program can write such a line there too, but MVS puts a sign before it,
+   and the system's own line comes after it. A log without codes (`MSGLEVEL`) makes the run "not known", and the self-test names that.
+   Decisions 6 and 7 are two proofs, for a connection that states no return code of a step. The loop, the store and the
    comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
-   gets its own proof and its own template without these steps. Each proof owes five things: the job's end was seen, the job is this
-   run's, the agreed system had it, program and input are unchanged, and the output was read to its end or to the agreed limit. One test puts all of them to it.
+   gets its own proof and its own steps around the program. Each proof owes five things: the job's end was seen, the job is this
+   run's, the agreed system had it, program and input are unchanged, and the output was read to its end or to the agreed limit. One test puts all of them to it, with every language.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
-   test runs in one step only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
+   test runs in steps of its own only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
-8. **`IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E.** Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
+8. **One loop for every language, and a record for each.** The record says what differs: the steps that make a program ready and start it,
+   what is wrong with a text for certain, what the system said against a program that it refused, and what the model is told. The loop, the
+   job around the program, the proofs, the limits and the texts name no language, so what is corrected there is right for all. Another
+   language is one module, its steps and one row in a table, which says from which results its end can be proven.
+   The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
+   user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
+   It costs a version, as any other does.
+   In REXX `IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E. Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
    gives no right, because both run as the same user.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
@@ -60,9 +69,9 @@
    line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
    A statement that names no system is not refused, but the deployment says so, and the job finds out for itself where it is: before
    anything else a small exec of ours compares the system's own name with `sysname`. That setting is required, because the name of an entry in
-   the systems file is the site's word and need not be the system's own. On another system the program is not started. The job writes two
-   records there and no more: the line that names the system, and the one that marks the job's end. The task then ends with both names. If
-   the records cannot be read from the agreed system, the run is "not known" (decision 5). A comparison after the run would come too late.
+   the systems file is the site's word and need not be the system's own. On another system the program is not started. The job writes there the
+   line that names the system, with data sets also the one that marks the job's end, and no more. The task then ends with both names. If
+   that cannot be read from the agreed system, the run is "not known" (decision 5). A comparison after the run would come too late.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.
 11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Once the run's evidence is stored they
@@ -139,7 +148,7 @@ Promised, whatever a program does:
   bring it to the model. The agreed output is not there to be copied.
 - Whoever has the random number can write a finished record. It stands in the job's own input, which a user may be able to read on the
   spool. With results from data sets, a program or a second job of that user could so hide an abnormal end or a wrong
-  return code. It cannot hide a wrong output, because it does not know the agreed one. With results from the spool it cannot write the record at all.
+  return code. It cannot hide a wrong output, because it does not know the agreed one. With results from the spool it can write neither the record nor the system's own line in the log.
 - A second job of that user could also write an output for a later run whose name it learns. That needs a job that waits for it.
 
 With another user for the programs, one that cannot write the service's data sets or read its spool output, most of these end. It costs
@@ -155,12 +164,13 @@ the prefix, and what further jobs use, by the site.
 
 The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
-file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; and the points that ADR-0027 names.
+file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program writes into the job's log; and the points that ADR-0027 names.
 
 ## Rejected
 
 - **A tool with which the model submits.** It would decide what runs, how often and when it is done. Counting, and "never again after a
   lost reply", would rest on its obedience.
+- **A loop for each language.** A fault of the job or of a proof would be corrected in one and stay in the others.
 - **A list of forbidden commands.** REXX builds commands at run time, so a list stops nobody and refuses good programs. It would also
   be a second place that decides beside the security product.
 - **A loop that only assembles or checks syntax.** It says that a program is well formed, not that it does what was asked.

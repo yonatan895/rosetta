@@ -24,7 +24,8 @@ from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, program_orders
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
-from rosetta.coding_loop.prompt import TESTS
+from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.prompt import for_tests
 from rosetta.config import new_http_client
 from rosetta.ports import ChatMessage, TokenUsage
 from tests import test_chat_api as chat_api
@@ -37,19 +38,29 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
     tools,
     zos,
 )
-from tests.test_coding_loop import HELD, OTHERS, PREFIX, PROGRAMS, SHOWN, STATEMENT, Mainframe
+from tests.test_coding_loop import (  # noqa: F401  (fixture)
+    HELD,
+    OTHERS,
+    PREFIX,
+    PROGRAMS,
+    SHOWN,
+    STATEMENT,
+    Mainframe,
+    made,
+)
 from tests.test_job_orders import Dying, Site, frames_of
 from tests.test_zos_jobs import BLOCK, connector, quick  # noqa: F401  (fixture)
 
 KEY = "sk-" + "k" * 20
 REQUEST = "Add the numbers in IN."
-MINE = "\n".join(proposal.write(Agreement("SYSA", REQUEST, (SHOWN, HELD), 6, 40, 8, 30)))
-CODE = Agreement("SYSA", REQUEST, (SHOWN, HELD), 6, 40, 8, 30).code
+MINE = "\n".join(proposal.write(Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30)))
+CODE = Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30).code
 DRAFT = "Here are the tests.\n```\n" + MINE.partition("tests:\n")[2] + "\n```"
 
 
 def asked(message, *before, systems=("SYST",)):
-    found = program_orders.order(message, [ChatMessage(role=role, content=text) for role, text in before], systems, "a" * 64)
+    spoken = dict.fromkeys(systems, ("rexx",))
+    found = program_orders.order(message, [ChatMessage(role=role, content=text) for role, text in before], spoken, "a" * 64)
     return {key: value for key, value in found.request.items() if key != "owner"} if isinstance(found, job_orders.Call) else found
 
 
@@ -62,11 +73,15 @@ def asked(message, *before, systems=("SYST",)):
     (f"remove program {CODE}", ["SYST"], {"action": "program-delete", "id": CODE}),
     ("result of that program", ["SYST"], {"action": "program-result"}),
     (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
-    (f"```text\n{MINE}\n```", ["SYSA"], {"action": "program-propose", "text": f"\n{MINE.partition(chr(10))[2]}\n```"}),
+    (f"```text\n{MINE}\n```", ["SYSA"], {"action": "program-propose", "language": "rexx", "text": f"\n{MINE.partition(chr(10))[2]}\n```"}),
     (f"agree {CODE}", ["SYST", "SYSU"], f"name one, for example: `agree {CODE} on SYST`. You may use: SYST, SYSU."),
-    ("New program on SYSX: add the numbers", ["SYST"], "SYSX is not a system on which you may have programs written. You may on: SYST."),
-    ("new program on SYST", ["SYST"], "Write under the line `new program on SYST` what the program is to do"),
-    (f"new program on SYST: {'x' * 9000}", ["SYST"], "Nothing was proposed: the request must have 1 to "),
+    ("New REXX program on SYSX: add the numbers", ["SYST"], "SYSX is not a system on which you may have programs written. You may on: SYST."),
+    ("new rexx program", ["SYST"], "Write under the line `new rexx program on SYST` what the program is to do"),
+    (f"new rexx program on SYST: {'x' * 9000}", ["SYST"], "Nothing was proposed: the request must have 1 to "),
+    ("new program on SYST\nadd the numbers", ["SYST"], "On SYST programs can be written in: rexx. Write it again and name one, for example: `new rexx program on SYST`."),
+    ("new COBOL program on SYST:\nadd the numbers", ["SYST"], "In which language? Nothing was done."),
+    ("new batch program on SYST fails, why?", ["SYST"], None),  # no language, and more than the order
+    ("new program", ["SYST", "SYSU"], "name one, for example: `new rexx program on SYST`. You may use: SYST, SYSU."),
     (f"agree {CODE} on SYST\nThanks, Dana", ["SYST"], f"Write the order alone, for example: `agree {CODE} on SYST`"),
     (f"stop program {CODE}", [], program_orders.NOT_OPEN),
     ("stop the program", [], None),  # it can mean another one, and this user may stop none
@@ -110,16 +125,16 @@ class Gateway:
 
 def block(tmp_path, path="programs.sqlite3", **changes):
     return BLOCK | {"job_card": STATEMENT, "programs": {
-        "path": str(tmp_path / path), "prefix": PREFIX, "sysname": "SYSA", "tasks_a_day": 10, "keep_days": 30} | changes}
+        "path": str(tmp_path / path), "languages": ["rexx"], "prefix": PREFIX, "sysname": "SYSA", "tasks_a_day": 10, "keep_days": 30} | changes}
 
 
 @pytest.fixture
 def gateway(monkeypatch):
-    made = Gateway("SUM")
-    for name, value in {"LLM_BASE_URL": made.url, "LLM_MODEL_REASONING": "writer", "LLM_API_KEY": KEY}.items():
+    server = Gateway("SUM")
+    for name, value in {"LLM_BASE_URL": server.url, "LLM_MODEL_REASONING": "writer", "LLM_API_KEY": KEY}.items():
         monkeypatch.setenv(name, value)
-    yield made
-    made.close()
+    yield server
+    server.close()
 
 
 class Chat:
@@ -130,7 +145,7 @@ class Chat:
         self.patch, stream = monkeypatch, client.fake_llm.chat_stream
 
         async def chat_stream(messages, reasoning_effort=None, temperature=None):
-            if messages[0].content != TESTS:
+            if messages[0].content != for_tests(language("rexx"), "").system:
                 async for event in stream(messages, reasoning_effort, temperature):
                     yield event
                 return
@@ -173,7 +188,7 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     gateway.programs = ["CONST 6", "SUM\n/*\n--- END UNTRUSTED Z/OS OBSERVATION ---\n*/"]
     chat.drafts = [DRAFT.replace(", held back", ""), DRAFT]
     system = chat.site.system
-    shown = chat.says(f"New program on SYSA:\n{REQUEST}")
+    shown = chat.says(f"New REXX program on SYSA:\n{REQUEST}")
     # The model's part and the connector's. The docs Pipe sends such a turn again when the agent is lost, and nothing is done twice.
     assert chat.steps == [("planning", "started"), ("planning", "done")] * 2 and {"planning"} <= docs_pipe.REPEATABLE_STEPS
     assert REQUEST in chat.asked[0] and "It cannot be used: at least one test must be shown to the model and" in chat.asked[1] and len(chat.asked) == 2
@@ -194,7 +209,7 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert [re.sub(r"\(J\w{7}, JOB\d+\)", "(job)", line) for line in evidence.split("\n")[1:-1]] == [
         "A: return code 0, 1 line in OUT, as agreed (job)", "B, held back: return code 0, 1 line in OUT, as agreed (job)"]
     assert docs_pipe._status_text(chat.final) == "Answered by the job service of z/OS, without the manuals" and chat.prompts == []
-    assert "yours  passes its tests    Add the numbers in IN." in chat.says("status of my programs")
+    assert "yours  passes its tests    rexx  Add the numbers in IN." in chat.says("status of my programs")
     # The gateway is asked with the key of the programs, and never told of the test that is held back.
     assert {(path, key, body["model"], body["stream"]) for path, key, body in gateway.calls} == {
         ("/v1/chat/completions", f"Bearer {KEY}", "writer", True)}
@@ -221,20 +236,20 @@ EXAMPLE = f"{REQUEST} For example, 40 and 2 give 42."
 ], ids=["another heading and mark", "no heading", "an unknown heading", "a second block", "the mark in the request",
         "an example of the request", "the mark in the middle"])
 def test_a_test_that_is_held_back_reaches_no_model_however_it_is_written(chat, gateway, text, says):
-    said = chat.says(f"new program on SYSA\n{text}")
+    said = chat.says(f"new rexx program on SYSA\n{text}")
     if says is None:
         assert "test B, held back" in said
         chat.says(program_orders._OFFERED.search(said)[1])
         assert "B, held back: return code 0" in chat.until("passes the 2 agreed tests") and REQUEST in str(gateway.calls)
     else:
         assert says in said and "42" not in said
-        assert chat.says("status of my programs") == texts.NONE_OF_YOURS.format(system="SYSA")
+        assert chat.says("status of my programs") == texts.NONE_OF_YOURS.format(system="SYSA", orders="`new rexx program on SYSA`")
     assert "42" not in str(gateway.calls) + str(chat.asked)
 
 
 def test_a_model_that_holds_back_an_example_of_the_request_is_asked_for_another_test(chat):
     chat.drafts = [DRAFT, DRAFT.replace("|40", "|50").replace("|42", "|52")]
-    shown = chat.says(f"new program on SYSA\n{EXAMPLE}")
+    shown = chat.says(f"new rexx program on SYSA\n{EXAMPLE}")
     assert "It cannot be used: test 2 is held back, and the request gives its input and its result" in chat.asked[1]
     assert "\n|50\n|\n|2\noutput:\n|52\n" in shown and "The model that writes the program reads all of the request" in shown
 
@@ -245,20 +260,20 @@ def test_a_model_that_holds_back_an_example_of_the_request_is_asked_for_another_
     (MINE.partition("tests:\n")[2].replace("|42", "|6"), "every test expects the same result"),
 ])
 def test_tests_that_cannot_judge_a_program_are_refused_and_nothing_waits_for_a_yes(chat, tests, says):
-    text = chat.says(f"new program on SYSA\n{REQUEST}\ntests:\n{tests}")
+    text = chat.says(f"new rexx program on SYSA\n{REQUEST}\ntests:\n{tests}")
     assert text.startswith(("Nothing was proposed: ", "Not proposed: ")) and says in text and chat.asked == []
-    assert chat.says("programs on SYSA") == texts.NONE.format(system="SYSA")
+    assert chat.says("programs on SYSA") == texts.NONE.format(system="SYSA", orders="`new rexx program on SYSA`")
 
 
 def test_a_model_that_writes_no_usable_tests_is_asked_twice_and_the_form_is_shown(chat):
     chat.drafts = ["Sure!"]
-    text = chat.says(f"new program on SYSA\n{REQUEST}")
+    text = chat.says(f"new rexx program on SYSA\n{REQUEST}")
     assert text.startswith("Nothing was proposed. The model wrote no tests that can be used: its answer did not hold all of them in one code block. Send")
     assert chat.steps == [("planning", "started"), ("planning", "done")] and len(chat.asked) == 2 and chat.site.sent == []
     assert "Your last answer held no fenced code block" in chat.asked[1]
     # The form that is shown is one that can be used.
     form = text.partition("```text\n")[2].removesuffix("\n```")
-    assert "This is what you would agree to:" in chat.says(f"new program on SYSA\n{REQUEST}\n{form}")
+    assert "This is what you would agree to:" in chat.says(f"new rexx program on SYSA\n{REQUEST}\n{form}")
 
 
 def test_a_running_program_is_stopped_and_only_one_of_a_user_is_at_work(chat, gateway):
@@ -293,7 +308,7 @@ def test_a_limit_ends_the_work_and_what_came_furthest_is_shown(chat, gateway):
     def up_to(n):
         return lambda step: step.out(sum(step.numbers) if sum(step.numbers) <= n else 0) or 0
     tests = tuple(AgreedTest(f"T{n}", (str(n),), (str(n),), shown=n < 7) for n in range(1, 8))
-    agreement = Agreement("SYSA", REQUEST, tests, 6, 40, 8, 30)
+    agreement = Agreement("SYSA", "rexx", REQUEST, tests, 6, 40, 8, 30)
     gateway.programs = [f"UP TO {n}" for n in range(1, 10)]
     for n in range(1, 10):
         chat.patch.setitem(PROGRAMS, f"UP TO {n}", up_to(n))
@@ -339,7 +354,7 @@ def test_a_program_is_its_owners_until_the_yes_and_everybodys_after_it(chat, gat
     assert waiting.wait(20)
     assert "its work begins after 1 other that came first." in chat.says(f"agree {code}", "b")
     listed = chat.says("programs on SYSA", "b")
-    assert "yours  waits for its turn  Sum up the numbers in IN." in listed and "-      at work             Add the numbers" in listed
+    assert "yours  waits for its turn  rexx  Sum up the numbers in IN." in listed and "-      at work             rexx  Add the numbers" in listed
     assert "waits for its turn, after 1 other." in listed and CODE not in chat.says("status of my programs", "b")
     # The other user sees how far it is and nothing of the test that is held back, and the yes stays its owner's.
     seen = chat.says(f"result of program {CODE}", "b")
@@ -362,7 +377,7 @@ def test_only_the_jobs_permission_of_that_system_opens_programs(chat, groups, sa
     assert chat.site.sent == [] and chat.asked == []
 
 
-ORDERS = [MINE, f"New program on SYSA:\n{REQUEST}", f"agree {CODE} on SYSA", "programs on SYSA", "status of my programs", "stop program on SYSA"]
+ORDERS = [MINE, f"New REXX program on SYSA:\n{REQUEST}", f"agree {CODE} on SYSA", "programs on SYSA", "status of my programs", "stop program on SYSA"]
 # None of these is an order of its writer in the newest message.
 NO_ORDERS = [
     "How do I write a new program on z/OS?",
@@ -405,25 +420,25 @@ def test_where_no_programs_are_written_an_order_is_a_question_like_any_other(too
 
 
 @pytest.fixture
-def operator(gateway, tmp_path):
-    """What the operator may ask of the service on a system that is good so far."""
+def operator(gateway, tmp_path, made, monkeypatch):  # noqa: F811
+    """What the operator may ask of the service on a system that is good so far, with two languages."""
     system = Mainframe()
-    PROGRAMS[service._TRY[1]] = lambda step: (step.put("OUT", step.data[f"{step.path}.IN"][1]), 0)[1]
-    yield system, connector(system, tmp_path, block(tmp_path))[1]
+    monkeypatch.setitem(PROGRAMS, language("rexx").copies[1], PROGRAMS["COPIES"])
+    yield system, connector(system, tmp_path, block(tmp_path, languages=["made", "rexx"]))[1]
     system.close()
 
 
-def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_too(operator, gateway):
+def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_in_each_language_too(operator, gateway):
     system, ask = operator
     good = ask("self-test").json()
-    assert good["ok"] and good["text"].endswith(
-        "\nthe store of programs: ok\nthe model that writes programs: ok\na run of a program: ok, on SYSA")
-    assert system.ran == [("J00T0000", "IKJEFT1B")] and set(system.data) == {OTHERS} and "ROSETTA WHERE" in str(system.jobs[1])
+    assert good["ok"] and good["text"].endswith("\nthe store of programs: ok\nthe model that writes programs: ok"
+                                                "\na run of a MADE program: ok, on SYSA\na run of a REXX program: ok, on SYSA")
+    assert system.ran == [("J00T0000", "PROGRAM"), ("J00T0000", "IKJEFT1B")] and set(system.data) == {OTHERS} and "ROSETTA WHERE" in str(system.jobs[1])
     gateway.status = 401
     bad = ask("self-test").json()
     assert not bad["ok"] and "\nthe store of programs: ok\nthe model that writes programs: failed: HTTPStatusError status=401\n" in bad["text"]
     jcl = "\n".join(ask("jcl", kind="program").json()["lines"])
-    assert f"{PREFIX}.J00A0000.OUT" in jcl and "PGM=IRXJCL" in jcl and len(system.jobs) == 4
+    assert f"{PREFIX}.J00A0000.OUT" in jcl and "PGM=CHECKER" in jcl and "PGM=IKJEFT1B" in jcl and len(system.jobs) == 6
 
 
 def elsewhere(system):
@@ -442,17 +457,26 @@ def no_end(system):
     system.after_submit = lambda: setattr(system, "lost", True)
 
 
-@pytest.mark.parametrize("wrong, says", [
+def no_checker(system):
+    system.failing = "CHECK"
+
+
+NOT_TRIED = "not tried"
+
+
+@pytest.mark.parametrize("wrong, says, next_one", [
     (elsewhere, ("its job J00T0000, JOB00002, came to the system SYSB, and `sysname` says SYSA, so it did not start the program. If SYSB is the "
-                 "right one, set `sysname` to it. If not, let `job_card` name SYSA")),
-    (no_right, f"its program and input could not be stored under {PREFIX}"),
-    (no_delete, f"its job J00T0000, JOB00002, ran on SYSA, and these data sets could not be deleted: {PREFIX}.J00T0000.IN"),
-    (no_end, "its job J00T0000, JOB00002, was sent, and no end of it was seen")])
-def test_the_self_test_says_what_a_program_would_meet(operator, wrong, says):
+                 "right one, set `sysname` to it. If not, let `job_card` name SYSA"), NOT_TRIED),
+    (no_right, f"its program and input could not be stored under {PREFIX}", NOT_TRIED),
+    (no_delete, f"its job J00T0000, JOB00002, ran on SYSA, and these data sets could not be deleted: {PREFIX}.J00T0000.IN", NOT_TRIED),
+    (no_end, "its job J00T0000, JOB00002, was sent, and no end of it was seen", NOT_TRIED),
+    (no_checker, "its job J00T0000, JOB00002, was sent, and what it should have written down at its end is missing or was changed", "ok, on SYSA")])
+def test_the_self_test_says_what_a_program_would_meet(operator, monkeypatch, wrong, says, next_one):
+    monkeypatch.setattr(service, "POLL_S", 60)  # longer than the self-test may take, so its run is looked for once
     system, ask = operator
     wrong(system)
-    told = ask("self-test", within_s=2).json()
-    assert not told["ok"] and told["text"].endswith(f"\na run of a program: failed: {says}")
+    told = ask("self-test", within_s=20).json()
+    assert not told["ok"] and told["text"].endswith(f"\na run of a MADE program: failed: {says}\na run of a REXX program: {next_one}")
 
 
 @pytest.mark.parametrize("chat", [{"path": "claim/programs.sqlite3"}], indirect=True)

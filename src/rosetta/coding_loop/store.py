@@ -28,7 +28,7 @@ from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _BUSY_TIMEOUT_MS = 5000
 _DAY_S = 86400.0
 # After this time what is still there of a run is an operator's to look at, and only the daily cleaning looks for a job that starts late.
@@ -133,7 +133,7 @@ CREATE TABLE IF NOT EXISTS version (
     n INTEGER NOT NULL,
     call INTEGER NOT NULL,
     program TEXT NOT NULL,
-    runner TEXT NOT NULL,
+    start TEXT NOT NULL,
     finding TEXT,
     score INTEGER,
     PRIMARY KEY (task, n),
@@ -178,7 +178,7 @@ CREATE TRIGGER IF NOT EXISTS call_fixed BEFORE UPDATE ON call
     BEGIN SELECT RAISE(ABORT, 'a model call cannot change'); END;
 CREATE TRIGGER IF NOT EXISTS program_fixed BEFORE UPDATE ON version
     WHEN OLD.finding IS NOT NULL OR OLD.task <> NEW.task OR OLD.n <> NEW.n OR OLD.program <> NEW.program
-        OR OLD.runner <> NEW.runner
+        OR OLD.start <> NEW.start
     BEGIN SELECT RAISE(ABORT, 'a version cannot change'); END;
 CREATE TRIGGER IF NOT EXISTS run_fixed BEFORE UPDATE OF id, task, version, test, secret, sent, held, quiet, number, evidence ON run
     WHEN OLD.evidence IS NOT NULL OR OLD.id <> NEW.id OR OLD.task <> NEW.task OR OLD.version <> NEW.version
@@ -192,7 +192,7 @@ CREATE TRIGGER IF NOT EXISTS run_fixed BEFORE UPDATE OF id, task, version, test,
 class Version:
     n: int
     program: str
-    runner: str
+    start: str  # how it is started, for its language to read
     finding: str | None  # None: not judged yet; empty: passes
     score: int | None
 
@@ -232,6 +232,7 @@ class Listed:
     state: str
     started: float | None
     end: End | None
+    language: str
     request: str
 
 
@@ -392,7 +393,8 @@ class TaskStore:
                                     " WHERE owner = ?1 OR (NOT ?2 AND state <> 'proposed')"
                                     " ORDER BY coalesce(agreed, created) DESC, rowid DESC LIMIT ?3", (owner, mine, most)).fetchall()
         return tuple(Listed(row["checksum"][:CODE_CHARS], row["owner"] == owner, row["created"], row["state"], row["started"],
-                            End(row["result"]) if row["result"] else None, Agreement.from_text(row["agreement"]).request) for row in rows)
+                            End(row["result"]) if row["result"] else None, agreed.language, agreed.request)
+                     for row in rows for agreed in [Agreement.from_text(row["agreement"])])
 
     def delete(self, owner: str, code: str) -> Delete:
         """Delete the task that the user means, with all that belongs to it."""
@@ -479,7 +481,7 @@ class TaskStore:
             checksum=row["checksum"], state=row["state"], created=row["created"], started=row["started"], ended=row["ended"],
             stop=bool(row["stop"]), end=End(row["result"]) if row["result"] else None, why=Why(row["why"]) if row["why"] else None,
             calls=len(calls), fault=faults[-1] if faults else None, faults=len(faults),
-            versions=tuple(Version(v["n"], v["program"], v["runner"], v["finding"], v["score"]) for v in versions),
+            versions=tuple(Version(v["n"], v["program"], v["start"], v["finding"], v["score"]) for v in versions),
             runs=tuple(map(_run, runs)), left=left)
 
 
@@ -528,9 +530,9 @@ class Work:
     def call_failed(self, task_id: str, call: int, fault: str) -> None:
         self._write("UPDATE call SET fault = ? WHERE task = ? AND n = ?", fault, task_id, call)
 
-    def add_version(self, task_id: str, call: int, program: str, runner: str) -> None:
-        self._write("INSERT INTO version (task, n, call, program, runner)"
-                    " SELECT ?1, count(*) + 1, ?2, ?3, ?4 FROM version WHERE task = ?1", task_id, call, program, runner)
+    def add_version(self, task_id: str, call: int, program: str, start: str) -> None:
+        self._write("INSERT INTO version (task, n, call, program, start)"
+                    " SELECT ?1, count(*) + 1, ?2, ?3, ?4 FROM version WHERE task = ?1", task_id, call, program, start)
 
     def judge(self, task_id: str, version: int, finding: str, score: int) -> None:
         self._write("UPDATE version SET finding = ?, score = ? WHERE task = ? AND n = ?", finding, score, task_id, version)

@@ -127,11 +127,11 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
                 with ThreadPoolExecutor(1) as beside:  # a model can think for a while
                     checked = beside.submit(programs.check, within_s) if programs is not None else None
                     test = service.self_test(within_s=within_s)
-                    more, good = [], test.failed is None
-                    if programs is not None:  # its run comes after the job, because a second session may not be free
-                        left = until - time.monotonic()
-                        line, ran = programs.try_run(left) if good and left > 1 else ("a run of a program: not tried", False)
-                        more, good = [line], good and ran
+                    more: list[str] = []
+                    good = test.failed is None
+                    if programs is not None:  # its runs come after the job, because a second session may not be free
+                        more, ran = programs.try_runs(until - time.monotonic() if good else 0)
+                        good = good and ran
                 if checked is not None:
                     lines, fine = checked.result()
                     more, good = lines + more, good and fine

@@ -49,7 +49,8 @@ _WHY: dict[Why, str] = {
     Why.ELSEWHERE: "Stopped: the job {run} came to the system {other} and not to {system}, the one that you agreed to, so it did not "
                    "start the program. Ask the operators of this service to send its jobs to {system} only.",
     Why.NOT_STARTED: "Stopped: the job {run} ended, and there is no sign that the program started. The job's own log may say why.",
-    Why.OTHER_AGREEMENT: "Stopped: what is stored of this task is not what was agreed to for this system. Start it again.",
+    Why.OTHER_AGREEMENT: "Stopped: this service no longer runs what was agreed to. It is for another system, its language is not set for this "
+                         "one any more, or what is stored of it was changed. Propose it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
 _UNKNOWN: dict[Unknown | None, str] = {
@@ -57,6 +58,7 @@ _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NOT_REACHED: "there was then no working connection to look for its end",
     Unknown.RECORDS: "what it should have written down at its end is missing or was changed",
     Unknown.NO_OUTPUT: "its output is not visible to this service",
+    Unknown.NO_CODES: "its log shows no return code of a step",
     Unknown.NO_NUMBER: "the system did not confirm it",
     Unknown.LOGON: "the system then took no logon of this service any more",
 }
@@ -123,7 +125,7 @@ FOUND = "What was found of version {n}:"
 PROGRAM = "Version {n} of the program:"
 RUNS = "What was read of its runs:"
 AGREED = "What was agreed:"
-_PROPOSE = " To propose one, write `new program on {system}` and under it what the program is to do."
+_PROPOSE = " To propose one, write {orders} and under it what the program is to do."
 NONE = "There is no program on {system}." + _PROPOSE
 NONE_OF_YOURS = "You have no program on {system}. `programs on {system}` lists those of everybody." + _PROPOSE
 NOT_FOUND = ("There is no program with the code {code} on {system}. A program is kept for {days} days, and only its owner sees one that is "
@@ -170,14 +172,14 @@ def told_yes(yes: Yes, system: str, code: str, limits: Limits, *, before: int = 
 
 
 def told_list(listed: Sequence[Listed]) -> list[str]:
-    """One line for each program: its code, when it was proposed (UTC), whether it is the asking user's, how far it is, and how its
-    request begins."""
+    """One line for each program: its code, when it was proposed (UTC), whether it is the asking user's, how far it is, its language, and
+    how its request begins."""
     lines = []
     for one in listed:
         working = "waits for its turn" if one.started is None else "at work"
         state = {"proposed": "waits for your yes", "working": working}.get(one.state) or _ENDS[one.end]
         said = " ".join(one.request.split())
-        lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {'yours' if one.mine else '-':<5}  {state:<18}  "
+        lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {'yours' if one.mine else '-':<5}  {state:<18}  {one.language}  "
                      + (said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."))
     return lines
 
@@ -219,7 +221,8 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str]) -> str
         return (f"its job {_named(run)} came to the system {seen.system}, and `sysname` says {sysname}, so it did not start the program. If "
                 f"{seen.system} is the right one, set `sysname` to it. If not, let `job_card` name {sysname}")
     if seen.ran is Ran.NOT_KNOWN:
-        return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}"
+        needed = ". Let `job_card` say MSGLEVEL=(1,1)" if seen.unknown is Unknown.NO_CODES else ""
+        return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}{needed}"
     if left:
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
     return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
@@ -257,6 +260,8 @@ def evidence(task: Task, version: Version) -> list[str]:
             told = "not run"
         elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.ELSEWHERE, Ran.NOT_STARTED):
             told = "no result"
+        elif seen.ran is Ran.REFUSED:
+            told = "refused by the system"
         elif seen.ran is Ran.ABNORMAL:
             told = f"ended abnormally{f', code {seen.code}' if seen.code else ''}"
         else:

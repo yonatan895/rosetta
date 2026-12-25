@@ -93,8 +93,8 @@ _JOBS_TEXT = {"prefix": "", "volume": "", "job_prefix": "", "job_card": "", "cod
 _JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
 _JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
-# The fields of the programs block in it (ADR-0028) besides enabled and gateway_ip; `prefix` is that of the jobs with one qualifier more
-# where none is set.
+# The fields of the programs block in it (ADR-0028) besides enabled and the two lists; `prefix` is that of the jobs with one qualifier
+# more where none is set.
 _PROGRAMS: dict[str, tuple[Mapping[str, object], str | int]] = {
     "key_secret": (_TEXT, ""), "sysname": (_TEXT, ""), "prefix": (_TEXT, ""),
     "tasks_a_day": ({"type": "integer", "minimum": 1, "maximum": job_form.TASKS_A_DAY_MAX}, 10),
@@ -141,13 +141,15 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
     """A programs block (docs/deploy.md#zos-programs), judged by the rules of the service that runs them, also while it is off."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
-    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()} | {"gateway_ip": []}
+    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()} | {"languages": [], "gateway_ip": []}
     lines = {}
     for key, value in models_file.fields(node, where):
         name, place = key.text, f"{where}.{key.text}"
         lines[name] = value.line
         if name == "enabled":
             held[name] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
+        elif name == "languages":
+            held[name] = [models_file.leaf(one, _TEXT, f"each entry of {place}") for one in _entries(value, place, _JOBS_LIBRARIES_MAX)]
         elif name == "gateway_ip":
             held[name] = [_address(one, place) for one in (_entries(value, place, _GATEWAY_IPS_MAX) if value.kind == "list" else [value])]
         elif name in _PROGRAMS:
@@ -156,12 +158,13 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
             held[name] = int(text) if isinstance(default, int) else text
         else:
             raise models_file.Refused(key.line, f"a field that {where} does not take (docs/deploy.md#zos-programs lists them)")
-    for needed in ("enabled", "key_secret", "sysname"):
+    for needed in ("enabled", "languages", "key_secret", "sysname"):
         if needed not in lines:
             raise models_file.Refused(node.line, f"{where} must set {needed}")
     held["prefix"] = held["prefix"] or jobs["prefix"] + _RUNS
     try:
-        job_form.check_programs(**{name: held[name] for name in ("prefix", "sysname", "tasks_a_day", "keep_days")})
+        job_form.check_programs(results=jobs["results"], **{
+            name: held[name] for name in ("prefix", "sysname", "languages", "tasks_a_day", "keep_days")})
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
     return held
@@ -415,7 +418,7 @@ def describe(values: Mapping[str, str]) -> list[str]:
             if programs := jobs.get("programs"):
                 on = jobs["enabled"] and programs["enabled"]
                 lines.append("    programs that a model writes: " + (
-                    f"ON for the same groups, who see, stop and delete each other's; at most {programs['tasks_a_day']} a day for each user, "
+                    f"ON in {', '.join(programs['languages'])} for the same groups, who see, stop and delete each other's; at most {programs['tasks_a_day']} a day for each user, "
                     f"kept {programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
                     f"{programs['key_secret']}" if on else "off (enabled: false)"))
                 if on and not jobstatement.JobStatement.parse(jobs["job_card"]).names_system:

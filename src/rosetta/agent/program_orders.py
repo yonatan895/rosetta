@@ -9,8 +9,8 @@ sent twice and does nothing twice.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from rosetta.agent import job_orders
@@ -18,13 +18,16 @@ from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.agent.prompt_frames import neutralize_observation_lines
 from rosetta.coding_loop import proposal
 from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable, check_request
+from rosetta.coding_loop.answer import NoProgram, block_of
+from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.prompt import Prompt, for_tests
-from rosetta.coding_loop.rexx import NoProgram, block_of
 from rosetta.ports import ChatMessage
+from rosetta.zos_jobs.form import LANGUAGES
 from rosetta.zos_names import ZOS_SYSTEM
 
 Action = Literal["program-propose", "program-agree", "program-mine", "program-list", "program-result", "program-stop", "program-delete"]
+type Systems = Mapping[str, Sequence[str]]  # on which a user may have programs written, and in which languages there
 
 # How often a model may write the tests of one proposal, and what each time may cost besides its thinking.
 DRAFTS_MAX: Final = 2
@@ -46,9 +49,9 @@ _FORMS: Final[Mapping[Action, str]] = {
 _ORDERS: Final = tuple((action, re.compile(form)) for action, form in _FORMS.items())
 # How each is written out in an answer.
 _WORDS: Final[Mapping[Action, str]] = {
-    "program-propose": "new program", "program-agree": "agree", "program-mine": "status of my programs", "program-list": "programs",
+    "program-agree": "agree", "program-mine": "status of my programs", "program-list": "programs",
     "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
-_NEW: Final = re.compile(rf"[\s#*_`\"']*new program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
+_NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
 _YES: Final = re.compile(r"(?:YES|I AGREE|AGREED?|OK|OKAY|GO(?: AHEAD)?|START(?: IT)?|DO IT)")
 _OFFERED: Final = re.compile(rf"write: `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
@@ -56,6 +59,10 @@ _OFFERED: Final = re.compile(rf"write: `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_
 # proposed 2026-12-24, as every text below
 WHICH: Final = "On which system? Nothing was done. Write it again and name one, for example: `{example}`. You may use: {systems}."
 NOT_THERE: Final = "{system} is not a system on which you may have programs written. You may on: {systems}. Nothing was done."
+WHICH_LANGUAGE: Final = (
+    "In which language? Nothing was done. On {system} programs can be written in: {languages}. Write it again and name one, for example: "
+    "`{example}`."
+)
 NOT_OPEN: Final = (
     "Having programs written for a z/OS test system is not open to you. Nothing was done. The operators of this service give the "
     "permission to groups of users."
@@ -66,7 +73,7 @@ NOT_ALONE: Final = (
 )
 SAY_THE_CODE: Final = "Nothing was started. To agree, write the whole line, because its code says to what: `{line}`"
 NO_REQUEST: Final = (
-    "Nothing was proposed. Write under the line `new program on {system}` what the program is to do: what it reads from DD IN, what it "
+    "Nothing was proposed. Write under the line `{line}` what the program is to do: what it reads from DD IN, what it "
     "writes to DD OUT, and what it does with input that is empty or wrong. If you know the tests already, add them in this form. "
     "Otherwise a model proposes some."
 )
@@ -90,10 +97,13 @@ class Order:
     action: Action
     system: str = ""
     code: str = ""
-    text: str = ""  # of a proposal
+    language: str = ""  # of a proposal, as is the text
+    text: str = ""
 
     def written(self, system: str) -> str:
         """The whole line, as its user has to write it."""
+        if self.action == "program-propose":
+            return proposal.order(self.language, system)
         return " ".join(filter(None, (_WORDS[self.action], self.code, f"on {system}" if system else "")))
 
 
@@ -103,33 +113,36 @@ class Draft:
 
     system: str
     owner: str
+    language: str
     request: str
 
     def prompt(self, last: str = "", fault: Exception | None = None) -> Prompt:
-        return for_tests(self.request, last, str(fault or ""))
+        return for_tests(language(self.language), self.request, last, str(fault or ""))
 
     def with_tests(self, answer: str) -> job_orders.Call:
         """The proposal with the tests of the model's answer. One of `NOT_USABLE` says what is wrong with them."""
-        agreement = Agreement.propose(self.system, self.request, proposal.read_tests(block_of(answer, "all tests")), Limits())
-        return job_orders.Call(
-            self.system, {"action": "program-propose", "owner": self.owner, "text": "\n".join(proposal.write(agreement)[1:])}, DRAFTED)
+        agreement = Agreement.propose(self.system, self.language, self.request, proposal.read_tests(block_of(answer, "all tests")), Limits())
+        return job_orders.Call(self.system, {
+            "action": "program-propose", "owner": self.owner, "language": self.language, "text": "\n".join(proposal.write(agreement)[1:])}, DRAFTED)
 
 
-def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], owner: str) -> job_orders.Call | Draft | str | None:
+def order(message: str, before: Sequence[ChatMessage], systems: Systems, owner: str) -> job_orders.Call | Draft | str | None:
     """What the newest message orders for the user with the tag `owner`, who may have programs written on `systems`; what to answer
     where it lacks something; None when it is a question like any other."""
     found = read(message, before, systems)
     return prepare(found, systems, owner) if isinstance(found, Order) else found
 
 
-def read(message: str, before: Sequence[ChatMessage], systems: Collection[str]) -> Order | str | None:
+def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order | str | None:
     """The order of the newest message; what to write in its place where it almost is one; None for every other message."""
     lines = message.replace("\r\n", "\n").split("\n")
     first = next((at for at, line in enumerate(lines) if job_orders.said([line]) and not line.lstrip().startswith(("```", "~~~"))), 0)
     if found := _NEW.fullmatch("".join(job_orders.said([lines[first]]))):
-        system, rest = (found["system"] or "").upper(), found["rest"].strip(_AROUND)
-        if not rest or system in systems or system and found["rest"].startswith(":"):  # more than that begins another sentence
-            return Order("program-propose", system, text="\n".join([rest, *lines[first + 1:]]))
+        named, system, rest = (found["language"] or "").lower(), (found["system"] or "").upper(), found["rest"].strip(_AROUND)
+        alone = not rest or system in systems or system and found["rest"].startswith(":")  # more than that begins another sentence
+        # A word that is no language can belong to one too, as in "new batch program".
+        if alone and (named in ("", *LANGUAGES) or system in systems and not rest):
+            return Order("program-propose", system, language=named, text="\n".join([rest, *lines[first + 1:]]))
     blocks = job_orders.code_blocks(message)
     if blocks is None or blocks[0]:
         return None
@@ -154,29 +167,32 @@ def _read_line(line: str) -> Order | None:
     return None
 
 
-def prepare(found: Order, systems: Sequence[str], owner: str) -> job_orders.Call | Draft | str | None:
+def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Draft | str | None:
     """None for the short words of an order from one who may give none: they can mean something else."""
     if found.action == "program-list" and found.system not in systems:
         return None  # a person may also ask so for the programs of a library
     if not systems:
         return NOT_OPEN if found.system or found.code else None
-    system = found.system or (systems[0] if len(systems) == 1 else "")
+    first = next(iter(systems))
+    system = found.system or (first if len(systems) == 1 else "")
     if not system:
-        return WHICH.format(example=found.written(systems[0]), systems=", ".join(systems))
+        return WHICH.format(example=replace(found, language=found.language or systems[first][0]).written(first), systems=", ".join(systems))
     if system not in systems:
         return NOT_THERE.format(system=system, systems=", ".join(systems))
     if found.action != "program-propose":
         return job_orders.Call(system, {"action": found.action, "owner": owner} | ({"id": found.code} if found.code else {}))
+    if found.language not in (spoken := systems[system]):
+        return WHICH_LANGUAGE.format(system=system, languages=", ".join(spoken), example=replace(found, language=spoken[0]).written(system))
     try:
         request, tests = proposal.read(found.text)
         if not request:
-            return "\n\n".join([NO_REQUEST.format(system=system), _FORM])
+            return "\n\n".join([NO_REQUEST.format(line=found.written(system)), _FORM])
         check_request(request)
     except NotUsable as fault:
         return NOT_PROPOSED.format(fault=fault)
     if tests is None:
-        return Draft(system, owner, request)
-    return job_orders.Call(system, {"action": "program-propose", "owner": owner, "text": found.text})
+        return Draft(system, owner, found.language, request)
+    return job_orders.Call(system, {"action": "program-propose", "owner": owner, "language": found.language, "text": found.text})
 
 
 def no_tests(fault: Exception | None) -> str:
@@ -196,5 +212,5 @@ def answer(call: job_orders.Call, reply: Mapping[str, Any]) -> str:
         parts.append(call.ordered)
     for kind, lines in given:
         shown = [neutralize_observation_lines(line) for line in lines]
-        parts.append("\n\n".join(shown) if kind == "say" else job_orders.fenced(shown, "rexx" if kind == "rexx" else "text"))
+        parts.append("\n\n".join(shown) if kind == "say" else job_orders.fenced(shown, "text" if kind in ("form", "data") else kind))
     return "\n\n".join(parts)

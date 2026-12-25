@@ -20,7 +20,6 @@ from rosetta.coding_loop.agreement import (
     NotUsable,
 )
 
-ORDER = "new program on"
 _TESTS = "tests:"
 _TESTS_RE = re.compile(TESTS_BEGIN, re.IGNORECASE)
 # Two usable tests, for a person and for a model that writes some.
@@ -37,8 +36,13 @@ _NOT_COMPARED_RE = re.compile(r"not compared *: *columns? (?P<first>[0-9]{1,4})(
 _FENCE_RE = re.compile(r" *(?:`{3,}|~{3,}) *\w* *")
 
 
+def order(language: str, system: str) -> str:
+    """The line that a proposal begins with."""
+    return f"new {language} program on {system}"
+
+
 def write(agreement: Agreement) -> list[str]:
-    lines = [f"{ORDER} {agreement.system}", *agreement.request.split("\n"), _TESTS]
+    lines = [order(agreement.language, agreement.system), *agreement.request.split("\n"), _TESTS]
     for test in agreement.tests:
         lines.append(f"test {test.name}" + ("" if test.shown else ", held back"))
         if test.argument:

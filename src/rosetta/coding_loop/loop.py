@@ -15,10 +15,11 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+from rosetta.coding_loop.answer import NoProgram, block_of, records
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
+from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
-from rosetta.coding_loop.rexx import NoProgram, block_of, form_fault, records, runner_of
-from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession
+from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
 from rosetta.coding_loop.standing import standing
 from rosetta.coding_loop.store import LOST_S, Damaged, End, Run, Task, Version, Why, Work
 from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
@@ -142,10 +143,10 @@ class Loop:
             return self._work.end(task.id, End.STOPPED, _NOT_RUN[evidence.ran])
         if task.started is None:
             return self._work.start(task.id)
-        if task.agreement.system != self._runs.system.name:
+        if task.agreement.system != self._runs.system.name or task.agreement.language not in self._runs.languages:
             return self._work.end(task.id, End.STOPPED, Why.OTHER_AGREEMENT)
         if last and found and found.place is not None:
-            if (fault := form_fault(last.program.split("\n"))) is not None:
+            if (fault := language(task.agreement.language).fault(last.program.split("\n"))) is not None:
                 return self._work.judge(task.id, last.n, fault, 0)
             return self._run(task, last, found.place, found.run)
         if (over := _over(task)) is not None:
@@ -169,7 +170,7 @@ class Loop:
         text = "\n".join(program)
         if any(version.program == text for version in task.versions):
             return self._work.end(task.id, End.STOPPED, Why.SAME_PROGRAM)
-        return self._work.add_version(task.id, call, text, runner_of(program))
+        return self._work.add_version(task.id, call, text, language(task.agreement.language).start(program))
 
     # A run
 
@@ -181,7 +182,7 @@ class Loop:
         test = task.agreement.tests[place]
         if run is None:
             return self._work.add_run(task.id, version.n, place, held=None if test.shown else test.content)
-        program = version.program.split("\n")
+        trial = _trial(task, version, place)
         try:
             with self._runs.session(self._left(task)) as at:
                 # Only what this task's own runs left is touched here: what others left costs it no time and cannot fail it. This program
@@ -192,11 +193,11 @@ class Loop:
                         self._clean(at, left)
                 at.clear(run)  # what an attempt before this one wrote; nothing is stored of it, because it is written again now
                 quiet = self._work.held_input_left(task, run.id)
-                at.write(run, program, test.input)
+                at.write(run, trial)
                 if not self._work.send(task.id, run.id, quiet=quiet):
                     return None  # the user's stop was first
                 try:
-                    number = at.submit(run, version.runner, test.argument)
+                    number = at.submit(run, trial)
                 except NotSent:
                     return self._work.evidence(run.id, Evidence(Ran.NOT_SENT))
                 if number is not None:
@@ -217,15 +218,14 @@ class Loop:
     def _await(self, task: Task, run: Run) -> None:
         """Look for the end of a run that was sent, until the task's time is over or the user says stop. The last look is always after
         that, also when the worker comes back much later: what the job left may be there."""
-        program = task.version(run.version).program.split("\n")
-        test = task.agreement.tests[run.test]
+        trial = _trial(task, task.version(run.version), run.test)
         evidence: Evidence | None = None
         tries = 0
         while evidence is None:
             over = self._over(task)
             try:
                 with self._runs.session(max(self._left(task), _LOOK_S)) as at:
-                    evidence = self._look(task, at, run, program, test.input)
+                    evidence = self._look(task, at, run, trial)
             except NotReady:
                 evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.LOGON)
             except LINK_ERRORS as exc:
@@ -246,11 +246,11 @@ class Loop:
             return Unknown.STOPPED
         return Unknown.NO_END if self._left(task) <= 0 else None
 
-    def _look(self, task: Task, at: RunSession, run: Run, program: list[str], test_input: tuple[str, ...]) -> Evidence:
+    def _look(self, task: Task, at: RunSession, run: Run, trial: Trial) -> Evidence:
         """Look again and again in one session."""
         while True:
             over = self._over(task)  # before the look, so that one look follows it
-            if (evidence := at.look(run, program, test_input)) is not None:
+            if (evidence := at.look(run, trial)) is not None:
                 return evidence
             if over is not None:
                 return Evidence(Ran.NOT_KNOWN, unknown=over)
@@ -264,6 +264,11 @@ class Loop:
                 self._clean(at, run)
         except (NotReady, *LINK_ERRORS) as exc:
             log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
+
+
+def _trial(task: Task, version: Version, place: int) -> Trial:
+    test = task.agreement.tests[place]
+    return Trial(language(task.agreement.language), tuple(version.program.split("\n")), version.start, test.input, test.argument)
 
 
 def what_failed(exc: BaseException) -> str:

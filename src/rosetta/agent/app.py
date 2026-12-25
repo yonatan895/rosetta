@@ -4724,9 +4724,9 @@ def _job_order(
         return None
     order: job_orders.Call | program_orders.Draft | str | None = None
     allowed, refusal = permitted, program_orders.NOT_OPEN
-    if systems.programs:
-        allowed = tuple(one for one in permitted if one in systems.programs)
-        order = program_orders.order(newest.content, before, allowed, tag or "")
+    if programs := systems.programs:
+        allowed = tuple(one for one in permitted if one in programs)
+        order = program_orders.order(newest.content, before, {one: programs[one] for one in allowed}, tag or "")
     if order is None:
         allowed, refusal = permitted, job_orders.NOT_OPEN
         found = job_orders.read(newest.content, permitted)

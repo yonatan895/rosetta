@@ -159,8 +159,8 @@
 {{- $entry := dict "id" .id "systems" .systems "groups" .groups "hints" (.hints | default list) "url" (printf "http://rag-mcp-ftp-%s:8081" .id) }}
 {{- with .jobs }}
 {{- $jobs := dict "system" .system "groups" .groups }}
-{{- if .programs }}
-{{- $_ := set $jobs "programs" true }}
+{{- with .programs }}
+{{- $_ := set $jobs "programs" .languages }}
 {{- end }}
 {{- $_ := set $entry "jobs" $jobs }}
 {{- end }}

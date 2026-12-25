@@ -127,7 +127,7 @@ class Site:
         self.bridge, _ = connector(self.system, tmp_path, block)
         self.config = {"default": "SYSA", "connectors": [
             {"id": name[-1].lower(), "url": f"http://{name.lower()}", "systems": [name], "groups": ["readers"], "hints": []}
-            | ({"jobs": {"system": name, "groups": [group]} | ({"programs": True} if programs else {})} if name in runs else {})
+            | ({"jobs": {"system": name, "groups": [group]} | ({"programs": ["rexx"]} if programs else {})} if name in runs else {})
             for name, group in (("SYSA", "builders"), ("SYSB", "others"))]}
         for one in "AB":
             monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{one}", "t" * 32)
