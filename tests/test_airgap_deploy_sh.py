@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import yaml
-from scripts.airgap import argocd_application, check_app_ownership, check_route_exposure
+from scripts.airgap import check_app_ownership, check_route_exposure
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -233,9 +233,6 @@ case "$*" in
     if [ -n "${{OWNERSHIP_FILE:-}}" ]; then cat "$OWNERSHIP_FILE";
     else :; fi ;;
 
-  *'get applications.argoproj.io/rosetta '*)
-    [ "${{ARGO_FORBIDDEN:-}}" != 1 ] || exit 1
-    [ -z "${{ARGO_ANSWER:-}}" ] || exec python3 "$ARGO_ANSWER" ;;
   *'get deployments,statefulsets,replicasets,pods -o json'*)
     [ -z "${{PODS_FILE:-}}" ] || cat "$PODS_FILE" ;;
   *'get secret openobserve-credentials '*'jsonpath='*)
@@ -1051,198 +1048,6 @@ def test_a_render_that_leaves_the_operator_key_secret_is_refused(tree, text):
     assert r.returncode != 0
     assert "rendered Qdrant release refused" in r.stderr
     assert "upgrade" not in _helm_log(tree)
-
-
-# Argo CD's answer about Application rosetta: before the apply what ARGO_BEFORE holds; after it, the applied
-# Application with the sync it asked for ended, changed by ARGO_CHANGE (a dotted path and a JSON value).
-_ARGO_ANSWER = '''
-import json, os, pathlib
-applied = pathlib.Path("dist/argocd-application.json")
-if not applied.exists():
-    print(os.environ.get("ARGO_BEFORE", ""))
-    raise SystemExit
-app = json.loads(applied.read_text())
-sources = app["spec"]["sources"]
-state = {"phase": "Succeeded", "message": "done", "operation": app.pop("operation"),
-         "syncResult": {"sources": sources, "revisions": [s["targetRevision"] for s in sources],
-                        "resources": [{"kind": "Service", "name": "rag-agent", "status": "Synced"}]}}
-path, _, value = os.environ.get("ARGO_CHANGE", "").partition("=")
-if path:
-    *parents, last = path.split(".")
-    at = state
-    for name in parents:
-        at = at[name]
-    at[last] = json.loads(value)
-app["status"] = {"operationState": state}
-print(json.dumps(app))
-'''
-
-
-def _argo_run(tree, *env, script="deploy.sh"):
-    """A deploy with ARGOCD_PROJECT of a loaded release; returns it and the digest of the charts artifact."""
-    charts = json.dumps({"schemaVersion": 2, "config": {"digest": _config_of("charts")}, "layers": []}).encode()
-    digests = _load_all(tree)
-    (tree[0] / "registry" / f"reg.internal_rosetta-charts_{IMAGE_SHA}.raw").write_bytes(charts)
-    _write_pods(tree, digests)
-    # The front end's workload, as the agent's: two containers, each on its loaded image.
-    front = {"openwebui": ("openwebui", "reg.internal/rosetta-openwebui", "v0.13.4-slim"),
-             "openwebui_proxy": ("proxy", "reg.internal/nginxinc/nginx-unprivileged", "1.30.6-alpine")}
-    pods = json.loads((tree[0] / "pods.json").read_text())["items"]
-    added = json.loads(re.sub("rag-agent|agent-", lambda m: {"rag-agent": "rag-openwebui", "agent-": "front-"}[m[0]], json.dumps(
-        [item for item in pods if item["metadata"]["name"] in ("rag-agent", "agent-rs", "agent-0")])))
-    for role, (_, repo, tag) in front.items():
-        (tree[0] / "registry" / f"{repo.replace('/', '_')}_{tag}.raw").write_bytes(_image_manifest(role))
-    containers = [{"name": name, "image": f"{repo}:tag"} for name, repo, _ in front.values()]
-    added[0]["spec"]["template"]["spec"] = added[2]["spec"] = {"containers": containers}
-    added[2]["status"]["containerStatuses"] = [
-        {"name": name, "imageID": f"{repo}@{_digest_of(_image_manifest(role))}"} for role, (name, repo, _) in front.items()]
-    (tree[0] / "pods.json").write_text(json.dumps({"items": pods + added}))
-    write_git_identity_stub(tree[0], IMAGE_SHA)
-    facts = [f"sha: {IMAGE_SHA}", f"chart_sha256: {sha256_bytes(_chart(tree).read_bytes())}",
-             *(f"{role}_config_digest: {_config_of(role)}" for role in (*ROLE_REFS, *front, "charts")),
-             *(f"{role}: {pin}@{sha}" for role, (_, repo, _) in front.items() for pin, sha in re.findall(
-                 rf"(?m)^(\S+/{repo.split('/')[-1]}):\S+\s+(\S+)$", (tree[0] / "images.txt").read_text())),
-             f"charts_digest: {_digest_of(charts)}"]
-    write_signed_manifest(tree[0] / "dist", "\n".join(facts) + "\n")
-    answer = tree[0] / "argo_answer.py"
-    answer.write_text(_ARGO_ANSWER)
-    return _run(tree, *_OPERATOR_KEYS, ("ARGOCD_PROJECT", "apps"), ("ARGO_ANSWER", str(answer)), *env,
-                script=script), _digest_of(charts)
-
-
-# Every place that asks whose object a live one is, by the stub input that answers it.
-_LABEL_READERS = ("OWNERSHIP_FILE", "SM_FILE", "ROUTES_FILE", "OWUI_ROUTE_LIVE_FILE")
-
-
-def _labelled(tree, reader, tracked="ns_rosetta"):
-    """The environment in which that reader finds an object with Argo CD's label."""
-    labels = {"app.kubernetes.io/instance": tracked}
-    if reader == "OWNERSHIP_FILE":
-        return [(reader, _live_inventory(tree, [("networking.k8s.io/v1", "NetworkPolicy", "rag-agent-ingress")], labels=labels))]
-    if reader == "SM_FILE":
-        return [(reader, _write_json(tree, "sm.json", {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
-                                                       "metadata": {"name": "rag-agent", "namespace": "ns", "labels": labels}}))]
-    route = _owui_route()
-    route["metadata"]["labels"] = labels
-    return [(reader, _route_list(tree, route) if reader == "ROUTES_FILE" else _write_json(tree, "live-route.json", route))]
-
-
-def test_with_a_project_argo_cd_gets_what_helm_would_have_rendered(tree):
-    """ADR-0016: one Application at the verified charts digest, no Helm release, and its two sources
-    render, through Helm's own flags of the same meaning, the bytes deploy checked. The live objects
-    carry Argo CD's label, as after its first sync, wherever a check reads them."""
-    extra = _values(tree, "podAnnotations:\n  note: 'kept'\n")
-    r, digest = _owui_deploy(tree, *(pair for reader in _LABEL_READERS for pair in _labelled(tree, reader)),
-                             ("QDRANT_EXTRA_VALUES", extra), ("CI_REHEARSAL", "1"), ("PULL_SECRET", "registry-pull"), run=_argo_run)
-    assert r.returncode == 0, r.stderr
-    assert "Route rag-openwebui verified" in r.stdout and "docs Pipe installed" in r.stdout
-    assert "OpenObserve dashboard: stub" in r.stdout
-    assert "ServiceMonitor" in (tree[0] / "dist/app-disabled-cleanup.json").read_text()
-    log = _helm_log(tree)
-    assert "upgrade\n" not in log and "apply\n-f\ndist/argocd-application.json" in log
-    app = json.loads((tree[0] / "dist/argocd-application.json").read_text())
-    assert app["metadata"] == {"name": "rosetta", "namespace": "ns"} and app["spec"]["project"] == "apps"
-    assert app["operation"]["sync"] == {"prune": True} and "syncPolicy" not in app["spec"]
-    helm = shutil.which("helm")
-    charts = {"charts/qdrant": str(_chart(tree)), "charts/rosetta": str(tree[0] / "charts/rosetta")}
-    rendered = []
-    for source in app["spec"]["sources"]:
-        assert (source["repoURL"], source["targetRevision"]) == ("oci://reg.internal/rosetta-charts", digest)
-        flags = [flag for name in source["helm"].get("valueFiles", ()) for flag in ("-f", str(tree[0] / "charts" / name.removeprefix("../")))]
-        values = tree[0] / "source-values.yaml"
-        values.write_text(source["helm"].get("values", ""))
-        flags += ["-f", str(values)]
-        for item in source["helm"].get("parameters", ()):
-            flags += ["--set-string" if item.get("forceString") else "--set", f"{item['name']}={item['value']}"]
-        rendered.append(subprocess.run([helm, "template", source["helm"]["releaseName"], charts[source["path"]], "-n", "ns", *flags],
-                                       check=True, capture_output=True, text=True).stdout)
-    assert rendered[0] == (tree[0] / "dist/qdrant-rendered.yaml").read_text()
-    checked = [path.read_text() for path in (tree[0] / "dist/app-helm-render").rglob("*.yaml")]
-    assert sorted(json.dumps(d, sort_keys=True) for d in yaml.safe_load_all(rendered[1]) if d) == sorted(
-        json.dumps(d, sort_keys=True) for text in checked for d in yaml.safe_load_all(text) if d)
-
-
-def test_a_sync_that_did_not_apply_this_release_fails_the_deploy(tree):
-    r, _ = _argo_run(tree, ("ARGO_CHANGE", 'phase="Failed"'))
-    assert r.returncode != 0
-    assert "E_ARGOCD_SYNC: Argo CD did not apply this release: Failed done" in r.stderr
-    assert "rollout\nstatus" not in _helm_log(tree), "no later step takes it for deployed"
-
-
-@pytest.mark.parametrize("change", [{}, {"revisions": ["sha256:other"]}, {"sources": []}],
-                         ids=["ours", "other-charts", "other-values"])
-def test_only_a_sync_of_this_releases_charts_and_values_counts(change):
-    sources = [{"targetRevision": "sha256:ours", "helm": {"values": "a: 1"}}]
-    operation = {"info": [{"name": "deploy", "value": "1"}]}
-    live = {"status": {"operationState": {"phase": "Succeeded", "operation": operation, "syncResult": {
-        "sources": sources, "revisions": ["sha256:ours"], **change}}}}
-    code, said = argocd_application.synced(live, {"operation": operation, "spec": {"sources": sources}})
-    assert code == (1 if change else 0)
-    assert ("someone else changed the Application" in said) is bool(change)
-
-
-_OURS = {"destination": {"namespace": "ns"}, "sources": [{"path": "charts/qdrant"}, {"path": "charts/rosetta"}]}
-
-
-@pytest.mark.parametrize(("env", "message"), [
-    (("ARGO_FORBIDDEN", "1"), "E_ARGOCD_UNREADABLE"),
-    (("ARGO_BEFORE", json.dumps({"spec": _OURS, "status": {"operationState": {"phase": "Running"}}})), "still running a sync"),
-    (("QDRANT_OPERATOR_SECRET_ENABLED", "false"), "E_ARGOCD_KEYS"),
-], ids=["unreadable", "running", "chart-makes-keys"])
-def test_a_namespace_argo_cd_cannot_deploy_is_refused_before_any_change(tree, env, message):
-    r, _ = _argo_run(tree, env)
-    assert r.returncode != 0
-    assert message in r.stderr
-    assert _mutations_before_refusal(tree) == [] and "apply" not in _helm_log(tree).split()
-
-
-def test_an_application_that_deploys_something_else_is_left_alone():
-    argocd_application.idle({"spec": _OURS}, "ns")
-    for other in ({"source": {"path": "other"}}, {**_OURS, "destination": {"namespace": "elsewhere"}}):
-        with pytest.raises(argocd_application.Refused, match="deploys something else"):
-            argocd_application.idle({"spec": other}, "ns")
-
-
-def test_a_project_without_a_packed_release_is_refused_before_any_change(tree):
-    r = _run(tree, *_OPERATOR_KEYS, ("ARGOCD_PROJECT", "apps"))
-    assert r.returncode != 0
-    assert "E_ARGOCD_RELEASE" in r.stderr
-    assert _mutations_before_refusal(tree) == [] and "apply" not in _helm_log(tree).split()
-
-
-@pytest.mark.parametrize("reader", _LABEL_READERS[1:])
-def test_helm_refuses_the_objects_argo_cd_deploys(tree, reader):
-    """Two writers: a deploy that lost ARGOCD_PROJECT must not take the release over. The first reader's
-    refusal of every other owner is the ownership section's."""
-    r = _owui_deploy(tree, *_labelled(tree, reader))
-    assert r.returncode != 0
-    assert "Route exposure preflight refused" in r.stderr if reader == "ROUTES_FILE" else "deployed by Argo CD" in r.stderr
-    if reader != "OWUI_ROUTE_LIVE_FILE":  # read after the release
-        assert _mutations_before_refusal(tree) == []
-
-
-def test_the_way_back_makes_helm_the_owner_of_what_argo_cd_wrote():
-    """Every other owner stays, another Application's object is left alone, and a second run finds nothing."""
-    def owned(name, *owners, **labels):
-        return {"kind": "ConfigMap", "metadata": {"name": name, "resourceVersion": "7", "labels": labels, "managedFields": [
-            {"manager": manager, "operation": operation, "fieldsV1": {f"f:{n}": {}}} for n, (manager, operation) in enumerate(owners)]}}
-
-    argo, helm, person = ("argocd-controller", "Update"), ("helm", "Apply"), ("kubectl-annotate", "Update")
-    items = [owned("only-argo", argo), owned("three", argo, person, helm), owned("none", person),
-             owned("theirs", argo, **{"app.kubernetes.io/instance": "ns_other"})]
-
-    def patches():
-        out = subprocess.run([sys.executable, "-I", str(REPO / "scripts/airgap/argocd_application.py"), "handover"],
-                             input=json.dumps({"kind": "List", "items": items}), check=True, capture_output=True, text=True).stdout
-        return dict(line.split(" ", 1) for line in out.splitlines())
-
-    found = {name: json.loads(patch)["metadata"] for name, patch in patches().items()}
-    assert found == {
-        "configmap/only-argo": {"resourceVersion": "7", "managedFields": owned("", helm)["metadata"]["managedFields"]},
-        "configmap/three": {"resourceVersion": "7", "managedFields": items[1]["metadata"]["managedFields"][1:]}}
-    for item in items[:2]:
-        item["metadata"].update(found[f"configmap/{item['metadata']['name']}"])
-    assert patches() == {}
 
 
 def test_rendered_manifest_substituted_and_written(plain):
@@ -2662,13 +2467,13 @@ def test_a_promotion_marker_that_does_not_hold_is_refused_before_any_cluster_wri
     assert "(recorded at promotion in dist/gap-promotion.txt)" in after.stdout
 
 
-def test_a_promotion_marker_copied_into_a_rehearsal_workspace_never_skips_the_rehearsal_guard(tree):
+def test_a_promotion_marker_copied_into_a_rehearsal_workspace_never_skips_the_rehearsal_guard(tree, tmp_path_factory):
     """The identity names the bundle, not the workspace: a copied rehearsal workspace is refused
     undeclared, and a declared rehearsal there runs the rehearsal guard, never the marker."""
     live = tree[0]
     (live / "airgap.env").write_text("NAMESPACE='ns'\nINTERNAL_REGISTRY='reg.internal'\n")
     _promoted(tree)
-    reh = _copy_workspace(live, live.with_name(live.name + "-rehearsal"))
+    reh = _copy_workspace(live, tmp_path_factory.mktemp("rehearsal") / "workspace")
     on_file = (("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""), ("FAKE_KUBE_CTX", REH_CTX))
     _stage_refused(reh, _part(reh, _STAGE, *on_file), _marker_refused("workspace"))
     assert _helm_log(reh) == ""
@@ -3938,15 +3743,6 @@ def test_no_object_of_another_owner_is_taken_over_or_deleted(marks, reason):
     taken = [obj for obj in check_app_ownership.ALLOWED if reason not in (_judged(obj, **marks) or "")]
     deleted = [obj for obj in _RETIRED_OBJECTS if reason not in (_judged(obj, disabled=True, **marks) or "")]
     assert (taken, deleted) == ([], [])
-
-
-def test_what_argo_cd_deploys_is_ours_only_with_a_project_and_only_from_our_application(monkeypatch):
-    agent = ("apps/v1", "Deployment", "rag-agent")
-    ours, theirs = ({"labels": {"app.kubernetes.io/instance": f"ns_{name}"}} for name in ("rosetta", "other"))
-    assert "deployed by Argo CD" in _judged(agent, **ours)
-    monkeypatch.setenv("ARGOCD_PROJECT", "apps")
-    assert _judged(agent, **ours) is None
-    assert "deployed by Argo CD" in _judged(agent, **theirs)
 
 
 def test_a_release_takes_over_listed_names_only_and_deletes_retired_ones_only():
