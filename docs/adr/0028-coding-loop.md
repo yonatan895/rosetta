@@ -61,7 +61,7 @@
    test runs in steps of its own only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
 8. **One loop for every language, and a record for each.** The record says what differs: the steps that make a program ready and start it,
-   what is wrong with a text for certain, what the system said against a program that it refused, what a job left that says where and why a
+   what is wrong with a text for certain, what the system said against a program or a part of it, what a job left that says where and why a
    program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and the texts name no language,
    so what is corrected there is right for all. Another language is one module, its steps and one row in a table, which says from which
    results its end can be proven. Each takes the argument of a test, or it is refused at the start.
@@ -80,6 +80,12 @@
    `//` alone, data or an `IF` without an end, and a step without a name of its own. No rule names a program, a data set or a library.
    What the system says against a statement, before the job or at a step, is a finding with the program's own line. A data set that is
    not there is such a case.
+
+   In CLIST (proposed 2026-12-25) `IKJEFT01` runs a program, because the other forms of batch TSO/E do not give its return code. TSO/E goes on
+   behind most of what it does not take, and a faulty program can end with 0. So its messages are read, by their numbers, and no test passes
+   with one on an unknown command or a fault in a statement. The finding has the program's line. What a program hides or catches itself is not
+   seen: then only its results count. The job asks for the numbers, which a new user does not get, and the self-test tries a fault. Refused
+   before a job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
    configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
