@@ -1746,8 +1746,7 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
   paired difference from the baseline with its 95% interval (not corrected for the number of
   settings), and rerank requests and seconds per question as serving would send them. The best setting is chosen on one half of the
   questions (by digest) and reported on the other. When that half cannot tell it from
-  rerank off the page says `NOT SEPARATED`, and the printed `airgap.env` lines are then no reason
-  to change anything.
+  rerank off the page says `NOT SEPARATED` and prints no `airgap.env` lines.
 - **Load.** One request at a time, a pause before each (`--pause` 1 second), at most
   `--max-requests` (5000) embed and rerank requests and `--minutes` (120), and a stop after
   `--stop-after` (3) failures in a row of one endpoint. Pairs are scored once whatever the

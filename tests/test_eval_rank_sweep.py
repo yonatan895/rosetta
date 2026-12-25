@@ -248,6 +248,9 @@ def test_the_best_setting_is_chosen_on_one_half_and_reported_on_the_other(better
     lines = rs.summary(outcomes, settings, settings[0])
     assert f"best: {best.id}" in lines
     assert any(line.startswith(verdict) for line in lines)
+    if verdict == "NOT SEPARATED":  # nothing to copy into the settings for a gain that was not shown
+        assert not any("airgap.env" in line or line.startswith("RERANK_") for line in lines)
+        return
     env = lines[lines.index(next(line for line in lines if line.startswith("airgap.env lines"))):]
     assert "ranking evidence only, not proof that answers improve" in env[0]
     assert env[1:] == ["RERANK_ENABLED=true", "RERANK_CANDIDATES=300", "RERANK_FUSION_ALPHA=1",

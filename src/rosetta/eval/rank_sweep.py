@@ -619,15 +619,14 @@ def _best(outcomes: Mapping[str, dict[str, Any]], settings: Sequence[Setting]) -
         lines.append(f"{label}: {_mean(v[name]):.3f} against {_mean(base[name]):.3f}, {delta:+.3f} [{low:+.3f}, {high:+.3f}]")
     differ = sum(a != b for a, b in zip(v["hit16"], base["hit16"], strict=True))
     separated = _difference(v["hit16"], base["hit16"])[1][0] > 0 and differ >= VERDICT_MIN_DIFFERING
-    if separated:
-        lines.append(f"separated from rerank off on hit@16 ({differ} questions differ)")
-    else:
+    if not separated:
         least = resolution(len(reporting), 0.0)
-        lines.append(f"NOT SEPARATED from rerank off on hit@16: {differ} questions differ ({VERDICT_MIN_DIFFERING} needed, with "
-                     "an interval above zero). "
-                     + ("The set is too small to show any difference." if least is None else
-                        f"The smallest gain {len(reporting)} questions can show is about {least:.2f}; use more questions."))
-    return [*lines, "airgap.env lines of that setting (ranking evidence only, not proof that answers improve):",
+        return [*lines, f"NOT SEPARATED from rerank off on hit@16: {differ} questions differ ({VERDICT_MIN_DIFFERING} needed, with "
+                "an interval above zero). "
+                + ("The set is too small to show any difference." if least is None else
+                   f"The smallest gain {len(reporting)} questions can show is about {least:.2f}; use more questions.")]
+    return [*lines, f"separated from rerank off on hit@16 ({differ} questions differ)",
+            "airgap.env lines of that setting (ranking evidence only, not proof that answers improve):",
             *best.env_lines()]
 
 
