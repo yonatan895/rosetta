@@ -1068,256 +1068,129 @@ A2. Read classes of 10 rows or fewer (table, version, negative, abstain) only to
 <a id="scheduled-evaluation-at-a-site"></a>
 ### Scheduled evaluation at a site
 
-`python -m rosetta.eval.site_night --root /lab` runs in the pod the chart renders
-with `SITE_EVAL_ENABLED` ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed;
-keys, the status and rehearse commands and the claim:
-[deploy](deploy.md#scheduled-site-evaluation)). It asks generated questions of the site's
-own model on the same rows, at temperature 0, over streamed `/v1/answer` (`/v1/chat` for a
-research-mode arm), without an operator: one arm per comparison, each against the serving
-configuration. It applies nothing; a recommendation is a line on its page. Decided by the maintainer on
-2026-12-08, and only these: unreviewed generated questions are asked and scored for
-ranking only; a result is only a candidate recommendation for a site key he applies by
-hand; he reviews the sealed check set at his next visit; and the load defaults, each a
-site key: one call at a time, a 2-second pause, 600 model calls a night, a 4-hour window
-from 01:30, stop after three failed calls in a row
-([deploy](deploy.md#scheduled-site-evaluation)). Two parts are built with values proposed by
-the design study and are **proposed, pending the maintainer**: the evidence a recommendation
-needs (**Verdict**, below; one constant block in `eval/site_night.py`) and the release list of
-arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
-`eval/site_arms.py`). The rest of the design below is as built and awaits his decision.
+Compares one changed site key at a time with the serving configuration, at night and without an
+operator. It applies nothing: a recommendation is a line on its page, set by hand in the operator file.
+The keys, the load it may cause, status, rehearsal and disposal are in
+[deploy](deploy.md#scheduled-site-evaluation); the decision is
+[ADR-0020](adr/0020-scheduled-site-evaluation.md) (proposed). Code: `eval/site_night.py` and
+`eval/site_arms.py`.
 
-- **A comparison** is one batch of generated questions under one identity: release,
-  corpus build, reasoning model id, serving settings away from default, row count
-  (`SITE_EVAL_ROWS`). A change of any of them closes the open comparison void. Numbers
-  from two identities are never pooled.
-- **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
-  operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count, its excerpt length, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the near passages, the reading window and its sizes,
-  whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
-  selection; never tool research, z/OS reads, feedback or any integration), run one per
-  comparison in list order. An arm with a comparison closed under the current identity
-  (complete, or void because the rows did not show it, its candidate read back wrong, it
-  is not applicable, or it is not runnable) is not run again; when none is left nights are `idle` /
-  `idle_no_arm` and make no call. An arm this site cannot run (its value is the serving
-  value, or the configuration refuses it) is closed void `arm_not_applicable` without a
-  question or a process, and the next one runs. An arm whose candidate has asked on three
-  nights (`ARM_STALL_NIGHTS`) and answered nothing, while a baseline run of the same
-  comparison answered on any night, closes void `arm_not_runnable` and the next one runs;
-  the receipt counts them (`arms_not_runnable`). Three nights of endpoint failures that fall
-  only on the candidate's run close it the same way, until the identity changes. Unset or `none` runs no arm, as the release before
-  arms did: each comparison is the serving configuration against itself (`base-1`,
-  `base-2`), so an upgrade alone adds no load. `default` runs the release list. *Proposed,
-  pending the maintainer:* the release list: `ANSWER_HIT_LIMIT:32`; then
-  `ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32`; `ANSWER_SELECT_ENABLED:false`;
-  `RETRIEVE_MAX_CHUNKS_PER_DOC:3`; both efforts `low`; both efforts `xhigh`. An arm is
-  written `KEY:value`, `+` between the keys of one arm and `,` between arms (the grammar is
-  `PATTERN` in `eval/site_arms.py`); the ledger and the page name an arm the same way, and a
-  recommendation is printed as the `KEY=value` lines to put in the operator file.
-- **Runs.** An arm's comparison asks every row three times: `base-1`, `candidate`,
-  `base-2`, in that order, the candidate in a process started with the serving environment
-  plus exactly the arm's keys (the arm replaces a site value of the same key; nothing else
-  in the pod sees it). Its start-up list must be the baseline's with exactly the arm's keys
-  changed, or the comparison closes void `config_mismatch` and the night fails; the next
-  night runs the next arm. Without an arm every row is asked twice, as run `base-1` and
-  then run `base-2`. Each run is an
-  agent process the pod starts on 127.0.0.1 with the serving environment, with
-  feedback, metrics, trace export, z/OS reads and tool research off. The
-  process's own start-up list of settings away from default must equal the serving list
-  with those switches applied, or the night fails as `config_mismatch` (as does a
-  configuration that does not load). One derivation clears each switch and everything
-  that depends on it (its tool list, endpoint and keys), so a site with any of them on
-  still runs. Every generator call and every answer of every step passes one gate before
-  it starts: none starts after the window's end (the night's agent process is killed
-  there, so none of its own model calls starts after it either), none past the ceiling (each charged before it starts,
-  over every pod of the night), and the night ends as `endpoint_pressure` when
-  `SITE_EVAL_STOP_AFTER_FAILURES` calls in a row have failed, generator calls and answers
-  alike; with f failed in a row at most the key − f are in flight. A pause follows each
-  generator call and each answer; no call is made again
-  ([deploy](deploy.md#scheduled-site-evaluation)).
-- **Questions** are generated through the functions of
-  [7.1](#71-generated-gold-candidates) in small parts until the row count is reached.
-  Each part is a new file with a manifest beside it; a part without a matching manifest
-  digest is never read. Too few usable rows once 12 passages per planned row are answered
-  (asked without a failed call; a passage with no stored text counts) or once the sample
-  order is spent ends the night as `gold_too_small` and voids the comparison. A failed
-  call is never evidence about the corpus: a passage whose call failed is not answered,
-  does not count, and once the order is spent is asked again, up to three times in all. A
-  part the gate cut keeps the passages finished before the refused call. At the defaults
-  (200 rows, 600 calls a night, `LLM_STREAM` off) a comparison takes 4 nights after the
-  rehearsal at a usable-question rate of 0.5, 6 at 0.25 and 9 at 0.10 (6, 9 and 16 with
-  `LLM_STREAM` on; simulated through the night's own gate, every passage and answer
-  counted at its upper bound). The night's record and receipt carry the measured rate (`rate`, usable rows
-  per answered passage; absent when nothing was answered). After two comparisons in a row
-  end too small, nights are `idle` / `idle_gold_too_small` and make no model call; after
-  six of them one probe comparison opens: while it has kept no row it may make 20
-  passages' worth of calls over every night and pod of it, closed too small if 20 answered
-  passages keep no row, closed void (`call_ceiling`) if its calls run out first, else run
-  on as usual.
-- **The first run under a release is a rehearsal**: up to 20 passages sampled from an
-  order seeded by the night's own name, 2 questions, each asked in both runs, one record
-  `ran` / `rehearsed` when every answer it asked was answered. Its rows belong to no
-  comparison. Until one has passed, every run is a rehearsal, and a Job started by hand
-  only ever rehearses. A failed rehearsal is followed by one over other passages; after
-  two in a row kept no row from answered passages, nights wait idle (six) and then
-  rehearse again, as comparisons do; failed generator calls are `endpoint_pressure`, not
-  too small. Simulated over 120 generated corpora per usable-question rate (64 passages,
-  a verdict fixed per passage), every corpus with a usable passage opens its first
-  comparison: `tests/test_site_night.py` prints the nights it took.
-- **Signals.** Per row and run: the answer cites the passage the question was written
-  from (a packed excerpt whose hit is one of the row's `gold_chunk_ids` and that the
-  answer cited), that passage was packed, the structural verdict, refusal. A structural
-  pass on a generated row is not correctness: an unrelated answer with one valid
-  citation passes.
-- **The arm must show in the rows.** Each allow-listed key names the row count that shows it:
-  excerpts packed (depth), manuals among them (chunks per manual), neighbour hits
-  (expansion), hits with a rerank score (rerank), reasoning tokens (effort), rows with a
-  follow-up search (research mode on or off; every research turn reports its first,
-  ordinary search, so only a count above one shows that it planned), searches per answer
-  (the research rounds and searches limits), excerpts packed (the research packed cap),
-  candidates offered to the selection call (the candidate count), rows with reading-window
-  chunks (the window switch), window chunks per answer (its per-side, hits and budget sizes),
-  rows with a document read whole (whole reading), research turns with a selection call
-  (research selection), rows whose selection call the bound cut (the call bound: a lower
-  bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Seven more have kinds that must show whatever else the arm sets: near passages per answer
-  (`ANSWER_NEAR_TOKENS`, from `near_added`), candidates scored per rerank
-  pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
-  identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
-  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), rows with hits placed after those
-  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`),
-  rows whose identifier question made a selection call by its key
-  (`ANSWER_SELECT_IDENTIFIERS_ENABLED`, from `select_identifier_calls`), and rows whose selection reply
-  listed needs (`ANSWER_SELECT_BY_NEED_ENABLED`, from `select_needs`; a model that keeps to the plain list
-  shows none and the arm closes void). An arm that also turns the reranker on has no
-  reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
-  The two rerank counts come from `rerank_passes`, `rerank_scored` and
-  `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
-  show any of the three identifier keys: a sample without one closes void. `RETRIEVE_HEADING_ENTRIES_ENABLED`
-  is an arm that no row count shows: only the settings read back from the answering process do. `RETRIEVE_SPLIT_MERGE` is no
-  arm: no row count shows which merge ran. Nor is `ANSWER_DOCUMENT_FRONT_CHUNKS`: the question
-  writer is not shown the document's number, so a generated question does not name one.
-  The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
-  (`select_offered`, `window_added`, `read_whole_documents` and `select_fallback`
-  `timeout`, [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a
-  research key needs research selection on in the candidate (research turns bypass
-  selection without it). Research selection
-  acts on research turns only: its arm is asked with research mode, as a research limit is,
-  and validate refuses it while research mode stays off; set beside `RESEARCH_MODE_ENABLED:true`
-  the baseline is an ordinary chat turn where selection runs, so only research turns with a
-  selection call show it (follow-up searches alone do not). Beside the window switch the
-  window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
-  configuration closes `arm_not_applicable` before any question: the candidate count, the
-  excerpt length, the call bound, the selection's identifier key, its need list or research selection with selection off, one of the first five with
-  `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
-  research turns without research selection, a window key with neighbour expansion off or a window size with
-  the window off, research selection with research mode off, the rerank depth or its identifier
-  key with rerank off in the candidate, and a window key or `ANSWER_NEAR_TOKENS` when no point
-  of the serving generation stores a reading position (one read of one point; unreadable,
-  the arm runs and its rows decide). Whole reading reads text documents with no library
-  listed, so an empty `READ_WHOLE_LIBRARIES` does not make it not applicable; a site with
-  nothing to read whole closes it void. The candidate's value must move past both baseline runs in the
-  arm's direction (for counts of rows: appear where both baselines had none, or vanish
-  where one had some), or the comparison closes void `arm_not_shown` whatever its
-  numbers. For a kind read as a mean or a median (depth, chunks per manual and per page, effort, the
-  research limits, the research packed cap) an arm that changes nothing still moves past
-  both baselines by chance in about a third of comparisons, so the gate voids little there:
-  the verdict rule, not this gate, carries the false-recommendation rate. Selection, the
-  selection call's excerpt length, the thinking reserve and the excerpt numbers have no row field: an arm of only those keys
-  is recommended on the process read-back alone (its start-up list shows the value took),
-  and the page says so.
-- <a id="excerpt-number-arm"></a>**Excerpt numbers as an arm** (`ANSWER_EXCERPT_NUMBERS_ENABLED:true`).
-  The verdict reads whether the passage a question was made from is cited, so the arm can show that
-  citing does not suffer. It does not show whether a number stands beside the statement its excerpt
-  supports: read a sample for that. Scorers read an answer's numbers as the model wrote them
-  (`[n]`), not in the shown form. The key does not bring back citing by number in place of the
-  closing list, which was tried and not adopted: here the list and its validation stay.
-- <a id="rerank-depth-arms"></a>**Example: rerank depth with serving unchanged.** Set the reranker's
-  endpoint and leave `RERANK_ENABLED` unset, so users' answers are not reranked:
-  `RERANK_BASE_URL`, `RERANK_MODEL`, the rerank key in the gateway Secret, then
-  `SITE_EVAL_ARMS=RERANK_ENABLED:true,RERANK_CANDIDATES:200+RERANK_ENABLED:true,RERANK_CANDIDATES:300+RERANK_ENABLED:true`.
-  Each arm is its own comparison against the serving configuration: reranking 50, 200 and 300
-  candidates, each against none. The page's lines are read beside each other; no line compares
-  two depths directly. To compare depths directly, serve with `RERANK_ENABLED=true` and list
-  `RERANK_CANDIDATES:200,RERANK_CANDIDATES:300`. Adding `RERANK_IDENTIFIERS_ENABLED:true` to an
-  arm lets identifier questions in. A candidate search sends ceil(depth / `RERANK_BATCH_SIZE`)
-  rerank requests, one after another (2, 7 and 10 at the default batch of 32); they are not
-  counted by `SITE_EVAL_MAX_CALLS`. With `REQUEST_DEADLINE_S` set, a candidate answer whose
-  reranking runs past the deadline fails and counts against the arm. Each generated question is
-  written from one passage, so these arms do not show what reranking does to a comparison
-  question, where one side can lose its places: check comparison questions separately before
-  keeping rerank on ([retrieval](retrieval.md#rerank-dispatch)).
-- **Verdict** (*proposed, pending the maintainer*; `VERDICT_*` and `GUARDS` in
-  `eval/site_night.py`). Computed once, when every planned unit exists; nothing before that
-  prints or stores one. A recommendation needs, against each baseline run, the paired
-  interval of `eval.statistics` (`ci95_paired`) clear of zero on the improvement side, an
-  exact one-sided sign test at or below 0.05 and at least 10 rows that differ on the gold
-  passage cited; no guard (structural verdict, not refused, not truncated, answered) worse
-  against either run; and the arm shown in the rows. This admits about 0.5% false
-  recommendations per arm when runs flip rows independently and about 2 to 3% when an arm
-  only reshuffles which rows cite (**Size**). A candidate answer that failed counts
-  against the arm on every signal; a baseline answer that failed is no pair. The page then
-  names the keys and values to put in the operator file by hand, labelled ranking evidence
-  only, with the gold passage packed, prompt tokens and seconds beside it when the arm packs
-  more. Otherwise it says no recommendation and why: a guard is worse, or no difference was
-  shown at this size. "No difference shown" never recommends a cheaper arm.
-- **Size.** With pd the share of rows that differ and D the net gain,
-  n = (1.96 sqrt(pd) + 0.84 sqrt(pd - D^2))^2 / D^2 against one baseline run. Against both,
-  re-run under the built rule (`paired` in `eval/site_night.py`, the primary signal, 2026-12-10;
-  every run's answer on a row flips its cited/not-cited outcome independently, so a tenth of
-  the rows differ between two runs, 60% of rows cited): 96 rows find a 15-point difference
-  about 3 times in 4 (0.77 over 400 trials), 200 rows a 10-point one about 4 times in 5
-  (0.83), and a 5-point one about 1 time in 5 at 200 rows (0.22) and 2 in 5 at 320 (0.41).
-  The default is 200. False recommendations per arm with no true gain, at 200 rows, depend
-  on the noise model: with independent flips as above, 0.50% (2000 trials; one-sided 95%
-  upper bound 0.85%); when the arm only changes which rows cite (a tenth of the rows, gains
-  and losses equal) and the two baseline runs answer identically, about 2 to 3% (2.2% over 2,000
-  trials here; 2.6% pooled over 6,000 trials in an independent review, 95% interval about
-  2.2 to 3.0%), so the six arms of the release list carry about a 12 to 15% chance of at
-  least one false recommendation. The number of rows that differ varies between
-  comparisons; with exactly 20 differing rows the rate is far lower. The design study's figures (4 in 5, 9 in 10, under 0.5%) assumed the
-  first model and were not computed with the built rule. Ranking evidence only, applied by
-  hand, is the guard against the second. The page prints, for an undecided arm, the
-  difference this comparison's size and flip rate could find.
-- **When every unit exists** the comparison closes once with: rows, kept and dropped
-  counts by filter, overlap bands, the rows that differ between the two runs per signal,
-  refusals, truncations, token and seconds-per-call percentiles, and the smallest
-  difference a comparison of this size could find at that flip rate. Without arms, later nights are
-  `idle` / `idle_no_arm` and make no call.
-- **A night** is a Job. Its key is the Job's name, its window is the scheduled one (a late
-  start ends with it), and its call ceiling covers every pod of it, generation included.
-  It ends with one terminal record: `ran`, `failed`, `skipped` or `idle`, with one of
-  `complete`, `window_closed`, `call_ceiling`, `endpoint_pressure`,
-  `model_unreachable`, `model_not_listed` (the listing was read and lacks the model),
-  `corpus_not_servable`, `corpus_changed`, `gold_too_small`, `config_mismatch`,
-  `agent_not_started`, `idle_no_arm`, `idle_gold_too_small`, `interrupted`,
-  `rehearsed`. A comparison closes `complete`, or void as `identity_changed`,
-  `corpus_changed`, `gold_too_small`, (a probe that spent its calls) `call_ceiling`, or,
-  for an arm, `arm_not_applicable`, `arm_not_shown`, `arm_not_runnable` or
-  `config_mismatch` (its candidate's read-back); a baseline `config_mismatch` and `agent_not_started` leave it open. The process exits 0 for `ran` and `idle`, and 3 for `failed` and
-  `skipped`; an idle night is never counted as failed; a second process refused by the ledger lock exits 3
-  and writes nothing. A unit already on file is never asked again; a second run of a
-  finished night changes nothing; a night left without a terminal record is marked
-  `interrupted` by the next, and a night whose pods started five times ends
-  `interrupted` itself.
-- **What it writes.** `/lab/ledger.jsonl`, `/lab/nights/<job>/calls.jsonl` and
-  `/lab/nights/<job>/units.jsonl` hold numbers, identifiers, digests and closed words,
-  built from an allow-list. A unit holds
-  only: night, comparison, row id, run, settings digest, structural verdict, gold passage
-  packed, gold passage cited, refused, finish reason, verification state, token counts,
-  seconds, error code, calls counted, and the counts that show an arm (excerpts packed,
-  manuals among them, neighbour hits, reranked hits, research searches, the stage counts, rerank
-  depth, identifier rerank passes, repeated pages, filled places, identifier selection calls). An arm's
-  comparison record adds the arm's keys and values, the paired numbers per baseline run,
-  the guards, what showed the arm, cost percentiles per run, calls charged per answer, the
-  splits by overlap band and question class, and `recommendation` (`candidate` or
-  `none`). It never holds the words "pass rate" or "confirmed". Generated questions are in `/lab/gold/`, mode 0600, under 7.1's
-  privacy rule. No answer, excerpt or prompt text is stored anywhere. The page (stdout)
-  and the receipt (the termination message) are renderings of the ledger, labelled
-  `generated, unreviewed`.
-- **Limits.** Everything in 7.1 about generated rows applies: report by overlap band; one
-  question per passage favours shallow depth; the model that answers wrote the questions.
-  No result of this section is an absolute rate, an acceptance result or evidence for a
-  release default.
+**What the result is worth.** The questions are [generated](#71-generated-gold-candidates) from one
+passage each, by the model that answers them, and nobody has reviewed them. The result ranks two
+configurations for this site. It is no pass rate, no acceptance result and no reason to change a
+release default. One passage per question favours shallow depth.
+
+**A comparison** asks every row (`SITE_EVAL_ROWS`) three times at temperature 0: `base-1` with the
+serving configuration, `candidate` with the arm's keys, and `base-2` with the serving configuration
+again, which shows how much answers differ anyway. Without an arm only the two baseline runs are asked.
+Each run is an agent process of its own inside the pod, without feedback, metrics, traces, z/OS reads
+or tool research. A comparison belongs to one release, index build, model, set of settings and row
+count; a change of any of them closes it without a result.
+
+The first run under a release is a rehearsal: 2 questions from up to 20 passages. Until one has passed,
+every run is a rehearsal, and a Job started by hand only ever rehearses.
+
+**Arms** (`SITE_EVAL_ARMS`) are `KEY:value` pairs: `+` joins the keys of one arm (at most 4), `,`
+separates arms (at most 12). They run in list order, one per comparison, and a finished arm does not run
+again until something above changes. Unset or `none` runs no arm; `default` runs the release list
+(proposed):
+
+```text
+ANSWER_HIT_LIMIT:32
+ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32
+ANSWER_SELECT_ENABLED:false
+RETRIEVE_MAX_CHUNKS_PER_DOC:3
+LLM_REASONING_EFFORT_COMPLEX:low+LLM_REASONING_EFFORT_SIMPLE:low
+LLM_REASONING_EFFORT_COMPLEX:xhigh+LLM_REASONING_EFFORT_SIMPLE:xhigh
+```
+
+**The arm must show in the rows.** A setting that never acted must not be recommended, so the row count
+beside each key has to move past both baseline runs. Otherwise the comparison closes `arm_not_shown`.
+These are all keys an arm may set:
+
+| Key | What must move |
+|---|---|
+| `ANSWER_HIT_LIMIT`, `RESEARCH_MAX_PACKED_EXCERPTS` | excerpts packed |
+| `RETRIEVE_MAX_CHUNKS_PER_DOC` | manuals among the packed excerpts |
+| `RETRIEVE_MAX_CHUNKS_PER_PAGE` | retrieved hits past the first on their page |
+| `ANSWER_EXPAND_ENABLED` | rows with neighbour hits |
+| `ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET` | reading-window chunks |
+| `ANSWER_NEAR_TOKENS` | passages chosen near the hits |
+| `READ_WHOLE_ENABLED` | documents read whole |
+| `LLM_REASONING_EFFORT_SIMPLE`, `_COMPLEX` | reasoning tokens |
+| `RERANK_ENABLED` | hits with a rerank score |
+| `RERANK_CANDIDATES` | candidates scored per rerank pass |
+| `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `ANSWER_SELECT_IDENTIFIERS_ENABLED` | identifier questions that were reranked, filled or selected from (a sample without such questions shows none) |
+| `ANSWER_SELECT_CANDIDATES` | candidates offered to the selection call |
+| `ANSWER_SELECT_BY_NEED_ENABLED` | selection replies that list needs |
+| `ANSWER_SELECT_TIMEOUT_S` | selection calls cut by the bound |
+| `RESEARCH_MODE_ENABLED` | answers with a follow-up search |
+| `RESEARCH_MAX_ROUNDS`, `RESEARCH_MAX_SEARCHES` | searches per answer |
+| `RESEARCH_SELECT_ENABLED` | research turns with a selection call |
+| `ANSWER_SELECT_ENABLED`, `ANSWER_SELECT_EXCERPT_CHARS`, `ANSWER_EXCERPT_NUMBERS_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `_COMPLEX` | nothing: only the settings read back from the process show the arm, and the page says so |
+
+- For keys read as a mean or a median (depth, limits, effort), an arm without effect passes this check by
+  chance in about a third of comparisons. The verdict rule is what guards against a wrong
+  recommendation.
+- An arm that cannot act here closes `arm_not_applicable` before any question: its value is the serving
+  value, the stage it tunes is off, or the index stores no reading positions for a window or near key.
+- `RETRIEVE_SPLIT_MERGE` and `ANSWER_DOCUMENT_FRONT_CHUNKS` are no arms: no row count shows the first,
+  and a generated question never names the document number that the second needs.
+
+<a id="excerpt-number-arm"></a>
+**Excerpt numbers** (`ANSWER_EXCERPT_NUMBERS_ENABLED:true`). The arm can show that citing does not
+suffer. It cannot show that a number stands beside the statement its excerpt supports: read a sample of
+answers for that.
+
+<a id="rerank-depth-arms"></a>
+**Example: rerank depth while serving stays unchanged.** Set `RERANK_BASE_URL`, `RERANK_MODEL` and the
+rerank key, leave `RERANK_ENABLED` unset, and list one arm per depth:
+
+```sh
+SITE_EVAL_ARMS=RERANK_ENABLED:true,RERANK_CANDIDATES:200+RERANK_ENABLED:true,RERANK_CANDIDATES:300+RERANK_ENABLED:true
+```
+
+Each arm is compared with no reranking, at 50, 200 and 300 candidates. To compare depths with each other,
+serve with `RERANK_ENABLED=true` and list `RERANK_CANDIDATES:200,RERANK_CANDIDATES:300`. A search sends
+one rerank request per `RERANK_BATCH_SIZE` candidates, one after another; `SITE_EVAL_MAX_CALLS` does not
+count them, and an answer that passes `REQUEST_DEADLINE_S` counts against the arm. Comparison questions,
+where one side can lose its places, are not in this sample: check them separately before you keep rerank
+on ([retrieval](retrieval.md#rerank-dispatch)).
+
+**Verdict** (proposed). It is computed once, when every row has been asked in every run. The signal is
+whether the answer cites the passage its question was written from. A recommendation needs, against each
+baseline run:
+
+- a paired 95 % interval above zero, a one-sided sign test at or below 0.05, and at least 10 rows that
+  differ;
+- no guard worse: structural verdict, not refused, not truncated, answered;
+- the arm shown in the rows, as above.
+
+A failed candidate answer counts against the arm; a failed baseline answer drops the row. "No difference
+shown at this size" is not evidence that the cheaper setting is as good.
+
+**Size.** 200 rows find a 10-point gain about 4 times in 5 and a 5-point gain about 1 time in 5; 96 rows
+find a 15-point gain about 3 times in 4. An arm without a true gain is still recommended in 0.5 % of
+comparisons, or in 2 to 3 % when it only changes which rows cite. For the six arms of the release list
+that is a 12 to 15 % chance of at least one wrong recommendation, which is why a person applies it.
+
+**How a night ends.** Exit 0 for `ran` and `idle`, 3 for `failed` and `skipped`. A row already on file is
+never asked again, so the next night continues.
+
+| Reason | Meaning |
+|---|---|
+| `complete`, `rehearsed` | the comparison or the rehearsal is finished |
+| `window_closed`, `call_ceiling` | the night's time or calls were used up; the next night continues |
+| `endpoint_pressure` | `SITE_EVAL_STOP_AFTER_FAILURES` calls in a row failed |
+| `model_unreachable`, `model_not_listed` | the endpoint did not answer, or does not list the model |
+| `corpus_not_servable`, `corpus_changed` | no index to serve, or another one than at the start |
+| `gold_too_small` | too few usable questions; after two in a row, six nights wait as `idle_gold_too_small`, then one small trial runs |
+| `config_mismatch`, `agent_not_started` | the night's agent started with other settings than expected, or not at all |
+| `idle_no_arm` | nothing left to compare: no model call |
+| `interrupted` | the pods were killed, or started five times |
+| `identity_changed`, `arm_not_applicable`, `arm_not_shown` | the comparison closed without a verdict, as above |
+| `arm_not_runnable` | the candidate answered nothing on three nights while the baseline did; the next arm runs |
+| `lock_held` | another run holds the ledger; this one wrote nothing |
 
 <a id="rank-sweep"></a>
 ### Rank sweep: rerank settings compared without answers
