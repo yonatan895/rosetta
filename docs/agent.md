@@ -779,438 +779,165 @@ changes them (those of the ingest stand in [ingest](ingest.md)):
 
 ### Answer-path ceilings
 
-Each range is the Setting's and, where one exists, its operator key's. On
-2026-12-09 the ceilings below were raised so a site can try a model with a
-1,048,576-token window, or a longer loop, by setting a key instead of waiting
-for a release. No default changed (ADR-0013 D4 and ADR-0017 D2, as amended).
-A ceiling left in place is listed with the reason a higher value would change
-nothing or needs its own decision.
+This section says why the highest allowed values are what they are, and how the time limits of a turn fit into each other. The ranges
+stand in [deploy](deploy.md#site-tunables) and `config.py`.
 
-| Setting | Default | Range (before 2026-12-09) | The ceiling protects |
-| --- | --- | --- | --- |
-| `llm_max_model_len` | 262144 | 512..1048576 (..262144) | the served window: never above the served `--max-model-len`; 1,048,576 is the largest window a served model offers |
-| `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_simple` / `_complex` | 2560 / 8192 / 8192 | 128..65536 / 0..65536 / 0..65536 (..16384 each) | the window (each reserve comes out of the prompt budget) and the gateway's load (their sum is the request's `max_tokens`) |
-| `llm_answer_output_ceiling` | 0 (unset) | 0..131072, operator key 1..131072 (new on 2026-12-17) | the window (the cap never passes the room the counted prompt leaves; 131072 is the largest `max_tokens` the two reserves can already send), the gateway's load (it is the request's `max_tokens`) and the answer call's time: see [output ceiling](#answer-output-ceiling) |
-| `llm_token_safety_margin` | 128 | 0..1024, not raised | a count's error, which does not grow with the window |
-| `prompt_max_context_chars` / `_complex` | 32000 / 32000 | 1000..2000000 (..50000) | memory of the estimator path: about half of what a 1,048,576-token window holds at 4 characters a token. No operator key: only the no-tokenizer fallback reads it |
-| `prompt_max_chunk_chars` / `_complex`, `llm_max_chunk_tokens_narrative`, `research_plan_excerpt_chars` | 4000 / 4000, 1200, 2000 | 500..10000 / 300..5000, 50..2048, 100..4000, not raised | nothing: a stored chunk is at most about 4,000 characters and 1,150 tokens (a 3,500-character section plus a prefix of at most 500), so a higher cap changes no excerpt |
-| `answer_hit_limit` / `answer_select_candidates` | 16 / 40 | 1..100 (..32) / 2..100 (..40) | what one retrieval can return: 80 without rerank at the default depth (40 dense, 40 sparse; `retrieve_prefetch_limit` up to 100 each), `rerank_candidates` (at most 300) with it |
-| `answer_expand_budget` / `answer_expand_per_hit` | 16 / 4 | 0..128, operator key 1..128 (..32) / 1..16 (..8) | Qdrant's load (one scroll per distinct page of the hits) and the window |
-| `research_max_rounds` / `research_max_searches` | 2 / 3 | 1..6 (..2) / 1..7 (..3) | the gateway's load: a round is one planning call with one prompt count and at most one search, so the search ceiling is the round ceiling plus one |
-| `research_max_packed_excerpts` / `research_plan_max_excerpts` | 24 / 16 | 1..256 (..64) / 1..64 (..32) | the window (256 whole chunks are about 300,000 tokens) and the planning call's prompt |
-| `research_plan_max_tokens` / `tool_research_plan_max_tokens` | 8192 / 8192 | 32..32768 (..16384) | the gateway's load per planning call and the window |
-| `research_stage_budget_s` / `tool_research_stage_budget_s` | 30 / 20 | 0..900 (..120) | the request deadline: the start-up rules of each mode (below) still refuse a budget that does not fit under it |
-| `tool_research_max_steps` | 6 | 1..30 (..6) | the gateway's load: a step is one planning call with one prompt count |
-| `tool_research_max_zos_calls` | 2 | 1..20 (..2) | z/OS work under the bridge's one identity, step 0 included; the ordinary read path keeps 2 (`live_state.MAX_TOOL_CALLS`) |
-| `tool_research_max_searches` | 2 | 1..4 (..2) | the retrieval stack's load (each search is one retrieval: per path one embed and the dense and sparse legs, at most two paths) |
-| `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300; below 3600 with the paced-check record (operator key 1..299; 1..3599 with it) | the answer call's time / the route timeout and ADR-0017 D6's interim rule: a tool-research turn's operation deadline, its own or the request deadline, stays below 300 s whatever `ROUTE_TIMEOUT_S` allows until `LONG_ANSWER_CHECK_PASSED=true` records the paced check, and below `ROUTE_TIMEOUT_S` after it ([paced lift](#tool-research-paced-lift)) |
-| `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 60000 | 1..200 (..50) / 200..200000 (..5000) | the window. `chat_max_body_chars` refuses a longer request first: at its ceiling, 1,048,576, about 5 turns of 200,000 characters fit, or 200 turns of about 5,000, never 200 of 200,000 |
-| `splunk_context_max_chars` | 4000 | 500..200000 (..50000) | the window; on `/v1/chat*` `chat_max_body_chars` bounds it first. No operator key: no Splunk tool is built, so only a caller's own `splunk_context` reaches it |
-| `query_max_chars` | 2000 | 200..20000, not raised | the embed input and one search's latency |
-| `chat_max_body_chars` | 131072 | 1000..1048576, not raised | memory per request; `chat.message_max_chars` of [limits.yaml](deploy.md#limits-file) sets it and the documentation entry's, to at most 500000. With `chat_compact_at_tokens` set a chat's limit is 8 characters a token instead |
-| `request_max_body_bytes` / `request_body_budget_bytes` | 24 MiB / 128 MiB | up to 256 MiB / 4 GiB, not raised | replica memory |
-| `chat_image_max_bytes` / `_count` / `_pixels`, `llm_image_token_reserve` | 5 MiB / 3 / 4194304, 6144 | up to 20 MiB / 8 / 33554432, 256..65536, not raised | decoding memory and time, the vision call's input, the window per image |
-| `rerank_candidates` | 50 | 10..300, default not raised (a site tunable since 2026-12-20) | the cross-encoder's latency under `rerank_timeout_s`, and the depth pool capture and replay can rerank ([deep reranking](retrieval.md#tuning-keys)) |
-| `answer_timeout_s` | 300 | no key, not raised | one model wait: per read on a stream, the whole call when buffered. A prompt near the window ceiling is prefilled before the first token, so within 300 s it needs about 3,100 prompt tokens a second (arithmetic, not measured) |
-| `llm_tokenize_timeout_s` | 5 | up to 60, not raised | one prompt count; a count that runs out answers from the estimator. A completion-usage count is a prefill: a 900,000-token prompt in 60 s needs about 15,000 tokens a second, so at that size expect the estimator's count |
-| `embed_timeout_s` / `qdrant_timeout_s` / `rerank_timeout_s` | 60 / 30 / 5 | no key / no key / 0.5..30, not raised (`RERANK_TIMEOUT_S`, a site tunable since 2026-12-20, operator range 1..30) | one search as research mode's start-up rule counts it: 90 s, plus with rerank `rerank_timeout_s` for each of the search's ceil(`rerank_candidates` / `rerank_batch_size`) sequential rerank requests but one, at least one (95 s at the defaults); the request not counted is the rule's shortfall at the defaults, unchanged |
-| `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes`, `evidence_timeout_s` / `evidence_max_bytes` | 15 / 262144, 10 / 65536 | up to 120 / 1000000, 60 / 1048576, not raised | the bridge's own limits (z/OS load, memory); the evidence route |
-| `request_deadline_s` | 0 (the chart renders 270) | 0..3600; operator key below the route timeout (`ROUTE_TIMEOUT_S`, 300 s unset, at most 3600), not raised | the route timeout (below) |
+| Highest value | Why not more |
+|---|---|
+| `LLM_MAX_MODEL_LEN` 1,048,576 | the largest window that a model offers. It must never be above the window that is really served |
+| `LLM_RESERVED_OUTPUT_TOKENS`, `LLM_THINKING_RESERVE_TOKENS_SIMPLE`, `_COMPLEX` 65,536 | what is kept for the answer is missing in the prompt, and their sum is asked from the gateway at every answer |
+| `ANSWER_HIT_LIMIT`, `ANSWER_SELECT_CANDIDATES` 100 | one search at its usual depth finds at most 80 passages, with rerank `RERANK_CANDIDATES`; a higher value changes nothing |
+| `ANSWER_EXPAND_BUDGET` 128 | each page of a hit is a read in Qdrant |
+| `prompt_max_chunk_chars` 10,000 | a stored passage has at most about 4,000 characters; a higher value changes nothing |
+| `RESEARCH_MAX_ROUNDS` 6, `RESEARCH_MAX_SEARCHES` 7 | each round is a model call and one search; the first search counts too |
+| `RESEARCH_MAX_PACKED_EXCERPTS` 256 | that many whole passages are about 300,000 tokens |
+| `TOOL_RESEARCH_MAX_STEPS` 30, `_MAX_ZOS_CALLS` 20, `_MAX_SEARCHES` 4 | each step is a model call; reads on z/OS are work under one user; each search is a whole search |
+| `CHAT_MAX_TURNS` 200, `CHAT_MAX_PRIOR_TURN_CHARS` 200,000 | the [size limit](#long-messages) of a chat ends it first |
+| `LLM_TOKENIZE_TIMEOUT_S` 60 | a count [by completion](#token-count-sources) reads the whole prompt; near 900,000 tokens expect the estimate |
+| `ANSWER_TIMEOUT_S` 300, no key | a prompt that fills the largest window must be read by the model in this time: about 3,100 tokens a second |
 
-**What bounds a turn.** The request deadline and the idle limits of the hops in
-front of the agent: the OpenShift route's timeout (`route.timeoutSeconds`, the
-operator key [`ROUTE_TIMEOUT_S`](deploy.md#route-timeout), 300 s unset), under
-which the air-gap mapper keeps `REQUEST_DEADLINE_S` at least 1 s; the Open WebUI
-pod's allow-list proxy (600 s idle, or the route's timeout when that is longer);
-and the docs Pipe's read timeout (`TIMEOUT_S`, 300 s per read). Under the default
-route the largest research stage budget the start-up rule accepts is 208 s (203 s
-with rerank on); a longer route raises that bound with the deadline. Until the
-paced check is recorded, the tool-research stage budget plus its answer reserve
-stays below 299 s whatever the route (ADR-0017 D6's interim rule keeps the
-operation deadline below 300 s; with the default 232 s reserve the stage budget can
-be at most 37 s under the default 270 s deadline, 66 s under 299 s). With
-`LONG_ANSWER_CHECK_PASSED=true` the rule is lifted and the operation
-deadline, and so the sum, stays below `ROUTE_TIMEOUT_S` instead
-([paced lift](#tool-research-paced-lift)). A stream-first chat turn stays alive across
-idle hops through the agent's keepalive comment, sent after
-`KEEPALIVE_INTERVAL_S` (15 s, a constant in `agent/sse.py`, not a Setting)
-without a frame. A buffered request has none: the shortest idle limit in front
-of the agent cuts a buffered turn that runs longer.
+**What bounds a turn,** from outside to inside. Each limit must be below the one before it, and the agent, the mapper and validate refuse
+values that do not fit:
 
-<a id="rounds-that-fit"></a>**Rounds that fit (arithmetic, not a measurement).** A research round is one
-planning call at the lowest offered effort, its prompt count and one search; a
-tool-research step is one planning call, its count and one read or search (up to
-`tool_research_reads_per_step` of them, made together, with that key above 1).
-With `TOOL_RESEARCH_REPLAN_ENABLED` off, every planning call that continues
-spends a read or a search and none follows the last, so with one source and the
-search the planning calls that can be reached are its reads and the searches: at the
-defaults 4 of 6, at the highest values 24 of 30 for z/OS (20 reads and 4 searches). With it on, a step that made
-no call also continues, spending a planning call and no read, once in a row: one
-may follow each step that made a call. The reads of all sources together are held by
-`TOOL_RESEARCH_MAX_SOURCE_CALLS` (default 12, at most 30). At one read per step the planning
-calls bind first when the listed tools allow as many calls. Raised ceilings are
-reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6, at most 30) and
-`TOOL_RESEARCH_STAGE_BUDGET_S` (default 20 s, one budget for the whole stage,
-checked before each planning call and each call); a GitLab read alone may wait its
-timeout (30 s by default). Research mode: at the default 30 s
-budget the default 2 rounds fit when a round takes under 15 s, and 6 rounds when
-it takes under 5 s; at 208 s, the largest budget under the default route, 6
-rounds fit under 34 s each. Tool research: at the default 20 s budget the default
-6 steps fit under 3.3 s each, 10 under 2 s and 12 under 1.6 s; at 66 s (the
-default 232 s reserve under a 299 s deadline), 10 fit under 6.6 s and 12 under
-5.5 s; at 297 s (a 1 s reserve), 10 under 29 s and 12 under 24 s. Research mode's 900 s ceiling is reachable with keys, set together
-in one deploy: `ROUTE_TIMEOUT_S` first, at least 992 s (997 s with rerank on);
-then `REQUEST_DEADLINE_S` below it and above 990 s (995 s), the budget plus one
-search's timeouts; then `RESEARCH_STAGE_BUDGET_S=900`
-([route timeout](deploy.md#route-timeout)). There 6 rounds fit under 150 s each.
-The answer then runs in what the deadline leaves after the stage: at a 991 s
-deadline 91 s, and as little as 1 s when a search is still in flight at the
-budget's end. To leave the answer the 232 s of the shipped envelope (the
-medium-effort record's maximum), set `REQUEST_DEADLINE_S` to at least 1222 s
-(900 + 90 + 232; 1227 s with rerank) and `ROUTE_TIMEOUT_S` to at least 1223 s
-(1228 s). The keys make a 900 s stage reachable, not a single model wait of
-900 s: each model call stays within `answer_timeout_s` (300 s).
-Tool research's 900 s ceiling is reachable through the operator path only with the
-paced check recorded. Until then its operation deadline stays below 300 s whatever
-the route allows (ADR-0017 D6's interim rule), so 297 s is its largest usable
-budget. With `LONG_ANSWER_CHECK_PASSED=true` ([paced lift](#tool-research-paced-lift)),
-set in one deploy `ROUTE_TIMEOUT_S` first, above 1132 s; then
-`TOOL_RESEARCH_DEADLINE_S` above 1132 s (the budget plus the default 232 s reserve)
-and below the route (for example 1134 and 1133); then
-`TOOL_RESEARCH_STAGE_BUDGET_S=900`. There 10 steps fit under
-90 s each and 12 under 75 s each.
+1. The route: `ROUTE_TIMEOUT_S` (300). The proxy in front of Open WebUI cuts after 600 silent seconds, or after the route's time if that
+   is longer; the Pipe after 300 silent seconds.
+2. The deadline: `REQUEST_DEADLINE_S` (270), for tool research `TOOL_RESEARCH_DEADLINE_S` if set.
+3. The stage before the answer: `RESEARCH_STAGE_BUDGET_S` (30) plus the time limits of one search (90 seconds, 95 with rerank); or
+   `TOOL_RESEARCH_STAGE_BUDGET_S` (20) plus `TOOL_RESEARCH_ANSWER_RESERVE_S` (232).
 
-**At the ceilings (measured with fakes, 2026-12-09).** At a 1,048,576-token
-window with 65,536-token output and thinking reserves and a 1,024-token margin
-the prompt budget is 916,480 tokens (Python integers, no overflow). No start-up
-rule relates the window to the reserves: a sum above the window floors the
-budget at 100 tokens and the request ends as the fixed `422
-prompt_budget_exceeded`. The trim loop is bounded at `4 + 2n` rounds for an
-answer and `8 + 2n + h` for a chat (`n` excerpts, `h` older turns), plus one
-confirming count; a chat with a message over its [short form](#earlier-messages) takes at most four
-more. At the ceilings that is 461 counts for `/v1/answer` (100 hits
-plus 128 expanded, 228 excerpts; 133 before) and, on a chat turn, where research
-mode reaches 384 excerpts (256 packed plus 128 expanded), 777 counts, or 976 with
-199 older turns. A count that falls as excerpts drop converges in 2
-counts (counts 3.5 and 6 times the estimate: 311 and 173 of 384 excerpts kept);
-packing 384 whole chunks takes about 1 s and 22 MB. A count that never falls
-ends after three rounds that did not fall: 5 counts and 0.3 s of CPU at 384
-excerpts (0.6 s for a chat with 199 older turns), where the bound alone allowed
-773 counts and 165 s for 384 excerpts. Packing runs in a worker thread (`asyncio.to_thread`),
-which the request deadline does not stop. Five prior turns of about
-207,000 characters (1,034,530 in all, under the 1,048,576 body cap) are each cut
-to 200,000 with the history marker and packed with 384
-excerpts in one count that the server confirms (about 465,000 tokens, under 1 s). The nightly
-evaluation's request ceiling (`site_night.call_bounds`) counts ordinary
-answers and no trim round, so it does not change.
+A chat stream stays open through its [keepalive](#3-streaming-sse). A buffered request has none, so the shortest idle limit on the way
+cuts a long one.
+
+<a id="rounds-that-fit"></a>
+**Rounds that fit.** A round of research mode is a planning call, a token count and a search. A step of tool research is the same with one
+search or read. The budget of the stage divided by the rounds is the time that each may take:
+
+| Stage | Rounds or steps | Time for each |
+|---|---|---|
+| research mode, 30 s | 2 (default) / 6 | 15 s / 5 s |
+| tool research, 20 s | 6 (default) / 12 | 3.3 s / 1.6 s |
+
+So more rounds need more budget. Set the keys in one deploy: `ROUTE_TIMEOUT_S`, the deadline below it, then the budget.
+
+- *Research mode:* deadline = budget + 90 (95 with rerank) + time for the answer. For the answer count 232 seconds, the longest that a
+  model needed at medium effort. A budget of 900 needs a deadline of 1222 and a route of 1223; with rerank 5 more each.
+- *Tool research:* deadline above budget + reserve: for 900 a deadline of 1133 and a route of 1134. This needs
+  `LONG_ANSWER_CHECK_PASSED=true` ([paced lift](#tool-research-paced-lift)). Without it the deadline is at most 299, so the budget at
+  most 66 with the usual reserve.
 
 ## 8. Log and trace contract
 
-Logs are one JSON object per line via `configure_logging`: `search` logs
-query kind, hits, stage timings, elapsed; `answer` adds complexity, LLM
-timings, citation counts, script presence, finish reason, the finalized
-`verification_state`, token usage
-(+ stream/TTFT marks on SSE); `chat` uses actions `chat`, `chat_retrieval`,
-`chat_answer`, `chat_stream`, and the answer log also carries the citation
-WHY telemetry (`inline_bracket_present`, `citations_header_present`,
-`cites_rejected_shape_bad`, `cites_rejected_unmapped`,
-`cites_rejected_fragment`, and `cites_repaired` and `excerpt_numbers_unsupplied` when not 0, and the
-counts of a [form check](#script-check), and `same_code` when [the code did not change](#same-code); the answer
-evaluation's rows carry the same fields) and the supplied
-`evidence` count (counts only; the gap to `hits` is packing
-omission). Errors log error types server-side only. **Never query text,
-prompts, evidence, responses, headers, exception bodies, or secrets, and no
-document identifiers on spans** — the JSON-log rule is unchanged by tracing.
-At start the agent logs one `settings_away_from_default` line: every Setting
-that differs from its default, by environment name (`Settings.away_from_default`).
-A number, a boolean and a word of a closed choice are shown as `NAME=value`; any
-other Setting (a text, a URL, a path, a secret) is named without its value. A pod
-with no variable of its own logs an empty list.
+This section says what the logs may hold and which lines other programs read. Spans and metrics are in the
+[metric contract](metric-contract.md). A log line is one JSON object (`logs.py`), also for uvicorn's own lines, and has
+`request_id` and `action`.
+
+**Never in a log or a span:** the text of a question, prompt, excerpt or answer, headers, secrets, messages of exceptions, and on spans
+names of documents. An error is logged by its class name, an unhandled one also with file, function and line of each frame, because the
+message of an exception can hold a question, an address or text of another service.
+
+- *Rule for spans.* Open and attach them only with the functions of `tracing.py`. The ones of the SDK write exception texts into the span.
+- *Tracing* is off without an endpoint. A collector that is away costs spans, never a request.
+
+| Line (`action`) | What it has |
+|---|---|
+| `search` | kind of question, hits, times of the stages |
+| `answer`, `chat` | the same, with complexity, `finish_reason`, `verification_state`, tokens, `evidence` (excerpts in the prompt), and why citations were rejected (`cites_rejected_…`) |
+| `answer_alert` | an answer with hits did not end with `stop`, or its stream broke |
+| `turn_calls` | the [turn record](#turn-record) |
+| `settings_away_from_default` | once at the start: every setting that is not at its default. Numbers and closed words with their value, texts, addresses and secrets only by name |
+
+An access line (`uvicorn.access`) has method, path and status. A chat stream that failed after its beginning stands there with 200: look at
+the line of the request.
 
 <a id="settings-digest"></a>
-**Settings digest.** The same line carries `settings_digest`, 12 hex characters over the
-effective values of the Settings that shape an answer, and `digest_settings`, the listed
-entries that enter it. [`answer_settings.py`](../src/rosetta/answer_settings.py) owns which
-Settings count: every one, unless no value of it can change a successful answer. So the models
-(by name), retrieval, rerank, selection, expansion, window, research, packing, effort and output
-keys count, and so do timeouts, stage budgets, batch sizes, connection and queue limits:
-`RERANK_TIMEOUT_S` can send a batch to the other rerank endpoint, and time spent queued is taken
-from the request deadline. Out stay secrets, addresses and paths, the image limits (they only
-refuse a request), health probes, telemetry, feedback, other routes and ingest keys. Every
-Setting is classed there by name, so a new one fails `tests/test_config.py` until it is.
-Defaults are hashed too, so a release that changes a default or adds a counted Setting gives a
-new digest. Two digests can therefore show one `digest_settings` list: a text Setting is named
-without its value, and a release can move a default. Settings are fixed at start, so one pod has
-one digest for each [served model](#served-models) for its life; a request can choose only the model.
+**Settings digest.** 12 hex digits that name the configuration an answer came from: equal digests mean equal settings. It is in the start
+line, in every answer's log line and [feedback record](#answer-feedback), and on `/metrics` as `rag_settings_info`
+([comparing two configurations](install_and_ops.md#compare-configurations)).
 
-Every `answer` and `chat` line of a finalized answer, zero-evidence declines included, and its
-[feedback record](#answer-feedback) carry `settings_digest` and `corpus_build`, the build id of
-the published corpus the answer was retrieved from (null for a store with no build binding). A
-[state-of-play](#state-of-play) draft is not an answer and carries neither. With a
-[models file](deploy.md#models-file) both also carry `model_id`, the model's id in that file; it
-is a label, not a counted Setting. `rag_settings_info`
-([metric contract](metric-contract.md)) names the digest on `/metrics`. Comparing two
-configurations: [install and operations](install_and_ops.md#compare-configurations).
-
-`configure_logging` also takes over uvicorn's `uvicorn`, `uvicorn.error` and
-`uvicorn.access` loggers, so the agent, the feedback service and
-both MCP HTTP transports (`python -m rosetta.mcp` and
-`python -m rosetta.mcp.knowledge`) print JSON for server lines too; the
-MCP stdio transports never configure logging and keep stdout for JSON-RPC
-frames. The crash uvicorn logs after an unhandled
-fault (`"logger":"uvicorn.error"`) carries `error_type` and frame locations
-only, and so does a failed lifespan, whose traceback reaches uvicorn as
-rendered text (the formatter withholds it). An access line is
-`{"logger":"uvicorn.access","message":"<client> - \"<method> <path> HTTP/1.1\" <status>"}`;
-the path includes the query string, which on the GET routes carries only
-labels, cursors and limits (`/v1/sources`, `/v1/evidence`), never query text.
-`--no-access-log` still disables access lines. A streaming `/v1/chat*`
-turn that fails after its response started has status 200 on its access
-line; the request log line and the RED outcome carry its code. Lines uvicorn prints before the
-app configures logging stay plain text (for the agent, the two before its
-lifespan), as does Python `warnings` output.
-
-Spans mirror the log contract (one request = one trace: a
-`v1.search`/`v1.answer`/`v1.chat` root → retrieve
-embed/prefetch/RRF/rerank/diversify → (`answer.select` when
-[candidate selection](#candidate-selection) calls the model, or
-`answer.research_round` per round when [research mode](#research-mode) runs on
-`/v1/chat*`, or `live.fetch` for step 0 and then `answer.tool_step` per planning
-call, each with the `live.fetch` of its read, when
-[tool-directed research](#tool-directed-research) runs) → prompt build → LLM chat with
-model/effort/TTFT/finish/tokens), with one `model.call` or `tool.call` span per call of the
-[turn record](#turn-record). Span attributes carry finite labels,
-counts, and operator config only — raw query text was removed as an
-explicit telemetry-policy change; PDF text and
-secrets never enter spans.
-`tracing.py` owns both safe span creation and manual attachment: application
-scopes use `start_span`, `start_as_current_span`, and `use_span`, with SDK
-automatic exception recording and exception status text disabled at each
-boundary. Creation-time flags alone do not protect attachment.
-Callers record only the error class and retain their existing end/cancellation
-ownership; attachment does not end a manually managed root. Real-SDK canaries
-in `tests/test_telemetry_privacy.py` cover escaping synchronous and awaited
-retrieval/condensation failures across answer and chat transports,
-including a negative control that restores unsafe SDK attachment defaults.
-The OTel API/SDK/exporter dependency pins stay version-locked. Spawn parse workers
-stay untraced; parent stages own their records/spans. Outbound model headers carry
-W3C traceparent via `bearer_auth_headers` when tracing is enabled.
-Tracing ships default-off (endpoint unset → no exporter, no network),
-export is fail-open and bounded (collector outages log and drop, never fail
-a request), and setup must register the tracer provider — otherwise
-import-time proxy tracers silently no-op. Every `/v1/answer` and
-`/v1/chat` final (JSON and SSE) with hits and a non-`stop` finish reason
-raises one `answer_alert` log (no counters — multi-worker unsafe) that the
-L2 harness joins by `request_id`.
+- Every setting counts that can change a successful answer, also models, time limits and queues. Secrets, addresses, image limits, health
+  and feedback settings do not. `answer_settings.py` puts each setting into one of the two groups; a new one needs an entry there.
+- Defaults count as well, so a release that changes one gives a new digest under the same settings file.
+- Each [served model](#served-models) has its own digest.
+- Beside it stands `corpus_build`, the build of the index, and with a models file `model_id`.
 
 <a id="turn-record"></a>
 ### Turn record
 
-Every `/v1/answer` and `/v1/chat*` turn writes one `turn_calls` line on the
-`rosetta.turn_calls` logger (INFO) when its request span ends, whatever ended it: an
-answer, a refusal, an error, the deadline or a client that left. A request the body gate
-refuses before the handler, and `/v1/search`, write none. Owner:
-`src/rosetta/agent/turn_record.py`; the record is bound per request where the request id is
-bound, so concurrent turns never share one.
+This is the log line to see where the time and the tokens of a turn went. Each turn of `/v1/answer` and `/v1/chat*` writes one line with the
+action `turn_calls` at its end, however it ended (`agent/turn_record.py`). It is always on.
 
 ```json
 {"request_id": "…", "action": "turn_calls", "calls": [
-  {"at_ms": 2, "ms": 0, "type": "model", "kind": "tool_planning", "attempt": 1, "stream": false,
-   "cap": 512, "effort": "low", "outcome": "ok", "finish": "stop", "prompt_tokens": 1830,
-   "completion_tokens": 41, "reasoning_tokens": 0},
-  {"at_ms": 2, "ms": 2, "type": "tool", "tool": "dataset_read", "step": 1, "outcome": "ok",
-   "items": 1, "chars": 22, "bytes": 22, "kept_chars": 22}],
- "totals": {"wall_ms": 18, "model_ms": 0, "tool_ms": 8, "unattributed_ms": 10, "model_calls": 8,
-   "tool_calls": 8, "prompt_tokens": 10, "completion_tokens": 5, "reasoning_tokens": 0,
-   "outcome": "ok"}, "stop": "model_done", "model_id": "main", "settings_digest": "0123456789ab",
- "context_window": 262144}
+  {"at_ms": 2, "ms": 310, "type": "tool", "tool": "retrieval", "outcome": "ok", "items": 16, "chars": 41200,
+   "legs": {"embed_ms": 90, "qdrant_ms": 45, "rerank_ms": 160}},
+  {"at_ms": 330, "ms": 9100, "type": "model", "kind": "answer", "attempt": 1, "stream": true, "cap": 10752, "effort": "medium",
+   "outcome": "ok", "finish": "stop", "ttft_ms": 4100, "prompt_tokens": 12800, "completion_tokens": 900, "reasoning_tokens": 610}],
+ "totals": {"wall_ms": 9500, "model_ms": 9100, "tool_ms": 310, "unattributed_ms": 90, "model_calls": 1, "tool_calls": 1,
+   "prompt_tokens": 12800, "completion_tokens": 900, "reasoning_tokens": 610, "outcome": "ok"},
+ "stop": null, "model_id": "main", "settings_digest": "0123456789ab", "context_window": 262144}
 ```
 
-- `calls`, in the order they started, each once: `at_ms` from the turn's start and `ms` its
-  duration. A model call is one entry per HTTP attempt: a stream that brought nothing and the
-  POST or second stream that recovers it are two entries, the first with outcome `fallback`. A
-  stream is timed to its last frame; `ttft_ms` is its first token, apart.
-- Model `kind`: `answer`, `tool_planning`, `research_planning`, `candidate_selection`,
-  `image_read`, `state_of_play`, `chat_compact`, `prompt_count` (a remote `/tokenize` or a
-  one-token usage count), else `other`. The call site names the kind; `cap` and `effort` are
-  what the model adapter forwarded (each null when none was sent). A model entry has
-  `type`, `kind`, `attempt`, `stream`, `cap`, `effort` and `outcome`; a reply adds `finish`, a
-  closed word (`stop`, `length`, `content_filter`, `tool_calls`, else `other`), never the
-  upstream string, and the endpoint's `prompt_tokens`, `completion_tokens` and
-  `reasoning_tokens`, all three absent when it reported none (a zero prompt count); a stream
-  adds `ttft_ms`. A prompt count that returned a count has it as `prompt_tokens`.
-- `tool`: a tool entry has `type`, `tool`, `outcome` and, inside the tool loops, `step`.
-  `retrieval` (each first-retrieval leg) and `manuals_search` (a model-written search, or a
-  research round's) add `items` and `chars` of the hits and `legs`, the stage milliseconds the
-  search reported; a model-written search also adds `new_items`, the hits new to the turn (for
-  searches one tool-research step ran together it is set once all have ended, in the order
-  named).
-  `identifier_lookups`, `neighbour_expansion`, `near_passages` (with the added `tokens`), `document_front` and `read_whole` carry their
-  outcome only; `not_filed` adds `items`, the identifiers proved absent, and `script_places` the passages placed first.
-  `dataset_read` (the docs-path read: no `step` in an ordinary turn, `step` 0 in tool
-  research), `member_list`, `dataset_list`, `dataset_lines`, `splunk_search`, `read_file` and `read_job_log` add `items` (rows,
-  members, names, or 1 for a text), `chars` of the text held, `bytes` read when the source states
-  them, and `kept_chars`, what the answer prompt kept of a text it was given. A name outside
-  this list is recorded as `other`.
-- `legs` of a source read: the milliseconds of its `ms` by the one part the read was in, as the gateway or
-  the z/OS bridge that served it measured them. `queue_ms`: waiting for a slot there (at the bridge the
-  logon slot too). `session_ms`: connection, logon and end of the z/OS session, or the MCP session with
-  Splunk when the call opened it. `source_ms`: the source at work, up to the first byte of its answer.
-  `transfer_ms`: the rest of the answer arriving. `pause_ms`: pauses before a further try. They add up to
-  `ms` less the way between the pods and the service's own screening of the text, normally under 50 ms. A part the
-  call was never in is absent, and all are when the service sent none (an older one, or no answer in time).
-  `tries` counts the asks of the source (Splunk). `run_ms`, `scanned` and `events` are Splunk's own run time and its
-  counts of events scanned and matched, only when its server returns them (`run_duration`, taken as seconds;
-  `scan_count`, `event_count`). `slot_ms`, on a further read of a step only, is the wait for the agent's own slot
-  before the read began; it is not in `ms`.
-- `would_skip`, present and true only on a Splunk or GitLab read of the tool loop that a rule
-  skipping a dead source would have skipped: the pod's last three reads of the source that say
-  anything of it found it unavailable, the last under 30 seconds before. No read is skipped; an
-  `ok` beside the mark is an answer such a rule would have lost. A busy or rate answer and a
-  timeout count neither way.
-- `word_search_only`, present and true only on a `retrieval` call that had no vector for the question
-  ([word search only](#word-search-only)); `rerank_failed`, the same on one whose reranker failed
-  ([rerank failed](#rerank-failed)).
-- `outcome`: `ok`, `empty` (completed with nothing of the source's own, such as a z/OS library
-  named without a member), `refused` (a rule denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
-  (the stage budget or the turn stopped it), `error`, `fallback`, and `unfinished` for a call
-  still running when the turn ended (it adds nothing afterwards). A model call the agent's own
-  timer stops (the stage budget, the length retry's own time) is `cancelled`, not `timeout`.
-- `totals`: `model_ms` is the union of the model calls' intervals, `tool_ms` the union of all
-  calls' less that, `unattributed_ms` the rest of `wall_ms` (prompt building, judging,
-  streaming to the client). The token totals sum the usage the calls reported (a call that
-  reported none adds nothing) and leave prompt counts out. `outcome` is
-  the request's RED outcome; `stop` the tool-research or research stop reason, else null.
-  `refused`, present only when a tool-research reply that named several reads had one refused
-  before any call, or with `TOOL_RESEARCH_REPLAN_ENABLED` on when any read was refused:
-  `[step, reason]` pairs in the order named (the fixed reason words); such a read is no entry
-  of `calls`.
-- `model_id`, `settings_digest`, `context_window`: the model the turn was given, stated when it is chosen
-  and so absent on a request refused before that. The id is the one of the
-  [models file](deploy.md#models-file), without a file the configured `LLM_MODEL_REASONING`, never the name
-  an endpoint reported; the [digest](#settings-digest) is that model's; the window is its
-  `LLM_MAX_MODEL_LEN` in tokens, to read the prompt tokens against.
+| Field | Meaning |
+|---|---|
+| `at_ms`, `ms` | start of the call after the beginning of the turn, and its duration |
+| `outcome` | `ok`, `empty` (worked, found nothing), `refused` (by a rule), `unavailable`, `timeout`, `cancelled` (its budget or the turn ended), `error`, `fallback` (this attempt failed, the next entry is another), `unfinished` (still running at the end) |
+| `kind` of a model call | `answer`, `tool_planning`, `research_planning`, `candidate_selection`, `image_read`, `state_of_play`, `chat_compact`, `prompt_count`, `other` |
+| `attempt`, `cap`, `effort`, `finish` | which HTTP request of the call this is; the `max_tokens` and the effort that were sent; why the model stopped |
+| `prompt_tokens` and the other tokens | what the endpoint reported; missing when it reported nothing |
+| `tool` | `retrieval`, `manuals_search`, an optional stage (`identifier_lookups`, `neighbour_expansion`, `near_passages`, `document_front`, `read_whole`, `not_filed`, `script_places`) or a live tool by its name |
+| `step`, `items`, `new_items`, `chars`, `bytes`, `tokens`, `kept_chars` | step of tool research; hits, rows or names; those new to the turn; size; what the source read; tokens added; how much of a reading the prompt kept |
+| `legs` of a search | time of embedding, Qdrant and rerank |
+| `legs` of a live read | `queue_ms` waiting for a slot, `session_ms` connection and logon, `source_ms` the source at work, `transfer_ms` its answer arriving, `pause_ms` before another try. Missing from an older gateway |
+| `tries`, `run_ms`, `scanned`, `events` | of Splunk: tries, its own run time, events scanned and matched |
+| `slot_ms` | wait for a slot of the agent before the read; not part of `ms` |
+| `word_search_only`, `rerank_failed`, `would_skip` | only when true. The last: the source had failed three times in a row, the last under 30 seconds ago. Nothing is skipped; the mark shows what such a rule would do |
+| `totals` | `wall_ms` is `model_ms` + `tool_ms` + `unattributed_ms` (prompt building, checks, sending). Calls at the same time count once. Tokens leave out `prompt_count`. `outcome` is that of `rag.requests.total` |
+| `stop`, `refused`, `first_read` | of research: why the stage ended; reads refused before a call, as step and reason; with a site map, whether the first z/OS read brought something (`hit`, `miss`) |
 
-Spans: one `model.call` or `tool.call` span per entry, under the span current at the call
-(so under the turn's root), with `gen_ai.operation.name` (`chat`, `execute_tool`; none on a
-prompt count), on every other model call `gen_ai.request.model` (the configured `LLM_MODEL_REASONING`) and
-`rag.context_window`,
-`gen_ai.tool.name`, `gen_ai.request.max_tokens`, `gen_ai.request.stream`,
-`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
-`gen_ai.usage.reasoning.output_tokens`, `gen_ai.response.finish_reasons`,
-`gen_ai.response.time_to_first_chunk` (seconds), and `rag.call_kind`, `rag.call_ms`,
-`rag.call_outcome`, `rag.call_attempt`, `rag.call_effort`, `rag.call_items`,
-`rag.call_chars`, `rag.call_bytes`, `rag.call_step`, each when its field is set; status error
-(described by the outcome word) when the outcome is not `ok` or `empty`; a span still open
-when the turn ends gets `rag.call_outcome` `unfinished`. `at_ms`, `new_items`, `legs` and
-`kept_chars` are in the line only. The turn's root span gets `rag.turn_*` for each total plus
-`rag.turn_outcome` and `rag.turn_stop`, then `rag.model_id`, `rag.settings_digest` and, when the turn
-has one, `rag.verification_state`.
+Each call is also a span, `model.call` or `tool.call`, with these values as `gen_ai.…` or `rag.call_…`; the totals are on the root span as
+`rag.turn_…`. The [evaluation](eval.md#tool-research-qualification) reports the split.
 
-Limits: the record holds numbers, closed words and the configured model's id, name and settings
-digest only: no question, excerpt, data set contents, search string, Splunk query or row, file,
-job log, model text, name an endpoint reported, user, department, secret or URL. It changes no
-prompt, request or response body, call order, timeout or stop. A fault inside it is caught and logged once per turn as `turn_record_fault` with the error
-class; the turn goes on unchanged. It is always on and has no key. The tool qualification
-and the answer evaluation (in-process agent) report its split
-([eval](eval.md#tool-research-qualification)); they capture every line whatever their log
-level, and print a line on stderr only when their own log level would.
+*Rules.* The record holds only numbers, closed words and the configured model: no text, name of a data set, query, user or address. It never
+changes a turn: a fault in it is logged once as `turn_record_fault`.
 
 <a id="ops-cli"></a>
 ## Operations CLI (`rosetta-ops`)
 
-**Status:** implemented with evidence. **Authority:**
-[ADR-0003](adr/0003-zowe-mcp-read.md) (the operator HTTP
-client is a separate consumer of health/search/answer and never exposes live
-tools). **Decision owner:** `rosetta.ops.cli`
-(`rosetta-ops`, or `python -m rosetta.ops`); stdlib `argparse` plus
-the repository's `httpx2` client and `config.bearer_auth_headers`, no new
-dependency. `scripts/query_demo.py` stays an internal demo and is not this
-contract.
+This section is the contract of the read-only client for operators and scripts: `rosetta-ops`, or `python -m rosetta.ops`
+([examples](install_and_ops.md)). It reaches these three routes and nothing else, no chat and no live tool
+([ADR-0003](adr/0003-zowe-mcp-read.md)).
 
-**Surface:** `health` (`GET /healthz`), `search` (`POST /v1/search`) and
-`answer` (`POST /v1/answer`, `--stream` for the SSE route). Nothing else is
-reachable: no chat, `/livez`, `/metrics`, MCP/Zowe bridge, Qdrant, local
-embedder or model fallback, and the agent gains no endpoint for it. Search
-never calls an LLM. Filters are `--product`/`--version`; `--limit` (1-40),
-`--temperature` (0-2) mirror the request models.
+| Command | Route |
+|---|---|
+| `health` | `GET /healthz` |
+| `search QUERY [--product P] [--version V] [--limit N]` | `POST /v1/search`; 1 to 40 hits, default 8 |
+| `answer QUERY [--product P] [--version V] [--temperature T] [--stream]` | `POST /v1/answer` |
 
-**Former names** ([ADR-0024](adr/0024-one-name-rosetta.md)): `rosetta-ops` was
-formerly `mainframe-rag-ops`, `ROSETTA_URL` formerly `MAINFRAME_RAG_URL` and
-`ROSETTA_API_KEY` formerly `MAINFRAME_RAG_API_KEY`. In this release each former name still
-works and prints one fixed line to stderr, `<former> is retired; use <new>. It stops working in
-the next release.`; when a former and a new key are both set, the new one wins. The next release
-refuses a former name with the same line. `rosetta.ops.retired_names` is the only reader.
+- *Address:* `--base-url` or `ROSETTA_URL`; there is no default.
+- *Key:* only from `ROSETTA_API_KEY` or `--api-key-file`, never as an argument, because that would stay in the shell history. It is for a
+  proxy with a login in front of the agent, and goes only over https or to the same machine.
+- *TLS* is always checked. `--ca-file` is a complete bundle that replaces the usual roots.
+- *Time:* `--timeout` 1 to 600 seconds (health 10, search 60, answer 180). It never tries again and follows no redirect. A response over
+  8 MiB is refused.
+- *Former names:* `mainframe-rag-ops`, `MAINFRAME_RAG_URL` and `MAINFRAME_RAG_API_KEY` work in this release with a line on stderr, and
+  not in the next ([ADR-0024](adr/0024-one-name-rosetta.md)).
 
-**Connection and secrets:** the base URL is explicit (`--base-url` or
-`ROSETTA_URL`, no default; userinfo, query and fragment are refused).
-TLS verification cannot be disabled: `--ca-file` supplies a complete PEM bundle
-(it replaces the default roots, like `SSL_CERT_FILE`), otherwise the client
-default applies, including `SSL_CERT_FILE` (the gateway-CA convention in
-[deploy](deploy.md#deployment-policy)). The optional bearer key comes only from
-`ROSETTA_API_KEY` or `--api-key-file` (there is no key argument, so it
-never reaches shell history), must be printable ASCII without whitespace, is
-sent only over https or to a loopback host, and is never printed or logged.
-The server does not authenticate `/v1/*` itself today; the
-key is for an authenticating proxy in front of the agent. No retries, no
-redirects. Each request has `--timeout` (1-600 s; defaults health 10, search
-60, answer 180) applied to connect, idle reads and, between chunks, total
-wall-clock; responses are capped at 8 MiB.
-
-**Output** (`--format json|text`, default `text`): JSON is one object on stdout,
-`{"ok", "command", "exit_code", "data"}` or `{"ok": false, ..., "error":
-{"code", "message", "status"?, "server_code"?}, "data"?}`. `data` carries the
-validated server fields: search hits with `cite`, `doc_id`, `title`,
-`heading`, `page_label`, `page_start`/`page_end` (0-based inclusive; text mode
-prints 1-based `pdf_pages`), `chunk_type`, `message_ids`, `product`/`version`,
-scores, full `text` and the optional exact-evidence `reference` verbatim;
-absent/null references from older servers normalize to null. A present non-null
-reference must be a string. Answer `script` and `script_lang` are required
-nullable fields; omitted fields or non-string verification states are the fixed
-`malformed_response` error, not a traceback. Answers keep `verification_state`,
-`citations_inferred`, `inferred_indices`, `script`, `script_lang` and
-`script_review_required` (text mode labels scripts "REVIEW REQUIRED, NOT
-VALIDATED" and inferred citations "not grounding"); streamed finals add
-`finish_reason`, `query_kind`, `hits`, `ttft_ms`, `usage`. Health adds `serving_warning` (a string,
-present only while the agent signals a tombstoned serving build; exit stays 0). Text mode escapes
-terminal control characters in server text. Error messages are fixed per code;
-server/upstream/exception text and request text are never echoed, and
-`server_code` is echoed only when it is one of the documented section 2 codes.
+**Output.** `--format text` (default) or `json`: one object `{"ok", "command", "exit_code", "data"}`, after a failure with
+`"error": {"code", "message", "status", "server_code"}`. `data` has the fields of the route. Text output numbers PDF pages from 1 and marks a
+script "REVIEW REQUIRED, NOT VALIDATED". With `--stream` only the complete answer is printed, never a part of one. Use it when
+`finish_reason` matters, which a buffered answer does not have.
 
 | Exit | Meaning (`error.code`) |
 |---|---|
-| 0 | success: health `ok`; search (empty hits included); answer with `verification_state: accepted`, nonblank text and, on SSE, `finish_reason: stop` |
-| 2 | usage or configuration (`usage`): bad URL/flags/key/CA file, key over cleartext non-loopback |
-| 3 | `answer_not_accepted`: 200 but `insufficient_evidence`, `unverified_draft`, `generation_incomplete` (or non-`stop` finish); the labelled answer is still printed |
-| 4 | `unauthorized`: 401/403 |
-| 5 | `not_ready` (503 degraded `/healthz`, body shown), `unavailable` (503, connect failure), `server_error` (other 5xx), `timeout` |
-| 6 | `malformed_response`, `unexpected_response` (3xx/other), `empty_answer` (accepted with blank text), `stream_incomplete` (EOF without `final`, truncated frame), `stream_failed` (SSE `error` event) |
-| 7 | `request_rejected`: other 4xx (422 invalid request, 404 wrong base URL) |
-| 8 | `tls_error`: certificate verification failed |
-| 130 | `cancelled`: Ctrl-C |
-
-`/v1/answer` JSON carries no `finish_reason`; use `--stream` when the finish
-reason matters. In stream mode tokens are provisional and never printed:
-only a validated terminal `final` is output, so EOF, an `error` event, a
-malformed frame, data after `final` or cancellation never print a completed
-answer (exit 6/130, `verification_state: generation_incomplete` in the
-envelope).
-
-**Evidence:** `tests/test_ops_cli.py` drives the real `httpx2` client against a
-loopback HTTP(S) server using payloads built from the agent's own
-`HealthzResponse`/`SearchResponse`/`AnswerResponse` and `sse` builders:
-healthy, empty, scoped, degraded, unauthorized, unavailable, timeout,
-malformed, truncated, oversize, redirect, stalled, SSE EOF/error/truncated/
-late-frame/cancelled cases (each followed by a healthy request), the exact set
-of routes reached, credential non-disclosure, cleartext-key refusal and a real
-self-signed TLS verify/`--ca-file` round trip.
-`test_ops_cli_real_agent_round_trip_and_recovery` in the simulation tier runs
-separate CLI and agent processes against disposable Qdrant and generated PDFs:
-health, search, grounded JSON/SSE answers, overlong-request rejection and
-Ctrl-C upstream closure, each followed by a successful ordinary operation.
-Its deterministic model proves transport and lifecycle behavior. Live-model
-quality, OpenShift deployment and expert evidence review
-remain separate acceptance.
+| 0 | healthy; search done, also without hits; answer `accepted` |
+| 2 | wrong use: address, option, key or CA file (`usage`) |
+| 3 | an answer that is not `accepted`; it is printed all the same (`answer_not_accepted`) |
+| 4 | 401 or 403 (`unauthorized`) |
+| 5 | `not_ready`, `unavailable`, `server_error`, `timeout` |
+| 6 | an unusable response: `malformed_response`, `unexpected_response`, `empty_answer`, `stream_incomplete`, `stream_failed` |
+| 7 | another 4xx, such as a wrong request or a wrong address (`request_rejected`) |
+| 8 | the certificate was not accepted (`tls_error`) |
+| 130 | Ctrl-C (`cancelled`) |
 
 <a id="serving-contract"></a>
 ## Serving generation and reader lifetime
