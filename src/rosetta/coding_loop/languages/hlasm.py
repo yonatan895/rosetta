@@ -138,10 +138,13 @@ def _where(left: Left, head: str, abend: str) -> str:
 def _line_at(left: Left, offset: int) -> int | None:
     """The line of the program whose code stands at this place of the module: the last one that begins there or before. The places go on from
     one control section to the next (option THREAD), and those of a DSECT are none in the module. None when the listing was not read to END:
-    then the statement may be a later one."""
+    then the statement may be a later one. None too when lines follow END: the assembler takes them for another module, whose places begin
+    at 0 again (option BATCH)."""
     first: int | None = None
     nearest, line, in_module, operation = 0, None, True, ""
     for number, piece in _pieces(left):
+        if operation == "END":
+            return None
         operation = _operation(left.program[number - 1]) if number else ""
         if operation in ("DSECT", "COM", "END"):  # END shows the place of the entry point
             in_module = False
