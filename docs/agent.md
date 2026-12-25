@@ -4624,21 +4624,13 @@ through the real `/v1/chat` and `/v1/feedback`.
 <a id="reading-age"></a>
 ## Age of the live readings a chat holds
 
-**Owner:** `agent/reading_age.py`. **Tests:** `tests/test_earlier_reads.py`, `tests/test_chat_api.py`, the Pipe tests.
-The sentences were approved by the maintainer.
+An answer that used a live read stays in its chat. The model has no clock, so days later it could give that reading as the present state. In a chat with such readings the agent therefore states their age (`agent/reading_age.py`).
 
-An answer that used a z/OS, Splunk or GitLab reading stays in its chat, with the time of the reading. The model has no
-clock, so on a later day it could give that reading as the present state. In a chat that holds one:
-
-| Concern | Rule |
-|---|---|
-| What counts | The read lines of the notice or ledger that opens an earlier answer, and in a [chat summary](#chat-auto-compact) the carried read lines and a finding's "(z/OS A.B.C(M), acquired_at ...)". Each target once, at its latest statement. Not a read that brought no text, not a user's message. A source that the chat only says was read is one reading without a name |
-| Age | From `acquired_at` to the pod's clock, both UTC, in whole hours or days gone by (`source_result.age_text`, which the [site map's](#tool-directed-research) stored replies use too). A time that is missing, has another form or lies after now gives "of unknown age": no age is ever guessed |
-| Answer prompt | One entry with the time now, "UTC", each reading with its time and age (the 24 newest by name) and the rule to state the age. It stands in the last user message, beside the question, so the messages before it keep their bytes and the model's prompt cache |
-| Planner | The [earlier reads](#tool-directed-research) of a tool-research turn carry the same ages, only when that list is on |
-| Final frame | `earlier_readings`: `sources`, `count`, `unknown`, and `oldest_s` and `newest_s` when an age is known. Counts only. Absent without a reading |
-| Notice | The Pipe's final status, one line. Hours below two days, then days. Not shown while the oldest reading is under one hour old (`READING_NOTICE_FROM_S`): its reader has just seen it with its time, and a notice under every follow-up would stop being read. An unknown age is always shown |
-| Otherwise | A chat without a reading: prompt and response byte-identical |
+- **What counts:** the read lines that the agent wrote at the top of an earlier answer or into a [chat summary](#chat-auto-compact), each target once, with its latest time. A user's message never counts.
+- **Age** runs from `acquired_at` to now, both UTC. A time that is missing, unreadable or in the future gives "of unknown age"; nothing is guessed.
+- **The model** gets the time now, the 24 newest readings with their ages, and the rule to say how old a reading is. This stands in the last message, so the messages before it stay the same for the model's prompt cache.
+- **A client** gets counts only, in `earlier_readings`: `sources`, `count`, `unknown`, and `oldest_s` and `newest_s` when an age is known.
+- **The user** reads it in the docs Pipe's closing status, once the oldest reading is an hour old or an age is unknown. Shown earlier, under every follow-up, it would no longer be read.
 
 <a id="source-observations"></a>
 ## Source observations (live z/OS state)
