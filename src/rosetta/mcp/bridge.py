@@ -2093,7 +2093,7 @@ def jes_spool_read(
             raise SourceNotFound("another job was listed")
         if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
             return _tool_error(DENIED, "requested z/OS target is not permitted")
-        if not detail.spool_files:
+        if not detail.spool_files and not detail.server_limit:
             # Cannot verify DDNAME (e.g. JESINTERFACELEVEL=1): fail closed, no spool read.
             return _tool_error(DENIED, "requested z/OS target is not permitted")
         spool_dds = {
@@ -2103,19 +2103,12 @@ def jes_spool_read(
             # The spool id is the site's numbering, read from this job's own table: the lowest id
             # of that DD among the ids a spool id may name (1 and up); a job with none: not found.
             of_dd = [num for num, (dd, _) in spool_dds.items() if dd == wanted_dd and num >= 1]
-            if not of_dd:
-                if detail.server_limit:  # the file may be one the server did not list
-                    raise UpstreamError("the job's files were not all listed")
-                raise SourceNotFound("the job has no such file")
-            sid_num = min(of_dd)
-            sid = str(sid_num)
-        else:
-            assert sid is not None  # exactly one of the two, checked above
-            sid_num = int(sid)
-        if sid_num not in spool_dds:
-            if detail.server_limit and cfg.backend == ZOSMF:  # as above; over FTP it stays as it was
+            sid = str(min(of_dd)) if of_dd else None
+        if sid is None or int(sid) not in spool_dds:
+            if detail.server_limit:  # the file may be one that was not listed, or not readable
                 raise UpstreamError("the job's files were not all listed")
             raise SourceNotFound("the job has no such file")
+        sid_num = int(sid)
         ddname, byte_count = spool_dds[sid_num]
         if ddname not in ALLOWED_JES_DDS:
             return _tool_error(DENIED, "requested z/OS target is not permitted")

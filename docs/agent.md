@@ -4709,8 +4709,9 @@ trap queries stay on the manuals path.
   the heading, among the rows or in the closing reply), lines that could not be read
   as jobs, and rows of started tasks, TSO sessions and job groups. It then
   states `truncated` in `structuredContent`, so the agent takes it as a part. A
-  log whose DD is missing from a file list the server cut is `upstream_error`,
-  not `not_found`. Both JES tools require the JESINTERFACELEVEL=2
+  log that is missing from a file list which the server cut, or which holds a row that
+  cannot be read, is `upstream_error`, not `not_found`, whether it was asked for by
+  DD name or by spool id. Both JES tools require the JESINTERFACELEVEL=2
   `LIST` header and otherwise fail closed with `jes_unavailable` before any
   `RETR`. <a id="zos-job-filters"></a>The filters (proposed 2026-12-24): z/OS answers a `SITE JESOWNER`,
   `JESJOBNAME` or `JESSTATUS` that its security product refuses with code 200 and keeps the old

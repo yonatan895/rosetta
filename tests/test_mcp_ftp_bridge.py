@@ -1204,10 +1204,19 @@ def test_what_stands_before_the_heading_of_a_job_list_counts_too(
     assert out["structuredContent"] == {"truncated": True, **facts}
 
 
-def test_a_log_whose_files_the_server_did_not_all_list_is_not_reported_as_absent() -> None:
+@pytest.mark.parametrize(("rows", "log"), [
+    ([*JES_LIST_JOB00123[:5], _LIMIT], {"ddname": "JESYSMSG"}),
+    ([*JES_LIST_JOB00123[:5], _LIMIT], {"spool_id": "3"}),
+    ([*JES_LIST_JOB00123[:6], "         003 JES2              A JESYSM?G        920"], {"spool_id": "3"}),
+    ([*JES_LIST_JOB00123[:2], _LIMIT], {"spool_id": "3"}),
+    ([_JES_HEAD, _LIMIT], {"spool_id": "3"}),
+    ([_JES_HEAD, "PAYROLL  JOB00123"], {"spool_id": "3"}),
+], ids=["cut-by-name", "cut-by-id", "file-row", "cut-after-the-job", "cut-before-the-job", "job-row"])
+def test_a_log_whose_files_the_server_did_not_all_list_is_not_reported_as_absent(rows: list[str], log: dict) -> None:
+    """A list that was cut, or that holds a row nobody can read, proves no absence of a job or of its log."""
     fake = FakeFTP()
-    fake.jes_list_by_job["JOB00123"] = [*JES_LIST_JOB00123[:5], _LIMIT]
-    out = bridge.jes_spool_read(bridge.FTPSession(fake, _jes_config()), "JOB00123", ddname="JESYSMSG")
+    fake.jes_list_by_job["JOB00123"] = rows
+    out = bridge.jes_spool_read(bridge.FTPSession(fake, _jes_config()), "JOB00123", **log)
     assert out["content"][0]["text"].startswith("upstream_error:")
 
 
