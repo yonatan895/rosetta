@@ -1,7 +1,8 @@
 """The coding loop against a stand-in z/OS that runs the run job's JCL step by step (ADR-0028). The programs under test are Python
-functions, chosen by the second line of the REXX text; the model is a script."""
+functions, chosen by the second line of the program's text; the model is a script."""
 from __future__ import annotations
 
+import ast
 import collections
 import contextlib
 import ftplib
@@ -11,7 +12,10 @@ import random
 import re
 import signal
 import sqlite3
+import sys
+import types
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -24,12 +28,21 @@ from rosetta.coding_loop.agreement import (
     NotUsable,
     check_request,
 )
-from rosetta.coding_loop.evidence import OUTPUT_LINES_KEPT, Evidence, Ran, Unknown, compare
+from rosetta.coding_loop.evidence import (
+    ANOTHER_CODE,
+    OUTPUT_LINES_KEPT,
+    Evidence,
+    Ran,
+    Unknown,
+    compare,
+)
+from rosetta.coding_loop.frame import Frame
+from rosetta.coding_loop.language import Language
+from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import Loop
 from rosetta.coding_loop.marks import DataSetMarks, SpoolMarks
-from rosetta.coding_loop.rexx import runner_of
-from rosetta.coding_loop.runs import RunJobs
+from rosetta.coding_loop.runs import RunJobs, Trial
 from rosetta.coding_loop.store import (
     Delete,
     End,
@@ -40,15 +53,23 @@ from rosetta.coding_loop.store import (
     WorkerHeld,
     Yes,
 )
-from rosetta.coding_loop.texts import evidence, finding, told_end, told_left_over, told_run_goes_on
+from rosetta.coding_loop.texts import (
+    evidence,
+    finding,
+    told_end,
+    told_left_over,
+    told_run_goes_on,
+    told_try,
+)
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import LogonBreaker
 from rosetta.zos_jobs.connection import End as Read
 from rosetta.zos_jobs.connection import NoSession, NotOurs, ReplyLost, SpoolJob
+from rosetta.zos_jobs.form import LANGUAGES, FormError, check_programs
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
-from rosetta.zos_jobs.templates import JobTemplate
+from rosetta.zos_jobs.templates import TemplateError
 from tests.test_zos_jobs import Zos
 
 PREFIX = "DEMO.WORK"
@@ -61,6 +82,25 @@ OTHERS = f"{PREFIX}.D26357.J7KAAAAA.SRC"
 # What the run job asks its system. The stand-in does what a REXX interpreter does with this text, and with no other.
 WHERE = ["PARSE ARG AGREED ID NONCE", "HERE = STRIP(MVSVAR('SYSNAME'))", "QUEUE 'ROSETTA WHERE' ID NONCE HERE",
          "'EXECIO 1 DISKW SYSUT2 (FINIS'", "IF RC = 0 & HERE == AGREED THEN EXIT 0", "EXIT 8"]
+
+
+# A language that only these tests know. One step copies a program and another one checks it, and the checker refuses some. It ends with 4 for
+# a good one, as compilers do that have something to remark.
+MADE = Language(
+    name="made", title="MADE", tag="made", makes={"COPY": 0, "CHECK": 4}, steps="""\
+//COPY     EXEC PGM=IEBGENER,COND=((0,NE,OWN),(0,NE,WHERE))
+//SYSUT1   DD DISP=SHR,DSN=@WORK@.@ID@.SRC
+//SYSUT2   DD DSN=@WORK@.@ID@.LIB(PROGRAM),DISP=(NEW,CATLG)
+//CHECK    EXEC PGM=CHECKER,COND=((0,NE,OWN),(0,NE,WHERE),(0,NE,COPY))
+//SYSUT1   DD DISP=SHR,DSN=@WORK@.@ID@.LIB
+//SYSUT2   DD DSN=@WORK@.@ID@.NOTES,DISP=(NEW,CATLG)
+@BEGUN@
+@GO@
+//STEPLIB  DD DISP=SHR,DSN=@WORK@.@ID@.LIB
+//SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID
+""", start=lambda lines: "", call=lambda start, argument: ("PROGRAM", argument), fault=lambda lines: None,
+    refused=lambda left: [line for line in left.data_set("NOTES") if "ERROR" in line], how="- As a stand-in runs it.",
+    wrote="It wrote to SYSPRINT", copies=("*", "COPIES"))
 
 
 class JclError(Exception):
@@ -130,6 +170,35 @@ def _(step):
     return "S322"
 
 
+@program("REFUSED")
+def _(step):
+    raise AssertionError("a program that its language refuses is not started")
+
+
+def says(code, step):
+    """It writes the messages of the system on steps of its job, on the console and into an output file with the name of the log."""
+    right(step)
+    job = step.zos.spool[step.zos.number()]
+    lines = [f"IEF142I {job.name} {name} - STEP WAS EXECUTED - COND CODE {code:04}" for name in ("GO", "CALLED GO", "GONE", "OUTC", "SAIDC")]
+    job.console += [f"{sign}{line}" for sign in "+@" for line in lines]
+    job.files += [("JESYSMSG", lines, "GO"), ("JESJCL", ["//NOTHING"], "GO")]
+
+
+@program("SAYS 0, ENDS 8")
+def _(step):
+    return says(0, step) or 8
+
+
+@program("SAYS 8, ENDS 0")
+def _(step):
+    return says(8, step) or 0
+
+
+@program("COPIES")
+def _(step):
+    return step.put("OUT", step.data[f"{step.path}.IN"][1]) or 0
+
+
 class Replies(dict):
     """The server's replies. It refuses to delete what a job holds that goes on, and the input of the runs that are `stuck`."""
 
@@ -145,10 +214,11 @@ class Replies(dict):
 class Mainframe(Zos):
     """Runs a job as MVS does in what matters here (JCL Reference, "COND parameter"): a step without EVEN or ONLY is bypassed after
     an abnormal end, a test of a bypassed step is false, and a new data set that exists or an old one that does not ends the
-    job. `system` is the one that runs the jobs; one that does not share its disks with ours knows none of our data sets."""
+    job. `system` is the one that runs the jobs; one that does not share its disks with ours knows none of our data sets. `tells` is
+    false where the JOB statement asks for no messages on the steps: then they come after an abnormal end only."""
 
     def __init__(self):
-        self.sent, self.failing = 0, ""
+        self.sent, self.failing, self.tells = 0, "", True
         super().__init__()
         self.reset()
 
@@ -172,8 +242,12 @@ class Mainframe(Zos):
 
     def execute(self, lines, number):
         job = self.spool[number] = SpooledJob(lines)
-        with contextlib.suppress(JclError):
+        try:
             self.steps(lines, job)
+        except JclError:
+            job.console.append(f"IEF453I {job.name} - JOB FAILED - JCL ERROR - TIME=13.05.11")
+        if not self.tells and not any("ABEND" in line for line in job.console):
+            job.log.clear()
         self.data.pop("&&OWN", None)  # a temporary data set ends with its job
 
     def start(self, lines, number):
@@ -198,26 +272,31 @@ class Mainframe(Zos):
             tests = [(int(code), op, step) for code, op, step in re.findall(r"\((\d+),(\w\w),(\w+)\)", condition)]
             assert len(tests) + ("EVEN" in condition) <= 8
             bypassed = condition == "ONLY" and not abended or abended and not re.search("EVEN|ONLY", condition) or any(
-                step in codes and (code == codes[step]) == (op == "EQ") for code, op, step in tests)
+                step in codes and {"EQ": code == codes[step], "NE": code != codes[step], "LT": code < codes[step]}[op]
+                for code, op, step in tests)
             if bypassed:
+                job.log.append(f"IEF272I {job.name} {name} - STEP WAS NOT EXECUTED.")
                 continue
             for dd in dds.values():
                 if dd.name and (dd.name in data) == dd.new:
                     raise JclError
             if name == "GO":
-                step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='%?PROGRAM ?(.*?)'", operands)[1], data)
+                step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'", operands)[1], data)
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)", operands)[1]))
-                code = PROGRAMS[data[dds["SYSEXEC"].name][1][1]](step)
-                job.log.append(f"IEF450I {job.name} GO - ABEND={code} U0000 REASON=0" if isinstance(code, str) else
-                               f"IEF142I {job.name} GO - STEP WAS EXECUTED - COND CODE {code:04}")
-                abended = abended or isinstance(code, str)
+                code = PROGRAMS[data[(dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1]](step)
                 if isinstance(code, int):
                     codes[name] = code
+                    job.tell(name, code)
+                else:
+                    abended = True
+                    job.console.append(f"IEF450I {job.name} GO - ABEND={code} U0000 REASON=0")
+                    job.log.append(f"IEF472I {job.name} GO - COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
                 continue
             codes[name] = 12 if name == self.failing else 0
             if "SYSUT2" not in dds:  # a step that only deletes what an earlier job may have left
                 for dd in dds.values():
                     data.pop(dd.name, None)
+                job.tell(name, 0)
                 continue
             if name == "WHERE":
                 agreed, *said = re.search(r"PGM=IRXJCL,.*PARM='ROSETTA (.*?)'", operands)[1].split()
@@ -226,6 +305,10 @@ class Mainframe(Zos):
             else:
                 source = dds["SYSUT1"]
                 copied = source.lines if source.lines is not None else data[source.name][1] if source.name else []
+            if "PGM=CHECKER" in operands:
+                bad = copied[1].startswith("REFUSED")
+                copied, codes[name] = [f"ERROR IN LINE 2: {copied[1]}" if bad else "NO FAULT FOUND"], codes[name] or (8 if bad else 4)
+            job.tell(name, codes[name])
             if (target := dds["SYSUT2"]).name:
                 data[target.name] = ("WORK01", list(copied))
             else:
@@ -263,10 +346,16 @@ def parsed(lines):
 
 
 class SpooledJob:
+    """The output of a job. `console` is what the operator sees of it, `log` the system's messages on its steps."""
+
     def __init__(self, jcl):
         self.name = jcl[0][2:].split()[0]
-        self.status, self.log = "OUTPUT", ["J E S  J O B  L O G"]
-        self.files = [("JESMSGLG", self.log, "JES2"), ("JESJCL", [line for line in jcl if line.startswith("//")], "JES2")]
+        self.status, self.console, self.log = "OUTPUT", ["J E S  J O B  L O G"], []
+        self.files = [("JESMSGLG", self.console, "JES2"), ("JESJCL", [line for line in jcl if line.startswith("//")], "JES2"),
+                      ("JESYSMSG", self.log, "JES2")]
+
+    def tell(self, step, code):
+        self.log.append(f"IEF142I {self.name} {step} - STEP WAS EXECUTED - COND CODE {code:04}")
 
     def listed(self, number):
         return ["JOBNAME  JOBID    OWNER    STATUS CLASS", f"{self.name:<8} {number} DEMOJOB  {self.status:<6} A        RC=0000",
@@ -302,8 +391,8 @@ class Scripted:
 
 
 class World:
-    def __init__(self, tmp_path, zos, route="data_sets", limits=None):
-        self.tmp_path, self.zos, self.route, self.clock = tmp_path, zos, route, Clock()
+    def __init__(self, tmp_path, zos, route="data_sets", limits=None, language="rexx"):
+        self.tmp_path, self.zos, self.route, self.clock, self.language = tmp_path, zos, route, Clock(), language
         tmp_path.mkdir(exist_ok=True, parents=True)
         self.limits = limits or Limits()
         self.store = self.open()
@@ -313,7 +402,7 @@ class World:
                          monotonic=lambda: self.clock.ticks)
 
     def propose(self, owner="ana", tests=(SHOWN, HELD), request="Add the numbers in IN."):
-        agreement = Agreement.propose("SYSA", request, tests, self.limits)
+        agreement = Agreement.propose("SYSA", self.language, request, tests, self.limits)
         self.store.propose(owner, agreement)
         return agreement.code
 
@@ -335,7 +424,7 @@ class World:
         return RunJobs(JobSystem(
             name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=JOBS_PREFIX, volume="WORK01", job_prefix="DEMO",
             job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
-            results=self.route), JobSession.open, PREFIX, "SYSA")
+            results=self.route), JobSession.open, PREFIX, "SYSA", [language(self.language)])
 
     def play(self, *answers, owner="ana", **task):
         task_id = self.task(owner, **task)
@@ -406,7 +495,7 @@ def test_nothing_of_a_test_that_is_held_back_reaches_the_model_the_log_or_an_err
     assert "1 more test is held back" in seen
     assert not [word for word in ("7700177", "8811288", "secret-name") if word in seen]
     with pytest.raises(NotUsable) as refused:
-        Agreement.propose("SYSA", "r", (SHOWN, replace(held, output=("7700177\t",))), Limits())
+        Agreement.propose("SYSA", "rexx", "r", (SHOWN, replace(held, output=("7700177\t",))), Limits())
     assert str(refused.value) == "test 2: line 1 of its expected output holds a tab or a character that the code page does not have"
 
 
@@ -474,7 +563,7 @@ def _(step):
 def _(step):
     """It read the job's own input on the spool. The agreed output it cannot know."""
     PROGRAMS["SUM-1"](step)
-    secret = next(line.split()[-1] for line in step.jcl if line.startswith("ROSETTA DONE "))
+    secret = next(line.split()[-1] for line in step.jcl if line.startswith("ROSETTA BEGUN "))
     for kind, line in zip(("BEGUN", "RC", "DONE"), forged(step, secret), strict=True):
         step.put(kind, [line])
         step.zos.spool[step.zos.number()].files.append(("SYSUT2", [line], "GO"))
@@ -923,7 +1012,7 @@ def store(tmp_path, zos):
 def test_a_yes_counts_once_and_only_for_what_was_shown(store):
     one, two, three = (store.propose(request=request) for request in ("one", "two", "three"))
     yes = store.store.agree
-    assert yes("ana", Agreement.propose("SYSA", "one", (SHOWN, replace(HELD, return_code=4)), store.limits).code) is Yes.UNKNOWN
+    assert yes("ana", Agreement.propose("SYSA", "rexx", "one", (SHOWN, replace(HELD, return_code=4)), store.limits).code) is Yes.UNKNOWN
     assert (yes("ana", one), yes("ana", one), yes("ana", two)) == (Yes.STARTED, Yes.ALREADY, Yes.TOO_MANY_NOW)
     with store.store.work() as work:
         work.end(work.next(), End.BY_USER)
@@ -996,7 +1085,7 @@ def test_a_clock_that_goes_back_gives_no_task_more_time_or_keeps_it_longer(store
 
 
 def test_a_store_of_another_version_is_refused_unchanged(store):
-    store.store._db.execute("UPDATE meta SET value = '2'")
+    store.store._db.execute("UPDATE meta SET value = '1'")
     with pytest.raises(StoreSchemaError):
         store.open()
 
@@ -1030,7 +1119,7 @@ def test_a_part_that_is_not_compared_hides_itself_and_nothing_else():
 ])
 def test_what_cannot_be_run_or_judged_is_no_agreement(tests, words):
     with pytest.raises(NotUsable, match=re.escape(words)):
-        Agreement.propose("SYSA", "r", tests, Limits())
+        Agreement.propose("SYSA", "rexx", "r", tests, Limits())
 
 
 @pytest.mark.parametrize("tests, words", [
@@ -1039,14 +1128,14 @@ def test_what_cannot_be_run_or_judged_is_no_agreement(tests, words):
 ])
 def test_an_agreement_is_put_to_programs_that_do_no_work_by_the_judge_of_the_real_runs(tests, words):
     with pytest.raises(NotUsable, match=re.escape(words)):
-        Agreement("SYSA", "r", tests, 6, 40, 8, 30).probe()
+        Agreement("SYSA", "rexx", "r", tests, 6, 40, 8, 30).probe()
 
 
 # A proposal as it is written and shown
 
 
 def written(tests, request="Add."):
-    return "\n".join(proposal.write(Agreement("SYSA", request, tuple(tests), 6, 40, 8, 30))[1:])
+    return "\n".join(proposal.write(Agreement("SYSA", "rexx", request, tuple(tests), 6, 40, 8, 30))[1:])
 
 
 def test_what_is_shown_reads_back_as_the_same_request_and_tests():
@@ -1103,15 +1192,16 @@ def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
     assert proposal.read(request_text) == (request_text, None)
 
 
-@pytest.mark.parametrize("text, runner", [
+@pytest.mark.parametrize("text, starts", [
     ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
     ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = mvsvar('SYSNAME')", "IRXJCL")])
-def test_the_text_of_a_program_decides_what_runs_it(text, runner):
-    assert runner_of(["/* REXX */", *text.split("\n")]) == runner
+def test_the_text_of_a_rexx_program_decides_what_starts_it(text, starts):
+    rexx = language("rexx")
+    assert rexx.call(rexx.start(["/* REXX */", *text.split("\n")]), "") == (starts, {"IRXJCL": "PROGRAM", "IKJEFT1B": "%PROGRAM"}[starts])
 
 
-def test_the_argument_and_the_runner_reach_the_job(tmp_path, zos):
-    jcl = World(tmp_path / "w", zos).runs().jcl("J00A0000", "0" * 16, "IKJEFT1B", "A b(c)")
+def test_the_argument_and_how_a_program_is_started_reach_the_job(tmp_path, zos):
+    jcl = World(tmp_path / "w", zos).runs().jcl("J00A0000", "0" * 16, Trial(language("rexx"), (), "tso", argument="A b(c)"))
     assert "//             PARM='%PROGRAM A b(c)'" in jcl and "//GO       EXEC PGM=IKJEFT1B,REGION=64M,TIME=(0,30)," in jcl
 
 
@@ -1137,7 +1227,7 @@ def test_no_job_statement_may_start_a_program_twice_or_lose_its_result(tmp_path,
 
 
 class Stating:
-    """No FTP, and it states a job's return code: held in memory, its jobs run at the submit. A job in `waiting` has not ended."""
+    """No FTP, and it states how a job ended: held in memory, its jobs run at the submit. A job in `waiting` has not ended."""
 
     usable, system = True, "SYSA"
 
@@ -1163,8 +1253,12 @@ class Stating:
         self.jobs.append(lines)
         path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
         number = f"JOB{len(self.jobs):05}"
-        here = f"PARM='ROSETTA {self.system} " in "".join(lines)
-        self.codes[number] = lines[0][2:].split()[0], PROGRAMS[self.data[f"{path}.SRC"][1][1]](Step(self, path, "", self.data)) if here else None
+        name, code = self.data[f"{path}.SRC"][1][1], None
+        if name.startswith("REFUSED"):
+            self.data[f"{path}.NOTES"] = ("WORK01", [f"ERROR IN LINE 2: {name}"])
+        elif f"PARM='ROSETTA {self.system} " in "".join(lines):
+            code = PROGRAMS[name](Step(self, path, "", self.data))
+        self.codes[number] = lines[0][2:].split()[0], code
         return number
 
     def spool_job(self, number, name):
@@ -1182,10 +1276,9 @@ class Stating:
 class Stated:
     """The proof for it: no step of the job writes anything down."""
 
-    template = JobTemplate("stated.jcl", "//WHERE    EXEC PGM=IRXJCL,\n//             PARM='ROSETTA @SYSNAME@ @ID@ @NONCE@'\n"
-                           "//GO       EXEC PGM=@RUNNER@,\n//             PARM='@PARM@'\n//OUT      DD DSN=@WORK@.@ID@.OUT", ())
+    frame = Frame("stated.jcl", "//WHERE    EXEC PGM=IRXJCL,\n//             PARM='ROSETTA @SYSNAME@ @ID@ @NONCE@'\n@MAKE@\n@RUN@\n")
 
-    def look(self, at, run, program, test_input):
+    def look(self, at, run, trial):
         try:
             job = at.job(run)
         except NotOurs:
@@ -1194,9 +1287,13 @@ class Stated:
             return None
         if at._at().system != at.sysname:
             return Evidence(Ran.ELSEWHERE, system=at._at().system)
-        if at.changed(run, at.kinds(run), program, test_input):
+        if job.completion == "None":
+            left = types.SimpleNamespace(data_set=lambda kind: at.data_set(run, kind, 9))
+            return Evidence(Ran.REFUSED, said=tuple(trial.language.refused(left)))
+        if at.changed(run, at.kinds(run), trial):
             return Evidence(Ran.CHANGED)
-        return Evidence(Ran.ENDED, int(job.completion), tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)))
+        output = tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT))
+        return Evidence(Ran.ENDED, int(job.completion), output) if job.completion.isdigit() else Evidence(Ran.ABNORMAL, None, output)
 
     def ended(self, at, run):
         job = at.job(run)
@@ -1207,7 +1304,7 @@ class Stated:
 
 
 def stating(world, system, connect=None):
-    return RunJobs(world.runs().system, connect or (lambda _: system), PREFIX, "SYSA", Stated())
+    return RunJobs(world.runs().system, connect or (lambda _: system), PREFIX, "SYSA", [language(world.language)], Stated())
 
 
 def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):
@@ -1226,26 +1323,115 @@ def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos)
     assert not any(line.startswith("ROSETTA") for job in system.jobs for line in job)
 
 
-@pytest.mark.parametrize("name, ran, lines", [
-    ("SUM", Ran.ENDED, 1), ("FILLS", Ran.ENDED, OUTPUT_LINES_KEPT), ("OVERWRITES ITS INPUT", Ran.CHANGED, 0),
-    ("SUM", None, 0), ("SUM", Ran.NOT_KNOWN, 0), ("SUM", Ran.ELSEWHERE, 0)],
-    ids=["ended", "long output", "changed input", "no end yet", "another run", "another system"])
-@pytest.mark.parametrize("proof", [DataSetMarks, SpoolMarks, Stated])
-def test_every_proof_gives_what_the_comparison_relies_on(tmp_path, zos, proof, name, ran, lines):
-    world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets"), Stating()
+@pytest.fixture
+def made(monkeypatch):
+    """MADE is a language of the table, with its module."""
+    monkeypatch.setitem(LANGUAGES, "made", ("data_sets", "spool"))
+    monkeypatch.setitem(sys.modules, "rosetta.coding_loop.languages.made", types.SimpleNamespace(LANGUAGE=MADE))
+
+
+# How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
+WRITTEN = {"rexx": (lambda name: ("/* REXX */", name), None), "made": (lambda name: ("* MADE", name), "REFUSED")}
+PROOFS = {"data_sets": DataSetMarks, "spool": SpoolMarks, "stated": Stated}
+CASES = {
+    "ended": ("SUM", Ran.ENDED, 0, 1), "long output": ("FILLS", Ran.ENDED, 0, OUTPUT_LINES_KEPT), "another code": ("RC 3", Ran.ENDED, 3, 1),
+    "abnormal end": ("ABEND", Ran.ABNORMAL, None, 1), "changed input": ("OVERWRITES ITS INPUT", Ran.CHANGED, None, 0),
+    "refused": (None, Ran.REFUSED, None, 0), "no end yet": ("SUM", None, None, 0), "another run": ("SUM", Ran.NOT_KNOWN, None, 0),
+    "another system": ("SUM", Ran.ELSEWHERE, None, 0)}
+
+
+@pytest.mark.parametrize("spoken, route, case", [
+    (spoken, route, case) for spoken, routes in (LANGUAGES | {"made": tuple(PROOFS)}).items() for route in routes for case in CASES
+    if case != "refused" or WRITTEN[spoken][1]])
+def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_path, zos, made, spoken, route, case):
+    (name, ran, code, lines), proof, (write, refused) = CASES[case], PROOFS[route], WRITTEN[spoken]
+    world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets", language=spoken), Stating()
     zos.lost = system.waiting = ran is None
     zos.system = system.system = "SYSB" if ran is Ran.ELSEWHERE else "SYSA"
     jobs = stating(world, system) if proof is Stated else world.runs()
     assert type(jobs.proof) is proof
-    program, run = ["/* REXX */", name], Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+    program, run = write(name or refused), Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+    trial = Trial(language(spoken), program, language(spoken).start(program), SHOWN.input)
     with jobs.session(60) as at:
-        at.write(run, program, SHOWN.input)
-        run = replace(run, number=at.submit(run, "IRXJCL", ""))
+        at.write(run, trial)
+        run = replace(run, number=at.submit(run, trial))
         if ran is Ran.NOT_KNOWN:  # what is there is of the run before this one
             another = {DataSetMarks: {"secret": "1" * 16}, SpoolMarks: {"id": "J2BBAAAA"}, Stated: {"id": "J2BBBBBB"}}  # one job name twice
             run = replace(run, **another[proof])
-        found = at.look(run, program, SHOWN.input)
-    assert (found and found.ran, len(found.output) if found else 0) == (ran, lines)
+        found = at.look(run, trial) or Evidence(None)
+    assert (found.ran, found.return_code, len(found.output)) == (ran, ANOTHER_CODE if code == 3 and proof is DataSetMarks else code, lines)
+    assert bool(found.said) is (ran is Ran.REFUSED)
+
+
+@pytest.mark.parametrize("tells, name, ran, code, unknown", [
+    (True, "SAYS 0, ENDS 8", Ran.ENDED, 8, None), (True, "SAYS 8, ENDS 0", Ran.ENDED, 0, None), (False, "SAYS 0, ENDS 8", Ran.NOT_KNOWN, None, Unknown.NO_CODES),
+    (False, "ABEND", Ran.ABNORMAL, None, None)])
+def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_path, zos, tells, name, ran, code, unknown):
+    zos.tells = tells
+    done, _ = World(tmp_path / "w", zos, "spool").play(name)
+    first = done.runs[0].evidence
+    assert (first.ran, first.return_code, first.unknown) == (ran, code, unknown)
+    if unknown:
+        assert "was sent to SYSA, and its log shows no return code of a step. It is not known whether" in told_end(done)
+        assert "Let `job_card` say MSGLEVEL=(1,1)" in told_try(done.runs[0], first, "SYSA", ())
+
+
+# The languages
+
+
+def test_the_loop_works_in_a_language_that_it_knows_from_its_record_alone(tmp_path, zos, made, world):
+    done, model = World(tmp_path / "m", zos, world.route, language="made").play("REFUSED", "RC 8", "SUM")
+    assert (done.end, done.best, done.jobs) == (End.PASSES, 3, 4) and once(zos) and set(zos.data) == {OTHERS}
+    assert [version.finding for version in done.versions] == [
+        "Test A: the system refused the program, so it did not run to its end.\nThe system said:\n  ERROR IN LINE 2: REFUSED",
+        "Test A: the return code is 8, and 0 was agreed.\nIt wrote to SYSPRINT:\n  IRX0006I Error running PROGRAM", ""]
+    assert evidence(done, done.versions[0])[0].startswith("A: refused by the system (")
+    assert model.prompts[0].system.startswith("You write one MADE program for z/OS.") and MADE.how in model.prompts[0].system
+    assert "```made\n/* REXX */\nREFUSED\n```" in model.prompts[1].user and proposal.write(done.agreement)[0] == "new made program on SYSA"
+
+
+def test_a_task_whose_language_is_not_set_any_more_ends(tmp_path, zos, made):
+    world = World(tmp_path / "w", zos, language="made")
+    task_id, world.language = world.task(), "rexx"
+    with world.loop(Scripted("SUM")) as loop:
+        assert loop.work_once()
+    assert (world.read(task_id).why, zos.ours) == (Why.OTHER_AGREEMENT, [])
+
+
+def test_a_language_is_refused_where_the_end_of_its_programs_cannot_be_proven(monkeypatch):
+    monkeypatch.setitem(LANGUAGES, "made", ("spool",))
+    with pytest.raises(FormError, match="^languages cannot hold made here: programs in it need results: spool$"):
+        check_programs(prefix=PREFIX, sysname="SYSA", languages=["rexx", "made"], results="data_sets", tasks_a_day=1, keep_days=1)
+
+
+def test_a_program_that_is_steps_itself_stands_unchanged_in_its_place(tmp_path, zos):
+    own = replace(MADE, makes={}, steps="@BEGUN@\n//         SET IN=@WORK@.@ID@.IN\n//*PROGRAM\n")
+    program = ("//STEP1    EXEC PGM=IEFBR14", "//A@WORK@  DD DUMMY")
+    jcl = RunJobs(World(tmp_path / "w", zos).runs().system, None, PREFIX, "SYSA", [own]).jcl("J00A0000", "0" * 16, Trial(own, program, ""))
+    at = jcl.index("//         SET IN=DEMO.WORK.J00A0000.IN")
+    assert tuple(jcl[at + 1:at + 3]) == program and jcl[at + 3].startswith("//AB ")
+    assert jcl[jcl.index("//BEGUN    EXEC PGM=IEBGENER,TIME=(0,5),") + 2] == "//             (0,NE,OUT0),(0,NE,SAID0))"  # nothing had to be made
+
+
+@pytest.mark.parametrize("wrong", [
+    {"makes": {"COPY": 0}}, {"steps": MADE.steps.replace("COPY ", "WHERE"), "makes": {"WHERE": 0, "CHECK": 4}}, {"steps": "@GO@\n", "makes": {}},
+    {"steps": "//MORE     EXEC PGM=IEFBR14\n" + MADE.steps, "makes": {"MORE": 0, **MADE.makes}},
+], ids=["another step", "a name of the frame", "no beginning", "more steps than a condition can name"])
+def test_the_steps_of_a_language_that_do_not_fit_are_an_error_at_the_start(tmp_path, zos, wrong):
+    system = World(tmp_path / "w", zos).runs().system
+    with pytest.raises(TemplateError):
+        RunJobs(system, None, PREFIX, "SYSA", [replace(MADE, **wrong)])
+
+
+def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
+    """What a language needs stands in its record, so that a correction of the loop or of the frame is right for all."""
+    loop = Path(loops.__file__).parent
+    named = re.compile(rf"(?<![\w.])(?:{'|'.join(LANGUAGES)})\b", re.IGNORECASE)
+    for path in (*sorted(loop.glob("*.py")), loop.parent / "agent" / "program_orders.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        told = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}  # a docstring
+        words = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in told]
+        assert not [word for word in words if named.search(word)], path.name
 
 
 def test_a_system_that_cannot_be_reached_any_more_is_not_told_as_a_run_without_an_end(tmp_path, zos):

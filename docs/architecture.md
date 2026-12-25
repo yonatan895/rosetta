@@ -332,7 +332,7 @@ src/rosetta/
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery
     site_probe.py     # Read-only D8 FTP site probe
     mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)
-  coding_loop/        # A model writes a REXX program and corrects it against agreed tests (ADR-0028, proposed): in a connector, off by default
+  coding_loop/        # A model writes a program and corrects it against agreed tests (ADR-0028, proposed): in a connector, off by default
     service.py        # The chat's orders and the one thread of work, inside the job service
     loop.py           # One task: ask, store, run, compare, correct; the counted limits
     store.py          # The store: owners, agreed tests, each act before it is done; one worker
@@ -340,6 +340,8 @@ src/rosetta/
     proposal.py       # That as a text, written and read
     runs.py           # One run: its job, its data sets and their deletion
     evidence.py       # What a run left, and the comparison
+    language.py       # What a language is to all of these: a record. languages/ has a module and the steps of a job for each
+    frame.py          # The job around such steps, the same for every language
     gateway.py        # The model, through the agent's gateway settings
   zos_jobs/           # Assemble and disassemble on a test system (ADR-0027): the route /jobs of a connector, off by default
     service.py        # One job's life, cleaning and limits, the self-test, the finished JCL without a submit

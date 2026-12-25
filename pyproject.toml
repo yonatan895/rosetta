@@ -40,6 +40,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "rosetta.coding_loop" = ["templates/*"]
+"rosetta.coding_loop.languages" = ["*.jcl"]
 "rosetta.zos_jobs" = ["templates/*"]
 
 [tool.pytest.ini_options]
@@ -183,14 +184,18 @@ module = [
     "rosetta.tools.docx_unify.unified",
     "rosetta.coding_loop",
     "rosetta.coding_loop.agreement",
+    "rosetta.coding_loop.answer",
     "rosetta.coding_loop.evidence",
+    "rosetta.coding_loop.frame",
     "rosetta.coding_loop.gateway",
+    "rosetta.coding_loop.language",
+    "rosetta.coding_loop.languages",
+    "rosetta.coding_loop.languages.rexx",
     "rosetta.coding_loop.limits",
     "rosetta.coding_loop.loop",
     "rosetta.coding_loop.marks",
     "rosetta.coding_loop.prompt",
     "rosetta.coding_loop.proposal",
-    "rosetta.coding_loop.rexx",
     "rosetta.coding_loop.runs",
     "rosetta.coding_loop.service",
     "rosetta.coding_loop.standing",

@@ -1,25 +1,15 @@
-"""What is judged of a model's answer and of a REXX program before it is sent (ADR-0028).
-
-Nothing here judges what a program does: which data sets, commands and programs it may use is the security product's to say.
-"""
+"""What is taken of a model's answer (ADR-0028)."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
-from rosetta.agent.script_check import check_script
 from rosetta.zos_jobs.connection import RECORD_CHARS, SOURCE_LINES_MAX
 from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.service import check_source
 
-PLAIN, WITH_TSO = "IRXJCL", "IKJEFT1B"
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_COMMENT_RE = re.compile(r"/\*|\*/")
-# The external functions that only a TSO/E address space has (TSO/E REXX Reference, "TSO/E external functions"): MVSVAR, SETLANG,
-# STORAGE and SYSCPUS are in every one.
-_NEEDS_TSO_RE = re.compile(
-    r"\bADDRESS\s+(['\"]?)TSO\1(?![\w@#$])|(?<![\w@#$.])(?:GETMSG|LISTDSI|MSG|OUTTRAP|PROMPT|SYSDSN|SYSVAR|TRAPMSG)\(",
-    re.IGNORECASE)
 
 
 class NoProgram(Exception):
@@ -51,7 +41,7 @@ def block_of(answer: str, whole: str = "the whole program") -> str:
     return "\n".join(blocks[0])
 
 
-def records(program: str) -> list[str]:
+def records(program: str) -> Sequence[str]:
     """The lines as they are stored on z/OS. `NoProgram` says why a program cannot be stored unchanged."""
     try:
         return check_source(program)
@@ -62,29 +52,3 @@ def records(program: str) -> list[str]:
             Reason.CHARACTER: f"Line {refusal.line} of the program holds a tab or a character that the code page does not have, "
                               "so it was not run.",
         }.get(refusal.reason, "The program is empty.")) from None
-
-
-def form_fault(lines: list[str]) -> str | None:
-    """Faults that are certain from the text alone, so that no job is spent on them."""
-    check = check_script("rexx", "\n".join(lines))
-    if check is None or not check.findings:
-        return None
-    return "The program was not run. " + " ".join(f"Line {found.line}: {found.text}" for found in check.findings[:5])
-
-
-def runner_of(lines: list[str]) -> str:
-    """The program that runs the exec. This rule decides, from the text: batch TSO/E when the exec says ADDRESS TSO or calls a
-    function that only TSO/E has, else the plain one, which reaches less. A wrong choice costs a failed test and nothing else:
-    both run as the same user, in the same job, with the same limits."""
-    return WITH_TSO if _NEEDS_TSO_RE.search(_without_comments("\n".join(lines))) else PLAIN
-
-
-def _without_comments(code: str) -> str:
-    kept: list[str] = []
-    at = depth = 0
-    for mark in _COMMENT_RE.finditer(code):
-        if depth == 0:
-            kept.append(code[at : mark.start()])
-        depth = max(0, depth + (1 if mark[0] == "/*" else -1))
-        at = mark.end()
-    return " ".join([*kept, code[at:] if depth == 0 else ""])

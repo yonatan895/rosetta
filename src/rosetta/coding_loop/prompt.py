@@ -1,4 +1,4 @@
-"""What the models are asked (ADR-0028; every text proposed 2026-12-24).
+"""What the models are asked, in every language of programs alike (ADR-0028; every text proposed 2026-12-24).
 
 The prompt of a round holds the request, the shown tests, the last program and the last finding, and no conversation. Of a test that is
 held back it holds that there is one, and nothing else: `for_round` never touches one. The prompt for tests holds the request alone.
@@ -9,14 +9,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS, RETURN_CODES, AgreedTest
+from rosetta.coding_loop.language import Language
+from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.proposal import EXAMPLE
 from rosetta.coding_loop.store import Task
 from rosetta.zos_jobs.connection import RECORD_CHARS
 
 NO_ANSWER = "no answer came"  # the fault of a model call that gave none; the next prompt does not mention it
 
-TESTS = f"""\
-You write the tests for one REXX program on z/OS. The program is written later, from the same request. A person reads your tests,
+_TESTS = f"""\
+You write the tests for one {{title}} program on z/OS. The program is written later, from the same request. A person reads your tests,
 corrects them and agrees to them. Then the program is run once for each test, and its output is compared with yours, line by line.
 
 What is known of the program:
@@ -40,20 +42,12 @@ Rules:
   expect the same.
 - For what differs from run to run, such as a date, add the line "not compared: columns 5 to 14 of line 1", or "of every line"."""
 
-SYSTEM = f"""\
-You write one REXX program for z/OS. Answer with the whole program in one fenced code block. You do not run it: it is run on a
+_SYSTEM = """\
+You write one {title} program for z/OS. Answer with the whole program in one fenced code block. You do not run it: it is run on a
 test system, and its results are compared with agreed results. What was found comes back to you, and you correct the program.
 
 How the program is run:
-- In a batch job, once for each test, with the test's argument.
-- DD IN holds the test's input, in records of {RECORD_CHARS} characters. Write the result to DD OUT, in records of up to {OUTPUT_CHARS} characters.
-  Read and write with EXECIO. The number on EXIT is the return code.
-- Without TSO/E. A program that needs TSO/E commands or functions says ADDRESS TSO, and is then run in batch TSO/E.
-- What it writes with SAY is not compared. You see its first lines when a shown test fails.
-- It ends after 30 seconds of processor time. No one answers a question that it asks.
-- DD PATH holds one line: the beginning of a data set name. The program may make data sets of its own under it. They are deleted
-  after the run. Do not change the ones that are there already. The user of the job may be allowed to write nowhere else.
-- A line has at most {RECORD_CHARS} characters, without tabs."""
+{how}"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,17 +56,18 @@ class Prompt:
     user: str
 
 
-def for_tests(request: str, last: str = "", reason: str = "") -> Prompt:
+def for_tests(spoken: Language, request: str, last: str = "", reason: str = "") -> Prompt:
     """The one prompt for the tests of a request, or for better ones than the `last` answer gave."""
     parts = [f"The request:\n{request}"]
     if reason:
         parts.append(f"Your last answer:\n{last}")
         parts.append(f"It cannot be used: {reason}")
     parts.append("Correct the tests." if reason else "Write the tests.")
-    return Prompt(TESTS, "\n\n".join(parts))
+    return Prompt(_TESTS.format(title=spoken.title), "\n\n".join(parts))
 
 
 def for_round(task: Task) -> Prompt:
+    spoken = language(task.agreement.language)
     parts = [f"The request:\n{task.agreement.request}"]
     shown = [test for test in task.agreement.tests if test.shown]
     parts += [_test(test) for test in shown]
@@ -81,12 +76,12 @@ def for_round(task: Task) -> Prompt:
                  "only that it happened, and whether the program ended abnormally.")
     if task.versions:
         last = task.versions[-1]
-        parts.append(f"Your last program, version {last.n}:\n```rexx\n{last.program}\n```")
+        parts.append(f"Your last program, version {last.n}:\n```{spoken.tag}\n{last.program}\n```")
         parts.append(f"What was found:\n{last.finding}")
     if task.fault and task.fault != NO_ANSWER:
         parts.append(task.fault)
     parts.append("Correct the program." if task.versions else "Write the program.")
-    return Prompt(SYSTEM, "\n\n".join(parts))
+    return Prompt(_SYSTEM.format(title=spoken.title, how=spoken.how), "\n\n".join(parts))
 
 
 def _test(test: AgreedTest) -> str:

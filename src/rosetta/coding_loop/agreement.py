@@ -1,4 +1,4 @@
-"""What a user says yes to: the request, the system, the limits and the tests with their expected results (ADR-0028).
+"""What a user says yes to: the request, the system, the language, the limits and the tests with their expected results (ADR-0028).
 
 It has one text, and the checksum of that text is what a yes names, by its first digits. So a yes counts for exactly what was
 shown, as long as what is shown is made from this text and from nothing else (`proposal.py`).
@@ -22,7 +22,7 @@ TESTS_MAX = 10
 REQUEST_CHARS_MAX = 8000
 ARGUMENT_CHARS_MAX = 40
 CODE_CHARS = 12
-# The return codes that the run job can tell apart (templates/rexx.jcl).
+# The return codes that the marks of a job can tell apart (templates/data-sets.jcl).
 RETURN_CODES = (0, 4, 8, 12, 16, 20)
 _AGREED_LIMITS = ("rounds", "jobs", "model_calls", "minutes")
 _NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,38}[A-Za-z0-9_-])?")
@@ -86,6 +86,7 @@ class AgreedTest:
 @dataclass(frozen=True, slots=True)
 class Agreement:
     system: str
+    language: str
     request: str
     tests: tuple[AgreedTest, ...]
     rounds: int
@@ -94,8 +95,8 @@ class Agreement:
     minutes: int
 
     @classmethod
-    def propose(cls, system: str, request: str, tests: Sequence[AgreedTest], limits: Limits) -> Agreement:
-        made = cls(system, request, tuple(tests), **{name: getattr(limits, name) for name in _AGREED_LIMITS})
+    def propose(cls, system: str, language: str, request: str, tests: Sequence[AgreedTest], limits: Limits) -> Agreement:
+        made = cls(system, language, request, tuple(tests), **{name: getattr(limits, name) for name in _AGREED_LIMITS})
         made.check()
         return made
 

@@ -6489,7 +6489,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 
 <a id="zos-programs"></a>
 **Programs that a model writes, runs on that system and corrects** (proposed 2026-12-24, [ADR-0028](adr/0028-coding-loop.md)).
-Off without `programs` in the [`jobs` block](#zos-jobs). A user of the block's groups agrees to tests. Then a model writes a REXX program and corrects it until it passes
+Off without `programs` in the [`jobs` block](#zos-jobs). A user of the block's groups agrees to tests. Then a model writes a program and corrects it until it passes
 them, or a limit ends the work. What users write and read is in [the agent's contract](agent.md#programs). It was tested with a stand-in, never with a real z/OS system.
 
 1. **Set up [jobs](#zos-jobs) first,** up to a self-test that passes.
@@ -6499,14 +6499,16 @@ them, or a limit ends the work. What users write and read is in [the agent's con
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
 4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
    line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
+   With `results: spool` it must say `MSGLEVEL=(1,1)`: the return codes are read from the job's log.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store, asks the model for one word and runs a program that copies two lines.
+   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
+| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`. A release that knows another one does not add it |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |

@@ -47,6 +47,7 @@ connectors:
     #   volume_hints: {SHR001: shared with SYSA}
     #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
     #   #   enabled: true               # job_card then needs the line //*MAIN FAILURE=CANCEL
+    #   #   languages: [rexx]           # in which they may be written
     #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
     #   #   sysname: SYST               # the system's own name, as D SYMBOLS shows it in &SYSNAME.: on another one a job starts no program
     #   #   gateway_ip: 192.0.2.40      # the address behind the host name in LLM_BASE_URL, or a list such as [192.0.2.40, 192.0.2.41]

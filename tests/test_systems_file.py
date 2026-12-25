@@ -113,11 +113,12 @@ PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("     
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
     ("tasks_a_day: 10", "rounds: 10", "rounds", "a field that connectors.test.jobs.programs does not take (docs/deploy.md#zos-programs"),
     ("        key_secret: zos-programs-key ", "        # none ", "enabled: true", "connectors.test.jobs.programs must set key_secret"),
+    ("languages: [rexx] ", "languages: [rexx, basic] ", "languages", "jobs.programs.languages must be a list with one or more of: "),
     ("sysname: SYST ", "sysname: syst.example ", "sysname", "jobs.programs.sysname must be the system's own name, 1 to 8 characters in upper case"),
     ("gateway_ip: 192.0.2.40", "gateway_ip: [192.0.2.40, 192.0.2.0/24]", "gateway_ip", "gateway_ip must be an IPv4 address without a prefix length, or a list of at most 4"),
     ("prefix: DEMO.RUNS", "prefix: DEMO.WORK.PROGRAMS.OF.USERS", "prefix: DEMO.WORK.P", "jobs.programs.prefix must be a data set name of two"),
     ("tasks_a_day: 10", "tasks_a_day: 0", "tasks_a_day", "jobs.programs.tasks_a_day must be a whole number from 1 to 1000"),
-], ids=["a-field", "no-key", "system", "address", "prefix", "a-day"])
+], ids=["a-field", "no-key", "language", "system", "address", "prefix", "a-day"])
 def test_a_programs_block_is_judged_by_the_rules_of_what_runs_them(tmp_path, old, new, at, says):
     _refused_at(tmp_path, PROGRAMS, "programs:", old, new, at, says)
 
@@ -260,7 +261,7 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     env, before = _env(pod), _env(without["Deployment", name])
     held = json.loads(env["MCP_JOBS"].replace("$$", "$"))
     assert held.pop("programs") == {
-        "path": "/data/programs.sqlite3", "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
+        "path": "/data/programs.sqlite3", "languages": ["rexx"], "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
     assert held == json.loads(before["MCP_JOBS"].replace("$$", "$"))
     # The store is on a claim that no deploy deletes, and the one new way out is the gateway's address.
     mounts = {one["mountPath"]: one["name"] for one in pod["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]}
@@ -284,8 +285,8 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     assert asked[0] == asked[1] and (asked[0][1]["top_k"], asked[0][1]["temperature"]) == (5, 0.7)
     assert env["SSL_CERT_FILE"] == "/etc/gateway-ca/ca-bundle.crt"
     systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
-    assert systems.programs == {"SYST"} and "programs" not in _env(without["Deployment", "rag-agent"])["ZOS_SYSTEMS"]
-    assert ("    programs that a model writes: ON for the same groups, who see, stop and delete each other's; at most 10 a day for each user, kept 30 days; "
+    assert systems.programs == {"SYST": ("rexx",)} and "programs" not in _env(without["Deployment", "rag-agent"])["ZOS_SYSTEMS"]
+    assert ("    programs that a model writes: ON in rexx for the same groups, who see, stop and delete each other's; at most 10 a day for each user, kept 30 days; "
             "run on SYST under DEMO.RUNS; model key from Secret zos-programs-key") in systems_file.describe(_selected(tmp_path, PROGRAMS))
     # In a dry run no program goes on.
     dry = _objects(_values(tmp_path, PROGRAMS, **_GATEWAY, ZOS_READ_DRY_RUN="true"))

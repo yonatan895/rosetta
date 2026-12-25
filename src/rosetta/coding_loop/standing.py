@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from rosetta.coding_loop.agreement import Agreement
 from rosetta.coding_loop.evidence import Ran, compare
+from rosetta.coding_loop.languages import language
 
 if TYPE_CHECKING:
     from rosetta.coding_loop.store import Run, Task, Version
@@ -42,7 +43,7 @@ def standing(agreement: Agreement, version: Version, runs: Sequence[Run]) -> Sta
         run = own.get(place)
         if run is None or run.evidence is None or run.evidence.ran in _NOTHING:
             return Standing(passed, 1 + 3 * passed, place=place, run=run)
-        if (wrong := compare(test, run.evidence, quiet=run.quiet)) is not None:
+        if (wrong := compare(test, run.evidence, wrote=language(agreement.language).wrote, quiet=run.quiet)) is not None:
             return Standing(passed, 1 + 3 * passed + wrong.reached, wrong.text, outcome=wrong.outcome)
         passed += 1
     return Standing(passed, 1 + 3 * passed, "")
