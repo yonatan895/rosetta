@@ -4328,3 +4328,11 @@ Nothing is removed from the extension surface.
 - To go back, remove the key and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A name after a Hebrew prefix is read as a name (proposed 2026-12-25)
+
+- A Hebrew prefix may touch a data set, job, system, message or book number, or stand before it with a hyphen or a maqaf:
+  `ב-PROD.X.JCL(ABC)` reads `PROD.X.JCL(ABC)`. Such a read was refused. A name that stands in no text still is.
+- You do nothing. English is read as before.
+
+Nothing is removed from the extension surface.

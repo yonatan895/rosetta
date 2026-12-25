@@ -61,6 +61,7 @@ from rosetta.agent.user_message import (
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, ChatResult
+from rosetta.zos_names import names_apart
 
 # --- Texts ---------------------------------------------------------------------------------------
 # Approved wording, to change only with a new approval: SYSTEM_PROMPT, SUMMARY_LINE and the line of
@@ -568,7 +569,9 @@ def _names(text: str) -> tuple[set[str], set[str]]:
             values = {value.group(1).upper().rstrip(".") for value in _VALUE.finditer(after)}
             secret.update(name for name, member in _line_names(after) if member or name in values)
         if spoken and not block:
-            own.update(name for name, member in _line_names(line) if not (member and word))
+            # A line about a password is read as it stands: what Hebrew is written onto may be the password.
+            said = line if word or hanging else names_apart(line)
+            own.update(name for name, member in _line_names(said) if not (member and word))
         block = (_LOGON_LINES if len(line) <= _LOGON_LINE_CHARS and _LOGON_BLOCK.match(line)
                  else max(0, block - 1))
         hanging = word is not None and _NO_VALUE_YET.fullmatch(line, word.end()) is not None

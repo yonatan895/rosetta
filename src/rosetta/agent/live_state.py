@@ -48,6 +48,7 @@ from rosetta.zos_names import (
     MVS_NAME_RE,
     MVS_QUALIFIER,
     dataset_pattern,
+    names_apart,
     on_system,
     split_system,
 )
@@ -184,6 +185,7 @@ ZOS_HISTORY_NOTICE = (
 
 def names_job_or_dataset(query: str) -> bool:
     """Whether the text holds a job id or a dataset name, by the shapes a read is planned from."""
+    query = names_apart(query)
     return any(shape.search(query) for shape in (_JOB_ID_RE, _DATASET_RE, _BARE_DATASET_RE))
 
 
@@ -194,6 +196,7 @@ def classify_live_need(query: str, *, settings: Settings | None = None) -> str:
     """
     if screen_query(query, settings=settings) == "trap":
         return "manual"
+    query = names_apart(query)
     lowered = query.lower()
     has_job = bool(_JOB_ID_RE.search(query))
     has_dataset = bool(_DATASET_RE.search(query) or _BARE_DATASET_RE.search(query))
@@ -247,6 +250,7 @@ def _plan_calls(query: str) -> list[tuple[str, dict[str, str]]]:
     """Tool plan, max 2 (status, spool, dataset, USS). Any job id without a spool id
     reads spool file 2 (the job log); noted unless "spool" or a spool id was typed."""
     plan: list[tuple[str, dict[str, str]]] = []
+    query = names_apart(query)
     job_match = _JOB_ID_RE.search(query)
     dataset_match = _DATASET_RE.search(query)
     if dataset_match is not None:
@@ -806,8 +810,9 @@ def _docs_target(question: str) -> tuple[str | None, str | None]:
     A target is a whole token that is exactly an ASCII name (bare upper case:
     three qualifiers or a member; quoted: two), or the name a pasted DD statement gives.
     A token carrying one otherwise is refused, and so is a name with a relative generation
-    after it: the name alone is another data set.
+    after it: the name alone is another data set. Hebrew written onto a token is no part of it.
     """
+    question = names_apart(question)
     for word in re.finditer(r"\S+", question):
         token = word.group().lstrip(_TOKEN_LEAD)
         if (operand := _DD_NAME_RE.match(token)) is not None:

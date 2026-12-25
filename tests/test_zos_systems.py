@@ -151,7 +151,8 @@ def test_a_name_copied_from_an_answer_is_the_name_it_shows(typed):
 
 
 def test_any_other_text_with_a_colon_stays_as_it_is():
-    for text in ("see https://a.example.com/x.y", "at 10:30.45 on C:temp.file.txt", "ftp foo:a.b.c", "SYST: PAY.PROD.JCL"):
+    for text in ("see https://a.example.com/x.y", "at 10:30.45 on C:temp.file.txt", "ftp foo:a.b.c", "SYST: PAY.PROD.JCL",
+                 "הקובץ: ב-PAY.PROD.JCL"):
         assert zos_systems.read_question(_CONFIG, _SITE, (text,)) == text
 
 

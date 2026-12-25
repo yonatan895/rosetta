@@ -1392,6 +1392,13 @@ at the same place; a new match always has a Hebrew letter directly before or
 after it. `DOCNO_RE` and the file-name doc-number pattern keep `\b`: they
 feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
 
+<a id="names-in-hebrew"></a>**Names in a Hebrew sentence (proposed 2026-12-25).** Hebrew writes "in" or "the" onto the next
+word, straight or with a hyphen or a maqaf (`ב-PROD.X.JCL(ABC)`), and endings onto the word before.
+A reader of names in a person's words whose pattern does not end the name there takes the text
+through `zos_names.names_apart`, which parts the two. What is shown, searched and screened stays as
+written. Hebrew inside a name, or behind a path, a value's sign or a system's colon, is not parted:
+that word is no name.
+
 - **Doc numbers** `DOCNO_RE`: 2–4 letters, 2 digits, dash, 4 digits, optional
   2-digit suffix (`SA22-7592-05`). The filename-anchored variant used at
   parse time is deliberately separate (see `docs/ingest.md` §2) so pattern

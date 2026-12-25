@@ -113,7 +113,7 @@ from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
 from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_names import on_system, split_system
+from rosetta.zos_names import names_apart, on_system, split_system
 from rosetta.zos_systems import HINTS_HEADING, TurnSystems
 
 if TYPE_CHECKING:
@@ -850,16 +850,17 @@ def job_named(tool: str, target: str, held: Sequence[str]) -> bool:
 
 
 def dataset_named(target: str, held: Sequence[str]) -> bool:
-    """Whether the data set or library of a target stands in `held` as a whole name, in any case.
-    Asked only while the bridge has no list of data sets: a name the model wrote from nowhere would
-    be a guess against the site's security product. The member may be the model's own choice, and of a
-    pattern so may all but the first qualifier, which stands in `held` alone or begins a name there."""
+    """Whether the data set or library of a target stands in `held` as a whole name, in any case; Hebrew
+    written onto the name is no part of it (`names_apart`). Asked only while the bridge has no list of
+    data sets: a name the model wrote from nowhere would be a guess against the site's security product.
+    The member may be the model's own choice, and of a pattern so may all but the first qualifier, which
+    stands in `held` alone or begins a name there."""
     name = data_set_of(target).partition("(")[0]
     wild = "*" in name or "%" in name
     after = "" if wild else r"\.?"
     name = re.escape(name.partition(".")[0] if wild else name)
     pattern = rf"(?<![{_DATASET_EDGE}.]){name}(?!{after}[{_DATASET_EDGE}])"
-    return any(re.search(pattern, text, re.IGNORECASE | re.ASCII) for text in held)
+    return any(re.search(pattern, names_apart(text), re.IGNORECASE | re.ASCII) for text in held)
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:

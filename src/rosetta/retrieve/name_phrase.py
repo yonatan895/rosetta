@@ -17,7 +17,7 @@ from collections.abc import Callable, Hashable, Sequence
 
 from qdrant_client import models
 
-from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
+from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, names_apart
 
 # The payload field the phrase is matched on, and the full-text index the ingest key builds
 # on it (word tokenizer, lower case, phrase matching; ingest/qdrant_io.py).
@@ -25,13 +25,9 @@ PHRASE_FIELD = "text"
 # Names taken from one question; a longer list is a listing, not a lookup.
 MAX_PHRASE_NAMES = 4
 # A name stands alone: no name character or dot-and-qualifier continues it on either side,
-# so a sentence's full stop or a JCL comma ends it and a longer name is never cut. A hyphen
-# before it is a boundary only after a Hebrew letter (a prefix written with a hyphen, as in
-# a one-letter prefix and hyphen before a Latin name), the junction rule identifiers use.
+# so a sentence's full stop or a JCL comma ends it and a longer name is never cut.
 _NAME_SCAN_RE = re.compile(
-    r"(?:(?<![A-Z0-9#$@.-])|(?<=[\u05d0-\u05ea]-))("
-    + MVS_NAME_RE.pattern
-    + r")(?![A-Z0-9#$@(-]|\.[A-Z0-9#$@])"
+    r"(?<![A-Z0-9#$@.-])(" + MVS_NAME_RE.pattern + r")(?![A-Z0-9#$@(-]|\.[A-Z0-9#$@])"
 )
 _ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 # A lower-case dotted token is a host or package name, not a data set, when its first
@@ -62,8 +58,9 @@ def dataset_names(question: str) -> list[str]:
     too weak). A name written with a member, NAME(MEMBER), is left to the identifier lane:
     the member's own text rarely holds its library's name, so a phrase on the name would
     favour chunks that do not hold the member. A host or package name is not a data set
-    (_host_name)."""
+    (_host_name). Hebrew written onto a name is no part of it (`names_apart`)."""
     names: list[str] = []
+    question = names_apart(question)
     for match in _NAME_SCAN_RE.finditer(question.translate(_ASCII_UPPER)):
         dsn, member = match.group(2), match.group(3)
         if len(dsn) > MVS_DSN_MAX or member is not None or dsn.count(".") < 2:
