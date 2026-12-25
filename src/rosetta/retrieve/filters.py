@@ -66,7 +66,7 @@ _DUMP_CODE_RE = re.compile(
     r"|(?:abend(?:\s+code)?|system\s+(?:completion\s+)?code)\s*[=:]\s*(?P<code>(?=[A-F]{0,2}\d)[0-9A-F]{3}))(?!\w)",
     re.IGNORECASE,
 )
-# What a step that did not abend reports.
+# What stands beside the code of an abend and names none: "ABEND=S0C4 U0000". Asked about alone, it is read.
 _NO_ABEND = frozenset({"000", "U0000"})
 
 
@@ -124,7 +124,7 @@ def find_query_system_codes(text: str) -> list[str]:
     return codes and the names of its job steps are left out."""
     text = _DUMP_CODE_RE.sub(_dump_codes, without_step_names(text))
     codes = find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", text))
-    return [code for code in codes if code not in _NO_ABEND]
+    return [code for code in codes if code not in _NO_ABEND] or codes
 
 
 # Names of the member shape that number something else, by what public z/OS naming calls them:
