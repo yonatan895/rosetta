@@ -3,9 +3,10 @@
 - **Status:** accepted 2026-12-03, last amended 2026-12-25. The stage and each of its tools are off until a site
   switches them on. A part marked (proposed) is built and waits for the maintainer; where it names a key, it is off
   until a site sets that key. A date without another word is the day on which the maintainer accepted that part. R1 to
-  R5 are accepted in principle (2026-12-19), with the wording of R2; the rest of their text is not. The prompt texts of
-  S14, S19 to S30 and S46 to S56, for a missing identifier and for the chat summary were accepted word for word. This
-  shorter wording changes no decision (proposed).
+  R5 are accepted in principle (2026-12-19), with the wording of R2; the rest of their text is not. The texts of S14,
+  S19 to S30 and S46 to S56, for a missing identifier and for the chat summary were accepted with these parts, S19 and
+  S46 word for word. So were the wording of the ledger (D7) and, on 2026-12-22, the sentences on the usual window in D3
+  and in S13, point 10. This shorter wording changes no decision (proposed).
 - **Numbers:** D1 to D10 are the decisions, G1 to G8 their guarantees. Numbers with F, R, S and T, and G9 to G21, came
   with later amendments and stand under the decision that they change.
 - **Owners:** what a turn does, its states and codes: [agent.md](../agent.md#tool-directed-research). Settings and the
@@ -127,11 +128,11 @@ With `TOOL_RESEARCH_EARLIER_READS_ENABLED` a planning call also gets the names, 
 ledgers of earlier answers state, and never their text. So a follow-up can name the same member again.
 
 - The list authorises nothing. Every read passes the same list of tools, name rules, limits and allowlist as one that
-  was named without it.
+  was named without it. A planning prompt that the list does not fit is built without it.
 - (accepted 2026-12-25) While the security product decides, a data set must be named by what the turn holds before it is
   read. A data set on this list counts as named, with any member of it and on its own system only; of a pattern only the
   first qualifier counts. The heading had told the planner so, while the check refused the right read. The list names no
-  job. A prompt that it does not fit is built without it.
+  job.
 - Chat history is not signed, so a forged ledger can name a data set. That read still has to pass the list of tools, the
   name rules, the limits, the bridge's limits on refused names and the security product.
 
@@ -201,13 +202,13 @@ parameters too (not seen, and each further form is a grammar of its own).
 `TOOL_RESEARCH_NOTES_ENABLED` (off; 2026-12-24). A planning call saw only the first characters of a read, so the line
 that names the next member was lost when it stood further on, and it did not see what an earlier call had concluded.
 
-- **S41.** A read that is longer than its place is shown as its start and the lines that hold a name, number, code or
+- **S41.** A read or excerpt that is longer than its place is shown as its start and the lines that hold a name, number, code or
   time of the question, the call, a note or another read. Lines are numbered, and the text says how many are not shown.
   Code chooses them, without a model. A row that is not there whole does not count as shown: a result reads `complete`
   only when every row is there whole. A CI job log keeps its end.
 - **S42.** A planning reply may add up to six short remarks, each on up to five lines of a read. Code keeps a remark
   only when the prompt showed those lines and the source wrote them, and copies the lines itself. A bad remark is
-  dropped; the call beside it counts as if the remark were not there. Later prompts of the turn show at most 4,000
+  dropped; the call beside it is judged as if the remark were not there. Later prompts of the turn show at most 4,000
   characters of them, as data.
 - **S43.** When there are more excerpts than places, those of the latest search stand first.
 - **S44.** The room for reads in the answer's prompt is shared evenly; a read that needs less leaves the rest to the
@@ -380,8 +381,8 @@ manuals name, was told only that the read was refused, and could not recover.
 - **S22.** A step that made no call for one of the reasons in R1, and a request that its source refused before a logon, a
   search or any other call, each take one of the turn's three corrections, and the loop goes on. What R1 excludes, the
   trap screen above all, still ends it. A job that the bridge denies counts as a read, because the bridge learns the
-  job's name from z/OS. A refused request takes no place under D2's limit for its source, only in
-  the total of all reads. After the third correction the ordinary rules hold again.
+  job's name from z/OS. A request refused in that way takes no place under D2's limit for its source, only in
+  the total of all reads; any other refusal counts as a read. After the third correction the ordinary rules hold again.
 - **S23.** When no read of the turn brought the member that was asked for, the answer names the site's fitting names as
   configuration, not as evidence, and must not give a manual's example as the site's own.
 - **S24.** Nothing here makes a request that the planner did not ask for, or loosens the bridge's limits on refused
@@ -438,7 +439,8 @@ one read for each action, for one call of a question.
 - **S37.** Where the security product decides, z/OS answers alike for a member that is missing and one that may not be
   read, so nothing is concluded from the reply. A library that gave a member or its member list in this question can be
   read, and a miss there is "not found". In any other library a miss counts as refused. A library that refuses its
-  member list counts as one refusal more and is not asked again. Code asks for a member list
+  member list counts as one refusal more and is not asked again, and a member found after it says that this library could
+  not be checked. Code asks for a member list
   early enough that misses rarely count.
 - **S38.** An error in the following never ends the turn. The member asked for stands as an ordinary read, and the
   answer says that its names were not followed.
@@ -681,9 +683,9 @@ and every admin must be allowed to read all of it.
 it, which reverses ADR-0007 V2, and each gateway checks it. z/OS does not move with it, because the bridge reads with
 one service user.
 
-*Refused with the tiers:* an Open WebUI of its own for each group (more workload for little separation). A gateway of its
-own for each group is allowed as the layout of a site. An agent of its own is refused for now and stays open if the owner
-of a source requires it.
+*Refused with the tiers:* an Open WebUI of its own for each group (its cost again for each). A gateway of its own for each
+group is refused as the design and allowed as the layout of a site. An agent of its own is refused for now (twice the
+workload for little separation) and stays open if the owner of a source requires it.
 
 ### D5. Text from a tool is data, and the protection is what a call can reach
 
@@ -751,7 +753,7 @@ seconds later. A source that did not answer held a call for its whole time (2026
 - **S17.** The Splunk gateway asks again when a search surely did not run: Splunk's quota was full, or it refused within
   a second. At most three more times, after pauses of up to 2, 4 and 8 s, and 20 times a minute for all callers. After a
   timeout or a broken connection it does not, because the search may have run. Calls to z/OS and GitLab are never
-  repeated. No try starts with less than 10 s of the call's time left, or after its caller has left. A `Retry-After` from
+  repeated. No further try starts with less than 10 s of the call's time left, or after its caller has left. A `Retry-After` from
   Splunk is added to the pause. A full disk, a refused argument and a connection that timed out are not tried again.
 - **S18.** The turn record says where the time of a source call went, as whole numbers under fixed names.
 
@@ -889,14 +891,14 @@ part of it (proposed; [ADR-0020](0020-scheduled-site-evaluation.md)).
 ## Guarantees
 
 What holds, what it rests on, and who can change that. G9 belonged to the tiers; G12 (proposed) stands in its place.
-Each is held by tests. A new tool gets tests that an unknown tool, an extra key, a trick of the grammar and a tool that
+Tests hold them, except G8, G13 and the premise of G3. A new tool gets tests that an unknown tool, an extra key, a trick of the grammar and a tool that
 the operator did not list cause no call.
 
 | Guarantee | Rests on | Who can change that | Limit |
 |---|---|---|---|
 | G1. A call is a listed read with checked arguments | the source table, the list at start-up, D3's checks, then the bridge or gateway | a release; the operator with a restart | |
 | G2. No call without a signed-in user's tag | the mode's secret and the tag, checked for every request | who holds the Secret; the operator | a holder of the Secret can forge a tag: it attributes and does not authenticate |
-| G3. Nobody reaches data that they may not read directly | the premise and the groups of D4 | the site: groups, lists | the repository cannot check the premise |
+| G3. Nobody reaches data that they may not read directly | the premise and the guard of D4 (point 1) | the site: roles or groups, lists | the repository cannot check the premise |
 | G4. The loop ends | D2 | a release | |
 | G5. Text of a source reaches only the model, the user's chat and, in a query for the manuals, the embedding endpoint | D4, points 5 and 6 | a release | an answer record of a live turn holds the answer itself |
 | G6. The user sees every call | the ledger (D6) | a release | a read that the agent refused is no call (F3) |

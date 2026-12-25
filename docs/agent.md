@@ -1480,7 +1480,9 @@ A `manuals_search` passes the checks of a user's question and keeps the request'
 
 Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They work together like this:
 
-- Every call to a source counts: step 0, lists, refused and failed calls. Searches of the manuals count apart.
+- Every call to a source counts: step 0, lists, refused and failed calls. Two refusals count only in the total: one that the correction
+  of [ADR-0017 S22](adr/0017-tool-directed-research.md) makes good, and a search whose text the bridge cannot send. Searches of the manuals
+  count apart.
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.
