@@ -62,6 +62,8 @@ _PASTED_OPENING_RE = re.compile(
     r"|(?:\d{1,4}\s+)?[a-z$#@]{2}[a-z0-9$#@]*(?:\d{3}|\d{2}[a-z]\b))",
     re.IGNORECASE | re.ASCII,
 )
+# The id of the message that a question opens with. In a console log a time stamp, a job id or a "+" stands before it.
+_ASKED_ABOUT_RE = re.compile(r"\A\s*\$?" + MSG_RE.pattern + r"(?=[\s,:-])", re.IGNORECASE)
 _EDGE_PUNCTUATION = "\"'’“”()[]{}<>.,;:!?"
 
 
@@ -90,9 +92,10 @@ def is_prose_line(line: str) -> bool:
         return True
     # A line that asks counts the letters of a script without case against the capitals too: a
     # Hebrew question naming RACF is not console output.
-    if _ASKS_RE.search(line) is None or _PASTED_OPENING_RE.match(line) is not None:
+    asked = _ASKED_ABOUT_RE.sub("", line)
+    if _ASKS_RE.search(asked) is None or _PASTED_OPENING_RE.match(asked) is not None:
         return False
-    return 2 * upper <= sum(1 for ch in line if ch.isalpha()) and _mostly_words(tokens, _ASKING_WORD)
+    return 2 * upper <= sum(1 for ch in line if ch.isalpha()) and _mostly_words(asked.split(), _ASKING_WORD)
 
 
 def _mostly_words(tokens: list[str], word: re.Pattern[str]) -> bool:

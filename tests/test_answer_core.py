@@ -2333,9 +2333,9 @@ def test_derived_query_keeps_the_question_when_pasted_lines_read_as_prose():
 
 
 @pytest.mark.parametrize("question", [
-    "למה העבודה הזאת נכשלה עם IEC141I אחרי השינוי?",
+    "IEC141I 013-18 למה העבודה הזאת נכשלה אחרי השינוי?",
     "איך מחברים ב־RACF קבוצה ל־OMVS?",
-], ids=["latin-capitals", "maqaf"])
+], ids=["opens-with-its-message", "maqaf"])
 def test_a_hebrew_question_beside_a_console_paste_is_what_is_searched(question):
     """Hebrew letters have no case, so the Latin capitals of a name never make the line console
     output; the console and JCL lines beside it still give identifiers only."""

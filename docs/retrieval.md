@@ -243,7 +243,8 @@ model.
      does not fit. Pasted log lines that read as prose therefore cannot push
      the user's question out. The chosen lines keep their original order; a
      first choice longer than the room is cut at a word.
-     A [step's name](#step-names) that only the paste shows as one becomes `step`.
+     A [step's name](#step-names) that only the paste shows as one becomes `step`. A question may open with the message id it
+     asks about (proposed 2026-12-24).
   2. *Identifiers* the prose does not already carry, taken from the rest of
      the message with the shared patterns: message ids, then system codes
      (written back as `abend 0C4`, `U4038`, `wait state 064` so `parse_query`
