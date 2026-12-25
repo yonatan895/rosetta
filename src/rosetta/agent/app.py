@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Annotated, Any, Final, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import anyio
 import httpx2
@@ -60,6 +60,7 @@ from rosetta.agent import (
     caller_key,
     chat_compact,
     job_orders,
+    live_reads,
     my_tasks,
     program_orders,
     state_of_play,
@@ -107,8 +108,6 @@ from rosetta.agent.answer_tools import (
     carries_source_observation,
     read_bound,
     run_tool_research,
-    start_catalogue_with_reason,
-    to_its_end,
     without_excerpts,
 )
 from rosetta.agent.chat_turn import (
@@ -135,8 +134,7 @@ from rosetta.agent.evidence import (
     TrustedCaller,
 )
 from rosetta.agent.excerpt_numbers import numbers_text
-from rosetta.agent.gitlab_gateway import GitLabGateway, GitLabToolError
-from rosetta.agent.gitlab_gateway import read as gitlab_read
+from rosetta.agent.gitlab_gateway import GitLabGateway
 from rosetta.agent.images import (
     IMAGE_ONLY_QUESTION,
     IMAGE_READ_FAILED_MESSAGE,
@@ -153,13 +151,11 @@ from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
-    ZosObservation,
     audit_call,
     cut_short_read,
     docs_question_target,
     entry_tag,
     observe_docs_question,
-    read_named,
 )
 from rosetta.agent.metrics import (
     endpoint_for_path,
@@ -187,15 +183,9 @@ from rosetta.agent.served_models import (
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
 from rosetta.agent.source_result import SourceRead, utc_now
-from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
-from rosetta.agent.splunk_gateway import search as splunk_search
+from rosetta.agent.splunk_gateway import SplunkGateway
 from rosetta.agent.splunk_tool import (
-    MAX_ROWS,
-    SITE_FULL_LINES,
-    SiteOffer,
     SplunkOffer,
-    audit_name,
-    read_listing,
 )
 from rosetta.agent.sse import (
     KEEPALIVE_FRAME,
@@ -215,7 +205,7 @@ from rosetta.agent.sse import (
 )
 from rosetta.agent.tokenizer import build_tokenizer, check_count_source
 from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusal
-from rosetta.agent.tools import TOOLS, Observation
+from rosetta.agent.tools import Observation
 from rosetta.agent.user_groups import GroupStatements, UserGroups
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
@@ -1216,25 +1206,7 @@ def _start_tool_catalogue(
     bridge: ZoweMCP | None, offers: tuple[SplunkOffer, ...] | None = None,
     schemas: dict | None = None,
 ) -> tuple[str, ...]:
-    """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
-    against the bridge's own tools/list and, for the Splunk tool, the templates the gateway
-    lists (`offers`, None when they could not be read) and, for a GitLab tool, the schemas the
-    GitLab gateway lists for the agent (`schemas`, None likewise). A list that cannot be read or does
-    not register a listed tool leaves the mode refused until restart; the agent still starts."""
-    if not settings.tool_research_enabled:
-        return ()
-    registered: list[str] | None = None
-    list_tools = getattr(bridge, "list_tools", None)
-    if callable(list_tools):
-        try:
-            registered = list(list_tools())
-        except Exception as exc:  # noqa: BLE001 — fail closed, never block startup
-            log.warning(json_log("lifespan", "tool_research_catalogue", error=error_type(exc)))
-    catalogue, reason = start_catalogue_with_reason(settings, registered, offers, schemas)
-    # The reason only for an empty catalogue with a tool listed, so an offered line is unchanged.
-    log.info(json_log("lifespan", "tool_research_catalogue", tools=len(catalogue),
-                      listed=len(settings.tool_research_tool_names()), **({"reason": reason} if reason else {})))
-    return catalogue
+    return live_reads.start_tool_catalogue(settings, bridge, offers, schemas)
 
 
 def _unpublish_feedback() -> None:
@@ -1275,42 +1247,8 @@ def build_gitlab_gateway(url: str, secret: str) -> GitLabGateway:
     return GitLabGateway(url, secret)
 
 
-async def _start_gitlab_schemas(gateway: GitLabGateway) -> dict | None:
-    """The GitLab tools the gateway lists for the agent, name to input schema; None when they
-    could not be read (the catalogue then fails closed until restart; the agent still starts)."""
-    try:
-        return dict(await gateway.list_tools())
-    except GitLabToolError as exc:
-        log.warning(json_log("lifespan", "tool_research_gitlab", error=exc.code))
-        return None
-
-
-# Site templates not offered that the start-up line names, with the check each failed.
-NOT_OFFERED_NAMED: Final = 20
-
-
 async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
-    """The templates the gateway lists for the agent, the SMF ones and the site templates its
-    operator marked (ADR-0017 S13), None when they could not be read (the catalogue then fails
-    closed until restart; the agent still starts). When the gateway lists a site template, one
-    line counts those offered and those not, and names each of the latter with the failed check (the
-    first NOT_OFFERED_NAMED). Above SITE_FULL_LINES site templates it also says when the agent asks
-    for fewer rows than the gateway allows; below, validate alone does."""
-    try:
-        listing = await gateway.listing()
-    except SplunkToolError as exc:
-        log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
-        return None
-    listed = read_listing(listing, settings.tool_research_max_splunk_templates)
-    offers, refused, lowered = listed.offers, listed.not_offered, listed.rows_lowered
-    sites = sum(isinstance(offer, SiteOffer) for offer in offers)
-    lowered = lowered if sites > SITE_FULL_LINES else ()
-    if sites or refused:
-        (log.warning if refused or lowered else log.info)(json_log(
-            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=len(refused),
-            **({"failed_checks": dict(refused[:NOT_OFFERED_NAMED])} if refused else {}),
-            **({"rows_lowered_to": MAX_ROWS, "rows_lowered_for": len(lowered)} if lowered else {})))
-    return offers
+    return await live_reads.start_splunk_offers(settings, gateway)
 
 
 def _permitted(owner: _RequestSpan, groups: frozenset[str], source: str, tag: str | None) -> bool:
@@ -1474,36 +1412,12 @@ async def _attach_tool_research(
             return observation
 
     async def _call(asked: SourceRead, step: int, timeout_s: float) -> Observation:
-        kind, source = TOOLS[asked.tool].kind, SOURCE_TOOLS[asked.tool]
-        if kind is not None and issubclass(kind, ZosObservation):
-            # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
-            # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
-            # `asyncio.to_thread`).
-            with use_span(owner.span, end_on_exit=False):
-                return await to_its_end(
-                    partial(read_named, step=step, timeout_s=timeout_s, max_rows=settings.tool_research_listing_rows,
-                            max_chars=PLAN_OBSERVATION_CHARS),
-                    settings, zowe_mcp, request.state.request_id, kind, asked, tag,
-                )
-        # Through the source's gateway as the agent's own caller (ADR-0017 D4), with the turn's audit tag.
-        observation: Observation | None = None
-        try:
-            if source == "splunk":
-                observation = await splunk_search(splunk_gateway, splunk_offers, asked, tag, timeout_s,
-                                                  investigation=start is not None)
-            else:
-                observation = await gitlab_read(gitlab_gateway, asked, tag, timeout_s, gitlab_schemas or {},
-                                                max_chars=PLAN_OBSERVATION_CHARS)
-            return observation
-        finally:
-            # A call the stage stopped waiting for is audited as the timeout it is stated as.
-            audit_call(
-                request.state.request_id, tag, source, asked.tool, step=step,
-                names=(audit_name(asked),) if source == "splunk" else (),
-                byte_count=0 if observation is None else observation.byte_count,
-                degraded="timeout" if observation is None
-                else None if observation.has_content else observation.code,
-            )
+        # A z/OS read belongs to the turn's span in its worker thread too.
+        with use_span(owner.span, end_on_exit=False) if SOURCE_TOOLS[asked.tool] == "zos" else contextlib.nullcontext():
+            return await live_reads.read_live(
+                settings, live_reads.LiveClients(zowe_mcp, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas), asked, tag,
+                request_id=request.state.request_id, step=step, timeout_s=timeout_s, max_chars=PLAN_OBSERVATION_CHARS,
+                investigation=start is not None)
 
     async def search(query: str, step: int) -> RetrievalResult:
         """One screened model-written query through the turn's own retrieval call: the
@@ -1995,7 +1909,7 @@ async def lifespan(_app: FastAPI):
             gitlab_gateway = build_gitlab_gateway(
                 settings.tool_research_gitlab_url or "", settings.tool_research_gitlab_secret or ""
             )
-            gitlab_schemas = await _start_gitlab_schemas(gitlab_gateway)
+            gitlab_schemas = await live_reads.start_gitlab_schemas(gitlab_gateway)
         tool_catalogue = await asyncio.to_thread(
             _start_tool_catalogue, zowe_mcp, offers, gitlab_schemas
         )
