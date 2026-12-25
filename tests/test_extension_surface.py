@@ -7,6 +7,7 @@ owner file provides; an added item needs only a snapshot refresh.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -20,6 +21,7 @@ NEW_KEY = "PULL_SECRET_NAME"
 PIPELINE = "scripts/airgap/pipeline.sh"
 TASKS = "taskfiles/airgap.yml"
 SKIP_LOAD_ARM = "        --skip-load)   SKIP_LOAD=1 ;;\n"
+SIZING_LOOP = "for _assignment in $_QDRANT_SIZING; do"  # A line of the Qdrant overrides to put a refusal before.
 FLAG_STUB = ('        --no-load)   SKIP_LOAD=1 ;;\n'
              '        --skip-load) die "--skip-load was renamed: use --no-load" ;;\n')
 TASK_STUB = ('  pipeline:\n'
@@ -28,6 +30,33 @@ TASK_STUB = ('  pipeline:\n'
              '      - \'echo "airgap:pipeline was renamed: use airgap:run" >&2; exit 1\'\n'
              '\n'
              '  run:\n')
+
+
+# Files of the surface that the values mapper and the Qdrant overrides do not read.
+_NO_CHART_VALUE = {surface.EXAMPLE, surface.ADR_DIR, surface.IMPORT_SCRIPT, surface.GAP_RELEASE,
+                   surface.RELEASE_NOTES, surface.SNAPSHOT, Path("Taskfile.yml"), Path("taskfiles")}
+_CHART_VALUES: dict[str, list[str]] = {}
+
+
+@pytest.fixture(autouse=True)
+def chart_values_once(monkeypatch):
+    """The chart values are derived once for each content of the files they come from (four process starts)."""
+    derive = surface.chart_values
+
+    def chart_values(root: Path) -> list[str]:
+        read = hashlib.sha256()
+        for path in (root / relative for relative in surface.INPUTS if relative not in _NO_CHART_VALUE):
+            for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
+                name = file.relative_to(root)
+                if file.is_file() and "__pycache__" not in file.parts and (
+                        file.suffix != ".sh" or name == surface.QDRANT_OVERRIDES):
+                    read.update(f"{name}:{hashlib.sha256(file.read_bytes()).hexdigest()}\n".encode())
+        key = read.hexdigest()
+        if key not in _CHART_VALUES:
+            _CHART_VALUES[key] = derive(root)
+        return list(_CHART_VALUES[key])
+
+    monkeypatch.setattr(surface, "chart_values", chart_values)
 
 
 def test_snapshot_equals_the_surface_derived_from_the_code():
@@ -279,9 +308,9 @@ def test_renaming_an_indexed_qdrant_value_is_a_removal(tree):
 
 def test_a_values_refusal_is_a_fixed_line_in_the_owner_naming_both_paths(tree):
     edit(tree / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
-    edit(tree / surface.QDRANT_OVERRIDES, "_sizing=$(",
+    edit(tree / surface.QDRANT_OVERRIDES, SIZING_LOOP,
          '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name was renamed: use imagePullSecrets[0].ref"\n'
-         "_sizing=$(")
+         + SIZING_LOOP)
     note(tree, "- removed `chart_values:qdrant:imagePullSecrets[0].name`; replaced by `imagePullSecrets[0].ref`; "
                "migration: refusal in `scripts/airgap/preflight.sh`")
 
@@ -345,7 +374,7 @@ def test_a_values_refusal_in_map_values_must_be_executable(tree, anchor, evidenc
 ], ids=["comment line", "trailing comment", "names only in the comment"])
 def test_a_shell_comment_is_not_a_refusal(tree, evidence):
     edit(tree / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
-    edit(tree / surface.QDRANT_OVERRIDES, "_sizing=$(", evidence + "_sizing=$(")
+    edit(tree / surface.QDRANT_OVERRIDES, SIZING_LOOP, evidence + SIZING_LOOP)
     note(tree, "- removed `chart_values:qdrant:imagePullSecrets[0].name`; replaced by `imagePullSecrets[0].ref`; "
                "migration: refusal in `scripts/airgap/preflight.sh`")
 
@@ -394,8 +423,8 @@ def _retire_pull_secret_value(root: Path) -> str:
 
 
 def _refuse_pull_secret_value(root: Path) -> None:
-    edit(root / surface.QDRANT_OVERRIDES, "_sizing=$(",
-         '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name is retired"\n_sizing=$(')
+    edit(root / surface.QDRANT_OVERRIDES, SIZING_LOOP,
+         '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name is retired"\n' + SIZING_LOOP)
 
 
 def _retire_example_key(root: Path) -> str:

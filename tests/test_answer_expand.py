@@ -23,6 +23,7 @@ from rosetta.ingest.chunk import make_chunk_id
 from rosetta.ports import ChatResult, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit, hit_from_payload, window_slot
 from tests.fakes import StoredChunksFake
+from tests.helpers_agent_local import recording_root as _root
 
 REV = "rev-a"
 PLAIN_Q = "How do I restart the widget service?"
@@ -108,12 +109,6 @@ class _AnswerLLM:
     def chat(self, messages, reasoning_effort=None, temperature=None):
         self.calls.append(messages)
         return ChatResult(content="An answer [1].", finish_reason="stop", usage=TokenUsage())
-
-
-def _root():
-    from opentelemetry.sdk.trace import TracerProvider
-
-    return TracerProvider().get_tracer("test").start_span("root")
 
 
 def _expand_attributes(root) -> dict:

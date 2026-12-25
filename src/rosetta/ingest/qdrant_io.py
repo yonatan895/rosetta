@@ -22,7 +22,7 @@ from qdrant_client import models
 from rosetta.config import DenseQuantization, Settings, StagingSettings
 from rosetta.ingest import stage_timing
 from rosetta.ingest.chunk import Chunk
-from rosetta.ingest.copy_passthrough import Passthrough, RawBatch, rest_remote
+from rosetta.ingest.copy_passthrough import Passthrough, RawBatch, kept_passthrough, rest_remote
 from rosetta.ingest.page_workers import PageWorkers, log_pass
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ports import BM25_HEADINGS, QdrantPoints, QdrantReader, SparseVector
@@ -617,10 +617,6 @@ def _upsert_each(
     return calls
 
 
-# A copy worker's passthrough, kept for the worker's client (its fallback holds for the pass).
-_worker_passthrough: tuple[object, Passthrough] | None = None
-
-
 def _copy_page(
     page: tuple[str, str, list[Any], int, bool, bool],
 ) -> tuple[list[str], stage_timing.StepClock]:
@@ -631,15 +627,10 @@ def _copy_page(
     is the direct-writes key."""
     from rosetta.ingest import page_workers
 
-    global _worker_passthrough
     src, dst, ids, budget, passthrough_on, direct = page
     client = page_workers.worker_client()
     calls = stage_timing.StepClock()
-    passthrough = None
-    if passthrough_on:
-        if _worker_passthrough is None or _worker_passthrough[0] is not client:
-            _worker_passthrough = (client, Passthrough.of(client))
-        passthrough = _worker_passthrough[1]
+    passthrough = kept_passthrough(client) if passthrough_on else None
     raw = _passthrough_read(passthrough, lambda through: through.retrieve(src, ids), budget, calls)
     if raw is not None:
         calls.merge(_upsert_each(client, dst, list(raw.batches), passthrough, direct))

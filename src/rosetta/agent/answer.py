@@ -168,7 +168,6 @@ class TruncatedStreamError(RuntimeError):
     def __init__(self, content_chunks: int = 0, reason: str = REASON_MISSING_DONE) -> None:
         detail = f" after {content_chunks} content chunks" if content_chunks else ""
         super().__init__(f"upstream completion incomplete ({reason}){detail}")
-        self.content_chunks = content_chunks
         self.reason = reason
 
 
@@ -544,7 +543,7 @@ def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ())
     if any(k in q_lower for k in ("how to configure", "how do i configure", "how to setup", "how do i create", "step by step", "steps to", "configuration procedure")):
         return "complex"
 
-    if any(k in q_lower for k in ("versus", " vs ", "difference between")):
+    if any(k in q_lower for k in ("versus", " vs ", " vs. ", "difference between", "differences between")):
         return "complex"
 
     if any(k in q_lower for k in ("how to", "how do", "how can", "explain how", "procedure")) and any(
@@ -1036,7 +1035,7 @@ TAIL_EXCERPT_NUMBERS = (
     "numbers do not replace the 'Citations:' section.\n"
 )
 
-# The first places of a request for a script (docs/agent.md#script-places, proposed 2026-12-24), by
+# The first places of a request for a script (docs/agent.md#script-places, accepted 2026-12-25), by
 # the kind of place, in their order: the name in the label above the excerpt and in the tail's one
 # line, and that line's sentence. Only for the kinds in the prompt; without one, no byte changes.
 SCRIPT_PLACE_TEXTS: dict[ScriptPlace, tuple[str, str]] = {
@@ -1055,7 +1054,7 @@ TAIL_EXAMPLE_CITE = (
 class EvidenceEntry:
     """One chunk supplied in the final prompt: chunk_id + doc_id and the retained range
     [start_char, included_chars) of the stripped text, never the text. Unit counts are whole units,
-    so a cut statement or row cannot hide in `included_chars`; `est_tokens` is estimator-only."""
+    so a cut statement or row cannot hide in `included_chars`."""
 
     prompt_index: int
     chunk_id: str
@@ -1064,7 +1063,6 @@ class EvidenceEntry:
     truncated: bool
     included_chars: int
     source_chars: int
-    est_tokens: int
     units_total: int = 0
     units_retained: int = 0
     start_char: int = 0
@@ -1209,7 +1207,6 @@ class PackedExcerpt:
             truncated=self.truncated,
             included_chars=end,
             source_chars=len(source),
-            est_tokens=estimate_tokens(_shipped_excerpt(self.index, self.hit, self.body)),
             units_total=len(spans),
             units_retained=sum(1 for sp in spans if start <= sp.start and sp.end <= end),
             start_char=start,
@@ -3169,29 +3166,36 @@ class HttpxLLMClient:
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True)
 
         t0 = time.monotonic()
-        state = _SseStreamState()
         yielded_tokens = 0
 
-        async with self._stream_http(
-            "POST",
-            f"{base_url.rstrip('/')}/chat/completions",
-            json=body,
-            headers=headers,
-        ) as stream_resp:
-            await caller_key.acheck(stream_resp, credential)
-            stream_resp.raise_for_status()
-            async for line in stream_resp.aiter_lines():
-                delta = _feed_sse_line(state, line, t0)
-                if state.terminal_seen():
-                    break
-                if delta:
-                    yielded_tokens += 1
-                    yield {
-                        "type": "token",
-                        "delta": delta,
-                        "token": delta,
-                        "ttft_ms": state.ttft_ms,
-                    }
+        for once_more in (True, False):
+            state = _SseStreamState()
+            async with self._stream_http(
+                "POST",
+                f"{base_url.rstrip('/')}/chat/completions",
+                json=body,
+                headers=headers,
+            ) as stream_resp:
+                await caller_key.acheck(stream_resp, credential)
+                stream_resp.raise_for_status()
+                async for line in stream_resp.aiter_lines():
+                    delta = _feed_sse_line(state, line, t0)
+                    if state.terminal_seen():
+                        break
+                    if delta:
+                        yielded_tokens += 1
+                        yield {
+                            "type": "token",
+                            "delta": delta,
+                            "token": delta,
+                            "ttft_ms": state.ttft_ms,
+                        }
+            if not once_more or yielded_tokens or state.error is None:
+                break
+            # Over the stream the person sees the second answer as it is written; the POST below shows
+            # nothing until all of it is there.
+            log.warning("streaming chat failed before any text (%s); asking once more over the stream", state.error)
+            turn_record.note_fallback(stream=True)
 
         # Recovery only before any token was yielded: a later retry would duplicate content,
         # so it raises instead of shipping the prefix as "stop".

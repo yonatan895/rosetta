@@ -49,16 +49,6 @@ def overlap_band(lexical_overlap: float | None) -> str | None:
     return "high"
 
 
-def is_chunk_hit(hit_chunk_id: str, entry: GoldenEntry) -> bool:
-    """Exact source-chunk match: ``gold_chunk_ids[0]``."""
-    return bool(entry.gold_chunk_ids) and hit_chunk_id == entry.gold_chunk_ids[0]
-
-
-def is_section_chunk_hit(hit_chunk_id: str, entry: GoldenEntry) -> bool:
-    """Section-level chunk match: source chunk or any recorded section sibling."""
-    return bool(entry.gold_chunk_ids) and hit_chunk_id in set(entry.gold_chunk_ids)
-
-
 def score_passage_hits(
     hits: Sequence[Any],
     entry: GoldenEntry,

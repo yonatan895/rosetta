@@ -4,10 +4,9 @@ one grammar of the agent, which checks what the model wrote, and of the bridge, 
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -105,29 +104,3 @@ def may_differ(text: str) -> str | None:
     if any(unicodedata.bidirectional(char) in ("R", "AL") for char in text):
         return "reverse"
     return "variant" if _VARIANT & set(text) else None
-
-
-def lines_target(name: str, wanted: LinesWanted) -> str:
-    """One string for one request, which tells a repeated one: the data set's name, a blank and the
-    arguments. What follows the blank is the model's text: it stands in no log, ledger or header."""
-    return f"{name} {json.dumps(wanted.arguments(), separators=(',', ':'))}"
-
-
-def data_set_of(target: str) -> str:
-    """The data set or member a z/OS target names, without the rest of a `lines_target`."""
-    return target.partition(" ")[0]
-
-
-def lines_arguments(target: str) -> dict[str, Any] | None:
-    """The bridge arguments of a `lines_target` (its inverse), else None."""
-    name, _, rest = target.partition(" ")
-    try:
-        given = json.loads(rest)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(given, Mapping) or not set(given) <= {"find", "from_line"}:
-        return None
-    wanted = lines_wanted(given.get("find"), given.get("from_line"))
-    if wanted is None or lines_target(name, wanted) != target:
-        return None
-    return {"dataset": name, **wanted.arguments()}

@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.helpers_airgap import run_main
+
 REPO = Path(__file__).resolve().parent.parent
 MAPPER = REPO / "scripts" / "airgap" / "map_values.py"
 CHART = REPO / "charts" / "rosetta"
@@ -123,11 +125,7 @@ def mapper_env(monkeypatch):
 
     def run_mapper(*argv):
         out = Path(tempfile.mkdtemp()) / "release-values.yaml"
-        r = subprocess.run(
-            ["python3", str(MAPPER), "--out", str(out), *argv],
-            capture_output=True, text=True, cwd=REPO, check=False,
-        )
-        return r, out
+        return run_main("map_values.py", "--out", str(out), *argv, env=os.environ), out
 
     return run_mapper
 
@@ -679,7 +677,7 @@ def test_generations_mode_never_enables_the_ingest_job(monkeypatch, mapper_env):
         "args": ["dispose", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001"]}
     for first in ("purge", "--execute"):
         r, _ = mapper_env("--generations-arg", first, "--generations-arg", "dispose")
-        assert r.returncode == 1 and "only list, dispose-snapshots or dispose" in r.stderr
+        assert r.returncode == 1 and "only list, dispose-snapshots, dispose-unpublished or dispose" in r.stderr
 
 
 def test_no_secret_material_leaks(monkeypatch, mapper_env):
@@ -1798,24 +1796,13 @@ def test_airgap_render_carries_the_request_deadline(mapper_env):
     assert yaml.safe_load(output.read_text())["route"]["timeoutSeconds"] > int(actual["REQUEST_DEADLINE_S"])
 
 
-def _agent_env(output):
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    return {entry["name"]: entry.get("value") for entry in agent["env"]}
-
-
 def test_request_bound_inputs_unset_keep_chart_deadline_and_admission(mapper_env):
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     values = load_values(output)
     assert not {"requestDeadlineSeconds", "requestMaxConcurrent", "requestQueueMax",
                 "requestQueueWaitSeconds"} & values.keys()
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert actual["REQUEST_DEADLINE_S"] == "270"
     assert [actual[n] for n in ("REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")] == ["4", "4", "30"]
 
@@ -1829,7 +1816,7 @@ def test_request_bound_operator_values_reach_the_pod_and_settings(monkeypatch, m
         monkeypatch.setenv(name, value)
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert {name: actual[name] for name in chosen} == chosen
     for name in chosen:
         monkeypatch.setenv(name, actual[name])
@@ -1843,7 +1830,7 @@ def test_request_bound_explicit_zero_is_retained(monkeypatch, mapper_env):
         monkeypatch.setenv(name, "0")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert [actual[n] for n in ("REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT",
                                 "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")] == ["0"] * 4
 
@@ -1875,7 +1862,7 @@ def test_request_body_bounds_unset_keep_chart_defaults(monkeypatch, mapper_env):
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert not {"requestMaxBodyBytes", "requestBodyBudgetBytes"} & load_values(output).keys()
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     names = ("REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES")
     assert [actual[n] for n in names] == ["25165824", "134217728"]
     for n in names:
@@ -1893,7 +1880,7 @@ def test_request_body_bounds_operator_values_reach_the_pod_and_settings(monkeypa
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert load_values(output)["requestBodyBudgetBytes"] == 4294967296
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert {name: actual[name] for name in chosen} == chosen
     for name in chosen:
         monkeypatch.setenv(name, actual[name])
@@ -4191,16 +4178,6 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
     assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
 
 
-@pytest.mark.parametrize(("reads", "tools", "noticed"), [
-    ("10", "manuals_search", True), ("10", "", True), ("10", "manuals_search,job_status", False), ("", "manuals_search", False)])
-def test_validate_says_when_no_listed_tool_can_serve_an_investigation(reads, tools, noticed):
-    """Kills: INVESTIGATION_READS set where nobody can start an investigation, with nothing said."""
-    from scripts.airgap.model_config import investigation_without_tool
-
-    said = investigation_without_tool({"INVESTIGATION_READS": reads, "TOOL_RESEARCH_TOOLS": tools})
-    assert (said is not None and "lists no z/OS, Splunk or GitLab tool" in said) is noticed
-
-
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
                  "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, job_number; "
@@ -5210,14 +5187,21 @@ def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_
     _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
 
 
-def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(monkeypatch, mapper_env):
-    """validate, the deploy mapper and the agent's own start, one rule."""
+@pytest.mark.parametrize("preset,added", [
+    ("", ""),
+    ("recommended", ". SETTINGS_PRESET=recommended sets ANSWER_NEAR_TOKENS=6000; a value that you write yourself wins"),
+    ("deep-reading", ""),  # its value is another one, so 6000 is the operator's own
+])
+def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(
+        monkeypatch, mapper_env, preset, added):
+    """validate, the deploy mapper and the agent's own start, one rule; the operator's side names a preset whose
+    value it is, because the operator never wrote that key."""
     from pydantic import ValidationError
     from scripts.airgap.config_tool import check_config
 
-    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true"}
+    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true", "SETTINGS_PRESET": preset}
     refusal = ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+               f"start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false{added}")
     assert [error for error in check_config(both)[0] if "ANSWER_NEAR" in error] == [refusal]
     with pytest.raises(ValidationError, match="cannot both be on"):
         _agent_settings(monkeypatch, both)

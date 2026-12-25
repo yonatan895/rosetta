@@ -15,7 +15,13 @@ import pytest
 from rosetta.agent import gitlab_tool, live_state
 from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
 from rosetta.agent.read_list import ReadList
-from rosetta.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
+from rosetta.agent.zowe_mcp import (
+    JOB_REPLY_S,
+    HttpZoweMCP,
+    ZoweMCPError,
+    build_zowe_mcp,
+    probe_zowe_mcp,
+)
 from rosetta.config import Settings
 
 
@@ -131,6 +137,24 @@ def test_call_tool_rejects_off_allowlist_without_http() -> None:
     client.close()
 
 
+def test_the_attempts_to_connect_share_one_timeout() -> None:
+    """A lost node or a policy that drops the packets answers no attempt, and the question waits for
+    all of them: as long as for a bridge that hangs, an order for a job included."""
+    waits = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        waits.append(request.extensions["timeout"])
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"content": []}, "text": "", "lines": []})
+
+    client = HttpZoweMCP(_settings(zowe_mcp_timeout_s=15.0, http_connect_retries=2),
+                         client=httpx2.Client(transport=_transport(handler)))
+    client.call_tool("dataset_read", {"dataset": "A.B"})
+    client.call_tool("dataset_read", {"dataset": "A.B"}, 6.0)
+    client.order_job("SYST", {}, within_s=300.0)
+    assert [(wait["connect"], wait["read"]) for wait in waits] == [(5.0, 15.0), (2.0, 6.0), (5.0, 300.0 + JOB_REPLY_S)]
+    client.close()
+
+
 def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limit() -> None:
     """The chart gives the bridge the agent's own limit, so the two end at the same instant and
     the agent mostly gives up before it reads the bridge's answer: whichever ends first, the
@@ -164,7 +188,8 @@ def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limi
         client = HttpZoweMCP(settings)
 
         def read() -> tuple[str | None, str]:
-            seen = live_state.read_named_dataset(settings, client, "req-1", "A.B", "a" * 64, step=1)
+            seen = live_state.read_named_dataset(
+                settings, client, "req-1", live_state.dataset_request({"dataset": "A.B"}), "a" * 64, step=1)
             return seen.code, seen.outcome
 
         try:
@@ -838,14 +863,17 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
     obs = live_state.observe_docs_question(settings, client, "req-1", "Read USER.TEST.DATA", tag)
     assert obs is not None and obs.outcome == "complete"
     # Every other way to the bridge, with and without a shorter timeout.
-    live_state.read_named_dataset(settings, client, "req-1", "USER.TEST.DATA", tag, step=1, timeout_s=5.0)
-    for tool, job in (("job_status", "JOB00123"), ("jes_spool_read", "JOB00123(JESMSGLG)")):
-        live_state.read_named_job(settings, client, "req-1", tool, job, tag, step=1)
+    live_state.read_named_dataset(
+        settings, client, "req-1", live_state.dataset_request({"dataset": "USER.TEST.DATA"}), tag, step=1, timeout_s=5.0)
+    for job in (live_state.job_request({"job_id": "JOB00123"}),
+                live_state.spool_request({"job_id": "JOB00123", "ddname": "JESMSGLG"})):
+        live_state.read_named_job(settings, client, "req-1", job, tag, step=1)
     for timeout_s in (None, 5.0):
-        for tool, listed in (("member_list", "USER.LIB(*)"), ("dataset_list", "USER.**")):
-            live_state.list_named(settings, client, "req-1", tool, listed, tag, step=1, max_rows=5,
+        for listed in (live_state.library_request({"library": "USER.LIB"}), live_state.pattern_request({"pattern": "USER.**"})):
+            live_state.list_named(settings, client, "req-1", listed, tag, step=1, max_rows=5,
                                   max_chars=500, timeout_s=timeout_s)
-    live_state.read_named_lines(settings, client, "req-1", "dataset_lines", 'USER.TEST.DATA {"find":["AB"]}', tag, step=1)
+    live_state.read_named_lines(
+        settings, client, "req-1", live_state.lines_request({"dataset": "USER.TEST.DATA", "find": ["AB"]}), tag, step=1)
     client.close()
     meta = b',"_meta":{"rosetta/audit-tag":"' + b"ab" * 32 + b'"}' if carried else b""
     assert sent[0] == (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dataset_read",'

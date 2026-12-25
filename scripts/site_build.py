@@ -65,7 +65,6 @@ REFERENCE_PAGES = (
     ("python", "reference/index.html", "Python API"),
 )
 SECTION_OF = {page: "reference" for page, _, _ in REFERENCE_PAGES}
-MARKERS = ("header", "footer", "results")
 VOID = frozenset(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"])
 
 

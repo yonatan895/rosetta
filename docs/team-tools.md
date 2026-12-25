@@ -1056,7 +1056,8 @@ planning goes on. One line per turn,
 <a id="splunk-check-templates"></a>
 **Checking templates before a deploy.** `python -m rosetta.gateways.splunk --check-templates
 FILE|DIR|-` (`splunk_check.py`) checks templates with the gateway's own code, with no running gateway,
-network or secret. The input (`-` is standard input) is one template, a list, `{"templates": [...]}`, a whole gateway
+network or secret. It needs the project's Python packages: run it in the development environment, or in the gateway pod
+([both commands](deploy.md#splunk-agent-site-template)). The input (`-` is standard input) is one template, a list, `{"templates": [...]}`, a whole gateway
 configuration, or a directory of `*.json` files, so an author can keep one file per template. It
 names every template that is wrong, not the first only, with the place in the search and what to write instead, and
 for each right one prints the search its `example` composes, ready to paste into Splunk, and the line the planning

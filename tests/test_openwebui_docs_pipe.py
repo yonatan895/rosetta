@@ -436,7 +436,6 @@ _UNUSABLE = "Ask a question in plain text; attachments and images are not suppor
 # Open WebUI v0.13.4 add_file_context's text part (utils/middleware.py), spelled out.
 ATTACHED = ('<attached_files>\n<file type="image" id="f1" url="/api/v1/files/f1" '
             'content_type="image/png" name="screen.png"/>\n</attached_files>\n\n')
-_IMAGE = {"type": "image_url", "image_url": {"url": "x"}}
 _EARLIER = [{"role": "user", "content": "an earlier question"},
             {"role": "assistant", "content": "an earlier answer"}]
 

@@ -284,7 +284,7 @@ class Site:
         self.tmp.mkdir(parents=True)
         make_bin_tree(root, ["common.sh", "prove.sh", "smoke.sh", "code_tree.py", "image_identity.sh",
                              "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh",
-                             "argocd_application.py"])
+                             "argocd_application.py"], bytecode=False)
         copy_gap_tools(root)
         for name in ("kubectl", "oc"):
             write_stub(root / "bin" / name, STUB_KC)

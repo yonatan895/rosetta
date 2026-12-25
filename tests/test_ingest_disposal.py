@@ -22,7 +22,12 @@ from rosetta.ingest.completion import (
     publish_lock_path,
     release_run_lock,
 )
-from rosetta.ingest.publish import publication_metadata_point_id, write_publish_state
+from rosetta.ingest.publish import (
+    dense_reuse_counts_path,
+    publication_metadata_point_id,
+    publish_state_path,
+    write_publish_state,
+)
 from rosetta.ingest.retirement import InvalidTombstone, decode_tombstone, tombstone_point_id
 from rosetta.ingest.seal import capture_content_seal
 from tests.helpers_ingest_local import build_attempt
@@ -1063,6 +1068,111 @@ def test_a_tombstone_of_another_build_or_a_damaged_one_is_never_resume_evidence(
         decode_tombstone(record, C2)  # bound to its own control collection
 
 
+# --- a build that was never published ----------------------------------------------
+
+NEVER = f"{ALIAS}__gen{'0a' * 14}_2"
+PAIR = (NEVER, NEVER + "__completions")
+
+
+def left_over(peers: int = 1, *, held: bool = False) -> Store:
+    """world() and one build no run published: held (sealed) or stopped before its seal."""
+    store = world(peers)
+    if held:
+        sealed(store, G0, NEVER, 400.0, aliases=False)
+    else:
+        store.collections.update({PAIR[0]: {"1": {"text": "secret manual text"}}, PAIR[1]: {}})
+    for peer in range(peers):
+        for name in PAIR:
+            snap(store, peer, name, f"{name}-p{peer}.snapshot")
+    return store
+
+
+def give_up(store, tmp_path, *extra, name=NEVER):
+    return drun(store, tmp_path, "dispose-unpublished", "--progress", str(progress(tmp_path)),
+                "--collection", name, *extra)
+
+
+@pytest.mark.parametrize(("held", "peers"), [(False, 1), (True, 3)], ids=["stopped", "held"])
+def test_a_build_that_was_never_published_goes_whole_and_nothing_else_does(tmp_path, held, peers):
+    """The publish state goes first (no run then resumes a build that is half deleted), the data
+    before its control records (what is left keeps the build's name in the listing), snapshots
+    before their collection. The writes a rerun needs are none."""
+    store = left_over(peers, held=held)
+    path = progress(tmp_path)
+    recorded, counts = publish_state_path(path, ALIAS), dense_reuse_counts_path(path, ALIAS)
+    write_publish_state(path, build_attempt(ALIAS, NEVER, "g", "c", previous=P3, server_copy=not held))
+    counts.touch()
+    before = state(store)
+    rc, lines = give_up(store, tmp_path)
+    text = "\n".join(lines)
+    assert rc == 0 and store.calls == [] and state(store) == before and recorded.exists() and counts.exists()
+    assert sum(line.strip().startswith("DELETE snapshot") for line in lines) == 2 * peers
+    assert "the next ingest would finish it" in text and ("snapshots/recover" in text) is not held
+    assert "secret manual text" not in text
+
+    seen = []
+    store.on_call = store.on_delete = lambda *_: seen.append(recorded.exists() or counts.exists())
+    rc, lines = give_up(store, tmp_path, "--execute", "--plan-digest", digest_of(lines), "--operator", "site-op")
+    assert rc == 0, lines
+    assert seen and not any(seen)
+    assert state(store) == state(world(peers))
+    assert [(c[0], c[-1] if c[0] == "delete_collection" else c[2]) for c in store.calls] == [
+        call for name in PAIR for call in [("delete_snapshot", name)] * peers + [("delete_collection", name)]]
+    events = [json.loads(line) for line in disposal.data_disposal_record_path(path, ALIAS).read_text().splitlines()]
+    assert [(e["event"], e["physical"]) for e in events] == [
+        ("unpublished-started", NEVER), ("unpublished-removed", NEVER)]
+    assert events[0]["operator"] == "site-op"
+    store.calls.clear()
+    rc, lines = give_up(store, tmp_path)
+    assert rc == 0 and store.calls == [] and lines[0].startswith("NOTHING LEFT")
+
+
+@pytest.mark.parametrize(("obstacle", "code"), [
+    ("alias", "E_PUBLISHED"), ("control-alias", "E_PUBLISHED"), ("tombstone", "E_PUBLISHED"),
+    ("receipt", "E_RECEIPT"), ("state-unreadable", "E_SIDECAR"), ("state-previous", "E_SIDECAR"),
+    ("peer", "E_PEERS_INCOMPLETE"), ("lock", "E_LOCK_REFUSED"), ("plan", "E_PLAN_CHANGED"),
+])
+def test_a_build_that_may_be_published_or_was_not_shown_is_never_removed(tmp_path, capsys, obstacle, code):
+    store = left_over(3)
+    path = progress(tmp_path)
+    digest = digest_of(give_up(store, tmp_path)[1])
+    lock = None
+    if obstacle == "alias":
+        store.aliases[ALIAS] = NEVER
+    elif obstacle == "control-alias":
+        store.aliases["made-by-hand"] = PAIR[1]
+    elif obstacle == "tombstone":
+        store.collections[PAIR[1]][tombstone_point_id(PAIR[1])] = {"state": "damaged"}
+    elif obstacle == "receipt":  # another release's, which this one cannot read
+        store.collections[PAIR[1]][publication_metadata_point_id(PAIR[1])] = {"record_type": "publication-metadata"}
+    elif obstacle == "state-unreadable":
+        publish_state_path(path, ALIAS).write_text("{")
+    elif obstacle == "state-previous":
+        write_publish_state(path, build_attempt(ALIAS, f"{ALIAS}__genzzz", "g", "c", previous=NEVER))
+    elif obstacle == "peer":
+        store.unreachable = {2}
+    elif obstacle == "lock":
+        lock = acquire_publish_lock(path, ALIAS)
+    else:
+        store.collections[NEVER]["2"] = {}  # a run wrote on after the dry run
+    before, files = state(store), sorted(p.name for p in tmp_path.iterdir())
+    rc, _ = give_up(store, tmp_path, "--execute", "--plan-digest", digest)
+    if lock is not None:
+        release_run_lock(lock)
+    assert rc == gen.EXIT_REFUSED and f"FAIL: {code}:" in capsys.readouterr().err
+    assert store.calls == [] and state(store) == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == files
+
+
+def test_a_build_an_alias_names_after_the_plan_keeps_its_collections(tmp_path, capsys):
+    store = left_over(3)
+    digest = digest_of(give_up(store, tmp_path)[1])
+    store.on_delete = lambda *_: store.aliases.update({ALIAS: NEVER})  # by hand, while the command runs
+    rc, _ = give_up(store, tmp_path, "--execute", "--plan-digest", digest)
+    assert rc == gen.EXIT_REFUSED and "E_PUBLISHED" in capsys.readouterr().err
+    assert set(PAIR) <= set(store.collections) and len(store.calls) == 1
+
+
 # --- the real entry point ---------------------------------------------------------
 
 
@@ -1093,6 +1203,8 @@ def _module(tmp_path, *argv):
     (("dispose", "--build-id", G1, "--keep", "0"), "E_KEEP_FLOOR"),
     (("dispose-snapshots", "--build-id", G1, "--keep", "0"), "E_KEEP_FLOOR"),
     (("dispose-snapshots", "--build-id", P1), "E_BUILD_ID"),
+    (("dispose-unpublished", "--collection", P1 + "__completions"), "E_COLLECTION"),
+    (("dispose-unpublished", "--collection", f"{ALIAS}__gen{'0a' * 14}", "--execute"), "E_PLAN_DIGEST"),
     (("list", "--keep", "0"), "E_KEEP_FLOOR"),
 ])
 def test_the_module_run_with_dash_m_reports_each_refusal_with_its_own_code_and_exit_4(tmp_path, argv, code):

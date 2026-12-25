@@ -549,9 +549,12 @@ A test earns its place:
    against a model or a grammar when an independent oracle judges each and
    the test pins how many it played, so a shrink shows as a diff. This is
    not a loop over hand-listed cases, which stay one case each.
-8. **Ceiling.** `tests/suite-ceiling.json` states each area's cases and test
-   bytes; `scripts/suite_ceiling.py` checks it (first unit job, both
-   pipelines); a train sets it once.
+8. **Ceiling.** `tests/suite-ceiling.json` limits what the suite may cost: its
+   recorded seconds, and its bytes per byte of code. A cut lowers the numbers,
+   only the maintainer raises one. Every GitHub unit job also refuses more than
+   20 seconds of new tests that the record does not know. To record a green run:
+   `gh run download RUN -p 'evidence-unit-*' -D DIR`, then
+   `python scripts/suite_ceiling.py refresh DIR`.
 
 Homes: completion/publication/representation/serving suites own those
 boundaries; API/chat/stream suites own adapters; air-gap shell suites own
@@ -816,8 +819,13 @@ to merge.
 ### Required unit collection and shard union
 
 Native unit receipts use `ci_evidence.py` with the `unit` job's shard flags, not an arbitrary
-pytest command. `unit_evidence.run_shard` starts an independent collect-only
-pytest process over `tests`, then a fresh execution process. Both explicitly
+pytest command. `unit_evidence.run_shard` starts, side by side, an independent
+collect-only pytest process over `tests` and the fresh execution processes that
+share the shard (`--unit-processes`, one for each core of the runner) by the shard
+rule. Their records must show one tree and no test twice; they become one record
+and one JUnit file, so the consumer checks the same proof as for one process.
+A test that runs for four minutes ends its process, and the log names it and
+shows every stack. All processes explicitly
 load pinned pytest/AnyIO plus `tests.ci_shard`; ambient `PYTEST_ADDOPTS` and
 `PYTEST_PLUGINS` are refused and plugin auto-loading is disabled. Other plugin
 registrations are rejected. Local opt-in sharding without evidence keeps its

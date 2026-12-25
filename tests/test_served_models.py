@@ -24,10 +24,15 @@ from scripts.openwebui.stream_probe import group_statement
 
 from rosetta.agent import answer_research, answer_tools, chat_compact
 from rosetta.agent import app as app_mod
-from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
+from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION, build_messages
 from rosetta.agent.excerpt_numbers import NUMBERS_HEADING
 from rosetta.agent.serve import _TlsMark
-from rosetta.agent.served_models import configured_levels, listed_state, other_model_settings
+from rosetta.agent.served_models import (
+    ANSWER_ROOM_LEAST,
+    configured_levels,
+    listed_state,
+    other_model_settings,
+)
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
@@ -491,6 +496,13 @@ def test_a_later_model_whose_window_its_reserves_fill_stops_the_start(monkeypatc
     with (pytest.raises(RuntimeError, match="^model m1: LLM_MAX_MODEL_LEN is 2048, and the reserves leave no room"),
           agent(monkeypatch, gateway, 0, 1, LLM_MODELS=json.dumps(document))):
         pass
+
+
+def test_the_shortest_prompt_takes_more_than_the_least_room_a_window_must_leave():
+    """So no window that answers is refused: a question of one letter with one excerpt of one letter
+    (without any the model is not called), at six characters a token, where English text has four to five."""
+    sent = build_messages("a", [agent_hit("x", heading="A", cite="A")]).messages
+    assert sum(len(message.content) for message in sent) / 6 >= ANSWER_ROOM_LEAST
 
 
 def test_a_full_model_queues_its_own_requests_and_holds_no_slot_of_another(

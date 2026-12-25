@@ -12,7 +12,6 @@ import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from types import MappingProxyType
 from typing import Annotated, Any, Literal, NewType, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
@@ -36,6 +35,7 @@ from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PA
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
+from rosetta.tool_names import SOURCES, ZOS_TOOLS, listed
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
@@ -89,20 +89,12 @@ SplitMerge = Literal["by_document", "by_evidence"]
 # Where the parts of the answer prompt stand (answer.order_prompt_blocks).
 PromptOrder = Literal["retrieval", "stable_cache", "chat_first"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
-# (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
-# are per source, so a tool of a source that has them is covered by them. A new name is a new
-# decision record.
-TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
-    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-     "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos"}
-)
-TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
+# (tool_names.py). Start-up guards are per source, so a tool of a source that has them is covered by them.
+TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = SOURCES
+TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
-# be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
-TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
+# be listed. Equal to the tools the command's rows name (test-pinned).
+TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = TOOL_RESEARCH_TOOL_NAMES
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
@@ -1114,7 +1106,7 @@ class Settings(BaseSettings):
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
-            raise ValueError("the dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED")
+            raise ValueError(f"the {listed(ZOS_TOOLS)} tools require ZOWE_MCP_ENABLED")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())

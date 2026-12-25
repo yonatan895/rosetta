@@ -78,9 +78,6 @@ DATASET_LIST_SITES: tuple[str, ...] = ("NOAUTORECALL", "NOAUTOMOUNT", "DATASETMO
 # Bytes a list may hold for each line it may have: a row is about 100 characters.
 LIST_LINE_BYTES = 256
 
-# Session setup stages in order (`tls` and `protected` in ftps mode only).
-SESSION_STAGES: tuple[str, ...] = ("connected", "tls", "logon", "protected", "passive")
-
 _RECV_CHUNK = 8192
 # How long the end of a session waits for the reply to QUIT, and a read cut at a cap for the reply to
 # ABOR, however long the FTP waits are. Neither reply says anything the call uses and a server answers
@@ -933,6 +930,12 @@ def _names_a_job(line: str) -> bool:
     return len(parts) > 1 and (batch_job_number(parts[1]) is not None or other_job_id(parts[1]))
 
 
+def _names_a_spool_file(line: str) -> bool:
+    """A row of a job's file table, whether or not it can be read: a number in the first column."""
+    parts = line.split(None, 1)
+    return len(parts) > 1 and parts[0].isdigit() and _SPOOL_COUNT_RE.fullmatch(line.strip()) is None
+
+
 def _is_level2_header(line: str) -> bool:
     """The JESINTERFACELEVEL=2 LIST header; at level 1 the columns differ
     (no OWNER) and would be misread, so the JES tools require it."""
@@ -1130,6 +1133,7 @@ class FTPSession:
                     spool_num, ddname, byte_count = parsed_spool
                     spool_dds[spool_num] = (ddname, byte_count)
             limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply))
+            unread_file = any(_names_a_spool_file(line) and _parse_spool_table_line(line) is None for line in lines)
             if job_info is None:
                 unread = limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines)
                 missing = UpstreamError("the job's row could not be read") if unread else JobNotListed("no such job")
@@ -1139,7 +1143,7 @@ class FTPSession:
                 SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
                 for sid, (dd, bc) in spool_dds.items()
             )
-            return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited)
+            return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited or unread_file)
         except ZosBackendError:
             raise
         except Exception as exc:
@@ -1229,18 +1233,7 @@ class FTPSession:
         finally:
             _report_name_forms(self.name_use)
 
-    # Low-level FTP helpers retained for site_probe.py and wire-level tests.
-
-    def read_text(self, command: str) -> tuple[str, bool]:
-        """Head-only text read capped at max_bytes."""
-        _pin_text_format(self.ftp)
-        raw, truncated = _capped_retr(self.ftp, command, self.config.max_bytes)
-        return raw.decode(self.config.encoding, errors="replace"), truncated
-
-    def read_dataset_text(self, dsn: str, member: str | None) -> tuple[str, bool]:
-        """Decoded ``read_dataset`` helper using ``config.max_bytes`` and ``config.encoding``."""
-        read = self.read_dataset(dsn, member, max_bytes=self.config.max_bytes)
-        return read.data.decode(self.config.encoding, errors="replace"), read.truncated
+    # Low-level FTP helper retained for site_probe.py and wire-level tests.
 
     def read_spool(self, command: str, *, size_hint: int | None = None) -> _SpoolCapture:
         """Start-and-end windowed text read on a raw FTP RETR command (used by site_probe)."""
