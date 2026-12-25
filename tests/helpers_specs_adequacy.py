@@ -24,7 +24,6 @@ import copy
 import sys
 import types
 from collections.abc import Collection, Iterator, Mapping
-from itertools import zip_longest
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -181,10 +180,14 @@ def _load(tree: ast.Module, path: Path) -> types.ModuleType:
     return module
 
 
-def _alters(model: types.ModuleType, config: str, listed: list[tuple[Any, Any]]) -> bool:
-    """Whether the changed model lists other turns; the first one that differs decides."""
-    turns = model.runs(model.CONFIGS[config])
-    return any(turn != was for turn, was in zip_longest(turns, listed))
+def _alters(model: types.ModuleType, config: str, listed: frozenset[tuple[Any, Any]]) -> bool:
+    """Whether the changed model lists other turns, in any order; the first new one decides."""
+    seen = set()
+    for turn in model.runs(model.CONFIGS[config]):
+        if turn not in listed:
+            return True
+        seen.add(turn)
+    return len(seen) != len(listed)
 
 
 def unreached(path: Path, rules: Collection[str], tables: Collection[str] = (),
@@ -194,7 +197,7 @@ def unreached(path: Path, rules: Collection[str], tables: Collection[str] = (),
     A change that makes the model raise counts as altering."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     model = _load(tree, path)
-    listed = {name: list(model.runs(cfg)) for name, cfg in model.CONFIGS.items()}
+    listed = {name: frozenset(model.runs(cfg)) for name, cfg in model.CONFIGS.items()}
     order = sorted(listed, key=lambda name: len(listed[name]))  # a small configuration tells first
     sites = _sites(tree, rules, tables, rows or {})
     missed: list[Unreached] = []
