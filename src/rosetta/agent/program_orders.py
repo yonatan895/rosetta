@@ -117,7 +117,7 @@ class Draft:
     request: str
 
     def prompt(self, last: str = "", fault: Exception | None = None) -> Prompt:
-        return for_tests(language(self.language), self.request, last, str(fault or ""))
+        return for_tests(language(self.language).title, self.request, last, str(fault or ""))
 
     def with_tests(self, answer: str) -> job_orders.Call:
         """The proposal with the tests of the model's answer. One of `NOT_USABLE` says what is wrong with them."""

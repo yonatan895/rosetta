@@ -42,17 +42,20 @@ def order(language: str, system: str) -> str:
 
 
 def write(agreement: Agreement) -> list[str]:
-    lines = [order(agreement.language, agreement.system), *agreement.request.split("\n"), _TESTS]
-    for test in agreement.tests:
-        lines.append(f"test {test.name}" + ("" if test.shown else ", held back"))
-        if test.argument:
-            lines.append(f"argument: {test.argument}")
-        for what, content in (("input", test.input), ("output", test.output)):
-            lines += [f"{what}:", *(f"|{line}" for line in content)] if content else [f"{what}: none"]
-        lines.append(f"return code: {test.return_code}")
-        lines += [f"not compared: columns {part.first} to {part.last} of " + ("every line" if part.line is None else f"line {part.line}")
-                  for part in test.not_compared]
-    return lines
+    return [order(agreement.language, agreement.system), *agreement.request.split("\n"), _TESTS,
+            *(line for test in agreement.tests for line in written(test))]
+
+
+def written(test: AgreedTest, start: str = "") -> list[str]:
+    """The lines of one test. `start` is the file that it starts, where a goal has several."""
+    lines = [f"test {test.name}" + ("" if test.shown else ", held back"), *([f"starts: {start}"] if start else [])]
+    if test.argument:
+        lines.append(f"argument: {test.argument}")
+    for what, content in (("input", test.input), ("output", test.output)):
+        lines += [f"{what}:", *(f"|{line}" for line in content)] if content else [f"{what}: none"]
+    lines.append(f"return code: {test.return_code}")
+    return lines + [f"not compared: columns {part.first} to {part.last} of " + ("every line" if part.line is None else f"line {part.line}")
+                    for part in test.not_compared]
 
 
 def read(text: str) -> tuple[str, tuple[AgreedTest, ...] | None]:

@@ -181,7 +181,7 @@ class Chat:
         self.patch, stream = monkeypatch, client.fake_llm.chat_stream
 
         async def chat_stream(messages, reasoning_effort=None, temperature=None):
-            if messages[0].content != for_tests(language("rexx"), "").system:
+            if messages[0].content != for_tests("REXX", "").system:
                 async for event in stream(messages, reasoning_effort, temperature):
                     yield event
                 return

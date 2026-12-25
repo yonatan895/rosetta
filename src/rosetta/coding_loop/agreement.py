@@ -128,48 +128,54 @@ class Agreement:
     def check(self) -> None:
         """`NotUsable` for what cannot be run, or cannot tell a right program from one that does nothing or always the same."""
         check_request(self.request)
-        if not 2 <= len(self.tests) <= TESTS_MAX:
-            raise NotUsable(f"there must be 2 to {TESTS_MAX} tests")
-        if len({test.shown for test in self.tests}) != 2:
-            raise NotUsable("at least one test must be shown to the model and at least one held back")
-        if len({test.name for test in self.tests}) != len(self.tests):
-            raise NotUsable("two tests have the same name")
-        for number, test in enumerate(self.tests, 1):
-            _check_test(test, number)
-        self._check_worth()
-
-    def _check_worth(self) -> None:
-        if not any(test.shown and _writes(test) for test in self.tests):
-            raise NotUsable("no shown test expects an output, so a program that writes nothing could pass: add one that expects some")
-        first, *others = self.tests
-        if all(_gives_result_of(test, first) for test in others):
-            raise NotUsable("every test expects the same result, so a program that always gives it would pass: add a test that "
-                            "expects another result")
-        shown = [(number, test) for number, test in enumerate(self.tests, 1) if test.shown]
-        held = [(number, test) for number, test in enumerate(self.tests, 1) if not test.shown]
-        for number, test in held:
-            for other, seen in shown:
-                if (test.input, test.argument) == (seen.input, seen.argument):
-                    raise NotUsable(f"test {number} is held back and has the input and argument of test {other}, which is shown: give "
-                                    "it another input")
-            if _given_in(self.request, test):
-                raise NotUsable(f"test {number} is held back, and the request gives its input and its result, which the model that writes the "
-                                "program reads there: hold back another one")
-        if all(any(_gives_result_of(test, seen) for _, seen in shown) for _, test in held):
-            raise NotUsable("a held-back test must expect another result than every shown one: add one that does")
-        self.probe()
+        check_tests(self.request, self.tests)
 
     def probe(self) -> None:
-        """The tests are put to programs that do no work, by the judge of the real runs: one that writes nothing and ends with 0, and
-        for each shown test one that always writes what that test expects."""
-        if self._passes(Evidence(Ran.ENDED, 0)):
-            raise NotUsable("a program that writes nothing would pass all tests")
-        for number, test in enumerate(self.tests, 1):
-            if test.shown and any(self._passes(Evidence(Ran.ENDED, code, test.output)) for code in {0, test.return_code}):
-                raise NotUsable(f"a program that always writes the expected output of test {number} would pass all tests")
+        _probe(self.tests)
 
-    def _passes(self, always: Evidence) -> bool:
-        return all(compare(test, always) is None for test in self.tests)
+
+def check_tests(request: str, tests: Sequence[AgreedTest]) -> None:
+    """`NotUsable` for tests of one program that cannot be run, or that a program which does nothing or always the same would pass."""
+    if not 2 <= len(tests) <= TESTS_MAX:
+        raise NotUsable(f"there must be 2 to {TESTS_MAX} tests")
+    if len({test.shown for test in tests}) != 2:
+        raise NotUsable("at least one test must be shown to the model and at least one held back")
+    if len({test.name for test in tests}) != len(tests):
+        raise NotUsable("two tests have the same name")
+    for number, test in enumerate(tests, 1):
+        check_test(test, number)
+    if not any(test.shown and _writes(test) for test in tests):
+        raise NotUsable("no shown test expects an output, so a program that writes nothing could pass: add one that expects some")
+    first, *others = tests
+    if all(_gives_result_of(test, first) for test in others):
+        raise NotUsable("every test expects the same result, so a program that always gives it would pass: add a test that "
+                        "expects another result")
+    shown = [(number, test) for number, test in enumerate(tests, 1) if test.shown]
+    held = [(number, test) for number, test in enumerate(tests, 1) if not test.shown]
+    for number, test in held:
+        for other, seen in shown:
+            if (test.input, test.argument) == (seen.input, seen.argument):
+                raise NotUsable(f"test {number} is held back and has the input and argument of test {other}, which is shown: give "
+                                "it another input")
+        if _given_in(request, test):
+            raise NotUsable(f"test {number} is held back, and the request gives its input and its result, which the model that writes the "
+                            "program reads there: hold back another one")
+    if all(any(_gives_result_of(test, seen) for _, seen in shown) for _, test in held):
+        raise NotUsable("a held-back test must expect another result than every shown one: add one that does")
+    _probe(tests)
+
+
+def _probe(tests: Sequence[AgreedTest]) -> None:
+    """The tests are put to programs that do no work, by the judge of the real runs: one that writes nothing and ends with 0, and
+    for each shown test one that always writes what that test expects."""
+    def passes(always: Evidence) -> bool:
+        return all(compare(test, always) is None for test in tests)
+
+    if passes(Evidence(Ran.ENDED, 0)):
+        raise NotUsable("a program that writes nothing would pass all tests")
+    for number, test in enumerate(tests, 1):
+        if test.shown and any(passes(Evidence(Ran.ENDED, code, test.output)) for code in {0, test.return_code}):
+            raise NotUsable(f"a program that always writes the expected output of test {number} would pass all tests")
 
 
 def check_request(request: str) -> None:
@@ -203,7 +209,8 @@ def checksum(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _check_test(test: AgreedTest, number: int) -> None:
+def check_test(test: AgreedTest, number: int) -> None:
+    """`NotUsable` for a test that cannot be run or compared."""
     def refuse(text: str) -> None:
         raise NotUsable(f"test {number}: {text}")
 
