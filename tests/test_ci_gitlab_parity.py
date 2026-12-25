@@ -1243,7 +1243,7 @@ TIMEOUT_CONTROLS = {
     'unit job without a timeout': lambda d: d['test'].pop('timeout'),
     'select job without a timeout': lambda d: d['select'].pop('timeout'),
     'timeout above the GitHub-derived ceiling': lambda d: d['sim'].update(timeout='61m'),
-    'unit timeout not scaled down with more shards': lambda d: d['test'].update(parallel=8),
+    'unit timeout not scaled down with more shards': lambda d: d['test'].update(parallel=16),
     'hazards timeout not scaled down with more workers': lambda d: replace(
         d['hazards'], 'sh scripts/tools/run-task.sh qa:hazards', lines(d['hazards'])[-1] + ' WORKERS=8'),
     'timeout not in whole minutes': lambda d: d['lint'].update(timeout='1h'),
