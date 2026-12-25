@@ -158,6 +158,7 @@ SIGNING_CLOSURE = (
     'src/rosetta/levels.py',
     'src/rosetta/limits.py',
     'src/rosetta/site_map.py',
+    'src/rosetta/tool_names.py',
     'src/rosetta/zos_jobs/form.py',
     'src/rosetta/zos_jobs/jobstatement.py',
 )
@@ -196,6 +197,7 @@ SIGNING_IMPORT_NAMES = (
     'splunk_catalogue',
     'splunk_file',
     'systems_file',
+    'tool_names',
     'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.

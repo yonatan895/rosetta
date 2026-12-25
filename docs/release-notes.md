@@ -4433,3 +4433,11 @@ with a library's warning behind its message. It now keeps both. The library's ve
 client and server together, and deploy checks the image.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 The names of the live tools stand in one file
+
+You do nothing: keys, defaults, refusals and rendered objects are as before. For the GitLab fork:
+`src/rosetta/tool_names.py` runs on the bastion, so it is on the protected list
+(`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+Nothing is removed from the extension surface.

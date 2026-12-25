@@ -1180,8 +1180,8 @@ def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
         body, stated, fake = _status_of([*([job] if job else []), *rows, *usual], Replying())
         assert (body, stated) == (f"{note}\n{shown}", {"truncated": True, **facts})
         assert sum(c.startswith("LIST") for c in fake.commands) == 1
-        held = live_state._observation("PAYROLL/READER", live_state.LiveResult(
-            route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]), live_state.ZosJobStatus)
+        held = live_state.ZosJobStatus.of(live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}), live_state.LiveResult(
+            route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]))
         assert held.outcome == "truncated" and held.shortfall() is not None
         assert held.ledger_line().endswith("Only part of the text was used.")
 
