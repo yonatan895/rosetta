@@ -12,6 +12,10 @@ from urllib.parse import unquote, urlsplit
 ROOT_BUDGET = 8192
 CHAIN_BUDGET = 24576
 ENTRY_BUDGET = 32768
+# What a reader takes in at once. Reports and release notes are history, and the documents of the agents' own machine are frozen.
+WORDS = {"paragraph": 120, "table cell": 60}
+NOT_COUNTED = ("docs/records/", "docs/release-notes.md", "docs/agents-vm", "docs/runbooks/agents-vm-windows.md",
+               "docs/runbooks/devkit-windows.md")
 REQUIRED = (
     "AGENTS.md", "docs/agent-workflow.md", ".github/ISSUE_TEMPLATE/task.yml",
     ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/tracker.yml",
@@ -45,6 +49,7 @@ SHA = re.compile(r"\b[0-9a-f]{40}\b")
 LINK = re.compile(r"\[([^\]\n]+)\]\(([^()\s]+)\)")
 ANCHOR = re.compile(r'<a id="([a-z0-9-]+)"></a>')
 CANONICAL_PREFIX = "https://github.com/yonatan895/rosetta/blob/main/"
+NEW_BLOCK = re.compile(r"\s*(?:#|[-*+] |\d+\. |>|<!--|$)")  # a line that ends the paragraph above it
 INSTRUCTION_NAMES = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", "CONTEXT.md"}
 # Generated/third-party trees are not first-party workflow policy.
 EXCLUDED = {".git", ".venv", ".agents", "vendor", "dist", "bundles", "node_modules",
@@ -60,6 +65,28 @@ def frontmatter(text: str) -> dict[str, str]:
         if sep and key and not key.startswith((" ", "-")):
             fields[key] = value.strip()
     return fields
+
+
+def long_texts(text: str) -> list[tuple[int, str, int]]:
+    """Line, kind and words of each paragraph and table cell above its limit; code blocks do not count."""
+    def words(part: str) -> int:
+        return len(re.sub(r"<[^>]+>", " ", part).split())
+
+    found: list[tuple[int, str, int]] = []
+    paragraph, first, code = 0, 0, False
+    for number, line in enumerate([*text.split("\n"), ""], 1):
+        fence = line.lstrip().startswith("```")
+        cells = re.split(r"(?<!\\)\|", line.strip())[1:-1] if line.lstrip().startswith("|") and not code else []
+        if code or fence or cells or NEW_BLOCK.match(line):
+            if paragraph > WORDS["paragraph"]:
+                found.append((first, "paragraph", paragraph))
+            paragraph = 0
+        found += [(number, "table cell", words(cell)) for cell in cells if words(cell) > WORDS["table cell"]]
+        if not (code or fence or cells):
+            first = first if paragraph else number
+            paragraph += words(line)
+        code ^= fence
+    return found
 
 
 def local_target(root: Path, source: Path, target: str) -> tuple[Path, str]:
@@ -165,6 +192,12 @@ def check(root: Path, client_limit: int | None = None) -> tuple[list[str], list[
     # The acceptance/maintenance references are link-checked with the entry path.
     for name in (*REQUIRED[:5], "docs/acceptance.md", "docs/agent-maintenance.md"):
         links(root / name, read(root / name))
+
+    for path in sorted((root / "docs").rglob("*.md")):
+        name = path.relative_to(root).as_posix()
+        if not name.startswith(NOT_COUNTED):
+            errors.extend(f"{name}:{line}: {kind} of {words} words, at most {WORDS[kind]}: cut it, or divide it by what a reader "
+                          "looks for" for line, kind, words in long_texts(read(path)))
 
     try:
         owners = table(content, "context-map")

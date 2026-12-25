@@ -1,15 +1,15 @@
-"""How much the test suite may cost: seconds, and bytes of test code for each byte of code.
+"""How much tests and documents may cost: the seconds of the suite, and the bytes of both for each byte of code.
 
-tests/suite-ceiling.json holds the two numbers. Both are lowered when tests are cut; raising one is the
-maintainer's decision, so the file is one of those that need the Verifier's approval.
+tests/suite-ceiling.json holds the three numbers. They are lowered when tests or documents are cut; raising one is
+the maintainer's decision, so the file is one of those that need the Verifier's approval.
 
   python scripts/suite_ceiling.py check [--junit TESTS_XML] [--base REV] [--summary FILE]
-  python scripts/suite_ceiling.py refresh DIR
+  python scripts/suite_ceiling.py refresh [DIR]
 
 check reads the recorded times (tests/unit-durations.json) and the tracked files, collects nothing and runs
 nothing. With --junit (each GitHub unit shard) it also refuses new slow tests that the record does not know.
 refresh takes the unit shards' files of a green run (gh run download RUN -p 'evidence-unit-*'), writes the
-record and lowers both numbers to what is there now; it never raises them.
+record and lowers the numbers to what is there now; it never raises them. Without DIR it keeps the record.
 
 Runners differ by half in speed from run to run. So refresh and --junit first divide by the median change of
 the tests that the record knows: only added, removed and changed tests move the seconds.
@@ -31,7 +31,9 @@ from scripts.unit_durations import DEFAULT_MS, durations
 
 CEILING = 'tests/suite-ceiling.json'
 RECORD = 'tests/unit-durations.json'
-KEYS = {'seconds': 'recorded seconds', 'test_percent': 'bytes of test code per 100 bytes of code'}
+KEYS = {'seconds': 'recorded seconds', 'test_percent': 'bytes of test code per 100 bytes of code',
+        'doc_percent': 'bytes of documents per 100 bytes of code'}
+HISTORY = ('docs/release-notes.md', 'docs/records/')  # grows with every release and is not rewritten
 CODE = (('src/', ('.py',)), ('scripts/', ('.py', '.sh')), ('charts/', ('.py', '.yaml', '.tpl')))
 KNOWN_MS = 200  # a test shorter than this says more about the runner's noise than about its speed
 NEW_SECONDS = 20  # what the tests of one shard that the record does not know may take together
@@ -66,7 +68,9 @@ def numbers(root: Path, record: Mapping[str, int]) -> dict[str, int]:
     size = {path: (root / path).stat().st_size for path in paths if path and (root / path).is_file()}
     code = sum(n for path, n in size.items() if any(path.startswith(top) and path.endswith(ends) for top, ends in CODE))
     tests = sum(n for path, n in size.items() if path.startswith('tests/') and path.endswith('.py'))
-    return {'seconds': -(-sum(record.values()) // 1000), 'test_percent': -(-100 * tests // max(code, 1))}
+    docs = sum(n for path, n in size.items() if path.startswith('docs/') and path.endswith('.md') and not path.startswith(HISTORY))
+    return {'seconds': -(-sum(record.values()) // 1000), 'test_percent': -(-100 * tests // max(code, 1)),
+            'doc_percent': -(-100 * docs // max(code, 1))}
 
 
 def raised(root: Path, rev: str, ceiling: Mapping[str, int]) -> list[str]:
@@ -95,28 +99,29 @@ def new_and_slow(junit: Path, record: Mapping[str, int]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('mode', choices=('check', 'refresh'))
-    parser.add_argument('runs', nargs='?', type=Path, help='refresh: the folder with the unit shards of a green run')
+    parser.add_argument('runs', nargs='?', type=Path, help='refresh: the folder with the unit shards of a green run; none: lower the numbers only')
     parser.add_argument('--junit', type=Path, help="check: this shard's tests.xml")
     parser.add_argument('--base', default='', help='check: revision against which a raised ceiling is named')
     parser.add_argument('--summary', type=Path, help='check: file to which the result is appended')
     parser.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if (args.mode == 'refresh') != (args.runs is not None):
-        parser.error('refresh, and only refresh, takes a folder')
+    if args.mode != 'refresh' and args.runs is not None:
+        parser.error('only refresh takes a folder')
     root = args.root
     try:
         record, ceiling = read_json(root / RECORD)['ms'], ceiling_of(read_json(root / CEILING))
-        if args.mode == 'refresh':
+        if args.runs is not None:
             fresh = durations([args.runs])
             speed = slower(fresh['ms'], record)
             record = fresh['ms'] = {node: max(round(ms / speed), DEFAULT_MS) for node, ms in fresh['ms'].items()}
             (root / RECORD).write_text(json.dumps(fresh, indent=0, sort_keys=True) + '\n', encoding='utf-8')
+            print(f'the run was {speed:.2f} times as slow as the record')
+        if args.mode == 'refresh':
             now = numbers(root, record)
             ceiling = {key: min(now[key], ceiling[key]) for key in KEYS}
             (root / CEILING).write_text(json.dumps(ceiling, indent=2) + '\n', encoding='utf-8')
-            print(f'the run was {speed:.2f} times as slow as the record')
         now = numbers(root, record)
-        lines = [f'OVER THE CEILING: {now[key]:,} {name}, at most {ceiling[key]:,}: cut tests, or ask the maintainer to raise {CEILING}'
+        lines = [f'OVER THE CEILING: {now[key]:,} {name}, at most {ceiling[key]:,}: cut some, or ask the maintainer to raise {CEILING}'
                  for key, name in KEYS.items() if now[key] > ceiling[key]]
         lines += new_and_slow(args.junit, record) if args.junit else []
         notes = raised(root, args.base, ceiling) if args.base else []
@@ -127,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     print(text)
     if args.summary and (notes or lines):
         with args.summary.open('a', encoding='utf-8') as handle:
-            handle.write('### Cost of the test suite\n\n```\n' + text + '\n```\n')
+            handle.write('### Cost of tests and documents\n\n```\n' + text + '\n```\n')
     return 1 if lines else 0
 
 
