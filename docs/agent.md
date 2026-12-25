@@ -615,7 +615,7 @@ coding mode the key does nothing.
 - *The language* is the only one that the message names, in words or by its code. A job, a step or a proc counts as JCL, an exec
   as REXX. It stays open when two are named, as in most conversions, when none is, and for a language without a folder, such as
   COBOL. Then only guidance that names no language is placed. To leave the language open a name counts in any case, in the
-  plural and beside any sign (proposed).
+  plural and beside any sign.
 - *Known limits.* Names are counted, not understood: "REXX is no option. Write a script" is read as a request for REXX. An example whose
   lines the PDF reading tore apart is not taken, so there is often none for HLASM and JCL.
 - *A request with `product` or `version`* searches only documents with that label. Guidance and approved scripts have labels of their
@@ -1803,8 +1803,8 @@ The platform owns the served model and its chat template, so what a request need
   `{"chat_template_kwargs": {"enable_thinking": false}}`.
 - The answer and its count use the same arguments (`model_args.py`), because the template decides how long the prompt is.
 - *Before setting either,* run `probe_gateway.py --probe-args` in the agent pod. It sends one fixed prompt for each candidate and
-  prints a JSON row with status, finish reason, tokens and times, never text or keys. The local gateway
-  (`run_local_gateway.sh`) answers every chat request that has `chat_template_kwargs` with HTTP 500.
+  prints a JSON row with status, finish reason, tokens and times, never text or keys. A gateway
+  may refuse such a field.
 
 **The output cap** (`max_tokens`) is `LLM_RESERVED_OUTPUT_TOKENS` plus the thinking reserve of the question.
 
