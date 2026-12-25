@@ -4058,7 +4058,7 @@ variable: manifests, release values, the output of validate and deploy, and ever
   guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
   this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
   count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
-  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25). A
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (accepted 2026-12-25). A
   new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
   in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
   code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
@@ -4067,18 +4067,18 @@ variable: manifests, release values, the output of validate and deploy, and ever
   approved script in that language may then be shown to the model. The request itself always reaches the model unchanged.
 - **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
-  scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
+  scripts, one script a document ([how to make them](install_and_ops.md#approved-scripts)). Without these folders only the manual
   example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
 - **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
   script may follow. Put only scripts on the shelf that a
   reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 8 passages in the index, so few headings, and 12,000 characters with
-  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
-  comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
-  keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
+  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Make
+  the documents with the [tool](install_and_ops.md#approved-scripts) (proposed 2026-12-25): a script is sent only when its text is shown to
+  be that of the file you added. When a script
   that was found is not sent, the agent's log has one line,
   `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
-  for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
-  with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
+  for example. The check cannot say which of these it is, and it may be another. Make the document again with the tool, then
+  run an ordinary ingest. Scripts added before this release
   are checked in the same way.
 - **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
 - **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
@@ -6445,7 +6445,7 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **Running jobs** is off. An entry with a `jobs` block can order them on [one test system](#zos-jobs).
 
 <a id="zos-jobs"></a>
-**Assemble and disassemble on a z/OS test system, on a user's order** (proposed 2026-12-24,
+**Assemble and disassemble on a z/OS test system, on a user's order** (accepted 2026-12-25,
 [ADR-0027](adr/0027-jobs-on-a-test-system.md)). Off without a `jobs` block in the [systems file](#systems-file); an entry without it runs no job.
 A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the report.
 What users can write and what they read is in [the agent's contract](agent.md#zos-jobs).
@@ -6467,7 +6467,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
    `CONNECTOR=test CHECK=jcl sh scripts/airgap/zos_jobs.sh` (and with `KIND=disassemble`). `CONNECTOR` is the entry's name in the file. Show it to the z/OS team.
 7. **Run the self-test:** `CONNECTOR=test CHECK=self-test sh scripts/airgap/zos_jobs.sh`. It creates, reads and deletes one data set, sends one job that copies a
    line, reads its output and deletes it. Each stage is one line, and the first that failed says what to look at. Exit code 0 means that all passed. It takes up to 2 minutes.
-8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id, and as somebody outside the group, who must be told that jobs are not open.
+8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id. Somebody outside the group who orders one must be told that jobs are not open.
 
 | Field of `jobs` | Default | |
 |---|---|---|
@@ -6504,7 +6504,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 - **To turn it off,** set `enabled: false` or remove the block, and deploy. Data sets that are left are then deleted by nobody: delete the jobs in the chat first, or have them deleted under the path.
 
 <a id="zosmf"></a>
-**Reading a system over z/OSMF instead of FTP** (proposed 2026-12-24,
+**Reading a system over z/OSMF instead of FTP** (accepted 2026-12-25,
 [ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf)).
 z/OSMF is z/OS's own HTTPS service. Each entry of the [systems file](#systems-file) chooses its connection; left out it is `ftp`, and nothing changes.
 **It was built from IBM's books and tested only with a stand-in, never with a real z/OSMF.** So start with a test system and with the site check below.

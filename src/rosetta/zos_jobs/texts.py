@@ -1,4 +1,4 @@
-"""What a person is told of a job, one fixed sentence for each outcome (ADR-0027; every text proposed 2026-12-24).
+"""What a person is told of a job, one fixed sentence for each outcome (ADR-0027; every text accepted 2026-12-25).
 
 No text holds a server's reply. A sentence says what was seen, and a cause only where it was seen too. A job whose
 submit was not confirmed is never told as one that did not run.

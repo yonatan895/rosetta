@@ -1948,13 +1948,12 @@ def test_parse_answer_fence_assembly_preserves_mixed_fence_behavior():
 
 
 def test_parse_answer_repeated_fences_finish_well_under_five_seconds():
-    """200k repeated fences (3.8 MB) parse in about 0.65 s here, so the 5 s cap leaves
-    more than 7x headroom."""
+    """200k repeated fences (3.8 MB) take about 0.65 s here. CPU time: other tests run beside this one."""
     content = "```\nprose line\n```\n" * 200_000
     evidence = make_evidence(set())
-    started = time.monotonic()
+    started = time.process_time()
     parsed = parse_answer(content, evidence)
-    elapsed = time.monotonic() - started
+    elapsed = time.process_time() - started
     assert parsed.script is None and parsed.answer.startswith("prose line")
     assert elapsed < 5.0, f"repeated-fence parse took {elapsed:.2f}s (expected O(n))"
 
@@ -5262,13 +5261,13 @@ def test_citations_header_regex_is_linear_in_newlines():
     cite = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     for n in (2000, 20_000):
         text = "\n" * n
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         assert CITATIONS_HEADER_RE.search(text) is None
-        assert time.perf_counter() - t0 < 0.5, n
+        assert time.process_time() - t0 < 0.5, n
     spaced = "x\n" + " \t\n" * 5000
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     parsed = parse_answer(spaced + "Citations:\n" + cite, make_evidence([cite]))
-    assert time.perf_counter() - t0 < 2.0
+    assert time.process_time() - t0 < 2.0
     assert parsed.citations == [cite] and parsed.citations_header_present is True
     assert CITATIONS_HEADER_RE.search("a\n\n\n## **Citations**:\n- x")
 
@@ -5278,14 +5277,14 @@ def test_citations_header_regex_is_linear_in_horizontal_whitespace():
 
     for ws in (" ", "\t", " \t"):
         text = "Fix it.\n" + ws * (16_000 // len(ws)) + "\n[1]"
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         assert CITATIONS_HEADER_RE.search(text) is None
-        assert time.perf_counter() - t0 < 0.2, repr(ws)
+        assert time.process_time() - t0 < 0.2, repr(ws)
     for ws in (" ", "\t"):
         text = "Fix it.\n" + ws * 128_000 + "\n[1]"
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         parse_answer(text, make_evidence([]))
-        assert time.perf_counter() - t0 < 2.0, repr(ws)
+        assert time.process_time() - t0 < 2.0, repr(ws)
     for header in ("Citations:", "  Citations:", "\t## Citations:", "###   **Citations**:  "):
         assert CITATIONS_HEADER_RE.search("a\n" + header + "\n- x"), header
 
