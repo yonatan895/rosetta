@@ -341,7 +341,7 @@ src/rosetta/
     runs.py           # One run: its job, its data sets and their deletion
     evidence.py       # What a run left, and the comparison
     gateway.py        # The model, through the agent's gateway settings
-  zos_jobs/           # Assemble and disassemble on a test system (ADR-0027, proposed): the route /jobs of a connector, off by default
+  zos_jobs/           # Assemble and disassemble on a test system (ADR-0027): the route /jobs of a connector, off by default
     service.py        # One job's life, cleaning and limits, the self-test, the finished JCL without a submit
     reports.py        # The states, reasons and reports a call returns
     results.py        # What an ended job left, in data sets or on the spool, and what that says

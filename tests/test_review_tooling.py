@@ -785,7 +785,7 @@ class TestCiUnitPartition(unittest.TestCase):
                 hangs.stdout.close()
             self.assertIn("in waits", (root / "log").read_text())
             # Every process of the shard gets the limit, and the log of each is printed.
-            self.coverage_tree(root, "def test_a():\n    pass\n")
+            self.coverage_tree(root, "import time\ntime.sleep(60)\n")
             with patch.object(unit_evidence, "SHARD_LIMIT_S", 0), self.assertRaises(FileNotFoundError):
                 run_shard(root, sys.executable, 1, root / "result.xml", root, processes=2)
             self.assertEqual(re.findall(r"1 of 2: (\S+), exit -\d+ ==", log.getvalue()), ["collect", "execute-1", "execute-2"])

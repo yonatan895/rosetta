@@ -4293,7 +4293,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job (proposed 2026-12-24)
+## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job
 
 For sites with tool research or investigations on. No key is added.
 

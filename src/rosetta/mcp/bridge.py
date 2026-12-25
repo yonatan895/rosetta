@@ -149,7 +149,7 @@ NOT_ONLINE: Final = "not_online"
 NOT_READABLE: Final = "not_readable"
 NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
 # Of a read whose data set entry the bridge looked at, and of a job log without a list of the bridge's own
-# (both proposed 2026-12-24): what the source established, where one word for all would hide it.
+# (both accepted 2026-12-25): what the source established, where one word for all would hide it.
 IS_LIBRARY: Final = "is_library"
 IS_LIBRARY_MESSAGE = "the data set is a library; name one member of it"
 NOT_ON_SPOOL: Final = "not_on_spool"

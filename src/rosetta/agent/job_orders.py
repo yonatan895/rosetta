@@ -56,7 +56,7 @@ _RUN: Final = re.compile(r"`{3,}|~{3,}")
 # What an answer about jobs, or about programs (`program_orders.py`), begins with.
 _JOB_ANSWER: Final = re.compile(rf"{re.escape(ZOS_OBSERVATION_MARKER)} (?P<system>{ZOS_SYSTEM}):(?P<what>{ID}|jobs|programs): ")
 
-# proposed 2026-12-24, as every text below
+# accepted 2026-12-25, as every text below
 HOW: Final = (
     "Outside a code block the message must be the order alone, for example:\n\n"
     "- assemble this on {system} (with the source in a code block, a line of three backticks before it and one after it)\n"
