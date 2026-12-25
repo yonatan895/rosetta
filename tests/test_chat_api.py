@@ -6337,6 +6337,12 @@ def test_a_password_shaped_like_a_member_name_is_not_a_name(place, repeated):
     assert written.count("\n") == place.count("\n") and chat_compact.without_credentials(written) == written
 
 
+def test_a_password_that_hebrew_is_written_onto_is_not_a_name():
+    """One with a dot has the shape of a data set name; it stands on the line about it or on the next."""
+    said = "הסיסמה שונתה ל-AB.CD77\nהסיסמה היא\nה-EF.GH88"
+    assert chat_compact.carry(chat_compact.Carried(), [ChatMessage(role="user", content=said)], [said]).names == ()
+
+
 # Lines as a summary holds them, none with a credential: the words of one are ordinary operands too.
 FACTS = """- The DD needs KEY=PAYKEY01 on the ddname.
 - CICS: SEND MAP key=PF3 returns to the menu.

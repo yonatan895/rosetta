@@ -192,7 +192,7 @@ from rosetta.agent.served_models import (
     require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
-from rosetta.agent.source_result import Read, utc_now
+from rosetta.agent.source_result import SourceRead, utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
@@ -1469,7 +1469,7 @@ async def _attach_tool_research(
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
 
-    async def read(asked: Read, step: int, timeout_s: float) -> Observation:
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         if (asked.tool not in catalogue or SOURCE_TOOLS.get(asked.tool) not in LIVE_SOURCES
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[asked.tool], tag)):
             raise RuntimeError("tool is not offered")
@@ -1479,7 +1479,7 @@ async def _attach_tool_research(
             listed(observation)
             return observation
 
-    async def _call(asked: Read, step: int, timeout_s: float) -> Observation:
+    async def _call(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         tool = asked.tool
         if SOURCE_TOOLS[tool] == "splunk":
             return await _splunk_search(request, asked, step, timeout_s, tag, investigation=start is not None)
@@ -1588,7 +1588,7 @@ async def _attach_tool_research(
 
 
 async def _splunk_search(
-    request: Request, asked: Read, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
+    request: Request, asked: SourceRead, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
 ) -> SplunkObservation:
     """One Splunk search of a tool-research turn (ADR-0017 D4): the checked template
     and parameters through the gateway as the agent's own caller, with the turn's audit tag.
@@ -1610,7 +1610,7 @@ async def _splunk_search(
 
 
 async def _gitlab_read(
-    request: Request, asked: Read, step: int, timeout_s: float, tag: str
+    request: Request, asked: SourceRead, step: int, timeout_s: float, tag: str
 ) -> GitLabObservation:
     """One GitLab read of a tool-research turn (ADR-0017 D4): the checked arguments
     through the gateway as the agent's own caller, with the turn's audit tag. The audit line

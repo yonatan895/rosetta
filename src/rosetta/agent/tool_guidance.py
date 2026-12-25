@@ -12,7 +12,7 @@ a prompt only as a target the tool's grammar passed. No name is logged."""
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
@@ -20,12 +20,12 @@ from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
 from rosetta.agent.live_state import exact_dataset_name, member_prefix
-from rosetta.agent.source_result import Read, age_text
+from rosetta.agent.source_result import SourceRead, age_text
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, on_system, split_system
+from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, names_apart, on_system, split_system
 from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:
@@ -370,6 +370,10 @@ def _asked_for(target: str) -> tuple[str, str]:
             member if _MEMBER_RE.fullmatch(member) else "")
 
 
+def _words(texts: Iterable[str]) -> set[str]:
+    return {word for text in texts for word in _WORD_RE.findall(names_apart(text).upper())}
+
+
 def fitting(
     names: Sequence[SiteName], searched: Sequence[str], attempted: Collection[str],
 ) -> tuple[tuple[SiteName, ...], int]:
@@ -379,7 +383,7 @@ def fitting(
     fits only when none of these does. Of equals, one whose first qualifier is named goes first."""
     asked = [_asked_for(target) for target in attempted]
     lasts, members = {last for last, _ in asked} - {""}, {member for _, member in asked} - {""}
-    words = {word for text in searched for word in _WORD_RE.findall(text.upper())}
+    words = _words(searched)
     ranked: list[tuple[int, bool, int]] = []
     for index, entry in enumerate(names):
         first, *rest = entry.qualifiers
@@ -524,7 +528,7 @@ class Guidance:
             meant, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
         self._systems, self._more_systems = meant[:SYSTEMS_SHOWN_MAX], len(meant[SYSTEMS_SHOWN_MAX:])
         # The full names of the question: (library, member or empty).
-        self._full = [(library, member) for library, member in _FULL_RE.findall(said[-1].upper())
+        self._full = [(library, member) for library, member in _FULL_RE.findall(names_apart(said[-1]).upper())
                       if exact_dataset_name(library)]
 
     def correct(self) -> bool:
@@ -604,7 +608,7 @@ class Guidance:
             return ""
         fitting_kinds, systems = self._fitting_kinds(observations), self.systems()
         kinds = fitting_kinds[:KINDS_SHOWN_MAX]
-        asked = {word for text in self._searched for word in _WORD_RE.findall(text.upper()) if len(word) > 3}
+        asked = {word for word in _words(self._searched) if len(word) > 3}
         facts = kinds or self._why == "named" or any(
             asked & set(_WORD_RE.findall(what.upper()))
             for _, what in (self.map.facts.members if self.map.facts else ())) or any(
@@ -739,7 +743,7 @@ class Guidance:
         return {obs.target for obs in made if obs.tool in DATASET_TOOLS and (
             obs.code in _MISSES or (obs.tool == "member_list" and obs.has_content and not obs.brought_text()))}
 
-    def placed(self, action: Action, asked: Collection[Read], made: Sequence[Observation], written: Sequence[str],
+    def placed(self, action: Action, asked: Collection[SourceRead], made: Sequence[Observation], written: Sequence[str],
                excerpts: Sequence[str], named: Callable[[str, Sequence[str]], bool], system: str = "") -> tuple[Action, str]:
         """The action with the library the site map means, and the refusal text's key when it means
         none (empty otherwise). A full name the question gives is what is read for its member, also

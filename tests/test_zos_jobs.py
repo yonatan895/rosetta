@@ -427,13 +427,14 @@ def test_a_log_that_cannot_be_written_costs_nothing(zos, user, monkeypatch):
 
 def test_a_job_that_never_ends_is_late_then_lost_also_after_a_restart(zos, user):
     clock = Clock()
+    clock.at = datetime(2026, 12, 23, 23, 59, 59, tzinfo=UTC)  # an age counts from the end of an id's four minutes, here midnight
     zos.run = never_ends
     report = service(zos, user, clock).assemble(SOURCE, within_s=0.5)
     assert (report.state, report.submitted, report.job) == (State.LATE, "yes", "JOB04711")
     restarted = service(zos, user, clock)
-    clock.at += timedelta(minutes=29)
+    clock.at += timedelta(minutes=30)
     assert restarted.result(report.job_id, within_s=5).state is State.LATE
-    clock.at += timedelta(minutes=4)
+    clock.at += timedelta(seconds=1)
     assert restarted.result(report.job_id, within_s=5).state is State.LOST
     assembled(zos, report.job_id, f"{PREFIX}.D26357")
     assert restarted.result(report.job_id.lower(), within_s=5).return_code == 8
@@ -650,13 +651,13 @@ def test_a_refused_logon_stops_every_system_of_the_user_and_outlives_the_process
 
 
 def test_own_data_sets_older_than_a_day_go_and_nothing_else(zos, user):
-    # The clock says 09:04. An id holds its two minutes: 7J ends at 09:04, 7L at 09:08.
+    # The clock says 09:04. An id holds its four minutes: 3Q ends at 09:00, 3R at 09:04.
     # What is left of a job whose deletion was not finished is in no list of jobs and takes no place.
-    kept = ["D26356.J7LAAAAA.SRC", "D26356.J7LABBBB.LIST", "D26356.OTHER.SRC", "NOTES.TEXT"]
+    kept = ["D26356.J3RAAAAA.SRC", "D26356.J3RABBBB.LIST", "D26356.OTHER.SRC", "NOTES.TEXT"]
     # Of an old job a part can be gone already, so nothing is told from the rest.
-    zos.data[f"{PREFIX}.D26356.J7IAAAAA.SRC"] = ("WORK01", ["x"])
-    assert service(zos, user).result("J7IAAAAA", within_s=5).reason is Reason.UNKNOWN_ID
-    old = [f"D26356.J7IAAAAA.{kind}" for kind in ("SRC", "DONE", "LIST")]
+    zos.data[f"{PREFIX}.D26356.J3QAAAAA.SRC"] = ("WORK01", ["x"])
+    assert service(zos, user).result("J3QAAAAA", within_s=5).reason is Reason.UNKNOWN_ID
+    old = [f"D26356.J3QAAAAA.{kind}" for kind in ("SRC", "DONE", "LIST")]
     for name in (*old, *kept):
         zos.data[f"{PREFIX}.{name}"] = ("WORK01", ["x"])
     system = service(zos, user, max_kept=2)
@@ -737,13 +738,13 @@ def test_the_read_only_bridge_never_loads_the_job_library():
     assert done.returncode == 0
 
 
-def test_the_rules_of_a_job_know_no_ftp():
-    """So that another connection to z/OS needs one more `JobConnection` and no other rule."""
+def test_the_rules_of_a_job_know_no_connection():
+    """So that each connection to z/OS is one `JobConnection` and no other rule."""
     imported = {name: {node.module if isinstance(node, ast.ImportFrom) else alias.name
                        for node in ast.walk(ast.parse((Path(jobs.__file__).parent / f"{name}.py").read_text()))
                        if isinstance(node, ast.Import | ast.ImportFrom) for alias in node.names}
                 for name in ("connection", "service", "results", "reports", "texts")}
-    below = {"ftplib", "rosetta.mcp.ftp_backend", "rosetta.zos_jobs.session"}
+    below = {"ftplib", "rosetta.mcp.ftp_backend", "rosetta.zos_jobs.session", "rosetta.mcp.zosmf_backend", "rosetta.zos_jobs.zosmf_session"}
     assert not {name: found & below for name, found in imported.items() if found & below}
 
 
@@ -1246,7 +1247,7 @@ def test_a_job_is_not_deleted_while_it_is_read_or_runs_and_not_read_while_it_is_
     running = service(zos, user, clock, results=route)
     job_id = running.assemble(SOURCE, within_s=0.4).job_id
     assert "so nothing was deleted" in told_delete(running.delete(job_id, within_s=5))
-    clock.at += timedelta(minutes=33)
+    clock.at += timedelta(minutes=34)
     assert running.delete(job_id, within_s=5).reason is (Reason.NOT_ENDED if route == "spool" else None)
 
 
@@ -1288,10 +1289,10 @@ def test_the_jobs_that_are_kept_are_listed_without_a_name(zos, user):
     zos.run = never_ends
     second = system.disassemble("A.LOAD", "M", within_s=0.4).job_id
     zos.data[f"{PREFIX}.D26357.J00A0000.LIST"] = ("WORK01", ["x"])  # its deletion began
-    zos.data[f"{PREFIX}.D26356.J7AA0000.SRC"] = ("WORK01", ["x"])  # older than a day
+    zos.data[f"{PREFIX}.D26356.J2AA0000.SRC"] = ("WORK01", ["x"])  # older than a day
     head = "Jobs of this service kept on SYSA: 2 of at most 20. Each goes after a day."
     ended = f"{first}: assembly, sent 2026-12-23 09:04 UTC, ended, job JOB04711"
-    waiting = f"{second}: disassembly, sent 2026-12-23 09:14 UTC, no sign of its end yet, job JOB04712"
+    waiting = f"{second}: disassembly, sent 2026-12-23 09:12 UTC, no sign of its end yet, job JOB04712"
     assert told_jobs(system.jobs(within_s=5)) == [head, waiting, ended]
     clock.at += timedelta(minutes=33)
     assert told_jobs(system.jobs(within_s=5)) == [head, waiting.replace("end yet", "end after 30 minutes"), ended]

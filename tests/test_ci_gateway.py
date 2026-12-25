@@ -25,11 +25,16 @@ from tests.helpers_airgap import (
     copy_chart,
     install_rendering_helm,
     make_bin_tree,
+    rendered_env,
     system_path,
     write_stub,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def workflow_file():
+    return yaml.load((ROOT / ".github/workflows/e2e.yml").read_text(), Loader=yaml.CSafeLoader)  # Long text: libyaml.
 
 
 @pytest.fixture(scope="session")
@@ -44,9 +49,61 @@ def resident_kubectl():
     return kubectl
 
 
-@pytest.fixture
-def gateway_rendered(tmp_path, resident_kubectl):
+URL = "https://test-gateway:4000/v1"
+GATEWAY = {"GATEWAY_BASE_URL": URL, "GATEWAY_API_KEY_SECRET": "test-gateway-keys", "GATEWAY_API_KEY_SECRET_KEY": "api-key",
+           "EMBED_MODEL": "mock-embed", "LLM_MODEL_REASONING": "mock-reasoning"}
+CONSUMERS = {
+    "agent": ("Deployment", "rag-agent", ("EMBED", "LLM", "RERANK"), {"EMBED_MODEL": "mock-embed", "LLM_MODEL_REASONING": "mock-reasoning"}),
+    "ingest": ("Job", "ingest", ("EMBED", "CONTEXT_LLM"), {"EMBED_MODEL": "mock-embed", "CONTEXT_LLM_MODEL": ""}),
+}
 
+
+def check_arguments(tree, *extra):
+    return ["--env-file", str(tree / "airgap.env"), "--agent-render", str(tree / "dist/agent-rendered.yaml"),
+            "--ingest-render", str(tree / "dist/ingest-rendered.yaml"), "--diagnostics", str(tree / "diagnostics/gateway.json"),
+            "--shared-url", URL, "--secret-name", "test-gateway-keys", "--secret-key", "api-key",
+            "--embed-model", "mock-embed", "--reasoning-model", "mock-reasoning", "--context-model", "", *extra]
+
+
+def reference(name="test-gateway-keys", key="api-key", **more):
+    return {"valueFrom": {"secretKeyRef": {"name": name, "key": key, **more}}}
+
+
+def consumer(container, **changed):
+    """One render as far as the checker reads it, every value right but the `changed`: the entry's
+    fields, or a list of entries (none, or two under one name)."""
+    kind, name, legs, models = CONSUMERS[container]
+    env = {f"{leg}_BASE_URL": {"value": URL} for leg in legs} | {f"{leg}_API_KEY": reference() for leg in legs}
+    env |= {key: {"value": value} for key, value in models.items()} | changed
+    return {"apiVersion": "batch/v1" if kind == "Job" else "apps/v1", "kind": kind, "metadata": {"name": name},
+            "spec": {"template": {"spec": {"containers": [{"name": container, "env": [
+                {"name": key, **entry} for key, held in env.items() for entry in (held if isinstance(held, list) else [held])]}]}}}}
+
+
+@pytest.fixture
+def gateway_check(tmp_path, resident_kubectl, monkeypatch, capsys):
+    """Run the checker over hand-written files; give its FAIL lines and its diagnostics. Its exit code, both
+    texts and the kept file always agree, and hold nothing that a value marked private carried."""
+    monkeypatch.setenv("GOGC", "off")
+
+    def check(agent, ingest, *extra, after_ingest="", **source):
+        (tmp_path / "dist").mkdir(exist_ok=True)
+        (tmp_path / "airgap.env").write_text("".join(f"{key}={value}\n" for key, value in {**GATEWAY, **source}.items()))
+        (tmp_path / "dist/agent-rendered.yaml").write_text(yaml.safe_dump_all(agent))
+        (tmp_path / "dist/ingest-rendered.yaml").write_text(yaml.safe_dump_all(ingest) + after_ingest)
+        code = _load_script("check_gateway_rendering").main(check_arguments(tmp_path, *extra))
+        out, err = capsys.readouterr()
+        kept = (tmp_path / "diagnostics/gateway.json").read_text()
+        failures = [line.removeprefix("FAIL: ") for line in err.splitlines()]
+        assert (code, json.loads(kept)["errors"], json.loads(kept)["passed"]) == (int(bool(failures)), failures, not failures)
+        assert "private-" not in out + err + kept
+        return failures, kept
+
+    return check
+
+
+def test_the_pipelines_renders_pass_the_gateway_check_also_after_a_local_patch(tmp_path, resident_kubectl, capsys):
+    context_model = "context alias | :/v2"
     make_bin_tree(tmp_path, ["common.sh", "validate.sh", "deploy.sh", "ingest.sh",
                             "smoke.sh", "pipeline.sh", "map_values.py"])
     copy_chart(tmp_path)
@@ -55,264 +112,101 @@ def gateway_rendered(tmp_path, resident_kubectl):
     for name in ("skopeo", "kubectl", "oc"):
         write_stub(tmp_path / "bin" / name, "#!/bin/sh\nexit 0\n")
     install_rendering_helm(tmp_path)
-    selected = {
-        "INTERNAL_REGISTRY": "registry.example/test", "NAMESPACE": "gateway-test",
-        "IMAGE_SHA": "a" * 40, "STORAGE_CLASS": "standard", "CORPUS_PVC": "corpus",
-        "GATEWAY_BASE_URL": "https://test-gateway:4000/v1", "EMBED_MODEL": "mock-embed",
-        "DENSE_DIM": "1024", "EMBED_MODEL_REVISION": "mock-embed@ci",
-        "LLM_MODEL_REASONING": "mock-reasoning", "GATEWAY_API_KEY_SECRET": "test-gateway-keys",
-        "GATEWAY_API_KEY_SECRET_KEY": "api-key", "QDRANT_SHARD_NUMBER": "1",
-        "QDRANT_REPLICATION_FACTOR": "1", "QDRANT_WRITE_CONSISTENCY_FACTOR": "1",
-        "OPENWEBUI_ENABLED": "false",  # default-on (ADR-0008): fixture opts out explicitly
-    }
-    path = tmp_path / "airgap.env"
-    example = "\n".join(line for line in (ROOT / "airgap.env.example").read_text().splitlines()
-                        if not line.startswith(("EMBED_BASE_URL=", "LLM_BASE_URL=")))
-    path.write_text(example
-                    + "\n" + "\n".join(f"{key}={value}" for key, value in selected.items()) + "\n")
-    result = subprocess.run(["sh", "scripts/airgap/pipeline.sh", "--skip-load"], cwd=tmp_path,
-                            env={"PATH": system_path(tmp_path / 'bin'), "AIRGAP_DRYRUN": "1"},
-                            capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
-    return tmp_path
-
-
-def check_gateway_rendered(tree, *extra):
-    return subprocess.run([
-        sys.executable, str(ROOT / "scripts/ci/check_gateway_rendering.py"),
-        "--env-file", str(tree / "airgap.env"),
-        "--agent-render", str(tree / "dist/agent-rendered.yaml"),
-        "--ingest-render", str(tree / "dist/ingest-rendered.yaml"),
-        "--shared-url", "https://test-gateway:4000/v1", "--secret-name", "test-gateway-keys",
-        "--secret-key", "api-key", "--embed-model", "mock-embed", "--reasoning-model", "mock-reasoning",
-        "--context-model", "",
-        "--diagnostics", str(tree / "diagnostics/gateway.json"), *extra,
-    ], capture_output=True, text=True, check=False)
-
-
-def rewrite_gateway_consumer(tree, resource, mutate):
-    path = tree / "dist" / ("agent-rendered.yaml" if resource == "agent" else "ingest-rendered.yaml")
-    documents = [doc for doc in yaml.safe_load_all(path.read_text()) if doc]
-    kind = "Deployment" if resource == "agent" else "Job"
-    name = "rag-agent" if resource == "agent" else "ingest"
-    target = next(doc for doc in documents if doc and doc.get("kind") == kind
-                  and doc["metadata"]["name"] == name)
-    container = next(entry for entry in target["spec"]["template"]["spec"]["containers"]
-                     if entry["name"] == resource)
-    mutate(container)
-    path.write_text(yaml.safe_dump_all(documents))
-
-
-def test_ingest_local_patch_reproduces_quote_sensitive_predicate(gateway_rendered):
-    path = gateway_rendered / "dist/ingest-rendered.yaml"
-    before = yaml.safe_load(path.read_text())
-    assert 'key: "api-key"' in path.read_text()
+    example = [line for line in (ROOT / "airgap.env.example").read_text().splitlines()
+               if not line.startswith(("EMBED_BASE_URL=", "LLM_BASE_URL="))]
+    (tmp_path / "airgap.env").write_text("\n".join([*example, *(f"{key}={value}" for key, value in {
+        **GATEWAY, "INTERNAL_REGISTRY": "registry.example/test", "NAMESPACE": "gateway-test", "IMAGE_SHA": "a" * 40,
+        "STORAGE_CLASS": "standard", "CORPUS_PVC": "corpus", "DENSE_DIM": "1024", "EMBED_MODEL_REVISION": "mock-embed@ci",
+        "QDRANT_SHARD_NUMBER": "1", "QDRANT_REPLICATION_FACTOR": "1", "QDRANT_WRITE_CONSISTENCY_FACTOR": "1",
+        "OPENWEBUI_ENABLED": "false",  # default-on (ADR-0008): this file opts out explicitly
+        "CONTEXTUAL_EMBED_ENABLED": "true", "CONTEXT_LLM_MODEL": shlex.quote(context_model)}.items())]) + "\n")
+    pipeline = subprocess.run(["sh", "scripts/airgap/pipeline.sh", "--skip-load"], cwd=tmp_path,
+                              env={"PATH": system_path(tmp_path / "bin"), "AIRGAP_DRYRUN": "1"},
+                              capture_output=True, text=True, check=False)
+    assert pipeline.returncode == 0, pipeline.stdout + pipeline.stderr
+    path = tmp_path / "dist/ingest-rendered.yaml"
+    rendered = path.read_text()
+    env = rendered_env(rendered, "ingest")
+    assert (env["CONTEXT_LLM_MODEL"], env["CONTEXTUAL_EMBED_ENABLED"], env["CONTEXT_LLM_BASE_URL"]) == (context_model, "true", URL)
+    assert URL in (tmp_path / "dist/rosetta-release-values.yaml").read_text()
+    # The rehearsal's own patch writes the Secret key without its quotes; the Job means the same.
     patched = subprocess.run(["kubectl", "patch", "--local", "-f", str(path),
                               "-p", '{"metadata":{"labels":{"rehearsal":"true"}}}', "-o", "yaml"],
                              capture_output=True, text=True, check=False)
     assert patched.returncode == 0, patched.stderr
+    assert 'key: "api-key"' in rendered and 'key: "api-key"' in (tmp_path / "dist/agent-rendered.yaml").read_text()
+    assert 'key: "api-key"' not in patched.stdout and "key: api-key" in patched.stdout
+    assert yaml.safe_load(rendered)["spec"] == yaml.safe_load(patched.stdout)["spec"]
     path.write_text(patched.stdout)
-    after = yaml.safe_load(patched.stdout)
-    assert before["spec"] == after["spec"]
-    source = (gateway_rendered / "airgap.env").read_text()
-    assert "GATEWAY_BASE_URL=https://test-gateway:4000/v1\n" in source
-    assert "GATEWAY_API_KEY_SECRET_KEY=api-key\n" in source
-    assert not any(line.startswith(("EMBED_BASE_URL=", "LLM_BASE_URL=")) for line in source.splitlines())
-    assert "https://test-gateway:4000/v1" in (gateway_rendered / "dist/rosetta-release-values.yaml").read_text()
-    assert 'key: "api-key"' in (gateway_rendered / "dist/agent-rendered.yaml").read_text()
-    assert 'key: "api-key"' not in patched.stdout
-    assert "key: api-key" in patched.stdout
-    result = check_gateway_rendered(gateway_rendered)
+    # As the workflow starts it, then once more with the alias the file does not hold.
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/ci/check_gateway_rendering.py"),
+                             *check_arguments(tmp_path, "--context-model", context_model)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-    diagnostic = json.loads((gateway_rendered / "diagnostics/gateway.json").read_text())
-    assert diagnostic["passed"] is True
-    assert len(diagnostic["consumers"]) == 5
+    diagnostic = json.loads((tmp_path / "diagnostics/gateway.json").read_text())
+    assert diagnostic["passed"] is True and len(diagnostic["consumers"]) == 5
+    assert _load_script("check_gateway_rendering").main(check_arguments(tmp_path)) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "FAIL: operator configuration CONTEXT_LLM_MODEL: selected value differs from expected mode",
+        "FAIL: Job/ingest container ingest env CONTEXT_LLM_MODEL: model alias differs"]
 
 
-@pytest.mark.parametrize("resource,key,fault", [
-    ("agent", "LLM_API_KEY", "name"), ("agent", "EMBED_API_KEY", "key"),
-    ("agent", "RERANK_API_KEY", "missing"), ("ingest", "EMBED_API_KEY", "optional"),
-    ("ingest", "CONTEXT_LLM_API_KEY", "plaintext"),
-])
-def test_gateway_check_identifies_each_wrong_or_missing_reference(gateway_rendered, resource, key, fault):
-    def mutate(container):
-        entry = next(entry for entry in container["env"] if entry["name"] == key)
-        if fault == "missing":
-            container["env"].remove(entry)
-        elif fault == "plaintext":
-            entry.pop("valueFrom")
-            entry["value"] = "private-key-sentinel"
-        elif fault == "optional":
-            entry["valueFrom"]["secretKeyRef"]["optional"] = True
-        else:
-            entry["valueFrom"]["secretKeyRef"][fault] = "wrong-reference"
-    rewrite_gateway_consumer(gateway_rendered, resource, mutate)
-    result = check_gateway_rendered(gateway_rendered)
-    assert result.returncode == 1
-    assert f"container {resource} env {key}" in result.stderr
-    diagnostic = (gateway_rendered / "diagnostics/gateway.json").read_text()
-    assert "private-key-sentinel" not in diagnostic + result.stdout + result.stderr
-    assert json.loads(diagnostic)["passed"] is False
+def test_gateway_check_names_each_wrong_value_by_its_consumer(gateway_check):
+    wrong_url = "https://user:private-password@wrong-host/private-path?key=private-token#private-fragment"
+    elsewhere = reference(name="private-secret", key="alias")
+    failures, kept = gateway_check(
+        [consumer("agent", EMBED_API_KEY=reference(key="wrong"), LLM_BASE_URL={"value": wrong_url},
+                  LLM_API_KEY=reference(name="wrong"), RERANK_BASE_URL={"value": URL, **elsewhere},
+                  RERANK_API_KEY={"value": "private-key", **reference()}, EMBED_MODEL={"value": "mock-embed", **elsewhere},
+                  LLM_MODEL_REASONING={"value": "private-model"})],
+        [consumer("ingest", EMBED_API_KEY=reference(optional=True), CONTEXT_LLM_BASE_URL={"value": wrong_url},
+                  CONTEXT_LLM_API_KEY={"value": "private-key"}, EMBED_MODEL=[{"value": "mock-embed"}] * 2, CONTEXT_LLM_MODEL=[])],
+        CONTEXT_LLM_MODEL="private-model")
+    url, secret, model = ("resolved URL differs from expected precedence", "required Secret name/key reference differs",
+                          "model alias differs")
+    assert failures == [
+        "operator configuration CONTEXT_LLM_MODEL: selected value differs from expected mode",
+        *(f"Deployment/rag-agent container agent env {said}" for said in (
+            f"EMBED_API_KEY: {secret}", f"LLM_BASE_URL: {url}", f"LLM_API_KEY: {secret}", f"RERANK_BASE_URL: {url}",
+            f"RERANK_API_KEY: {secret}", f"EMBED_MODEL: {model}", f"LLM_MODEL_REASONING: {model}")),
+        *(f"Job/ingest container ingest env {said}" for said in (
+            f"EMBED_API_KEY: {secret}", f"CONTEXT_LLM_BASE_URL: {url}", f"CONTEXT_LLM_API_KEY: {secret}",
+            "EMBED_MODEL: expected exactly one entry", f"EMBED_MODEL: {model}",
+            "CONTEXT_LLM_MODEL: expected exactly one entry", f"CONTEXT_LLM_MODEL: {model}"))]
+    assert "wrong-host" in kept
 
 
-def test_gateway_check_names_a_stalled_decoder_apart_from_malformed_input(gateway_rendered, monkeypatch, capsys):
-    spec = importlib.util.spec_from_file_location("check_gateway_rendering_a4",
-                                                  ROOT / "scripts/ci/check_gateway_rendering.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+def test_gateway_check_requires_exact_consumer_identity(gateway_check):
+    agent, ingest = consumer("agent"), consumer("ingest")
+    agent["spec"]["template"]["spec"]["containers"][0]["name"] = ingest["metadata"]["name"] = "other"
+    assert gateway_check([agent], [ingest])[0] == [
+        "Deployment/rag-agent container agent: expected exactly one container",
+        "Job/ingest container ingest: expected exactly one resource"]
 
+
+def test_gateway_check_rejects_placeholders_with_attribution(gateway_check):
+    assert gateway_check([consumer("agent")], [consumer("ingest")], after_ingest="# __UNRESOLVED_GATEWAY__\n")[0] == [
+        "ingest render: unresolved placeholder"]
+
+
+def test_gateway_check_names_a_stalled_decoder_apart_from_malformed_input(gateway_check, monkeypatch):
     def stalled(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output="private-key-sentinel")
 
-    monkeypatch.setattr(module.subprocess, "run", stalled)
-    diagnostics = gateway_rendered / "diagnostics/stalled.json"
-    assert module.main([
-        "--env-file", str(gateway_rendered / "airgap.env"),
-        "--agent-render", str(gateway_rendered / "dist/agent-rendered.yaml"),
-        "--ingest-render", str(gateway_rendered / "dist/ingest-rendered.yaml"),
-        "--shared-url", "https://test-gateway:4000/v1", "--secret-name", "test-gateway-keys",
-        "--secret-key", "api-key", "--embed-model", "mock-embed", "--reasoning-model", "mock-reasoning",
-        "--context-model", "", "--diagnostics", str(diagnostics),
-    ]) == 1
-    stderr = capsys.readouterr().err
-    assert stderr == "FAIL: agent render: kubectl decode exceeded its 30 s bound\n"
-    assert json.loads(diagnostics.read_text())["errors"] == ["agent render: kubectl decode exceeded its 30 s bound"]
-    assert "private-key-sentinel" not in stderr + diagnostics.read_text()
+    monkeypatch.setattr(subprocess, "run", stalled)
+    assert gateway_check([consumer("agent")], [consumer("ingest")])[0] == ["agent render: kubectl decode exceeded its 30 s bound"]
 
 
-@pytest.mark.parametrize("resource,key", [("agent", "LLM_BASE_URL"), ("ingest", "CONTEXT_LLM_BASE_URL")])
-def test_gateway_check_identifies_wrong_url(gateway_rendered, resource, key):
-    def mutate(container):
-        entry = next(entry for entry in container["env"] if entry["name"] == key)
-        entry["value"] = "https://user:private-password@wrong-host/private-path?key=private-token#private-fragment"
-    rewrite_gateway_consumer(gateway_rendered, resource, mutate)
-    result = check_gateway_rendered(gateway_rendered)
-    assert result.returncode == 1
-    assert f"container {resource} env {key}: resolved URL" in result.stderr
-    diagnostic = (gateway_rendered / "diagnostics/gateway.json").read_text()
-    assert "wrong-host" in diagnostic
-    assert "private-" not in diagnostic + result.stdout + result.stderr
-
-
-def test_gateway_check_rejects_placeholders_with_attribution(gateway_rendered):
-    resource = "ingest"
-    path = gateway_rendered / "dist" / f"{resource}-rendered.yaml"
-    path.write_text(path.read_text() + "\n# __UNRESOLVED_GATEWAY__\n")
-    result = check_gateway_rendered(gateway_rendered)
-    assert result.returncode == 1
-    assert f"{resource} render: unresolved placeholder" in result.stderr
-    assert (gateway_rendered / "diagnostics/gateway.json").exists()
-
-
-def test_gateway_check_retains_leg_overrides_and_legacy_secret_keys(gateway_rendered):
-    source = gateway_rendered / "airgap.env"
-    source.write_text(source.read_text() + "\nLLM_BASE_URL=https://reasoning-override/v1\nGATEWAY_API_KEY_SECRET_KEY=\n")
-    legacy_keys = {"LLM_API_KEY": "llm-api-key", "EMBED_API_KEY": "embed-api-key",
-                   "RERANK_API_KEY": "rerank-api-key", "CONTEXT_LLM_API_KEY": "context-llm-api-key"}
-    def mutate(container):
-        for entry in container["env"]:
-            if entry["name"] in legacy_keys:
-                entry["valueFrom"]["secretKeyRef"]["key"] = legacy_keys[entry["name"]]
-            if entry["name"] == "LLM_BASE_URL":
-                entry["value"] = "https://reasoning-override/v1"
-        container["env"].append({"name": "UNRELATED_PRIVATE_VALUE", "value": "private-sentinel"})
-    for resource in ("agent", "ingest"):
-        rewrite_gateway_consumer(gateway_rendered, resource, mutate)
-    path = gateway_rendered / "dist/agent-rendered.yaml"
-    path.write_text(path.read_text() + yaml.safe_dump({
-        "apiVersion": "v1", "kind": "Secret", "metadata": {"name": "unrelated"},
-        "stringData": {"api-key": "private-secret-data-sentinel"},
-    }, explicit_start=True))
-    result = check_gateway_rendered(gateway_rendered, "--llm-url", "https://reasoning-override/v1", "--secret-key", "")
-    assert result.returncode == 0, result.stderr
-    diagnostic = (gateway_rendered / "diagnostics/gateway.json").read_text()
-    assert "private-sentinel" not in diagnostic + result.stdout + result.stderr
-    assert "private-secret-data-sentinel" not in diagnostic + result.stdout + result.stderr
-    result = check_gateway_rendered(gateway_rendered)
-    assert result.returncode == 1
-    assert "operator configuration LLM_BASE_URL" in result.stderr
-
-
-@pytest.mark.parametrize("fault", ["container", "resource", "duplicate-env", "model"])
-def test_gateway_check_requires_exact_consumer_identity(gateway_rendered, fault):
-    def mutate(container):
-        if fault == "container":
-            container["name"] = "other"
-        elif fault == "duplicate-env":
-            container["env"].append(next(entry for entry in container["env"] if entry["name"] == "LLM_API_KEY"))
-        else:
-            next(entry for entry in container["env"] if entry["name"] == "LLM_MODEL_REASONING")["value"] = "wrong"
-    if fault == "resource":
-        path = gateway_rendered / "dist/agent-rendered.yaml"
-        documents = [doc for doc in yaml.safe_load_all(path.read_text()) if doc]
-        next(doc for doc in documents if doc.get("kind") == "Deployment"
-             and doc["metadata"]["name"] == "rag-agent")["metadata"]["name"] = "other"
-        path.write_text(yaml.safe_dump_all(documents))
-    else:
-        rewrite_gateway_consumer(gateway_rendered, "agent", mutate)
-    result = check_gateway_rendered(gateway_rendered)
-    assert result.returncode == 1
-    assert "Deployment/rag-agent container agent" in result.stderr
-
-
-@pytest.mark.parametrize("fault", ["wrong", "missing", "valueFrom"])
-def test_gateway_check_requires_exact_context_model(gateway_rendered, fault):
-    def mutate(container):
-        entry = next(entry for entry in container["env"] if entry["name"] == "CONTEXT_LLM_MODEL")
-        if fault == "missing":
-            container["env"].remove(entry)
-        elif fault == "valueFrom":
-            entry.pop("value")
-            entry["valueFrom"] = {"secretKeyRef": {"name": "private-model-sentinel", "key": "alias"}}
-        else:
-            entry["value"] = "private-model-sentinel"
-    rewrite_gateway_consumer(gateway_rendered, "ingest", mutate)
-    result = check_gateway_rendered(gateway_rendered)
-    assert result.returncode == 1
-    assert "Job/ingest container ingest env CONTEXT_LLM_MODEL" in result.stderr
-    diagnostic = (gateway_rendered / "diagnostics/gateway.json").read_text()
-    assert "private-model-sentinel" not in diagnostic + result.stdout + result.stderr
-    assert json.loads(diagnostic)["passed"] is False
-
-
-def test_gateway_check_rejects_source_context_model_drift(gateway_rendered):
-    source = gateway_rendered / "airgap.env"
-    source.write_text(source.read_text() + "\nCONTEXT_LLM_MODEL=private-model-sentinel\n")
-    result = check_gateway_rendered(gateway_rendered)
-    assert result.returncode == 1
-    assert "operator configuration CONTEXT_LLM_MODEL: selected value differs" in result.stderr
-    diagnostic = (gateway_rendered / "diagnostics/gateway.json").read_text()
-    assert "private-model-sentinel" not in diagnostic + result.stdout + result.stderr
-    assert json.loads(diagnostic)["passed"] is False
-
-
-@pytest.mark.parametrize("context_model", ["", "context alias | :/v2"])
-def test_gateway_check_round_trips_context_model_and_rejects_drift(gateway_rendered, context_model):
-    source = gateway_rendered / "airgap.env"
-    source.write_text(source.read_text()
-                      + f"\nCONTEXT_LLM_MODEL={shlex.quote(context_model)}\n"
-                      + f"CONTEXTUAL_EMBED_ENABLED={'true' if context_model else 'false'}\n")
-    rendered = subprocess.run(["sh", "scripts/airgap/pipeline.sh", "--skip-load"], cwd=gateway_rendered,
-                              env={"PATH": system_path(gateway_rendered / 'bin'), "AIRGAP_DRYRUN": "1"},
-                              capture_output=True, text=True, check=False)
-    assert rendered.returncode == 0, rendered.stdout + rendered.stderr
-    job = yaml.safe_load((gateway_rendered / "dist/ingest-rendered.yaml").read_text())
-    container = next(entry for entry in job["spec"]["template"]["spec"]["containers"]
-                     if entry["name"] == "ingest")
-    entry = next(entry for entry in container["env"] if entry["name"] == "CONTEXT_LLM_MODEL")
-    assert entry["value"] == context_model
-    assert next(entry for entry in container["env"] if entry["name"] == "CONTEXTUAL_EMBED_ENABLED")["value"] == (
-        "true" if context_model else "false")
-    assert next(entry for entry in container["env"] if entry["name"] == "CONTEXT_LLM_BASE_URL")["value"] == (
-        "https://test-gateway:4000/v1")
-    result = check_gateway_rendered(gateway_rendered, "--context-model", context_model)
-    assert result.returncode == 0, result.stderr
-    def mutate(container):
-        next(entry for entry in container["env"] if entry["name"] == "CONTEXT_LLM_MODEL")["value"] = "wrong"
-    rewrite_gateway_consumer(gateway_rendered, "ingest", mutate)
-    result = check_gateway_rendered(gateway_rendered, "--context-model", context_model)
-    assert result.returncode == 1
-    assert "Job/ingest container ingest env CONTEXT_LLM_MODEL: model alias differs" in result.stderr
+def test_gateway_check_retains_leg_overrides_and_legacy_secret_keys(gateway_check):
+    own = "https://reasoning-override/v1"
+    files = ([consumer("agent", LLM_BASE_URL={"value": own}, EMBED_API_KEY=reference(key="embed-api-key"),
+                       LLM_API_KEY=reference(key="llm-api-key"), RERANK_API_KEY=reference(key="rerank-api-key"),
+                       UNRELATED={"value": "private-sentinel"}),
+              {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "unrelated"}, "stringData": {"api-key": "private-data"}}],
+             [consumer("ingest", EMBED_API_KEY=reference(key="embed-api-key"),
+                       CONTEXT_LLM_API_KEY=reference(key="context-llm-api-key"))])
+    source = {"LLM_BASE_URL": own, "GATEWAY_API_KEY_SECRET_KEY": ""}
+    assert gateway_check(*files, "--llm-url", own, "--secret-key", "", **source)[0] == []
+    assert "operator configuration LLM_BASE_URL: selected value differs from expected mode" in gateway_check(*files, **source)[0]
 
 
 def test_workflow_has_no_duplicate_mapping_keys():
@@ -327,7 +221,34 @@ def test_workflow_has_no_duplicate_mapping_keys():
         elif isinstance(node, yaml.SequenceNode):
             for value in node.value:
                 visit(value)
-    visit(yaml.compose((ROOT / '.github/workflows/e2e.yml').read_text()))
+    visit(yaml.compose((ROOT / '.github/workflows/e2e.yml').read_text(), Loader=yaml.CSafeLoader))
+
+
+FAULT_KUBECTL = r'''#!/bin/sh
+# The cluster in two files: every call, and what the model stand-in was last told. In shell, for one lane starts it 30 times.
+cd "$FAKE_STATE" && echo "$*" >> calls
+all="$* " failing= expected=
+read -r fault < fault
+case "$all" in
+*" set env "*) echo "${all#*vllm-mock }" > fault; exit 0 ;;
+*" rollout "*) exit 0 ;;
+*deploy/test-gateway*)
+    [ "$PROBE_MODE" = state-not-ready ] || { echo 'MOCK STATE READY'; exit 0; }
+    echo 'state did not converge'; exit 1 ;;
+esac
+case "$fault $all" in *upstream*|*malformed*|*truncated*|*dimension*|*5000*|*" env "*) failing=yes ;; esac
+case "$all" in *" --expect-failure "*) expected=yes ;; esac
+case "$all" in
+*" - "*)
+    [ "$failing" = "$expected" ] || { echo 'APPLICATION CONTRACT FAILED'; exit 1; }
+    echo 'APPLICATION CONTRACT PASSED'; exit 0 ;;
+esac
+case "$failing $PROBE_MODE" in
+'yes expected-failure'|'yes state-not-ready') echo 'GATEWAY PROBE FAILED'; exit 1 ;;
+'yes unrelated-failure') echo 'pod disappeared'; exit 1 ;;
+esac
+echo 'GATEWAY PROBE PASSED'
+'''
 
 
 @pytest.mark.parametrize('fault_case,bad_probe', [
@@ -339,32 +260,8 @@ def test_workflow_has_no_duplicate_mapping_keys():
 ])
 def test_fault_lane_requires_contract_failure_and_recovery(tmp_path, bad_probe, fault_case):
     log = tmp_path / 'calls'
-    kc = tmp_path / 'kubectl'
-    kc.write_text('''#!/usr/bin/env python3
-import os,sys
-from pathlib import Path
-root=Path(os.environ['FAKE_STATE'])
-with (root/'calls').open('a') as out: out.write(' '.join(sys.argv[1:])+'\\n')
-if 'set' in sys.argv:
-    values=[x for x in sys.argv if x.startswith('MOCK_')]
-    (root/'fault').write_text(' '.join(values))
-if 'exec' in sys.argv and 'deploy/test-gateway' in sys.argv:
-    print('MOCK STATE READY' if os.environ['PROBE_MODE']!='state-not-ready' else 'state did not converge')
-    sys.exit(1 if os.environ['PROBE_MODE']=='state-not-ready' else 0)
-if 'exec' in sys.argv:
-    fault=(root/'fault').read_text() if (root/'fault').exists() else ''
-    failing=any(x in fault for x in ('upstream','malformed','truncated','dimension','5000')) or 'env' in sys.argv
-    if '-' in sys.argv:
-        if failing != ('--expect-failure' in sys.argv):
-            print('APPLICATION CONTRACT FAILED');sys.exit(1)
-        print('APPLICATION CONTRACT PASSED');sys.exit(0)
-    if failing and os.environ['PROBE_MODE']=='expected-failure':
-        print('GATEWAY PROBE FAILED');sys.exit(1)
-    if failing and os.environ['PROBE_MODE']=='unrelated-failure':
-        print('pod disappeared');sys.exit(1)
-    print('GATEWAY PROBE PASSED')
-''')
-    kc.chmod(0o755)
+    write_stub(tmp_path / 'kubectl', FAULT_KUBECTL)
+    (tmp_path / 'fault').touch()
     result = subprocess.run(['sh', str(ROOT / 'scripts/ci/gateway_faults.sh'), 'test', fault_case],
         env={**os.environ, 'PATH': str(tmp_path)+':'+os.environ['PATH'], 'FAKE_STATE': str(tmp_path), 'PROBE_MODE': bad_probe},
         capture_output=True, text=True, check=False)
@@ -395,7 +292,7 @@ if 'exec' in sys.argv:
 
 
 def test_parallel_build_join_preserves_failure_and_sha_bound_inputs(tmp_path):
-    jobs = yaml.safe_load((ROOT / '.github/workflows/e2e.yml').read_text())['jobs']
+    jobs = workflow_file()['jobs']
     assert jobs['build-inputs']['needs'] == 'select'
     assert jobs['build-inputs']['strategy']['matrix'] == {'artifact': ['wheelhouse', 'bm25-weights']}
     assert jobs['images']['needs'] == ['select', 'build-inputs']
@@ -438,7 +335,7 @@ def test_parallel_build_join_preserves_failure_and_sha_bound_inputs(tmp_path):
 
 
 def test_installer_artifact_corruption_stops_before_installation(tmp_path):
-    workflow = yaml.safe_load((ROOT / '.github/workflows/e2e.yml').read_text())
+    workflow = workflow_file()
     installers = [step['run'] for job in workflow['jobs'].values() for step in job['steps']
                   if step.get('name', '').startswith(('Install checksum-pinned', 'Install pinned kubectl', 'Install pinned kind'))]
     assert installers
@@ -767,7 +664,7 @@ def test_rerank_contracts_search_observation_carries_scores_not_text(monkeypatch
 
 def test_rerank_lane_is_the_only_lane_that_enables_rerank(tmp_path):
     """The operator airgap.env step is the only source of a lane's RERANK_* values."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/e2e.yml").read_text())
+    workflow = workflow_file()
     job = workflow["jobs"]["kind-live-rehearsal"]
     lanes = job["strategy"]["matrix"]["lane"]
     assert "rerank" in lanes and not any(lane.startswith("gateway-") for lane in lanes if lane == "rerank")
@@ -801,7 +698,7 @@ def test_rerank_lane_is_the_only_lane_that_enables_rerank(tmp_path):
 
 
 def test_rerank_rehearsal_step_runs_only_in_its_lane_behind_the_egress_gate():
-    job = yaml.safe_load((ROOT / ".github/workflows/e2e.yml").read_text())["jobs"]["kind-live-rehearsal"]
+    job = workflow_file()["jobs"]["kind-live-rehearsal"]
     steps = [s for s in job["steps"] if "rerank_rehearsal.sh" in s.get("run", "")]
     assert len(steps) == 1
     assert steps[0]["if"] == "matrix.lane == 'rerank'"
@@ -811,7 +708,7 @@ def test_rerank_rehearsal_step_runs_only_in_its_lane_behind_the_egress_gate():
 
 
 def test_gap_rehearsal_is_one_non_gating_lane_whose_steps_no_other_lane_runs():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/e2e.yml").read_text())
+    workflow = workflow_file()
     job = workflow["jobs"]["kind-live-rehearsal"]
     assert job["strategy"]["matrix"]["lane"].count("gap-rehearsal") == 1
     # Only that lane may fail without failing the workflow, until a green run is recorded.
@@ -910,71 +807,39 @@ def test_minted_rerank_key_is_a_real_key_scoped_to_the_rerank_model_alone(capsys
     assert ["mock-reasoning", "mock-embed"] in generated
 
 
-FAKE_RERANK_KUBECTL = r'''#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-root = Path(os.environ["FAKE_STATE"])
-argv = sys.argv[1:]
-with (root / "calls").open("a") as out:
-    out.write(" ".join(argv) + "\n")
-state = json.loads((root / "state").read_text()) if (root / "state").exists() else {
-    "fault": "healthy", "rerank": "on", "score": 0, "rerank_calls": 0}
-def save():
-    (root / "state").write_text(json.dumps(state))
-if "set" in argv and "env" in argv:
-    for item in argv:
-        if item.startswith("MOCK_RERANK_FAULT="):
-            state["fault"] = item.split("=", 1)[1]
-        if item == "RERANK_ENABLED=false":
-            state["rerank"] = "off"
-    save(); sys.exit(0)
-if "rollout" in argv:
-    sys.exit(0)
-if "exec" not in argv:
-    sys.exit(0)
-words = argv[argv.index("-") + 1:] if "-" in argv else []
-sys.stdin.read()
-if "deploy/test-gateway" in argv:
-    if words[:1] == ["stats"]:
-        print(json.dumps({"score": {"search": state["score"], "probe": 7},
-                          "rerank": {"search": state["rerank_calls"], "probe": 0}, "rerank_fault": state["fault"]}))
-    else:
-        print("RERANK MOCK STATE READY " + words[1])
-    sys.exit(0)
-mode = words[0]
-if mode == os.environ.get("FAIL_MODE"):
-    print("RERANK CONTRACT FAILED: " + mode); sys.exit(1)
-fused = [0.9, 0.7, 0.5, 0.3]
-def obs(order, scored):
-    hits = [{"chunk_id": f"c{i + 1}", "score": fused[i], "doc_id": "d", "page_label": "1",
-             "rerank_score": ((i + 1) / 4 if scored else None)} for i in order]
-    return {"query": "q", "scope": {"product": "z/OS", "version": "V9R9"}, "query_kind": "nl", "hits": hits}
-if mode == "gateway-auth":
-    state["score"] += 1; state["rerank_calls"] += 1
-elif mode == "discover-scope":
-    print(json.dumps({"product": "z/OS", "version": "V9R9"}))
-elif mode == "search":
-    if state["rerank"] == "on":
-        if state["fault"] == "healthy":
-            state["score"] += 1
-        else:
-            state["score"] += 1; state["rerank_calls"] += 1
-        print(json.dumps(obs([3, 2, 1, 0], True)))
-    else:
-        print(json.dumps(obs([0, 1, 2, 3], False)))
-else:
-    print("PASS: " + mode)
-save()
+FAKE_RERANK_KUBECTL = r'''#!/bin/sh
+# The cluster in files: every call, what the stand-in was told and has counted, and the two answers of a search.
+cd "$FAKE_STATE" && echo "$*" >> calls
+all="$*" fault=healthy rerank=on score=0 reranks=0
+[ ! -f state ] || . ./state
+mode=${all#* - }; mode=${mode%% *}
+case "$all" in
+*MOCK_RERANK_FAULT=*) fault=${all##*=} ;;
+*RERANK_ENABLED=false) rerank=off ;;
+*deploy/test-gateway*" - stats")
+    echo "{\"score\": {\"search\": $score, \"probe\": 7}, \"rerank\": {\"search\": $reranks, \"probe\": 0}}" ;;
+*deploy/rag-agent*" - "*)
+    [ "$mode" != "$FAIL_MODE" ] || { echo "RERANK CONTRACT FAILED: $mode"; exit 1; }
+    case "$mode" in
+    gateway-auth) score=$((score + 1)) reranks=$((reranks + 1)) ;;
+    discover-scope) echo '{"product": "z/OS", "version": "V9R9"}' ;;
+    search)
+        [ "$rerank$OFF_CALLS" = off ] || score=$((score + 1))
+        case "$rerank $fault" in 'on healthy'|off*) ;; *) reranks=$((reranks + 1)) ;; esac
+        cat "$rerank.json" ;;
+    esac ;;
+esac
+echo "fault=$fault rerank=$rerank score=$score reranks=$reranks" > state
 '''
 
 
-def run_rerank_rehearsal(tmp_path, fail_mode=""):
-    kubectl = tmp_path / "kubectl"
-    kubectl.write_text(FAKE_RERANK_KUBECTL)
-    kubectl.chmod(0o755)
+def run_rerank_rehearsal(tmp_path, *, fail_mode="", off_calls=""):
+    write_stub(tmp_path / "kubectl", FAKE_RERANK_KUBECTL)
+    for name, observed in zip(("on", "off"), _off_on(), strict=True):
+        (tmp_path / f"{name}.json").write_text(json.dumps(observed))
     result = subprocess.run(["sh", str(ROOT / "scripts/ci/rerank_rehearsal.sh"), "ns"],
         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FAKE_STATE": str(tmp_path),
-             "FAIL_MODE": fail_mode}, capture_output=True, text=True, check=False)
+             "FAIL_MODE": fail_mode, "OFF_CALLS": off_calls}, capture_output=True, text=True, check=False)
     calls = (tmp_path / "calls").read_text().splitlines()
     return result, calls
 
@@ -996,19 +861,12 @@ def test_rerank_rehearsal_sequence_checks_every_claim_and_restores_the_stand_in(
 
 @pytest.mark.parametrize("fail_mode", ["gateway-auth", "degraded", "recovered", "off"])
 def test_rerank_rehearsal_fails_on_a_failed_contract_and_still_restores_the_stand_in(tmp_path, fail_mode):
-    result, calls = run_rerank_rehearsal(tmp_path, fail_mode)
+    result, calls = run_rerank_rehearsal(tmp_path, fail_mode=fail_mode)
     assert result.returncode != 0 and "RERANK REHEARSAL PASSED" not in result.stdout
     assert [c for c in calls if "MOCK_RERANK_FAULT=" in c][-1].endswith("MOCK_RERANK_FAULT=healthy")
 
 
 def test_rerank_rehearsal_fails_when_rerank_off_would_still_call_the_stand_in(tmp_path):
-    kubectl = tmp_path / "kubectl"
-    kubectl.write_text(FAKE_RERANK_KUBECTL.replace(
-        'print(json.dumps(obs([0, 1, 2, 3], False)))',
-        'state["score"] += 1; print(json.dumps(obs([0, 1, 2, 3], False)))'))
-    kubectl.chmod(0o755)
-    result = subprocess.run(["sh", str(ROOT / "scripts/ci/rerank_rehearsal.sh"), "ns"],
-        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FAKE_STATE": str(tmp_path),
-             "FAIL_MODE": ""}, capture_output=True, text=True, check=False)
+    result, _ = run_rerank_rehearsal(tmp_path, off_calls="yes")
     assert result.returncode != 0
     assert "RERANK CHECK FAILED: delta: score.search: expected 0 request(s), stand-in saw 1" in result.stdout
