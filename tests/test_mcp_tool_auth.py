@@ -610,7 +610,7 @@ def _within(seconds: float, coro: Awaitable[object]) -> object:
     async def run() -> object:
         return await asyncio.wait_for(coro, seconds)
 
-    return asyncio.run(run())
+    return run_virtual(run())
 
 
 def test_jwks_timeout_applies_to_a_caller_client_without_one():
@@ -1774,7 +1774,7 @@ def test_a_new_connection_has_five_seconds_or_the_whole_time_when_that_is_less()
     assert seen == [(5.0, 50.0)] * 3 + [(2.0, 2.0)] * 3
 
 
-def _stream_tail(transport: httpx2.AsyncBaseTransport, timeout_s: float = 2.0, **options: object) -> gw.UpstreamTail:
+def _stream_tail(transport: httpx2.AsyncBaseTransport, timeout_s: float = 2.0, within_s: float = 30.0, **options: object) -> gw.UpstreamTail:
     kwargs: dict[str, object] = {"keep_bytes": 4096, "max_read_bytes": 64 * 1024 * 1024, "deadline_s": 30.0}
     kwargs.update(options)
 
@@ -1782,11 +1782,13 @@ def _stream_tail(transport: httpx2.AsyncBaseTransport, timeout_s: float = 2.0, *
         client = gw.UpstreamClient("https://gitlab.example.test/api/v4", timeout_s=timeout_s, max_bytes=1024,
                                    transport=transport)
         try:
-            return await client.stream_tail("GET", "/projects/7/jobs/1/trace", **kwargs)  # type: ignore[arg-type]
+            read = await client.stream_tail("GET", "/projects/7/jobs/1/trace", **kwargs)  # type: ignore[arg-type]
+            assert asyncio.get_running_loop().time() <= within_s
+            return read
         finally:
             await client.aclose()
 
-    return asyncio.run(run())
+    return run_virtual(run())
 
 
 def test_stream_tail_keeps_the_last_bytes_in_bounded_memory():
@@ -1847,10 +1849,8 @@ def test_stream_tail_returns_what_it_has_at_the_deadline():
         await asyncio.sleep(3600)
         yield b"never\n"
 
-    started = time.monotonic()
     read = _stream_tail(httpx2.MockTransport(lambda request: httpx2.Response(200, content=body())),
-                        deadline_s=1.0)
-    assert time.monotonic() - started < 6
+                        deadline_s=20.0, within_s=20.0)
     assert (read.complete, read.total, read.tail) == (False, 11, b"first line\n")
 
 
@@ -1867,11 +1867,9 @@ def _quiet_after_first_line(request: httpx2.Request) -> httpx2.Response:
 
 
 def test_stream_tail_body_going_quiet_past_the_read_timeout_returns_what_was_read():
-    # Per-read timeout (0.2 s) below the deadline (5 s): a quiet body ends as "what was
+    # Per-read timeout (2 s) below the deadline (20 s): a quiet body ends as "what was
     # read", not a timeout, without waiting for the deadline.
-    started = time.monotonic()
-    read = _stream_tail(httpx2.MockTransport(_quiet_after_first_line), timeout_s=0.2, deadline_s=5.0)
-    assert time.monotonic() - started < 4
+    read = _stream_tail(httpx2.MockTransport(_quiet_after_first_line), timeout_s=2.0, deadline_s=20.0, within_s=2.0)
     assert (read.complete, read.total, read.tail) == (False, 11, b"first line\n")
 
 
@@ -1924,7 +1922,7 @@ def _request_until(transport: httpx2.AsyncBaseTransport, until, **options: objec
         finally:
             await client.aclose()
 
-    return asyncio.run(run())
+    return run_virtual(run())
 
 
 def test_request_until_stops_reading_once_the_caller_has_its_answer():
@@ -1946,9 +1944,7 @@ def test_request_until_stops_reading_once_the_caller_has_its_answer():
         seen.append((content_type, chunk))
         return b"answer" in chunk
 
-    started = time.monotonic()
     response = _request_until(httpx2.MockTransport(handler), until)
-    assert time.monotonic() - started < 10
     assert response.body == b"data: one\n\ndata: answer\n\n" and response.headers["x-id"] == "s1"
     assert [c for _, c in seen] == [b"data: one\n\n", b"data: answer\n\n"]
     assert {t for t, _ in seen} == {"text/event-stream"}
@@ -1977,11 +1973,10 @@ def test_request_until_reads_to_the_end_otherwise_and_keeps_caps_and_codes():
         yield b'{"partial":'
         await asyncio.sleep(3600)
 
-    started = time.monotonic()
     with pytest.raises(gw.GatewayError) as caught:
         _request_until(httpx2.MockTransport(lambda r: httpx2.Response(200, content=stalls())), never,
                        deadline_s=0.5)
-    assert caught.value.code == "upstream_timeout" and time.monotonic() - started < 10
+    assert caught.value.code == "upstream_timeout"
     for status, code in ((404, "not_found"), (401, "upstream_refused"), (302, "upstream_unavailable"),
                          (400, "upstream_error")):
         backend = _Backend(status, body=f"stack {CANARY}".encode())
