@@ -48,8 +48,8 @@ model writes no SPL is as old as the record.
   decision.
 - **Counting from the index** (2026-12-22). A second kind of template counts without reading events. It holds only
   filters and one to four fields; the gateway writes the `tstats` command. As text `tstats` stays refused, because it
-  can name an index, a time range or a data model of its own. This is accepted in exactly this form, after a security
-  review of its own; anything wider is a new decision.
+  can name an index, a time range or a data model of its own. It is accepted in exactly this form and needs a security
+  review of its own before it ships; anything wider is a new decision.
 - **What a count proves.** A filter over a field that is not indexed finds nothing, without an error. So a missing row
   proves nothing, and the result says so. *Refused:* a check of the fields at every start, because a start must not
   depend on the data of the day.
