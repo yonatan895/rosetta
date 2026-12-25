@@ -842,13 +842,12 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
     for command in ("show", "check"):
         done = _stage(tmp_path, "config.sh", command, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
         assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), command
-    # Every stage, the ones that read no tunable included: none runs without the key.
+    # Every stage, the ones that read no tunable included: none runs without the key. A stage is a script
+    # that sources common.sh, so one that loses the check is still run here.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
-                    if any(call in path.read_text(encoding="utf-8")
-                           for call in ("refuse_retired_keys", "enforce_product_rules", "resolve_deploy_inputs")))
-    # Sourced files, and the automatic deploy, which stops at its missing mark before any setting is read.
-    for name in ("common.sh", "preflight.sh", "compare.sh", "auto_deploy.sh"):
-        stages.remove(name)
+                    if re.search(r'^\. .*/common\.sh"$', path.read_text(encoding="utf-8"), re.MULTILINE))
+    stages.remove("config.sh")  # asked above
+    stages.remove("auto_deploy.sh")  # it stops at its missing mark before any setting is read
     assert {"validate.sh", "deploy.sh", "ingest.sh", "generations.sh", "pipeline.sh", "smoke.sh", "pack.sh",
             "load.sh"} <= set(stages)
     for stage in stages:
