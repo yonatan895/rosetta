@@ -113,11 +113,12 @@ class Loop:
             self._work.over(run.id)
             run = replace(run, over=True)
         names, whole = at.clear(run)
-        for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
-            log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
-        # The output of a job that the user is told to look for, or whose log can say why, stays.
+        # The output of a job that the user is told to look for, or whose log can say why, stays. Any other goes before the store says that
+        # nothing is there any more: nobody comes back for it then.
         if run.over and run.evidence and (run.evidence.ran not in (Ran.NOT_KNOWN, Ran.NOT_STARTED) or run.evidence.unknown is Unknown.STOPPED):
             at.drop(run)
+        for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
+            log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
 
     # One step
 

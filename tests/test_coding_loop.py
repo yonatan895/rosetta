@@ -956,7 +956,7 @@ def work_in_child(world, monkeypatch, killed):
 
 
 @pytest.mark.filterwarnings("ignore:.*use of fork:DeprecationWarning")
-def test_a_worker_killed_after_any_step_never_sends_a_run_twice(tmp_path, zos, monkeypatch, world):
+def test_a_worker_killed_after_any_step_never_sends_a_run_twice_or_leaves_something(tmp_path, zos, monkeypatch, world):
     """One process for each step of a task with two runs, so this takes a few seconds."""
     ends, codes = [], []
     while not codes or codes[-1]:
@@ -966,8 +966,10 @@ def test_a_worker_killed_after_any_step_never_sends_a_run_twice(tmp_path, zos, m
         codes.append(work_in_child(now, monkeypatch, Killed(len(codes) + 1)))
         with now.loop(Scripted("SUM")) as loop:
             assert loop.work_once() == bool(codes[-1]) or now.store.find("ana").end
+            assert loop.clean(within_s=60)
         ends.append(now.store.find("ana").end)
         assert once(zos) and ends[-1] in (End.PASSES, End.NOT_KNOWN)
+        assert ends[-1] is End.NOT_KNOWN or (set(zos.data) == {OTHERS} and (world.route == "data_sets" or not zos.spool)), len(codes)
         now.store.close()
     assert set(codes[:-1]) == {-signal.SIGKILL} and len(codes) > 12
     assert ends[0] is ends[-1] is End.PASSES and End.NOT_KNOWN in ends
