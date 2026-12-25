@@ -1,69 +1,59 @@
 # Rosetta: Installation, Deployment & Operations Guide
 
-This guide provides end-to-end instructions for installing, configuring, deploying, and operating the **Rosetta** system in both local development environments and air-gapped OpenShift clusters.
+This guide is for the person who installs Rosetta, runs it and upgrades it, also at a site without internet. What a single
+setting does is in [deploy.md](deploy.md).
 
----
+| You want to | Go to |
+|---|---|
+| install Rosetta at a site | [chapter 4](#4-standard-deployment-architecture-air-gap-production--local-cluster-testing), from top to bottom |
+| upgrade, or go back to the release before | [upgrade and recovery runbook](#upgrade-and-recovery-runbook) |
+| add, change or remove documents | [adding documents](#adding-documents), [retire and delete](#retire-and-delete) |
+| find out why it does not answer | [health](#51-health-check-api), [troubleshooting](#53-common-troubleshooting-scenarios) |
+| run it on your own machine | [chapter 3](#3-local-development--simulation-workflow) |
 
 ## 1. System Overview & Boundaries
 
-Rosetta is a citation-first retrieval-augmented generation engine designed for ~100 GB of born-digital mainframe PDF manuals.
+Rosetta answers questions about mainframe manuals and shows the passages it used. These are its parts, by the names that
+`oc get pods` shows:
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│ Air-Gapped OpenShift Cluster                                     │
-│                                                                  │
-│  ┌──────────────┐   Upsert Batch    ┌─────────────────────────┐  │
-│  │ Ingest Job   │──────────────────▶│ Qdrant Cluster          │  │
-│  │ (One-Shot)   │                   │ 3 Replicas / RWO Block  │  │
-│  └──────┬───────┘                   └────────────▲────────────┘  │
-│         │ Read PDFs                              │ Query (gRPC)  │
-│  ┌──────┴───────┐                   ┌────────────┴────────────┐  │
-│  │ Corpus PVC   │                   │ Agent Service           │  │
-│  │ (Read-Only)  │                   │ (FastAPI / No GPU)      │  │
-│  └──────────────┘                   └────────────┬────────────┘  │
-│                                                  │ Outbound HTTP │
-│                                     ┌────────────┼────────────┐  │
-│                                     ▼            ▼            ▼  │
-│                                vLLM Embed     vLLM Chat    Splunk│
-│                                (Dense)        (Reasoning)  (REST)│
-└──────────────────────────────────────────────────────────────────┘
-```
+| Part | What it does |
+|---|---|
+| `ingest` (a Job) | Reads the documents from a read-only volume into Qdrant, then ends |
+| `qdrant-0` to `qdrant-2` | Hold the index: three copies, on block storage |
+| `rag-agent` (three pods) | Searches the index, asks the models and answers. It needs no GPU |
+| `rag-openwebui` | The web page that people use |
+| `openobserve`, `otelcol` | Traces and metrics |
 
-### Key Operational Rules
-- **Air-Gap Image Factory:** The air-gap environment never builds images. Connected `main` builds container images with the locked wheels installed and BM25 weights baked in, tagging them with the full 40-character Git SHA.
-- **Data Storage:** Qdrant persistent volumes **must** use RWO block storage (NFS-looking `STORAGE_CLASS` values are refused; the snapshot storage class falls back to it but is refused separately when NFS-looking).
-- **Inference Separation:** The platform team owns the model servers and gateway. Agent and ingest consume its authenticated HTTP endpoints; this product does not deploy that tier.
-
----
+- **A site builds nothing.** The connected `main` branch builds the images, tagged with the full commit SHA; the site loads
+  them from a signed bundle.
+- **Qdrant's volumes are block storage, never NFS**, because its files need the guarantees of a local disk.
+- **The platform team runs the model servers and their gateway.** Rosetta only calls them.
 
 ## 2. Prerequisites
 
+What must be there before you start.
+
 ### Local Development
-- **Operating System:** Linux / WSL2 (linux-amd64 pinned Task artifact)
-- **Python:** CPython **3.14 GIL** (`python3.14 --version`). Do not use free-threading (`3.14t`).
-- **Container Runtime:** Docker or Podman (for running integration simulation tests).
-- **Tools:** `git`, `curl`, POSIX shell, `tar`, `sha256sum`; the pinned Task runner is installed explicitly below.
+
+Linux or WSL2, CPython 3.14 with the GIL (not `3.14t`), Docker or Podman, `git`, `curl`, `tar` and `sha256sum`.
 
 ### Disconnected / Air-Gapped Bastion
-- **Bastion pod:** from the fresh install on (ADR-0009 §8) the bastion is the
-  `mfr-bastion` pod on the dev workspace image, which carries the tools below
-  at their pins. Create it from the signed dev kit with
-  [`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md); see
-  [air-gapped GitLab fork](#gap-fork).
-- **Host runner:** signed bundle bootstrap installs verified Task into `.tools/bin/task`; no Make, preinstalled Task, Go, application Python or internet is needed for bootstrap. Keep `git`, POSIX shell, `tar`, `sha256sum` and `openssl` available for its verification steps.
-- **OpenShift Client:** `oc` (v4.12+) or `kubectl`.
-- **Helm:** checksum-pinned **4.3.0**, as used by [the deployment workflow](../.github/workflows/e2e.yml); the launcher requires Helm 4. Transfer the verified client with the operator tools. Both `charts/rosetta` and `charts/qdrant-1.19.2.tgz` are local; do **not** run `helm repo add` in the air gap.
-- **Rendering:** host `python3` with its standard library and the `yaml` module (PyYAML) for release-value serialization, render and ownership checks. Bootstrap itself does not require Python; load and deployment do. With a [models file](deploy.md#models-file), a site map or a [limits file](deploy.md#limits-file) every stage that reads the operator configuration needs both. No application packages or runtime dependency downloads are needed on the bastion.
-- **Image Tooling:** `skopeo` (for loading the bundle's `oci-archive` image members into the internal registry). skopeo ignores `TMPDIR` for `oci-archive` and uses `/var/tmp` unless `--tmpdir` is given: add `--tmpdir /work/tmp` to `SKOPEO_ARGS` when `/var/tmp` is not writable. `load.sh` checks that directory (exists, writable, room for the largest member) before the first push. Let a restrictive `--policy` file admit the `oci-archive` transport ([image format](deploy.md#bundle-image-format)).
-- **Cluster Permissions:** Access to create/manage workloads in the target namespace with `restricted-v2` SCC.
 
----
+The easiest bastion is the `mfr-bastion` pod of the [dev kit](runbooks/devkit-windows.md), which has all of this at the right
+versions. Another host needs:
+
+| Tool | Know this |
+|---|---|
+| `oc` 4.12 or later, or `kubectl` | Its account manages workloads in the namespace under `restricted-v2` |
+| Helm 4.3.0 | The charts are files of the bundle: never run `helm repo add` at a site |
+| `python3` with PyYAML | Load, deploy and every stage that reads a [models](deploy.md#models-file) or [limits](deploy.md#limits-file) file need it. Install it for the whole host: a per-user install does not count |
+| `skopeo` | It unpacks images in `/var/tmp`. If that is small or not writable, add `--tmpdir /work/tmp` to `SKOPEO_ARGS`. A `--policy` file that restricts must admit `oci-archive` |
+| `git`, a POSIX shell, `tar`, `sha256sum`, `openssl` | For `bootstrap.sh`, which brings the Task runner itself |
 
 ## 3. Local Development & Simulation Workflow
 
-For the release rehearsal with both real models, use
-[release-verification.md](release-verification.md). It owns the pinned model
-views, gateway, TLS registry and Kind cluster setup and the local sizing.
+This chapter runs Rosetta on your own machine, for development. Tasks start with `sh scripts/tools/run-task.sh <task>`;
+`--list` shows them all. A release is accepted with [a guide of its own](release-verification.md).
 
 ### 3.1 Setup Environment
 
@@ -84,49 +74,39 @@ sh scripts/tools/run-task.sh dev:setup PY=python3.14
 sh scripts/tools/run-task.sh artifacts:bm25
 ```
 
-Fresh-machine heavylift to budget for: the venv install, the BM25 download above, the Qdrant image pull on first `sh scripts/tools/run-task.sh qa:sim`, and the `vllm-openai` pull on first `sh scripts/tools/run-task.sh local:llm` (or `local:embed` / `local:rerank`) (the pinned `v0.28.0` image is ≈29 GB). The `HF_TOKEN` path in §3.6 additionally needs gated-repo approval (e.g. Gemma) before the token works — request access first.
+The first runs download much more: the Qdrant image, and about 29 GB for the model server. Google's Gemma models need their
+approval on Hugging Face before a token works.
 
 ### 3.2 Code Quality & Unit Tests
 
-`sh scripts/tools/run-task.sh qa:check` runs Ruff, mypy and the unit suite in
-that order and stops at the first failure. Run one step alone with `qa:lint`,
-`qa:typecheck` or `qa:unit`; pass focused paths after `--` (for example
-`qa:unit -- tests/test_agent_context.py -q`). CI alone runs the full unit
-suite; test design is owned by [testing.md](testing.md#evidence-design).
+`qa:check` runs Ruff, mypy and the unit tests and stops at the first failure. `qa:lint`, `qa:typecheck` and `qa:unit` run one
+of them; name files after `--`, for example `qa:unit -- tests/test_agent_context.py -q`. Which checks a change needs is in
+[live-stack.md](live-stack.md#verification-minimums).
 
 ### 3.3 Integration Simulation Tier
 
-`sh scripts/tools/run-task.sh qa:sim` spins up the pinned unprivileged Qdrant
-container, parses runtime-generated synthetic PDFs, ingests them and exercises
-the agent API against the deterministic mock LLM. `sh scripts/tools/run-task.sh qa:load`
-runs the same composition under concurrency and asserts absolute contracts (no
-errors, SSE integrity, citation parity, fixed envelopes, determinism, abort
-survival, TTFT floor); its obligations and verification weight are owned by
-[eval.md §8](eval.md#benchmarks) and
-[live-stack.md §0](live-stack.md#verification-minimums), and its `LOAD_*` knobs
-are defined in `tests/test_load_tier.py`. A persistent local
-Qdrant on 6333 is `local:qdrant:up` / `local:qdrant:down`.
+`qa:sim` makes documents, reads them into a Qdrant container and asks the agent, with a stand-in for the model. `qa:load` does
+the same with many requests at once. `local:qdrant:up` starts a Qdrant on port 6333 that stays, until `local:qdrant:down`.
 
 ### 3.4 Retrieval Evaluation Gates & Quality Tiers
 
-Tier map, thresholds, gate semantics, venue rules and the paraphrase no-echo
-contract are owned by [eval.md](eval.md) (§1–§6); the rungs a change class owes
-are owned by [live-stack.md](live-stack.md#verification-minimums) (§0, §3).
-Runnable entries (prefix `sh scripts/tools/run-task.sh`):
+These tasks measure how good search and answers are; [eval.md](eval.md) says what the numbers mean.
 
-| Task | Purpose |
+| Task | What it measures |
 |---|---|
-| `eval:gate-l1` | Required PR check: runtime synthetic hash corpus into an ephemeral Qdrant simulator; fails closed on query failure or metric regression and posts the PR delta. |
-| `eval:paraphrase` | Scores `evals/paraphrase.jsonl` against the mode-keyed paraphrase baselines; generate the runtime corpus and dedicated collection first (recipe in [eval.md §6](eval.md#paraphrase)); not wired into CI. |
-| `eval:retrieval` / `eval:baseline` | Score the golden set, or re-record the mode-keyed baseline (dedicated PR). |
-| `eval:bench` / `eval:bench-baseline` | Benchmark resources/latency, or re-record the baseline (dedicated PR). |
-| `eval:harness:l2` / `eval:harness:l3` | Live-GPU tiers, run in the RC window (or a dedicated GPU runner / nightly); standing-red debt is RC debt. |
+| `eval:gate-l1` | Search on generated documents, the check that every pull request must pass |
+| `eval:retrieval` | Search on the question set, against the stored baseline |
+| `eval:paraphrase` | The same with reworded questions; [make its collection first](eval.md#paraphrase) |
+| `eval:bench` | Speed and resources |
+| `eval:harness:l2`, `eval:harness:l3` | Answers and speed with real models on a GPU, before a release |
 
-Mode selection, mismatch/skip semantics and baseline rules: eval.md §2/§8.
+`eval:baseline` and `eval:bench-baseline` record a new baseline: only in a pull request of its own.
 
-### 3.5 Developer Reporting & Interactive Query Assistant (`sh scripts/tools/run-task.sh local:ask` / `sh scripts/tools/run-task.sh local:query`)
+### 3.5 Ask from the terminal
 
-Rosetta provides interactive terminal REPLs and single-command CLI utilities for inspecting retrieval results and testing LLM reasoning. Local developer defaults (`EMBED_MODE=hash`, `ALLOW_HASH_MODE=true`, `QDRANT_URL=http://localhost:6333`, and auto-detection of local vLLM models) are applied automatically:
+`local:ask` answers with a model, `local:query` only shows what the search finds. Without settings they use the Qdrant at
+`http://localhost:6333`, the collection `mainframe_manuals`, a stand-in for the embeddings (`EMBED_MODE=hash`) and a local
+model that they find by themselves. Your own settings win.
 
 ```bash
 # 1. Interactive conversational Q&A assistant (Reasoning LLM + Qdrant retrieval)
@@ -149,50 +129,17 @@ PYTHONPATH=. .venv/bin/python scripts/query_demo.py --answer --query "IEA500I" -
 PYTHONPATH=. .venv/bin/python scripts/query_demo.py --answer --query "IEA500I" --format json --out bundles/answer-IEA500I.json
 ```
 
-#### Local Development Environment Defaults
-
-Local query/answer tooling sets its own defaults only when inputs are unset:
-`QDRANT_URL=http://localhost:6333`, collection `mainframe_manuals`, and hash
-embedding with `ALLOW_HASH_MODE=true` unless a model endpoint is configured.
-Explicit environment and CLI values always win. Production settings and their
-defaults are owned by the [agent Settings catalog](agent.md#7-settings-catalog);
-operator keys by [`airgap.env.example`](../airgap.env.example); local 8 GB lane
-pins by `scripts/local_lane_budget.sh` (§3.6).
-
-#### REPL Controls & Options
-* **Interactive Mode Switch (`:mode`)**: Type `:mode` inside the REPL to toggle dynamically between `search` (pure vector/BM25 retrieval preview) and `answer` (retrieval + LLM reasoning generation).
-* **Citation Status Indicators**: The output clearly indicates whether citations were parsed from a formal `Citations:` section (`[explicit Citations: section]`) or resolved from inline bracketed references (`[inferred from excerpt [1, 2]]`).
-* **Formatted Scripts**: JCL and REXX scripts produced by the reasoning model are automatically extracted and syntax-highlighted in terminal output and rendered inside copy-friendly code blocks in HTML exports.
-
----
+`:mode` switches between search and answer while it runs. `[explicit Citations: section]` means that the model listed its
+sources itself, `[inferred from excerpt ...]` that they were read from its text.
 
 ### 3.6 Local vLLM Inference & GPU Acceleration (RTX 5060 / 8GB VRAM)
 
-The repository provides a hardened launcher script ([`scripts/run_local_vllm.sh`](../scripts/run_local_vllm.sh)) and Task launch commands for serving local reasoning and dense embedding models via Docker with NVIDIA GPU pass-through:
+One 8 GB graphics card holds a reasoning and an embedding model, each in its own container.
+[`scripts/run_local_vllm.sh`](../scripts/run_local_vllm.sh) starts them, and each command keeps its terminal. The sizes come
+from the profiles in `rosetta.serve`, which are checked before the start; `GPU_MEM`, `MAX_LEN` and `SEQS` override them.
 
-#### Key Launcher Features
-* **Pinned Container Image**: Defaults to `vllm/vllm-openai:v0.28.0` (built with CUDA 12.8+, supporting NVIDIA Blackwell architectures like the RTX 5060 Laptop GPU and Gemma-4). The pinned tag implements every flag the script passes — v0.28.0 removed `--task`, so the embed branch passes `--runner pooling --convert embed`.
-* **Dual-Model 8GB VRAM Co-Residency** (defaults resolved from the `rosetta.serve` Budget `LOCAL_RT_8GB` profile — single source of truth, not script constants; the launcher preflights the full co-resident pack with `--check-pack` before starting either server):
-  - **Reasoning Model (Port 8000)**: `GPU_MEM=0.64` (~5.2 GB VRAM allocation).
-  - **Embedding Model (Port 8001)**: `GPU_MEM=0.33` with `--enforce-eager` (~2.7 GB VRAM budget; measured 1.29 GiB spare KV at startup). Explicit `GPU_MEM=`/`MAX_LEN=`/`SEQS=`/`ROLE=` always win.
-  - Verify actual residency and long inputs on the selected GPU. Eager execution removes compilation/CUDA-graph workspace, but allocations alone do not establish fit.
-  - *Solo Runs*: For dedicated reasoning benchmarks, `GPU_MEM=0.85 sh scripts/tools/run-task.sh local:llm` restores maximum KV cache capacity.
-* **8GB VRAM Optimizations**:
-  - `--limit-mm-per-prompt '{"image":0,"audio":0}'` rejects those modalities; it does not establish the memory saving.
-  - `--max-num-seqs 1`: Bounds concurrent sequence allocation to prevent out-of-memory spikes.
-  - `--enable-prefix-caching`: on for the LOCAL reasoning server (Budget `prefix_cache`; vLLM already caches by default — the pin guards flips); off for embed.
-  - `--max-num-batched-tokens` (embed server): capped at the Budget window so the memory-profiling peak stays bounded; it does not follow a `MAX_LEN` operator override (erring small is the safe side).
-  - `MAX_LEN=4096` for **both** servers: the reasoning prompt budget requires it, and a 2048 embed window was rejected by tokenizer sweep — the worst-case embedded string (chunk header + a `SECTION_MAX_CHARS=3500` body with the 400-char split seed) measures ~2,043 tokens at ~2.0 chars/token on syntax-dense text. `tests/test_embed_budget.py` bounds every embedded string at 5,885 characters by construction, at most 5,886 tokens for ASCII text: that proves an 8,192-token window, not this local 4,096 one, where the largest real manual input measured 3,507 tokens.
-* **Gemma-4 Support**: Automatically configures `--tool-call-parser gemma4`, `--reasoning-parser gemma4`, and `--chat-template /vllm-workspace/examples/tool_chat_template_gemma4.jinja`.
-* **Task launch contract**: `local:llm`, `local:embed` and `local:rerank` pass the role and repository venv `BUDGET_PYTHON` per invocation; a missing `.venv` fails with an explicit setup instruction. Re-run the tokenizer sweep before changing chunk constants or the embed-text header.
-* **Embedding Model Detection**: Model names matching `*embed*`/`*Embed*` (e.g. `Qwen/Qwen3-Embedding-0.6B`) derive `ROLE=embed` (overridable; `sh scripts/tools/run-task.sh local:llm` (or `local:embed` / `local:rerank`) passes `ROLE` explicitly) and get the Budget pooling-runner serving shape automatically.
-* **Host-RAM cap and admission check**: every container runs with `--memory=<N>m --memory-swap=<N>m` (equal values: no swap), so a runaway is OOM-killed inside its own cgroup instead of thrashing the host. `<N>` is the Budget per-role `host_mem_mb` (`BUDGET_HOST_MEM_MB`: embed 3700, reasoning 6400 for the 4B model (an unmeasured estimate) or 4500 for the 0.5B stand-in, rerank 4700); `HOST_MEM_MB=<MiB>` overrides it and is required for a profile that declares none. Before `docker run` the launcher refuses (exit 75, fixed message, nothing started) when `MemAvailable` < cap + `HOST_MEM_HEADROOM_MB` (default 2048) or when memory or IO PSI `some avg10` is >= `HOST_PSI_MAX` (default 10). `FORCE_START=1` skips only that admission check (the cap still applies). The `/proc/meminfo` and `/proc/pressure` paths are `HOST_MEMINFO` and `HOST_PSI_DIR` (tests stub them); a missing PSI file skips that check with a notice. The GPU `GPU_MEM` fractions are unchanged and are a ceiling on total device use including co-tenant servers. Local profiles still take the compiled reasoning path unless the profile sets eager; changing that alters GPU sizing and needs the budget owner's measurements.
-* **WSL2 Compatibility**: Exports `VLLM_WSL2_ENABLE_PIN_MEMORY=1` for host memory stability.
-* **Safe Secrets**: Passes `HF_TOKEN` via `-e HF_TOKEN` without exposing secret tokens on command-line argument lists.
+**The reasoning model, port 8000:**
 
-#### Starting Local vLLM Servers
-
-**1. Start the Reasoning Model Server (Port 8000):**
 ```bash
 # Offline weights directory (recommended):
 MODEL=/path/to/models/gemma-4-E4B-it-qat-mobile-ct sh scripts/tools/run-task.sh local:llm
@@ -201,7 +148,8 @@ MODEL=/path/to/models/gemma-4-E4B-it-qat-mobile-ct sh scripts/tools/run-task.sh 
 HF_TOKEN="<your-token>" MODEL=google/gemma-4-E4B-it-qat-mobile-ct sh scripts/tools/run-task.sh local:llm
 ```
 
-**2. Start the Dense Embedding Server (Port 8001):**
+**The embedding model, port 8001:**
+
 ```bash
 # Offline weights directory (recommended):
 MODEL=/path/to/models/Qwen3-Embedding-0.6B sh scripts/tools/run-task.sh local:embed
@@ -210,24 +158,25 @@ MODEL=/path/to/models/Qwen3-Embedding-0.6B sh scripts/tools/run-task.sh local:em
 MODEL=Qwen/Qwen3-Embedding-0.6B sh scripts/tools/run-task.sh local:embed
 ```
 
-#### Serving configurations (pick one pack per 8GB card)
+| You want | Set for every command | Start in this order |
+|---|---|---|
+| Good answers | nothing (`LOCAL_RT_8GB`) | `local:llm`, `local:embed`. There is no room for a third model |
+| All three kinds of model | `BUDGET_PROFILE=TRIPLE_8GB` | `local:llm` with `MODEL=Qwen/Qwen2.5-0.5B-Instruct SEQS=1`, `local:embed`, `local:rerank` (port 8002). The answers are poor: only for testing the wiring |
+| Search with reranking, no answers | `BUDGET_PROFILE=RANK_EMBED_8GB` | `local:embed`, `local:rerank` |
 
-One server per Task invocation (each blocks its shell — run each in its own terminal or background it). `BUDGET_PROFILE` selects the pack; the launcher preflights the full pack (`--check-pack`) and fails closed on deficits. Explicit `GPU_MEM=`/`MAX_LEN=`/`SEQS=` always win over resolved values.
+- **Whoever uses the reranker** also needs
+  `RERANK_ENABLED=true RERANK_BASE_URL=http://127.0.0.1:4000/v1 RERANK_MODEL=BAAI/bge-reranker-v2-m3`. With `EMBED_MODE=hash`
+  the model is never asked.
+- **The launcher refuses (exit 75)** when the host has less free memory than the container's cap plus `HOST_MEM_HEADROOM_MB`
+  (2048), or is already under heavy memory or disk load. `FORCE_START=1` skips that check. The cap stays: each container has a
+  fixed amount of memory and no swap, so that a runaway ends itself and not the host. `HOST_MEM_MB` changes the cap.
+- **For one reasoning model alone** use `GPU_MEM=0.85`.
 
-| Goal | Profile (default `LOCAL_RT_8GB`) | Commands | Notes |
-|---|---|---|---|
-| Answer quality (big reasoning + embedding) | `LOCAL_RT_8GB` | `sh scripts/tools/run-task.sh local:llm` (:8000, E4B) + `sh scripts/tools/run-task.sh local:embed` (:8001) | Default pair. No room for a third leg (measured 7.0 GB resident). |
-| Full topology (reasoning + embedding + ranking) | `TRIPLE_8GB` | Above with `MODEL=Qwen/Qwen2.5-0.5B-Instruct GPU_MEM=0.20 MAX_LEN=4096 SEQS=1` on :8000, plus `sh scripts/tools/run-task.sh local:rerank` (:8002) | 0.5B answers are weak — plumbing/rerank coverage only. E4B triple demonstrably does not fit; resolve refuses it. |
-| Retrieval + ranking, no LLM | `RANK_EMBED_8GB` | `sh scripts/tools/run-task.sh local:embed` (:8001) + `sh scripts/tools/run-task.sh local:rerank` (:8002) | Rerank A/B and `--rerank` evals without spending VRAM on reasoning. |
-| Reasoning + ranking (no vLLM embed) | — | Unsupported | Hash embed mode pins `HashReranker` by design (determinism), so a GPU reranker is unreachable there. |
+### 3.7 The whole stack on one machine
 
-Reranked search also needs `RERANK_ENABLED=true RERANK_BASE_URL=http://127.0.0.1:4000/v1 RERANK_MODEL=BAAI/bge-reranker-v2-m3` on the consumer side (`query-demo`, eval `--rerank`, agent env). Launch order on a cold card: reasoning → embed → rerank (a 4k-context server fails KV init against leftovers; the profiles declare this allocation order).
-
-#### Local Production Simulation (`sh scripts/tools/run-task.sh local:stack`)
-
-The ownership contract is explicit: in production the platform team owns the model tier (vLLM + LiteLLM) and this repo owns Qdrant + ingest + retrieval + the agent, reaching every model leg only over the gateway HTTP contract. `sh scripts/tools/run-task.sh local:stack` reproduces that **complete topology on one machine** — pinned Qdrant + OpenObserve + the real LiteLLM gateway (digest-pinned) in front of the enabled local vLLM backends + the FastAPI agent — and probes every leg through the gateway **and verifies a trace landed in OpenObserve** before declaring the stack up. Agent and ingest never call vLLM directly, so the wire contract under test is the production one.
-
-Prerequisites: Docker, `.venv`, reasoning on :8000 and embeddings on :8001. Start reranking on :8002 only when enabled. The current two-model rehearsal explicitly uses `RERANK_ENABLED=false`. Qdrant is started via `sh scripts/tools/run-task.sh local:qdrant:up` (the pinned-image owner) when unreachable; `sh scripts/tools/run-task.sh local:qdrant:down` stops it.
+`local:stack` starts the parts of a site on one machine, with the real gateway in front of your local models. It reports up
+only after a search, a chat and a trace have worked. Docker, `.venv` and the two model servers of
+[§3.6](#36-local-vllm-inference--gpu-acceleration-rtx-5060--8gb-vram) must be there first.
 
 ```bash
 # Full stack: Qdrant -> OpenObserve -> gateway -> probe -> (optional ingest) -> agent -> smoke -> trace check
@@ -236,71 +185,31 @@ RERANK_ENABLED=false CORPUS_DIR=output/demo-pdfs sh scripts/tools/run-task.sh lo
 LOCAL_STACK_DRYRUN=1 sh scripts/tools/run-task.sh local:stack            # ordered plan only; no docker/network
 ```
 
-Tracing is part of the stack, not a flag: the agent and (when `CORPUS_DIR` is set) the ingest run export OTLP to OpenObserve, and a `v1.search` span must land before the stack reports up. OpenObserve reuses an instance already answering on its port (an operator-managed one is left alone) or starts the digest-pinned owner (`scripts/run_local_openobserve.sh`); the real local LiteLLM gateway also exports its spans there so the gateway hop appears in the waterfall. Gateway spans leave the gateway only through an attribute allowlist (`scripts/gateway/trace_privacy.py`): operation, model, token usage, HTTP/DB status and error type are kept; request/response content, API-key-derived metadata, `hidden_params`, key-management records, exception text, events and status descriptions are dropped, and `turn_off_message_logging` / `redact_user_api_key_info` are set for every logging callback. An owned OpenObserve runs in a container capped at `O2_MEMORY` (default `1g`, no swap) with its data in the named volume `O2_VOLUME`; a reused one keeps whatever bounds it was started with. The OpenObserve **browser UI** is at `http://127.0.0.1:5080`.
-
-The up sequence smoke-checks `POST /v1/search` and `POST /v1/chat` (HTTP 200).
-
-On exit (Ctrl-C) the agent, the gateway, and an owned OpenObserve stop; Qdrant stays for `sh scripts/tools/run-task.sh local:qdrant:down`. Ports: agent 8080 (`LOCAL_AGENT_PORT`), gateway 4000 (`GATEWAY_PORT`), OpenObserve UI and OTLP 5080 (`O2_PORT`), Qdrant `QDRANT_URL` (default `http://127.0.0.1:6333`). Ephemeral keys are written mode 600 to a temp env file (`GATEWAY_ENV_FILE`, default `/tmp/local-stack-gateway-<port>.env`) — never inside the repo, never committed.
-
-The gateway contract the stack exercises:
-
-* **One origin per leg, model-id routing**: `EMBED_BASE_URL`, `LLM_BASE_URL`, and `RERANK_BASE_URL` all point at `http://localhost:4000/v1`; the requested `model` id selects the backend.
-* **Per-leg Bearer virtual keys**: the agent/ingest `*_API_KEY` values are LiteLLM virtual keys; missing/unknown keys get 401 on every route (including the rerank legs), so key wiring is exercised for real.
-* **Both rerank legs**: native `/v1/rerank` via the `hosted_vllm/` provider, plus a `/v1/score` pass-through to the vLLM backend (LiteLLM has no native score route). `scripts/probe_gateway.py` prints the recommended `RERANK_ENDPOINT_ORDER` after probing both.
-* **Tokenizer**: `/tokenize` stays 404 behind the gateway — the agent pins its in-process estimator after one warning (expected, not a fault).
-
-For single-component debugging, `sh scripts/tools/run-task.sh local:openobserve:up` / `sh scripts/tools/run-task.sh local:openobserve:down` manage just the trace backend, and `sh scripts/tools/run-task.sh local:gateway:up` keeps the gateway in the foreground (`sh scripts/tools/run-task.sh local:gateway:down` stops it and its key store); then export the printed keys and run `scripts/probe_gateway.py --require-reasoning --stream` and `sh scripts/tools/run-task.sh local:agent` yourself. The key store is a throwaway Postgres container + named volume (LiteLLM `/key/generate` needs a database): env-passed keys survive restarts, minted keys rotate per start (`GATEWAY_RESET_KEYS=1` wipes the store). `scripts/run_local_gateway.sh` owns gateway config rendering; the LiteLLM image is pinned by digest there. The model/gateway launcher is local-only. CI supplies its own gateway deployment and deterministic model computation; neither deployment belongs on a product path. The shared strict-finish module has a gateway-only LiteLLM import exception and is excluded from application images.
-
----
-
-### 3.7 Reasoning Performance, Query Complexity & Context Budgeting
-
-Complexity classification, adaptive budgets, and the truncation analysis
-live in `architecture.md` §4.4 (design) and `agent.md` §4 (knobs) — one
-rule, one owner. Operational upshot: simple lookups stay fast and cheap;
-complex diagnostics/procedures think longer and cost more GPU time. Tune
-via the `LLM_REASONING_EFFORT_*` / `PROMPT_MAX_CONTEXT_CHARS*` Settings
-(`agent.md` §7), never by editing prompts.
-
----
+- **Ctrl-C** stops the agent, the gateway and OpenObserve. Qdrant stays until `local:qdrant:down`.
+- **Ports:** agent 8080 (`LOCAL_AGENT_PORT`), gateway 4000 (`GATEWAY_PORT`), OpenObserve 5080 (`O2_PORT`), Qdrant 6333.
+- **Keys** are written to a file of mode 600 outside the repository (`GATEWAY_ENV_FILE`, by default
+  `/tmp/local-stack-gateway-<port>.env`). Never commit it.
+- **Single parts:** `local:openobserve:up`, `local:gateway:up`, each with its `:down`, and `local:agent`. Export the keys that
+  the gateway prints, then test it with `scripts/probe_gateway.py --require-reasoning --stream`. `GATEWAY_RESET_KEYS=1` makes
+  new keys. A 404 for `/tokenize` is normal behind the gateway.
 
 ### 3.8 Local End-to-End Verification
 
-The secondary `qa:vllm-e2e` command and its script are retired. Use the
-[canonical supervisor](live-stack.md#full-local-simulation) with its private
-gateway handoff, explicit model revision and selected dimension (commands in
-[§3.6](#36-local-vllm-inference--gpu-acceleration-rtx-5060--8gb-vram)).
+`local:check` asks a running stack one question and one follow-up, and wants sources, a complete stream and a fresh trace:
 
-Check an existing stack with `sh scripts/tools/run-task.sh local:check --
---agent URL --trace-url URL --query TEXT --followup TEXT --report PATH`; the
-[retained-stack runbook](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)
-owns endpoint and private-report selection. It requires grounded first and
-follow-up answers, complete SSE and a fresh search trace (`--trace-backend` per
-[observability](observability.md#backend-status)); OpenObserve credentials come
-from `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD`. Representation changes use
-the [snapshot-gated ingestion migration](ingest.md#metadata-contract). For
-semantic answer quality on the configured live GPU stack, run
-`sh scripts/tools/run-task.sh eval:answers` under the
-[answer-tier contract](testing.md#answer-tier).
+```sh
+sh scripts/tools/run-task.sh local:check \
+  --agent URL --trace-url URL --query TEXT --followup TEXT --report PATH
+```
 
-#### Streaming Reasoning on the Local Stack
-
-`local:agent` starts the agent with `LLM_STREAM=true` for TTFT measurement
-(production default `false`).
-The frame contract (`token*` → exactly one `final`; `error` ends without
-`final`), the chat contracts and a streamed probe are owned by
-[agent.md](agent.md) §1/§3 and [§5.2](#52-agent-endpoints).
+OpenObserve's login comes from `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` ([addresses and report
+file](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)). `eval:answers` scores the quality of the answers on
+the same stack ([rules](testing.md#answer-tier)).
 
 ### 3.9 Exporting Standalone Model Weights for Offline Bastions
 
-This is a separate platform-team model handoff, outside the application bundle.
-The platform team chooses and verifies model revisions, mirrors weights, and owns
-serving and gateway acceptance. The product consumes the resulting URLs, model
-IDs, dimensions and per-leg keys. For the exact pinned local model views used in
-the rehearsal, follow [the release guide](release-verification.md#pinned-models).
-
-The following export uses the measured local revisions as an example. Production
-model selection remains with the platform team:
+The bundle never contains model weights: the platform team chooses, copies and serves them. This example downloads the two
+models of §3.6 at fixed revisions ([those of a release rehearsal](release-verification.md#pinned-models)):
 
 ```bash
 # 1. Download Gemma-4 Reasoning Model:
@@ -332,22 +241,11 @@ snapshot_download(
 '
 ```
 
----
-
 ### 3.10 Managing Collections & Real-World Ingest
 
-When working with runtime-supplied PDF corpora, start the real gateway, source
-its private `GATEWAY_ENV_FILE`, and export `RERANK_ENABLED=false` for the two-model
-configuration. The examples inherit the gateway URLs, served model IDs and
-per-leg keys and `EMBED_MODEL_REVISION` from that handoff; keep model computation
-behind the gateway. Follow [the environment handoff checks](live-stack.md#local-environment)
-first. The generated local revision label is a simulation label, never production
-weight attestation. Before modifying existing data, read the
-[publication/reader limitations](ingest.md#publication-contract); serialize writers
-and drain readers for any maintenance that writes outside publication. These commands are operator actions,
-not prerequisites for a documentation change.
+This reads documents of your own into a local index. Start the gateway, load its `GATEWAY_ENV_FILE` into the shell ([check it
+first](live-stack.md#local-environment)), set `RERANK_ENABLED=false`, and run one ingest at a time:
 
-#### 1. Initial Ingestion with Dense Embeddings
 ```bash
 EMBED_MODE=vllm \
 DENSE_DIM=1024 \
@@ -359,31 +257,10 @@ QDRANT_COLLECTION=mainframe_manuals \
   --workers 4
 ```
 
-#### 2. Incremental Ingestion: Adding New PDFs Without Re-ingesting
-Rosetta supports native **idempotent incremental ingestion** via the inventory tracking file (`--progress inventory.jsonl`):
+**New and changed files:** put them into the same folder and run the same command again, with the same `--progress` file. Only
+they are embedded. After a change of the extraction rules, or after an interrupted build, the command refuses: add
+`--reingest`, which keeps the documents that the interrupted build had finished (`LOCAL_INGEST_REINGEST=1` for `local:stack`).
 
-* **SHA-256 + rules-version detection**: On every run, `run_ingest` computes the SHA-256 digest of each discovered PDF and re-verifies the inventory `(sha256, rules_v, manifest_digest)` binding against Qdrant: a skip needs a valid per-revision completion (`completion.is_revision_committed` — marker for this target generation plus verified points), never a sampled point.
-* **Verified skipping**: Inventory matches avoid parsing/embedding only after the target generation's completion and stored points verify; inventory status alone is insufficient.
-* **Extraction-rules changes**: a stored point whose `rules_v` differs is deleted and re-ingested; a non-empty collection written by a different rules version fails closed unless `--reingest` is passed (details in `docs/ingest.md` §9).
-* **Deterministic UUID5 Point IDs**: New chunks are assigned deterministic UUID5 keys and inserted directly into the existing Qdrant collection without deleting or modifying previously indexed vectors.
-* **Corrupted / Partial File Safety**: An interrupted or failed build never publishes a partial corpus. Its staging contract stays `pending`, so an ordinary re-run refuses before any parse; resume it with `--reingest`, which reuses that build's verified document checkpoints and reprocesses the rest (`docs/ingest.md` §9). The local stack exposes this as an explicit per-run choice (`LOCAL_INGEST_REINGEST=1`).
-
-**How to add new manuals:**
-Simply drop the new PDFs into your manuals directory (or specify a new `--src` directory) and re-run with the same `QDRANT_COLLECTION` and `--progress` path:
-
-```bash
-# Ingest only newly added or modified PDFs:
-EMBED_MODE=vllm \
-DENSE_DIM=1024 \
-QDRANT_URL=http://localhost:6333 \
-QDRANT_COLLECTION=mainframe_manuals \
-.venv/bin/python -m rosetta.ingest.run_ingest \
-  --src /path/to/new_manuals \
-  --progress /path/to/manuals/inventory.jsonl \
-  --workers 4
-```
-
-#### 3. Querying with Live Models
 ```bash
 # Interactive reasoning assistant:
 EMBED_MODE=vllm \
@@ -392,13 +269,10 @@ QDRANT_URL=http://localhost:6333 \
 .venv/bin/python scripts/query_demo.py --answer --query "Your question here"
 ```
 
----
-
 ### 3.11 Cross-Encoder Reranker (Optional, Default Off)
 
-Dispatch, bypass rules, and failure mapping live in `retrieval.md` §6;
-knob defaults live in `agent.md` §7. Ships default-off — retrieval is
-identical to the hybrid+RRF baseline until explicitly enabled:
+A reranker puts the passages that the search found into a better order, at the cost of one more model call ([how it
+works](retrieval.md)). At a site, [test it](#rerank-probe) before you turn it on. Locally:
 
 ```bash
 # Enable against a scorer endpoint (default order tries vLLM /v1/score,
@@ -410,22 +284,25 @@ RERANK_MODEL=BAAI/bge-reranker-v2-m3 \
 sh scripts/tools/run-task.sh local:agent
 ```
 
-A site's reranker is checked with [the rerank probe](#rerank-probe) before it is switched on.
-
----
-
 ## 4. Standard Deployment Architecture (Air-Gap Production & Local Cluster Testing)
 
-The hardened 5-stage deployment pipeline (`airgap:validate` -> `airgap:load` -> `airgap:deploy` -> `airgap:ingest` -> `airgap:smoke`; `airgap:pack` is the connected-host pre-step that builds the sneakernet bundle) is the **canonical deployment standard across the entire project**. Both production air-gapped OpenShift and local testing environments adhere to this pipeline (using the same scripts and Helm charts, with adapted sizing and SCC for local test clusters).
+This chapter takes a release from the connected host to a running site. Production OpenShift and a local Kind cluster run the
+same five stages: `airgap:validate`, `airgap:load`, `airgap:deploy`, `airgap:ingest`, `airgap:smoke`. `airgap:pack` builds the
+bundle before them, on the connected host. To upgrade a site that already runs, start with the [upgrade and recovery
+runbook](#upgrade-and-recovery-runbook).
 
 ### 4.1 Packaging on the Connected Host (Image Factory)
 
-The sneakernet archive is packaged on the connected host. Connected `main` is the only image factory.
+This step makes the one file that crosses to the site. Only the connected `main` branch builds images; the bundle takes them
+from the registry by the full commit SHA.
 
-> [!TIP]
-> **Automated CI Packaging:** A nightly `e2e.yml` run (02:17 UTC, current `main` HEAD) or a manual dispatch triggers the `airgap-package` job once container images have been built and pushed to GHCR; merges to `main` alone no longer package a bundle. Any authenticated GitHub user with read access to the repository can download the pre-packaged `sneakernet-bundle-<sha>` artifact (containing `qdrant-pdf-rag-<sha>.tar`, digest, `PACKING_RECORD.txt`, and `MANIFEST.txt`, retained for 90 days) directly from GitHub Actions runs. The artifact is stored uncompressed (`compression-level: 0`; the download is byte-identical). Pull request runs intentionally skip this packaging job. Only a manual `workflow_dispatch` on `main` signs with the custodied key (`release-signing` environment, required reviewer; [custody](deploy.md)). Nightly and branch bundles are `signed: ephemeral` (plumbing only, no trust) and not promotable. To get a bundle for a specific commit, dispatch `e2e.yml` on it. A failed nightly run shows on the Actions page and in GitHub's scheduled-workflow failure email.
+**From CI.** Dispatch the `e2e.yml` workflow by hand on `main` and approve its `release-signing` environment. It packs the
+commit that `main` points to at that moment, and only that run signs with the release key ([who holds
+it](deploy.md#4-signing-and-provenance)). The artifact `sneakernet-bundle-<sha>` holds the tarball, its digest, `MANIFEST.txt`
+and `PACKING_RECORD.txt` for 90 days. The nightly run and runs on other branches pack too, marked `signed: ephemeral`: never
+take one to a site. Pull requests pack nothing.
 
-To build the package manually on a connected Linux workstation:
+**By hand**, on a connected Linux host, from a commit of `main` whose images CI has published:
 
 ```bash
 git clone https://github.com/yonatan895/rosetta.git
@@ -440,46 +317,31 @@ SNEAKERNET_SIGNING_KEY=/secure/release-signing.pem \
 SNEAKERNET_KEY_TRUSTED=true sh scripts/tools/run-task.sh airgap:pack
 ```
 
-`airgap:pack` refuses to sign unless the working tree is the clean checked-out
-commit (no tracked staged or unstaged change, no assume-unchanged/skip-worktree
-flag; untracked `airgap.env` and `dist/` are fine) and every
-`images/Containerfile.*` `FROM` digest equals the base pin in `images.txt` and
-the dependency lock (`python3 scripts/image_inventory.py --check-containerfiles`);
-every `COPY/ADD --from` and `RUN --mount ...from=` must name an earlier build stage or
-the `wheelhouse`/`bm25` build contexts.
+Pack stops when a tracked file is changed, or when a base image in `images/Containerfile.*` is not the one that `images.txt`
+and the dependency lock pin. It writes `dist/qdrant-pdf-rag-<sha>.tar` and the same name with `.sha256` ([what is
+inside](deploy.md#4-signing-and-provenance)). Two settings save downloads:
 
-A maintainer creates the signing key once in a protected directory, for example
-with `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out signing.pem`,
-and exports its public half with `openssl pkey -in signing.pem -pubout -out signing.pub`.
-Store the private PEM as the GitHub `SNEAKERNET_SIGNING_KEY` secret through the
-approved credential process; distribute the exact public PEM independently to
-operators. Back up the private key securely. A throwaway key tests signing
-mechanics only and does not authorize release transfer. Without a configured
-secret CI may label a package `signed: ephemeral`; reject it for promotion.
+- `AIRGAP_TASK_ARCHIVE=<absolute path>`: a Task archive you already have, instead of the installer's `.tools/cache`.
+- `AIRGAP_REFDOCS_CACHE=<directory>`: the upstream documents, about 1.4 GB, as files named by their sha256. Pack then
+  downloads none of them.
 
-Packaging needs no Red Hat registry login since the agent sidecar was
-retired (ADR-0018); the `REDHAT_REGISTRY_*` secrets can be removed.
+**The signing key** is made once, in a protected directory:
 
-This generates `dist/qdrant-pdf-rag-<sha>.tar` and its digest
-`dist/qdrant-pdf-rag-<sha>.tar.sha256`. The bundle holds the git bundle, the app
-images, the vendored Qdrant/OpenObserve/otelcol images, the Helm chart, `bootstrap.sh`, the signed
-manifests/SBOM/notices, the pinned host runner and the offline reference docs.
-Pack reuses the installer's `.tools/cache`, or an explicit
-`AIRGAP_TASK_ARCHIVE=<absolute path>`, for that runner archive. The reference
-docs step downloads about 1.4 GB of pinned upstream doc archives (deleted after
-use) unless `AIRGAP_REFDOCS_CACHE=<directory>` holds them named by sha256, in
-which case it never downloads. [Deploy §4](deploy.md#4-signing-and-provenance)
-owns the member contract and provenance rules; do not restate them here.
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out signing.pem
+openssl pkey -in signing.pem -pubout -out signing.pub
+```
+
+Store the private file as the secret `SNEAKERNET_SIGNING_KEY` of the GitHub environment `release-signing` and keep a safe
+copy. Give `signing.pub` to the operators by another way than the bundle: it is what they check the bundle with.
 
 ### 4.2 Transfer & Automated Bootstrap
 
-Before production transfer, complete [the release gate](release-verification.md)
-and [verification record](release-record.md) against the published-main
-bundle. Missing or failed checks block transfer. Send the identical tested
-tarball; do not rebuild or repack after verification. The steps below are also
-used for the fresh local Kind bootstrap rehearsal.
+This step carries the tested bundle to the site and unpacks it into a workspace of its own. First complete [the release
+gate](release-verification.md) and [its record](release-record.md) for exactly this tarball: a missing or failed check blocks
+the transfer. Never rebuild or repack it afterwards.
 
-Transfer the tarball and checksum file via approved sneakernet media to the air-gapped bastion host:
+On the bastion, once the tarball and its `.sha256` file have arrived:
 
 ```bash
 # 1. Verify tarball integrity BEFORE unpacking
@@ -498,97 +360,63 @@ sh bootstrap.sh
 cd qdrant-pdf-rag
 ```
 
-Keep `SNEAKERNET_TRUSTED_PUB` exported for every later stage: outside dry-run,
-load, deploy, ingest, validate and retire-legacy refuse to run without it,
-and refuse any checkout that is not this verified signed release
-([deploy §4](deploy.md#4-signing-and-provenance)).
+`bootstrap.sh` checks the signature and every member, clones the code, compares its commit with the manifest and installs the
+pinned Task runner, all without a network. It creates `airgap.env` only where there is none. When it refuses or was
+interrupted, read [signing and provenance](deploy.md#4-signing-and-provenance) before you try again.
 
-**Where the anchors live.** On the bastion, keep the release trust
-anchors as plain files in `/work/anchors/`, outside every workspace and bundle
-directory: `upstream.pub` (the upstream release key; `oc cp` it in after the
-Windows anchor check) and, once the gap release key exists, `gap.pub`
-(ADR-0009 §5). Point `SNEAKERNET_TRUSTED_PUB=/work/anchors/upstream.pub` and
-`SNEAKERNET_GAP_TRUSTED_PUB=/work/anchors/gap.pub` at them, in the process
-environment or the workspace `airgap.env` (`scripts/gap/release.sh` reads
-the process environment only). Bootstrap refuses an `origin: gap` bundle
-when `SNEAKERNET_GAP_TRUSTED_PUB` is unset. Each bundle's signed MANIFEST
-declares `origin: upstream` or `origin: gap`, and the live stages and
-`bootstrap.sh` accept only the matching anchor's signature. An anchor that is a
-link, lies inside the checkout or bundle, or holds the same key as the other
-anchor (in any encoding) is refused; the release import applies the same
-rules, and the dev kit install refuses one key in both roles. Each workspace has its own `airgap.env`, so a rollback to a
-release signed by a since-rotated key points that workspace's
-`SNEAKERNET_TRUSTED_PUB` at the old public key.
+`sh scripts/tools/run-task.sh --list` shows every task. The documents of this release, with the upstream ones, start at
+`dist/reference-docs/INDEX.md`.
 
-The `bootstrap.sh` script verifies the bundle signature and every member
-checksum, clones `repo.bundle`, verifies HEAD against the manifest, installs the
-bundled pinned Task without network access or preinstalled Make/Task, seeds
-`airgap.env` only when absent, stages `dist/` before promotion, and unpacks the
-verified reference docs to `qdrant-pdf-rag/dist/reference-docs/`: open
-`INDEX.md` there for this repository's docs and the version-matched upstream
-docs, readable with any text viewer or browser ([reference docs](deploy.md#reference-docs)). The trust
-chain, staging/interruption recovery, refusal messages and the executing-checkout
-guard are owned by [deploy §4](deploy.md#4-signing-and-provenance); read them
-before a recovery attempt. A rerun never advances an existing workspace to a new
-release: check out the approved bundle SHA deliberately (or use a fresh
-`AIRGAP_WORKSPACE`) first.
+**The keys you trust.** Keep the public release keys as plain files outside every workspace and bundle, for example in
+`/work/anchors/`:
 
-After bootstrap use `sh scripts/tools/run-task.sh --list` for discovery.
-Rollback uses the previous approved bundle and its own bootstrap/command
-contract in a separate workspace; an older bundle may still use Make. Never
-combine its assets with a newer checkout ([format change](deploy.md#bundle-image-format)).
+| Setting | File | It accepts |
+|---|---|---|
+| `SNEAKERNET_TRUSTED_PUB` | `/work/anchors/upstream.pub` | bundles packed on the connected host |
+| `SNEAKERNET_GAP_TRUSTED_PUB` | `/work/anchors/gap.pub` | [releases made at the site](runbooks/gap-release.md), once their key exists |
+
+Set them in the shell or in the workspace's `airgap.env`; `scripts/gap/release.sh` reads only the shell. Every stage that
+touches the cluster refuses without the key for the origin that the bundle's `MANIFEST.txt` names (`upstream` or `gap`). It
+also refuses a link, a file inside the checkout or the bundle, and one key in both settings.
+
+- **Each release has its own workspace** and its own `airgap.env`. `bootstrap.sh` never moves an existing workspace to another
+  release: unpack into a new directory, or give `AIRGAP_WORKSPACE` a new name.
+- **Going back** uses the earlier bundle in its own workspace, never its files in a newer checkout. If an older key signed
+  that release, its `airgap.env` names the older public key. A bundle from before the `oci-archive` format needs [its own
+  scripts](deploy.md#bundle-image-format).
 
 ### 4.3 Configure Environment & Pre-Flight Validation
 
-Edit `airgap.env` to configure your cluster environment:
+This step prepares the namespace, the Secrets and `airgap.env`, and then checks them without changing the cluster.
+[`airgap.env.example`](../airgap.env.example), from which bootstrap wrote your `airgap.env`, names every setting;
+[deploy.md](deploy.md#configuration-contract) explains them. Never commit the file. A value exported in the shell wins over
+the file ([precedence](deploy.md#2-environment-precedence)), so never use the shell of a local test here.
 
-> [!NOTE]
-> Environment precedence (explicit env beats file, `AIRGAP_ENV` path beats
-> local `./airgap.env`) lives in [deploy.md §2](deploy.md#2-environment-precedence).
-> Two re-run notes: `VAR=x sh scripts/tools/run-task.sh airgap:validate` overrides a stale key, but a bare
-> `sh scripts/tools/run-task.sh airgap:validate` reuses whatever the file still holds — re-run
-> `sh scripts/tools/run-task.sh airgap:validate` after editing `airgap.env` before touching the cluster.
-
-Every operator key, with its placeholder and constraints, is catalogued in
-[`airgap.env.example`](../airgap.env.example): registry, namespace, storage
-classes, sizing, image roles, model endpoints and budgets, request bounds,
-tracing, ingress NetworkPolicy, feedback, Open WebUI, ingest and
-collection policy. Bootstrap seeds `airgap.env` from it; fill the site values
-there and never commit that file. With the 6/3/2 collection policy (the
-preset), also set `QDRANT_PEER_URLS` to the three Qdrant peers' direct URLs,
-in the form the example shows; `airgap:validate` refuses an empty list
-([collection policy](deploy.md#collection-policy)). Open WebUI is on by default: set its required `OPENWEBUI_*` inputs and create its Secret (keys `webui-secret-key` and `oidc-client-secret`; [deploy.md](deploy.md#docs-front-end)), or set `OPENWEBUI_ENABLED=false`; with neither, `airgap:validate` refuses. Propagation and validation are owned by the
-[configuration contract](deploy.md#configuration-contract).
-
-#### Platform model endpoints (reasoning / embed / optional rerank)
-
-The platform team supplies embedding and reasoning endpoints and, when enabled,
-a reranker. Set the actual model IDs and dimensions in `airgap.env`; the example
-placeholders above are not deployment values. Keep reranking disabled unless
-the site explicitly enables it:
-
-All model IDs below may be platform aliases. `GATEWAY_BASE_URL` supplies missing
-per-operation API bases. With `GATEWAY_API_KEY_SECRET_KEY` set, that shared data
-key replaces every per-leg key named in the table; leaving it unset keeps the
-default per-leg keys.
-
-| Role | URL key | Model key | Notes |
-|---|---|---|---|
-| Reasoning (answer and chat) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less. A deploy stops when the endpoint states a smaller window ([served window](deploy.md#served-window)); many gateways state none, and nothing in the request path can read it through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
-| Embed (`/v1/search`, ingest) | `EMBED_BASE_URL` (defaults to `GATEWAY_BASE_URL`) | `EMBED_MODEL` + `DENSE_DIM` + `EMBED_MODEL_REVISION` | `DENSE_DIM` is required and fail-closed: it must equal the served native dim (4096 for Qwen3-Embedding-8B). Collections are created at that width; a mismatch against an existing collection refuses with `DimMismatchError`. `EMBED_MODEL_REVISION` is the operator-declared immutable model/config revision (a gateway alias is mutable and a dimension is not an identity): blank/whitespace-only values fail pre-flight and refuse agent/ingest startup, and a revision change requires a deliberate `--reingest` migration. Auth: `embed-api-key` from the same Secret; the ingest Job reads it too. |
-| Rerank (optional, default off) | `RERANK_BASE_URL` (defaults to `GATEWAY_BASE_URL`, then `EMBED_BASE_URL`) | `RERANK_MODEL` | Served via a vLLM pooling server (`--runner pooling`, `/v1/score`; TEI `/v1/rerank` fallback). Use the platform gateway rerank leg and its model ID; do not configure a direct-backend consumer shortcut. Lifespan logs a loud warning (never a refusal) when the endpoint is unreachable at startup. Auth: `rerank-api-key` from the same Secret. Leg order: run `probe_gateway.py` below to decide — `score_first` whenever the score leg answers (even on a gateway exposing both legs), `rerank_first` only when the score leg is unavailable. |
-
-Set the namespace to the same value chosen in `airgap.env` and create it if the
-site has not already provisioned it. Do not source a local-development handoff in
-this operator shell. Environment exports override `airgap.env`.
+**1. Namespace.** It must exist before validate and deploy, which look for the Secrets in it. Use the name that `NAMESPACE`
+has in `airgap.env`:
 
 ```sh
 export NAMESPACE=mainframe-rag
 oc create namespace "$NAMESPACE" --dry-run=client -o yaml | oc apply -f -
 ```
 
-Create the key Secret **before** `sh scripts/tools/run-task.sh airgap:deploy`
-(one shared data key as selected above, used by agent and ingest); set `GATEWAY_API_KEY_SECRET=gateway-api-keys`, `GATEWAY_API_KEY_SECRET_KEY=api-key` and `GATEWAY_CA_CONFIGMAP=gateway-ca` in `airgap.env`, otherwise the release references no key and mounts no CA:
+**2. Storage.** `STORAGE_CLASS` must be block storage that one node mounts at a time (RWO): NFS is refused for Qdrant's data
+and snapshots. For the shipped layout of the collection (6 shards, 3 copies) set `QDRANT_PEER_URLS` to the direct addresses of
+the three Qdrant pods, in the form the example shows ([why](deploy.md#collection-policy)). Have a claim ready for the
+documents too, `CORPUS_PVC`. `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` are for
+[rehearsals](release-verification.md#deploy-candidate), not for a site.
+
+**3. Model endpoints.** The platform team supplies the addresses, names and keys. Where an address is empty,
+`GATEWAY_BASE_URL` is used.
+
+| For | Address | Model | Know this |
+|---|---|---|---|
+| Answers and chat | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Without a model only search works. Set `LLM_MAX_MODEL_LEN` to the window that the platform serves ([how it is checked](deploy.md#served-window)). |
+| Embeddings | `EMBED_BASE_URL` | `EMBED_MODEL`, `DENSE_DIM`, `EMBED_MODEL_REVISION` | `DENSE_DIM` is the served width (4096 for Qwen3-Embedding-8B). `EMBED_MODEL_REVISION` names the exact model behind the alias. Changing any of the three means a full rebuild of the index. |
+| Reranking, off by default | `RERANK_BASE_URL` | `RERANK_MODEL` | Use the gateway's rerank address, not the server behind it. [Test it first](#rerank-probe). |
+
+Create the key Secret and the ConfigMap of CA certificates. That file must hold every root certificate that the pods need,
+because it replaces the usual ones:
 
 ```bash
 # Files are mode 600, supplied through the platform credential process.
@@ -598,85 +426,51 @@ oc -n "$NAMESPACE" create configmap gateway-ca \
   --from-file=ca-bundle.crt=/secure/gateway/ca-bundle.crt
 ```
 
-Supply a complete CA bundle containing every required root: `SSL_CERT_FILE`
-replaces the client's default bundle. Mounting this ConfigMap makes agent and
-ingest trust the gateway; node registry trust and browser ingress trust remain
-separate. Test correct CA, wrong CA and hostname mismatch from actual pods.
+Then set `GATEWAY_API_KEY_SECRET=gateway-api-keys`, `GATEWAY_API_KEY_SECRET_KEY=api-key` and `GATEWAY_CA_CONFIGMAP=gateway-ca`
+in `airgap.env`; without them the release uses no key and no CA. To use a key for each endpoint, leave
+`GATEWAY_API_KEY_SECRET_KEY` out and give the Secret the entries `llm-api-key`, `embed-api-key` and `rerank-api-key`. After a
+change of a key, restart the agent: `oc -n "$NAMESPACE" rollout restart deployment/rag-agent`.
 
-`sh scripts/tools/run-task.sh airgap:validate` verifies the Secret exists (and, with `GATEWAY_API_KEY_SECRET` set, refuses a missing namespace; `airgap:deploy` first reads the Secrets and ConfigMaps it checks in the namespace, so with the defaults, Open WebUI on and bundled tracing, it refuses a missing namespace before its own create step: create the namespace first, as above) and refuses plaintext `*_API_KEY` values in `airgap.env`. Rotate by updating the Secret, then rollout-restart the agent (or re-run the ingest Job).
-
-With tracing on (the default, §4.4.1), also create the Secret `openobserve-credentials` with the keys `root-user-email`, `root-user-password`, `otlp-headers` and `metrics-auth`, in the formats given in [deploy.md](deploy.md#trace-backend): validate and deploy refuse without it (`E_OPENOBSERVE_CREDENTIALS`) and refuse a weak `root-user-password` (`E_OPENOBSERVE_WEAK_PASSWORD`).
-
-#### Pre-Flight Validation (`sh scripts/tools/run-task.sh airgap:validate`)
-
-Before modifying any cluster state, run the pre-flight validation check to verify tools, required variables, storage class compliance (refusing NFS for the data and snapshot classes), strict operator booleans, and required keys. A denied (Forbidden) cluster read is reported as unverified, never as absent or as a non-OpenShift cluster. It prints OpenShift SCC guidance but does not verify SCC permissions:
-
-```bash
-sh scripts/tools/run-task.sh airgap:validate
-```
-
-To execute the validation and rendering path without cluster credentials on fixed stand-in values (they override `airgap.env` for the registry, namespace, storage class, embedding and Open WebUI keys; check your own values with `AIRGAP_DRYRUN=1 sh scripts/tools/run-task.sh airgap:validate`):
-```bash
-sh scripts/tools/run-task.sh airgap:dryrun
-```
-
-Before loading, the registry administrator must configure authenticated TLS,
-install its CA for the loader and cluster nodes, and prove an uncached node pull.
-Create every repository `airgap:load` pushes, the fixed paths under
-`INTERNAL_REGISTRY` in [image roles](deploy.md#quay-image-roles), and give the
-push identity Write on them: no script creates a repository.
-Authenticate the loader into a protected `REGISTRY_AUTH_FILE` using the approved
-registry credentials and its installed CA. For example, set the real registry
-authority (without a repository suffix) and let Skopeo prompt:
+**4. Registry.** Its administrator creates every repository that load pushes to ([the list](deploy.md#quay-image-roles)) and
+lets your account write to them: no script creates one. This host and the cluster's nodes must trust its certificate. Log in,
+then make the namespace's pull Secret from the same file:
 
 ```sh
 umask 077
 export REGISTRY_AUTH_FILE=/secure/registry-auth.json
 skopeo login --authfile "$REGISTRY_AUTH_FILE" registry.example.test:5000
-```
-
-Then create the namespace pull Secret without putting passwords in argv:
-
-```sh
 oc -n "$NAMESPACE" create secret generic internal-registry-pull-secret \
   --type=kubernetes.io/dockerconfigjson \
   --from-file=.dockerconfigjson="$REGISTRY_AUTH_FILE"
 ```
 
-Set `PULL_SECRET=internal-registry-pull-secret` and `INSECURE_REGISTRY=false` in `airgap.env`; validate and deploy then require the Secret's `.dockerconfigjson` key, so run `sh scripts/tools/run-task.sh airgap:validate` again after creating it. Provision the operator-supplied corpus PVC
-before deployment. Use production storage and sizing;
-`QDRANT_EXTRA_VALUES`, `INGEST_EXTRA_PATCH` and the tiny rehearsal claims are local
-rehearsal overrides. [The release guide](release-verification.md#deploy-candidate) owns those values.
+Set `PULL_SECRET=internal-registry-pull-secret` and `INSECURE_REGISTRY=false` in `airgap.env`.
+
+**5. Tracing and Open WebUI are on by default.** Give each its Secret, or switch it off:
+
+| Feature | Create | Or set |
+|---|---|---|
+| Tracing | Secret `openobserve-credentials` ([its keys](deploy.md#trace-backend)) | `OTEL_EXPORTER_OTLP_ENDPOINT=off` |
+| Open WebUI | its Secret and `OPENWEBUI_*` settings ([steps](deploy.md#docs-front-end)) | `OPENWEBUI_ENABLED=false` |
+
+**6. Validate.** Do this again after every change of `airgap.env`:
+
+```bash
+sh scripts/tools/run-task.sh airgap:validate
+```
+
+It checks tools, settings, storage classes and Secrets, and changes nothing. What it was not allowed to read it calls
+unverified. Whether OpenShift admits the pods shows only at the deploy. To check your settings without a cluster, put
+`AIRGAP_DRYRUN=1` in front. This one runs the whole path on fixed example values, also without a cluster:
+
+```bash
+sh scripts/tools/run-task.sh airgap:dryrun
+```
 
 ### 4.4 Load Images & Deploy Stack
 
-Operators can either run the complete automated pipeline in one command or execute each stage individually:
-
-#### Option A: Unified Pipeline Orchestrator (Recommended)
-
-```bash
-# Execute validate -> load -> deploy -> gateway probe -> (optional ingest) -> smoke in sequence:
-sh scripts/tools/run-task.sh airgap:pipeline
-
-# Or with ingest:
-CORPUS_PVC=my-corpus-pvc sh scripts/tools/run-task.sh airgap:pipeline
-```
-
-On a first install give it `CORPUS_PVC`: until the first publish `/v1/search` answers
-`503 representation_unavailable`, so in a run without ingest the smoke stage does not search.
-It reports `Status: INFRASTRUCTURE READY (Corpus not yet ingested)`, which is no acceptance.
-The pipeline probes configured legs before ingest, but its built-in probe does
-not request the stricter streaming check. For first production acceptance use
-the modular sequence below so `--require-reasoning --stream` passes before ingest.
-Later repeat the full pipeline with identical configuration. Require a nonempty
-search, explicit cited answer, contextual follow-up and every streaming interface,
-verified Route certificates and
-persisted traces before declaring the installation operational. Preserve the
-site's SCC, identity, storage, registry and network acceptance evidence
-([site OpenShift acceptance](#site-openshift-acceptance)); a local Kind pass does
-not replace it.
-
-#### Option B: Step-by-Step Modular Execution
+This step installs the release. The first time, go stage by stage: that proves the gateway, streaming included, before hours
+of ingest.
 
 ```bash
 # 1. Verify internal member checksums and push images to internal registry
@@ -709,233 +503,142 @@ sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<corpus pvc>
 sh scripts/tools/run-task.sh airgap:smoke
 ```
 
-#### OpenShift Security Context Constraints (SCC) Note
+The probe of step 3 runs where the agent runs; the bastion itself may not reach the gateway. It exits non-zero when a needed
+endpoint fails, and says why: a 401 names the missing key. When it prints `recommendation: RERANK_ENDPOINT_ORDER=...`, set
+that and deploy again. A missing `/tokenize` is no failure: the agent then estimates the number of tokens.
 
-The production and CI OpenShift values explicitly remove the chart's fixed UID,
-GID and fsGroup defaults. `restricted-v2` assigns the namespace identity and
-volume group. OpenObserve also leaves IDs to admission. Application images make
-only their cache and work directories group-0 writable.
+Later, one command does all stages, with the ingest when `CORPUS_PVC` is set:
 
-Require actual `restricted-v2` admission and successful data, snapshot,
-ingest-work and trace volume writes under
-[site OpenShift acceptance](#site-openshift-acceptance).
-An admission or storage failure blocks promotion and requires a fix in the
-owning production configuration followed by a new bundle and verification.
-Do not grant `anyuid`, substitute another project's IDs, or hide security
-changes in `QDRANT_EXTRA_VALUES`.
+```bash
+# Execute validate -> load -> deploy -> gateway probe -> (optional ingest) -> smoke in sequence:
+sh scripts/tools/run-task.sh airgap:pipeline
 
-#### Qdrant Inter-Node Gossip (p2p TLS) Note
-In `charts/qdrant-openshift.values.yaml`, `config.cluster.p2p.enable_tls: false` is set because cluster gossip is plaintext on the CNI; we do not mount `./tls/cert.pem` (avoiding crashloops on startup).
+# Or with ingest:
+CORPUS_PVC=my-corpus-pvc sh scripts/tools/run-task.sh airgap:pipeline
+```
 
-Verify pod statuses and readiness:
+Its gateway probe does not test streaming. Without a published corpus `/v1/search` answers `503 representation_unavailable`,
+and smoke reports `INFRASTRUCTURE READY (Corpus not yet ingested)`: that is no acceptance.
+
+**Check the rollout:**
+
 ```bash
 oc -n "$NAMESPACE" get pods -w
 oc -n "$NAMESPACE" get pvc
 ```
 
-Acceptance Criteria:
-- 3 Qdrant StatefulSet pods Running (`qdrant-0`, `qdrant-1`, `qdrant-2`).
-- 3 Agent pods Running (`rag-agent-...`).
-- All PVCs `Bound` with block storage class. When the bastion runs in this
-  namespace ([dev kit runbook](runbooks/devkit-windows.md)), the list also holds its
-  `mfr-bastion-work` claim.
-- Before the first ingest the checks are these, the gateway probe and `/healthz`
-  (`200`, `"representation": "empty"`). `airgap:smoke` does not search until the
-  first publish (it says `SKIP: nothing ingested yet`) and belongs after `airgap:ingest`.
-- Security Context: running unprivileged under `restricted-v2` SCC.
+- Three Qdrant pods (`qdrant-0` to `qdrant-2`) and three `rag-agent` pods run.
+- Every claim is `Bound` on block storage. The bastion's own claim `mfr-bastion-work` may be in the list.
+- Before the first ingest `/healthz` answers `200` with `"representation": "empty"`. Run smoke after the ingest: until then it
+  says `SKIP: nothing ingested yet`.
+
+**When OpenShift refuses a pod or a volume cannot be written, stop.** All pods run under `restricted-v2` with the IDs that
+OpenShift assigns; a refusal needs a fix in the release and a new bundle. Never grant `anyuid`, use another project's IDs, or
+put a security change into `QDRANT_EXTRA_VALUES`. Traffic between the Qdrant pods is not encrypted, on purpose: turning on
+`config.cluster.p2p.enable_tls` without a mounted certificate makes them crash at the start.
+
+The installation is accepted only after the [site checks](#site-openshift-acceptance); a passing Kind cluster does not replace
+them.
 
 ### 4.4.1 Tracing (active by default)
 
-Tracing is **on by default**: leaving `OTEL_EXPORTER_OTLP_ENDPOINT` unset
-selects the bundled OpenObserve OSS backend (ADR-0006; the only trace
-backend, Jaeger is retired), and `sh scripts/tools/run-task.sh airgap:deploy`
-renders and installs it (with its otelcol collector when `METRICS_ENABLED=true`) from `charts/rosetta`,
-wires the export into the agent and the ingest Job, and checks both images
-against the packed digests (registry read-back before the release, running pods
-after rollout). To disable tracing and skip both workloads, set
-`OTEL_EXPORTER_OTLP_ENDPOINT=off` (also `none`, `false`, or `0`) in
-`airgap.env`. A custom `http(s)` origin is passed through unchanged; anything
-else fails closed before a manifest is rendered. `JAEGER_ENABLED` and
-`JAEGER_QUERY_URL` no longer exist and are refused when set. `sh scripts/tools/run-task.sh airgap:validate` prints the
-resolved mode.
+Traces show where a slow or failed question lost its time. The agent and the ingest Job send them to the OpenObserve that the
+release installs. The platform's model servers are not included; calls to them carry `traceparent`, so that their own
+monitoring can join in.
 
-This traces **this repo's components only** (agent, retrieval, ingest); the
-platform team's model tier keeps its own monitoring. Outbound model calls
-carry W3C `traceparent` so their gateway can correlate its spans with ours
-when it is tracing-enabled — nothing from this repo configures or deploys
-their monitoring.
+| `airgap.env` | Effect |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT=off` | No tracing; OpenObserve and its collector are not installed |
+| `OTEL_EXPORTER_OTLP_ENDPOINT=https://...` | Traces go to that backend instead; smoke then needs `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` |
+| `OTEL_DEPLOYMENT_ENVIRONMENT=prod` | Marks every trace, so that two sites can share one backend. The release's commit is always there, as `service.version` |
+| `OTEL_SERVICE_NAME=...` | Renames the service, `rosetta-agent` by default |
 
-The sneakernet bundle always carries the OpenObserve and otelcol images (`images.txt` is a
-pack-wide contract — every pin with a recorded digest is mirrored on every
-pack; the optional Open WebUI pins are skipped while `sha256:PENDING`), so the
-default-on path works in a disconnected install. The endpoint may be given
-with or without the `/v1/traces` path — the agent accepts both.
-`sh scripts/tools/run-task.sh airgap:smoke` proves a `v1.search` span landed before reporting
-acceptance (before the first publish, and for a published generation whose search finds no hits, it reports tracing `SKIPPED (nothing ingested — no request traced yet)`, so trace arrival is not verified). With no manual env, smoke queries `http://openobserve:5080` and reads
-the credentials from the `openobserve-credentials` Secret at run time (never
-printed); `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` override.
-
-**Bundle size.** Jaeger v2.20.0 leaves the bundle and OpenObserve v1.2.0
-plus otelcol-contrib 0.160.0 enter it. By compressed layer sizes for
-linux/amd64 (read with `skopeo inspect --raw`; OpenObserve v1.2.0 from its pulled image's
-manifest): Jaeger -50.2 MB,
-OpenObserve +180.1 MB, otelcol +110.8 MB, net +240.7 MB. The
-bundle's `oci-archive` members keep those compressed registry blobs, so the
-bundle grows by about the same amount.
-
-Every exported span carries deploy identity as resource attributes:
-`service.version` is the packed `IMAGE_SHA` for the agent Deployment, and
-`deployment.environment` comes from the optional
-`OTEL_DEPLOYMENT_ENVIRONMENT` in `airgap.env` (e.g. `prod`; omitted when
-unset) — so traces from lab and prod sharing one backend stay
-unambiguous. The ingest Job sets `IMAGE_SHA` to its image tag, the same packed
-SHA, so its spans carry `service.version` too. The agent also honors the standard
-`OTEL_RESOURCE_ATTRIBUTES` mapping underneath these explicit keys, and joins
-an upstream W3C `traceparent` when the caller sends one.
-
-View traces and the dashboard "Model performance" the deploy loads
-([dashboard and retention](observability.md#model-performance-dashboard); port-forward only, since OpenObserve has no
-public Route, like Qdrant):
+Look at traces and at the dashboard [Model performance](observability.md#model-performance-dashboard) through a forwarded
+port, because OpenObserve has no Route. Then open `http://localhost:5080`:
 
 ```bash
 oc -n "$NAMESPACE" port-forward svc/openobserve 5080:5080
-# open http://localhost:5080, service "rosetta-agent" (rename via OTEL_SERVICE_NAME
-# in airgap.env — deploy.sh renders it, and strips the entry when unset so the
-# agent default stands)
 ```
-
-Backend posture (single-replica debug-grade, sample-all retention math,
-exemplar deferral) is recorded in `docs/adr/0002-otel-backend-posture.md`.
 
 ### 4.4.2 Upgrading from a release with the agent Route
 
-No Route reaches the agent (ADR-0018). The agent port 8080 stays ClusterIP-only,
-reachable to in-cluster tools of the release namespace and of
-`AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`; other namespaces are denied by the
-default-on `rag-agent-ingress` NetworkPolicy (set `AGENT_NETWORK_POLICY=false`
-to opt out; [rules](deploy.md#agent-networkpolicy)). Users reach the product
-through the Open WebUI Route.
+These steps are for a site whose running release still has the console Route `rag-agent`. No Route reaches the agent any more;
+people come in through Open WebUI, and [who else may reach port 8080](deploy.md#agent-networkpolicy) is a setting.
 
-A site that ran the OAuth console Route upgrades in four steps:
-
-1. Check for the Route first: `oc -n "$NAMESPACE" get route rag-agent`.
-2. Remove `AGENT_ROUTE` from `airgap.env`. It is a retired key: any
-   non-empty value, `true` or `false`, makes validate and deploy refuse
-   before any cluster call.
-3. Deploy. Before the release, deploy deletes the chart-owned Route
-   `rag-agent`; a Route of that name the release does not own is refused, as
-   is any other Route reaching the agent, Qdrant or feedback Services. The
-   ServiceAccount `rag-agent` goes with the disabled-object cleanup. After a
-   successful rollout deploy deletes the service-CA serving Secret
-   `rag-agent-tls` when the service CA issued it for `rag-agent` and the
-   Service no longer requests it; otherwise it stays with a notice, or deploy
-   fails naming the command.
-4. Deploy never deletes the cookie Secret `rag-agent-oauth-cookie`. On the
-   first upgrade the running release still mounts it: validate and deploy
-   pass, and after the rollout deploy prints the delete command. A rollback
-   to the previous bundle needs that Secret, so delete it only once the new
-   release is accepted:
-   `oc -n "$NAMESPACE" delete secret rag-agent-oauth-cookie`. Once no release
-   mounts it, the next validate or deploy refuses until it is deleted; a
-   Secret check that cannot be read refuses too.
-
-> **Connected-host follow-up before an air-gap cut:** a `requirements.lock.txt`
-> bump (e.g. the `jinja2` + `python-multipart` pins the console needs) requires
-> `sh scripts/tools/run-task.sh artifacts:wheelhouse artifacts:bm25` plus a connected image rebuild/push and a
-> fresh pack — air-gap images install only from that wheelhouse, at build time.
+1. See whether the Route is there: `oc -n "$NAMESPACE" get route rag-agent`.
+2. Remove `AGENT_ROUTE` from `airgap.env`: with any value, validate and deploy refuse.
+3. Deploy. It deletes the Route and what belonged to it, or names the command where it may not.
+4. Keep the Secret `rag-agent-oauth-cookie` until the new release is accepted, because going back needs it. Then delete it;
+   the next validate or deploy refuses while it is there: `oc -n "$NAMESPACE" delete secret rag-agent-oauth-cookie`.
 
 ### 4.4.3 Answer-feedback service (optional, default off, ADR-0005)
 
-With it on, the agent keeps every finalized answer, those of temporary chats excepted, as a quality record, and
-Open WebUI's rating Action rates answers through `/v1/feedback`. The records hold
-question and answer text, so they live only in the feedback service's own claim.
-Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
+With this service the team can see which answers people rated bad. It keeps every finished answer with its question, except
+those of temporary chats, on its own volume only ([rules and settings](deploy.md#feedback-service)).
 
-1. Create the token Secret once, in the release namespace. The value never goes
-   into `airgap.env`, values or git:
+1. Create the token Secret once. Its value never goes into `airgap.env` or git:
 
    ```sh
    oc -n "$NAMESPACE" create secret generic rag-feedback-token \
      --from-literal=service-token="$(openssl rand -hex 32)"
    ```
 
-2. Set `FEEDBACK_ENABLED=true` and `FEEDBACK_SECRET=rag-feedback-token` (and, if
-   wanted, `FEEDBACK_STORAGE_SIZE` and `FEEDBACK_RETENTION_DAYS`), then run
-   `airgap:validate` and `airgap:deploy`. Validation refuses a missing Secret
-   name or key, a malformed size or retention, and `AGENT_NETWORK_POLICY=false`
-   before anything changes. The deploy waits for `statefulset/rag-feedback`.
-   Open WebUI restarts with a [notice](deploy.md#feedback-notice) that text is saved and read.
-3. Check: `oc -n "$NAMESPACE" get statefulset,pvc,networkpolicy rag-feedback
-   rag-feedback-data rag-feedback-ingress`; the pod is Ready; rate an answer in
-   Open WebUI and confirm the next ordinary answer is recorded (rating it
-   succeeds). With `METRICS_ENABLED=true` the service's
-   `rag_feedback_purge_total{outcome="truncated"}` rises after the first purge
-   (about 30 s after the pod starts); `deferred` or `error` series that keep
-   growing mean expired text may still be on the volume. With the bundled OpenObserve
-   the dashboard "Model performance" has a panel for it, "Clean-up of saved questions and answers"
-   ([what it shows](observability.md#model-performance-dashboard)).
-4. Disabling (`FEEDBACK_ENABLED=false`) removes the workload but **keeps the
-   claim and its content, and nothing purges while it is off**. To retire the
-   feature for good, delete the claim yourself: `oc -n "$NAMESPACE" delete pvc
-   rag-feedback-data`. Any backup or snapshot of the claim also holds question
-   and answer text and must expire within the retention window.
-5. Rotating the token: replace the Secret value, then restart both sides:
+2. Set `FEEDBACK_ENABLED=true` and `FEEDBACK_SECRET=rag-feedback-token`, then validate and deploy. Open WebUI restarts and
+   [tells its users](deploy.md#feedback-notice) that text is kept.
+3. Check that all three are there and the pod is ready, then rate an answer in Open WebUI:
+
+   ```sh
+   oc -n "$NAMESPACE" get statefulset/rag-feedback pvc/rag-feedback-data networkpolicy/rag-feedback-ingress
+   ```
+
+   Expired text is purged every day. With `METRICS_ENABLED=true` the panel "Clean-up of saved questions and answers" of the
+   [dashboard](observability.md#model-performance-dashboard) shows how long ago that last worked.
+4. To turn it off, set `FEEDBACK_ENABLED=false` and deploy. The volume and its text stay, and nothing purges them any more. To
+   delete them for good: `oc -n "$NAMESPACE" delete pvc rag-feedback-data`. Backups and snapshots of the volume hold the text
+   too and must expire within the same time.
+5. To change the token, replace the Secret's value and restart both sides:
    `oc -n "$NAMESPACE" rollout restart statefulset/rag-feedback deployment/rag-agent`.
-   The bundled metrics collector needs no restart: it reads the new value within a few minutes.
 
 #### Exporting and importing feedback records (ADR-0005)
 
-An export holds question, answer and comment text. It is created inside the
-pod, so the content travels only over the `oc exec` stream into a file you
-create with `umask 077`, outside any git work tree. It escapes the 180-day
-purge, so **you delete it** when done (`shred -u FILE` or equivalent); the
-header records `exported_at` and `retention_days`. Never paste, attach or
-upload it.
+An export is one file of questions, answers and comments, for a backup or for the reports below. No purge reaches it: write it
+outside any git work tree, never paste, attach or upload it, and delete it when done (`shred -u FILE`).
 
-- **Export** (service running; read-only, takes no write lock):
+**Export**, while the service runs:
 
-  ```sh
-  (umask 077; oc -n "$NAMESPACE" exec rag-feedback-0 -- \
-    python -m rosetta.feedback.exchange export --db /data/feedback.sqlite3 --out - \
-    > feedback-export.jsonl)
-  ```
+```sh
+(umask 077; oc -n "$NAMESPACE" exec rag-feedback-0 -- \
+  python -m rosetta.feedback.exchange export --db /data/feedback.sqlite3 --out - \
+  > feedback-export.jsonl)
+```
 
-  It leaves out the records of [live and failed turns](deploy.md#feedback-live-and-failed) and says how many. For a
-  backup, or the team's own analysis, add `--with-live-and-failed`; such a file never goes to the coding agents' machine
-  and is deleted within those records' 90 days.
-  It reads and writes one record at a time, so its memory does not grow with the
-  store. It holds the answers recorded when it started, less any that the purge
-  removes meanwhile, with their ratings of that moment. A file without its last
-  line, the trailer, is incomplete (import refuses it with `no_trailer`): export again. While it lists the
-  answers, a purge that fires can add one `deferred` count; the retry ladder converges.
-- **Import into an empty store** (a new claim or a Postgres-move rehearsal): the
-  target must not be served. Copy the file into a pod that mounts the claim
-  with the service stopped, then run `... exchange import --in FILE --db
-  /data/feedback.sqlite3`. A non-empty target is refused.
-- **`--merge` into a populated store:** first stop the writer. Stopping it is
-  the control against a second writer on the live store. The import's
-  exclusive-lock probe (refusal `store_in_use`) is only a backstop: it sees a
-  connection held at that moment, not one started afterwards, and is unreliable
-  across hosts or NFS: `oc -n "$NAMESPACE"
-  scale statefulset/rag-feedback --replicas=0`, wait for the pod to end, run
-  the import from a one-off pod mounting `rag-feedback-data` with the
-  application image and the same restricted security context, delete that pod,
-  then `--replicas=1`. Conflicts refuse the import (exit 2); rerun with
-  `--keep-existing` only if keeping the target's rows is intended. Rows past the
-  retention window (`expired` in the counts) are removed by the first purge
-  after restart (about 30 s).
-- Stdout of import is counts only. Delete the file and any copy afterwards.
-- **Earlier chat messages** ([kept for a replay](deploy.md#feedback-replay)) are left out too, and the export says for how many
-  answers. For a backup add `--with-replay`; such a file never goes to the coding agents' machine.
+| Add | To include | Then |
+|---|---|---|
+| `--with-live-and-failed` | [live and failed turns](deploy.md#feedback-live-and-failed) | delete the file within 90 days |
+| `--with-replay` | [earlier messages of a chat](deploy.md#feedback-replay) | |
+
+A file with either never goes to the coding agents' machine. Without them the export says how many it left out. If the last
+line is missing, the file is incomplete and import refuses it (`no_trailer`): export again.
+
+**Import.** Stop the service first, because the import does not reliably notice another writer:
+
+1. `oc -n "$NAMESPACE" scale statefulset/rag-feedback --replicas=0`, and wait until its pod is gone.
+2. Start a pod of your own with the agent's image and the same security settings that mounts `rag-feedback-data` at `/data`,
+   and copy the file into it.
+3. In that pod run `python -m rosetta.feedback.exchange import --in FILE --db /data/feedback.sqlite3`. It refuses a store that
+   already holds records unless you add `--merge`. Then a conflict refuses the import with exit 2; `--keep-existing` keeps the
+   store's own version.
+4. Delete the pod and every copy of the file, and scale back with `--replicas=1`. The first purge, about 30 seconds later,
+   removes what is past its time.
 
 <a id="replay-rated-answers"></a>
 #### Asking badly rated questions again (ADR-0005)
 
 After a change of model, settings, release or index, this shows whether the answers that people rated bad are different now.
-It needs `exec` on the namespace and at least two model answers for each case, more with a research level, candidate selection or
-an answer that is asked again for its length. They are paid with the agent's own model key. Each case is asked with the excerpts of then, which tests
-the model and its instructions alone, and with its own search. To have the chat and the excerpts of then, set
-[`FEEDBACK_REPLAY_ENABLED=true`](deploy.md#feedback-replay) before people rate.
+It asks each question twice: with the excerpts of then, which tests only the model and its instructions, and with a new
+search. It stores nothing and reads no z/OS, Splunk or GitLab. It needs `exec` on the namespace and at least two model answers
+for each case. To have the chat and the excerpts of then, set [`FEEDBACK_REPLAY_ENABLED=true`](deploy.md#feedback-replay)
+before people rate.
 
 1. The report, without any text, for the newest 20 answers rated bad:
 
@@ -943,236 +646,154 @@ the model and its instructions alone, and with its own search. To have the chat 
    sh scripts/airgap/replay_rated.sh
    ```
 
-   `LIMIT=50` takes more, `CASE=<answer reference>` takes one, whatever its rating. In the table, `as then` counts the sources that were supplied
-   then too, and `right document` says where the document that the rating's comment names stands now. A note says when something could
-   not be compared, for example after an index rebuild.
-2. The old and new answers side by side, for one person to judge, on the terminal or in a new private file:
+   `LIMIT=50` takes more; `CASE=<answer reference>` takes one, whatever its rating. `as then` counts the sources that were
+   also supplied then; `right document` says where the document named in the comment stands now.
+2. The old and new answers side by side, on the terminal or in a new private file, which you delete after reading:
 
    ```sh
    ANSWERS=screen CASE=<answer reference> sh scripts/airgap/replay_rated.sh
    ANSWERS="$HOME/replay.txt" sh scripts/airgap/replay_rated.sh
    ```
 
-   The file holds questions and answers: read it, then delete it (`shred -u FILE`). Never paste, attach or upload it.
-3. Judge by reading. A model does not judge, and a case does not become an evaluation question by itself.
-
-Nothing is stored by this, and z/OS, Splunk and GitLab are not read.
+3. Judge by reading. No model judges, and no case becomes an evaluation question by itself.
 
 <a id="compare-configurations"></a>
 #### Comparing two configurations on live questions
 
-The configuration is whatever `airgap.env` held at the deploy, the same for every user. With
-the feedback service on, each answer's record names the configuration that produced it.
+With the feedback service on, each answer's record names the configuration that produced it, so two configurations can be
+compared on real use. To compare two models, put both into one [models file](deploy.md#models-file) and let users choose: that
+needs no second deployment.
 
-Two models are two configurations, each with its own digest. Put both in one
-[models file](deploy.md#models-file) and users choose between them; the report then also lists
-`model_id`, and no second deployment is needed.
-
-1. Deploy configuration A. Read its digest and the keys it stands for from the start-up line,
-   and note them beside a copy of that `airgap.env` (a text key is named without its value; once
-   the pod's log has rotated, find the line in the platform's log store):
+1. Deploy configuration A. Note its digest beside a copy of that `airgap.env`, from the line the agent writes when it starts:
 
    ```sh
    oc -n "$NAMESPACE" logs deployment/rag-agent | grep settings_away_from_default
    ```
 
-2. Let people work until the group is large enough: the report marks one below 30 answers, or
-   30 ratings, `low_n`.
-3. Change the keys in `airgap.env`, run `airgap:validate` and `airgap:deploy`, and note the new
-   digest. The digest must differ; if it does not, no key that shapes an answer changed. An
-   address is not in it: another endpoint under the same model name keeps the digest.
-4. When B has collected as long, [export](#exporting-and-importing-feedback-records-adr-0005), make the
-   report outside any git work tree, and read **By settings digest**:
+2. Let people work until the group is large enough: the report marks fewer than 30 answers or ratings `low_n`.
+3. Change the settings, validate, deploy, and note the new digest. If it did not change, no setting that shapes an answer did.
+   Another address under the same model name does not change it.
+4. When B has run as long, [export](#exporting-and-importing-feedback-records-adr-0005) and make the report outside any git
+   work tree. Read **By settings digest**:
 
    ```sh
    (umask 077; oc -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- \
      python3 -m rosetta.feedback.report --in - < feedback-export.jsonl > feedback-report.md)
    ```
 
-   It runs in the agent pod because the report needs the application's Python packages, which a bastion
-   does not have, and the small feedback pod is serving. It reads the export from its input, not the live store, and writes nothing in the pod. The task
-   `feedback:report` does the same on a machine with the development environment (`.venv`).
+   On a machine with the development environment `feedback:report` does the same.
 
-Change one thing at a time: a group that differs in two keys, a release or a corpus build
-cannot say which one mattered (the report lists the releases and corpus builds in each group).
-Alternate when you can, A, B, A, B over comparable days, because groups from different weeks
-differ in their questions too; answers under one digest from separate deploys add up in one
-group. Records follow `FEEDBACK_RETENTION_DAYS`, so export before A expires. Turns that read
-z/OS, Splunk or GitLab, turns of temporary chats and turns that failed are never in the comparison, kept or not. The report is
-monitoring, not a pass rate: use it to choose what to measure with the
-[evaluation](eval.md), which asks both configurations the same questions.
+Change one thing at a time: a group that differs in two settings, a release or an index cannot say which one mattered.
+Alternate A, B, A, B over comparable days when you can, since the questions differ from week to week. Export before A's
+records expire. The report only helps to choose what to measure: the [evaluation](eval.md) asks both configurations the same
+questions.
 
 ### 4.4.4 Read-only z/OS dataset reads (optional, default off, ADR-0012)
 
-`ZOS_READ_ENABLED=true` deploys the read-only FTP bridge `rag-mcp-ftp`, which
-runs on the agent image (no new image or pin), and points the agent's Docs-path
-reads at it. Before turning it on, the site needs written approvals, an
-`EgressIP` that cluster-admin scopes to `app: rag-mcp-ftp`, a RACF terminal
-binding and firewall rules. Then create the Secret `zos-read` (keys
-`ftp-user` and `ftp-password`) and the bearer Secret `zos-bridge` (key
-`bridge-token`, `ZOS_BRIDGE_TOKEN_SECRET`) and set the `ZOS_*` keys of
-`airgap.env.example`, starting with `ZOS_READ_DRY_RUN=true`. Validate and deploy also need the Secret
-`rag-group-statement` (key `statement-key`), with which Open WebUI signs the user's groups for the agent;
-its name is fixed and it has no key in `airgap.env`. [Who may use a live tool](deploy.md#tool-groups) has the
-command and the groups to create first. Another Secret
-(`ZOS_READ_AUDIT_SECRET`, key `audit-key`: printable ASCII only, e.g.
-`openssl rand -hex 32 | oc -n "$NAMESPACE" create secret generic zos-audit --from-file=audit-key=/dev/stdin`) holds the docs
-Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. Another Secret
-(`ZOS_READ_PIPE_SECRET`, key `pipe-secret`, at least 32 characters of `A-Z a-z 0-9 _ -` with no
-newline, e.g. `openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`)
-holds the docs Pipe's secret, which validate and deploy require whenever reads are on: the agent
-makes the ordinary Docs read only for requests that carry it (a read made in tool-directed
-research is admitted by that mode's own secret, §4.4.5). Validate and deploy
-refuse without `ZOS_TOOL_GROUPS`, the groups whose members may use the reads, and while an Open WebUI admin role is
-missing from it ([who may use a live tool](deploy.md#tool-groups)). They also refuse with
-`AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
-not pinned; with Open WebUI off they accept only a dry run, and with it on
-they need a release whose docs Pipe carries the audit tag. The procedure, the probes, the refusals and the rollback
-(`ZOS_READ_ENABLED=false`) are in [deploy: z/OS reads](deploy.md#zos-read-deploy).
+`ZOS_READ_ENABLED=true` lets the Docs chat read z/OS data sets through a read-only bridge, `rag-mcp-ftp`. It takes preparation
+outside Rosetta: written approval, a fixed outgoing address (`EgressIP`) from the cluster's administrators, a rule in the z/OS
+security product that ties the z/OS user to that address, and firewall rules. [The procedure](deploy.md#zos-read-deploy) has
+the Secrets, the test before it goes live, the refusals and the way back. Start with `ZOS_READ_DRY_RUN=true`. Only members of
+the groups in `ZOS_TOOL_GROUPS` get answers from it ([how](deploy.md#tool-groups)).
 
 ### 4.4.5 Tool-directed research (optional, default off, ADR-0017)
 
-Operator keys add one Docs-chat entry whose answers may read from the listed
-tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
-the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
-comma-separated; the catalogue is `dataset_read`, `member_list`, `dataset_list` and `dataset_lines`, which need
-`ZOS_READ_ENABLED=true` (§4.4.4) and inherit its approvals and refusals,
-`splunk_search`, `read_file` and `read_job_log`, which need their gateway
-([deploy: tool-directed research](deploy.md#owui-tool-research)), and
-`manuals_search`, which needs nothing of the z/OS read: a site can offer it
-with z/OS reads off, no bridge and no z/OS service user. The mode has a secret
-of its own: `TOOL_RESEARCH_PIPE_SECRET` names an operator-created Secret (data
-key `pipe-secret`), required with any tool listed; with z/OS reads off,
-`TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. That secret
-admits the turn and a z/OS read made in it: revoking the z/OS Pipe secret does
-not stop a tool-research read; `ZOS_READ_ENABLED=false`, or all of them off
-`TOOL_RESEARCH_TOOLS`, does. Validate and
-deploy refuse a tool without the mode, a name outside the catalogue, a tool
-without the entry's Secret or without an audit-tag key, one of these three without
-z/OS reads or without its name in `ZOS_READ_ENABLED_TOOLS`, and a selection the agent would not start with. With the mode off,
-nothing changes. The Secrets' creation and rotation, the entry's listing rule,
-the checks after switching on, the model grant and the switch-off are in
-[deploy: tool-directed research](deploy.md#owui-tool-research).
+`TOOL_RESEARCH_ENABLED=true` lets the model look into the sources named in `TOOL_RESEARCH_TOOLS` while it answers, within
+fixed limits, and shows each call to the user. `manuals_search` alone needs no z/OS, Splunk or GitLab. [The
+steps](deploy.md#owui-tool-research) have the tools, what each needs, the Secrets, the checks and the switch-off.
 
-### 4.5 Corpus Ingestion
-
-#### Gateway readiness probe
-
-After `sh scripts/tools/run-task.sh airgap:deploy` and before ingesting, prove the platform
-gateway answers every configured leg from inside the cluster (same network
-as the agent — the bastion itself may not reach it). `sh scripts/tools/run-task.sh airgap:pipeline`
-runs this probe automatically after deployment; the following command is for
-modular deployment and diagnosis:
-
-```bash
-# Embed + reasoning + rerank reachability, dim match, auth diagnosis:
-kubectl -n "$NAMESPACE" exec deploy/rag-agent -- \
-  python3 /app/scripts/probe_gateway.py --require-reasoning --stream
-# Requires a successful finish and [DONE]; stream errors fail the probe.
-```
-
-The probe exits nonzero when a required leg fails (a 401 names the missing
-`*_API_KEY`; a dim mismatch fails — ingest would refuse it too) and prints
-the recommended `RERANK_ENDPOINT_ORDER` (`score_first` whenever the score leg
-answers — a gateway exposing both legs still gets `score_first`;
-`rerank_first` only when the score leg is unavailable). Set the
-recommendation in `airgap.env` and re-run `sh scripts/tools/run-task.sh airgap:deploy` before
-ingesting. A missing `/tokenize` is informational only — the agent pins
-its in-process estimator (expected behind LiteLLM).
+### 4.4.6 Testing a reranker before you turn it on (optional)
 
 <a id="rerank-probe"></a>
-**Rerank probe.** It tells whether the reranker's scores are those of the model's own public card, and what to change if
-not. Set `RERANK_BASE_URL` and `RERANK_MODEL`, deploy, and run it before `RERANK_ENABLED=true`:
+This probe shows whether the reranker's scores are those of the model's own public card, and what to change if not. Set
+`RERANK_BASE_URL` and `RERANK_MODEL`, deploy, and run it before you set `RERANK_ENABLED=true`:
 
 ```bash
 kubectl -n "$NAMESPACE" exec deploy/rag-agent -- \
   python3 /app/scripts/probe_gateway.py --probe-rerank
 ```
 
-It sends the example of the card (one question, two passages) with the configured `RERANK_PROMPT`, without a prompt and with
-the card's, then one or two passages of the longest length the product sends. It prints one JSON row of numbers and one
-verdict, and exits 0 only on `PASS`. Cards: Qwen3-Reranker 0.6B, 4B and 8B, zerank-2, bge-reranker-v2-m3; when `RERANK_MODEL` is
-another name, add `--rerank-card` (`qwen3-reranker-8b`, for example).
+It sends the card's example and one or two passages of the longest length that the product sends. It prints one row of numbers
+and one verdict, and exits 0 only on `PASS`. It knows Qwen3-Reranker 0.6B, 4B and 8B, zerank-2 and bge-reranker-v2-m3; when
+`RERANK_MODEL` has another name, add `--rerank-card qwen3-reranker-8b`, for example.
 
 | Verdict | What to do |
 |---|---|
-| `PASS` | nothing; the scores fit the card as the product is configured |
-| `FAIL prompt` | set `RERANK_PROMPT` to the value it names. `none` means that the server adds the prompt itself or that the model has none |
-| `FAIL other-scores` | no form of the prompt fits: ask the platform team which model is served and how it was started. Qwen3-Reranker's original weights need vLLM's `--hf_overrides`, which vLLM documents and the model cards do not |
-| `FAIL long-passage` | the server's window is too small for a passage, or it cuts passages without saying so: ask for a larger window and no truncation, or lower `rerank.passage_chars` ([limits file](deploy.md#limits-file)) |
-| `FAIL no-scores` | the endpoint gave no usable scores: the row holds the HTTP statuses or the error type |
-| `FAIL unknown-model`, `FAIL not-configured` | add `--rerank-card`; set the two keys |
+| `PASS` | Nothing |
+| `FAIL prompt` | Set `RERANK_PROMPT` to the value it names; `none` means that the server adds the prompt itself, or that the model has none |
+| `FAIL other-scores` | No form of the prompt fits: ask the platform team which model is served and how it was started. Qwen3-Reranker's original weights need vLLM's `--hf_overrides` |
+| `FAIL long-passage` | The server's window is too small, or it cuts passages without saying so: ask for a larger window and no cutting, or lower `rerank.passage_chars` ([limits file](deploy.md#limits-file)) |
+| `FAIL no-scores` | The endpoint gave no usable scores; the row has the HTTP status or the error type |
+| `FAIL unknown-model`, `FAIL not-configured` | Add `--rerank-card`; set the two keys |
 
-Scores may differ from the card by 2 before the 0 to 1 form (number formats differ by up to 0.3, a wrong prompt by about 10),
-so a strongly quantized model can fail although its prompt is right: the row's `off_by` shows by how much. A pass says that
-the model gets its input in the right form. It says nothing about the quality on the site's own questions.
+**What it cannot see.** A pass says that the model gets its input in the right form, not that it ranks your questions well.
+The probe's question is short, so a window that is a little too small can pass and still fail on a long question: ask the
+platform team for the window. A strongly quantized model can fail although its prompt is right; `off_by` in the row says by
+how much (a wrong prompt moves a score by about 10).
 
-What the probe cannot see: a server that cuts silently and whose window is only a little too small (less than about a tenth) for
-the probe's long passage; and a long question, which takes room of its own: the probe's question is short, so a window that passes can
-still be too small for a long question with a long passage. Ask the platform team for the window and for how the server treats
-longer input.
+### 4.5 Corpus Ingestion
 
-To fill the corpus claim from the bastion, go through a pod of your own that mounts it
-writable (the ingest Job mounts it read-only). The agent
-and ingest images have no `tar`, so `oc cp` into a pod running either fails; stream
-the archive into the pod's Python instead (`/corpus` being the pod's mount of the claim):
+This step reads the documents into a new index and, when all is well, puts that index into service. The gateway probe of [the
+deploy](#44-load-images--deploy-stack) must have passed.
+
+**1. Fill the corpus volume.** The ingest Job mounts it read-only, so copy through a pod of your own that mounts it writable,
+here at `/corpus`. `oc cp` needs `tar` in the pod, which the agent and ingest images do not have; this uses their Python
+instead. [Which documents, and how to prepare them](#adding-documents).
 
 ```sh
 tar -C /work/corpus -cf - . | oc -n "$NAMESPACE" exec -i <pod> -- python3 -c \
   'import sys,tarfile; tarfile.open(fileobj=sys.stdin.buffer,mode="r|").extractall("/corpus",filter="data")'
 ```
 
-Once the manual PDF corpus PVC is provisioned and populated:
+**2. Start the ingest** in a session that survives a disconnect, because a large corpus takes hours:
 
 ```bash
-# Launch one-shot ingest Job against corpus PVC. The launcher waits as long as the Job
-# itself may run (deadline 86400 s). Run it in a session that survives a disconnect.
-# An INGEST_TIMEOUT line in airgap.env (earlier examples shipped 3600) ends the wait
-# sooner, with exit 124 while the Job runs on: take the line out.
 sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 ```
 
-Files of a type that ingest does not read (`.docx`, `.markdown`, `.html`) are left out
-without an error. This line counts them, by type, with a few names
-([what it shows](ingest.md#files-left-out)); no line means that none was left out:
+The command waits as long as the Job itself may run, 24 hours. If `airgap.env` has an `INGEST_TIMEOUT` line, take it out: it
+only ends the waiting sooner.
+
+**3. Watch it:**
+
+```bash
+oc -n "$NAMESPACE" logs -f job/ingest
+```
+
+| Line in the log | What it means |
+|---|---|
+| `files_left_out` | How many files have a type that ingest does not read (`.docx`, `.markdown`, `.html`), with a few names ([list](ingest.md#files-left-out)). No such line: none was left out |
+| `embed_wait` | [The embedding endpoint is busy](#ingest-endpoint-busy); the Job goes on by itself |
+| `index_build` with `waiting` | All documents are in and Qdrant builds its search structures, once a minute for up to two hours. The Job does not hang ([why it waits](deploy.md#deferred-optimizers)) |
+
+Then run `sh scripts/tools/run-task.sh airgap:smoke`. After the run this line shows again what was left out:
+
 ```bash
 oc -n "$NAMESPACE" logs job/ingest | grep files_left_out
 ```
 
 <a id="ingest-still-running"></a>
-**The launcher stopped, the Job did not.** `stopped waiting: job/ingest ... has not
-finished` means that only the launcher gave up; the Job works on. Follow it below and
-do not start another. A second `airgap:ingest` (or `airgap:pipeline` with
-`CORPUS_PVC`) is refused while the Job runs and says when it started, its last log
-line and how to watch it; once `oc -n "$NAMESPACE" get job ingest` shows it Complete
-or Failed, the next run replaces it as usual. To stop a running Job on purpose and
-start a new one, run the command the refusal prints
-(`sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`): the uid is that
-one Job's, so the same command from the shell history never stops a later one.
-
-Monitor ingest progress:
-```bash
-oc -n "$NAMESPACE" logs -f job/ingest
-```
+**The command stopped, the Job did not.** `stopped waiting: job/ingest` (exit 124) means that only the command gave up. Watch
+the Job as above and start no other: a second ingest is refused until `oc -n "$NAMESPACE" get job ingest` shows it Complete or
+Failed. To stop it on purpose and start again, run the command that the refusal prints,
+`sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. The uid belongs to that one Job, so the same command never
+stops a later one.
 
 <a id="ingest-endpoint-busy"></a>
-**The embedding endpoint is busy.** `"action":"embed_wait"` in the log means that the endpoint
-answered 429 (too many requests) and a worker is waiting `seconds` before it asks again. Leave
-the Job running: it goes on by itself. At the end `"action":"embed_waits"` sums the waits
-(`worker_seconds`, over all workers); compare it with `total_seconds` of the `stages` line, times
-`INGEST_WORKERS`, to see whether the endpoint was the brake. If it was, set a lower
-`EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` for the next run, or ask the platform team for a
-higher limit on the embedding key. After 5 minutes without an answer a request gives up: its
-document fails, `gave_up` counts it, and the run ends unpublished. Run the same ingest again
-when the endpoint answers: it embeds only the documents that are missing
-(a first ingest, with nothing published yet, needs `INGEST_REINGEST=true` for that).
-An endpoint that takes far fewer requests at once than the ingest sends still fails documents, only
-slowly: when `"action":"embed_request"` lines with `"status":429` appear, do not wait for the end, but
-delete the Job, set a lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` and run the same ingest again.
-With `INGEST_DENSE_REUSE=reuse` the sample check at the start gives up after 5 minutes too, and a new build
-then embeds every passage again: look at the first `"action":"dense_reuse"` line (`"result":"fresh"`)
-before you leave a long rebuild alone. A build that was interrupted stops there instead and keeps what it
-has finished (proposed 2026-12-24): run the same ingest again when the endpoint answers.
+**The embedding endpoint is busy.** `"action":"embed_wait"` means that it answered 429 (too many requests) and the Job waits
+`seconds` before it asks again. Leave it running. A request that gets no other answer for 5 minutes gives up: its document
+fails and the run ends without publishing. Run the same ingest again when the endpoint answers: it embeds only what is
+missing. The very first ingest, with nothing published yet, needs `INGEST_REINGEST=true` for that.
+
+- **Lines `"action":"embed_request"` with `"status":429`** say that documents are failing: the ingest sends far more requests
+  at once than the endpoint takes. Do not wait for the end. Delete the Job, lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS`,
+  and run the same ingest again.
+- **Was the endpoint the brake?** At the end compare `worker_seconds` of the `"action":"embed_waits"` line with
+  `total_seconds` of the `stages` line times `INGEST_WORKERS`. If waiting is a large part, lower one of the two keys or ask
+  the platform team for a higher limit.
+- **With `INGEST_DENSE_REUSE=reuse`** look at the first `"action":"dense_reuse"` line before you leave a long rebuild alone:
+  `"result":"fresh"` means that every passage is embedded again, for example because the endpoint was busy during the check. A
+  build that was interrupted stops there instead and keeps what it has (proposed).
 
 <a id="adding-documents"></a>
 #### 4.5.1 Adding documents to the corpus
@@ -1452,163 +1073,90 @@ Move out every file that is not a document, and each Markdown source that lies b
 
 ### 4.6 Verification & Smoke Testing
 
+These commands only read. They show that the deployed release is the one that answers, and that it finds something:
+
 ```bash
-# After a deploy of a signed release, with a corpus ingested: one read-only
-# command for the image digests, the agent's rollout, the served code, the pod
-# template, the gateway probe and the smoke (deploy.md#prove). Its last line is
-# the verdict.
+# After a deploy of a signed release, with a corpus ingested. The last line is the verdict.
 sh scripts/airgap/prove.sh
 
-# Run in-cluster smoke search
+# One search from inside the cluster, with words of your own if you like
 sh scripts/tools/run-task.sh airgap:smoke
-
-# Or query specific message IDs:
 QUERY="IEA500I operator message" sh scripts/tools/run-task.sh airgap:smoke
 ```
 
-**Collection placement:** before accepting a generation, run
-the read-only verifier from a pod labelled `app: ingest`
-([Qdrant policy](deploy.md#qdrant-networkpolicy)) against every expected Qdrant
-peer (see [the collection policy contract](deploy.md#collection-policy)).
-`QDRANT_URL` is the entry/Service endpoint used for inventory and the alias
-binding; the `--peer-url` endpoints are the authoritative direct peers:
-
-```bash
-QDRANT_URL=http://qdrant:6333 QDRANT_SHARD_NUMBER=6 \
-QDRANT_REPLICATION_FACTOR=3 QDRANT_WRITE_CONSISTENCY_FACTOR=2 \
-python3 scripts/verify_placement.py --production \
-    --peer-url http://qdrant-0.qdrant-headless:6333 \
-    --peer-url http://qdrant-1.qdrant-headless:6333 \
-    --peer-url http://qdrant-2.qdrant-headless:6333
-```
-
-In the ingest image the script is at `/app/scripts/verify_placement.py` and
-the entrypoint runs ingestion; run it as an explicit read-only command
-override (never as an ingest Job): point the container command at
-`python3 /app/scripts/verify_placement.py --production --peer-url ...` with
-the same `QDRANT_*` environment.
-
-`VERDICT: healthy` with exit 0 is the production qualification outcome and
-is placement evidence only (no read/write probe). `degraded` (exit 0 only
-with `--allow-degraded`, never with `--production`) means one known member
-is lost and is operational continuation, not qualification. A one-node
-rehearsal labels itself `VERDICT: non-ha` with `--expect-single-node` and
-never counts as distributed acceptance.
+[What `prove.sh` checks](deploy.md#prove). The [placement check](#placement-check) shows whether every copy of an index is
+where it should be: run it before you accept a new one.
 
 <a id="site-openshift-acceptance"></a>
 #### Site OpenShift acceptance (before go-live)
 
-The [release gate](release-verification.md) has no local OpenShift lane, so these
-checks are **not run before transfer**. Run them on the site after the pipeline,
-against the transferred bundle, before users get access. Any failure blocks
-go-live and requires a fix in the owning production configuration and a new
-candidate; never grant `anyuid`, disable SCC, or hide a security fix in a
-site-only values file. Record evidence before replacing pods, so their original
-admission and image IDs stay attributable. Checks that need cluster-scoped access
-beyond the namespace record the platform team's evidence and owner instead.
+These checks decide whether users may come in. Nothing proves them earlier, because the [release
+gate](release-verification.md) has no OpenShift. Any failure stops the go-live and needs a fix in the release: never `anyuid`,
+a disabled SCC, or a values file that only the site has.
 
-| Check | Required evidence |
-|---|---|
-| SCC and identities | Every product pod and completed ingest Job has `openshift.io/scc` exactly `restricted-v2`; namespace UID/group ranges, admitted security contexts and actual process IDs match; no `anyuid` grant. A denied pod or unwritable volume blocks go-live. |
-| Images | Each running container's `imageID` matches the loaded release artifacts under [the image-identity procedure](deploy.md#image-identity-across-archive-and-registry-formats). `prove.sh` checks a and b are that evidence for every enabled role, and its receipt lists the digests ([prove](deploy.md#prove)). |
-| Route exposure | No Route reaches the agent (`oc -n "$NAMESPACE" get route rag-agent` finds none, ADR-0018). No direct public API, Jaeger or Qdrant Route. |
-| Certificates | Browser and CLI verify the Route hostname and ingress chain without bypass. The `rag-openwebui` Route is `reencrypt`, targets the proxy's `https` port (8443) and trusts the Service CA; the serving Secret matches its service identity. |
-| Agent ingress | `oc -n "$NAMESPACE" get networkpolicy rag-agent-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). Pods stay Ready after it is applied (probes). From a pod in a **different, unlisted** namespace, `rag-agent:8080` and the pod IP `:8080` fail while the same call from this namespace succeeds; a UWM scrape of `/metrics` succeeds when metrics are on. Record that the monitoring namespaces carry the `network.openshift.io/policy-group` label (cluster-scoped read: platform evidence) and that no site allow-all policy selects the agent pods (policies are additive and would void the restriction). Repository tests prove the rendered rules only, not enforcement. |
-| Qdrant ingress | `oc -n "$NAMESPACE" get networkpolicy rag-qdrant-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). From a debug pod in this namespace and from a pod in another one, `<release>:6333`, `:6334` and each peer pod IP `:6335` fail; from an agent pod `:6333` succeeds and `:6335` fails. `verify_placement.py --production` in a pod labelled `app: ingest` is healthy, before and after one peer is restarted. The Qdrant pods stay Ready after the policy is applied, and an `oc port-forward` to Qdrant still answers. Record that no site policy that also selects the Qdrant pods allows more. |
-| z/OS bridge (only with `ZOS_READ_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-mcp-ftp` exists and no `Route` names `rag-mcp-ftp`. From an agent pod, `rag-mcp-ftp:8081/healthz` answers and an `/mcp` request without the bearer is 401. From a debug pod in the namespace, `rag-mcp-ftp:8081` fails. The bridge pod runs the agent digest. Record the cluster-admin `EgressIP` (its `podSelector` is `app: rag-mcp-ftp` only) and the D8 probe receipts with ids, codes and counts only ([deploy](deploy.md#zos-read-deploy)). Repository tests prove the rendered rules, not their enforcement. |
-| Feedback ingress (only with `FEEDBACK_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-feedback-ingress` exists. From an agent pod, `rag-feedback:8080/healthz` answers; from the ingest Job pod, a debug pod and a pod in another namespace, `rag-feedback:8080` and the pod IP fail; an unauthenticated request to an agent-reachable data route is 401. The claim `rag-feedback-data` is Bound on the intended block class and the pod writes it under `restricted-v2`. Record that no site allow-all policy selects the feedback pod (policies are additive) and, for a default-deny egress site, that agent to feedback is allowed. Repository tests prove the rendered rules only, not enforcement. |
-| Egress | Prove a public TCP destination is reachable from each application policy context first; after the namespace default-deny egress policy with narrow DNS, Qdrant, OpenObserve, IdP and gateway allows, a bounded direct-IP connection to that address fails while DNS and gateway calls succeed. Repeat ingest, gateway streaming probe, retrieval, tracing, Open WebUI sign-in, cited answers and stream endings under the policy. An unresolved name or invalid certificate is not evidence of blocking. |
-| Node pulls | An uncached public image pull fails and an uncached internal-registry pull succeeds, recorded with digests and events. A cached image proves neither; NetworkPolicy success does not imply node isolation. |
+Save the evidence before pods are replaced: ids, states, codes and digests, never Secrets, tokens, cookies or chat text. Where
+a check needs rights beyond the namespace, the platform team gives the evidence; write down who gave it.
 
 ```sh
 oc -n "$NAMESPACE" get pods -o custom-columns='NAME:.metadata.name,SCC:.metadata.annotations.openshift\.io/scc,UID:.spec.securityContext.runAsUser,GROUP:.spec.securityContext.fsGroup'
 oc get namespace "$NAMESPACE" -o jsonpath='{.metadata.annotations.openshift\.io/sa\.scc\.uid-range}{"\n"}{.metadata.annotations.openshift\.io/sa\.scc\.supplemental-groups}{"\n"}'
 ```
 
-Pod-level fields may be empty when a container has its own context; inspect both
-and run `id` where the image provides it. Save only sanitized resource metadata;
-never archive Secret YAML, token-bearing login commands or browser cookies.
+| Check | Passed when |
+|---|---|
+| SCC and IDs | Every product pod and the finished ingest Job shows `restricted-v2` and IDs from the namespace's ranges. Where a pod's fields are empty, look at its containers or run `id` in it. |
+| Images | The image checks of `prove.sh` pass for every enabled role ([what it compares](deploy.md#prove)). |
+| Routes | No Route leads to the agent, Qdrant or OpenObserve. |
+| Certificates | A browser and a command-line client accept the Route's certificate without a bypass. `rag-openwebui` is `reencrypt`, leads to the proxy's port 8443 and trusts the Service CA. |
+| Agent port | `rag-agent:8080` and a pod's address answer from this namespace and fail from another one that is not listed. The pods stay Ready; with metrics on, the platform's scrape works. |
+| Qdrant ports | 6333 works from an agent pod. 6333, 6334 and each peer's 6335 fail from a debug pod here and from another namespace. The placement check is healthy before and after one peer restarts. |
+| z/OS bridge, if on | From an agent pod `rag-mcp-ftp:8081/healthz` answers and `/mcp` without the token gives 401; a debug pod reaches nothing. The `EgressIP` selects only `app: rag-mcp-ftp`. The [probe's receipts](deploy.md#zos-read-deploy) are kept. |
+| Feedback, if on | From an agent pod `rag-feedback:8080/healthz` answers and a data request without the token gives 401. The ingest pod, a debug pod and another namespace reach nothing. |
+| Site policies | `oc -n "$NAMESPACE" get networkpolicy` shows the release's policies, or `AGENT_NETWORK_POLICY=false` is a written decision. No other policy selects these pods and allows more: policies add up. |
+| Outgoing traffic | A public IP address answers from each kind of pod at first, and no longer once the namespace denies all but DNS, Qdrant, OpenObserve, sign-in and gateway. Ingest, streaming, search, tracing and sign-in still work. |
+| Image pulls | For an image that no node has, a pull from a public registry fails and a pull from the internal registry works. An image that is already on the node proves neither. |
 
 ##### Open WebUI go-live checks
 
-Open WebUI is the default-on main docs platform ([ADR-0008](adr/0008-open-webui-main-docs-platform.md)),
-and every [ADR-0007](adr/0007-open-webui-docs-front-end.md) condition is a release
-gate, so each check below blocks go-live on failure. A failure also blocks a site
-that keeps it on. The same rules apply as above: no `anyuid`, no site-only fix, and
-evidence holds ids, states and counts, never chat text, tokens or Secret content.
-The Kind acceptance lane stands in for the IdP, Route and SCC, so none of these
-checks is proven before the site run. Inputs and the AD FS client are described in
-[the Open WebUI section of deploy.md](deploy.md#docs-front-end): the paragraphs
-"Enabling it at a site (default)" and "Register Open WebUI with AD FS".
+The same rules hold for the front end, a gate of [ADR-0007](adr/0007-open-webui-docs-front-end.md) in brackets. [Its settings
+and the AD FS client](deploy.md#docs-front-end) come first.
 
-| Check (gate) | Required evidence |
+| Check | Passed when |
 |---|---|
-| Admission with an arbitrary UID (R1) | The `rag-openwebui` pod and its sidecars carry `openshift.io/scc` exactly `restricted-v2`. `id` in the container shows a UID from the namespace range with group 0, not an image-fixed UID. No `anyuid` grant. |
-| Own Route only (R3) | `oc -n "$NAMESPACE" get route` lists `rag-openwebui` as `reencrypt`, with the `OPENWEBUI_HOST` host. No other Route points at the `rag-openwebui` Service. Browser and CLI verify the certificate without bypass. |
-| AD FS sign-in, user and admin (R3) | A test account in the allowed-role group signs in and appears in the admin user list with role `user` (not `pending`). A test account in the admin group signs in and has role `admin`. A test account in no role group is refused (a redirect to `/auth?error=...`, no session). With the [LDAP-attribute-only rule form](deploy.md#adfs-ldap-only-rule-form) the role lists are domain-qualified group names, single-quoted in `airgap.env`. Record the claims check in role-list mode before the deploy: exit 0 for a docs-group account, and exit 0 with `--expect-refused` for an account in neither docs group. Record the ID token size of the test account with the most groups. Above 8000 bytes, show that sign-out of that account returns to the IdP without an error. |
-| Role revocation (R3) | Two tests. **User:** remove a test user from the role group and sign in again: expect a refusal (`/auth?error=...`, no session) when no role group is left, or demotion to `user` for an admin who stays in the user group. **Admin holding a Functions-API key:** (1) the test admin holds a key allowed on `/api/v1/functions`; show it works (for example a listing of Functions answers 200). (2) Remove that admin from the admins group and every role group. (3) Sign in again: expect a refusal (`/auth?error=...`, no session), while the stored role stays admin. (4) Show the key still works. This is the documented residual: the IdP change applies only at the next successful sign-in, and the chart restricts keys to admins and to `/api/v1/functions` and `/api/v1/prompts`, so a removed admin keeps Functions-API admin until demoted. (5) Demote or delete the account in the Open WebUI admin UI. (6) Show the key is now refused. (7) If that admin owned the installer's `admin-api-key`, rotate it (deploy.md, "Admin API key (installer)"). Record ids and status codes only. |
-| Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the three answer levels of the docs Pipe. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
-| Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. The agent's `/healthz` and a direct `/v1/chat` turn still answer afterwards. |
-| Egress probe from the pod (R2) | From inside the pod, bounded direct-IP TCP attempts, with the tool the image provides as under the Egress row above. Reachable: the agent Service, cluster DNS and the IdP addresses. Blocked: a public address, the API server, Qdrant, the gateway and a pod in another namespace. Record that no policy grants this pod egress beyond the chart's allow-list (agent, DNS, IdP): list the policies that select the pod (`oc -n "$NAMESPACE" get networkpolicy -o yaml`, names and egress rules only); a namespace default-deny that also selects it is expected and adds nothing. Namespace-admin can run the pod-side attempts and read the namespace policies. The API-server and other-namespace targets, and node-level flows, need platform evidence from the network team. |
-| Blocked endpoints at the router (E1) | With `$C` a signed-in user's session cookie and `$H` the Route host, run the POST loop from the "Allow-list proxy" paragraph of [deploy.md](deploy.md#docs-front-end) through the real router and Route (the paragraph's "Site acceptance" block, not a port-forward). Every path must return `403` (`400` for the null byte), and nothing may be stored. An ordinary chat must still answer through the Docs model. |
-| Storage class (S1) | `oc -n "$NAMESPACE" get pvc rag-openwebui-data -o jsonpath='{.status.phase} {.spec.accessModes} {.spec.storageClassName}{"\n"}'` shows `Bound`, `ReadWriteOnce` and the intended class. The class is block storage, never NFS: `oc get storageclass` and its provisioner need cluster-read, otherwise platform evidence from the storage team. |
-| Backup retention (S3, site only) | Platform evidence from the backup owner: backups of `rag-openwebui-data` are kept at most 30 days (plus one backup cycle), match `OPENWEBUI_RETENTION_DAYS`, and stay inside the enterprise. Namespace-admin cannot see the backup system. |
-| Session lifetime (R3) | After sign-in, the session token expires in about 8 hours (`JWT_EXPIRES_IN`): decode the session token's `exp` against `iat` (claims only, never the token itself), or confirm the setting in the pod's rendered environment (`oc -n "$NAMESPACE" get deploy rag-openwebui -o yaml`, name and value of `JWT_EXPIRES_IN` only). |
-| No vector store or uploads (V1) | After the answer above, the data directory on the claim has no vector store directory, no vector tables and no `uploads/` content. List names and counts only. |
-| Retention purge scheduled (S2) | The chat-purge sidecar is running and its state file on the claim reports `consecutive_failures` 0 and a recent `last_success`. `OPENWEBUI_RETENTION_DAYS` matches the site decision (default 30). |
-| Rollback leaves the PVC (K1) | Set `OPENWEBUI_ENABLED=false` and re-run `airgap:deploy`. The Deployment, Service, Route, NetworkPolicy and ConfigMap are gone, `rag-openwebui-data` is still Bound, and the agent is unaffected. Then set it back to `true` and re-deploy; the next ordinary chat succeeds. |
+| IDs (R1) | `rag-openwebui` runs under `restricted-v2`; `id` in the container shows a user from the namespace's range and group 0. |
+| Route (R3) | `rag-openwebui` is `reencrypt` with the host of `OPENWEBUI_HOST`, and no other Route leads to its Service. |
+| Sign-in (R3) | An account of the allowed role comes in as `user`, an admin as `admin`; one without a role is refused (`/auth?error=...`). The [claims check](deploy.md#adfs-claims-check) passed before the deploy. |
+| A role taken away (R3) | The steps below. |
+| Models (V2) | Users and admins see only Rosetta's three answer levels: no other model, connection or tool. Sign-up and password login are refused. |
+| Answer (V3) | A user's question streams to its end and shows its sources. `/healthz` and a direct `/v1/chat` still answer afterwards. |
+| Outgoing traffic (R2) | From the pod, by IP address: the agent, DNS and the IdP answer; a public address, the API server, Qdrant, the gateway and a pod of another namespace do not. |
+| Blocked paths (E1) | The loop under "Site acceptance" in [deploy.md](deploy.md#docs-front-end), run through the real Route, gives 403 for every path (400 for the null byte) and stores nothing. A chat still answers. |
+| Storage (S1) | `oc -n "$NAMESPACE" get pvc rag-openwebui-data` shows `Bound`, `RWO` and a block storage class. |
+| Backups (S3) | Their owner confirms: kept at most 30 days plus one backup cycle, no longer than `OPENWEBUI_RETENTION_DAYS`, and never outside the organisation. |
+| Session (R3) | The session token ends after about 8 hours (`JWT_EXPIRES_IN` in the Deployment). |
+| No copies of documents (V1) | The data directory has no vector store and nothing in `uploads/`. |
+| Clean-up of chats (S2) | The state file of the chat-purge container shows `consecutive_failures` 0 and a recent `last_success`. |
+| Switching off (K1) | After a deploy with `OPENWEBUI_ENABLED=false` its objects are gone, the claim is still there and the agent works. Switched on again, the next chat works. |
 
-Record the platform team's evidence and owner for any step that needs cluster-scoped
-access.
+**A role taken away.** A change at the IdP counts only from the next sign-in:
 
-##### Upgrading an existing site
-
-A site that moves from a release without Open WebUI **must** choose before the next
-`airgap:validate` or `airgap:deploy`: set the `OPENWEBUI_*` inputs and create their
-Secret, or set `OPENWEBUI_ENABLED=false`. With neither, validation refuses before any
-cluster change and the running release is untouched (fail closed, ADR-0008 items 3
-and 4). Follow the "Upgrade consequence for existing sites" paragraph of
-[deploy.md](deploy.md#docs-front-end), and review the new keys in `airgap.env.example`.
-
-A site that has z/OS reads, the Splunk gateway or the GitLab gateway on must say who may use
-each before the next `airgap:validate`: create the groups in Open WebUI and the Secret
-`rag-group-statement`, set `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` or `GITLAB_TOOL_GROUPS`, and take out the
-retired keys that validate names ([procedure](deploy.md#tool-groups)). Without them, validate and deploy
-refuse before any change.
-
-A site whose model picker shows "Rosetta – quick", "Rosetta" and "Rosetta – thorough" after the deploy: an Open WebUI admin
-renames the three once by hand ([steps](deploy.md#owui-model-rows)).
-
-`airgap:pipeline` also ingests when `CORPUS_PVC` is set. For an upgrade that keeps its index, run
-`airgap:validate`, `airgap:load` and `airgap:deploy` one by one instead.
-
-If the new release changes the extraction rules version, the stored corpus is stale:
-a non-empty collection written by a different rules version refuses an ordinary ingest.
-Re-ingest it with `--reingest` (see "Extraction-rules changes" in
-[section 3.10](#310-managing-collections--real-world-ingest) and
-[ingest.md section 9](ingest.md#9-orchestration-run_ingestpy-inventorypy)) before go-live,
-and confirm `/healthz` reports the representation ready.
+1. Take a test user out of the role group and sign in again: refused, or `user` for an admin who is still in the user group.
+2. Give a test admin a key for `/api/v1/functions`, take the admin out of every role group and sign in again. The sign-in is
+   refused, but the key still works: this is a known limit.
+3. Demote or delete that account in Open WebUI's admin page. Now the key is refused.
+4. If that admin made the installer's `admin-api-key`, [replace it](deploy.md#docs-front-end).
 
 ### 4.7 Local Cluster Testing Standard (Kind + Local Registry)
 
-For a clean local deployment with real models and an optional full corpus
-checkpoint, start with [the fresh Kind guide](local-kind.md).
+Kind, a Kubernetes cluster inside Docker, runs the same scripts, images and charts as a site, with small sizes and one Qdrant
+pod. Use it to try a change of the deployment. To set one up, with real models if you like, follow [the Kind
+guide](local-kind.md); to accept a release, follow [the release gate](release-verification.md).
 
-To test the deployment scripts and Kubernetes manifests locally without access to an OpenShift cluster, the project standardizes on **Kind** (Kubernetes-in-Docker) paired with a local registry container on port 5000.
+**It does not prove** OpenShift's SCC, Routes, Service CA or network isolation: those are [site
+checks](#site-openshift-acceptance). Nothing made only for Kind may reach production: no mock model, no test gateway, no fixed
+volume group.
 
-Kind is also the release rehearsal: production release transfer requires
-[the release gate](release-verification.md). OpenShift SCC, Route, Service
-CA and isolation checks are not exercised in Kind; they run on the site under
-[site OpenShift acceptance](#site-openshift-acceptance).
-
-> [!NOTE]
-> Local cluster testing exercises the identical packaging scripts, container archives, Helm charts as production, but with adapted sizing and security contexts (1-replica Kind + mock/local vLLM rather than 3-replica OpenShift `restricted-v2`).
-
-The executable recipe for the current test environment is the
-[`kind-live-rehearsal` matrix](../.github/workflows/e2e.yml), with lane details in
-[deploy.md](deploy.md#release-rehearsal-lanes-and-fixes). To reproduce the complete
-CI environment, dispatch the existing workflow on published `main` and inspect
-all three lanes plus bundle acceptance:
+The same test in CI, on published `main` ([exact recipe](../.github/workflows/e2e.yml)). It promotes nothing:
 
 ```sh
 gh workflow run e2e.yml --ref main
@@ -1618,102 +1166,36 @@ gh run watch "$RUN_ID" --exit-status
 gh run download "$RUN_ID" --dir /path/outside/git/rehearsal-evidence
 ```
 
-This runs the connected main factory; it does not promote a bundle. All lanes
-use that run's published bundle instead of repacking it independently. For local
-Kind debugging, follow those same steps from a fresh bootstrap, using a **new
-uniquely named** disposable cluster and registry. If port 5000 or a cluster name
-belongs to the preserved development environment, choose a separate port/name
-and update the loader, node registry trust and image authority consistently.
-Do not delete, overwrite or reuse the preserved cluster's volumes.
-
-The current recipe differs from older HTTP/direct-mock examples:
-
-1. A digest-pinned registry uses TLS, bcrypt authentication and explicit node
-   trust. The loader's protected auth file supplies the Kubernetes pull Secret.
-2. `EMBED_BASE_URL`/`LLM_BASE_URL` point through the real TLS test gateway. `scripts/ci/deploy_test_gateway.sh` owns the test
-   LiteLLM/PostgreSQL deployment, CA and virtual-key Secrets.
-3. Only model computation uses `scripts/mock_vllm.py`, mounted from the fresh
-   bundle's checkout. Set `MOCK_DIM=1024`, `EMBED_MODEL=mock-embed`,
-   `LLM_MODEL_REASONING=mock-reasoning`, `DENSE_DIM=1024`,
-   `EMBED_MODEL_REVISION=mock-embed@ci` and
-   `RERANK_ENABLED=false`; consumer URLs are `https://test-gateway:4000/v1`.
-   Set `GATEWAY_API_KEY_SECRET=test-gateway-keys` and
-   `GATEWAY_CA_CONFIGMAP=test-gateway-ca`.
-4. Use the production deployment pipeline with small test resource overrides,
-   and the loaded candidate ingest image to generate the
-   corpus. Kind needs its own volume-group override because it has no SCC.
-   Never copy that fixed group into the OpenShift production values.
-5. `application_contracts.py` checks real application responses and stream
-   endings. `gateway_faults.sh` verifies injected failures through LiteLLM and
-   recovery. `check_lifecycle.sh` verifies snapshot restore, replacement/PVCs
-   and persistence of an existing trace; repeat the pipeline afterward.
-
-The exact setup YAML, image/tool pins, resource patches, authenticated registry
-configuration, corpus generator and cleanup are kept together in the workflow.
-The release rehearsal uses [the release guide's generator](release-verification.md#synthetic-corpus).
-No mock or test gateway belongs in production manifests or application images.
-
-Access Kind privately with `kubectl -n "$NAMESPACE" port-forward svc/rag-agent
-8080:8080` and check `http://localhost:8080/healthz`. Kind supplies no OpenShift
-Route, Service CA or SCC evidence. Only remove the newly created disposable
-cluster after retaining diagnostics and synthetic recovery evidence.
-
-The release gate's real-model Kind lane uses the same original bundle, the two
-current GPU models through the authenticated TLS gateway, and a separate
-real-vector collection; it must pass alongside CI.
+A cluster of your own needs its own cluster name, registry name and port. Never delete or reuse the cluster and volumes that
+are kept for development. To look at yours, run `kubectl -n "$NAMESPACE" port-forward svc/rag-agent 8080:8080` and open
+`http://localhost:8080/healthz`.
 
 <a id="gap-fork"></a>
 ### 4.8 Air-gapped GitLab fork (ADR-0009)
 
-The air-gapped GitLab is a downstream fork of this repository.
-[ADR-0009](adr/0009-gap-fork.md) owns the decisions; this section lists what
-exists on `main` and points at it.
+The GitLab inside the gap holds a fork of this repository, with releases of its own if needed
+([decision](adr/0009-gap-fork.md)). Where to go:
 
-- **Dev kit.** The dev workspace image reaches the site in a signed dev kit,
-  separate from the release bundle. The connected side packs it with
-  `scripts/devkit/pack.sh` and publishes its anchor with the release record
-  ([release record](release-record.md#sign-off-and-handoff)). On site, follow
-  [`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md): it checks
-  the kit against the anchor on Windows, pushes the image, creates the bastion
-  and runs the kit's verifier (`scripts/devkit/install.sh`) there.
-- **Workspace pods and isolation.** The bastion, dev pod and runner-job
-  manifests are in [`deploy/workspace/`](../deploy/workspace/contract.json).
-  The [isolation proof](deploy.md#workspace-isolation-proof) checks them, and
-  its record goes in `gap/records/`.
-- **Release import** ([ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure)).
-  Run `scripts/gap/import_release.sh` from the fork clone. Its `--help` lists
-  the inputs, and ADR §4 gives the stop and rerun rules and the steps after
-  `IMPORT READY`.
-- **Gap releases** ([ADR-0009 §5](adr/0009-gap-fork.md#5-gap-releases)).
-  Follow the [gap release runbook](runbooks/gap-release.md). An approved
-  GitLab issue names the commit and the gap maintainer creates a protected
-  tag on it. `scripts/gap/release.sh pack` runs in the bastion from the
-  installed signed release, in a session with no `oc` token or registry auth
-  (run `mfr-session-logout` first), and builds nothing: the image layers are
-  the base upstream release's. The signature is made outside the bastion,
-  with a Vault-held key from the maintainer's workstation or, without Vault,
-  in a zero-egress signing pod. `release.sh verify` checks the signed bundle
-  from the installed release before rehearsal in a dedicated rehearsal
-  namespace and promotion. Increment 1 releases only changes that replace no
-  image layer; a `src/` change still reaches production through an upstream
-  release.
+| To | Go to |
+|---|---|
+| bring the development tools in | [dev kit on Windows](runbooks/devkit-windows.md); its key is published with the [release record](release-record.md#sign-off-and-handoff) |
+| run the bastion, the dev pod and runner jobs, and prove that they are kept apart | [`deploy/workspace/`](../deploy/workspace/contract.json) and the [isolation proof](deploy.md#workspace-isolation-proof), whose record goes to `gap/records/` |
+| import an upstream release | `scripts/gap/import_release.sh` in the fork's clone (`--help`), with the [rules for a stop and a second run](adr/0009-gap-fork.md#4-release-import-procedure) |
+| make a release inside the gap | [gap release runbook](runbooks/gap-release.md) |
+| run the pipeline | [GitLab pipeline runbook](runbooks/gitlab-pipeline.md) |
 
 ---
 
 ## 5. Day-2 Operations & Maintenance
 
+This chapter is for a site that runs: how to see that it is well, how to ask it by hand, and what to do when it is not.
+Changing the release or the index is in the [runbook](#upgrade-and-recovery-runbook) and in [retire and
+delete](#retire-and-delete).
+
 ### 5.1 Health Check API
 
-The agent exposes `/healthz` for the OpenShift readiness probe and
-`/livez` for liveness (contract: `agent.md` §1 — `ok`/`degraded`/
-`503 qdrant_unready`/`503 health_timeout`, upstream bodies stay server-side). The probe waits
-12 s and `/healthz` answers within 11 s, so a slow dependency alone does not make a pod
-unready (`agent.md#readiness-time`). `/healthz` is a
-real readiness failure (HTTP 503) whenever the served generation is not
-validated compatible — including `reembed_required`, `legacy`, a `pending`
-migration, or unreadable metadata; `empty` stays ready so the
-deploy -> ingest bootstrap can complete. A reranker that fails its cached probe shows as `rerank: false` and does not
-make the pod unready (`agent.md#rerank-failed`). `/livez` is process-only.
+`/healthz` says whether a pod can answer questions: 200 is well, 503 takes the pod out of service. `/livez` only says that the
+process runs. A model endpoint that is merely slow takes no pod out ([time limits](agent.md#readiness-time)).
 
 ```bash
 curl -s http://rag-agent.mainframe-rag.svc:8080/healthz
@@ -1729,94 +1211,78 @@ curl -s http://rag-agent.mainframe-rag.svc:8080/healthz
 }
 ```
 
+| `representation` | Meaning | What to do |
+|---|---|---|
+| `compatible`, `record_only_drift` | The index fits this release | Nothing |
+| `empty` | Nothing is ingested yet. The pod counts as ready, so that the first ingest can run | [Ingest](#45-corpus-ingestion) |
+| `reembed_required`, `pending` | The index was built with another embedding model or other rules, or its rebuild did not finish | [Build it again](#upgrade-across-a-rules-change) |
+| `legacy` | Data from before an index had a record of how it was built | [Move to a new collection](#upgrade-from-a-legacy-flat-collection) |
+| `unknown` | The records in Qdrant cannot be read | Look at the Qdrant pods |
+
+- **`503 qdrant_unready`** or `"qdrant": false`: look at the Qdrant pods and their volumes, first with
+  `oc -n "$NAMESPACE" logs qdrant-0`.
+- **`"rerank": false`**: the reranker does not answer. The pod stays in service and [questions go on without
+  it](agent.md#rerank-failed). `null` means that reranking is off.
+- **`serving_warning`** is there only when the index that answers has been marked for deletion ([what to
+  do](#retire-and-delete)).
+
 ### 5.2 Agent Endpoints
 
-Endpoint shapes, error envelopes, SSE framing, and timing headers live in
-`agent.md` (§1–§3) — one rule, one owner. Copy-paste probes:
-
-#### `POST /v1/search`
-Retrieves ranked manual chunks with normalized citations without invoking an LLM.
+With these requests you try the agent without Open WebUI. [Fields, streams and error codes](agent.md) are its contract. From a
+pod of the namespace the address is `http://rag-agent:8080`; from the bastion, forward the port first:
 
 ```bash
-curl -X POST http://rag-agent:8080/v1/search \
+oc -n "$NAMESPACE" port-forward svc/rag-agent 8080:8080 &
+URL=http://localhost:8080
+
+# Search: ranked passages with their sources, without a model
+curl -X POST "$URL/v1/search" \
   -H "Content-Type: application/json" \
   -d '{"query": "IEA500I IOSCMDS COMMAND REJECTED", "limit": 5}'
-```
 
-#### `POST /v1/answer`
-Executes hybrid retrieval, constructs a citation-grounded prompt, and queries the reasoning LLM.
-
-```bash
-curl -X POST http://rag-agent:8080/v1/answer \
+# One answer from the manuals
+curl -X POST "$URL/v1/answer" \
   -H "Content-Type: application/json" \
   -d '{
     "query": "How do I resolve IEA500I command rejected?",
     "product": "z/OS",
     "version": "3.1"
   }'
-```
 
-#### `POST /v1/chat` and `POST /v1/chat/completions`
-Multi-turn chat over the same shared core as `/v1/answer`; the client owns the
-history. Request/response fields and the OpenAI-compatible SSE contract live in
-`agent.md` §1/§3.
-
-```bash
-curl -X POST http://rag-agent:8080/v1/chat \
+# A chat; the caller sends the whole conversation each time
+curl -X POST "$URL/v1/chat" \
   -H "Content-Type: application/json" \
   -d '{"messages": [{"role": "user", "content": "How do I resolve IEA500I command rejected?"}]}'
 ```
 
-#### Streaming (`?stream=true`)
-Both the query parameter and the body field (`"stream": true`) enable
-server-sent events; the query parameter wins when both are set. Frame
-contract (`token*` → exactly one `final`; `error` ends without `final`):
-`agent.md` §3.
+Add `?stream=true` to get an answer or a chat as it is written. `/v1/chat/completions` takes the same chat in the OpenAI form.
 
-Citation validation runs on the accumulated text exactly as in JSON mode: the citations in the `final` event are byte-identical to the non-streaming response for the same request.
-
-#### Operations CLI (`rosetta-ops`)
-A read-only client of `/healthz`, `/v1/search` and `/v1/answer` for operators
-and scripts; contract, exit codes and secret handling live in
-`agent.md` ([Operations CLI](agent.md#ops-cli)). Credentials come only from the
-environment or a file, never an argument:
+**`rosetta-ops`** asks the same for a script and tells by its exit code whether the answer was verified
+([contract](agent.md#ops-cli)):
 
 ```bash
-export ROSETTA_URL=https://rag-agent.example.com
-export ROSETTA_API_KEY="$(cat /run/secrets/rag-key)"   # optional
-rosetta-ops health --ca-file /etc/gateway-ca/ca-bundle.crt
+export ROSETTA_URL=http://localhost:8080
+rosetta-ops health
 rosetta-ops search "IEA500I" --product z/OS --version 3.1 --format json
 rosetta-ops answer "How do I resolve IEA500I?" --stream --format json
 echo $?   # 0 ok, 3 answer not verified, 4 unauthorized, 5 unavailable, 6 bad response
 ```
 
-Without an installed console script use `python -m rosetta.ops ...`
-(`PYTHONPATH=src`).
+For an `https` address add `--ca-file <bundle>`. A key comes only from `ROSETTA_API_KEY` or a file, never from an argument.
+Where the command is not installed, use `python -m rosetta.ops` with `PYTHONPATH=src`.
 
 ### 5.3 Common Troubleshooting Scenarios
 
-| Issue | Symptom | Remediation |
-|---|---|---|
-| **Dimension Mismatch** | Ingest/Search fails with 400 dimension mismatch | Verify `DENSE_DIM` in `airgap.env` matches `EMBED_MODEL` on vLLM. |
-| **Qdrant Unready** | `/healthz` returns `503 qdrant_unready` | Check Qdrant pod logs (`oc logs qdrant-0`); check block PVC mount. |
-| **NFS Storage Refusal** | `sh scripts/tools/run-task.sh airgap:deploy` fails validation | Set `STORAGE_CLASS` to an RWO block driver (Ceph RBD / SAN / EBS). |
-| **Hash Mode in Prod** | Scripts fail closed with `EMBED_MODE=hash forbidden` | Remove `EMBED_MODE` from production environment; provide valid vLLM endpoint. |
-| **Registry Certificate Error** | `skopeo copy` fails with `x509: certificate signed by unknown authority` | Install the registry CA in the loader's trust store and configure node trust separately. Verify the certificate hostname; do not disable TLS verification for release or production acceptance. The Kind HTTP registry is a development-only exception. |
-| **OpenShift SCC Rejection** | Pod `qdrant-0` fails with `unable to validate against any security context constraint` | Block promotion, capture admission evidence, and fix project-range compatibility in the owning production configuration. Verify PVC writes under `restricted-v2`; never grant `anyuid`. See [site OpenShift acceptance](#site-openshift-acceptance). |
-| **PVC Multi-Attach Error** | `job/ingest` fails with `Multi-Attach error for volume` on corpus PVC | Ensure any previous writer pod has released the PVC, or use a ReadOnlyMany volume. |
-| **Qdrant P2P CrashLoop** | Pod `qdrant-0` fails with `No such file or directory` looking for `cert.pem` | Ensure `config.cluster.p2p.enable_tls: false` in `values.yaml` (gossip is plaintext on CNI without `./tls/cert.pem`). |
-| **K8s Manifest Integer/Boolean Error** | `Invalid value: "string", expected integer/boolean` | Ensure numeric/boolean env vars (`DENSE_DIM`, `INGEST_WORKERS`, `RERANK_ENABLED`) are explicitly quoted in rendered manifests. |
-| **Degraded `/healthz` Smoke Failure** | `sh scripts/tools/run-task.sh airgap:smoke` exits 1 with `FAIL: /healthz probe did not report ok` | Pre-flight probe failed closed (non-`ok` body or non-200). Check Qdrant and vLLM connectivity, then the `representation` field: `reembed_required`/`pending` needs `--reingest`, `legacy` needs a new collection (unsupported stored data); `unknown` means the metadata store is unreachable. Requests refuse with `503 representation_unavailable` while this holds. |
-| **Qdrant 401 After Reinstall** | `/v1/search` fails with `401 Invalid API key or JWT` after Qdrant was reinstalled or re-`helm upgrade`d | The chart regenerates the `<release>-apikey` secret on reinstall while running agent pods keep the old key in env. Roll the agent: `kubectl -n <ns> rollout restart deploy/rag-agent` and wait for rollout before smoking again. |
-| **Stale dist/ MANIFEST** | `airgap:validate` / `airgap:deploy` / `airgap:ingest` / `airgap:dryrun` fail with `IMAGE_SHA=<sha> does not match packed MANIFEST sha` | `dist/` is gitignored build output that persists across checkouts — the MANIFEST inside is from an older pack (only `pack` regenerates it; the other steps just read it). Repack at the current HEAD, or clear the stale `dist/` before re-running. |
-| **Checkout/manifest mismatch** | `airgap:validate` / `airgap:deploy` / `airgap:ingest` / `airgap:load` fail with `executing checkout HEAD does not match the packed MANIFEST sha` | The scripts run from a different checkout than the packed bundle (e.g. old code with a new `dist/`, or `IMAGE_SHA` overridden to the new SHA while old code executes). Run from the approved bundle checkout — overriding `IMAGE_SHA` alone never changes which code executes. Skipped only in `AIRGAP_DRYRUN=1` previews. |
-| **Unverified checkout** | `airgap:validate` / `airgap:load` / `airgap:deploy` / `airgap:ingest` / `airgap:retire-legacy` fail with `checkout is not a verified signed release (no packed MANIFEST)`, `no release trust anchor is configured` or `packed MANIFEST declares no release origin` | Outside dry-run these run only from the checkout `bootstrap.sh` made from the signed bundle, with `SNEAKERNET_TRUSTED_PUB` set to the release key obtained out of band ([deploy §4](deploy.md#4-signing-and-provenance)). Rerun `bootstrap.sh` from the signed bundle and export the anchor for the bundle's `origin:` (`SNEAKERNET_TRUSTED_PUB` for upstream, `SNEAKERNET_GAP_TRUSTED_PUB` for gap; plain files in `/work/anchors/`, never inside the checkout or bundle). A connected developer or CI lane may instead set `AIRGAP_UNVERIFIED_CHECKOUT=1` with `CI_REHEARSAL=1` in the process environment; never in the air gap. A dry-run with a packed MANIFEST stops on a missing or malformed `origin:` line too. |
-| **Undeclared gap release stage** | `airgap:load` / `airgap:deploy` / `airgap:ingest` / `airgap:retire-legacy` fail with `this checkout is a gap release (origin: gap)`, `gap release rehearsal refused` after a `STOP: rehearsal refused:` line, or `the gap promotion marker (dist/gap-promotion.txt) does not hold here` | A gap bundle runs only as a declared rehearsal or promotion. Export `GAP_REHEARSAL_INSTALLED_WORKSPACE` and `GAP_REHEARSAL_KUBE_CONTEXT` to rehearse it or `GAP_PROMOTE_IDENTITY` (the record's release identity) to promote it, in the process environment ([gap release runbook](runbooks/gap-release.md) steps 7 and 8). The `STOP` line names what points at the live target; in a rehearsal workspace fix it in its `airgap.env` or the shell, never by declaring a promotion. A promotion deploy that completes its rollout records the promotion in `dist/gap-promotion.txt`, so later stages from that workspace and a rollback to it need no export while that file holds; a failed or dry-run promotion and the other stages record nothing. The marker refusal (it names the first field that differs) means a workspace copied or moved to another path, an edited file, another bundle or another `NAMESPACE`/`INTERNAL_REGISTRY`: fix the target, or run the promotion deploy again with `GAP_PROMOTE_IDENTITY` exported (its completed rollout records it again), never by editing the file. Remove the file from an abandoned or superseded workspace that will not be used for rollback (runbook step 10). |
-| **Earlier release over a generation sealed in seal schema 2** | After going back to a release from before `INGEST_SEAL_SCHEMA`: every search and answer request returns 503 `representation_unavailable` (`the retrieval generation is not available`), every ingest run (steady, incremental, `--reingest`) stops with `invalid or unsupported build control record`, and the generations listing shows retained builds under `not_managed` with `INVALID_RECEIPT` (their disposal: `E_UNKNOWN_BUILD`) | The serving generation was sealed with `INGEST_SEAL_SCHEMA=2`, which that release cannot read. Nothing is damaged. Install the newer release again (it reads both seal schemas), set `INGEST_SEAL_SCHEMA=1` or remove the line, re-run `airgap:deploy`, and publish with a run that builds a generation (one added or changed document, the rest carries; or `--reingest`); a run over an unchanged corpus builds nothing and re-seals nothing. Then go back: the earlier release serves that generation and ingests over it. Do this before any planned going back while the key is 2. Retained generations sealed at 2 stay unmanaged for the earlier release: dispose of them with the newer release first, or leave them ([ingest](ingest.md#seal-schema-going-back)). |
-| **Stale airgap.env IMAGE_SHA** | `airgap:pack` fails with `IMAGE_SHA=<sha> is not the checked-out commit` (`airgap:load` with `IMAGE_SHA=<sha> does not match the packed MANIFEST sha`) right after checking out a new SHA | `airgap.env` is gitignored local state from a previous rehearsal — its `IMAGE_SHA` no longer matches HEAD. Explicit env beats the file (`IMAGE_SHA=$(git rev-parse HEAD) sh scripts/tools/run-task.sh airgap:pack`), or update the file. |
-| **Stale dist/ tarballs fill disk** | `pack`/`load` fail with no-space errors after several rehearsals | Every pack leaves a ~1.5 GB `qdrant-pdf-rag-<sha>.tar` in gitignored `dist/`; only the MANIFEST-pinned one is live. Delete superseded tarballs (keep the `.tar.sha256` of the live one) — pack never prunes. |
-| **Kind ErrImagePull on localhost:5000** | mock/corpus-gen pods fail with `dial tcp [::1]:5000: connect: connection refused` | The Kind `containerdConfigPatches` in §4.7 must mirror **both** `localhost:5000` and `airgap-registry:5000` to the registry container — one key per naming family used by the manifests. Recreate the cluster with the documented config (containerd mirrors are set at creation). |
-| **Retired console Route leftovers** | `airgap:validate` / `airgap:deploy` refuse on any `AGENT_ROUTE` value (retired key), a Route `rag-agent` the release does not own, or an unused `rag-agent-oauth-cookie` Secret | Follow §4.4.2: remove the key, remove or retarget the foreign Route, and delete the cookie Secret once the release is accepted (the refusal names the command). |
+Most refusals say themselves what to do. These do not:
+
+| You see | What to do |
+|---|---|
+| `x509: certificate signed by unknown authority` from `skopeo` or an image pull | Install the registry's CA: on this host for `skopeo`, on the nodes for a pull. Check the name in the certificate. Never switch the check off. |
+| `Multi-Attach error for volume` at `job/ingest` | Another pod still holds the corpus volume: delete that pod, or use a volume that many nodes may read. |
+| `401 Invalid API key or JWT` after Qdrant was installed again | The agent still has the old key: `oc -n "$NAMESPACE" rollout restart deployment/rag-agent`, wait for it, then run smoke. |
+| After going back, every question gives `503 representation_unavailable` and ingest stops with `invalid or unsupported build control record` | The index has a seal the older release cannot read; nothing is damaged. Install the newer release, set `INGEST_SEAL_SCHEMA=1`, publish once, go back ([steps](ingest.md#seal-schema-going-back)). |
+| No space left in `airgap:pack` or `airgap:load` | Every pack leaves its tarball in `dist/`. Delete the older `qdrant-pdf-rag-<sha>.tar` files; keep the one that `dist/MANIFEST.txt` names. |
+| `this checkout is a gap release`, `gap release rehearsal refused` or `the gap promotion marker (...) does not hold here` | A release made inside the gap runs only as a declared rehearsal or promotion ([steps 7 and 8](runbooks/gap-release.md)). Never edit `dist/gap-promotion.txt`. |
 
 <a id="54-qdrant-632-topology-operations-issue-360"></a>
 ### 5.4 Qdrant topology operations
@@ -1825,13 +1291,14 @@ What you may do to the Qdrant peers, and what never. Production runs 3 peers on 
 shard and 2 confirmed copies for each write ([policy](deploy.md#collection-policy)). One peer at a time may be down:
 questions are still answered, but publish nothing new until every shard is ACTIVE on three peers again.
 
-<a id="placement-check"></a>**Placement check** (read-only, any time), in a pod labelled `app: ingest`
-([network rule](deploy.md#qdrant-networkpolicy)):
+<a id="placement-check"></a>**Placement check** (read-only, any time). Run it in a pod of the ingest image that is labelled
+`app: ingest` ([network rule](deploy.md#qdrant-networkpolicy)) and has `QDRANT_API_KEY` from the Secret `qdrant-apikey`. Give
+the pod this command in place of the image's own, which would start an ingest:
 
 ```bash
 QDRANT_URL=http://qdrant:6333 QDRANT_SHARD_NUMBER=6 \
 QDRANT_REPLICATION_FACTOR=3 QDRANT_WRITE_CONSISTENCY_FACTOR=2 \
-  python3 scripts/verify_placement.py --production \
+  python3 /app/scripts/verify_placement.py --production \
     --peer-url http://qdrant-0.qdrant-headless:6333 \
     --peer-url http://qdrant-1.qdrant-headless:6333 \
     --peer-url http://qdrant-2.qdrant-headless:6333
@@ -1906,7 +1373,8 @@ and the whole `__completions` collection with the source. Then delete the scratc
 **3. Prepare B.** Make a new workspace with [`bootstrap.sh`](#42-transfer--automated-bootstrap) from B's signed bundle; never
 update A's. Then:
 
-- Copy A's `airgap.env` and leave `IMAGE_SHA` empty. `airgap:validate` names every key that B no longer takes.
+- Copy A's `airgap.env` and leave `IMAGE_SHA` empty. `airgap:validate` names every key that B no longer takes, and what it now
+  needs: a decision about Open WebUI, for example, or [the groups that may use a live tool](deploy.md#tool-groups).
 - Read the default changes in B's release notes and in [deploy.md](deploy.md#default-changes-1274): each has the line that keeps
   the old behaviour. Set `LLM_MAX_MODEL_LEN` to the window that your model server serves when that is less than 262144.
 - Keep the way back: A's workspace, A's `airgap.env` and A's image tags in the registry.
@@ -2046,11 +1514,11 @@ deploy. A deploy never moves data back and never changes a volume. When B built 
 | The storage of a peer, or every index | Build again from the original documents: empty volumes, `airgap:pipeline` with `CORPUS_PVC`, then steps 0 and 6. Restoring all peers from snapshots is not proven here |
 | The `ingest-work` volume | Questions are still answered, but an ordinary ingest refuses (`fails verification … operator intervention required`). Run one with `INGEST_REINGEST=true`: it embeds the whole corpus again |
 
-**6. Accept what serves now.**
+**6. Accept what serves now.** The [placement check](#placement-check) passes. Then, from the workspace of the release that serves
+now:
 
 ```sh
-python3 scripts/verify_placement.py --production --peer-url ...   # 6/3/2, three peers
-sh scripts/airgap/prove.sh   # from the workspace of the release now serving
+sh scripts/airgap/prove.sh
 ```
 
 A release without `prove.sh` runs `sh scripts/tools/run-task.sh airgap:smoke` instead. Then read some documents exactly on every peer,
