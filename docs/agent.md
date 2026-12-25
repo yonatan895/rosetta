@@ -1682,23 +1682,22 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 
   | The message | Gets |
   |---|---|
-  | asks for a new script, also with code of another language below it ("Write a REXX exec that submits this job"), or for code in another language ("Convert this JCL to REXX") | the search, and the places below for its language, where one is read |
+  | asks for a new script, also with code of another language below it ("Write a REXX exec that submits this job"), or for code in another language ("Convert this JCL to REXX") | the search, and the places below for its language, or for two, where they are read |
   | holds code and asks for a change of it ("Rewrite this JCL so that ...") | the search as before, and the guidance |
   | asks about a script that exists: why it fails, what it does, what is wrong, a fix or a review; or names an abend code or a message in a sentence that does not say what the script must do with it | nothing: the turn is the one of the key off |
 
   In doubt it is the last row. A follow-up that only changes the code already in the chat is searched as before.
 - *The language* is the only one that the message names, in its words or by the code in it. In the words a job, a step (`סטפ`, and `צעד`
   where one step is ordered) or a proc counts as JCL and an exec as REXX; a job log and an EXEC statement count as neither.
-- *Left open.* (accepted 2026-12-25) When the message names two languages, in its words or by the code in it, the language is left open,
-  whichever is ordered, in English and in Hebrew alike: "Write a job that runs this exec", "Write a REXX exec that lists the jobs of a
-  user", `תכתוב REXX שמגיש את הג'וב הזה`. A conversion is no exception ("Convert this job to REXX"): the words do not show reliably which
-  of two names is the ordered one. The language is also open when it has no folder (COBOL, PL/I, CLIST, SQL), and for a new script in no
-  named language beside code ("Write a script that runs this"), because the code is what it works on. Then there is no approved script and
-  no example, and of the guidance only what names no language.
-- *However a name is written* (proposed 2026-12-25). A name leaves the language open in any case, in the plural and beside any sign or
+- *Two languages* (proposed 2026-12-25). A new script or a conversion that names exactly two of JCL, REXX, HLASM and C gets a section of
+  guidance and an approved script for each, in the room of one: the scripts whole and together within 12,000 characters and 8 passages,
+  else the shorter one. A language without one gets a manual example. Labels name the language; the prompt leaves the choice to the
+  request (`answer.SCRIPT_PLACES_OF_TWO`). Three names, COBOL or SQL, or a script without a language beside code stay open: neutral
+  guidance only.
+- *However a name is written* (proposed 2026-12-25). A second name counts in any case, in the plural and beside any sign or
   Hebrew prefix, as long as no other letter and no digit touches it: `C/C++`, "(rexx)", "in c", "our JCLs", `ה"REXX"`, `MY.JCL.LIB`. A
-  C that stands alone counts as the language, so "a job in class C" is left open too. To take a language the reading is stricter: a
-  name that stands only beside such a sign ("a script (REXX)") and a small c ("a program in c") are not taken.
+  C that stands alone counts too: "a JCL job in class C" names two. A single name is read more strictly: one that stands only
+  beside such a sign ("a script (REXX)") and a small c ("a program in c") are not taken.
 - *Negation.* One language alone is left open too when a word such as "no", "not", "without", "instead", `לא`, `אל`, `בלי` or `במקום`
   stands directly before it ("not in REXX"). No other negation is read: "I am not good at REXX. Write an exec" is REXX.
 - *Still read wrong* (accepted 2026-12-25). The program counts names and does not read what is said of them, so the places can be those of
@@ -1735,7 +1734,8 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   `approved script not placed (<reason>); passage <id>`, with the reason `too long`,
   `it has more than 8 passages in the index` (accepted 2026-12-25; also a short document with many headings),
   `its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block`
-  (accepted 2026-12-25), `no room among the excerpts` or `no room in the prompt`.
+  (accepted 2026-12-25), `no room beside the approved script in the other language` (proposed 2026-12-25), `no room among the excerpts` or
+  `no room in the prompt`.
 - *Shown to be the text of its file.* Every passage has the SHA-256 of the file it was read from (`sha256`). The program puts back what
   the index is known to take away and compares the digest of the result with it. It tries only this: the `#` marks of the title and the
   headings, line ends as LF or CRLF, a last line end or none, a byte order mark or none, lines that the index broke after
@@ -1756,7 +1756,7 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   guidance and only for the way a script is written. An excerpt is still quoted text: the program writes the label from the place, outside the frame, and no
   document text can close a frame. A place that the token budget removed is not named. A prompt without a place has the bytes of
   the key off. The labels and the line are priced like the rest of the prompt.
-- *Cost.* One question vector, one batch of up to five requests, and one read for an approved script; no model call.
+- *Cost.* One question vector, one batch of up to six requests, and one read for each approved script; no model call.
 - *Failure.* The read has `evidence_timeout_s`. When it fails, the excerpts stay as they are, and one warning has the error's type.
   While the embedding endpoint is away ([word search](retrieval.md#7g-the-word-search-while-the-embedding-endpoint-is-away-default-off))
   no approved script is sent, because its closeness is unknown.

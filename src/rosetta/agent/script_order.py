@@ -14,6 +14,7 @@ from rosetta.regexes import find_message_ids, find_system_codes
 from rosetta.retrieve.hebrew import HEBREW_WORD_RE, has_hebrew
 
 type ScriptLanguage = Literal["JCL", "REXX", "HLASM", "C"]
+SCRIPT_LANGUAGES: Final[tuple[ScriptLanguage, ...]] = ("JCL", "REXX", "HLASM", "C")
 
 # ---- languages ---------------------------------------------------------------------------------
 
@@ -43,7 +44,7 @@ def named(text: str) -> list[str]:
 
 
 # Each name wherever no other letter and no digit touches it, in any case and the plural: "REXX/ISPF", "(rexx)", "in c", "our JCLs".
-# This never picks a language, it only leaves one open, so it counts too much rather than too little: "class C" is one here.
+# It never gives a language alone, only a second one, so it counts too much rather than too little: "class C" is one.
 _MENTIONED_RE: Final = re.compile(
     r"(?i)(?<![a-z0-9])(?:" + LANGUAGE + r"|assembly|asm|אסמבלי)(?:(?<=[a-z]{3})e?s)?(?![a-z0-9])")
 
@@ -51,10 +52,6 @@ _MENTIONED_RE: Final = re.compile(
 def mentioned(text: str) -> set[str]:
     """Every language that a text may name; OTHER for one without a shelf."""
     return {match.lastgroup or "HLASM" for match in _MENTIONED_RE.finditer(text)}
-
-
-def known(name: str) -> ScriptLanguage | None:
-    return name if name in ("JCL", "REXX", "HLASM", "C") else None  # type: ignore[return-value]
 
 
 def languages_of(label: str) -> frozenset[str]:

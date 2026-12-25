@@ -4039,12 +4039,14 @@ variable: manifests, release values, the output of validate and deploy, and ever
   with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
   without a folder, such as COBOL, PL/I, CLIST or SQL, gets only the guidance that names no language. With
   `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
-- **Known limits.** A request that names two languages, or one beside code in another, gets no approved script, no example and no
-  guidance for a language, only the guidance that names none, in English and in Hebrew alike. That includes a conversion such as "Convert
-  this job to REXX". A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
+- **Known limits.** A request naming two of the four languages ("Convert this job to REXX") gets guidance and a script for both, and the
+  request decides which is written (proposed 2026-12-25). Two approved scripts share the room of one: over 12,000 characters together,
+  only the shorter is shown; the log says so. Three languages, one without a folder, or a script in no named language beside code
+  ("Write a script that runs this") get only the guidance that names none.
+  A job or a step counts as JCL and an exec as REXX, also when it is only mentioned, and SQL, COBOL, PL/I and CLIST
   count too: "Write a job that runs this exec", "Write a job that runs this SQL query". A name counts in any case, in the plural and
-  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25). A
-  new script in no named language beside code ("Write a script that runs this") gets the same. Name only the language you want, as in "a REXX exec" or "a program
+  beside any sign ("REXX/ISPF", "our JCLs", "MY.JCL.LIB"), and so does a C that stands alone ("a job in class C") (proposed 2026-12-25).
+  Name only the language you want, as in "a REXX exec" or "a program
   in C" ("a script (REXX)" and "a program in c" leave it open), and put code between lines of three backticks: outside them a word in the
   code, such as "job", can count as a language. The wrong language is still possible, because the program counts names
   and does not read what is said of them. It takes the only one named in "REXX is no option. Write a script", "Write a program that is
@@ -4065,7 +4067,7 @@ variable: manifests, release values, the output of validate and deploy, and ever
   for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
   with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
   are checked in the same way.
-- **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
+- **Cost.** One more question to the embedding endpoint and one to three more requests to Qdrant. No model call.
 - **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
   your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ..." and name one
   language: other wordings may not be read as a request for a script, and then nothing changes. `script_guidance`, `script_shelf` and
