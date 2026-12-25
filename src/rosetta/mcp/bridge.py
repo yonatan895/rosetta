@@ -2148,25 +2148,11 @@ def jes_spool_read(
 # Importing `rosetta.mcp.bridge` never loads `ftplib` or `rosetta.mcp.ftp_backend`.
 _FTP_COMPAT_EXPORTS: frozenset[str] = frozenset({
     "FTPSession",
-    "FtpDirectory",
-    "FtpZosBackend",
-    "NameCommand",
-    "SESSION_STAGES",
     "TEXT_FORMAT_SITES",
     "TransportProbeResult",
-    "_capped_retr",
-    "_is_level2_header",
-    "_jes_mode",
-    "_parse_job_line",
-    "_parse_spool_table_line",
-    "_pin_text_format",
-    "build_verified_tls_context",
     "connect",
-    "connect_backend",
     "ftp_directory",
     "probe_transport",
-    "retr_name",
-    "site_reply",
 })
 
 
