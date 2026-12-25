@@ -946,13 +946,13 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
         "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
         "tool_research_gitlab_url", "zos_systems", "department_keys_path", "llm_model_id", "llm_models",
-        "llm_levels",
+        "llm_levels", "goals_url", "goals_store", "goals_search_url",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",
         "zowe_mcp_pipe_secret", "tool_research_entry_secret", "group_statement_key", "previous_group_statement_key",
         "embed_api_key", "llm_api_key", "rerank_api_key",
-        "context_llm_api_key",
+        "context_llm_api_key", "goals_token",
     ),
     ("not viable", "stored content or the identity of what is stored; changing it needs a re-embed"): (
         "qdrant_collection", "bm25_model", "bm25_weights_revision", "context_max_chars",

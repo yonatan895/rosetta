@@ -1,0 +1,251 @@
+"""What a goal reads: the manuals through the agent's own search, and the live tools of the chat by their own records, each with the rights
+that the groups of its user have at that moment (ADR-0029).
+
+What is held back from the model does not come in through a read either: the data and jobs of runs are refused by name, and a line that
+names a run with a held-back test, or holds a record of one, is left out and counted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import re
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import partial
+from typing import Any
+
+import httpx2
+
+from rosetta.agent import splunk_explore, splunk_tool
+from rosetta.agent.answer_research import screen_followup_query
+from rosetta.agent.answer_tools import SOURCES, Action, code_search_refused, validated_read
+from rosetta.agent.live_reads import LiveClients, read_live
+from rosetta.agent.live_state import audit_call
+from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
+from rosetta.agent.source_result import SourceRead, utc_now
+from rosetta.agent.tool_groups import LIVE_SOURCES, refusal
+from rosetta.agent.tool_guidance import Guidance
+from rosetta.agent.tools import TOOLS
+from rosetta.coding_loop.run_ids import RUN_ID_RE
+from rosetta.config import Settings
+from rosetta.goals import texts
+from rosetta.goals.agreement import Proposal, test_of
+from rosetta.goals.limits import Limits
+from rosetta.goals.log import Log, Row, newest, of
+from rosetta.goals.loop import Refused, Stop, Tool
+from rosetta.regexes import MSG_RE
+from rosetta.tool_names import SOURCES as SOURCE_TOOLS
+from rosetta.zos_systems import ARGUMENT, TurnSystems, every
+
+PASSAGES, HEADINGS = 8, 40  # of one search of the manuals: shown whole, and by their headings
+SEARCH_S = 60.0
+SEARCH_WAITS_S = (2.0, 10.0, 30.0)
+FIRST_QUERY_CHARS = 500  # of the goal, in the search before the first turn
+HELD_RECORD_MIN = 4  # characters: a shorter record of a held-back test says nothing
+_ANY = {"type": "object"}  # the record's own line says what a tool takes
+
+Search = Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]]
+
+
+def manuals(client: httpx2.AsyncClient, url: str, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> Search:
+    """The search of the agent at `url`, which asks no model."""
+    async def search(query: str) -> Sequence[Mapping[str, Any]]:
+        for wait in (*SEARCH_WAITS_S, None):
+            try:
+                reply = await client.post(f"{url.rstrip('/')}/v1/search", json={"query": query, "limit": PASSAGES + HEADINGS}, timeout=SEARCH_S)
+                if reply.status_code < 300:
+                    hits: Sequence[Mapping[str, Any]] = reply.json()["hits"]
+                    return hits
+                if reply.status_code < 500 and reply.status_code != 429:
+                    break
+            except (httpx2.HTTPError, ValueError, KeyError):
+                pass
+            if wait is not None:
+                await sleep(wait)
+        raise Refused(texts.NO_MANUALS)
+    return search
+
+
+@dataclass(frozen=True)
+class Sources:
+    """What this worker can read for anybody. The places bound the reads of one source at a time, over all tasks."""
+
+    settings: Settings
+    clients: LiveClients
+    catalogue: tuple[str, ...]
+    search: Search | None
+    _places: dict[str, asyncio.Semaphore] = field(default_factory=dict)
+
+    def place(self, source: str) -> asyncio.Semaphore:
+        return self._places.setdefault(source, asyncio.Semaphore(max(1, SOURCES[source].in_flight(self.settings))))
+
+    def permitted(self, groups: Collection[str]) -> frozenset[str]:
+        """The sources that a user in these groups may read, as a read is written down: "manuals", "splunk", or a z/OS system by its name."""
+        live = [source for source in LIVE_SOURCES if refusal(self.settings, source, groups) is None]
+        if (config := self.settings.several_systems()) is not None and "zos" in live:
+            live = [one for one in live if one != "zos"] + [f"zos {system}" for system in config.permitted(groups)]
+        return frozenset(["manuals", *live])
+
+    def systems(self, groups: Collection[str]) -> TurnSystems | None:
+        """The systems that the model may name in a z/OS read, None where there is only one."""
+        config = self.settings.several_systems()
+        return every(config, self.settings.site_map(), groups) if config else None
+
+    def about(self, tool: str) -> str:
+        """What the chat's planner is told of a tool, without its name before it."""
+        offer = splunk_explore.offered(self.clients.offers) if tool == splunk_explore.TOOL else None
+        line = offer.line() if offer else splunk_tool.tool_line(self.clients.offers) if tool == splunk_tool.TOOL else TOOLS[tool].line
+        return line.removeprefix(f"- {tool}: ")
+
+
+class Reads:
+    """The reads of one task."""
+
+    def __init__(self, sources: Sources, log: Log, task: str, system: str, limits: Limits) -> None:
+        self.sources, self.log, self.task, self.system, self.limits = sources, log, task, system, limits
+
+    def _groups(self, rows: Sequence[Row]) -> Collection[str]:
+        return frozenset((newest(rows, "order") or {"groups": ()})["groups"])
+
+    def tools(self) -> dict[str, Tool]:
+        """The tools that the user's groups permit now; none for a user without a group."""
+        groups = self._groups(self.log.rows(self.task))
+        may = {one.partition(" ")[0] for one in self.sources.permitted(groups)} if groups else set()
+        found = [Tool("manuals_search", texts.MANUALS, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+                      self._search, source="manuals")] if self.sources.search and groups else []
+        found += [Tool(name, self.sources.about(name), _ANY, partial(self._read, name), source=SOURCE_TOOLS[name])
+                  for name in self.sources.catalogue if SOURCE_TOOLS[name] in may - {"manuals"}]
+        return {tool.name: tool for tool in found}
+
+    def about(self) -> str:
+        """The step of the work that these tools are for, "" when there are none."""
+        tools = self.tools()
+        turn = self.sources.systems(self._groups(self.log.rows(self.task)))
+        zos = any(tool.source == "zos" for tool in tools.values())
+        return " ".join(filter(None, [texts.LOOK_FIRST if tools else "", turn.section() if turn and zos else ""]))
+
+    async def first_look(self, goal: str) -> str:
+        """What code puts in front of the first turn: the site's names that fit the words of the goal, and what the manuals hold for them."""
+        tools = self.tools()
+        guide = Guidance(self.sources.settings, list(tools), (goal,), turn=self.sources.systems(self._groups(self.log.rows(self.task))))
+        found = [guide.map_section(()), guide.names_section(())] if tools else []
+        if "manuals_search" in tools:
+            with contextlib.suppress(Refused):
+                found.append(await self._search({"query": goal[:FIRST_QUERY_CHARS]}, "c0"))
+        return "\n\n".join(filter(None, found))
+
+    async def explained(self, said: Sequence[str], code: str) -> str:
+        """What the manuals say of the first message of a failed run, or of its abend code, that was not looked up for this task before."""
+        if "manuals_search" not in self.tools() or self.sources.search is None:
+            return ""
+        before = {body["what"] for body in of(self.log.rows(self.task, "read"), "read")}
+        words = [*(name for line in said for name in MSG_RE.findall(line)), *([f"system completion code {code[1:]}"] if code.startswith("S") else [])]
+        for word in [word for word in dict.fromkeys(words) if word not in before][:1]:
+            with contextlib.suppress(Refused):
+                hits = await self.sources.search(word)
+                hit = next((hit for hit in hits if word.rpartition(" ")[2] in f"{hit['heading']} {hit['text']}"), None)
+                if hit is not None:
+                    self._down("manuals_search", "manuals", word, _book(hit), None)
+                    return f"{texts.EXPLAINED.format(what=word)}\n{_framed(_passage(hit))}"
+        return ""
+
+    def _down(self, tool: str, source: str, what: str, how: str, at: str | None) -> None:
+        self.log.add(self.task, ("read", {"tool": tool, "source": source, "what": what, "how": how, "at": at or utc_now()}))
+
+    async def _search(self, args: dict[str, Any], call: str) -> str:
+        query, search = args.get("query"), self.sources.search
+        if search is None or not isinstance(query, str) or not query.strip() or len(args) != 1:
+            raise Refused(TOOLS["manuals_search"].usage)
+        if screen_followup_query(query, set(), self.sources.settings) is not None:
+            raise Refused(texts.NOT_SEARCHED)
+        degraded: str | None = "upstream_error"
+        try:
+            async with self.sources.place("manuals"):
+                hits = await search(query)
+            degraded = None
+        finally:
+            audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]), degraded=degraded)
+        if not hits:
+            raise Refused(texts.NOTHING_FOUND)
+        shown, more = hits[:PASSAGES], hits[PASSAGES:]
+        self._down("manuals_search", "manuals", query, ", ".join(dict.fromkeys(map(_book, shown))), None)
+        headings: dict[str, list[str]] = {}
+        for hit in more:
+            headings.setdefault(_book(hit), []).append(str(hit["heading"]))
+        passages = "\n\n".join(map(_passage, shown))
+        others = "\n".join(f"- {book}: {'; '.join(dict.fromkeys(names))}" for book, names in headings.items())
+        text = passages + (f"\n\n{texts.ALSO_FOUND.format(n=len(more))}\n{others}" if more else "")
+        return f"{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}"
+
+    async def _read(self, name: str, args: dict[str, Any], call: str) -> str:
+        sources, source, where, system = self.sources, SOURCE_TOOLS[name], SOURCE_TOOLS[name], ""
+        rows = self.log.rows(self.task)
+        groups = self._groups(rows)
+        if source == "zos" and (turn := sources.systems(groups)) is not None:
+            there = turn.take(args) or turn.take({**args, ARGUMENT: self.system})
+            if there is None:
+                raise Refused(turn.section())
+            args, system = there
+            where = f"zos {system}"
+        if where not in sources.permitted(groups):
+            raise Refused(texts.NO_RIGHT)
+        asked = validated_read(Action("tool", name, args), sources.catalogue, sources.clients.offers, sources.clients.schemas)
+        if not isinstance(asked, SourceRead):
+            raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else TOOLS[name].usage)
+        if code_search_refused(asked, sources.settings):
+            raise Refused(texts.NOT_SEARCHED)
+        runs = self._runs()
+        if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in _words(_json(asked.sent))):
+            raise Refused(texts.A_RUN)
+        asked = asked.on(system)
+        async with sources.place(source):
+            seen = await read_live(
+                sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
+                timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
+        self._down(name, where, asked.shown, seen.outcome if seen.has_content else seen.code or seen.outcome, seen.acquired_at)
+        if seen.code == "logon_failed":
+            raise Stop("logon", texts.READ_LOGON.format(system=system or "z/OS"))
+        if not seen.has_content:
+            raise Refused(f"Nothing was read: {seen.failure}.")
+        return self._without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, {name for name, shown in runs.items() if not shown})
+
+    def _owner(self) -> str:
+        return str(self.log.rows(self.task)[0].body["owner"])
+
+    def _runs(self) -> dict[str, bool]:
+        """The ids, job names and job numbers of all runs of this worker, each with whether the model may see that run."""
+        shown = {body["id"]: body["shown"] for _, (_, body, _) in self.log.all("job")}
+        jobs = {str(name): shown[body["id"]] for _, (_, body, _) in self.log.all("ran") for name in (body["job"] or {}).values() if name}
+        return jobs | shown
+
+    def _without_held(self, text: str, rows: Sequence[Row], runs: Collection[str]) -> str:
+        known = _json([row.body for row in rows if row.kind in ("start", "question", "message")])
+        tests = [test_of(one) for one in rows[0].body["tests"]] + [
+            case.test for body in of(rows, "proposal") for case in Proposal.from_text(body["text"]).cases]
+        held = {word for test in tests if not test.shown for record in (*test.input, *test.output)
+                if len(word := record.strip()) >= HELD_RECORD_MIN and _json(word)[1:-1] not in known}
+        lines = text.split("\n")
+        kept = [line for line in lines if not any(word in line for word in held) and not any(word in runs for word in _words(line))]
+        return "\n".join(kept) + (f"\n{texts.LEFT_OUT.format(n=len(lines) - len(kept))}" if len(kept) < len(lines) else "")
+
+
+def _book(hit: Mapping[str, Any]) -> str:
+    return " ".join(filter(None, [str(hit["title"]), str(hit.get("version") or "")]))
+
+
+def _passage(hit: Mapping[str, Any]) -> str:
+    return f"{hit['cite']}\n{hit['heading']}\n{hit['text']}"
+
+
+def _framed(text: str) -> str:
+    return f"{data_open(EXCERPTS_DATA)}\n{neutralize_frames(text)}\n{data_close(EXCERPTS_DATA)}"
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[A-Z0-9#$@]+", text.upper())

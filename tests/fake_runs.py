@@ -1,0 +1,107 @@
+"""A stand-in for the runs of a connector (docs/agent.md#goals): programs of awk and sh, each in a process of its own that goes on when the
+worker dies. All that it knows stands on the disk, in names of small letters, as a connector keeps nothing; what a run started is written on a console that no
+program of a run reads or changes.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+LANGUAGES = [{"name": "awk", "title": "AWK", "about": "- awk -f, with the input on standard input and the output on standard output."},
+             {"name": "sh", "title": "SH", "about": "- sh, with the same input and output. The argument is $1."}]
+TOGETHER = "The files of a goal lie beside each other. A sh file starts an awk file with: awk -f NAME"
+# The first step makes a folder that must be new, so a second start of the same id starts nothing.
+_JOB = """mkdir begun || exit
+echo "$ID" >> "$CONSOLE"
+"$@" < in > out 2> said
+echo $? > code.part; mv code.part code"""
+
+
+class Stand:
+    def __init__(self, folder: Path) -> None:
+        self.folder, self.console = folder / "runs", folder / "console"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.console.touch()
+        self.refuse: dict[str, Any] | None = None  # what every call answers instead
+        self.asked: list[tuple[str, str]] = []
+        self.app = FastAPI()
+        for method, path, answer in (("POST", "/runs", self.start), ("POST", "/runs/look", self.look), ("DELETE", "/runs/{run}", self.delete),
+                                     ("GET", "/runs/left", self.left), ("GET", "/runs", self.about)):
+            self.app.add_api_route(path, answer, methods=[method])
+
+    def started(self) -> list[str]:
+        """The id of every start of a program, in order."""
+        return self.console.read_text().split()
+
+    async def _sent(self, request: Request) -> tuple[Path, dict[str, Any]] | JSONResponse:
+        if self.refuse:
+            return JSONResponse(self.refuse, status_code=503)
+        run = await request.json()
+        self.asked.append((request.url.path, run["id"]))
+        return self.folder / run["id"], run
+
+    async def start(self, request: Request) -> Any:
+        found = await self._sent(request)
+        if isinstance(found, JSONResponse):
+            return found
+        home, run = found
+        for file in run["files"]:
+            if file["language"] not in ("awk", "sh"):
+                return JSONResponse({"code": "cannot_run", "file": file["name"], "message": f"{file['name']} was not run."}, status_code=400)
+        whole = json.dumps(run, sort_keys=True)
+        if not (home / "run.json").exists():
+            home.mkdir(exist_ok=True)
+            for name, text in {**{file["name"]: file["text"] for file in run["files"]}, "in": "".join(f"{line}\n" for line in run["input"])}.items():
+                (home / name).write_text(text)
+            (home / "run.part").write_text(whole)
+            (home / "run.part").rename(home / "run.json")
+        elif (home / "run.json").read_text() != whole:
+            return JSONResponse({"code": "other_run", "message": "another run"}, status_code=409)
+        if not (home / "begun").exists():
+            language = next(file["language"] for file in run["files"] if file["name"] == run["start"])
+            subprocess.Popen(["sh", "-c", _JOB, "job", *(["awk", "-f"] if language == "awk" else ["sh"]), run["start"], run["argument"]],
+                             cwd=home, start_new_session=True, env={"PATH": "/usr/bin:/bin", "ID": run["id"], "CONSOLE": str(self.console)})
+        return JSONResponse({"id": run["id"], "job": self._job(run["id"])}, status_code=202)
+
+    def _job(self, run: str) -> dict[str, str]:
+        return {"name": f"DEMO{run[-4:]}", "number": f"JOB{sum(map(ord, run)) % 100000:05d}"}
+
+    async def look(self, request: Request) -> Any:
+        found = await self._sent(request)
+        if isinstance(found, JSONResponse):
+            return found
+        home, run = found
+        answer = {"id": run["id"], "job": self._job(run["id"])}
+        if not (home / "code").exists():
+            return answer | {"state": "running" if (home / "begun").exists() else "waiting", "evidence": None}
+        code, said = int((home / "code").read_text()), (home / "said").read_text().splitlines()[:40]
+        kind = "refused" if any("syntax error" in line for line in said) else "abnormal" if code > 128 else "ended"
+        return answer | {"state": "done", "evidence": {
+            "ran": kind, "return_code": code if kind == "ended" and code in (0, 4, 8, 12, 16, 20) else -1 if kind == "ended" else None,
+            "output": [] if kind == "refused" else (home / "out").read_text().splitlines(), "whole": True, "said": said,
+            "code": f"S{code - 128:03X}" if kind == "abnormal" else None, "file": run["start"] if kind == "refused" else None,
+            "unknown": None, "system": None, "steps": []}}
+
+    async def delete(self, run: str) -> Any:
+        """Also names what a run left outside its own folder, as the connector names data sets of a run under other names."""
+        if self.refuse:
+            return JSONResponse(self.refuse, status_code=503)
+        self.asked.append(("/runs/{run}", run))
+        home = self.folder / run
+        if (home / "begun").exists() and not (home / "code").exists():
+            return {"gone": False, "left": [run]}
+        subprocess.run(["rm", "-rf", str(home)], check=True)
+        left = sorted(one.name for one in self.folder.iterdir() if not (one / "run.json").exists())
+        return {"gone": not left, "left": left}
+
+    async def left(self) -> Any:
+        return {"ids": sorted(one.name for one in self.folder.iterdir()), "whole": True}
+
+    async def about(self) -> Any:
+        return {"languages": LANGUAGES, "together": TOGETHER, "limits": {}}

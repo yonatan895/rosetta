@@ -1318,6 +1318,12 @@ class Settings(BaseSettings):
     # connector for each z/OS service user, which takes the place of the one base URL and token above.
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.
     zos_systems: str = ""
+    # Goals (ADR-0029). The agent hands each order about one to the worker at this URL, with the token that both hold; without a URL
+    # there are none. The other two are read by the worker only: its log, and the agent's address for the search of the manuals.
+    goals_url: str = ""
+    goals_token: str | None = None
+    goals_store: str = "/data/goals.sqlite3"
+    goals_search_url: str = ""
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)
