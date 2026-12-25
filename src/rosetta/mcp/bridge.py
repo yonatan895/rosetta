@@ -278,11 +278,6 @@ _OPEN_LIST_RE = re.compile(
     rf"{{1,{VALUE_CARDS}}}"
 )
 
-# Compatibility aliases pointing to the typed backend errors in `backend.py`.
-_JesUnavailable = JesUnavailable
-_LogonFailed = LogonFailed
-_TlsVerificationError = TlsError
-
 
 class _CallerLeft(TimeoutError):
     """The caller went away before its FTP connection was opened, so none is opened. Classified
@@ -1370,9 +1365,6 @@ def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
     if isinstance(exc, SourceNotFound):
         return NOT_FOUND, "no such dataset, member, path, job, or spool file"
     return UPSTREAM_ERROR, "FTP request failed"
-
-
-_classify_ftp_error = _classify_error
 
 
 def _resolve_config(backend: Any, config: FTPConfig | None) -> FTPConfig:

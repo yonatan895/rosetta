@@ -2713,7 +2713,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: P
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -2727,7 +2727,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: P
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
@@ -2741,7 +2741,7 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(tmp_path: P
             transport_mode="ftps",
             ca_file=str(certs["ca_crt"]),
         )
-        with pytest.raises(bridge._TlsVerificationError):
+        with pytest.raises(bridge.TlsError):
             bridge.connect(cfg)
         assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
