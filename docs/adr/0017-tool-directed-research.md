@@ -307,6 +307,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `splunk_search` | the name of a template and its typed parameters | the gateway writes the search ([ADR-0015](0015-splunk-gateway-over-splunk-mcp.md)) |
 | `splunk_explore` | a request of checked parts | the gateway writes the search (S46) |
 | `read_file`, `read_job_log` | an exact project with a path or a job number | the gateway: its project list, read-only ([ADR-0014](0014-gitlab-team-token-gateway.md)) |
+| `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` (proposed) | an exact project, with a text, a folder or a pipeline's number | the same |
 | `manuals_search` | one query | the ordinary search, after the query checks of ADR-0013 D3 |
 
 - What the model reads about a tool is text of this repository or of the operator, never output of a source.
@@ -486,6 +487,30 @@ source ended in "no template fits".
    window" are not true of it.
 
 *Not built:* percentages, and pairing the start and end of one job.
+
+<a id="proposed-amendment-2026-12-24-a-gitlab-code-search-and-three-lists"></a>
+#### The code search and the lists of GitLab (proposed)
+
+A question names a job or a program, seldom a file. The planner could read a file or a log only when its exact path or
+number stood before it, so it stopped where a person would search. ADR-0014 D4 owns who sees what.
+
+1. The four are written by hand as the two reads are; nothing is taken from what a server lists. Arguments are exact:
+   anything else is `invalid_arguments` without a call.
+2. The text to find is the model's. It passes the checks of a query for the manuals (ADR-0013 D3). A refused one ends
+   the loop with `code_search_refused` and is not planned again. It stands inside the untrusted frame alone, never in the
+   ledger, a log, the audit line or the response.
+3. The agent keeps the rows that one planning prompt shows and says at which row the same request goes on. A search or
+   list that finds nothing is an answer, and shows only that this one found nothing.
+4. The planning text "Ask only for a read whose exact target is named" would forbid every search. While one of the four is
+   listed, it says that a search or list needs its project named, and that a path or number it shows counts as named.
+5. Each is one GitLab call of D2. From a job's name to its log are five, so a site that lists them sets
+   `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5 or more; the default stays 2.
+6. While none is listed, every prompt keeps its bytes. Listed, a model also reads their tool lines, the sentence of
+   point 4, and one rule for answers that hold a list. The qualification has six rows for them (D8); the longest gates
+   only where the site allows five calls.
+
+*Refused:* one tool over whatever the gateway lists; a search over all projects (the model would choose among projects
+that nobody named); the whole tree of a repository (thousands of rows, of which a prompt shows a few dozen).
 
 <a id="proposed-amendment-2026-12-24-the-system-of-a-zos-read"></a>
 #### The system of a z/OS read

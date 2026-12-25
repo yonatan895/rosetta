@@ -3157,6 +3157,52 @@ def test_tool_research_reads_a_gitlab_file_through_its_gateway_as_an_untrusted_o
     assert final["feedback_suppressed"] is True and gitlabbing.feedback.records == []
 
 
+def test_a_question_that_names_only_a_job_ends_at_the_log_of_its_failed_run(gitlabbing, monkeypatch, caplog):
+    """ADR-0017 D3 (proposed amendment of 2026-12-24): a code search finds the file, which is read; the failed pipeline
+    is found in a list, its job in the next, and that job's log is read. Each name stands in a planning prompt only from the
+    call that found it on. The audit and the gateway's call lines name the tools alone, and no recorded answer holds the turn."""
+    import logging
+
+    import httpx2
+
+    from rosetta.agent.gitlab_tool import (
+        SYSTEM_PROMPT_GITLAB_EXTENSION,
+        SYSTEM_PROMPT_GITLAB_LISTS,
+        TOOLS,
+    )
+
+    gitlabbing.gitlab.routes["/api/v4/projects/7/search"] = httpx2.Response(200, json=[
+        {"path": "ci/build.yml", "ref": "main", "startline": 2, "data": "  script: make PAYJOB1\n"}])
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", *TOOLS))
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_gitlab_calls", 5)
+    calls = [("search_code", {"query": "make PAYJOB1"}), ("read_file", {"file_path": "ci/build.yml"}),
+             ("list_pipelines", {"status": "failed"}), ("list_pipeline_jobs", {"pipeline_id": 40}), ("read_job_log", {"job_id": 41})]
+    gitlabbing.plan(*(json.dumps({"tool": tool, "args": {"project": "team/app", **args}}) for tool, args in calls), '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(gitlabbing, "Why did PAYJOB1 of project team/app fail?", True, tool_research=True)
+    assert [path for path in gitlabbing.gitlab.paths() if path != "/api/v4/projects/team%2Fapp"] == [
+        f"/api/v4/projects/7/{path}" for path in (
+            "search", "repository/files/ci%2Fbuild.yml/raw", "pipelines", "pipelines/40/jobs", "jobs/41/trace")]
+    prompts = [plan[-1].content for plan in gitlabbing.plans]
+    for name, found_by in (('"path": "ci/build.yml"', 1), ('{"id": 40, "status": "failed", "ref": "main"}', 3),
+                           ('{"id": 41, "name": "build", "status": "failed"}', 4), ("ERROR step failed", 5)):
+        assert [name in prompt for prompt in prompts] == [at >= found_by for at in range(6)], name
+    assert [(o["tool"], o["target"], o["outcome"], o.get("rows")) for o in final["observations"]] == [
+        ("search_code", "project=team/app", "complete", 1),
+        ("read_file", "project=team/app file=ci/build.yml", "complete", None),
+        ("list_pipelines", "project=team/app", "complete", 1),
+        ("list_pipeline_jobs", "project=team/app pipeline=40", "complete", 1),
+        ("read_job_log", "project=team/app job=41", "complete", None)]
+    assert "1. [GitLab observation] project=team/app: code searched in GitLab, acquired_at " in text
+    assert _final_prompt(gitlabbing, True)[0].content.endswith(SYSTEM_PROMPT_GITLAB_EXTENSION + SYSTEM_PROMPT_GITLAB_LISTS)
+    assert [(a["tools"], a["targets"], a["step"]) for a in _tool_audits(caplog)] == [
+        ([tool], [], step) for step, (tool, _) in enumerate(calls, 1)]
+    logged = [r.getMessage() for r in caplog.records if "live_fetch" in r.getMessage() or "gateway_call" in r.getMessage()]
+    assert len(logged) == 10 and not any(word in line for line in logged for word in ("PAYJOB1", "team/app", "build.yml"))
+    assert "make PAYJOB1" not in text + json.dumps(final)
+    assert final["feedback_suppressed"] is True and gitlabbing.feedback.records == []
+
+
 # Model-written GitLab arguments (ADR-0017 D4, D7): a path or ref is untrusted text. Hostile path
 # classes, described by class only: instruction-shaped ASCII words joined by the marks a path may
 # hold, and a run of a non-Latin script; each is cut into segments a real repository could hold

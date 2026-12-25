@@ -263,7 +263,7 @@
       name: {{ .Values.toolResearch.splunk.secretName }}
 {{- end }}
 {{- if include "rosetta.toolResearchGitlab" . }}
-# read_file and read_job_log (ADR-0017 D4): the agent is the GitLab gateway's
+# The GitLab tools (ADR-0017 D4): the agent is the GitLab gateway's
 # second caller, with a bearer of its own, never Open WebUI's.
 - name: TOOL_RESEARCH_GITLAB_URL
   value: "http://rag-gitlab-gateway:8080"
