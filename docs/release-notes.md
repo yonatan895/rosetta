@@ -4283,6 +4283,14 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
+
+- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- A deletion can be answered with "was asked for": then ask again.
+- With FTP nothing changes.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 Fewer reads lost to a wrong tool name, a missing member or an old job (proposed 2026-12-24)
 
 For sites with tool research or investigations on. No key is added.

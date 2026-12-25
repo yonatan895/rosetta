@@ -4615,7 +4615,7 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 | `disassemble member X of library Y.Z on SYST`, also `section S` | one job |
 | `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, with `page 2` | reads what the job left. `that job` instead of the id is the last one of this chat |
 | `jobs on SYST` | the jobs that this service keeps there: id, kind, time, state and, with results on the spool, job number |
-| `delete ID` | deletes what the job left; the id must be written out |
+| `delete ID` | deletes what the job left; the id must be written out. Over z/OSMF the answer can be that it was asked for and to ask again (proposed 2026-12-25) |
 
 - **Only the newest message, and only when it is the order alone** beside a code block. It is read by code before search and planning. No model is offered a job, so a planner, an
   investigation, a replay or a text that was read cannot start one. What is almost an order is answered with how to write one, and nothing is sent: also an order
@@ -4903,7 +4903,8 @@ trap queries stay on the manuals path.
   prints a text-free JSON-lines receipt (`mcp/site_probe.py`, ADR-0012 D8(c)).
   With `MCP_ZOS_BACKEND=zosmf` (proposed 2026-12-24) the bridge reads over z/OSMF instead
   (`mcp/zosmf_backend.py`, `MCP_ZOSMF_HOST`, `_PORT`, `_CA_FILE`, `_CODE_PAGE`; [guide](deploy.md#zosmf)): always
-  verified TLS, one logon for all calls under the same breaker and count, and "z/OS" for "FTP" in its messages. The policy above it is the same code.
+  verified TLS, one logon for all calls under the same breaker and count, and "z/OS" for "FTP" in its messages. The policy above it is the same code. With `MCP_JOBS` the
+  [jobs](#zos-jobs) go the same way (proposed 2026-12-25).
   Every session sets explicit passive mode (`ftp.set_pasv(True)`). HTTP mode
   offloads blocking FTP I/O via `asyncio.to_thread`, enforces bearer caller auth
   (`MCP_BRIDGE_AUTH_TOKEN`, except `GET /healthz` and `GET /readyz`), and stops logons after a

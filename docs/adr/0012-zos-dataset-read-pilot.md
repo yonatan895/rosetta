@@ -1126,7 +1126,7 @@ above with no open point remaining. The maintainer accepted this record on
 - **Context.** FTP gives listings to be parsed, needs a range of passive ports and logs on for every call. z/OSMF, a part of z/OS, answers the same questions over HTTPS on one port with JSON.
 - **Decision.**
   1. **A second implementation of the bridge's reading seam** (`ZosBackend`), chosen for each entry of the systems file by `connection`, default `ftp`. Policy, limits, screening, frames and audit stay one
-     code above both. It only reads; running jobs is no part of it.
+     code above both. It only reads. Jobs over the same connection are [ADR-0027's amendment](0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf) (proposed 2026-12-25).
   2. **Transport (D5): TLS always,** with the site's authority and the name checked. There is no plain mode and no switch. A redirect is never followed.
   3. **Logon (D9): one, at the authentication service, for all calls of the process;** its token serves until z/OSMF ends it. The password goes to that one address and into no other request, log or exception.
      Every answer to it that brings no token stops further logons, but for 503. The breaker, its count and its file are the FTP connection's, so one refused logon stops the user on both. A token refused right
