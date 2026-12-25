@@ -3322,49 +3322,33 @@ named one document. The root span then carries `rag.document_front_mode` (`read`
 <a id="read-whole"></a>
 ## Read whole
 
-**Status: implemented, default off** (`read_whole_enabled`; operator key
-`READ_WHOLE_ENABLED`, a [site tunable](deploy.md#read-whole)). **Decision owners:**
-`answer_core.retrieve_for_answer` (when the stage runs) and `agent/answer_whole.py`
-(units, whole-ness, budget, companions, the line); the order rules are neighbour expansion's
-(`answer_expand.reading_order`).
+With read whole on, an answer whose excerpts come from a short procedure or a library member gets that whole document instead of a few passages of it. It is off by default; [deploy](deploy.md#read-whole) owns the keys, the cost and the site probe. It runs last after the search (`agent/answer_whole.py`), on `/v1/answer` and `/v1/chat*` and never on `/v1/search`.
 
-Off, every request is byte-identical to one without the stage: no stored-point read, the
-same hits, prompt, response keys and log lines, no line and no span attribute; the other
-`READ_WHOLE_*` keys are read only by the stage. On, `/v1/answer` and `/v1/chat*` (never
-`/v1/search`, MCP search, retrieval ranking or candidate selection) run it last: retrieve,
-select, identifier lookups, expand, near passages, document front, read whole. It adds no point and changes nothing at
-ingest: it reads the chunks ingest already stores, so it is not the closed parent-child
-item (ROADMAP PR-07, children as points). The stage itself needs no re-embed, but text
-documents carry `text_kind` only in a generation built by a release with text-document
-ingest; an older generation offers library members only.
+**What can be read whole:**
 
-| Step | Rule |
+- a text document, which ingest made from Markdown or plain text; a collection ingested before releases that mark them (`text_kind`) has none;
+- a member of a converted library that `READ_WHOLE_LIBRARIES` names; nothing stored marks such a library, hence the list. A manual named there is read by top-level section;
+- never a section of any other manual.
+
+**How it goes.** The documents of the hits are tried in the order of their best hit, at most `READ_WHOLE_MAX_DOCUMENTS`. One is taken when it is whole and fits what is left of `READ_WHOLE_TOKEN_BUDGET`; a smaller one after it may still fit. Its chunks stand in reading order at the place of its best hit and are cited like any excerpt. When a member was read, the documents that `READ_WHOLE_COMPANIONS` names follow it under the same rules.
+
+**When it is whole.** The store returned as many chunks as it counted, and the chunk numbers of each section run from 0 without a gap. This cannot show that the store itself lacks:
+
+- the last chunks of a section, or a whole section;
+- the first chunks of a heading that occurs again, when as many are missing as the store has of the earlier one.
+
+A Markdown file whose title is directly followed by a heading without text, and that by a heading of the same or a higher level, is never read whole: ingest puts two of its sections on one page, and their order cannot be proven. For the same reason the chunks of two sections with one name can stand in the wrong order when they meet on one page of a PDF listed as a library.
+
+**Time.** The stage ends after `READ_WHOLE_BUDGET_S`, or after half of the time the request has left when that is less. After a timeout or a failed read the excerpts stay as the search found them.
+
+**What the user sees.** When the hits came from at least one such document, the agent writes this line before the answer (proposed): `Documents read whole: {read} of {found}; too long: {too_long}; not read in time: {unread}; not found or incomplete: {missing}.` Each document counts once:
+
+| Word | Counts a document |
 |---|---|
-| Unit | Read from each retrieved hit's stored payload (one `retrieve` of `source_rev`, `doc_id`, `heading_path`, `text_kind`; no text). A **text document** is a hit with `text_kind` stored: every chunk of its `source_rev`. A **library member** is a hit whose `doc_id` is listed in `read_whole_libraries` (the `text_to_pdf library` output names): every chunk of its `source_rev` under its own `heading_path`. The converter gives each member one top-level bookmark and nothing else, so a member's chunks are exactly those under its name; nothing stored marks a converted library otherwise, hence the list. A manual listed there is read by top-level section, which the line still calls a document. A single member stored as a text file (`SITE-PARMLIB-IEASYS03.txt`) is a text document. Any other hit (a manual section) is left as packed today |
-| Units tried | In the rank order of each unit's best retrieved hit, at most `read_whole_max_documents` units are tried; each unit past that counts as too long and is never read |
-| Count, then fetch | A tried unit is first counted (`count`, exact) and then fetched (`scroll`, `read_whole_page_size` points a read, stopping one past the count), both on the request's bound physical collection with the serving (read-only) credentials, filtered on the indexed `source_rev` (and, inside it, the unindexed `heading_path` of a member). A count of 0 counts as not found; a count past `read_whole_max_chunks` counts as too long and is never fetched |
-| Whole | Ingest's rule (`ingest.chunk.make_chunks`): each section numbers its chunks 0..n-1 in page order, and a heading path that occurs more than once (two `## Notes`, two `### Check` under one step) is one section per occurrence, so its chunks form one run per occurrence, each from 0. A unit is whole only when all hold: (a) the fetch returned exactly as many distinct chunks as the count; (b) for every heading path of the set, its chunks, by start page, are on each page either the next numbers of the current run, which runs on only from the set's chunk-bearing page just before it (sections never interleave, so in a text document another section's page ends a run), or a new run's 0..k-1 (`answer_expand._Window.run_ordinals`, linear in the chunks): a gap, a repeated number or a run not starting at 0 is refused; (c) for a member, every chunk carries the member's own heading. Otherwise it counts as not found or incomplete and its hits pack as today. **What the checks cannot show:** (1) a section's last chunk or chunks, or a whole section, when the store itself lacks them (count and fetch then agree); (2) the first chunks of a later occurrence of a heading path when exactly as many are missing as the store holds of the earlier occurrence, in a text document where no other section lies between the two, in a member wherever the two lie (a member's set holds no other section to tell them apart); (1) and (2) can hold at once, so an earlier occurrence whose tail the store lacks changes how many of the later one's first chunks can go unseen; (3) two occurrences of one heading path meeting on one page of a PDF listed as a library are read as one run (Document order), so the chunks on that page can come out of text order |
-| Document order | `answer_expand.reading_order`: neighbour expansion's page rules over the whole stored set, whose last page proves a section's end because no later page exists. Two sections that start on one page are ordered only when one provably ends there and the other provably runs on. A converted library starts each member on a new page and a text document each section with text of its own, with one exception: a Markdown file whose title (its first level-1 heading) is followed, with no text between, by a heading with no text of its own and then by a heading of the same or a higher level. Ingest files the title line under that empty heading as a one-chunk section on the page where the next section starts, both sections end on that page, and the rules cannot order them, so such a document, though complete, is not read whole, is packed as today and is counted under not found or incomplete (span `_unordered`). A PDF listed as a library whose one page starts two sections the rules cannot order is likewise not read whole. Where one heading path's two occurrences meet on one page of such a PDF (never in a text document or converter output), their chunks on that page carry the numbers one occurrence would; the stage reads them as one run, and those chunks can come out of text order |
-| Budget | Each unit's price is the packer's own estimate of every chunk, header included (`priced_excerpt_tokens`). A unit whose price exceeds what is left of `read_whole_token_budget` is too long; a later, smaller one may still fit |
-| Placement | The unit's chunks, in document order, replace its hits and neighbours at the place of its first chunk in the list (its best hit). Each chunk stays its own entry: held hits keep their objects, the others are built from the stored payload by `hit_from_payload` and carry the best hit's `score` and its id as `neighbour_of`, as neighbours do. Neighbour slots already spent on a unit read whole are not refilled. Whole-read entries are neighbours, so the packed-excerpt caps of research and identifier lookups do not count them; only the budget and the window bound them |
-| Companions | `read_whole_companions` names text documents (`DOC_ID`) and members (`LIBRARY(MEMBER)`). When a member was read whole, after every hit's unit, each is counted and fetched by `doc_id` (and `heading_path`) within the request's scope, whole documents first, from the budget left, and placed after the first member read whole; they do not count toward `read_whole_max_documents`. A companion naming a hit's unit, or inside a unit already packed (`DOC(NAME)` of a text document read whole), is skipped and not counted again. A name matching nothing, more than one stored revision, a member of a text document, or a document that is not a text document when no member is named, counts as not found. A member bookmarked as `NAME (member)` cannot be named |
-| Time | The stage runs under `read_whole_budget_s` and never more than half of what is left of the request deadline (`REQUEST_DEADLINE_S`) when it starts; with no request deadline set, `read_whole_budget_s` alone bounds it ([arithmetic](deploy.md#read-whole)). A timeout or a read error returns the hits exactly as they were: no retry, no client error, error class logged only. Cancellation propagates |
-| The line | One code-written line opens the answer after any read notice and identifier-lookup line, when the turn found at least one unit: `READ_WHOLE_LINE`, `Documents read whole: {read} of {found}; too long: {too_long}; not read in time: {unread}; not found or incomplete: {missing}.` (**proposed text, the maintainer's to approve**). Each unit found is counted once, under exactly one outcome, so `found = read + too_long + unread + missing`. `read`: units every chunk of which the final prompt carries untrimmed. `too_long`: over the chunk ceiling, over the budget left, or cut by the prompt's own trim, and also every unit past the document cap, which is counted here without being counted or fetched, so its length is not measured. `unread`: units the stage had not finished when its time ran out or a store read failed. `missing`: a companion name matching no single stored document, a set that is not whole by the checks above, or a set the order rules cannot order (Document order), which can be complete. A turn whose identity read itself did not finish found nothing and has no line. The model can neither write nor remove it |
-
-A stored chunk longer than the packer's per-excerpt cap (`prompt_max_chunk_chars`, or its
-complex-question form) is clipped as today and its unit then counts as too long; the
-chunker cuts sections near 3,500 characters, so at the default caps of 4,000 a clip is rare.
-Downstream the chunks are ordinary entries: prompt labels, `supplied_evidence`, the
-citation allowlist and feedback records; the supplied-evidence total counts the hits offered
-([bounds](#supplied-evidence-bounds)), so a document of several hundred chunks comes back
-whole in the response. Without a tokenizer (offline tooling only) the character cap
-`prompt_max_context_chars` still applies. The root span carries `rag.read_whole_mode`
-(`read` | `fallback`), `rag.read_whole_reason` (`no_reader` | `no_time` | `timeout` |
-`lookup_error`; absent when read), `rag.read_whole_found`, `_packed`, `_chunks`,
-`_too_long`, `_unread`, `_missing`, and the parts `_not_tried` (of too long: past the
-document cap), `_unordered`, `_incomplete` and `_unresolved` (of missing) (counts only);
-the reads are an `answer.read_whole` child span carrying `rag.read_whole_parents`. Manual
-sections, chat history and a document-read tool are later slices.
+| read whole | of which every chunk is in the prompt, uncut |
+| too long | over the chunk limit or the budget, cut by the prompt, or past the number of documents tried, whatever its length |
+| not read in time | that was not finished when the time was over or the store failed |
+| not found or incomplete | that is not whole by the rule above, or a companion name that fits no document or several |
 
 <a id="word-search-only"></a>
 ## Word search only
