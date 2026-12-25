@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -119,7 +120,9 @@ def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
               *, shards: int = 2, durations: Path | None = None, processes: int = 1) -> tuple[int, dict]:
     """An independent full collection and the execution, in fresh pytest processes side by side.
 
-    'processes' share the shard's tests out by the shard rule itself; their records and reports become one."""
+    'processes' share the shard's tests out by the shard rule itself; their records and reports become one.
+    Each process has a temporary folder of its own: pytest tidies its usual one at the end of a run, and two
+    runs that end together there fail over the same link."""
     require(type(shards) is int and shards in (2, 4, 8)
             and type(shard) is int and 1 <= shard <= shards and not junit.exists()
             and type(processes) is int and 1 <= processes <= 16)
@@ -134,10 +137,12 @@ def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
     require(not any((output / (name + end)).exists() for name in runs for end in ('.json', '.xml', '.log', '.now')))
     started: dict[str, subprocess.Popen] = {}
     code = 0
+    scratch = tempfile.TemporaryDirectory(prefix='unit-', ignore_cleanup_errors=True)
     try:
         for name, options in runs.items():
             command = [python, '-m', 'pytest', '-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard',
                        '-o', 'addopts=', '-m', '', '-k', '', 'tests', '-q', *options,
+                       '--basetemp=' + str(Path(scratch.name) / name),
                        '--unit-evidence=' + str(output / (name + '.json')),
                        '--unit-shard=' + str(shard), '--unit-shards=' + str(shards)]
             if durations:
@@ -155,6 +160,7 @@ def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
         for process in started.values():
             if process.poll() is None:
                 process.kill()
+        scratch.cleanup()
     execute = [name for name in runs if name != 'collect']
     if reports := [path for name in execute if (path := output / (name + '.xml')).exists()]:
         one_report(reports, junit)
