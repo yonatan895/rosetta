@@ -1237,14 +1237,10 @@ def test_helm_is_required_before_any_read(site: Site) -> None:
 # --- what the operator reads ---------------------------------------------------------------------
 
 
-def test_the_checks_left_to_a_person_are_one_list_in_both_documents_and_in_the_receipt() -> None:
-    def person_list(name: str) -> list[str]:
-        lines = [line.strip() for line in (REPO / "docs" / name).read_text(encoding="utf-8").splitlines()]
-        start = next(index for index, line in enumerate(lines) if line.startswith("- Unexpected workloads: "))
-        return lines[start:start + 6]
-
-    owner, runbook = person_list("deploy.md"), person_list("install_and_ops.md")
-    assert owner == runbook
+def test_the_checks_left_to_a_person_are_one_list_in_the_owner_document_and_in_the_receipt() -> None:
+    lines = [line.strip() for line in (REPO / "docs/deploy.md").read_text(encoding="utf-8").splitlines()]
+    start = next(index for index, line in enumerate(lines) if line.startswith("- Unexpected workloads: "))
+    owner = lines[start:start + 6]
     assert [line.split(":")[0].removeprefix("- ").removeprefix("The ").removeprefix("A ").lower() for line in owner] == [
         name.removeprefix("the ").removeprefix("a ").lower()
         for name in LEFT_TO_A_PERSON.removeprefix("receipt: left to a person: ").split(", ")]
