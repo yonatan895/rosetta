@@ -356,17 +356,16 @@ def test_a_dense_input_never_passes_8191_nfc_bytes_and_its_body_is_cut_at_a_line
     assert all(not unicodedata.combining(c.text[0]) for c in chunks)
 
 
-def test_the_byte_cap_keeps_marks_with_their_letters_unless_a_run_of_marks_fills_the_window():
-    """With no line end, blank or delimiter in the window, the byte cap backs its cut off over
-    marks to the letter they follow; a run of marks that fills the window's second half is cut
-    where the window ends rather than one mark a chunk."""
-    rnd = random.Random(7)
-    parsed = _labelled_doc(rnd)
-    letters = "".join(rnd.choice(_HEBREW) + "".join(rnd.sample(_POINTS, rnd.randint(0, 2))) for _ in range(1900))
-    chunks = make_chunks(parsed, [letters], [None])
-    assert len(chunks) > 1 and not any(unicodedata.combining(c.text[0]) for c in chunks)
-    marks = make_chunks(parsed, [chr(0x301) * 3900], [None])
-    assert max(_dense_bytes(parsed, c) for c in marks) <= 8191 and len(marks) == 3
+_ALEF, _PATAH = chr(0x5D0), chr(0x5B7)  # two UTF-8 bytes each, and NFC does not join them
+
+
+@pytest.mark.parametrize(("text", "pieces"), [
+    ("aaaaaaaaaaaa\nbbb cc ddddd", ["aaaaaaaaaaaa", "bbb cc ddddd"]),
+    (_ALEF * 9 + _PATAH * 2 + _ALEF * 3, [_ALEF * 8, _ALEF + _PATAH * 2 + _ALEF * 3]),
+    (_ALEF + _PATAH * 12, [_ALEF + _PATAH * 9, _PATAH * 3]),
+], ids=["at the last line end", "before the letter of a mark", "in a run of marks that fills the window's second half"])
+def test_a_body_with_room_for_20_bytes_is_cut_at_a_line_end_and_not_between_a_letter_and_its_marks(text, pieces):
+    assert [piece for _, _, piece, _ in _cap_input_bytes([(1, 1, text, ())], 8191 - 20)] == pieces
 
 
 def test_labels_too_long_for_any_body_leave_the_body_whole():
