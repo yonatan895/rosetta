@@ -25,22 +25,12 @@ from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
 from tests.fakes import make_evidence
+from tests.helpers_agent_local import model_settings as _settings
 
 # ~65-char header + 340 body = 406/excerpt: the 1000-char budget packs exactly two, and the
 # third would leave a sub-200 tail, so packing stops without a partial.
 _SUPPLIED_TEXT = "S" * 340
 _PARTIAL_TEXT = "P" * 500
-
-
-def _settings(**overrides) -> Settings:
-    return Settings(
-        _env_file=None,
-        llm_base_url="http://llm.internal/v1",
-        llm_model_reasoning="test-reasoning-model",
-        embed_mode="hash",
-        allow_hash_mode=True,
-        **overrides,
-    )
 
 
 def _hit(i: int, text: str | None = None) -> SearchHit:
@@ -167,7 +157,6 @@ def test_manifest_maps_nonconsecutive_labels_without_rank_arithmetic():
                 truncated=False,
                 included_chars=1,
                 source_chars=1,
-                est_tokens=1,
             ),
             EvidenceEntry(
                 prompt_index=5,
@@ -177,7 +166,6 @@ def test_manifest_maps_nonconsecutive_labels_without_rank_arithmetic():
                 truncated=False,
                 included_chars=1,
                 source_chars=1,
-                est_tokens=1,
             ),
         ),
         omitted_indices=(1, 3, 4),
@@ -382,7 +370,7 @@ _LQ, _RQ = "\N{LEFT DOUBLE QUOTATION MARK}", "\N{RIGHT DOUBLE QUOTATION MARK}"
 def _shown_evidence() -> PromptEvidence:
     return PromptEvidence(entries=tuple(
         EvidenceEntry(prompt_index=i, chunk_id=f"shown-{i}", doc_id=cite.split(" ", 1)[0], cite=cite,
-                      truncated=False, included_chars=0, source_chars=0, est_tokens=0)
+                      truncated=False, included_chars=0, source_chars=0)
         for i, cite in enumerate((_SHOWN_IBM, _SHOWN_STEM), 1)
     ))
 

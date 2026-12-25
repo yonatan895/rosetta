@@ -93,3 +93,12 @@ def write_docker_archive(path: Path, layers: list[dict[str, bytes | None]]) -> N
     members[config_name] = config
     members['manifest.json'] = json.dumps(index).encode()
     path.write_bytes(tar_bytes(members))
+
+
+def pip_report(items):
+    return {
+        "version": "1", "pip_version": "26.2.2",
+        "environment": {"python_version": "3.14", "platform_python_implementation": "CPython",
+                        "sys_platform": "linux", "platform_machine": "x86_64"},
+        "install": items,
+    }

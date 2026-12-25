@@ -48,6 +48,9 @@ main() {
     trap 'exit 143' TERM
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
     export GIT_PAGER=cat GIT_EDITOR=false LC_ALL=C
+    # git can start a clean-up in the background; it removes an empty folder under a commit that is being written.
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0 \
+        GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
 
     case "${1:-}" in
         -h|--help) usage; exit 0 ;;

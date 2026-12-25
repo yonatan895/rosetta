@@ -895,7 +895,7 @@ _SUMMARY = "The chat was about IEA500I. The person runs two systems and has alre
 
 @pytest.mark.parametrize(("question", "turn", "keys", "older", "case"), [
     ("What does IEA500I mean?", {}, {}, 4, set()),
-    (_CODING_QUERY, {"coding": True}, {"llm_max_model_len": 6700}, 4, {"own texts", "turns out", "excerpts out"}),
+    (_CODING_QUERY, {"coding": True}, {"llm_max_model_len": 6900}, 4, {"own texts", "turns out", "excerpts out"}),
     (_CODING_QUERY, {"coding": True, "earlier_chat": _SUMMARY},
      {"llm_max_model_len": 34700, "chat_compact_at_tokens": 32000}, 200, {"own texts", "turns out", "summary"}),
 ], ids=["a question with no text of its own", "code in a full window", "code after a summary in a full window"])

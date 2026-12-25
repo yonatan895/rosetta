@@ -5,7 +5,10 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import subprocess
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -115,11 +118,30 @@ def one_report(reports: list[Path], junit: Path) -> None:
     junit.write_bytes(ET.tostring(report, encoding='utf-8', xml_declaration=True))
 
 
+# All processes of a shard together. GitHub keeps no log of a job that runs into the job's own limit.
+SHARD_LIMIT_S = 900
+
+
+def ended(process: subprocess.Popen, seconds: float) -> int:
+    """Its exit code. One that still runs then hangs outside a test: it writes its stacks into its log and ends."""
+    try:
+        return process.wait(max(0, seconds))
+    except subprocess.TimeoutExpired:
+        process.send_signal(signal.SIGABRT)  # pytest has faulthandler on
+    try:
+        return process.wait(10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return process.wait()
+
+
 def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
               *, shards: int = 2, durations: Path | None = None, processes: int = 1) -> tuple[int, dict]:
     """An independent full collection and the execution, in fresh pytest processes side by side.
 
-    'processes' share the shard's tests out by the shard rule itself; their records and reports become one."""
+    'processes' share the shard's tests out by the shard rule itself; their records and reports become one.
+    Each process has a temporary folder of its own: pytest tidies its usual one at the end of a run, and two
+    runs that end together there fail over the same link."""
     require(type(shards) is int and shards in (2, 4, 8)
             and type(shard) is int and 1 <= shard <= shards and not junit.exists()
             and type(processes) is int and 1 <= processes <= 16)
@@ -134,18 +156,21 @@ def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
     require(not any((output / (name + end)).exists() for name in runs for end in ('.json', '.xml', '.log', '.now')))
     started: dict[str, subprocess.Popen] = {}
     code = 0
+    scratch = tempfile.TemporaryDirectory(prefix='unit-', ignore_cleanup_errors=True)
     try:
         for name, options in runs.items():
             command = [python, '-m', 'pytest', '-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard',
                        '-o', 'addopts=', '-m', '', '-k', '', 'tests', '-q', *options,
+                       '--basetemp=' + str(Path(scratch.name) / name),
                        '--unit-evidence=' + str(output / (name + '.json')),
                        '--unit-shard=' + str(shard), '--unit-shards=' + str(shards)]
             if durations:
                 command.append('--unit-durations=' + str(durations))
             with (output / (name + '.log')).open('wb') as log:
                 started[name] = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+        limit = time.monotonic() + SHARD_LIMIT_S
         for name, process in started.items():
-            code = process.wait() or code
+            code = ended(process, limit - time.monotonic()) or code
             print(f'== unit shard {shard} of {shards}: {name}, exit {process.returncode} ==', flush=True)
             print((output / (name + '.log')).read_text(encoding='utf-8', errors='replace'), flush=True)
             now = output / (name + '.now')
@@ -155,6 +180,7 @@ def run_shard(root: Path, python: str, shard: int, junit: Path, output: Path,
         for process in started.values():
             if process.poll() is None:
                 process.kill()
+        scratch.cleanup()
     execute = [name for name in runs if name != 'collect']
     if reports := [path for name in execute if (path := output / (name + '.xml')).exists()]:
         one_report(reports, junit)

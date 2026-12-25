@@ -366,6 +366,9 @@ def test_dispose_without_execute_is_the_module_dry_run(gen_tree):
     assert "--execute" not in args and "--operator" not in args
 
 
+_DISPOSE = ("dispose-snapshots", "--build-id", BUILD)
+
+
 @pytest.mark.parametrize(("args", "needle"), [
     ((), "usage"),
     (("purge",), "usage"),
@@ -386,6 +389,24 @@ def test_dispose_without_execute_is_the_module_dry_run(gen_tree):
     ((*_NEVER, "--execute"), "needs --plan-digest once"),
     ((*_NEVER, "--plan-digest", "ab" * 32), "the dry run takes neither"),
     ((*_NEVER, "--keep", "2"), "unknown or misplaced argument"),
+
+    # Values outside their allow-list.
+    pytest.param((*_DISPOSE, "--recovery-ref", "C" * 129), "--recovery-ref takes", id="ref-129-characters"),
+    pytest.param((*_DISPOSE, "--recovery-ref", "-CHG"), "--recovery-ref takes", id="ref-leading-dash"),
+    pytest.param((*_DISPOSE, "--recovery-ref", ""), "--recovery-ref takes", id="ref-empty"),
+    pytest.param((*_DISPOSE, "--recovery-ref", "CHG-\xe9"), "--recovery-ref takes", id="ref-non-ascii-letter"),
+    pytest.param((*_DISPOSE, "--recovery-ref", "CHG\t1"), "--recovery-ref takes", id="ref-tab"),
+    pytest.param((*_DISPOSE, "--keep", "10000"), "--keep takes", id="keep-five-digits"),
+    pytest.param((*_DISPOSE, "--keep", "01"), "--keep takes", id="keep-leading-zero"),
+    pytest.param((*_DISPOSE, "--keep", "-1"), "--keep takes", id="keep-negative"),
+    pytest.param(("dispose-snapshots", "--build-id", "aaaaaaaa0-000-4000-8000-000000000001"),
+                 "full lowercase build UUID", id="uuid-dash-misplaced"),
+    pytest.param(("dispose-snapshots", "--build-id", "aaaaaaaa-0000-4000-8000-00000000000g"),
+                 "full lowercase build UUID", id="uuid-non-hex"),
+    pytest.param(("dispose-snapshots", "--build-id", BUILD + "1"), "full lowercase build UUID", id="uuid-37"),
+    pytest.param(("dispose-snapshots", "--build-id", "-" * 36), "full lowercase build UUID", id="uuid-only-dashes"),
+    pytest.param((*_DISPOSE, "--recovery-ref"), "--recovery-ref needs a value", id="ref-missing"),
+    pytest.param(("dispose-snapshots", "--build-id"), "--build-id needs a value", id="build-id-missing"),
 ])
 def test_bad_arguments_refuse_before_any_render_or_cluster_call(gen_tree, args, needle):
     result = _run(gen_tree, *args, extra=(("AIRGAP_DRYRUN", "0"),))
@@ -396,9 +417,6 @@ def test_bad_arguments_refuse_before_any_render_or_cluster_call(gen_tree, args, 
 
 
 # A value is one argument: a newline inside a value never adds flags.
-_DISPOSE = ("dispose-snapshots", "--build-id", BUILD)
-
-
 @pytest.mark.parametrize("dryrun", ["1", "0"])
 @pytest.mark.parametrize(("args", "env", "needle"), [
     pytest.param((*_DISPOSE, "--recovery-ref", "CHG-1\n--execute"), {}, "--recovery-ref takes", id="recovery-ref"),
@@ -428,32 +446,6 @@ def test_a_value_with_a_newline_is_refused_and_never_adds_a_flag(gen_tree, dryru
     assert needle in result.stderr
     assert not rendered.exists()
     assert not (gen_tree / "dist" / "rosetta-generations-values.yaml").exists()
-    assert _cluster_calls(gen_tree) == ""
-
-
-@pytest.mark.parametrize(("args", "needle"), [
-    pytest.param((*_DISPOSE, "--recovery-ref", "C" * 129), "--recovery-ref takes", id="ref-129-characters"),
-    pytest.param((*_DISPOSE, "--recovery-ref", "-CHG"), "--recovery-ref takes", id="ref-leading-dash"),
-    pytest.param((*_DISPOSE, "--recovery-ref", ""), "--recovery-ref takes", id="ref-empty"),
-    pytest.param((*_DISPOSE, "--recovery-ref", "CHG-\xe9"), "--recovery-ref takes", id="ref-non-ascii-letter"),
-    pytest.param((*_DISPOSE, "--recovery-ref", "CHG\t1"), "--recovery-ref takes", id="ref-tab"),
-    pytest.param((*_DISPOSE, "--keep", "10000"), "--keep takes", id="keep-five-digits"),
-    pytest.param((*_DISPOSE, "--keep", "01"), "--keep takes", id="keep-leading-zero"),
-    pytest.param((*_DISPOSE, "--keep", "-1"), "--keep takes", id="keep-negative"),
-    pytest.param(("dispose-snapshots", "--build-id", "aaaaaaaa0-000-4000-8000-000000000001"),
-                 "full lowercase build UUID", id="uuid-dash-misplaced"),
-    pytest.param(("dispose-snapshots", "--build-id", "aaaaaaaa-0000-4000-8000-00000000000g"),
-                 "full lowercase build UUID", id="uuid-non-hex"),
-    pytest.param(("dispose-snapshots", "--build-id", BUILD + "1"), "full lowercase build UUID", id="uuid-37"),
-    pytest.param(("dispose-snapshots", "--build-id", "-" * 36), "full lowercase build UUID", id="uuid-only-dashes"),
-    pytest.param((*_DISPOSE, "--recovery-ref"), "--recovery-ref needs a value", id="ref-missing"),
-    pytest.param(("dispose-snapshots", "--build-id"), "--build-id needs a value", id="build-id-missing"),
-])
-def test_values_outside_their_allow_list_refuse_before_any_render(gen_tree, args, needle):
-    result = _run(gen_tree, *args, extra=(("AIRGAP_DRYRUN", "0"),))
-    assert result.returncode == 1
-    assert needle in result.stderr
-    assert not (gen_tree / "dist" / "generations-rendered.yaml").exists()
     assert _cluster_calls(gen_tree) == ""
 
 

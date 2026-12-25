@@ -65,7 +65,6 @@ WRITTEN_CHECK_IDS = 8
 STATE_ON = "on"
 STATE_REVOKING = "revoking"
 STATE_OFF = "off"
-STATES = (STATE_ON, STATE_REVOKING, STATE_OFF)
 
 
 def cosine(a: list[float], b: list[float]) -> float:

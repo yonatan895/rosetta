@@ -92,7 +92,7 @@ def prompt_evidence(supplied: Sequence[dict[str, Any]]) -> Any:
 
     return PromptEvidence(entries=tuple(EvidenceEntry(
         prompt_index=s["index"], chunk_id="", doc_id=s["doc_id"], cite=s["citation"],
-        truncated=False, included_chars=0, source_chars=0, est_tokens=0) for s in supplied))
+        truncated=False, included_chars=0, source_chars=0) for s in supplied))
 
 
 def rejected_lines(raw: str, supplied: Sequence[dict[str, Any]]) -> list[tuple[str, str]]:

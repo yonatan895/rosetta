@@ -13,6 +13,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -31,7 +32,7 @@ from typing import ClassVar
 from unittest.mock import patch
 
 import yaml
-from scripts import ci_evidence
+from scripts import ci_evidence, unit_evidence
 from scripts.acceptance import (
     ACTIVE_RUN_STATUSES,
     VERIFICATION_INPUTS,
@@ -760,14 +761,34 @@ class TestCiUnitPartition(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch("sys.stdout", new_callable=io.StringIO) as log:
             root = pathlib.Path(directory)
             self.coverage_tree(root, "import time\ndef test_a_waits():\n    time.sleep(60)\ndef test_b():\n    pass\n"
-                                     "def test_c():\n    pass\ndef test_d():\n    pass\n")
+                                     "def test_c(tmp_path):\n    assert 'pytest-of-' not in str(tmp_path)\n"
+                                     "def test_d():\n    pass\n")
             plugin = root / "tests/ci_shard.py"
             plugin.write_text(plugin.read_text().replace("TEST_LIMIT_S = 240", "TEST_LIMIT_S = 1"))
             code, proof = run_shard(root, sys.executable, 1, root / "result.xml", root, processes=2)
             self.assertEqual((code, set(proof)), (1, {"schema_version", "shard", "collect"}))
             self.assertIn("It ended inside this test: tests/test_sample.py::test_a_waits", log.getvalue())
             self.assertIn("in test_a_waits", log.getvalue())  # its stack
-            self.assertEqual(len(list(ET.parse(root / "result.xml").iter("testcase"))), 1)
+            # The other process ran its share in a temporary folder of its own.
+            self.assertEqual([(case.get("name"), case.find("failure"))
+                              for case in ET.parse(root / "result.xml").iter("testcase")], [("test_c", None)])
+
+    def test_a_process_that_hangs_outside_a_test_ends_with_its_stacks_in_the_log(self):
+        with tempfile.TemporaryDirectory() as directory, patch("sys.stdout", new_callable=io.StringIO) as log:
+            root = pathlib.Path(directory)
+            with (root / "log").open("wb") as out:
+                hangs = subprocess.Popen([sys.executable, "-X", "faulthandler", "-c",
+                                          "import time\ndef waits():\n    print('up', flush=True); time.sleep(60)\nwaits()"],
+                                         stdout=subprocess.PIPE, stderr=out)
+                self.assertEqual(hangs.stdout.readline(), b"up\n")
+                self.assertEqual(unit_evidence.ended(hangs, 0), -signal.SIGABRT)
+                hangs.stdout.close()
+            self.assertIn("in waits", (root / "log").read_text())
+            # Every process of the shard gets the limit, and the log of each is printed.
+            self.coverage_tree(root, "def test_a():\n    pass\n")
+            with patch.object(unit_evidence, "SHARD_LIMIT_S", 0), self.assertRaises(FileNotFoundError):
+                run_shard(root, sys.executable, 1, root / "result.xml", root, processes=2)
+            self.assertEqual(re.findall(r"1 of 2: (\S+), exit -\d+ ==", log.getvalue()), ["collect", "execute-1", "execute-2"])
 
     def test_shards_cover_each_selected_case_once_and_preserve_failure(self):
 
@@ -814,8 +835,8 @@ class TestCiUnitPartition(unittest.TestCase):
                 self.assertEqual(results[0], 1)
                 self.assertEqual(sorted(results[1:]), [0, 1])
 
-            for value in ("0", "3", "bad"):
-                proc = subprocess.run(base + [f"--unit-shard={value}"], cwd=root,
+            for value in ("0", "3", "bad", "1 --unit-part=2", "1 --unit-part=0"):
+                proc = subprocess.run(base + f"--unit-shard={value}".split(), cwd=root,
                                       env=env, capture_output=True, check=False, timeout=20)
                 self.assertEqual(proc.returncode, 4)
             proc = subprocess.run(base + ["--unit-shard=1", "-k", "absent_case"],

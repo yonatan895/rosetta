@@ -18,7 +18,7 @@ TEMPLATE_DIR = Path(__file__).with_name("templates")
 
 _DSN = rf"(?=.{{1,44}}\Z){MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+"
 _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
-    "ID": r"J[0-9A-Z]{7}",
+    "ID": r"J[0-9][0-9A-Z][A-Z][0-9A-Z]{4}",
     "WORK": _DSN,
     "VOL": r"[A-Z0-9#$@]{1,6}",
     "LIBRARY": _DSN,
@@ -37,7 +37,7 @@ class TemplateError(ValueError):
     """The template file, or a configured value that goes into it, cannot be used. An operator's to correct."""
 
 
-class Template:
+class JobTemplate:
     """One template file, checked when it is read."""
 
     def __init__(self, name: str, text: str, needed: tuple[str, ...] = (FINISHED,)) -> None:
@@ -60,7 +60,7 @@ class Template:
             raise TemplateError(f"{name}: SYSOUT must be *, so that MSGCLASS of the JOB statement is the only output class")
 
     @classmethod
-    def read(cls, path: Path, needed: tuple[str, ...] = (FINISHED,)) -> Template:
+    def read(cls, path: Path, needed: tuple[str, ...] = (FINISHED,)) -> JobTemplate:
         return cls(path.name, path.read_text(encoding="utf-8"), needed)
 
     def render(self, values: Values) -> list[str]:
