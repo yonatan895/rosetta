@@ -831,8 +831,8 @@ must do the same.
 
 **A run that stopped after the switch** is finished by the next one over the same files and settings:
 it checks the serving build without writing to it, records the approved retirements in the inventory
-and removes the state file (`already_live`). Over other files it refuses (`published build does not
-match its recorded identity`), so change the folder only afterwards.
+and removes the state file (`already_live`). Over other files it refuses
+(`published build does not match its recorded identity`), so change the folder only afterwards.
 
 A rerun must ask for the retirements of the recorded attempt, because they authorise a deletion. A
 damaged record refuses and stays as it is. A generation in Qdrant that no state file records is
