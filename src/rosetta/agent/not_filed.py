@@ -26,7 +26,7 @@ from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.regexes import DOCNO_RE, MSG_RE
 from rosetta.retrieve.filed import NamedIdentifier
-from rosetta.retrieve.filters import find_query_system_codes
+from rosetta.retrieve.filters import find_query_system_codes, without_step_names
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 from rosetta.retrieve.query import SearchHit
 from rosetta.zos_names import names_apart
@@ -184,7 +184,7 @@ def named_identifiers(text: str) -> tuple[list[NamedIdentifier], str]:
     a message once is one everywhere."""
     names: dict[tuple[str, str], NamedIdentifier] = {}
     rest: list[str] = []
-    for line in names_apart(text).splitlines():
+    for line in without_step_names(names_apart(text)).splitlines():
         kept = line
         for one in [] if is_hex_line(line) else sorted(_named_in(line), key=lambda n: -n.start):
             kept = f"{kept[:one.start]} {kept[one.end:]}"

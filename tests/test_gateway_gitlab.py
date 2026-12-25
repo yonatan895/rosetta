@@ -358,7 +358,7 @@ def test_bearer_mode_limits_cover_the_whole_instance(
     first, extra = asyncio.run(run())
     assert len(fake.requests) == admitted
     assert all(result["isError"] is False for result in first)
-    assert _error(extra) == {"code": "busy", "message": "another tool call for this user is still running"}
+    assert _error(extra) == {"code": "busy", "message": "other tool calls are still running; try again shortly"}
 
 
 @pytest.mark.parametrize(("mode", "limits", "expected"), [
