@@ -330,11 +330,8 @@ with_qdrant_overrides() {
             --set-string "persistence.storageClassName=$STORAGE_CLASS" \
             --set-string "snapshotPersistence.storageClassName=$SNAPSHOT_STORAGE_CLASS"
     fi
-    # Site sizing keys (validated by validate_helm_inputs); unset keys add nothing.
-    # The size check renders on when this fails, as it always has; the release refuses.
-    _sizing=$(python3 scripts/airgap/model_config.py --qdrant-sizing) || [ "$_qo_scope" = sizes ] ||
-        die "invalid Qdrant sizing"
-    for _assignment in $_sizing; do
+    # Site sizing keys, as validate_helm_inputs checked them; unset keys add nothing.
+    for _assignment in $_QDRANT_SIZING; do
         set -- "$@" --set-string "$_assignment"
     done
     [ -z "$QDRANT_EXTRA_VALUES" ] || set -- "$@" -f "$QDRANT_EXTRA_VALUES"
@@ -347,7 +344,7 @@ with_qdrant_overrides() {
             set -- "$@" --set "imagePullSecrets=null"
         fi
     fi
-    unset _qo_scope _sizing _assignment
+    unset _qo_scope _assignment
     "$@"
 }
 

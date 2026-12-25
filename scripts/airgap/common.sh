@@ -441,7 +441,8 @@ validate_helm_inputs() {
     # Malformed sizing or limit < request fails before any cluster change.
     # shellcheck disable=SC2086
     export $QDRANT_SIZING_KEYS
-    python3 -I -B scripts/airgap/model_config.py --qdrant-sizing >/dev/null || exit 1
+    # with_qdrant_overrides reads the result.
+    _QDRANT_SIZING=$(python3 -I -B scripts/airgap/model_config.py --qdrant-sizing) || exit 1
 }
 
 # kubectl preferred, oc fallback — same choice in deploy/ingest/validate/smoke.
