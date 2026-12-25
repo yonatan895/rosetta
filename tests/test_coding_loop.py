@@ -30,7 +30,16 @@ from rosetta.coding_loop.loop import Loop
 from rosetta.coding_loop.marks import DataSetMarks, SpoolMarks
 from rosetta.coding_loop.rexx import runner_of
 from rosetta.coding_loop.runs import RunJobs
-from rosetta.coding_loop.store import End, Run, StoreSchemaError, TaskStore, Why, WorkerHeld, Yes
+from rosetta.coding_loop.store import (
+    Delete,
+    End,
+    Run,
+    StoreSchemaError,
+    TaskStore,
+    Why,
+    WorkerHeld,
+    Yes,
+)
 from rosetta.coding_loop.texts import evidence, finding, told_end, told_left_over, told_run_goes_on
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import LogonBreaker
@@ -193,8 +202,7 @@ class Mainframe(Zos):
             if bypassed:
                 continue
             for dd in dds.values():
-                there = dd.name in data
-                if dd.name and there == dd.new:
+                if dd.name and (dd.name in data) == dd.new:
                     raise JclError
             if name == "GO":
                 step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='%?PROGRAM ?(.*?)'", operands)[1], data)
@@ -207,6 +215,10 @@ class Mainframe(Zos):
                     codes[name] = code
                 continue
             codes[name] = 12 if name == self.failing else 0
+            if "SYSUT2" not in dds:  # a step that only deletes what an earlier job may have left
+                for dd in dds.values():
+                    data.pop(dd.name, None)
+                continue
             if name == "WHERE":
                 agreed, *said = re.search(r"PGM=IRXJCL,.*PARM='ROSETTA (.*?)'", operands)[1].split()
                 assert data.pop(dds["SYSEXEC"].name)[1] == WHERE
@@ -224,7 +236,7 @@ class Dd(collections.namedtuple("Dd", "name new lines")):
     @classmethod
     def of(cls, operands, lines):
         name = re.search(r"DSN=([\w.&]+)", operands)
-        return cls(name[1] if name else "", "DISP=(NEW" in operands, lines)
+        return cls(name[1] if name else "", None if "DISP=(MOD,DELETE)" in operands else "DISP=(NEW" in operands, lines)
 
 
 def parsed(lines):
@@ -646,6 +658,7 @@ def test_a_stopped_run_is_cleaned_when_it_ends_and_holds_only_its_users_place(wo
         assert not loop.work_once() and world.store.agree("ana", again) is Yes.RUN_GOES_ON
         told = told_run_goes_on(world.store.going("ana"), "SYSA")
         assert f"may still run and hold its data sets: {run}, JOB00001. The task keeps its place" in told
+        assert world.store.delete("bob", again) is Delete.LEFT  # only its rows name what is there
         world.task("bob")
         assert loop.work_once() and world.store.find("bob").end is End.PASSES
         assert not [line for line in zos.commands if line.startswith(f"DELE '{PREFIX}.{run}.LIB")]  # while it holds its input
@@ -657,7 +670,7 @@ def test_a_stopped_run_is_cleaned_when_it_ends_and_holds_only_its_users_place(wo
         assert not loop.work_once() and world.store.agree("ana", again) is Yes.STARTED
     assert set(zos.data) == {OTHERS} and (world.route == "data_sets" or not zos.spool)
     assert told_end(world.read(task_id)) == (
-        "Stopped, as you asked. No further job is sent. No version was tested to a finding.")
+        "Stopped on request. No further job is sent. No version was tested to a finding.")
 
 
 def test_what_could_not_be_cleaned_after_a_run_is_cleaned_a_minute_later(world, zos, monkeypatch):
@@ -769,7 +782,7 @@ def test_after_a_stop_no_job_is_sent(world, zos, monkeypatch):
         assert loop.work_once()
     done = world.read(task_id)
     assert (done.end, zos.ours) == (End.BY_USER, [])
-    assert told_end(done) == "Stopped, as you asked. No further job is sent. No version was tested to a finding."
+    assert told_end(done) == "Stopped on request. No further job is sent. No version was tested to a finding."
 
 
 # A process that ends anywhere
@@ -899,10 +912,6 @@ def test_two_tasks_of_two_users_do_not_mix_and_a_store_has_one_worker(world, zos
         assert [loop.work_once(), loop.work_once(), loop.work_once()] == [True, True, False]
     first, second = (world.store.find(owner) for owner in ("ana", "bob"))
     assert [(done.end, done.runs[0].evidence.output) for done in (first, second)] == [(End.PASSES, ("6",)), (End.PASSES, ("7",))]
-    # Bob knows the code of ana's task, and reaches nothing with it.
-    code = first.agreement.code
-    assert (world.store.find("bob", code), world.store.agree("bob", code), world.store.stop("bob", code)) == (None, Yes.UNKNOWN, False)
-    assert [one.code for one in world.store.newest("bob", 9)] == [second.agreement.code]
     assert once(zos) and len(zos.ours) == 4
 
 
@@ -920,6 +929,8 @@ def test_a_yes_counts_once_and_only_for_what_was_shown(store):
         work.end(work.next(), End.BY_USER)
         assert yes("ana", two) is Yes.STARTED
         work.end(work.next(), End.BY_USER)
+    # A deleted one still counts for its day. Everybody may delete what was agreed to, and nobody else a proposal.
+    assert [store.store.delete("bob", code) for code in (one, one, three)] == [Delete.DONE, Delete.UNKNOWN, Delete.UNKNOWN]
     assert yes("ana", three) is Yes.TOO_MANY_TODAY
     store.clock.ticks += 86401
     assert yes("ana", three) is Yes.STARTED
@@ -927,12 +938,12 @@ def test_a_yes_counts_once_and_only_for_what_was_shown(store):
 
 def test_the_same_proposal_waits_once_and_only_the_newest_ones_wait(store):
     codes = [store.propose(request=f"r{n}") for n in (0, 1, 2, 3, 4, 1, 5)]
-    waiting = [one.code for one in store.store.newest("ana", 99)]
+    waiting = [one.code for one in store.store.newest("ana", 99, mine=True)]
     assert waiting == [codes[-1], codes[1], codes[4], codes[3], codes[2]] and store.store.agree("ana", codes[0]) is Yes.UNKNOWN
     # One that was agreed to before is proposed anew, and needs a yes of its own.
     assert store.store.agree("ana", codes[1]) is Yes.STARTED
     store.propose(request="r1")
-    assert [one.state for one in store.store.newest("ana", 99) if one.code == codes[1]] == ["proposed", "working"]
+    assert [one.state for one in store.store.newest("ana", 99, mine=True) if one.code == codes[1]] == ["proposed", "working"]
     assert store.store.find("ana", codes[1]).state == "working" and store.store.agree("ana", codes[1]) is Yes.TOO_MANY_NOW
 
 
@@ -1334,7 +1345,7 @@ def expected(db):
     if whole := [n for n in programs if len(passed[n]) == 2]:
         return f"Version {whole[0]} passes the 2 agreed tests", "was not tested."
     unknown = {found["unknown"] for *_, found in runs if found["ran"] == "not_known"}
-    start = ("The job J" if unknown - {"stopped"} else "Stopped, as you asked. No further job is sent." if row[0] else
+    start = ("The job J" if unknown - {"stopped"} else "Stopped on request. No further job is sent." if row[0] else
              {"time": "Stopped after 30 minutes", "same_program": "Stopped: the model gave a program again"}[row[1]])
     known = [n for n in programs if passed[n] or n in failed]
     if not known:

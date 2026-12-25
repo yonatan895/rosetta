@@ -24,7 +24,7 @@ from rosetta.coding_loop.rexx import NoProgram, block_of
 from rosetta.ports import ChatMessage
 from rosetta.zos_names import ZOS_SYSTEM
 
-Action = Literal["program-propose", "program-agree", "program-list", "program-result", "program-stop"]
+Action = Literal["program-propose", "program-agree", "program-mine", "program-list", "program-result", "program-stop", "program-delete"]
 
 # How often a model may write the tests of one proposal, and what each time may cost besides its thinking.
 DRAFTS_MAX: Final = 2
@@ -36,15 +36,18 @@ _ON: Final = rf"(?: ON (?P<system>{ZOS_SYSTEM}))?"
 _MY: Final = r"(?:MY |THE |THIS |THAT )?"
 _FORMS: Final[Mapping[Action, str]] = {
     "program-agree": rf"(?:I )?AGREE(?:D)?(?: TO)?(?: PROGRAM)? {_CODE}{_ON}",
-    "program-list": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?MY PROGRAMS{_ON}",
+    "program-mine": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?MY PROGRAMS{_ON}",
+    "program-list": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?(?:THE )?PROGRAMS ON (?P<system>{ZOS_SYSTEM})",
     "program-result": rf"(?:RESULTS?|STATUS) (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}",
     "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}",
+    # The code is written out, as the id of a job is.
+    "program-delete": rf"(?:DELETE|REMOVE) {_MY}PROGRAM {_CODE}{_ON}",
 }
 _ORDERS: Final = tuple((action, re.compile(form)) for action, form in _FORMS.items())
 # How each is written out in an answer.
 _WORDS: Final[Mapping[Action, str]] = {
-    "program-propose": "new program", "program-agree": "agree", "program-list": "status of my programs",
-    "program-result": "result of program", "program-stop": "stop program"}
+    "program-propose": "new program", "program-agree": "agree", "program-mine": "status of my programs", "program-list": "programs",
+    "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
 _YES: Final = re.compile(r"(?:YES|I AGREE|AGREED?|OK|OKAY|GO(?: AHEAD)?|START(?: IT)?|DO IT)")
@@ -153,6 +156,8 @@ def _read_line(line: str) -> Order | None:
 
 def prepare(found: Order, systems: Sequence[str], owner: str) -> job_orders.Call | Draft | str | None:
     """None for the short words of an order from one who may give none: they can mean something else."""
+    if found.action == "program-list" and found.system not in systems:
+        return None  # a person may also ask so for the programs of a library
     if not systems:
         return NOT_OPEN if found.system or found.code else None
     system = found.system or (systems[0] if len(systems) == 1 else "")

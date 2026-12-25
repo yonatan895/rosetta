@@ -6519,9 +6519,9 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
-- **Who sees what.** A user sees their own tasks only. The claim holds every request, input, program and output, for whoever may open the pod. While a run lasts, its data sets
-  can be read with the read tools of the same entry.
-- **A new audit key** (`ZOS_READ_AUDIT_SECRET`) hides earlier tasks from their users, who are known by a tag made with it.
+- **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
+  and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
+- **A new audit key** (`ZOS_READ_AUDIT_SECRET`) makes earlier programs nobody's own: their users, known by a tag made with it, then reach them by their code only.
 - **What a program leaves behind** under its own path is deleted. What cannot be deleted is named to its user and in the log; after 24 hours look at the job. What it makes elsewhere is not known here.
 - **Log lines** of the connector, `zos jobs: coding task=…` and `zos jobs: system=… programs: …`, hold ids, counts and states: no request, program, input or output.
 - **To turn it off,** set `enabled: false` and deploy. The claim `rag-mcp-ftp-NAME` stays and nothing in it is deleted while this is off: delete it by hand if it is not wanted any more.

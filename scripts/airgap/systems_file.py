@@ -408,8 +408,8 @@ def describe(values: Mapping[str, str]) -> list[str]:
             if programs := jobs.get("programs"):
                 on = jobs["enabled"] and programs["enabled"]
                 lines.append("    programs that a model writes: " + (
-                    f"ON for the same groups, each user sees their own; at most {programs['tasks_a_day']} a day for each user, kept "
-                    f"{programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
+                    f"ON for the same groups, who see, stop and delete each other's; at most {programs['tasks_a_day']} a day for each user, "
+                    f"kept {programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
                     f"{programs['key_secret']}" if on else "off (enabled: false)"))
                 if on and not jobstatement.JobStatement.parse(jobs["job_card"]).names_system:
                     lines.append(f"    NOTE: job_card names no system. If another one than {programs['sysname']} can take its jobs, it starts "

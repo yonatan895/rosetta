@@ -283,7 +283,7 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     assert env["SSL_CERT_FILE"] == "/etc/gateway-ca/ca-bundle.crt"
     systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
     assert systems.programs == {"SYST"} and "programs" not in _env(without["Deployment", "rag-agent"])["ZOS_SYSTEMS"]
-    assert ("    programs that a model writes: ON for the same groups, each user sees their own; at most 10 a day for each user, kept 30 days; "
+    assert ("    programs that a model writes: ON for the same groups, who see, stop and delete each other's; at most 10 a day for each user, kept 30 days; "
             "run on SYST under DEMO.RUNS; model key from Secret zos-programs-key") in systems_file.describe(_selected(tmp_path, PROGRAMS))
     # In a dry run no program goes on.
     dry = _objects(_values(tmp_path, PROGRAMS, **_GATEWAY, ZOS_READ_DRY_RUN="true"))

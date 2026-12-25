@@ -91,12 +91,14 @@ class Programs:
                 return ordered(lambda store: self._propose(store, owner, text))
             case "program-agree" if code is not None:
                 return ordered(lambda store: self._agree(store, owner, code))
-            case "program-list":
-                return ordered(lambda store: self._list(store, owner))
+            case "program-list" | "program-mine" as which:
+                return ordered(lambda store: self._list(store, owner, mine=which == "program-mine"))
             case "program-result":
                 return ordered(lambda store: self._result(store, owner, code))
             case "program-stop":
                 return ordered(lambda store: self._stop(store, owner, code))
+            case "program-delete" if code is not None:
+                return ordered(lambda store: self._delete(store, owner, code))
         raise ValueError("action")
 
     def _answered(self, act: Callable[[TaskStore], Answer]) -> Answer:
@@ -135,38 +137,44 @@ class Programs:
         now = self._result(store, owner, code)
         return now | {"parts": told["parts"] + now["parts"]}
 
-    def _list(self, store: TaskStore, owner: str) -> Answer:
-        if not (listed := store.newest(owner, texts.LISTED)):
-            return _say(texts.NONE.format(system=self.system))
-        parts: list[Part] = [("say", [texts.LIST.format(system=self.system)]), ("form", texts.told_list(listed))]
-        if any(one.state == "working" for one in listed) and (task := store.find(owner)) is not None:
+    def _list(self, store: TaskStore, owner: str, *, mine: bool) -> Answer:
+        if not (listed := store.newest(owner, texts.LISTED, mine=mine)):
+            return _say((texts.NONE_OF_YOURS if mine else texts.NONE).format(system=self.system))
+        parts: list[Part] = [("say", [(texts.YOURS if mine else texts.LIST).format(system=self.system)]), ("form", texts.told_list(listed))]
+        if any(one.mine and one.state == "working" for one in listed) and (task := store.find(owner)) is not None:
             parts.append(("say", [texts.told_progress(task, store.before(task.id), store.now())]))
         return {"parts": parts}
 
     def _result(self, store: TaskStore, owner: str, code: str | None) -> Answer:
         task = store.find(owner, code)
         if task is None:
-            return _say((texts.NOT_FOUND if code else texts.NONE).format(system=self.system, code=code, days=self._limits.keep_days))
+            return _say((texts.NOT_FOUND if code else texts.NONE_OF_YOURS).format(system=self.system, code=code, days=self._limits.keep_days))
         if task.state == "proposed":
             return _proposal(task.agreement)
         if task.ended is None:
             return _say(texts.told_progress(task, store.before(task.id), store.now()))
+        agreed: list[Part] = [("say", [texts.AGREED]), ("form", proposal.write(task.agreement))]
         if task.best is None:
-            return _say(texts.told_end(task))
+            return {"parts": [("say", [texts.told_end(task)]), *agreed]}
         version, found = task.version(task.best), texts.finding(task)
         parts: list[Part] = [("say", [texts.told_end(task)] + ([] if found else [texts.MEANS]))]
         if found:
             parts += [("say", [texts.FOUND.format(n=version.n)]), ("data", found.split("\n"))]
         parts += [("say", [texts.PROGRAM.format(n=version.n)]), ("rexx", version.program.split("\n")),
-                  ("say", [texts.RUNS]), ("form", texts.evidence(task, version))]
+                  ("say", [texts.RUNS]), ("form", texts.evidence(task, version)), *agreed]
         # All of it was read from the system by then.
         return {"parts": parts, "at": f"{datetime.fromtimestamp(task.ended, UTC):%Y-%m-%dT%H:%M:%SZ}"}
 
     def _stop(self, store: TaskStore, owner: str, code: str | None) -> Answer:
-        task = store.find(owner, code)
-        if task is None or not store.stop(owner, task.agreement.code):
-            return _say(texts.NOT_STOPPED.format(system=self.system))
-        return _say(texts.STOPPED.format(system=self.system, code=task.agreement.code))
+        stopped = store.stop(owner, code)
+        if stopped is None:
+            return _say((texts.NOT_AT_WORK if code else texts.NOT_STOPPED).format(system=self.system, code=code))
+        return _say(texts.STOPPED.format(system=self.system, code=stopped))
+
+    def _delete(self, store: TaskStore, owner: str, code: str) -> Answer:
+        done = store.delete(owner, code)
+        log(f"system={self.system} programs: delete code={code}: {done}")  # the agent's log says by whom
+        return _say(texts.told_delete(done, self.system, code, self._limits.keep_days))
 
     # The operator's side
 

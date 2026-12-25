@@ -14,10 +14,21 @@ from rosetta.coding_loop.agreement import Agreement
 from rosetta.coding_loop.evidence import ANOTHER_CODE, Evidence, Ran, Unknown, compare
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
-from rosetta.coding_loop.store import LOST_S, End, Leftover, Listed, Run, Task, Version, Why, Yes
+from rosetta.coding_loop.store import (
+    LOST_S,
+    Delete,
+    End,
+    Leftover,
+    Listed,
+    Run,
+    Task,
+    Version,
+    Why,
+    Yes,
+)
 
 NAMES_TOLD = 10
-LISTED = 10  # of a user's programs
+LISTED = 10  # programs of one list
 _REQUEST_CHARS = 60  # of a request, in the list
 _LOST_H = f"{LOST_S / 3600:.0f}"
 
@@ -73,7 +84,7 @@ def told_end(task: Task) -> str:
         text = (f"The job {_named(last)} {sent} to {system}, and {why}. It is not known whether the program ran, or how it "
                 "ended. It was not sent again. Look for this job before you start the task again.")
     elif task.end is End.BY_USER:
-        text = "Stopped, as you asked. No further job is sent."
+        text = "Stopped on request. No further job is sent."
         if last is not None and last.evidence is not None and last.evidence.unknown is Unknown.STOPPED and not last.over:
             text += f" The job {_named(last)} may still run on {system} until its own time limit."
     else:
@@ -96,6 +107,8 @@ def told_proposal(agreement: Agreement) -> list[str]:
          "program failed there, and whether it ended abnormally."),
         (f"Each run is a job that first looks which system it is on, and it starts the program on {system} only. There the program can do "
          "whatever the user of these jobs may do, by mistake too."),
+        (f"Only you see this proposal. If you agree, everybody who may have programs written on {system} sees the program, with its request, "
+         "its tests and its results, and may stop or delete it. A test that is held back is shown to nobody before the end."),
         f"To agree, write: `agree {agreement.code} on {system}`",
         "To change something, send the text above again with your changes. It gets another code.",
     ]
@@ -103,14 +116,22 @@ def told_proposal(agreement: Agreement) -> list[str]:
 
 NOT_PROPOSED = "Not proposed: {fault}."
 PROPOSED = "Proposed, and nothing runs yet. This is what you would agree to:"
-LIST = "Your programs on {system}, the newest first, with the time of the proposal in UTC:"
+_ORDER = " on {system}, the newest first, with the time of the proposal in UTC:"
+YOURS = "Your programs" + _ORDER
+LIST = "The programs of everybody" + _ORDER
 FOUND = "What was found of version {n}:"
 PROGRAM = "Version {n} of the program:"
 RUNS = "What was read of its runs:"
-NONE = "You have no program on {system}. To propose one, write `new program on {system}` and under it what the program is to do."
-NOT_FOUND = "You have no program with the code {code} on {system}. A program is kept for {days} days."
+AGREED = "What was agreed:"
+_PROPOSE = " To propose one, write `new program on {system}` and under it what the program is to do."
+NONE = "There is no program on {system}." + _PROPOSE
+NONE_OF_YOURS = "You have no program on {system}. `programs on {system}` lists those of everybody." + _PROPOSE
+NOT_FOUND = ("There is no program with the code {code} on {system}. A program is kept for {days} days, and only its owner sees one that is "
+             "not agreed to.")
 DAMAGED = "What is stored of this program is not what was proposed, so it is not shown. Propose it again."
-NOT_STOPPED = "None of your programs is at work on {system}, so there was nothing to stop."
+NOT_STOPPED = ("None of your programs is at work on {system}, so there was nothing to stop. To stop one of another user, name its code: "
+               "`programs on {system}` lists them.")
+NOT_AT_WORK = "No program with the code {code} is at work on {system}, so there was nothing to stop."
 STOPPED = ("The work on program {code} stops. No further job is sent for it. One that is on {system} already goes on until its own end, and "
            "its data sets are deleted then.")
 NO_STORE = ("The service on {system} cannot read or write what it keeps of programs, so nothing was started or changed. Its log has the "
@@ -128,6 +149,19 @@ _YES: dict[Yes, str] = {
 }
 
 
+_DELETE: dict[Delete, str] = {
+    Delete.DONE: "Program {code} was deleted, with all that this service kept of it.",
+    Delete.AT_WORK: "Not deleted: program {code} is at work on {system}. Write `stop program {code} on {system}` first.",
+    Delete.LEFT: "Not deleted: a job of program {code} may still run on {system}, or data sets of it are still there, and only this program's "
+               "record names them. Try again when they are gone. `result of program {code} on {system}` names them.",
+    Delete.UNKNOWN: NOT_FOUND,
+}
+
+
+def told_delete(done: Delete, system: str, code: str, days: int) -> str:
+    return _DELETE[done].format(system=system, code=code, days=days)
+
+
 def told_yes(yes: Yes, system: str, code: str, limits: Limits, *, before: int = 0, minutes: int = 0) -> str:
     """The answer to a yes, but for `RUN_GOES_ON` and `TOO_MANY_LEFT`, which name what is in the way."""
     after = f" after {before} other{'' if before == 1 else 's'} that came first" if before else ""
@@ -136,25 +170,26 @@ def told_yes(yes: Yes, system: str, code: str, limits: Limits, *, before: int = 
 
 
 def told_list(listed: Sequence[Listed]) -> list[str]:
-    """One line for each of a user's programs: its code, when it was proposed (UTC), how far it is, and how its request begins."""
+    """One line for each program: its code, when it was proposed (UTC), whether it is the asking user's, how far it is, and how its
+    request begins."""
     lines = []
     for one in listed:
         working = "waits for its turn" if one.started is None else "at work"
         state = {"proposed": "waits for your yes", "working": working}.get(one.state) or _ENDS[one.end]
         said = " ".join(one.request.split())
-        lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {state:<18}  "
+        lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {'yours' if one.mine else '-':<5}  {state:<18}  "
                      + (said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."))
     return lines
 
 
-_ENDS: dict[End | None, str] = {End.PASSES: "passes its tests", End.STOPPED: "stopped", End.NOT_KNOWN: "end not known", End.BY_USER: "stopped by you"}
+_ENDS: dict[End | None, str] = {End.PASSES: "passes its tests", End.STOPPED: "stopped", End.NOT_KNOWN: "end not known", End.BY_USER: "stopped on request"}
 
 
 def told_progress(task: Task, before: int, now: float) -> str:
     """How far a task at work is."""
     agreement, code = task.agreement, task.agreement.code
     if task.stop:
-        return f"The work on program {code} stops, as you asked. It ends with its present step."
+        return f"The work on program {code} stops, as was asked. It ends with its present step."
     if task.started is None:
         return f"Program {code} waits for its turn" + (f", after {before} other{'' if before == 1 else 's'}." if before else ".")
     left = max(0, math.ceil(agreement.minutes - (now - task.started) / 60))

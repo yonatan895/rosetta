@@ -2,7 +2,8 @@
 
 Every act is a row before it is done, so a process that is killed anywhere finds out what it may have begun. The rules that
 must hold whatever the code does are rules of the database: an agreement, a program, a sent job and its evidence never
-change, a task goes one way, and one run at a time is open. A user's calls name the owner; only the one worker sees all tasks.
+change, a task goes one way, and one run at a time is open. A user's calls name the user: a proposal is its owner's alone, and what was
+agreed to is seen, stopped and deleted by everybody who may give orders here. Who that is the agent checks.
 
 A user names a task by its code, the first digits of the checksum of what was shown, so a yes can start nothing else.
 """
@@ -34,6 +35,9 @@ _DAY_S = 86400.0
 LOST_S = _DAY_S
 LOOK_AGAIN_S = 60.0  # between two looks after a run whose task has ended
 _CODE = f"substr(checksum, 1, {CODE_CHARS})"
+# The tasks that a user (?1) can mean, with a code (?2) or without one, which means their own; and which of them comes first.
+_MEANT = f"(owner = ?1 AND (?2 IS NULL OR {_CODE} = ?2) OR state <> 'proposed' AND {_CODE} = ?2)"
+_FIRST = "owner = ?1 DESC, state = 'working' DESC, agreed DESC, rowid DESC LIMIT 1"
 
 
 class StoreSchemaError(RuntimeError):
@@ -58,6 +62,15 @@ class Yes(StrEnum):
     RUN_GOES_ON = "run_goes_on"  # a run of an ended task of this owner may still go on: `TaskStore.going` names it
     TOO_MANY_LEFT = "too_many_left"  # tasks with data sets that could not be deleted: `TaskStore.leftovers` names them
     UNKNOWN = "unknown"  # nothing with this code was proposed to this owner, or it is not kept any more
+
+
+class Delete(StrEnum):
+    """What the order to delete a task did."""
+
+    DONE = "done"
+    AT_WORK = "at_work"
+    LEFT = "left"  # its runs may still have something on the system, and only its rows name that
+    UNKNOWN = "unknown"
 
 
 class End(StrEnum):
@@ -107,6 +120,7 @@ CREATE TABLE IF NOT EXISTS task (
     CHECK ((state = 'proposed') = (agreed IS NULL)),
     CHECK ((state = 'ended') = (result IS NOT NULL))
 );
+CREATE TABLE IF NOT EXISTS yes (owner TEXT NOT NULL, given REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS call (
     task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
     n INTEGER NOT NULL,
@@ -210,9 +224,10 @@ class Leftover:
 
 @dataclass(frozen=True, slots=True)
 class Listed:
-    """One line of a user's list."""
+    """One line of a list."""
 
     code: str
+    mine: bool  # of the user who asks
     created: float
     state: str
     started: float | None
@@ -222,7 +237,7 @@ class Listed:
 
 @dataclass(frozen=True, slots=True)
 class Task:
-    """All that is known of one task. The owner's view and the worker's are the same."""
+    """All that is known of one task."""
 
     id: str
     owner: str
@@ -296,7 +311,8 @@ class TaskStore:
                 raise StoreSchemaError("the store of coding tasks has a schema that this version does not support")
             latest = self._db.execute(
                 "SELECT max(at) FROM (SELECT max(created, coalesce(agreed, 0), coalesce(started, 0), coalesce(ended, 0)) AS at"
-                " FROM task UNION ALL SELECT max(made) FROM call UNION ALL SELECT max(sent) FROM run)").fetchone()[0]
+                " FROM task UNION ALL SELECT max(made) FROM call UNION ALL SELECT max(sent) FROM run"
+                " UNION ALL SELECT max(given) FROM yes)").fetchone()[0]
         self.now = _Clock(latest or 0.0, wall, monotonic)
 
     def close(self) -> None:
@@ -316,7 +332,7 @@ class TaskStore:
                     self._db.execute("ROLLBACK")
                 raise
 
-    # What a user does. Every call names the owner.
+    # What a user does. Every call names the user.
 
     def propose(self, owner: str, agreement: Agreement) -> None:
         """Store what will be shown. `NotUsable` when its tests cannot tell a right program from an idle one. It takes the place of the
@@ -340,8 +356,8 @@ class TaskStore:
             if row["state"] != "proposed":
                 return Yes.ALREADY
             working, today = db.execute(
-                "SELECT count(*) FILTER (WHERE state = 'working'), count(*) FILTER (WHERE agreed > ?) FROM task WHERE owner = ?",
-                (now - _DAY_S, owner)).fetchone()
+                "SELECT (SELECT count(*) FROM task WHERE owner = ?1 AND state = 'working'),"
+                " (SELECT count(*) FROM yes WHERE owner = ?1 AND given > ?2)", (owner, now - _DAY_S)).fetchone()
             if working >= self.limits.tasks_at_a_time:
                 return Yes.TOO_MANY_NOW
             if working + len({run["task"] for run in self._going(owner)}) >= self.limits.tasks_at_a_time:
@@ -351,28 +367,47 @@ class TaskStore:
             if len({one.task for one in self.leftovers() if one.tried}) >= self.limits.tasks_left_over:
                 return Yes.TOO_MANY_LEFT
             db.execute("UPDATE task SET state = 'working', agreed = ? WHERE id = ?", (now, row["id"]))
+            db.execute("INSERT INTO yes VALUES (?, ?)", (owner, now))  # its own row, so that a deleted task still counts
         return Yes.STARTED
 
-    def stop(self, owner: str, code: str | None = None) -> bool:
-        """The user's stop of the task at work, or of the one with this code. Once this returned True, no job is sent for it but one
-        whose sending is stored already. False when no such task is at work."""
+    def stop(self, owner: str, code: str | None = None) -> str | None:
+        """Stop the task at work that the user means, and tell its code. Once that was returned, no job is sent for it but one whose sending
+        is stored already. None when no such task is at work."""
         with self._writing() as db:
-            return db.execute(f"UPDATE task SET stop = 1 WHERE owner = ?1 AND state = 'working' AND (?2 IS NULL OR {_CODE} = ?2)",
-                              (owner, code)).rowcount > 0
+            row = db.execute(f"SELECT id, {_CODE} AS code FROM task WHERE state = 'working' AND {_MEANT} ORDER BY {_FIRST}",
+                             (owner, code)).fetchone()
+            if row is not None:
+                db.execute("UPDATE task SET stop = 1 WHERE id = ?", (row["id"],))
+        return row["code"] if row else None
 
     def find(self, owner: str, code: str | None = None) -> Task | None:
-        """This user's task with this code, or any: the one at work, else the one that was agreed to last, else the newest proposal.
-        Raises `Damaged`."""
-        return self._read(f"owner = ?1 AND (?2 IS NULL OR {_CODE} = ?2) ORDER BY state = 'working' DESC, agreed DESC, rowid DESC LIMIT 1",
-                          (owner, code))
+        """The task that the user means: with this code, their own before another's; without one the one at work, else the one that was
+        agreed to last, else the newest proposal. Raises `Damaged`."""
+        return self._read(f"{_MEANT} ORDER BY {_FIRST}", (owner, code))
 
-    def newest(self, owner: str, most: int) -> tuple[Listed, ...]:
-        """This user's tasks and proposals, the newest first."""
+    def newest(self, owner: str, most: int, *, mine: bool) -> tuple[Listed, ...]:
+        """This user's tasks and proposals, and unless `mine` also what others agreed to, the newest first."""
         with self._lock:
-            rows = self._db.execute("SELECT agreement, checksum, state, created, started, result FROM task WHERE owner = ?"
-                                    " ORDER BY coalesce(agreed, created) DESC, rowid DESC LIMIT ?", (owner, most)).fetchall()
-        return tuple(Listed(row["checksum"][:CODE_CHARS], row["created"], row["state"], row["started"],
+            rows = self._db.execute("SELECT owner, agreement, checksum, state, created, started, result FROM task"
+                                    " WHERE owner = ?1 OR (NOT ?2 AND state <> 'proposed')"
+                                    " ORDER BY coalesce(agreed, created) DESC, rowid DESC LIMIT ?3", (owner, mine, most)).fetchall()
+        return tuple(Listed(row["checksum"][:CODE_CHARS], row["owner"] == owner, row["created"], row["state"], row["started"],
                             End(row["result"]) if row["result"] else None, Agreement.from_text(row["agreement"]).request) for row in rows)
+
+    def delete(self, owner: str, code: str) -> Delete:
+        """Delete the task that the user means, with all that belongs to it."""
+        with self._writing() as db:
+            row = db.execute(f"SELECT id, state FROM task WHERE {_MEANT} ORDER BY {_FIRST}", (owner, code)).fetchone()
+            if row is None:
+                return Delete.UNKNOWN
+            if row["state"] == "working":
+                return Delete.AT_WORK
+            if db.execute("SELECT 1 FROM run WHERE task = ? AND (there OR (sent > ? AND over IS NULL))",
+                          (row["id"], self.now() - LOST_S)).fetchone():
+                return Delete.LEFT
+            db.execute("DELETE FROM task WHERE id = ?", (row["id"],))
+        self._forget()
+        return Delete.DONE
 
     def before(self, task_id: str) -> int:
         """How many tasks at work, of whomever, have their turn before this one."""
@@ -389,9 +424,14 @@ class TaskStore:
         with self._writing() as db:
             gone = db.execute("DELETE FROM task WHERE state <> 'working' AND coalesce(ended, created) < ? AND id NOT IN"
                               " (SELECT task FROM run WHERE there)", (oldest,)).rowcount
-        with self._lock:
-            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # it still holds pages from before
+            db.execute("DELETE FROM yes WHERE given < ?", (self.now() - _DAY_S,))
+        self._forget()
         return gone
+
+    def _forget(self) -> None:
+        """The log of the database still holds pages from before a delete."""
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def leftovers(self, task_id: str | None = None) -> tuple[Leftover, ...]:
         """What the runs of all users, or of one task, still have on the system, the oldest first."""

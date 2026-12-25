@@ -86,8 +86,11 @@
 14. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
     blanked on both sides, and the test shows them. What is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8,
     12, 16 and 20.
-15. **Every task has an owner,** and no call returns one without the owner's name: unlike a job (ADR-0027, decision 11), a task is seen
-    by its user only. While a run lasts its data sets stand on the system, and who may read there with the same connector can read them,
+15. **A proposal is its owner's, and from the yes on the task is the group's,** as a job is (ADR-0027, decision 11): who may order programs
+    on a system sees every task there with its result, and may stop or delete it. The proposal says so. Only the owner agrees, and the limit of a day is
+    each owner's: a task that was deleted still counts. The proposal shows its owner the test that is held back, because the yes is bound to all that was shown. From
+    then until the end nobody is shown it, its owner included. A task at work is not deleted, nor one that may still have something on the
+    system, which only its rows name. While a run lasts its data sets stand on the system, and who may read there with the same connector can read them,
     input that is held back too. One worker holds the store. Its clock never goes back. Tasks are deleted 30 days after their last act, but not while
     something of theirs may be left on the system.
 16. **The loop runs in the job service of its test system,** the [connector](0027-jobs-on-a-test-system.md), as one thread beside that
@@ -101,8 +104,8 @@
     - A fault of the store, the model or the loop ends no read and no job. It is logged by its kind and place, and the work is tried again.
     - Two costs stay. A run that is waited for keeps one session, so a system with one session cannot have this. A pod whose claim is not
       there does not start, reads included.
-17. **The chat orders, and holds nothing.** Code reads five fixed orders from the user's newest message, as in ADR-0027: propose, agree,
-    status, result, stop. The connector answers each from its store at once, so each can be sent twice and does nothing twice. If a proposal
+17. **The chat orders, and holds nothing.** Code reads fixed orders from the user's newest message, as in ADR-0027: propose, agree,
+    status, result, stop, delete. The connector answers each from its store at once, so each can be sent twice and does nothing twice. If a proposal
     has no tests, the agent asks the chat's model for some, twice at most, and puts them to the same checks as a person's. The answer says
     who wrote them. The user agrees to them as to their own.
 

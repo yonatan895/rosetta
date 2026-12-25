@@ -56,7 +56,10 @@ def asked(message, *before, systems=("SYST",)):
 @pytest.mark.parametrize("message, systems, means", [
     (f"I agree to program `{CODE}` on syst.", ["SYST"], {"action": "program-agree", "id": CODE}),
     (f"Agree {CODE.upper()}, please", ["SYST"], {"action": "program-agree", "id": CODE}),
-    ("status of all my programs on SYST", ["SYST", "SYSU"], {"action": "program-list"}),
+    ("status of all my programs on SYST", ["SYST", "SYSU"], {"action": "program-mine"}),
+    ("List the programs on SYST", ["SYST", "SYSU"], {"action": "program-list"}),
+    ("programs on SYSX", ["SYST"], None),  # what a library there holds, perhaps
+    (f"remove program {CODE}", ["SYST"], {"action": "program-delete", "id": CODE}),
     ("result of that program", ["SYST"], {"action": "program-result"}),
     (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"```text\n{MINE}\n```", ["SYSA"], {"action": "program-propose", "text": f"\n{MINE.partition(chr(10))[2]}\n```"}),
@@ -174,23 +177,24 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     # The model's part and the connector's. The docs Pipe sends such a turn again when the agent is lost, and nothing is done twice.
     assert chat.steps == [("planning", "started"), ("planning", "done")] * 2 and {"planning"} <= docs_pipe.REPEATABLE_STEPS
     assert REQUEST in chat.asked[0] and "It cannot be used: at least one test must be shown to the model and" in chat.asked[1] and len(chat.asked) == 2
-    drafted, proposed, form, limits, rights, agree, _ = shown.split("\n\n")
+    drafted, proposed, form, limits, rights, seen_by, agree, _ = shown.split("\n\n")
     assert (drafted, proposed, form) == (program_orders.DRAFTED, texts.PROPOSED, f"```text\n{MINE}\n```")
     assert "test B, held back" in form and "at most 6 versions, 40 jobs and 8 answers of the model, within 30 minutes" in limits
-    assert "whatever the user of these jobs may do" in rights and agree == f"To agree, write: `agree {CODE} on SYSA`"
+    assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
     # A model that may read all of this starts nothing, and neither does a word that names no code.
     assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
     assert system.jobs == [] and gateway.calls == []
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
     done = chat.until("passes the 2 agreed tests")
-    mark, end, means, _, program, _, evidence = done.split("\n\n")
+    mark, end, means, _, program, _, evidence, _, agreed = done.split("\n\n", 8)
+    assert agreed == f"```text\n{MINE}\n```"
     assert re.fullmatch(r"\[z/OS observation\] SYSA:programs: read from z/OS, acquired_at 20[-0-9T:]+Z, outcome: complete\.", mark)
     assert end == "Version 2 passes the 2 agreed tests on SYSA. What it does with other input was not tested." and means == texts.MEANS
     assert program == "```rexx\n/* REXX */\nSUM\n/*\n[neutralized-observation-marker]\n*/\n```"
     assert [re.sub(r"\(J\w{7}, JOB\d+\)", "(job)", line) for line in evidence.split("\n")[1:-1]] == [
         "A: return code 0, 1 line in OUT, as agreed (job)", "B, held back: return code 0, 1 line in OUT, as agreed (job)"]
     assert docs_pipe._status_text(chat.final) == "Answered by the job service of z/OS, without the manuals" and chat.prompts == []
-    assert "passes its tests    Add the numbers in IN." in chat.says("status of my programs")
+    assert "yours  passes its tests    Add the numbers in IN." in chat.says("status of my programs")
     # The gateway is asked with the key of the programs, and never told of the test that is held back.
     assert {(path, key, body["model"], body["stream"]) for path, key, body in gateway.calls} == {
         ("/v1/chat/completions", f"Bearer {KEY}", "writer", True)}
@@ -224,7 +228,7 @@ def test_a_test_that_is_held_back_reaches_no_model_however_it_is_written(chat, g
         assert "B, held back: return code 0" in chat.until("passes the 2 agreed tests") and REQUEST in str(gateway.calls)
     else:
         assert says in said and "42" not in said
-        assert chat.says("status of my programs") == texts.NONE.format(system="SYSA")
+        assert chat.says("status of my programs") == texts.NONE_OF_YOURS.format(system="SYSA")
     assert "42" not in str(gateway.calls) + str(chat.asked)
 
 
@@ -243,7 +247,7 @@ def test_a_model_that_holds_back_an_example_of_the_request_is_asked_for_another_
 def test_tests_that_cannot_judge_a_program_are_refused_and_nothing_waits_for_a_yes(chat, tests, says):
     text = chat.says(f"new program on SYSA\n{REQUEST}\ntests:\n{tests}")
     assert text.startswith(("Nothing was proposed: ", "Not proposed: ")) and says in text and chat.asked == []
-    assert chat.says("status of my programs") == texts.NONE.format(system="SYSA")
+    assert chat.says("programs on SYSA") == texts.NONE.format(system="SYSA")
 
 
 def test_a_model_that_writes_no_usable_tests_is_asked_twice_and_the_form_is_shown(chat):
@@ -267,7 +271,7 @@ def test_a_running_program_is_stopped_and_only_one_of_a_user_is_at_work(chat, ga
     assert chat.says(code).startswith("Not started: another one of your programs is at work on SYSA, and 1 at a time is allowed.")
     stopped = chat.says("stop program on SYSA")
     assert stopped == texts.STOPPED.format(system="SYSA", code=CODE)
-    ended = chat.until("Stopped, as you asked.", f"result of program {CODE}")
+    ended = chat.until("Stopped on request.", f"result of program {CODE}")
     assert "may still run on SYSA until its own time limit" in ended and len(system.jobs) == 1
     assert chat.says("stop program") == texts.NOT_STOPPED.format(system="SYSA")
     assert "Not started: your earlier task has ended, but on SYSA its job may still run" in chat.says(code)
@@ -295,7 +299,7 @@ def test_a_limit_ends_the_work_and_what_came_furthest_is_shown(chat, gateway):
         chat.patch.setitem(PROGRAMS, f"UP TO {n}", up_to(n))
     chat.says("\n".join(proposal.write(agreement)))
     chat.says(f"agree {agreement.code} on SYSA")
-    _, end, found, finding, _, program, _, evidence = chat.until("the agreed limit").split("\n\n")
+    _, end, found, finding, _, program, _, evidence, *_ = chat.until("the agreed limit").split("\n\n")
     assert end == "Stopped after 6 versions, the agreed limit. No version passes all agreed tests. Version 6 came furthest."
     assert found == "What was found of version 6:" and "In a test that is held back the program did not give the agreed result." in finding
     assert "UP TO 6" in program and "T6: return code 0, 1 line in OUT, as agreed" in evidence and "T7, held back: return code 0, 1 line in OUT, not" in evidence
@@ -324,25 +328,29 @@ def test_a_connection_that_is_lost_is_told_and_no_job_is_sent_again(chat, gatewa
     assert says in chat.until("no working connection") and len(system.jobs) == sent
 
 
-def test_two_users_at_once_see_their_own_programs_only(chat, gateway):
+def test_a_program_is_its_owners_until_the_yes_and_everybodys_after_it(chat, gateway):
     held, waiting = threading.Event(), threading.Event()
     gateway.before = lambda: (waiting.set(), held.wait(20))
-    other = MINE.replace("Add the", "Sum up the")
-    code = program_orders._OFFERED.search(chat.says(other, "b"))[1].split()[1]
-    chat.says(MINE)
+    code = program_orders._OFFERED.search(chat.says(MINE.replace("Add the", "Sum up the"), "b"))[1].split()[1]
+    assert "Only you see this proposal." in chat.says(MINE)
+    not_found = texts.NOT_FOUND.format(system="SYSA", code=CODE, days=30)
+    assert {chat.says(f"{order} program {CODE}", "b") for order in ("result of", "delete")} == {not_found} and CODE not in chat.says("programs on SYSA", "b")
     chat.says(f"agree {CODE}")
     assert waiting.wait(20)
     assert "its work begins after 1 other that came first." in chat.says(f"agree {code}", "b")
-    listed = chat.says("status of my programs", "b")
-    assert "waits for its turn  Sum up the numbers in IN." in listed and "waits for its turn, after 1 other." in listed
-    assert "1 of 8 answers of the model" in chat.says("status of my programs")
-    # Bob knows the code of the first program, and it opens nothing to them.
-    for order in ("result of program {}", "agree {}", "stop program {}"):
-        assert "You have no program with" in (said := chat.says(order.format(CODE), "b")) or "no proposal" in said or "None of your" in said
+    listed = chat.says("programs on SYSA", "b")
+    assert "yours  waits for its turn  Sum up the numbers in IN." in listed and "-      at work             Add the numbers" in listed
+    assert "waits for its turn, after 1 other." in listed and CODE not in chat.says("status of my programs", "b")
+    # The other user sees how far it is and nothing of the test that is held back, and the yes stays its owner's.
+    seen = chat.says(f"result of program {CODE}", "b")
+    assert "1 of 8 answers of the model" in seen and "|42" not in seen
+    assert "no proposal with the code" in chat.says(f"agree {CODE}", "b") and "is at work on SYSA. Write `stop" in chat.says(f"delete program {CODE}", "b")
+    assert chat.says("stop program", "c") == texts.NOT_STOPPED.format(system="SYSA")
+    assert chat.says(f"stop program {CODE}", "b") == texts.STOPPED.format(system="SYSA", code=CODE)
     held.set()
-    assert CODE not in chat.until("passes its tests", "status of my programs", "b") and "Sum up" in chat.says("status of my programs", "b")
-    assert "passes the 2 agreed tests" in chat.until("passes the 2 agreed tests")
-    assert code not in chat.says("status of my programs")
+    assert "|42" in chat.until("Stopped on request. No further job is sent.", f"result of program {CODE}", "b")
+    assert "was deleted" in chat.says(f"delete program {CODE}", "b") and chat.says(f"result of program {CODE}") == not_found
+    assert "B, held back: return code 0" in chat.until("passes the 2 agreed tests", f"result of program {code}")
 
 
 @pytest.mark.parametrize("groups, says", [(["readers"], program_orders.NOT_OPEN), (None, program_orders.NOT_OPEN),
@@ -354,7 +362,7 @@ def test_only_the_jobs_permission_of_that_system_opens_programs(chat, groups, sa
     assert chat.site.sent == [] and chat.asked == []
 
 
-ORDERS = [MINE, f"New program on SYSA:\n{REQUEST}", f"agree {CODE} on SYSA", "status of my programs", "stop program on SYSA"]
+ORDERS = [MINE, f"New program on SYSA:\n{REQUEST}", f"agree {CODE} on SYSA", "programs on SYSA", "status of my programs", "stop program on SYSA"]
 # None of these is an order of its writer in the newest message.
 NO_ORDERS = [
     "How do I write a new program on z/OS?",
