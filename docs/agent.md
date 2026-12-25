@@ -3709,54 +3709,25 @@ Symbols get their values from `EXEC`, `PROC`, `SET` and, when one system is mean
 <a id="investigation"></a>
 ### An investigation
 
-ADR-0017 S47 to S51, accepted 2026-12-24. While `investigation_reads` is above 0, a tool-research turn with a live
-source and no image is a round when its message starts with the word `investigate` and a question, or is `more` or
-`continue`, alone or with a colon and the user's own words, right under an answer that opens with a log. Of the
-[answer levels](#answer-levels) only high makes rounds, whatever the question's words are; at low and medium the word is one of
-the question's. When such a message could have started a round at `high` (by the high level's model, its tools and the user's
-groups, in a stream), the final response has `investigation_needs_high: true`, absent otherwise, and the docs Pipe adds to its closing status
-`This was answered as an ordinary question: an investigation needs Rosetta – High.` The note is in no answer text, prompt, summary
-or feedback record. Any other turn is as before. `agent/investigate.py` runs the
-round, `investigation.py` holds its state and decides the verdict, `investigation_log.py` writes the log and reads
-it back, `investigation_report.py` writes the report, and `investigation_texts.py` owns every word.
+For a problem whose cause is not known, an investigation makes many reads, keeps a log of the possible causes and ends with a report. It is off while `INVESTIGATION_READS` is 0; [deploy](deploy.md#investigation) owns the key, the time and the load. `agent/investigate.py` runs a round, and `investigation_texts.py` holds every word of it.
 
-**A step** is one planning call and up to three reads, one after another. The prompt holds the question, the tools
-that may still be called, the causes with their counts of lines, the reads made, names not read, excerpts, the texts of the
-last step (each up to 40,000 characters, less until the prompt fits) and the notes. The reply gives notes by read and line, causes
-and the next reads. Every read passes `validated_read`, the name rules, `read_once` and the caller's `read`, so group,
-bridge, gateway, audit and ledger are those of tool research. Splunk searches carry the investigation mark (ADR-0015 D10).
-[Following members](#members-together) is offered once a round while its key is on; the [notes key](#tool-directed-research) is not needed.
+**Start.** A tool-research turn with a live source and no image is a round when its message starts with the word `investigate`, then the question. `more` or `continue`, alone or with a colon and the user's words, starts the next round when the answer above opens with a log. Of the [answer levels](#answer-levels) only High makes rounds. At the others the message is an ordinary question; the response has `investigation_needs_high: true`, and the user reads "This was answered as an ordinary question: an investigation needs Rosetta – High."
 
-**Limits of a round:** `investigation_reads`, never above 30 live or 20 z/OS reads, the read of the question's own data set counted; for Splunk, GitLab and the
-manuals their own keys; `MODEL_CALLS_MAX` (20). `tool_research_max_steps`, `_max_zos_calls`, `_max_source_calls` and
-`_stage_budget_s` size an ordinary question and do not bound a round: it takes the time up to the operation deadline less the answer reserve.
+**A round** goes in steps: one planning call, then up to 3 reads, one after another. Each is an ordinary read of tool research with all its checks. The round ends when the model has nothing more to ask, or at a limit: the key, 20 z/OS reads, 20 model calls, the limits of the other sources, or the turn's deadline less the answer reserve. The step, call and stage limits of an ordinary tool-research turn do not count.
 
-**The ends** are `ENDS` in `investigation_texts.py`. The end after two refused names counts `not_readable` only: a job log that is gone
-(`not_on_spool`) and a library named without a member (`is_library`) are none. After an end that a read brought, one more call may take notes from the
-last texts. The verdict's call then has a quarter of the answer reserve.
+**Code decides the verdict, not the model.** The model points at lines, and the program copies them and counts:
 
-**A line's number** in the log, the report and the next round's pointers is its number at the source (`read_parts.source_place`). After a gap, in a
-text of which only the end was read and after a redaction it is not known, because the bridge and the gateways state bytes and no lines: then the line is
-`line 3 of the part read`, counted among the lines that were read.
+- `supported`: every statement has a line read in this round, no line speaks against the cause, a read could have ruled it out and did not, no other cause still fits, and it began before the failure;
+- `likely`: one of these is missing, and the report says which;
+- `not_found`: the lines that were read show no cause.
 
-**Not checked** gives a read that brought no text the sentence of its ledger line (`SourceResult.failure`). A whole search without rows is
-`nothing was found`.
+An excerpt from the manuals can explain a statement and never counts as a line for it.
 
-**The verdict** is code's (`Investigation.finding`): it counts only lines copied in this round. A text the prompt held in part
-could not have ruled a cause out. A cause that the times rule out says so in its own line. A manuals search has a number in the log and is neither a read nor evidence; a statement may cite its excerpt.
+**What the user and a client get.** The log as it grows with the list of reads, folded; then the report: verdict, statements with their lines, other causes, and what was not checked. A line has its number at the source, or `line 3 of the part read` when the part before it is missing. In the last chunk `tool_research` also has `investigation_round` and `investigation`, the state is `unverified_draft`, and `citations` has only excerpts that a statement names.
 
-**What is sent.** Content deltas: the log in a `<details>` block as it happens, then the ledger inside it, then the report. Its fixed lines on the
-turn's searches (words only, identifiers without an entry, documents read whole) stand between the log and the report, for the excerpts of the verdict's prompt.
-The final frame has `observations`, `tool_research` with `investigation_round` and `investigation`
-(`supported` | `likely` | `not_found`, or `no_notes` | `no_verdict` | `failed`), `verification_state` `unverified_draft`, and
-as citations only the excerpts that a statement names. `usage` is the verdict call's.
+**Without a report** `investigation` is `no_notes`, `no_verdict` or `failed`. The question is then answered from the reads as in any tool-research turn. After an error the log line is `investigation failed`.
 
-**Without a report** (the last three words) the log is closed with its end and the turn is answered as a tool-research turn
-is, from the same ledger. With no manual excerpt it is answered from its reads alone, under the [Live Evidence Protocol](#live-evidence), whatever
-`tool_research_without_excerpts_enabled` and `answer_observation_evidence_enabled` say; one that brought no text states its reads above the no-evidence text. An error leaves its type in the log line `investigation failed`.
-
-**In history** the log's lines are dropped from every prompt (`investigation_log.in_history`); the reads and the report stay. A
-stopped round alone is left out. A [chat summary](#chat-auto-compact) reads a covered round the same way, so its reads stay in the list under the summary. The next round reads the log as untrusted text: it restores the question, causes, reads and pointers, never evidence.
+**Later turns** see the reads and the report, never the log. The next round reads the log back from the chat, as untrusted text, for the question, causes and reads, and never as evidence. Who changes a word of the log makes older logs unreadable.
 
 <a id="state-of-play"></a>
 ## State of play
