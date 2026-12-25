@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 from rosetta import limits
 from rosetta.agent.live_state import exact_dataset_name, member_prefix
 from rosetta.agent.source_result import SourceRead, age_text
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
@@ -29,15 +30,11 @@ from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, names_apart, on_system,
 from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:
-    from rosetta.agent.answer_tools import Action, Observation
+    from rosetta.agent.answer_tools import Action
     from rosetta.agent.splunk_tool import SplunkOffer
 
-DATASET_TOOLS: Final = ("dataset_read", "member_list", "dataset_list", LINES_TOOL)
-# The argument of each that names what is asked for.
-_NAME_ARGUMENT: Final[Mapping[str, str]] = MappingProxyType(
-    {"dataset_read": "dataset", "member_list": "library", "dataset_list": "pattern", LINES_TOOL: "dataset"})
-# Those that read the content of one data set or member.
-_CONTENT_TOOLS: Final = ("dataset_read", LINES_TOOL)
+# The tools that read the content of one data set or member.
+_CONTENT_TOOLS: Final = tuple(name for name in DATASET_TOOLS if TOOLS[name].names == "dataset")
 # The codes that say that a name is not there for this reader, after which its kind is looked for further on.
 _MISSES: Final = frozenset({"denied", "not_found", "not_readable"})
 # The bridge's word for a library that was read without a member.
@@ -48,18 +45,6 @@ NAMES_SHOWN_MAX: Final = 8
 CLOSE_NAMES_MAX: Final = 3
 CORRECTIONS_MAX: Final = 3
 CORRECTION_LINES_MAX: Final = 8
-# Per tool, the codes its bridge or gateway gives only before a logon, a search or an upstream call.
-# A code that can also follow one is not here, so its request counts as a read: the bridge learns a
-# job's name from z/OS, and GitLab the path of a project that was moved.
-_BEFORE_LOGON: Final = frozenset({"denied", "invalid_request", "names_held"})
-UNSENT: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
-    "dataset_read": _BEFORE_LOGON, "member_list": _BEFORE_LOGON, "dataset_list": _BEFORE_LOGON,
-    LINES_TOOL: _BEFORE_LOGON | {NOT_IN_CODE_PAGE},
-    "job_status": frozenset({"invalid_request"}),
-    "jes_spool_read": frozenset({"invalid_request", "names_held"}),
-    **dict.fromkeys(("splunk_search", "read_file", "read_job_log"), frozenset({"invalid_arguments"})),
-    "splunk_explore": frozenset({"invalid_arguments", "request_refused"}),
-})
 
 NAMES_HEADING: Final = (
     "z/OS names this site gives for reading that fit the query or a read so far (site "
@@ -144,6 +129,7 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
 })
 
 REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
+    **{name: tool.usage for name, tool in TOOLS.items()},
     "malformed_reply": (
         "The reply was not exactly one of the JSON objects asked for. Send the object alone: no "
         "text around it, no other keys, no more reads than one reply may name."
@@ -161,27 +147,11 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "screen_too_long": "The manuals query was too long. Write a shorter one.",
     "screen_unsearchable": "The manuals query was empty or held control characters. Write plain words.",
     "path_with_space": "A GitLab file whose path holds a space is not read. Ask for another file, or finish.",
-    "dataset_read": (
-        'dataset_read takes exactly one argument, "dataset": one exact name, for example '
-        "HLQ.NAME.PDS(MEMBER)."
-    ),
-    "member_list": (
-        'member_list takes "library", one exact library name without a member, and optionally '
-        '"prefix", the first 1 to 8 upper-case characters of the member names, without a wildcard.'
-    ),
-    # Both accepted 2026-12-24, sent only while dataset_list is offered.
-    "dataset_list": (
-        'dataset_list takes exactly one argument, "pattern": upper case, the first qualifier written '
-        "out without a wildcard, and * or % in at least one later qualifier, for example HLQ.**.NAME."
-    ),
+    # Accepted 2026-12-24, sent only while dataset_list is offered.
     "wildcard_search": " dataset_list finds data set names by a pattern.",
     "unnamed_pattern": (  # accepted 2026-12-24
         "The first qualifier of that pattern stands in neither the query, an excerpt, an observation "
         "nor a name the site gives, so it was not searched for."
-    ),
-    LINES_TOOL: (  # accepted 2026-12-24, sent only while the tool is offered
-        'dataset_lines takes "dataset", one exact name, with "find", a list of 1 to 3 plain texts of 2 to '
-        '64 characters each, or "from_line", a whole number from 1, or both.'
     ),
     "wildcard": (
         "The name held a wildcard, and no read takes one. Name one exact data set, or one member "
@@ -206,14 +176,6 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "listed above, or finish, so that the answer asks which system is meant."
     ),
     "kind_not_there": "The site gives no library of that kind on this system.",
-    "job_status": (
-        'job_status takes either "job_id" (JOB and 5 to 7 digits, or J and 7 digits), or '
-        '"job_name" and "owner", each exact and in upper case.'
-    ),
-    "jes_spool_read": (
-        'jes_spool_read takes "job_id" (JOB and 5 to 7 digits, or J and 7 digits) and "ddname", '
-        "which is JESMSGLG or JESYSMSG."
-    ),
     "system": (  # accepted 2026-12-25, only at a site with several z/OS systems
         'That request named no system, or one that is not listed above. Give "system", exactly one of those listed.'
     ),
@@ -224,23 +186,6 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "splunk_template": (
         "That template is not offered. Use a template name listed above, written exactly so."
     ),
-    "splunk_search": (
-        'splunk_search takes "template" and "parameters". Give exactly the parameters the '
-        "template lists above, each inside what the template accepts: names exact and in upper "
-        "case, whole numbers without quotes, a window within the template's limit."
-    ),
-    "splunk_explore": (
-        "That request was not in the form splunk_explore takes. Use only the keys listed for its form, a source written "
-        "exactly as listed, and values of letters, digits, blanks and _ . : # $ @ / = + - without a wildcard."
-    ),
-    "read_file": (
-        'read_file takes "project" and "file_path", and optionally "ref", each exact: no '
-        "wildcard, no leading slash, no blank."
-    ),
-    "read_job_log": (
-        'read_job_log takes "project" and "job_id", the job\'s number without quotes.'
-    ),
-    "manuals_search": 'manuals_search takes exactly one argument, "query": the text to search for.',
 })
 
 ANSWER_NAMES: Final = "z/OS names this site gives for reading that fit the question{aside}: {names}."
@@ -431,7 +376,7 @@ def refusal_text(
             offer.name == args["template"] for offer in splunk_offers):
         return REFUSAL_TEXTS["splunk_template"]
     if tool in DATASET_TOOLS and tool != "dataset_list":
-        name = args.get(_NAME_ARGUMENT[tool])
+        name = args.get(TOOLS[tool].names)
         if not isinstance(name, str) or (tool == "dataset_read" and set(args) != {"dataset"}):
             return REFUSAL_TEXTS[tool]
         if "*" in name or "%" in name:
@@ -541,7 +486,7 @@ class Guidance:
     def unsent(self, observation: Observation) -> bool:
         """Whether a request its source refused before anything was sent is one of the turn's
         corrections, and so takes no place under its source's own ceiling."""
-        return observation.code in UNSENT.get(observation.tool, ()) and self.correct()
+        return observation.code in TOOLS[observation.tool].unsent and self.correct()
 
     def refused(self, step: int, tool: str | None, args: Mapping[str, Any] | None, reason: str,
                 *, unnamed: bool = False, key: str = "") -> None:
@@ -551,7 +496,7 @@ class Guidance:
             tool, args, reason, unnamed=unnamed, listing=self._listing, searching=self._searching, splunk_offers=self._offers)
         self._refused.append((step, tool, text))
         if tool in DATASET_TOOLS and reason == "invalid_arguments":
-            name = (args or {}).get(_NAME_ARGUMENT[tool])
+            name = (args or {}).get(TOOLS[tool].names)
             if isinstance(name, str):
                 self._wanted.append(name)
 
@@ -758,7 +703,7 @@ class Guidance:
         there (`_missed`); a query to the manuals gives no place. `system` is the one the request goes to, at a
         site with several connectors: only its libraries and what was tried there count."""
         content = action.tool in _CONTENT_TOOLS
-        key = _NAME_ARGUMENT[action.tool or ""] if content or action.tool == "member_list" else None
+        key = TOOLS[action.tool or ""].names if content or action.tool == "member_list" else None
         name = (action.args or {}).get(key or "")
         if self.map is None or key is None or not isinstance(name, str):
             return action, ""

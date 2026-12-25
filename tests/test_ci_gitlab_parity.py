@@ -2261,13 +2261,16 @@ def test_a_complete_set_up_passes_on_a_branch_and_on_a_protected_tag(tmp_path, s
 
 
 # Every fault, in as few runs as faults of one variable or file need: a run lists each fault it has.
+# A pipeline belongs to a branch or to a tag: a run with a branch's fault has no tag set, so that a
+# check that only looks at one kind cannot hide behind the other.
 SETUP_RUNS = {
     'unset or absent': ('registry unset', 'service image by tag', 'service image by a short digest', 'retired Helm archive',
-                        'pytest options', 'unprotected tag', 'not the kit', 'Task archive unset', 'BM25 cache wrong',
-                        'no code owners', 'no common history'),
-    'wrong': ('registry with a scheme', 'pytest plugins', 'tag of unknown protection', 'the kit of another lock',
-              'Task archive missing', 'BM25 cache unset', 'stale code owners', 'default branch unreachable'),
-    'other inputs': ('Task archive of another release', 'BM25 cache missing'),
+                        'pytest options', 'not the kit', 'Task archive unset', 'BM25 cache wrong', 'no code owners',
+                        'no common history'),
+    'wrong': ('registry with a scheme', 'pytest plugins', 'the kit of another lock', 'Task archive missing',
+              'BM25 cache unset', 'stale code owners', 'default branch unreachable'),
+    'other inputs, unprotected tag': ('unprotected tag', 'Task archive of another release', 'BM25 cache missing'),
+    'tag of unknown protection': ('tag of unknown protection',),
 }
 
 

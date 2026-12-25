@@ -89,7 +89,6 @@ def test_zero_chunk_document_fails_identically_in_dry_and_real_runs(tmp_path, mo
 
 
 def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
-    import httpx2
     import qdrant_client
 
     from rosetta.config import Settings
@@ -102,11 +101,8 @@ def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
                         qdrant_ingest_timeout_s=42)
     first = run_ingest._get_qdrant(settings)
     assert run_ingest._get_qdrant(settings) is first
-    # Idle connections expire before Qdrant closes them.
-    limits = httpx2.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
-    assert built == [
-        {"url": "http://writer:6333", "api_key": "writer-key", "timeout": 42, "limits": limits}
-    ]
+    assert [(made["url"], made["api_key"], made["timeout"]) for made in built] == [
+        ("http://writer:6333", "writer-key", 42)]
 
 
 def test_resolve_workers_is_a_cap(tmp_path):
@@ -367,6 +363,13 @@ def test_spawned_workers_log_in_the_parents_format_and_so_do_those_of_a_rebuilt_
         build(corpus / f"{stem}.pdf", doc_id=stem, title=f"Synthetic Reference {n}",
               message_id=f"IEA{n}00I")
     fake = _FakeQdrant()
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+
+    def upsert(*args, _store=fake.upsert, **kwargs):
+        logging.getLogger("httpx").info("HTTP Request: PUT")  # the real client logs each request so
+        return _store(*args, **kwargs)
+
+    fake.upsert = upsert
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", ProcessPoolExecutor)
     monkeypatch.setattr(run_ingest, "_parse_one", served_embed_parse_one)
@@ -387,7 +390,7 @@ def test_spawned_workers_log_in_the_parents_format_and_so_do_those_of_a_rebuilt_
     [failed] = [e for e in events if e.get("action") == "embed_request"]
     assert (failed["result"], failed["status"], failed["level"], failed["logger"]) == (
         "error", 503, "WARNING", "embed")
-    assert not [e for e in events if e["logger"] == "httpx2"]
+    assert not [e for e in events if e["logger"] in ("httpx", "httpx2")]
     embedded = [e for e in events if e.get("action") == "embed_requests"]
     assert [e["inputs"] for e in embedded] == [records[survivor]["chunks"], records[last]["chunks"]]
     assert all(e["requests"] == -(-e["inputs"] // 2) for e in embedded)

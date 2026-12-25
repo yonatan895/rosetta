@@ -1897,17 +1897,12 @@ class SiteIdentity:
         self._release = release
 
     def _generation(self) -> Any:
-        from qdrant_client import AsyncQdrantClient
-
         from rosetta.agent.serving import ServingGate
-        from rosetta.config import qdrant_pool_limits
         from rosetta.ingest.rules_version import extraction_rules_version
+        from rosetta.qdrant_clients import new_async_qdrant_client
 
         async def read() -> Any:
-            client = AsyncQdrantClient(url=self._settings.qdrant_url,
-                                       api_key=self._settings.qdrant_api_key,
-                                       timeout=self._settings.qdrant_timeout_s,
-                                       limits=qdrant_pool_limits(self._settings.qdrant_url))
+            client = new_async_qdrant_client(self._settings)
             try:
                 return await ServingGate(0.0).generation(
                     client, self._settings, extraction_rules_version(), fresh=True)
@@ -1946,16 +1941,13 @@ class SiteIdentity:
     def positions(self) -> bool | None:
         """Whether any point of the serving collection stores reading_position (the reading
         window's field): one read of at most one point, no payload. None when unreadable."""
-        from qdrant_client import AsyncQdrantClient, models
+        from qdrant_client import models
 
         from rosetta.agent.answer_expand import POSITION_FIELD
-        from rosetta.config import qdrant_pool_limits
+        from rosetta.qdrant_clients import new_async_qdrant_client
 
         async def read() -> bool:
-            client = AsyncQdrantClient(url=self._settings.qdrant_url,
-                                       api_key=self._settings.qdrant_api_key,
-                                       timeout=self._settings.qdrant_timeout_s,
-                                       limits=qdrant_pool_limits(self._settings.qdrant_url))
+            client = new_async_qdrant_client(self._settings)
             try:
                 found, _ = await client.scroll(
                     self._settings.qdrant_collection,
@@ -2016,14 +2008,9 @@ class SiteGenerator:
         try:
             if self._corpus is None:
                 if self._client is None:
-                    from qdrant_client import QdrantClient
+                    from rosetta.qdrant_clients import new_qdrant_client
 
-                    from rosetta.config import qdrant_pool_limits
-
-                    self._client = QdrantClient(url=settings.qdrant_url,
-                                                api_key=settings.qdrant_api_key,
-                                                timeout=settings.qdrant_timeout_s,
-                                                limits=qdrant_pool_limits(settings.qdrant_url))
+                    self._client = new_qdrant_client(settings)
                 corpus = gc.scan_corpus(self._client, collection=settings.qdrant_collection,
                                         classes=("diagnostic",))
                 self._classes = [c for c in gc.TARGET_CLASSES if any(

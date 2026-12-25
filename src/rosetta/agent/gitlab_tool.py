@@ -35,7 +35,6 @@ from rosetta.agent.source_result import (
     SourceResult,
     gateway_body,
     screened,
-    stated,
     utc_now,
 )
 
@@ -237,6 +236,10 @@ class GitLabObservation(SourceResult):
     # Where the read's own text lies in `body`, without the agent's cut line; None: all of it.
     text_span: tuple[int, int] | None = None
 
+    @staticmethod
+    def _asked(read: SourceRead) -> dict[str, Any]:
+        return {"tool": read.tool, "target": read.key}
+
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut from
         a file's end or a log's start), holds a non-blank character: the agent's cut line
@@ -353,16 +356,6 @@ class GitLabObservation(SourceResult):
         return {**SourceResult.fields(self, omitted_chars), "target": self.shown_target}
 
 
-def failed(read: SourceRead, code: str, acquired_at: str | None = None) -> GitLabObservation:
-    """The observation of a read that brought no text: its fixed outcome for `code`."""
-    return GitLabObservation(read.tool, read.key, *stated(_OUTCOMES, code), acquired_at)
-
-
-def cut_short(read: SourceRead) -> GitLabObservation:
-    """A read the stage stopped waiting for: `unavailable` (`timeout`), no text."""
-    return failed(read, "timeout")
-
-
 def observation_from_result(read: SourceRead, result: Mapping[str, Any]) -> GitLabObservation:
     """The observation of one gateway answer: the framed text, screened and capped at MAX_BYTES
     at a line end, `truncated` when the gateway or the agent cut it. In a job log a line of the
@@ -370,7 +363,7 @@ def observation_from_result(read: SourceRead, result: Mapping[str, Any]) -> GitL
     acquired, log = utc_now(), read.tool == READ_JOB_LOG
     body = (gateway_body(result) or ({}, ""))[0]
     if not isinstance(body.get("text"), str):
-        return failed(read, "upstream_error", acquired)
+        return GitLabObservation.failed(read, "upstream_error", acquired)
     shown = screened(body["text"])
     cut = bool(body.get("truncated")) or (log and GATEWAY_LINE_RE.search(shown) is not None)
     span = None

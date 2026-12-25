@@ -71,6 +71,7 @@ def test_query_kind_flips_only_for_real_identifiers() -> None:
     assert parse_query("abend 0C4").has_identifiers
     assert parse_query("wait state 064").has_identifiers
     assert parse_query("The value is 0C4 in hex").has_identifiers is False
+    assert parse_query("Which jobs read sys1.hasp100.load and write PAY.CUST01.DATA?").has_identifiers is False
 
 
 def test_golden_sweep_flips_are_real_codes() -> None:
@@ -163,19 +164,26 @@ def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
 
 
 @pytest.mark.parametrize(("query", "codes"), [
-    ("reason code X'008' from RACROUTE; reason code is X'00C', reason code: X'010', RSN=X'014'", []),
-    ("RSN X'008', return code X'00C', return codes X'010' and X'014', RC=X'018' and RC X'01C'", []),
-    ("abend 878 with reason codes X'010', X'014' and X'018'", ["878"]),
+    (("reason code X'008' from RACROUTE; reason code is X'00C', reason code: X'010', RSN=X'014', "
+      "RSN X'008', return code X'00C', return codes X'010' and X'014', RC=X'018' and RC X'01C'"), []),
     ("system completion code X'0C4', reason code 010", ["0C4"]),
     # A code beside an abend or completion phrase stays one, whatever stands before it.
     ("reason code 008 abend S0C4", ["008", "0C4"]),
     ("What is the reason code of 878 abend? And the reason codes of X'B37' abends?", ["878", "B37"]),
     ("reason codes X'004' and X'0C4' abend, RSN=X'222' system completion code", ["0C4", "222"]),
     ("abended with return code X'0C4', abend RC=X'0C7', system completion code (RC X'0D1')", ["0C4", "0C7", "0D1"]),
-    ("abend 878 RC=X'010', abended with reason code X'014'", ["878"]),
-], ids=["its own value", "RSN without a sign, and a return code", "a list", "the completion code beside it", "before an abend", "of an abend",
-        "a list that ends in an abend", "a return code after an abend", "a code between, and a reason code"])
-def test_a_question_never_reads_a_reason_code_as_a_completion_code(query, codes) -> None:
+    ("abend 878 RC=X'010' with reason codes X'010', X'014' and X'018', abended with reason code X'01C'", ["878"]),
+    (("//PAYJOB JOB 1,RESTART=S011\n//S020 EXEC PGM=SORT,COND=(4,LT,S012)\n//S013.SYSUT1 DD DSN=PAY.S014.DATA\n// EXEC P,PARM.S015=A\n"
+      "// IF (S016.RC = 8 | S020.ABENDCC = S0C7) THEN\nWhy do I get S0C4 when S020 runs?"), ["0C4", "0C7"]),
+    (("IEF236I ALLOC. FOR PAYJOB S040\nIEF450I PAYJOB S020 - ABEND=S0C4 U0000 TIME=10.10\nIEC141I 013-18,IGG0191B,PAYJOB,S030,SYSUT1,0A80\nS020 ABEND=S0C4\n"
+      "IEF472I PAYJOB S020 - COMPLETION CODE - SYSTEM=0C1 USER=0000 REASON=00000001\nIEA995I SYMPTOM DUMP OUTPUT\n"
+      " SYSTEM COMPLETION CODE=0C7  REASON CODE=00000021\n USER COMPLETION CODE=4038\nABEND=S000 U4038\nabend code: 0D1, ABEND: ADD A CARD\nCOPY ENDED, COMPLETION CODE=008"),
+     ["0C1", "0C4", "0C7", "0D1", "U4038"]),
+    ("PAYJOB step S020 abended with S0C7, so steps S030, S040 and S050 did not run. בשלב S060 הכול תקין, גם the S070 step", ["0C7"]),
+    ("S0C1,S0C4,S0C7 step COPY, the last step SB37\n//S013 EXEC PGM=A ended with abend S013, dump in PAY.SD37.DUMP", ["013", "0C1", "0C4", "0C7", "B37"]),
+], ids=["its own value", "the completion code beside it", "before an abend", "of an abend", "a list that ends in an abend",
+        "a return code after an abend", "after an abend", "steps in JCL", "steps in messages", "steps in words", "codes beside steps"])
+def test_a_question_reads_no_reason_code_or_step_name_as_a_completion_code(query, codes) -> None:
     """Query side only: the shared pattern, which ingest reads too, is unchanged."""
     assert parse_query(query).system_codes == codes
 
@@ -427,7 +435,8 @@ _READERS = {
     "the first read": ("PROD.X-1.JCL(ABC)", "PROD.X-1.JCL(ABC)", live_state.docs_question_target),
     "a job or data set in a question": ("JOB01234", True, live_state.names_job_or_dataset),
     "the route of a live question": ("JOB01234", "live", live_state.classify_live_need),
-    "the plan of a live question": ("PROD.PAY.MASTER", [("dataset_read", {"dataset": "PROD.PAY.MASTER"})], live_state._plan_calls),
+    "the plan of a live question": ("PROD.PAY.MASTER", [("dataset_read", "PROD.PAY.MASTER")],
+                                    lambda t: [(read.tool, read.key) for read in live_state._plan_calls(t)]),
     "whether a live source is asked for": ("PAYJB01", "live", live_question.asks),
     "the names kept of a shortened chat": ("PROD.PAY.MASTER", {"PROD.PAY.MASTER"}, lambda t: chat_compact._names(t)[0]),
     "a library named in full": ("SYS1.PARMLIB(PROG00)", [("SYS1.PARMLIB", "PROG00")], lambda t: _guide(t)._full),

@@ -1205,22 +1205,17 @@ def test_a_refusal_raised_in_another_module_keeps_its_code_and_exit_4_under_dash
     """Under -m the module is __main__: a refusal raised by code that imported a second copy
     of it must still reach the handlers."""
     import os
-    import socket
     import subprocess
     import sys
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("QDRANT_", "INGEST_"))}
-    # An address that never answers: the client asks for the server's version in a thread, and what that
-    # thread prints about a refused connection can meet the end of the process.
-    with socket.create_server(("127.0.0.1", 0)) as silent:
-        env.update(PYTHONPATH=str(root / "src"), QDRANT_COLLECTION=ALIAS,
-                   QDRANT_URL=f"http://127.0.0.1:{silent.getsockname()[1]}")
-        result = subprocess.run(
-            [sys.executable, "-m", "rosetta.ingest.generations", "dispose", "--progress", str(progress(tmp_path)),
-             "--build-id", G1, "--plan-digest", "xyz"],
-            cwd=tmp_path, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
+    env.update(PYTHONPATH=str(root / "src"), QDRANT_COLLECTION=ALIAS, QDRANT_URL="http://127.0.0.1:9")
+    result = subprocess.run(
+        [sys.executable, "-m", "rosetta.ingest.generations", "dispose", "--progress", str(progress(tmp_path)),
+         "--build-id", G1, "--plan-digest", "xyz"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
     assert result.returncode == gen.EXIT_REFUSED, result.stderr
     # One refusal; a library may print warnings before or after it.
     refusals = [line for line in result.stderr.splitlines() if line.startswith("FAIL: ")]
