@@ -4594,54 +4594,27 @@ condition, its proof with a test account and the way to cut access at once are i
 <a id="several-zos-systems"></a>
 ### Several z/OS systems
 
-**Status:** built, accepted 2026-12-25 ([ADR-0012](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems),
-[ADR-0017](adr/0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-system-of-a-zos-read)). Off while
-`zos_systems` is empty: then nothing of this section applies and every byte is as before.
-**Decision owner:** `src/rosetta/zos_systems.py` (`choose`, `TurnSystems`). **Procedure:** [deploy](deploy.md#systems-file).
-**Evidence:** [the systems suite](../tests/test_zos_systems.py).
+A site can run one connector (a z/OS bridge) for each z/OS service user, each for one or more systems. This section says which system a turn reads. It applies only with a [systems file](deploy.md#systems-file); `src/rosetta/zos_systems.py` decides.
 
-One connector (a z/OS bridge) for each z/OS service user, each for one or more systems that share a catalog.
+**Which system.** Code chooses once a turn, among the systems that [the user's groups](#tool-groups) permit. The first of these that applies:
 
-**Which systems a turn may read** is decided by code, once, from the user's own messages, the user's proven
-[groups](#tool-groups) and the site map, in this order:
-1. the systems the question names, by any of their names (a qualifier of a data set name is none);
-2. the one system whose site list holds a library that the question names;
-3. those of the user's last message that names any (so a follow-up question goes on with its system);
-4. the default: the site map's, or `default_system` of the systems file without a map;
-5. the only one open to the user.
+1. the systems that the question names, by any of their names;
+2. the one system whose list in the [site map](deploy.md#site-map) holds a library that the question names;
+3. the systems in the user's latest message that names any, so that a follow-up question stays on its system;
+4. the default system;
+5. the only system open to the user.
 
-When a system so named is not open to the user or has no connector, there is none, and **no other is read in its place**. An
-answer, an excerpt or a read text never decides. A word that looks like a mistyped system also gives none, and so does an unknown word in the place of
-the system, as in `QQ9:PAY.PROD.JCL` (a name in lower case counts there only in single quotes or with a member), when neither the question nor an earlier message
-names a system; with one named, that word is a label and the name is read on the named system. With none, no z/OS call is made and the answer opens with one question that
-lists the user's own systems only; a reply that is a system's name alone goes on with the question before it.
+Only the user's own messages count, never an answer, an excerpt or a read text. When code chose a system that the question did not name, the answer says which one was read and why.
 
-- **The form `SYSTEM:NAME`** that answers show can be typed or pasted, in any case and in quotes or backticks: the name is read on that system, under the same
-  checks. The planner may copy it as well.
-- **A chat that was shortened** keeps the system. Code states the one that the summarised messages named last in a line of the
-  [summary](#chat-auto-compact) (`none` when they named none, `not clear` when one is not open to the user), and the docs Pipe sends the
-  user's messages that it leaves out as they are (`left_out`, the newest, 8,000 characters at most, none in part). The agent reads them by the same rules as those still in the chat, for
-  the choice of the system alone: they enter no prompt, search, record or log. When nothing is known, as with a summary of an
-  earlier release, whose words are the model's, or behind a message that did not fit, the default is not taken: the answer asks. Neither the line nor the field
-  changes the digests of a [kept chat](#replay-part), and no record holds them; a replay reads no live source, so it never asks which system.
-- **The planner** picks among the turn's systems with the argument `system` (or the form `SYSTEM:NAME` that every read shows).
-  Code refuses any other value; with one system it may be left out. A z/OS read asked for while no system is known is refused
-  (`system_not_known`), and the z/OS tools are not offered again in that turn. The site map's text is cut to the user's systems.
-- **One string carries the system.** From the check of a request on, the target is `SYSTEM:NAME`: in the prompt, the ledger, the notice, the citation
-  line, `observations`, earlier reads, an investigation's log and a chat summary. The audit line has `system` too. No z/OS name holds a colon.
-- **Not found** ends with "This holds for system SYSTEM only.", and the answer model is told that it says nothing of another system.
-- **Members, libraries, lists, lines and jobs** stay on the system of the request: a member is followed there with that system's symbols and search
-  order, and reads of another system do not count for it.
-- **An ordinary answer** makes its one read only when exactly one system is meant; with several or none it asks.
-- **What the answer says of the choice.** Unless the question named the system, it says which one was read and why. A site's hint on a name that was read follows.
-- **Bounds.** Calls per turn count over all systems. Reads in flight, faults, and in an investigation the end after a refused logon, count per connector.
-  Each connector has an HTTP client, token and timeout of its own, so one that hangs delays no other. A turn that itself asked for the
-  hanging system waits for that read's timeout (`zowe_mcp_timeout_s`), as with one system.
-- **Start.** All connectors are asked for their tools at the same time, 5 s at most. One that does not answer is logged (`zos_connector_unreachable`, with its name) and used as soon as it answers.
-  A tool counts as registered when every connector that answered has it.
-- **The connector checks again:** it refuses a call for a system that it does not speak for, before any logon. That holds when the agent's list is wrong.
-- **Access.** Which data sets may be read is the security product's to say. A hint is the site's text, shown to the planner in a data frame, and refuses nothing.
-- **Metric:** `rag.zos.calls` ([labels](metric-contract.md)).
+**Never another system in its place.** When the named system is not open to the user, has no connector or looks mistyped, z/OS is not read: the facts of one system would pass for those of another. An answer that needed the read then begins by asking which of the user's systems is meant. A reply that is only a system's name goes on with the question before it.
+
+**`SYSTEM:NAME`.** Prompts, the list of reads, citations, `observations` and summaries write every name so, and a user can too. The audit line also has `system`. "Not found" holds for that system only, and the answer says this.
+
+**Several systems in one turn.** The model picks among them with the argument `system`; any other is refused. What a read leads to (members, libraries, lists, jobs) stays on its system. An ordinary answer makes one read, so it reads only when one system is meant, and else asks.
+
+**A shortened chat** keeps its system. The [chat summary](#chat-auto-compact) states the one named last, and the docs Pipe sends the user's messages that it left out in `left_out`: the newest, at most 8,000 characters. They serve this choice only and enter no prompt, search, record or log. When it is not known what they said, the agent asks and does not take the default.
+
+**One connector that hangs** holds up only the turns that read there, because each has its own token, timeout and limit of reads at a time. One that lists no tools within 5 s at start-up is logged as `zos_connector_unreachable` and used once it answers. The limits of a turn count over all systems. A connector refuses a call for a system that is not its own before any logon.
 
 <a id="zos-jobs"></a>
 ### Jobs on a z/OS test system
