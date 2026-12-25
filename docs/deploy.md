@@ -4254,8 +4254,8 @@ only read them, because a stored prompt could run a script in another user's bro
 <a id="tool-groups"></a>
 ## Who may use a live tool: one group list for each source
 
-z/OS reads, the Splunk gateway and the GitLab gateway each have one key that names the Open WebUI
-groups whose members may use the source. It is the only place that says so.
+This section says how to give people access to z/OS, Splunk and GitLab through Rosetta, and how to take it away.
+One key for each source names the Open WebUI groups whose members may use it:
 
 | Source, when it is on | Key |
 |---|---|
@@ -4263,80 +4263,54 @@ groups whose members may use the source. It is the only place that says so.
 | `SPLUNK_GATEWAY_ENABLED=true` | `SPLUNK_TOOL_GROUPS` |
 | `GITLAB_GATEWAY_ENABLED=true` | `GITLAB_TOOL_GROUPS` |
 
-Unset permits nobody. A key holds up to 8 comma-separated [group names](#user-group-names), for example
-`SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`) may be wider: other
-people chat with the documents and use no live tool.
+A key holds up to 8 [group names](#user-group-names), separated by commas:
+`SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Unset, it permits nobody. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`)
+may be wider: the others are answered from the manuals.
 
-**Two ways lead to a source, and both read the same key.**
-- *The agent* asks for the user's group on every request
-  ([how](agent.md#tool-groups)). It cannot do that without the signed statement of the user's
-  groups, whose key is in the Secret `rag-group-statement`.
-- *A Team model* calls the Splunk or GitLab gateway from Open WebUI, and the agent does not see it. Between a
-  person outside the group and the source stand Open WebUI's grant on the tool server, which the pod
-  sets from the key when it starts, and the gateway's NetworkPolicy, which admits only the Open WebUI
-  pod and the agent. This way exists only while `TEAM_MODEL_EGRESS_CIDRS` is set. A site that uses no
-  Team model leaves it empty, and Open WebUI then has no tool server and no network path to a gateway.
+- *Admins:* every value of `OPENWEBUI_OIDC_ADMIN_ROLES` must be in the key of each source that is on, also when
+  no group has that name, because an admin can install code in the pod and so reach any tool.
+- *A Team model* reaches the Splunk or GitLab gateway from Open WebUI, past the agent, under the same key. That
+  way exists only while `TEAM_MODEL_EGRESS_CIDRS` is set: leave it empty when you use no Team model.
+- *Chats with live text* stay with their owner until the [purge](#chats), also after the owner has left the
+  group. While a source is on for only some of those who sign in, chat sharing is refused, earlier links
+  included. A member can still copy what they read, and an admin can read the database.
 
-**Refused before any change** by validate, deploy and the chart, naming keys and never groups:
-- a source that is on without its key;
-- a value of `OPENWEBUI_OIDC_ADMIN_ROLES` that is not in the key of every source that is on. An Open WebUI
-  admin can install code in that pod and grant themselves any tool, so an admin outside the group
-  would reach the source. Write the admin role into the key even when no Open WebUI group has its name;
-- in oidc mode, a gateway configuration whose `auth.allowed_groups` holds a name outside the key;
-- `rag-group-statement` missing, malformed, or equal to a value in another Secret that `airgap.env` names
-  (`E_GROUP_STATEMENT_SECRET`, `E_GROUP_STATEMENT_SECRET_REUSED`; validate and deploy only);
-- `openwebui.chats.share` or `openwebui.chats.shareWithAllUsers` while a source is on for only some of the
-  sign-in roles.
+**Site procedure,** before you open sign-in to people outside the group:
 
-**Chats that hold live text.** An answer built from a live read stays in its owner's chat until the
-[retention purge](#docs-front-end). While a source is on for only some of the sign-in roles, the proxy
-in the Open WebUI pod refuses the share routes, also for links made earlier. A person who leaves
-the group can still read their old chats, and nothing new is read for them. A member can copy or export
-what they read: no setting prevents that. An Open WebUI admin can read the database.
-
-**Site procedure.** Do it before you open sign-in to people outside the group.
-1. *Name the groups.* Take the group names from the identity team and prove the group claim with a test
-   account, as [group names](#user-group-names) says. The identity provider must always send at least
-   one group. Then, as an Open WebUI admin, create each group in Admin > Users > Groups, with exactly
-   the name that the claim sends and the key will hold. Sign-in never creates a group, and it puts a member
-   into one only at their next sign-in after the group exists. While the group does not exist, its
-   members are refused like everybody else.
-2. *Create the Secret.*
+1. *Groups.* Prove the group claim with a test account ([group names](#user-group-names)). As an Open WebUI
+   admin create each group under Admin > Users > Groups with exactly the name that the claim sends. Sign-in
+   never creates a group; it puts a member in at their next sign-in.
+2. *Secret,* for the signed statement of a user's groups ([how](agent.md#user-groups)); its value is used for
+   nothing else:
 
    ```sh
    openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic rag-group-statement --from-file=statement-key=/dev/stdin
    ```
-3. *Set the keys*, take out `ZOS_READ_APPROVED_ROLES`, `SPLUNK_GATEWAY_APPROVED_ROLES`,
-   `GITLAB_GATEWAY_APPROVED_ROLES` and `TEAM_TOOLS_GROUP_ID` (each is refused with its successor), and run
-   `airgap:validate`, then `airgap:deploy`. Keep sign-in as narrow as it was.
-4. *Remove earlier shares.* If chat sharing was ever on, have each member delete their shared links
-   in Open WebUI, or delete the shared chats. The proxy closes the share
-   routes, but a chat that was shared for joint use stays open to its grantee under the chat's own address.
-5. *With a Team model*, restart `deploy/rag-openwebui` if a group of step 1 was created after the pod
-   started, and check the names:
+3. *Keys.* Set them, take out `ZOS_READ_APPROVED_ROLES`, `SPLUNK_GATEWAY_APPROVED_ROLES`,
+   `GITLAB_GATEWAY_APPROVED_ROLES` and `TEAM_TOOLS_GROUP_ID`, and run `airgap:validate` and `airgap:deploy`.
+   Leave sign-in as narrow as it was.
+4. *Earlier shares.* If chat sharing was ever on, have members delete their shared links: a chat shared for
+   joint use stays open to the other person under its own address.
+5. *With a Team model,* restart `deploy/rag-openwebui` when a group was made or renamed after the pod started,
+   then check the names:
 
    ```sh
    oc -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/tool_grants.py --check
    ```
 
-   Every group must say `one group, granted`. An admin role that is no group says `no group has this name, and
-   an admin role needs none`, which is as good. The command exits 0 when every name says one of the two, else 1. Any
-   other name with no group, or with two, grants nothing. A
-   group created, renamed or replaced later counts from the next restart, which the check says.
-6. *Test with two accounts*, neither an admin.
-   - Inside the group: a question about something live shows its tool calls, and one naming a data set
-     starts with the `z/OS read of` line, at every level.
-   - Outside: the same questions give the documentation answer, which does not mention live tools. The agent log has
-     `"action":"tool_permission","outcome":"refused"` with reason `not_in_group`. No Team model and no tool server
-     is in the account's menus.
-   - If the inside account is refused with `no_groups`, read the `user_groups` line beside it: its
-     `reason` is explained in [user groups](agent.md#user-groups).
-7. *Open sign-in* to the others only now.
+   Each must say `one group, granted` or `no group has this name, and an admin role needs none` (exit 0, else
+   1).
+6. *Test* with two accounts that are no admins. Inside the group, a question about something live lists its
+   reads, and one that names a data set opens with the `z/OS read of` line. Outside, the same questions are
+   answered from the manuals, the agent's log has `"action":"tool_permission","outcome":"refused"` with
+   `not_in_group`, and the menus show no Team model and no tool server. If the inside account gets `no_groups`,
+   the `user_groups` line beside it has the [reason](agent.md#user-groups).
+7. *Open sign-in* to the others.
 
-**Take access away at once.** For one person, follow "Cut access at once" under
-[group names](#user-group-names); it applies to their next question on both ways. For everybody, scale the source down:
-`oc scale deploy/rag-mcp-ftp --replicas=0` (or `rag-splunk-gateway`, `rag-gitlab-gateway`). Then set its
-`*_ENABLED=false` and deploy, because the next deploy would start it again.
+**Take access away at once.** For one person see "Cut access at once" under [group names](#user-group-names).
+For everybody run `oc scale deploy/rag-mcp-ftp --replicas=0` (or `rag-splunk-gateway`, `rag-gitlab-gateway`;
+with a systems file `rag-mcp-ftp-<entry>` for each), then set the source's `*_ENABLED=false` and deploy, because
+the next deploy would start it again.
 
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)
