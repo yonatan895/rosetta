@@ -1135,7 +1135,7 @@ TAIL_EXAMPLE_CITE = (
 class EvidenceEntry:
     """One chunk supplied in the final prompt: chunk_id + doc_id and the retained range
     [start_char, included_chars) of the stripped text, never the text. Unit counts are whole units,
-    so a cut statement or row cannot hide in `included_chars`; `est_tokens` is estimator-only."""
+    so a cut statement or row cannot hide in `included_chars`."""
 
     prompt_index: int
     chunk_id: str
@@ -1144,7 +1144,6 @@ class EvidenceEntry:
     truncated: bool
     included_chars: int
     source_chars: int
-    est_tokens: int
     units_total: int = 0
     units_retained: int = 0
     start_char: int = 0
@@ -1266,7 +1265,6 @@ class PackedExcerpt:
             truncated=self.truncated,
             included_chars=end,
             source_chars=len(source),
-            est_tokens=estimate_tokens(_shipped_excerpt(self.index, self.hit, self.body)),
             units_total=len(spans),
             units_retained=sum(1 for sp in spans if start <= sp.start and sp.end <= end),
             start_char=start,

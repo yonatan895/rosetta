@@ -96,7 +96,6 @@ def make_evidence(cites: list[str] | set[str]) -> PromptEvidence:
                 truncated=False,
                 included_chars=0,
                 source_chars=0,
-                est_tokens=0,
             )
             for i, cite in enumerate(ordered, 1)
         )

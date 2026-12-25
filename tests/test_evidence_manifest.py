@@ -167,7 +167,6 @@ def test_manifest_maps_nonconsecutive_labels_without_rank_arithmetic():
                 truncated=False,
                 included_chars=1,
                 source_chars=1,
-                est_tokens=1,
             ),
             EvidenceEntry(
                 prompt_index=5,
@@ -177,7 +176,6 @@ def test_manifest_maps_nonconsecutive_labels_without_rank_arithmetic():
                 truncated=False,
                 included_chars=1,
                 source_chars=1,
-                est_tokens=1,
             ),
         ),
         omitted_indices=(1, 3, 4),
@@ -382,7 +380,7 @@ _LQ, _RQ = "\N{LEFT DOUBLE QUOTATION MARK}", "\N{RIGHT DOUBLE QUOTATION MARK}"
 def _shown_evidence() -> PromptEvidence:
     return PromptEvidence(entries=tuple(
         EvidenceEntry(prompt_index=i, chunk_id=f"shown-{i}", doc_id=cite.split(" ", 1)[0], cite=cite,
-                      truncated=False, included_chars=0, source_chars=0, est_tokens=0)
+                      truncated=False, included_chars=0, source_chars=0)
         for i, cite in enumerate((_SHOWN_IBM, _SHOWN_STEM), 1)
     ))
 

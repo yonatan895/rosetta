@@ -1056,7 +1056,7 @@ def chat_answer_parts(content: str, terminal: dict[str, Any]) -> tuple[str, str 
             return None
         entries.append(EvidenceEntry(
             prompt_index=index, chunk_id="", doc_id=doc_id, cite=cite, truncated=False,
-            included_chars=0, source_chars=0, est_tokens=0,
+            included_chars=0, source_chars=0,
         ))
     content = chat_model_text(content, citations)
     if not entries:

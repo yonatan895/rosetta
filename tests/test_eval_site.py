@@ -2891,7 +2891,7 @@ def _citation_agent(endpoint):
 
     evidence = PromptEvidence(entries=tuple(EvidenceEntry(
         prompt_index=s["index"], chunk_id="", doc_id=s["doc_id"], cite=s["citation"],
-        truncated=False, included_chars=0, source_chars=0, est_tokens=0) for s in CAP_SUPPLIED))
+        truncated=False, included_chars=0, source_chars=0) for s in CAP_SUPPLIED))
     supplied = [_supplied(cite=s["citation"], doc_id=s["doc_id"]) | {"index": s["index"]}
                 for s in CAP_SUPPLIED]
 
