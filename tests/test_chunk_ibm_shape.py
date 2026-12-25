@@ -832,7 +832,7 @@ def test_deep_outline_pdf_chunks_each_page_once_under_deepest_kept_section(tmp_p
             doc.new_page().insert_text((72, 72), f"Widget marker PG{i:02d} original fixture text.")
         doc.set_toc([list(entry) for entry in _DEEP_TOC])
         doc.set_page_labels([{"startpage": 4, "prefix": "", "style": "D", "firstpagenum": 1}])
-        doc.save(path)
+        doc.save(path, no_new_id=True)
     chunks = _pipeline_chunks(path)
     owner = {page: [c.heading_path for c in chunks if f"PG{page:02d}" in c.text] for page in range(1, 13)}
     setup = "Chapter 1 Overview > Section 1.1 Setup"
@@ -877,7 +877,7 @@ def _one_page_pdf(path, draw, height: float = 842, toc=((1, "Chapter 1 Limits", 
         page.insert_text((72, 60), toc[0][1], fontsize=12)
         draw(page)
         doc.set_toc([list(entry) for entry in toc])
-        doc.save(path)
+        doc.save(path, no_new_id=True)
     return path
 
 
@@ -1121,7 +1121,7 @@ def test_multicolumn_prose_extraction_is_byte_identical_to_plain(tmp_path):
     for i in range(10):
         single.insert_text((72, 100 + 14 * i), f"Single column sentence number {i} runs the full width.", fontsize=10)
     path = tmp_path / "WX10-0015-00_prose.pdf"
-    doc.save(path)
+    doc.save(path, no_new_id=True)
     doc.close()
     pairs = _plain_vs_extracted(path)
     assert len(pairs) == 3

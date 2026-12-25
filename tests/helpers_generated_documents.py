@@ -52,7 +52,7 @@ def _write_pdf(path: Path, pages: list[str], toc: list[list]) -> Path:
         page.insert_textbox(pymupdf.Rect(60, 60, w - 60, h - 60), text, fontsize=9)
     doc.set_toc(toc)
     path.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(path)
+    doc.save(path, no_new_id=True)
     doc.close()
     return path
 
@@ -126,7 +126,7 @@ def _lines_pdf(path: Path, pages: list[list[str]], toc: list[list] | None) -> Pa
     if toc:
         doc.set_toc(toc)
     path.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(path)
+    doc.save(path, no_new_id=True)
     doc.close()
     return path
 
