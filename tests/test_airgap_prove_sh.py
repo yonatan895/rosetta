@@ -44,7 +44,7 @@ GIT_ENV = {
     **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
     "GIT_AUTHOR_NAME": "Prove Tester", "GIT_AUTHOR_EMAIL": "prove@example.invalid",
     "GIT_COMMITTER_NAME": "Prove Tester", "GIT_COMMITTER_EMAIL": "prove@example.invalid",
-    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.environ["GIT_CONFIG_SYSTEM"],
 }
 # The release commit: what git tracks. scripts/ci is excluded from the image by .dockerignore.
 TRACKED: dict[str, tuple[int, bytes]] = {

@@ -1221,7 +1221,7 @@ def test_tests_that_cannot_be_read_are_refused_with_their_line_and_without_its_c
 
 
 @pytest.mark.parametrize("request_text", [
-    "Test each number in IN.\nInput:\none number a line\nOutput: YES or NO\nReturn code: 8 for a word",
+    "Test each number in IN.\nInput:\none number a line\nOutput: YES or NO\nReturn code: 8 for a word\nCount the jobs that are held, and give back their names.",
     "Write this table, as the tests of last year have it:\n| 4 | warning |\n| 8 | error |",
     "Change this:\n```\n/* Test: all of IN */\nsay 'Test:' x ,\n  || y\n```"], ids=["headings", "a table", "a program"])
 def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
@@ -1346,18 +1346,22 @@ def stating(world, system, connect=None):
 
 
 def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):
-    world, system, opened = World(tmp_path / "w", zos), Stating(), []
+    world, system, opened, waits = World(tmp_path / "w", zos), Stating(), [], []
 
     def connect(_):
         opened.append(1)
-        if len(opened) == 1:
-            raise NoSession  # it is tried again
+        if len(opened) < 3:
+            raise NoSession  # it is tried again, after a longer wait each time
         return system
+
+    def sleep(seconds):
+        waits.append(seconds)
+        world.clock.sleep(seconds)
     task_id, model = world.task(), Scripted("RC 3", "SUM-1", "SUM")
     with world.store.work() as work:
-        assert Loop(work, stating(world, system, connect), model, sleep=world.clock.sleep).work_once()
+        assert Loop(work, stating(world, system, connect), model, sleep=sleep).work_once()
     done = world.read(task_id)
-    assert (done.end, done.best, len(system.jobs), system.data, zos.commands) == (End.PASSES, 3, 4, {}, [])
+    assert (done.end, done.best, len(system.jobs), system.data, zos.commands, waits[:2]) == (End.PASSES, 3, 4, {}, [], [8.0, 32.0])
     assert not any(line.startswith("ROSETTA") for job in system.jobs for line in job)
 
 

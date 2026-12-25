@@ -603,21 +603,23 @@ coding mode the key does nothing.
 
 | The message | Gets |
 |---|---|
-| asks for a new script, also beside code that it shall run or convert | guidance; when it is in one known language, also an approved script and an example |
+| asks for a new script, also beside code that it shall run or convert | guidance; when it names one or two of the four languages, also an approved script or an example for each |
 | holds code and asks for a change of it | guidance |
 | asks about a script that exists, or reports an error; also in doubt, for SPL, and for a change of code of an earlier turn | nothing |
 
 | Place, in this order | Taken from | At most |
 |---|---|---|
-| the site's guidance | documents with the product label `guidance` | 2 passages, those for the script's language first; those for another language are left out |
-| an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script, whole, and only with a cosine closeness of 0.7 or more |
-| an example from a manual | a passage whose form shows a script from its opening to its end | 1 passage |
+| the site's guidance | documents with the product label `guidance` | 2 passages, those for the script's language first, one for each of two; those for another language are left out |
+| an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script for each language, whole, and only with a cosine closeness of 0.7 or more |
+| an example from a manual | a passage whose form shows a script from its opening to its end | 1 passage; of two languages, only for one without an approved script |
 
 - *Room.* The places replace as many of the last excerpts as they have passages, so the prompt does not grow.
-- *The language* is the only one that the message names, in words or by its code. A job, a step or a proc counts as JCL, an exec
-  as REXX. It stays open when two are named, as in most conversions, when none is, and for a language without a folder, such as
-  COBOL. Then only guidance that names no language is placed. To leave the language open a name counts in any case, in the
-  plural and beside any sign.
+- *The language* is what the message names, in words or by its code. A job, a step or a proc counts as JCL, an exec as REXX. It stays
+  open when none is named, when three are, and for a language without a folder, such as COBOL. Then only guidance that names no
+  language is placed.
+- *Two languages* (proposed 2026-12-25), as in most conversions: both are served, the labels name them, and the model is told that
+  the request decides which is written. Their approved scripts share the room of one (12,000 characters, 8 passages); when both do not
+  fit, only the shorter is shown. As a second language a name counts in any case, in the plural and beside any sign.
 - *Known limits.* Names are counted, not understood: "REXX is no option. Write a script" is read as a request for REXX. An example whose
   lines the PDF reading tore apart is not taken, so there is often none for HLASM and JCL.
 - *A request with `product` or `version`* searches only documents with that label. Guidance and approved scripts have labels of their
@@ -631,7 +633,8 @@ coding mode the key does nothing.
   text must have the SHA-256 of the file it came from. The index loses most blank lines and blanks at line ends, so a script with
   these is not placed ([how to write one](install_and_ops.md#approved-scripts)).
 - *When one that was found is left out* the log says `approved script not placed (<reason>); passage <id>`. The reasons are `too long` (over
-  12,000 characters), `it has more than 8 passages in the index`, `no room among the excerpts`, `no room in the prompt` and
+  12,000 characters), `it has more than 8 passages in the index`, `no room beside the approved script in the other language`, `no room among the
+  excerpts`, `no room in the prompt` and
   `its text in the index does not equal the file; possible causes: ...`.
 - *Search.* An identifier in a request for a new script is a word and no filter ([retrieval](retrieval.md#script-requests)).
 - *Failure.* The read costs no model call and has 10 seconds (`EVIDENCE_TIMEOUT_S`). When it fails, the excerpts stay as they are
@@ -1477,7 +1480,9 @@ A `manuals_search` passes the checks of a user's question and keeps the request'
 
 Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They work together like this:
 
-- Every call to a source counts: step 0, lists, refused and failed calls. Searches of the manuals count apart.
+- Every call to a source counts: step 0, lists, refused and failed calls. Two refusals count only in the total: one that the correction
+  of [ADR-0017 S22](adr/0017-tool-directed-research.md) makes good, and a search whose text the bridge cannot send. Searches of the manuals
+  count apart.
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.

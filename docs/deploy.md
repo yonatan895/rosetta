@@ -1608,7 +1608,8 @@ check").
 (`house/guidance/<date>/`), a whole [approved script](install_and_ops.md#approved-scripts) close to the request
 and a manual example in place of its last excerpts ([contract](agent.md#script-places)); the response counts
 them (`script_guidance`, `script_shelf`, `script_example`). The model keeps the script's structure: put in only
-what a reviewer accepts. Users begin with "Write a ..." and name one language.
+what a reviewer accepts. Users begin with "Write a ..." and name the language; a request that names two, such as
+a conversion, is served for both.
 `approved script not placed (<reason>)` in the log: make and ingest that document again.
 
 <a id="script-check"></a>

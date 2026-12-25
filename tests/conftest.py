@@ -9,6 +9,8 @@ from pathlib import Path
 
 # Before qdrant_client, which loads onnxruntime: no test process writes or sends its usage events.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+# After a commit or a push git tidies the repository in the background, and a test that copies it meanwhile fails.
+os.environ["GIT_CONFIG_SYSTEM"] = str(Path(__file__).parent / "fixtures/git-without-maintenance.conf")
 # A stand-in server lets five callers wait; the next one tries again after a second, or fails under load.
 socketserver.TCPServer.request_queue_size = 128
 
