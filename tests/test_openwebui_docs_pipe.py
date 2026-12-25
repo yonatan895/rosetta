@@ -1422,7 +1422,7 @@ def test_a_question_whose_connection_was_lost_is_asked_once_more(monkeypatch, lo
     ([], "delete **j1aa0001**", 1),
     (httpx.ReadTimeout(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 1),
     (httpx.ConnectError(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 2),
-    ([], QUESTION, 2),
+    ([], "log of JOBTEST1 on SYST", 2),
     ([_step("search")], "How do I assemble a program?", 2),
 ], ids=["step-stated", "stream-without-an-end", "no-step-seen", "reading-a-job", "deleting-a-job", "silence", "never-connected", "no-order",
         "a-search-began"])
