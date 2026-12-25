@@ -29,8 +29,9 @@ from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, names_apart, on_system,
 from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:
-    from rosetta.agent.answer_tools import Action, Observation
+    from rosetta.agent.answer_tools import Action
     from rosetta.agent.splunk_tool import SplunkOffer
+    from rosetta.agent.tools import Observation
 
 DATASET_TOOLS: Final = ("dataset_read", "member_list", "dataset_list", LINES_TOOL)
 # The argument of each that names what is asked for.

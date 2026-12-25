@@ -36,7 +36,7 @@ import yaml
 from scripts.airgap import config_tool, model_config, models_file, tunables
 from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
-from rosetta import zos_lines
+from rosetta import tool_names, zos_lines
 from rosetta.agent import app as agent_app
 from rosetta.agent import (
     caller_key,
@@ -259,14 +259,8 @@ def _held_of(tool: str, result: dict[str, Any]) -> live_state.ZosObservation:
     """What the agent holds of one bridge result, through its real client and the tool's own reader."""
     reply = httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
     client = zowe_mcp.HttpZoweMCP(_ZOS_SETTINGS, httpx2.Client(transport=httpx2.MockTransport(lambda _request: reply)))
-    asked, common = _ZOS_READS[tool], {"step": 1}
-    if issubclass(live_state._KINDS[tool], live_state.ZosRows):
-        return live_state.list_named(_ZOS_SETTINGS, client, "r", asked, "a" * 64, max_rows=50, max_chars=4000, **common)
-    if tool == "dataset_read":
-        return live_state.read_named_dataset(_ZOS_SETTINGS, client, "r", asked, "a" * 64, **common)
-    if tool == "dataset_lines":
-        return live_state.read_named_lines(_ZOS_SETTINGS, client, "r", asked, "a" * 64, **common)
-    return live_state.read_named_job(_ZOS_SETTINGS, client, "r", asked, "a" * 64, **common)
+    return live_state.read_named(_ZOS_SETTINGS, client, "r", TOOLS[tool].kind, _ZOS_READS[tool], "a" * 64, step=1,
+                                 max_rows=50, max_chars=4000)
 
 
 _ZOS_SETTINGS = Settings(_env_file=None, embed_mode="hash", allow_hash_mode=True, zowe_mcp_enabled=True,
@@ -290,7 +284,7 @@ def _not_whole_everywhere(seen: live_state.ZosObservation) -> None:
 def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_zos_result() -> None:
     """A word that the bridge sends and one reader does not know ends the user's turn or passes a part
     for the whole. The words are the bridge's own types, outside which mypy lets it send none."""
-    assert set(_ZOS_READS) == set(live_state._KINDS)
+    assert set(_ZOS_READS) == set(tool_names.ZOS_TOOLS)
     rows = (backend.DatasetRow("QQ1.A.PARMLIB", backend.UNKNOWN_ENTRY),)
     config = bridge.FTPConfig(host="mf.example.com", user="READER", password="s", library_allowlist=("QQ1.A.PARMLIB",))
     for shown in (0, 1):
@@ -299,7 +293,7 @@ def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_
                 "names", (backend.MemberRow("PROG00"),)[:shown], shown, 0, False), "QQ1.A.PARMLIB", None, 4096),
             "dataset_list": bridge._render_dataset_list(
                 backend.DatasetListing(rows[:shown], shown, 0, None), config, _ZOS_READS["dataset_list"].key)}
-        assert set(lists) == {tool for tool, kind in live_state._KINDS.items() if issubclass(kind, live_state.ZosRows)}
+        assert set(lists) == {tool for tool in _ZOS_READS if issubclass(TOOLS[tool].kind, live_state.ZosRows)}
         for word in get_args(backend.CutWord.__value__):
             for tool, result in lists.items():
                 counts = {**result["structuredContent"], "truncated": True, "truncation": word}

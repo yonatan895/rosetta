@@ -52,9 +52,7 @@ from rosetta.agent.follow import (
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import GitLabObservation
-from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
 from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
-from rosetta.agent.live_state import cut_short as zos_cut_short
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
@@ -75,11 +73,10 @@ from rosetta.agent.splunk_explore import ExploreLines
 from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
-from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_named
-from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
+from rosetta.agent.splunk_tool import SplunkOffer, template_named
 from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
 from rosetta.agent.tool_lines import ToolLines
-from rosetta.agent.tools import TOOLS
+from rosetta.agent.tools import TOOLS, Observation
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -131,8 +128,6 @@ MAX_READS_PER_STEP: Final = 8
 # The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
 # (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
 SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
-# A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
-type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
 
 def _as_made(observation: Observation, number: int) -> Observation:
@@ -149,10 +144,9 @@ class Source:
     """What the loop needs of one source to make one of its reads, looked up by the source's name
     in `SOURCES`: `lane` (a `read` returns an observation, a `search` ordinary retrieval hits),
     `most` calls of one turn (the constant ceiling, lowered by its Setting), how many of the
-    steps' further reads may be `in_flight` at once, one read's own `timeout_s`, the
-    observation of a read the answer reserve `cut_short`, and `numbered`, which gives an
-    observation its number among the turn's reads of the source where the source's lines state
-    one. `held_to_end` marks a source whose read no cancellation reaches once it is made (it
+    steps' further reads may be `in_flight` at once, one read's own `timeout_s`, and
+    `numbered`, which gives an observation its number among the turn's reads of the source where
+    the source's lines state one. `held_to_end` marks a source whose read no cancellation reaches once it is made (it
     runs in a worker thread, `to_its_end`): such a read keeps its slot of further reads until
     the read itself has ended, and while it holds one it is given the source's whole timeout
     whatever shorter time the step waits for it, so that its end is the source's answer."""
@@ -162,9 +156,8 @@ class Source:
     in_flight: Callable[[Settings], int]
     held_to_end: bool = False
     # A search's own time is retrieval's (embed and Qdrant); it is cut by the answer reserve
-    # only, and adds hits, so the three below are a read's.
+    # only, and adds hits, so the two below are a read's.
     timeout_s: Callable[[Settings], float] = lambda settings: 0.0
-    cut_short: Callable[[SourceRead], Observation] | None = None
     numbered: Callable[[Observation, int], Observation] = _as_made
 
 
@@ -177,21 +170,18 @@ SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
         # One FTP session of the bridge's user, behind a request the agent cannot take back.
         held_to_end=True,
         timeout_s=lambda settings: float(settings.zowe_mcp_timeout_s),
-        cut_short=zos_cut_short,
     ),
     "splunk": Source(
         "read",
         most=lambda settings: min(SOURCE_CALL_CEILINGS.get("splunk", 0), settings.tool_research_max_splunk_calls),
         in_flight=lambda settings: settings.tool_research_splunk_in_flight,
         timeout_s=lambda settings: float(settings.tool_research_splunk_timeout_s),
-        cut_short=splunk_cut_short,
     ),
     "gitlab": Source(
         "read",
         most=lambda settings: min(SOURCE_CALL_CEILINGS.get("gitlab", 0), settings.tool_research_max_gitlab_calls),
         in_flight=lambda settings: settings.tool_research_gitlab_in_flight,
         timeout_s=lambda settings: float(settings.tool_research_gitlab_timeout_s),
-        cut_short=gitlab_cut_short,
         numbered=_gitlab_numbered,
     ),
     "manuals": Source(
@@ -1087,9 +1077,10 @@ async def read_once(
             async with asyncio.timeout(bound):
                 observation = await read(one.read, step, own)
         except TimeoutError:
-            if lane.cut_short is None:
+            kind = TOOLS[one.read.tool].kind
+            if kind is None:
                 raise
-            observation = lane.cut_short(one.read)
+            observation = kind.failed(one.read, "timeout")
         if on_end is not None:
             on_end()
         observation = lane.numbered(observation, one.number)

@@ -29,7 +29,7 @@ from rosetta.agent.splunk_tool import (
 )
 
 if TYPE_CHECKING:
-    from rosetta.agent.answer_tools import Observation
+    from rosetta.agent.tools import Observation
 
 # Approved bytes (2026-12-24): heads the templates a call named by their short line.
 RETURNED_HEADING: Final = (
