@@ -55,7 +55,10 @@
     fixed reason code; the run ends with one summary line of counts, and the receipt carries
     them.
   - *Reuse when the guard could not run:* any error before the guard's verdict is the reason
-    `error` and the run embeds everything.
+    `error` and the run embeds everything. *Amendment, proposed 2026-12-24, pending the
+    maintainer:* only for a new build. A resumed build that took vectors stops instead, before any
+    document, and keeps its record and its finished documents: the endpoint that ended one
+    attempt is often still away at the next, and one failed request then cost the whole embed.
 - **Consequences and residual risk:**
   - A service that drifts after the guard and before the run ends is not detected by this
     run: its embedded vectors and the taken ones come from slightly different services. The
@@ -68,6 +71,8 @@
     guard figures bound how far apart those are at the run's start.
   - A build that took vectors keeps taking them only while the key stays `reuse` and every
     attempt is `--reingest`; once refused, revoked or recorded off, it never turns back on.
+    *Amendment, proposed 2026-12-24, pending the maintainer:* an attempt without `--reingest`
+    is refused as before, but no longer drops the build's finished documents first.
   - Replacing a distrusted reuse-built generation costs one full embed either way. In place,
     the reuse-built generation serves until the fully embedded one switches. After going back
     to the previous release, the rebuild is `airgap:ingest` run directly from this release's

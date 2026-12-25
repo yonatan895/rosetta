@@ -10154,7 +10154,8 @@ def test_a_resumed_reuse_build_keeps_taking_vectors_and_counts_each_document_onc
         tmp_path, monkeypatch, capsys):
     """A build stopped after its first document resumes: the rerun takes the same vectors,
     embeds only what is left, and its receipt counts every
-    document once, as an uninterrupted build's would."""
+    document once, as an uninterrupted build's would. A rerun between the two that is refused,
+    because its sample check gets no answer or because it lacks --reingest, drops nothing."""
     from rosetta.ingest import run_ingest
     from rosetta.ingest.publish import read_publish_state
 
@@ -10168,6 +10169,18 @@ def test_a_resumed_reuse_build_keeps_taking_vectors_and_counts_each_document_onc
     done_first = _marked_docs(fake, read_publish_state(progress, ALIAS).staging)
     assert len(done_first) == 1
     monkeypatch.setattr(run_ingest, "_upsert_one", real_upsert)
+
+    class Away(_CountingEmbedder):
+        def dense(self, texts):
+            raise ConnectionError("injected")
+
+    for guard, flags, refusal in ((Away(), ("--reingest",), r"could not run \(ConnectionError\); nothing"),
+                                  (None, (), "re-run with --reingest")):
+        _use_embedder(monkeypatch, guard=guard)
+        with pytest.raises(RuntimeError, match=refusal):
+            _run_main(monkeypatch, corpus, progress, *flags)
+        state = read_publish_state(progress, ALIAS)
+        assert state.dense_reuse == "on" and _marked_docs(fake, state.staging) == done_first
     second = _use_embedder(monkeypatch)
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0

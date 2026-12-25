@@ -2856,11 +2856,18 @@ thread pool.
       and from live and compared component for component. A difference raises: the document
       fails with no marker, the record becomes `revoking` and the run stops after it.
     - A resumed attempt of a build recorded `on` takes vectors again only if the key is
-      still `reuse`, the attempt is forced, and eligibility and the guard pass again;
-      otherwise the record becomes `revoking`. A `revoking` record makes the attempt
+      still `reuse` and eligibility and the guard pass again; otherwise the record becomes
+      `revoking`. A `revoking` record makes the attempt
       delete every completion marker bound to the staging, then record `off`, so every
       document is embedded. `off` never turns back on for that build; a new build decides
       afresh. A sealed (held) candidate switches as built whatever the key says.
+    - A resumed attempt that decides nothing drops nothing (proposed 2026-12-24). When the
+      check could not run (no answer from the endpoint, a failed read), the attempt stops
+      before any document with `the sample check of dense reuse could not run (<error type>);
+      nothing was dropped and nothing embedded: run the same ingest again, or set
+      INGEST_DENSE_REUSE=fresh to embed every document`. An attempt without `--reingest` is
+      refused as any unfinished rebuild is, and the record and the markers stay for the next
+      one with it.
     - Counts: before each document's upsert, one line (`doc_id`, `source_rev`, `reused`,
       `embedded`) is appended to `publish-<alias>.dense-reuse.jsonl` beside the publish
       state; the last line per revision counts, so a resumed attempt counts each document
@@ -2874,23 +2881,24 @@ thread pool.
       receipt read named keys only; the content seal, the build binding and the serving gate
       do not read the object. `generations.sh list --format json` shows it as `dense_reuse`
       for a generation that has one.
-    - **Logs** (fixed codes, never text). At each attempt's start one `action: dense_reuse`
-      line with `mode: reuse`, `live`, `result` (`reuse` or `fresh`), `reason` (null when
+    - **Logs** (fixed codes, never text). At each attempt's start (not when it stops because
+      the check could not run) one `action: dense_reuse` line with `mode: reuse`, `live`, `result` (`reuse` or `fresh`), `reason` (null when
       it reuses; an eligibility code, `guard_failed`, `guard_unusable`, `no_digest`, `error`
       with `error_type`, or `recorded_off` for a build already recorded `off`) and `guard`;
       INFO when it reuses, WARNING otherwise. Per document `action: dense_reuse_doc` with
       `doc_id`, `chunks`, `reused`, `embedded`, or, when live could not be read for it,
       WARNING `result: fresh`, `reason: lookup_error`, `error_type` (that document embeds
       whole and the run goes on). A revocation logs WARNING `action: dense_reuse_revoked`
-      with `staging` and `reason` (`key`, `not_forced`, a decision reason, or
+      with `staging` and `reason` (`key`, a decision reason, or
       `written_differs`), and the next attempt's drop logs `action:
       dense_reuse_markers_dropped` with `staging` and `markers`. After the attempt's
       documents, `action: dense_reuse_done` with `mode: reuse`, `documents`, `chunks`,
       `reused`, `embedded` and `errors` (per attempt; the receipt has the build's totals). An
       attempt that fell back logs only the start line and this summary, with `reused` 0 and
       no document lines.
-    - **Failure table.** Per run (embeds everything): not eligible, guard failed, unusable or
-      not run, any error before the verdict, a resumed attempt whose key or flag changed.
+    - **Failure table.** Per run (embeds everything): not eligible, guard failed or unusable,
+      any error before a new build's verdict, a resumed attempt whose key changed.
+      Per attempt (stops, keeps what is done): any error before a resumed build's verdict.
       Per document (embeds that document): live unreadable for it. Per chunk (embeds that
       chunk): no point with that id in live, no digest, a different digest. Per build
       (revoked, every document embedded at the next attempt): a taken vector that does not
