@@ -973,10 +973,14 @@ def _seed_page_worker_pair(client, name, points, controls):
 
 def test_seal_readers_give_the_serial_seal_on_real_server(qdrant_url):
     """INGEST_SEAL_READERS over 1 reads the pages in worker processes: the same stored content
-    gives the same seal, data and control halves, the receipt point still excluded."""
+    gives the same seal, data and control halves, the receipt point still excluded. The pinned
+    server's answer is read as text throughout, and its decoded points give that seal too."""
+    from types import SimpleNamespace
+
     from qdrant_client import QdrantClient
 
     from rosetta.config import Settings
+    from rosetta.ingest.copy_passthrough import kept_passthrough
     from rosetta.ingest.page_workers import PageWorkers
     from rosetta.ingest.seal import capture_content_seal
 
@@ -992,7 +996,9 @@ def test_seal_readers_give_the_serial_seal_on_real_server(qdrant_url):
         serial = capture_content_seal(client, **args)
         fanned = capture_content_seal(client, **args, readers=PageWorkers(settings, 3))
         assert (serial["data"]["count"], serial["control"]["count"]) == (450, 11)
-        assert fanned == serial
+        assert fanned == serial and kept_passthrough(client, "seal_text").reason is None
+        decoded = SimpleNamespace(scroll=client.scroll, retrieve=client.retrieve)
+        assert capture_content_seal(decoded, **args) == serial
     finally:
         for collection in (name, name + "__completions"):
             with suppress(Exception):

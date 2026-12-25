@@ -1618,6 +1618,20 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `--reingest` were all run and work. Retained generations sealed in schema 2 stay
   unmanaged for the earlier release: dispose of them with the newer release first, or
   leave them until it is back; they are not rollback points for the earlier release.
+- <a id="seal-text"></a>Seal text (`ingest/seal.py`; no key). A schema 1 leaf is made from the
+  text of the server's answer: the page is read by the request the client's retrieve sends,
+  its body is cut into points as in the [copy passthrough](#copy-passthrough), the id, the
+  payload and the sparse vectors are read and printed by the JSON codec, and the numbers of a
+  dense vector go into the digest as the server wrote them, without being read into objects and
+  printed again. The digest is the one the client's points give. A number of one digit, a point
+  and up to 14 more digits, without a closing zero, is the only decimal of its length or shorter
+  that reads as its double, so the codec prints it as it stands from 0.0001 up; every other
+  number is read and printed by itself. An answer that is not exactly as proven (another
+  envelope, another key on a point, a multi-vector, an integer among a vector's values) makes
+  the reader log `{"action": "seal_text", "result": "decoded", "reason": <class>}` once
+  (`client`, `envelope`, `point` or `vector`; per [seal reader](#page-workers) with readers) and
+  read that page again, and every later one, as the client's points. Seals, receipts, checks and
+  refusals are the same either way. A schema 2 pass always reads the client's points.
 - <a id="copy-passthrough"></a>Copy passthrough (site key `INGEST_COPY_PASSTHROUGH`,
   `true`/`false`, default `false`; `ingest/copy_passthrough.py`). Off, every copy reads
   points into client objects and encodes them again to write them, as above. On, the staging

@@ -12,7 +12,10 @@ acknowledged exactly as the client's is. Requests are sized by exact bytes.
 
 Anything not exactly as proven makes the read return None: the caller logs the reason class
 once and copies the rest with the decoded client calls. Transport and server errors are raised
-as the client raises them, never a fallback."""
+as the client raises them, never a fallback.
+
+The content seal reads its pages through the same retrieve, whatever the key says
+(docs/ingest.md#seal-text)."""
 
 from __future__ import annotations
 
@@ -211,17 +214,18 @@ class Passthrough:
     while the passthrough may be used; the first unproven shape sets it for good and logs one
     line."""
 
-    def __init__(self, api: Any, reason: str | None = None) -> None:
+    def __init__(self, api: Any, reason: str | None = None, action: str = "copy_passthrough") -> None:
         self._api = api
+        self._action = action
         self.reason = reason
         self._uncounted = reason is not None
         if reason is not None:
-            _log_fallback(reason)
+            self._log_fallback(reason)
 
     @classmethod
-    def of(cls, client: object) -> Passthrough:
+    def of(cls, client: object, action: str = "copy_passthrough") -> Passthrough:
         """The passthrough of `client`: usable only through the pinned client's REST transport
-        (see `rest_remote`); otherwise reason `client`."""
+        (see `rest_remote`); otherwise reason `client`. `action` names its reader in the log."""
         from httpx import Client
         from qdrant_client.http.api_client import ApiClient
 
@@ -229,14 +233,17 @@ class Passthrough:
         if remote is not None:
             api = remote.http.client
             if isinstance(api, ApiClient) and isinstance(api._client, Client):
-                return cls(api)
-        return cls(None, "client")
+                return cls(api, action=action)
+        return cls(None, "client", action)
 
     def fall_back(self, reason: str) -> None:
         if self.reason is None:
             self.reason = reason
             self._uncounted = True
-            _log_fallback(reason)
+            self._log_fallback(reason)
+
+    def _log_fallback(self, reason: str) -> None:
+        log.info(json.dumps({"action": self._action, "result": "decoded", "reason": reason}))
 
     def take_fallback(self) -> int:
         """1 the first time it is asked after this passthrough fell back, else 0: the copy
@@ -316,6 +323,18 @@ class Passthrough:
         raise UnexpectedResponse.for_response(response)
 
 
+_kept: dict[str, tuple[object, Passthrough]] = {}
+
+
+def kept_passthrough(client: object, action: str = "copy_passthrough") -> Passthrough:
+    """The passthrough of `client` for one reader, made once: its fallback holds from page to
+    page and is logged once."""
+    held = _kept.get(action)
+    if held is None or held[0] is not client:
+        held = _kept[action] = client, Passthrough.of(client, action)
+    return held[1]
+
+
 def rest_remote(client: object) -> Any | None:
     """The REST remote of the pinned client: the object a QdrantClient of a remote server that
     does not prefer gRPC hands each call to, after its own checks. None for any other client
@@ -331,7 +350,3 @@ def rest_remote(client: object) -> Any | None:
         if isinstance(remote, QdrantRemote) and getattr(remote, "_prefer_grpc", None) is False:
             return remote
     return None
-
-
-def _log_fallback(reason: str) -> None:
-    log.info(json.dumps({"action": "copy_passthrough", "result": "decoded", "reason": reason}))
