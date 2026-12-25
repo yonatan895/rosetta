@@ -59,6 +59,7 @@ _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.RECORDS: "what it should have written down at its end is missing or was changed",
     Unknown.NO_OUTPUT: "its output is not visible to this service",
     Unknown.NO_CODES: "its log shows no return code of a step",
+    Unknown.TOO_LONG: "its log or output is longer than the 2 MB that this service reads",
     Unknown.NO_NUMBER: "the system did not confirm it",
     Unknown.LOGON: "the system then took no logon of this service any more",
 }
@@ -211,8 +212,8 @@ def told_run_goes_on(runs: Sequence[Run], system: str) -> str:
     """Why no new task of this user starts, for `Yes.RUN_GOES_ON`."""
     jobs = " and ".join(_named(run).rstrip(",") for run in runs)
     return (f"Not started: your earlier task has ended, but on {system} its job may still run and hold its data sets: {jobs}. The task "
-            f"keeps its place until they can be deleted, which is tried every minute. If that takes longer than {_LOST_H} hours, an "
-            "operator should look at the job.")
+            "keeps its place until they can be deleted. That is tried about once a minute, but not while another task is at work. If it "
+            f"takes longer than {_LOST_H} hours, an operator should look at the job.")
 
 
 def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str]) -> str:

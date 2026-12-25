@@ -17,7 +17,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
-from rosetta.coding_loop.evidence import Evidence
+from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.frame import OWN_STEPS, steps_of
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
@@ -45,6 +45,10 @@ _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives 
 _CLEAR_PASSES = 20
 _FIND_S = 30.0  # a run whose job is not found ends the task, so it is worth a wait; a look at what it left follows in the same session
 _NO_SESSION = "no session of the jobs' user was free"
+
+
+class TooLong(UpstreamError):
+    """A file is longer than what is read of one, and another look would find the same."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +193,10 @@ class RunSession:
 
     def look(self, run: Run, trial: Trial) -> Evidence | None:
         """What the run left, or None while no end of its job is seen."""
-        return self._jobs.proof.look(self, run, trial)
+        try:
+            return self._jobs.proof.look(self, run, trial)
+        except TooLong:
+            return Evidence(Ran.NOT_KNOWN, unknown=Unknown.TOO_LONG)
 
     def ended(self, run: Run) -> bool:
         return self._jobs.proof.ended(self, run)
@@ -239,6 +246,15 @@ class RunSession:
         only = replace(job, files={"": file})
         return _first(lambda on_line: self._at().each_spool_line(only, "", on_line, _READ_MAX_BYTES), keep)
 
+    def printed(self, job: SpoolJob, file: int, keep: int) -> list[str]:
+        """`job_file` of one that only adds to a finding. Where the system answers and this file still cannot be read, a line says so, and
+        the rest of the finding stands."""
+        try:
+            return self.job_file(job, file, keep)
+        except LINK_ERRORS:
+            self._at().under(self._jobs.prefix)  # an error here is the connection's: then all of it is looked at again
+            return ["(this file could not be read)"]
+
     def delete_output(self, job: SpoolJob) -> None:
         with contextlib.suppress(DeletionAsked):  # nothing here waits for it
             self._at().delete_output(job)
@@ -252,6 +268,8 @@ def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> li
         return keep is None or len(lines) < keep
 
     end = read(on_line)
-    if end is End.NOT_READ or (end is End.CUT and (keep is None or len(lines) < keep)):
+    if end is End.NOT_READ:
         raise UpstreamError("an output of the run was not read to its end")
+    if end is End.CUT and (keep is None or len(lines) < keep):
+        raise TooLong("an output of the run is too long")
     return lines

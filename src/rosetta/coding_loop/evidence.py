@@ -36,6 +36,7 @@ class Unknown(StrEnum):
     RECORDS = "records"  # what the job's own steps should have left is missing or says something else
     NO_OUTPUT = "no_output"  # the job ended, and JES shows none of its output, or that of another job
     NO_CODES = "no_codes"  # the job's log shows no return code of any step
+    TOO_LONG = "too_long"  # the job's log, or an output, is longer than what is read of a file
     NO_NUMBER = "no_number"  # the results are on the spool, and the submit was not confirmed
     LOGON = "logon"  # the system takes no logon any more
     STOPPED = "stopped"  # a look after the user's stop found no end of the job

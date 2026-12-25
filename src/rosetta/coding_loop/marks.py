@@ -107,9 +107,10 @@ class DataSetMarks:
         told = found[1] if found else None
         if begun is None and had != at.sysname and code is None:
             return Evidence(Ran.ELSEWHERE, system=had)
-        # Without the mark of its beginning the program was not started, or it deleted the mark. "OTHER" is there in both cases.
-        if begun is None and had == at.sysname and (code is None or told == "OTHER"):
-            return _Left(at, run, trial).refused() or _RECORDS
+        # Without the mark of its beginning the program was not started, or it deleted the mark. These two words are there in both cases,
+        # so all that is told is that there is no sign of its start.
+        if begun is None and had == at.sysname and (code is None or told in ("OTHER", "ABEND")):
+            return _Left(at, run, trial).refused() or Evidence(Ran.NOT_STARTED)
         if had != at.sysname or begun != [_begun(run)] or told not in _CODES:
             return _RECORDS
         if not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial):
@@ -219,7 +220,7 @@ def _printed(at: RunSession, job: SpoolJob, own: Sequence[Step], room: int) -> l
     for n, (step, name, file) in enumerate(files, 1):
         share = (room - len(lines)) // (1 if n == len(files) else 2)
         if share > 1:
-            lines += [f"{step} {name}:", *at.job_file(job, file, share - 1)]
+            lines += [f"{step} {name}:", *at.printed(job, file, share - 1)]
     return lines
 
 

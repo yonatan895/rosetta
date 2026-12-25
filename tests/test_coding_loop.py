@@ -224,6 +224,12 @@ def _(step):
     return "S222 JOB"
 
 
+@program("FILLS THE LOG")
+def _(step):
+    step.zos.spool[step.zos.number()].console += [f"+{'X' * 120}"] * 18_000  # more than 2 MiB
+    return 0
+
+
 @program("PRINTS, ENDS 0")
 def _(step):
     return step.prints(*map(str, range(99))) or 0
@@ -331,10 +337,13 @@ class Mainframe(Zos):
                 else:
                     code, _, job_too = code.partition(" ")
                     abended, over = True, over or bool(job_too)
-                    job.console.append(f"IEF450I {job.name} {known} - ABEND={code} U0000 REASON=0")
-                    job.log.append(f"IEF472I {job.name} {known} - COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
+                    job.abend(known, code)
                 continue
             codes[name] = self.ends.get(name, 0)
+            if isinstance(codes[name], str):
+                job.abend(name, codes.pop(name))
+                abended = True
+                continue
             if "SYSUT2" not in dds:  # a step that only deletes what an earlier job may have left
                 for dd in dds.values():
                     data.pop(dd.name, None)
@@ -400,6 +409,10 @@ class SpooledJob:
 
     def tell(self, step, code):
         self.log.append(f"IEF142I {self.name} {step} - STEP WAS EXECUTED - COND CODE {code:04}")
+
+    def abend(self, step, code):
+        self.console.append(f"IEF450I {self.name} {step} - ABEND={code} U0000 REASON=0")
+        self.log.append(f"IEF472I {self.name} {step} - COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
 
     def listed(self, number):
         return ["JOBNAME  JOBID    OWNER    STATUS CLASS", f"{self.name:<8} {number} DEMOJOB  {self.status:<6} A        RC=0000",
@@ -733,11 +746,8 @@ def test_a_job_that_never_starts_the_program_is_the_systems_fault_and_not_the_mo
     zos.ends = {"LIB": 12}
     done, model = world.play("SUM")
     assert not zos.ran
-    if world.route == "spool":
-        assert (done.end, done.why, len(model.prompts)) == (End.STOPPED, Why.NOT_STARTED, 1)
-        assert "The job's own log may say why." in told_end(done) and list(zos.spool) == ["JOB00001"]
-    else:
-        assert done.end is End.NOT_KNOWN  # without the job's log no end of it is seen
+    assert (done.end, done.why, len(model.prompts)) == (End.STOPPED, Why.NOT_STARTED, 1)
+    assert "The job's own log may say why." in told_end(done) and list(zos.spool) == ["JOB00001"]
 
 
 @pytest.mark.parametrize("shares", [True, False], ids=["with our disks", "with disks of its own"])
@@ -1295,7 +1305,7 @@ class Stating:
     usable, system = True, "SYSA"
 
     def __init__(self):
-        self.data, self.jobs, self.codes, self.waiting, self.seen = {}, [], {}, False, {}
+        self.data, self.jobs, self.codes, self.waiting, self.breaks, self.seen = {}, [], {}, False, False, {}
 
     def write(self, name, lines):
         self.data[name] = ("WORK01", list(lines))
@@ -1317,7 +1327,9 @@ class Stating:
         path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
         number = f"JOB{len(self.jobs):05}"
         name, code = self.data[f"{path}.SRC"][1][1], None
-        if name.startswith("REFUSED"):
+        if self.breaks:
+            pass
+        elif name.startswith("REFUSED"):
             self.data[f"{path}.NOTES"] = ("WORK01", [f"ERROR IN LINE 2: {name}"])
         elif f"PARM='ROSETTA {self.system} " in "".join(lines):
             code = PROGRAMS[name](Step(self, path, "", self.data))
@@ -1353,9 +1365,10 @@ class Stated:
             return None
         if at._at().system != at.sysname:
             return Evidence(Ran.ELSEWHERE, system=at._at().system)
-        left = types.SimpleNamespace(data_set=lambda kind: at.data_set(run, kind, 9), program=trial.program, steps=())
+        left = types.SimpleNamespace(data_set=lambda kind: at.data_set(run, kind, 9) if kind in at.kinds(run) else (), program=trial.program, steps=())
         if job.completion == "None":
-            return Evidence(Ran.REFUSED, said=tuple(trial.language.refused(left)))
+            said = tuple(trial.language.refused(left))
+            return Evidence(Ran.REFUSED if said else Ran.NOT_STARTED, said=said)
         if at.changed(run, at.kinds(run), trial):
             return Evidence(Ran.CHANGED)
         code = int(job.completion) if job.completion.isdigit() else None
@@ -1409,7 +1422,7 @@ CASES = {
     "ended": ("SUM", Ran.ENDED, 0, 1), "long output": ("FILLS", Ran.ENDED, 0, OUTPUT_LINES_KEPT), "another code": ("RC 3", Ran.ENDED, 3, 1),
     "abnormal end": ("ABEND", Ran.ABNORMAL, None, 1), "changed input": ("OVERWRITES ITS INPUT", Ran.CHANGED, None, 0),
     "refused": (None, Ran.REFUSED, None, 0), "no end yet": ("SUM", None, None, 0), "another run": ("SUM", Ran.NOT_KNOWN, None, 0),
-    "another system": ("SUM", Ran.ELSEWHERE, None, 0)}
+    "another system": ("SUM", Ran.ELSEWHERE, None, 0), "a step before it broke off": ("SUM", Ran.NOT_STARTED, None, 0)}
 
 
 @pytest.mark.parametrize("spoken, route, case", [
@@ -1421,6 +1434,8 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
     world, system = World(tmp_path / "w", zos, "spool" if proof is SpoolMarks else "data_sets", language=spoken, zosmf=over), Stating()
     zos.lost = system.waiting = ran is None
     zos.system = system.system = "SYSB" if ran is Ran.ELSEWHERE else "SYSA"
+    system.breaks = ran is Ran.NOT_STARTED
+    zos.ends = dict.fromkeys(language(spoken).makes or ("OUT0",), "S80A") if system.breaks else {}
     jobs = stating(world, system) if proof is Stated else world.runs()
     assert type(jobs.proof) is proof
     program, run = write(name or refused), Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
@@ -1473,15 +1488,27 @@ def test_the_end_of_a_program_of_several_steps_is_told_from_all_of_them(tmp_path
 
 @pytest.mark.parametrize("tells, name, ran, code, unknown", [
     (True, "SAYS 0, ENDS 8", Ran.ENDED, 8, None), (True, "SAYS 8, ENDS 0", Ran.ENDED, 0, None), (False, "SAYS 0, ENDS 8", Ran.NOT_KNOWN, None, Unknown.NO_CODES),
-    (False, "ABEND", Ran.ABNORMAL, None, None)])
+    (False, "ABEND", Ran.ABNORMAL, None, None), (True, "FILLS THE LOG", Ran.NOT_KNOWN, None, Unknown.TOO_LONG)])
 def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_path, zos, tells, name, ran, code, unknown):
     zos.tells = tells
     done, _ = World(tmp_path / "w", zos, "spool").play(name)
     first = done.runs[0].evidence
     assert (first.ran, first.return_code, first.unknown) == (ran, code, unknown)
     if unknown:
-        assert "was sent to SYSA, and its log shows no return code of a step. It is not known whether" in told_end(done)
-        assert "Let `job_card` say MSGLEVEL=(1,1)" in told_try(done.runs[0], first, "SYSA", ())
+        why = {Unknown.NO_CODES: "its log shows no return code of a step", Unknown.TOO_LONG: "its log or output is longer than the 2 MB that this service reads"}
+        assert f"was sent to SYSA, and {why[unknown]}. It is not known whether" in told_end(done)
+        assert ("Let `job_card` say MSGLEVEL=(1,1)" in told_try(done.runs[0], first, "SYSA", ())) is not tells
+
+
+@pytest.mark.parametrize("breaks, line", [(False, "(this file could not be read)"), (True, "0")], ids=["alone", "with its connection"])
+def test_a_file_of_the_program_that_cannot_be_read_costs_its_lines_alone(tmp_path, zos, breaks, line):
+    if breaks:  # then the next look reads it
+        zos.on["RETR JOB00001.6"] = lambda: setattr(zos, "fault", (len(zos.commands), "before"))
+    else:
+        zos.replies["RETR JOB00001.6"] = "550 No spool files available"
+    done, _ = World(tmp_path / "w", zos, "spool").play("PRINTS, ENDS 12")
+    first = done.runs[0].evidence
+    assert (first.ran, first.return_code, first.said[:2]) == (Ran.ENDED, 12, ("GO SYSPRINT:", line))
 
 
 def test_a_task_over_zosmf_finds_the_jobs_whose_numbers_did_not_come_and_leaves_nothing(tmp_path, zos, made, start_zosmf, monkeypatch):  # noqa: F811

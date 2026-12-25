@@ -512,7 +512,7 @@ NOT_TRIED = "not tried"
     (no_right, f"its program and input could not be stored under {PREFIX}", NOT_TRIED),
     (no_delete, f"its job J00T0000, JOB00002, ran on SYSA, and these data sets could not be deleted: {PREFIX}.J00T0000.IN", NOT_TRIED),
     (no_end, "its job J00T0000, JOB00002, was sent, and no end of it was seen", NOT_TRIED),
-    (no_checker, "its job J00T0000, JOB00002, was sent, and what it should have written down at its end is missing or was changed", "ok, on SYSA")])
+    (no_checker, "its job J00T0000, JOB00002, ended without the copy that its program should make. Its log may say why", "ok, on SYSA")])
 def test_the_self_test_says_what_a_program_would_meet(operator, monkeypatch, wrong, says, next_one):
     monkeypatch.setattr(service, "POLL_S", 60)  # longer than the self-test may take, so its run is looked for once
     system, ask = operator

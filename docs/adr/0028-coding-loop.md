@@ -47,8 +47,9 @@
    others, doubled or different makes the run "not known", never a pass. With data sets the program's return code comes from which of the
    later steps ran. On the spool it is the one in the job's log, and of a program of several steps the highest, those of its procedures
    included. A program can write such a line there too, but MVS puts a sign before it, and the system's own line comes after it. A log
-   without codes (`MSGLEVEL`) makes the run "not known", and the self-test names that. So does an operator's cancel. A program that
-   used up the time of the whole job ended abnormally.
+   without codes (`MSGLEVEL`) or longer than 2 MiB makes the run "not known", and the texts name that. So does an operator's cancel. A program that
+   used up the time of the whole job ended abnormally. If only the mark of the program's start is missing, the task ends with the words that
+   there is no sign of that start. A file of the program's own that cannot be read costs its lines in the finding, and no more.
    Decisions 6 and 7 are two proofs, for a connection that states no return code of a step. The loop, the store and the
    comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
    gets its own proof and its own steps around the program. Each proof owes five things: the job's end was seen, the job is this
@@ -71,6 +72,8 @@
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, or the configuration is refused. JES3 obeys that
    line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
+   It is the site's word to its system and no part of what a user agrees to (decision 1): one that is changed after the yes, to another class
+   or user for example, holds for every run sent from then on, and no text says so.
    A statement that names no system is not refused, but the deployment says so, and the job finds out for itself where it is: before
    anything else a small exec of ours compares the system's own name with `sysname`. That setting is required, because the name of an entry in
    the systems file is the site's word and need not be the system's own. On another system the program is not started. The job writes there the
