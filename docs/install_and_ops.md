@@ -1312,7 +1312,7 @@ a generation. Steps 0 to 3 come before every upgrade. The release notes of B say
 - `sh scripts/tools/run-task.sh airgap:validate` exits 0 in A's workspace.
 - The [placement check](#placement-check) passes: every shard is ACTIVE.
 - No ingest Job runs: `$KC -n "$NS" get job ingest`.
-- The snapshot volume of each peer has room for one more copy of the index ([arithmetic](deploy.md#collection-policy)).
+- The snapshot volume of each peer has room for one more copy of the index ([arithmetic](deploy.md#sizing-note)).
 
 **1. Snapshot every peer and copy the files off the cluster.** A snapshot holds only the shards of its own peer and lies in the
 same cluster as the data. `G` is the data collection that `sh scripts/airgap/generations.sh list` shows as `LIVE` (`physical`). The key is the
