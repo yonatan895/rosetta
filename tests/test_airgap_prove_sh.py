@@ -752,6 +752,25 @@ def test_one_function_selects_every_role_for_deploy_and_prove() -> None:
         assert f'"${key}" = "true"' not in deploy and key not in prove
 
 
+def test_a_systems_file_makes_every_connector_a_role_and_the_dot_asks_for_any() -> None:
+    snippet = ('set -eu\n. scripts/airgap/image_identity.sh\nzos_connectors() { printf "%s" "$CONNECTORS"; }\n'
+               'select_release_images\n'
+               'for r in zos_bridge zos_bridge. zos_bridge.testa; do release_runs "$r" && printf "%s " "$r"; done\n'
+               'printf "|%s\\n" "$LATE_IMAGES"\n')
+    base = {"OTEL_BUNDLED": "0", "OTEL_COLLECTOR": "0", "OPENWEBUI_ENABLED": "false", "FEEDBACK_ENABLED": "false",
+            "SPLUNK_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_ENABLED": "false", "AIRGAP_SYSTEMS": "[...]",
+            "PATH": os.environ["PATH"]}
+    two = "rag-mcp-ftp-testa user-a token-a\nrag-mcp-ftp-prodb user-b token-b\n"
+    for reads, connectors, expected in (
+        ("true", two, "zos_bridge. zos_bridge.testa | splunk_gateway zos_bridge.testa zos_bridge.prodb\n"),
+        ("true", "", "| splunk_gateway\n"),
+        ("false", two, "| splunk_gateway\n"),
+    ):
+        env = {**base, "ZOS_READ_ENABLED": reads, "CONNECTORS": connectors}
+        out = subprocess.run(["sh", "-c", snippet], cwd=REPO, env=env, capture_output=True, text=True, check=True).stdout
+        assert out == expected
+
+
 def test_a_failed_gateway_probe_stops_before_the_smoke(site: Site) -> None:
     result = site.run(PROBE_FAIL="1")
     _refused(result, "check d (gateway probe)", "GATEWAY PROBE FAILED")

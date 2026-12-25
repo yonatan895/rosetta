@@ -128,10 +128,12 @@ zos_bridge_roles() {
     fi
 }
 
-# $1 = a role of LATE_IMAGES: whether this release runs it.
+# $1 = a role of LATE_IMAGES, or "zos_bridge." for any connector of the systems file: whether this
+# release runs it.
 release_runs() {
     case " $LATE_IMAGES " in
         *" $1 "*) return 0 ;;
+        *" zos_bridge."*) [ "$1" != zos_bridge. ] || return 0 ;;
     esac
     return 1
 }
