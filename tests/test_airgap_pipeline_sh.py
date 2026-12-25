@@ -661,9 +661,11 @@ def _write_models_file(pipe_tree) -> dict[str, str]:
 
 
 def test_every_stage_runs_to_its_end_with_a_models_file(pipe_tree):
-    """Each stage reads the file itself and inherits what the pipeline read. The other launchers take it from the
-    same lines of common.sh."""
-    r = _run_pipeline(pipe_tree, extra_env={**_site_with_every_mode(pipe_tree), **_write_models_file(pipe_tree)})
+    """Through Task, which exports every operator key: a stage then inherits the settings that the pipeline took from
+    the file, and reads the file itself. The other launchers read it with the same lines of common.sh."""
+    task = _task_tree(pipe_tree)
+    site = {**SITE, **PEERS, **_site_with_every_mode(pipe_tree), **_write_models_file(pipe_tree)}
+    r = _run_task(pipe_tree, task, "--silent", "airgap:pipeline", "AIRGAP_DRYRUN=1", extra_env=site)
     assert r.returncode == 0, r.stderr
     _in_order(r.stdout, "SUCCESS: Pre-flight validation passed (dry-run mode).", "Loaded 5 images into",
               "rendered manifest kept at dist/agent-rendered.yaml", "rendered manifest kept at dist/ingest-rendered.yaml",
