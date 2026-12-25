@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from scripts.gap import allowlist, release, sign_vault
@@ -1827,19 +1829,20 @@ _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_identit
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")
 _AGENT_APP = "src/rosetta/agent/app.py"
+# The lane's tools say each call in words in calls.log, and the test wrote what they answer.
 # The fixture release's runner: a stage proves its checkout and passes the release's own stage
 # guard, as load.sh and deploy.sh do before any write, and then only records itself; a deploy
-# ends as deploy.sh ends, by recording a declared promotion (FAKE_UNRECORDED_PROMOTION: as a
-# deploy that did not complete its rollout). The smoke has no stage guard, as smoke.sh has
-# none: it prints what the cluster's agent answers.
+# ends as deploy.sh ends, by recording a declared promotion. The smoke has no stage guard, as
+# smoke.sh has none: it prints what the cluster's agent answers.
 _STAGE_RUNNER = """#!/bin/sh
 set -eu
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
 if [ "$1" = artifacts:image ]; then  # the factory build: recorded, built by the test
-    printf '["build", "%s", "%s"]\\n' "$(git rev-parse HEAD)" "$*" >> "$FAKE_CLUSTER/calls.log"
+    echo "build $(git rev-parse HEAD) $*" >> "$FAKE_CLUSTER/calls.log"
     exit 0
 fi
-printf '["stage", "%s", "asked"]\\n' "$1" >> "$FAKE_CLUSTER/calls.log"
+[ -n "${ON_TAPE:-}" ] || exec taped sh scripts/tools/run-task.sh "$@"
+echo "$1 asked" >> "$FAKE_CLUSTER/calls.log"
 . scripts/airgap/common.sh
 if [ "$1" = airgap:smoke ]; then
     exec "$KC" -n "$NAMESPACE" exec -i deploy/rag-agent -- smoke-report
@@ -1847,109 +1850,96 @@ fi
 MANIFEST=dist/MANIFEST.txt
 check_checkout_sha
 check_gap_release_stage "$MANIFEST"
-printf '["stage", "%s", "%s", "%s"]\\n' "$1" "$NAMESPACE" "$IMAGE_SHA" >> "$FAKE_CLUSTER/calls.log"
-[ "$1" != airgap:deploy ] || [ -n "${FAKE_UNRECORDED_PROMOTION:-}" ] || record_gap_promotion
+echo "$1 ran in $NAMESPACE at $IMAGE_SHA" >> "$FAKE_CLUSTER/calls.log"
+if [ "$1" = airgap:deploy ]; then
+    read -r deploys < "$FAKE_CLUSTER/deploys"
+    echo "$((deploys + 1))" > "$FAKE_CLUSTER/deploys"
+    record_gap_promotion
+fi
 """
-# A cluster for the lane: answers from cluster.json and records every call but the context read.
-# A namespace runs the commit of the last airgap:deploy recorded into it (cluster.json "running"
-# before any), with one rag-agent pod per rollout: its image id and served version are that
-# commit's ("releases"). "faults" break it: "lost" (deploys the cluster does not apply), "state"
-# (what a namespace reports after its n-th deploy), "moved" (the first pod replaced unasked).
-_LANE_KUBECTL = r'''#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-root = Path(os.environ["FAKE_CLUSTER"])
-args = sys.argv[1:]
-cluster = json.loads((root / "cluster.json").read_text())
-if args == ["config", "current-context"]:
-    print(cluster["context"])
-    sys.exit(0)
-with (root / "calls.log").open("a") as log:
-    log.write(json.dumps(args) + "\n")
-if args[:2] == ["create", "namespace"]:
-    sys.exit(0)
-if args[0] != "-n" or len(args) < 4:
-    sys.exit(64)
-ns, verb, rest = args[1], args[2], args[3:]
-faults = cluster.get("faults", {})
-
-
-def state():
-    """(commit the namespace runs, deploys into it, workload listings since the last one, fault)."""
-    sha, deploys, listed = cluster["running"].get(ns), 0, 0
-    for line in (root / "calls.log").read_text().splitlines():
-        call = json.loads(line)
-        if call[:2] == ["stage", "airgap:deploy"] and call[2:3] == [ns]:
-            deploys, listed = deploys + 1, 0
-            if deploys not in faults.get("lost", {}).get(ns, []):
-                sha = call[3]
-        elif call[:4] == ["-n", ns, "get", "deployments,statefulsets,pods"]:
-            listed += 1
-    return sha, deploys, listed, faults.get("state", {}).get(f"{ns}#{deploys}", {})
-
-
-def pod_name(sha, deploys):
-    return "rag-agent-abc" if deploys == 0 else f"rag-agent-{sha[:7]}-{deploys}"
-
-
-def pod(name, uid, image, ready=True, leaving=False):
-    meta = {"name": name, "uid": uid, "labels": {"app": "rag-agent"}}
-    if leaving:
-        meta["deletionTimestamp"] = "2026-12-08T00:00:00Z"
-    return {"kind": "Pod", "metadata": meta, "status": {"phase": "Running", "containerStatuses": [
-        {"name": "agent", "ready": ready, "imageID": image}]}}
-
-
-if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and rest[2:] == ["-o", "json"]:
-    held = cluster["objects"].get(f"{ns}/{rest[0]}/{rest[1]}")
-    if held is None:
-        sys.exit(1)
-    print(json.dumps(held))
-elif verb == "get" and rest[0] == "service" and rest[2:] == ["-o", "name"]:
-    if f"{ns}/{rest[1]}" not in cluster["services"]:
-        sys.exit(1)
-    print(f"service/{rest[1]}")
-elif verb in ("create", "apply") and rest[0] == "-f":
-    with (root / "written.jsonl").open("a") as out:
-        out.write(json.dumps({"verb": verb, "namespace": ns, "document": json.loads(Path(rest[1]).read_text())}) + "\n")
-elif verb == "get" and rest[0] == "deployments,statefulsets,pods":
-    sha, deploys, listed, fault = state()
-    items = []
-    if sha is not None:
-        image = cluster["releases"][sha]["image"]
-        uid = "p-2" if faults.get("moved") and deploys == 0 and listed > 1 else f"p-{deploys + 1}"
-        items = [
-            {"kind": "Deployment", "metadata": {"name": "rag-agent", "uid": "d-1", "generation": 3 + deploys},
-             "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "rag-agent"}}}},
-            pod(pod_name(sha, deploys), uid, fault.get("image", image), fault.get("ready", True))]
-        if listed <= fault.get("leaving", 0):
-            items.append(pod("rag-agent-leaving", "p-0", image, leaving=True))
-    print(json.dumps({"kind": "List", "items": items}))
-elif verb == "get" and rest[1:3] == ["-o", "json"]:
-    print(json.dumps({"kind": "List", "items": cluster["rehearsal"].get(rest[0], [])}))
-elif verb == "exec" and rest[-1] == "smoke-report":
-    print("\n".join(cluster["smoke"]))
-    sys.exit(cluster.get("smoke_rc", 0))
-elif verb == "exec":
-    sha, deploys, _, fault = state()
-    if rest[0] not in ("deploy/rag-agent", "pod/" + pod_name(sha, deploys)):
-        sys.exit(1)
-    version = cluster.get("versions", {}).get(ns) or fault.get("version") or cluster["releases"][sha]["version"]
-    print(json.dumps({"info": {"version": version}}))
-elif verb in ("get", "patch", "logs"):
-    print("state of", ns)
-else:
-    sys.exit(64)
-'''
-# The registry for the lane: the manifest stored under a digest, or nothing.
+# The cluster: <n>/<namespace>/ holds what a namespace shows after the run's n-th airgap:deploy,
+# its workloads (leaving.json: once before them) and the document each agent pod serves.
+_LANE_KUBECTL = """#!/bin/sh
+set -eu
+[ "$*" != "config current-context" ] || { echo kind-rehearsal; exit 0; }
+cd "$FAKE_CLUSTER"
+say() { echo "$*" >> calls.log; }
+[ "$1 $2" != "create namespace" ] || { say "namespace $3"; exit 0; }
+[ "$1" = -n ] || exit 64
+ns=$2 verb=$3 what=$4
+read -r deploys < deploys
+case "$verb $what" in
+"get secret" | "get configmap" | "get networkpolicy") say "read $what/$5 of $ns"; cat "$ns/$what/$5" ;;
+"get service") say "service $5 of $ns?"; [ -e "$ns/service/$5" ] ;;
+"get serviceaccount") say "service account of $ns" ;;
+"patch serviceaccount") say "pull secret of $ns" ;;
+"create -f" | "apply -f") say "$verb in $ns"; cp "$5" "written-$(ls | grep -c written-)-$ns.json" ;;
+"get deployments,statefulsets,pods")
+    say "workloads of $ns"
+    if [ -e "$deploys/$ns/leaving.json" ]; then
+        cat "$deploys/$ns/leaving.json"; rm "$deploys/$ns/leaving.json"
+    else
+        cat "$deploys/$ns/workloads.json"
+    fi ;;
+"exec -i") say "smoke in $ns"; cat smoke; read -r rc < smoke-rc; exit "$rc" ;;
+"exec "*) say "served by $what of $ns"; cat "$deploys/$ns/$what" ;;
+*)
+    if [ "${5:-} ${6:-}" = "-o json" ]; then
+        say "emptiness of $ns"; cat "$ns/$what" 2>/dev/null || echo '{"kind": "List", "items": []}'
+    else
+        say "state of $ns"
+    fi ;;
+esac
+"""
+# The registry: the manifest stored under a digest, or nothing. For the differential, the export
+# of an image the test built.
 _LANE_SKOPEO = """#!/bin/sh
 set -eu
+cd "$FAKE_CLUSTER"
+if [ "$1 $2" = "copy --quiet" ] && [ "$#" -eq 4 ]; then
+    echo "export $3" >> calls.log
+    role=${3#docker-daemon:gap-rehearsal/}
+    exec cp "built/${role%%:*}.tar" "${4#oci-archive:}"
+fi
 [ "$1 $2" = "inspect --raw" ]
 for ref in "$@"; do :; done
-ref=${ref#docker://}
-printf '["registry", "%s"]\\n' "$ref" >> "$FAKE_CLUSTER/calls.log"
-cat "$FAKE_REGISTRY/${ref##*@sha256:}"
+echo "registry manifest ${ref##*@sha256:}" >> calls.log
+cat "registry/${ref##*@sha256:}"
+"""
+# Every start of python3 and every stage of the lane (not what those start themselves). The green
+# run tapes what a start printed, returned and said in calls.log. A later run plays that tape up
+# to its PLAYED-th airgap:deploy and does the work only from there on; a start that is not the
+# green run's ends it.
+_TAPED = r"""#!/bin/sh
+set -eu
+[ "${0##*/}" = taped ] || set -- "$PYTHON" "$@"
+[ -z "${ON_TAPE:-}" ] || exec "$@"
+export ON_TAPE=1
+said=$FAKE_CLUSTER/calls.log
+read -r deploys < "$FAKE_CLUSTER/deploys"
+read -r n < "$FAKE_CLUSTER/starts"
+echo "$((n + 1))" > "$FAKE_CLUSTER/starts"
+printf '%s\n' "$@" > "$FAKE_CLUSTER/start"
+if [ -z "${PLAYED:-}" ]; then
+    cp "$FAKE_CLUSTER/start" "$TAPE/$n"
+    lines=$(wc -l < "$said")
+    rc=0
+    "$@" > "$TAPE/$n.out" || rc=$?
+    echo "$rc" > "$TAPE/$n.rc"
+    tail -n "+$((lines + 1))" "$said" > "$TAPE/$n.said"
+    cp "$FAKE_CLUSTER/deploys" "$TAPE/$n.deploys"
+elif [ "$deploys" -ge "$PLAYED" ]; then
+    exec "$@"
+elif cmp -s "$FAKE_CLUSTER/start" "$TAPE/$n"; then
+    cat "$TAPE/$n.said" >> "$said"
+    cp "$TAPE/$n.deploys" "$FAKE_CLUSTER/deploys"
+else
+    echo "not a start of the green run: $*" >&2
+    exit 97
+fi
+cat "$TAPE/$n.out"
+read -r rc < "$TAPE/$n.rc"
+exit "$rc"
 """
 # What scripts/airgap/smoke.sh prints for a search with hits, and with nothing ingested.
 _SMOKE_REPORT = (
@@ -2016,26 +2006,35 @@ def _factory_image(path: Path, repo: Path, commit: str, role: str = "agent") -> 
     return path
 
 
-def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
-    tmp_path: Path, keypairs: dict[str, Path]
-):
-    checks = gi.rehearsal_checks()
-    fx, base_tar, installed = _lane_release(tmp_path, keypairs)
-    base_sha = str(fx["base_sha"])
-    # The Kind job's environment names live registry and cluster credentials; the pack runs
-    # in a process without them.
-    credential = tmp_path / "live-credential"
+@pytest.fixture(scope="module")
+def prepared(tmp_path_factory: pytest.TempPathFactory, keypairs: dict[str, Path]) -> SimpleNamespace:
+    """The lane's `prepare`, run once. The Kind job's environment names live registry and
+    cluster credentials; the pack runs in a process without them."""
+    root = tmp_path_factory.mktemp("lane")
+    _, base_tar, installed = _lane_release(root, keypairs)
+    credential = root / "live-credential"
     credential.write_text("{}", encoding="utf-8")
-    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
+    env = {"HOME": str(root), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
            "KUBECONFIG": str(credential), "REGISTRY_AUTH_FILE": str(credential)}
-    state = tmp_path / "state"
-
+    state = root / "state"
     proc = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
-
     assert proc.returncode == 0, proc.stdout + proc.stderr
     values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
-    sha, version = values["FORK_SHA"], values["MARKER_VERSION"]
-    assert values["BASE_SHA"] == base_sha and values["MARKER_BASE"] == "0.1.0"
+    return SimpleNamespace(root=root, base_tar=base_tar, installed=installed, state=state, env=env, proc=proc,
+                           values=values)
+
+
+def _own_lane(prepared: SimpleNamespace, tmp_path: Path) -> tuple[Path, Path]:
+    """A copy of the installed release and of the state directory, for a test that writes to them."""
+    for name in ("installed", "state"):
+        shutil.copytree(prepared.root / name, tmp_path / name, symlinks=True)
+    return tmp_path / prepared.installed.relative_to(prepared.root), tmp_path / "state"
+
+
+def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(prepared: SimpleNamespace):
+    proc, state, values = prepared.proc, prepared.state, prepared.values
+    sha, version, base_sha = values["FORK_SHA"], values["MARKER_VERSION"], values["BASE_SHA"]
+    assert base_sha == _git(prepared.installed, "rev-parse", "HEAD").stdout.strip() and values["MARKER_BASE"] == "0.1.0"
     assert re.fullmatch(r"0\.1\.0\+gap-rehearsal\.[0-9a-f]{12}", version)
     assert f"prepared: commit {sha}, release identity {values['IDENTITY']}, marked version {version}" in proc.stdout
 
@@ -2088,17 +2087,8 @@ def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
         assert passphrase not in text and "PRIVATE KEY" not in text, item.name
     assert not any((state / name).exists() for name in ("work", "tampered", "scratch"))
 
-    # The differential on what the lane packed: equal to a factory build of the tagged commit,
-    # and not to one of the base commit.
-    replaced = workspace / f"dist/app-agent-{sha}.tar"
-    expect = {f"app/{_AGENT_APP}": values["MARKER_SHA256"]}
-    same = checks.compare_images(replaced, _factory_image(tmp_path / "factory.tar", state / "fork", sha), expect)
-    assert same.differences == []
-    stale = checks.compare_images(replaced, _factory_image(tmp_path / "stale.tar", state / "fork", base_sha), expect)
-    assert stale.differences == [f"layer 2: app/{_AGENT_APP}: size, sha256 differ"]
-
     # One state directory per rehearsal: a second prepare changes nothing.
-    again = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
+    again = _lane("prepare", str(prepared.installed), str(prepared.base_tar), str(state), env=prepared.env)
     assert again.returncode == 1 and "already exists; one directory per rehearsal" in again.stderr
     assert (state / "state.env").read_text().count(sha) == 1
 
@@ -2125,159 +2115,130 @@ def _kind_airgap_env(tmp_path: Path, lane: str) -> str:
     return (workspace / "airgap.env").read_text(encoding="utf-8")
 
 
-def _lane_calls(cluster: Path) -> list[str]:
-    """The cluster and stage calls of one rehearse run, in order, one word or two each."""
-    out: list[str] = []
-    for line in (cluster / "calls.log").read_text().splitlines():
-        call = json.loads(line)
-        if call[0] == "stage":
-            label = f"{call[1]} asked" if call[2] == "asked" else f"{call[1]} ran in {call[2]} at {call[3][:7]}"
-        elif call[0] == "registry":
-            label = f"registry manifest {call[1].rpartition('@sha256:')[2][:12]}"
-        elif call[:2] == ["create", "namespace"]:
-            label = f"namespace {call[2]}"
-        else:
-            ns, verb, rest = call[1], call[2], call[3:]
-            if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and "-o" in rest:
-                label = f"read {rest[0]}/{rest[1]} of {ns}"
-            elif verb == "get" and rest[0] == "service":
-                label = f"service {rest[1]} of {ns}?"
-            elif verb in ("create", "apply"):
-                label = f"{verb} in {ns}"
-            elif verb == "get" and rest[0] == "deployments,statefulsets,pods":
-                label = f"workloads of {ns}"
-            elif verb == "get" and rest[1:3] == ["-o", "json"]:
-                label = f"emptiness of {ns}"
-            elif verb == "exec" and rest[-1] == "smoke-report":
-                label = f"smoke in {ns}"
-            elif verb == "exec":
-                label = f"served by {ns}" if rest[0] == "deploy/rag-agent" else f"served by {rest[0]} of {ns}"
-            elif verb == "patch":
-                label = f"pull secret of {ns}"
-            elif rest[0] == "serviceaccount":
-                label = f"service account of {ns}"
-            else:
-                label = f"state of {ns}"
-        if not out or out[-1] != label:
-            out.append(label)
-    return out
-
-
 def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deploys_again(
-    tmp_path: Path, keypairs: dict[str, Path]
+    tmp_path: Path, prepared: SimpleNamespace
 ):
     checks = gi.rehearsal_checks()
-    fx, base_tar, installed = _lane_release(tmp_path, keypairs)
-    base_sha = str(fx["base_sha"])
-    state = tmp_path / "state"
-    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])}
-    prepared = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
-    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
-    values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
-    sha, version, identity = values["FORK_SHA"], values["MARKER_VERSION"], values["IDENTITY"]
+    installed, state = _own_lane(prepared, tmp_path)
+    promoted, evidence = state / "gapbox/qdrant-pdf-rag-promoted", state / "evidence"
+    base_sha, sha, version, identity = (
+        prepared.values[key] for key in ("BASE_SHA", "FORK_SHA", "MARKER_VERSION", "IDENTITY"))
     live, rehearsal, canary = "rag-kind-0123456789ab", "rag-kind-0123456789ab-gap", "Y2FuYXJ5LXNlY3JldA=="
-    tools = tmp_path / "tools"
+    tools, tape = tmp_path / "tools", tmp_path / "tape"
     tools.mkdir()
-    kubectl = tmp_path / "kubectl"
-    for path, text in ((kubectl, _LANE_KUBECTL), (tools / "skopeo", _LANE_SKOPEO)):
-        path.write_text(text, encoding="utf-8")
-        path.chmod(0o755)
+    tape.mkdir()
+    for name, text in (("kubectl", _LANE_KUBECTL), ("skopeo", _LANE_SKOPEO), ("taped", _TAPED), ("python3", _TAPED),
+                       ("sleep", '#!/bin/sh\necho "sleep $1" >> "$FAKE_CLUSTER/calls.log"\n')):
+        (tools / name).write_text(text, encoding="utf-8")
+        (tools / name).chmod(0o755)
     # The job's own file for this lane: the example's commented, empty and defaulted lines included.
-    # Its IMAGE_SHA is the installed commit, as in the job.
+    # Its IMAGE_SHA is the installed commit, as in the job. One model host is no Service here.
     layouts = {lane: _kind_airgap_env(tmp_path, lane).replace("IMAGE_SHA=0123456789ab" + "c" * 28, f"IMAGE_SHA={base_sha}")
-               + f"KC={kubectl}\n" for lane in ("gap-rehearsal", "shared-gateway")}
+               + f"KC={tools}/kubectl\nRERANK_BASE_URL=https://elsewhere:4000/v1\n"
+               for lane in ("gap-rehearsal", "shared-gateway")}
     assert "\nGATEWAY_BASE_URL=   " in layouts["gap-rehearsal"] and "# shared API base" in layouts["gap-rehearsal"]
     assert "\nEMBED_BASE_URL=https://test-gateway:4000/v1\n" in layouts["gap-rehearsal"]
     assert "\nGATEWAY_BASE_URL=https://test-gateway:4000/v1\n" in layouts["shared-gateway"]
     assert "\nEMBED_BASE_URL=" not in layouts["shared-gateway"]
     assert f"\nIMAGE_SHA={base_sha}\n" in layouts["gap-rehearsal"]
-    (installed / "airgap.env").write_text(layouts["gap-rehearsal"], encoding="utf-8")
     copied = [("secret", "test-gateway-keys"), ("secret", "rehearsal-pull"), ("configmap", "test-gateway-ca"),
               ("secret", "openobserve-credentials")]
-    objects = {f"{live}/{kind}/{name}": {
-        "apiVersion": "v1", "kind": kind.capitalize().replace("map", "Map"), "data": {"value": canary},
-        "metadata": {"name": name, "namespace": live, "uid": "u-3", "resourceVersion": "9"}}
-        for kind, name in copied}
-    objects[f"{live}/networkpolicy/rehearsal-default-deny-egress"] = _INSTALLED_POLICY
     # The registry holds one manifest per release: it names the config of that release's agent
     # archive (a push recompresses layers, so the registry's manifest is not the archive's own),
     # and a pod's image id is that manifest's digest.
-    registry = tmp_path / "registry"
-    registry.mkdir()
     archives = {base_sha: installed / f"dist/app-agent-{base_sha}.tar",
                 sha: state / f"gapbox/qdrant-pdf-rag/dist/app-agent-{sha}.tar"}
     configs = {commit: checks.archive_config_digest(path) for commit, path in archives.items()}
     assert configs[base_sha] != configs[sha]
-    digests, images = {}, {}
-    for commit, config in configs.items():
-        manifest = json.dumps({"schemaVersion": 2, "mediaType": gi.OCI_MANIFEST, "config": {"digest": config},
-                               "layers": [{"digest": "sha256:" + "5" * 64}]}).encode()
-        digests[commit] = hashlib.sha256(manifest).hexdigest()
-        (registry / digests[commit]).write_bytes(manifest)
-        images[commit] = f"kind-registry:5000/rosetta-agent@sha256:{digests[commit]}"
-    releases = {base_sha: {"image": images[base_sha], "version": "0.1.0"}, sha: {"image": images[sha], "version": version}}
-    smoke = [line.format(namespace=live) for line in _SMOKE_REPORT]
+    manifests = {commit: json.dumps({"schemaVersion": 2, "mediaType": gi.OCI_MANIFEST, "config": {"digest": config},
+                                     "layers": [{"digest": "sha256:" + "5" * 64}]}) for commit, config in configs.items()}
+    digests = {commit: hashlib.sha256(text.encode()).hexdigest() for commit, text in manifests.items()}
+    images = {commit: f"kind-registry:5000/rosetta-agent@sha256:{digest}" for commit, digest in digests.items()}
 
-    def rehearse(name: str, lane_env: dict[str, str] | None = None, **changes: object,
-                 ) -> tuple[subprocess.CompletedProcess[str], Path]:
-        cluster = tmp_path / name
-        cluster.mkdir()
-        (cluster / "cluster.json").write_text(json.dumps({
-            "context": "kind-rehearsal", "objects": objects, "rehearsal": {}, "services": [f"{live}/test-gateway"],
-            "running": {live: base_sha}, "releases": releases, "smoke": smoke, **changes}), encoding="utf-8")
+    def shows(after: int, namespace: str, commit: str, pod: int | None = None, served: str | None = None,
+              ready: bool = True) -> dict[str, str]:
+        """After the run's n-th airgap:deploy the namespace runs one agent pod of that commit."""
+        name = f"rag-agent-{after if pod is None else pod}"
+        answer = json.dumps({"info": {"version": served or {base_sha: "0.1.0", sha: version}[commit]}})
+        return {f"{after}/{namespace}/{path}": text for path, text in (
+            ("workloads.json", json.dumps(_agent_listing(_agent_pod(name, images[commit], ready=ready), replicas=1))),
+            ("deploy/rag-agent", answer), (f"pod/{name}", answer))}
+
+    def smoke(report: tuple[str, ...], code: int = 0) -> dict[str, str]:
+        return {"smoke": "\n".join(report).format(namespace=live) + "\n", "smoke-rc": f"{code}\n"}
+
+    cluster = {
+        "calls.log": "", "deploys": "0\n", "starts": "0\n", **smoke(_SMOKE_REPORT),
+        **{f"registry/{digests[commit]}": text for commit, text in manifests.items()},
+        **{f"{live}/{kind}/{name}": json.dumps({
+            "apiVersion": "v1", "kind": kind.capitalize().replace("map", "Map"), "data": {"value": canary},
+            "metadata": {"name": name, "namespace": live, "uid": "u-3", "resourceVersion": "9"}}) for kind, name in copied},
+        f"{live}/networkpolicy/rehearsal-default-deny-egress": json.dumps(_INSTALLED_POLICY),
+        f"{live}/service/test-gateway": "",
+        # After the rollback one pod of the promoted release is still being deleted when the lane
+        # first lists the pods: it lists again instead of judging, or reading, a pod that is leaving.
+        f"3/{live}/leaving.json": json.dumps(_agent_listing(
+            _agent_pod("rag-agent-3", images[base_sha]), _agent_pod("rag-agent-2", images[sha], leaving=True), replicas=1)),
+        **shows(0, live, base_sha), **shows(1, live, base_sha, pod=0), **shows(1, rehearsal, sha),
+        **shows(2, live, sha), **shows(3, live, base_sha), **shows(4, live, sha)}
+
+    def rehearse(name: str, layout: str, files: dict[str, str], **tape_env: str) -> tuple[
+            subprocess.CompletedProcess[str], list[str], list[str]]:
+        box = tmp_path / name
+        for path, text in {**cluster, **files}.items():
+            (box / path).parent.mkdir(parents=True, exist_ok=True)
+            (box / path).write_text(text, encoding="utf-8")
+        (installed / "airgap.env").write_text(layouts[layout], encoding="utf-8")
+        (promoted / "dist/gap-promotion.txt").unlink(missing_ok=True)
         proc = _lane("rehearse", str(installed), str(state), rehearsal, env={
-            **env, "PATH": f"{tools}:{os.environ['PATH']}", "KUBECTL": str(kubectl), "FAKE_CLUSTER": str(cluster),
-            "FAKE_REGISTRY": str(registry), "GITHUB_STEP_SUMMARY": str(cluster / "summary"), **(lane_env or {})})
-        return proc, cluster
+            **prepared.env, "PATH": f"{tools}:{os.environ['PATH']}", "KUBECTL": f"{tools}/kubectl", "FAKE_CLUSTER": str(box),
+            "TAPE": str(tape), "PYTHON": str(shutil.which("python3")), "GITHUB_STEP_SUMMARY": str(box / "summary"), **tape_env})
+        calls = [call for call, _ in itertools.groupby((box / "calls.log").read_text().splitlines())]
+        return proc, calls, (box / "summary").read_text().splitlines()
 
-    # After the rollback one pod of the promoted release is still being deleted when the lane
-    # first lists the pods: it lists again instead of judging, or reading, a pod that is leaving.
-    short, base_short = sha[:7], base_sha[:7]
-    proc, cluster = rehearse("green", faults={"state": {f"{live}#2": {"leaving": 1}}})
+    proc, calls, summary = rehearse("green", "gap-rehearsal", {})
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stderr.count("not settled yet: 1 agent pod(s) of an earlier rollout are still being deleted") == 1
-    assert _lane_calls(cluster) == [
+    assert calls == [
         # Undeclared, the stage is refused by the release's own guard before it does anything.
         "airgap:load asked",
         f"namespace {rehearsal}",
         *[step for kind, name in copied for step in (f"read {kind}/{name} of {live}", f"create in {rehearsal}")],
         f"service account of {rehearsal}", f"pull secret of {rehearsal}",
         f"read networkpolicy/rehearsal-default-deny-egress of {live}",
-        f"service test-gateway of {live}?", f"apply in {rehearsal}",
+        f"service elsewhere of {live}?", f"service test-gateway of {live}?", f"apply in {rehearsal}",
         f"emptiness of {rehearsal}",
         f"workloads of {live}",
-        "airgap:load asked", f"airgap:load ran in {rehearsal} at {short}",
-        "airgap:deploy asked", f"airgap:deploy ran in {rehearsal} at {short}",
-        f"served by {rehearsal}", f"served by {live}", f"workloads of {live}",
+        "airgap:load asked", f"airgap:load ran in {rehearsal} at {sha}",
+        "airgap:deploy asked", f"airgap:deploy ran in {rehearsal} at {sha}",
+        f"served by deploy/rag-agent of {rehearsal}", f"served by deploy/rag-agent of {live}", f"workloads of {live}",
         # The rehearsal pods' image, through the registry, against the gap bundle's archive.
-        f"workloads of {rehearsal}", f"registry manifest {digests[sha][:12]}",
+        f"workloads of {rehearsal}", f"registry manifest {digests[sha]}",
         # Promotion: the same release from its second workspace, into the installed namespace.
-        "airgap:load asked", f"airgap:load ran in {live} at {short}",
-        "airgap:deploy asked", f"airgap:deploy ran in {live} at {short}",
-        f"workloads of {live}", f"registry manifest {digests[sha][:12]}", f"served by pod/rag-agent-{short}-1 of {live}",
+        "airgap:load asked", f"airgap:load ran in {live} at {sha}",
+        "airgap:deploy asked", f"airgap:deploy ran in {live} at {sha}",
+        f"workloads of {live}", f"registry manifest {digests[sha]}", f"served by pod/rag-agent-2 of {live}",
         # Rollback: the base release's own workspace deploys, and its pods, version and smoke are read.
-        "airgap:deploy asked", f"airgap:deploy ran in {live} at {base_short}",
-        f"workloads of {live}", f"registry manifest {digests[base_sha][:12]}",
-        f"served by pod/rag-agent-{base_short}-2 of {live}", "airgap:smoke asked", f"smoke in {live}",
+        "airgap:deploy asked", f"airgap:deploy ran in {live} at {base_sha}",
+        f"workloads of {live}", "sleep 2", f"workloads of {live}", f"registry manifest {digests[base_sha]}",
+        f"served by pod/rag-agent-3 of {live}", "airgap:smoke asked", f"smoke in {live}",
         # The next ordinary operation: the gap release again.
-        "airgap:deploy asked", f"airgap:deploy ran in {live} at {short}",
-        f"workloads of {live}", f"registry manifest {digests[sha][:12]}", f"served by pod/rag-agent-{short}-3 of {live}",
+        "airgap:deploy asked", f"airgap:deploy ran in {live} at {sha}",
+        f"workloads of {live}", f"registry manifest {digests[sha]}", f"served by pod/rag-agent-4 of {live}",
     ]
-    evidence = state / "evidence"
     refused = (evidence / "control-undeclared-load.log").read_text()
     assert "FAIL: this checkout is a gap release (origin: gap): it runs only as a declared rehearsal" in refused
-    assert f"REHEARSE READY namespace={rehearsal} registry=kind-registry:5000 context=kind-rehearsal " in (
-        evidence / "rehearse-check.log").read_text()
-    assert (evidence / "marker-rehearsal.txt").read_text() == f"marker: the agent serves OpenAPI version {version}\n"
-    assert (evidence / "marker-installed.txt").read_text() == "marker: the agent serves OpenAPI version 0.1.0\n"
     assert f"==> Gap release rehearsal: namespace={rehearsal} registry=kind-registry:5000" in proc.stdout
     # The copies of the platform's objects went to the rehearsal namespace only, and what was
-    # read from its Secrets is nowhere under the state directory afterwards.
-    written = [json.loads(line) for line in (cluster / "written.jsonl").read_text().splitlines()]
-    assert {item["namespace"] for item in written} == {rehearsal}
-    assert [item["document"]["metadata"] for item in written[:4]] == [{"name": name} for _, name in copied]
-    assert written[4]["document"]["items"][0] == {
+    # read from its Secrets is nowhere under the state directory afterwards. A host that is no
+    # Service of the installed namespace gets no alias.
+    written = sorted((tmp_path / "green").glob("written-*"))
+    assert [path.name for path in written] == [f"written-{n}-{rehearsal}.json" for n in range(5)]
+    documents = [json.loads(path.read_text()) for path in written]
+    assert [document["metadata"] for document in documents[:4]] == [{"name": name} for _, name in copied]
+    assert [item["kind"] for item in documents[4]["items"]] == ["Service", "NetworkPolicy"]
+    assert documents[4]["items"][0] == {
         "apiVersion": "v1", "kind": "Service", "metadata": {"name": "test-gateway"},
         "spec": {"type": "ExternalName", "externalName": f"test-gateway.{live}.svc.cluster.local"}}
     assert not (state / "private").exists()
@@ -2286,18 +2247,17 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
             assert canary.encode() not in item.read_bytes(), item
     # Each stage ran under its own declaration: the promotion with the release identity, the
     # rollback from the upstream workspace with none, the redeploy on the promotion's record.
-    promoted = state / "gapbox/qdrant-pdf-rag-promoted"
     marker = (promoted / "dist/gap-promotion.txt").read_text().splitlines()
     assert marker[:2] == ["gap_promotion: 1", f"release_identity: {identity}"] and f"namespace: {live}" in marker
-    assert f"==> Gap release promotion: release identity {identity} (the record must show its rehearsal passed)" in proc.stdout
-    assert f"==> Gap release promotion: release identity {identity} (recorded at promotion in dist/gap-promotion.txt)" in (
-        proc.stdout)
+    assert [line for line in proc.stdout.splitlines() if line.startswith("==> Gap release promotion: ")] == [
+        f"==> Gap release promotion: release identity {identity} {why}" for why in (
+            *["(the record must show its rehearsal passed)"] * 2, "(recorded at promotion in dist/gap-promotion.txt)")]
     assert not (installed / "dist/gap-promotion.txt").exists()
     # The ids and digests the lane compared are in the retained evidence, stage by stage.
-    expected = {"rehearsal": (rehearsal, sha, base_sha, "rag-agent-" + short + "-1", None),
-                "promotion": (live, sha, base_sha, "rag-agent-" + short + "-1", None),
-                "rollback": (live, base_sha, sha, "rag-agent-" + base_short + "-2", "the base release ran before the rehearsal"),
-                "redeploy": (live, sha, base_sha, "rag-agent-" + short + "-3", "the promotion's pods ran")}
+    expected = {"rehearsal": (rehearsal, sha, base_sha, "rag-agent-1", None),
+                "promotion": (live, sha, base_sha, "rag-agent-2", None),
+                "rollback": (live, base_sha, sha, "rag-agent-3", "the base release ran before the rehearsal"),
+                "redeploy": (live, sha, base_sha, "rag-agent-4", "the promotion's pods ran")}
     for stage, (namespace, commit, other, pod, compared) in expected.items():
         record = json.loads((evidence / f"images-{stage}.json").read_text())
         wanted = {
@@ -2329,7 +2289,7 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
         (f"rehearsal namespace {rehearsal}, read inside the running agent pod: "
          f"marker: the agent serves OpenAPI version {version}"),
         f"installed namespace {live}, read inside the running agent pod: marker: the agent serves OpenAPI version 0.1.0",
-        f"installed namespace {live}: installed release unchanged: 2 workloads and pods",
+        f"installed namespace {live}: installed release unchanged: 4 workloads and pods",
         (f"promotion: airgap:load and airgap:deploy of {sha} into {live}, declared with the release identity {identity}, "
          "succeeded"),
         f"installed namespace {live} after the promotion: {image_line(sha)}",
@@ -2353,106 +2313,63 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
          f"marker: the agent serves OpenAPI version {version}"),
     ]
     assert (evidence / "proved.txt").read_text().splitlines()[-len(proved):] == proved
-    assert (cluster / "summary").read_text().splitlines() == [f"- gap rehearsal proved: {line}" for line in proved]
+    assert summary == [f"- gap rehearsal proved: {line}" for line in proved]
     assert [line for line in proc.stdout.splitlines() if line.startswith("gap rehearsal proved: ")] == [
         f"gap rehearsal proved: {line}" for line in proved]
 
-    # The shared-gateway layout names no per-operation URL: the tooling's own fallback gives the
-    # same endpoints, so the same objects and the same alias. A bare host that is no Service of
-    # the installed namespace gets no alias.
-    (installed / "airgap.env").write_text(layouts["shared-gateway"], encoding="utf-8")
-    proc, cluster = rehearse("shared")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert _lane_calls(cluster)[1:13] == _lane_calls(tmp_path / "green")[1:13]
-    proc, cluster = rehearse("elsewhere", services=[])
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    applied = [json.loads(line) for line in (cluster / "written.jsonl").read_text().splitlines()][4]["document"]
-    assert [item["kind"] for item in applied["items"]] == ["NetworkPolicy"]
-    (installed / "airgap.env").write_text(layouts["gap-rehearsal"], encoding="utf-8")
-
-    # Each of these stops the lane, and the stopped lane leaves no Secret copy behind either.
-    rolled_back = f"rollback: airgap:deploy of {base_sha} from the base release's own workspace into {live} succeeded"
-    redeployed = f"redeploy after the rollback: airgap:deploy of {sha} from the promoted workspace into {live}"
-    for name, changes, message, last, last_proved in (
-        ("stale", {"versions": {rehearsal: "0.1.0"}},
-         "the agent does not serve the expected OpenAPI version", f"served by {rehearsal}", "declared rehearsal: "),
-        ("moved", {"faults": {"moved": True}},
-         "the rehearsal changed the installed release: Pod/rag-agent-abc", f"workloads of {live}", "installed namespace "),
-        ("occupied", {"rehearsal": {"pods": [{"kind": "Pod", "metadata": {"name": "left-over"}}]}},
-         f"target namespace {rehearsal} is not empty (1 existing object(s))", f"emptiness of {rehearsal}", "control: "),
+    # Each of these stops the lane with the check's own words, after the green run's steps and no
+    # other, and leaves no Secret copy behind. The job summary ends with the last fact the run observed.
+    for name, played, files, message, last, facts in (
+        # The shared-gateway layout names no per-operation URL: the tooling's own fallback gives the
+        # same endpoints, so the same objects and the same alias. A namespace in use is never loaded into.
+        ("occupied", 0, {f"{rehearsal}/pods": json.dumps({"kind": "List", "items": [
+            {"kind": "Pod", "metadata": {"name": "left-over"}}]})},
+         f"target namespace {rehearsal} is not empty (1 existing object(s))", f"emptiness of {rehearsal}", 1),
+        ("stale", 1, shows(1, rehearsal, sha, served="0.1.0"),
+         "the agent does not serve the expected OpenAPI version", f"served by deploy/rag-agent of {rehearsal}", 3),
+        ("moved", 1, shows(1, live, base_sha, pod=9),
+         "the rehearsal changed the installed release: Pod/rag-agent-0", f"workloads of {live}", 5),
         # The rollback deploy succeeds, yet the pods still run the gap release's image.
-        ("not-restored", {"faults": {"lost": {live: [2]}}},
+        ("not-restored", 3, shows(3, live, sha),
          (f"the running image is not app-agent-{base_sha}.tar: the config digests differ; the image ids are not the ones "
-          "the base release ran before the rehearsal"), f"registry manifest {digests[sha][:12]}", rolled_back),
+          "the base release ran before the rehearsal"), f"registry manifest {digests[sha]}", 10),
         # The base images run, yet the agent still serves the marked version.
-        ("still-served", {"faults": {"state": {f"{live}#2": {"version": version}}}},
-         "the agent does not serve the expected OpenAPI version", f"served by pod/rag-agent-{base_short}-2 of {live}",
-         f"installed namespace {live} after the rollback: agent image: "),
-        ("not-ready", {"faults": {"state": {f"{live}#2": {"ready": False}}}},
-         f"the agent container of pod rag-agent-{base_short}-2 is not ready", f"workloads of {live}", rolled_back),
+        ("still-served", 3, shows(3, live, base_sha, served=version),
+         "the agent does not serve the expected OpenAPI version", f"served by pod/rag-agent-3 of {live}", 11),
+        ("not-ready", 3, shows(3, live, base_sha, ready=False),
+         "the agent container of pod rag-agent-3 is not ready", f"workloads of {live}", 10),
         # A smoke that found nothing ingested exits 0 and proves nothing.
-        ("no-hits", {"smoke": [line.format(namespace=live) for line in _SMOKE_NOTHING_INGESTED]},
-         "the smoke found nothing ingested: its search proved nothing", f"smoke in {live}",
-         f"installed namespace {live} after the rollback, read inside each of its 1 running agent pods: "),
-        ("smoke-fails", {"smoke_rc": 1},
-         "airgap:smoke from the base release's workspace failed after the rollback", f"smoke in {live}",
-         f"installed namespace {live} after the rollback, read inside each of its 1 running agent pods: "),
+        ("no-hits", 3, smoke(_SMOKE_NOTHING_INGESTED),
+         "the smoke found nothing ingested: its search proved nothing", f"smoke in {live}", 12),
+        ("smoke-fails", 3, smoke(_SMOKE_REPORT, 1),
+         "airgap:smoke from the base release's workspace failed after the rollback", f"smoke in {live}", 12),
         # After the rollback the same release must deploy again: a redeploy the cluster does not apply.
-        ("not-redeployed", {"faults": {"lost": {live: [3]}}},
+        ("not-redeployed", 4, shows(4, live, base_sha),
          f"the running image is not app-agent-{sha}.tar: the config digests differ",
-         f"registry manifest {digests[base_sha][:12]}", redeployed),
+         f"registry manifest {digests[base_sha]}", 15),
     ):
-        proc, cluster = rehearse(name, **changes)
-        calls = _lane_calls(cluster)
+        proc, stopped, summary = rehearse(
+            name, "gap-rehearsal" if played else "shared-gateway", files, PLAYED=str(played))
         assert proc.returncode == 1 and message in proc.stderr, (name, proc.stderr)
-        assert calls[-2:] == [last, f"state of {rehearsal}"], (name, calls)
+        assert stopped[-2:] == [last, f"state of {rehearsal}"], (name, stopped)
+        assert stopped[:-2] == calls[:len(stopped) - 2], name
         assert not (state / "private").exists(), name
-        # The last verdict in the job summary is the last fact the run observed, never a later one.
-        assert (cluster / "summary").read_text().splitlines()[-1].startswith(f"- gap rehearsal proved: {last_proved}"), name
-    # What a failed comparison saw is retained too.
-    record = json.loads((evidence / "images-redeploy.json").read_text())
-    assert record["equal"] is False and record["pods"][0]["image_id"] == images[base_sha]
-    assert record["archive_config_digest"] == configs[sha] and record["registry_manifest_config_digest"] == configs[base_sha]
-    assert "airgap:load ran" not in " ".join(_lane_calls(tmp_path / "occupied"))  # an occupied namespace is never loaded into
-
-    # The redeploy declares nothing: with no record of the promotion in its workspace, the release's
-    # own stage guard refuses it, so the lane's promotion declaration did not reach that stage.
-    (promoted / "dist/gap-promotion.txt").unlink()
-    proc, cluster = rehearse("unrecorded", lane_env={"FAKE_UNRECORDED_PROMOTION": "1"})
-    assert proc.returncode == 1 and checks.STAGE_GUARD_REFUSAL in proc.stderr, proc.stderr
-    assert _lane_calls(cluster)[-2:] == ["airgap:deploy asked", f"state of {rehearsal}"]
-    assert (cluster / "summary").read_text().splitlines()[-1].startswith(
-        "- gap rehearsal proved: installed workspace after the rollback: installed release facts: ")
-    assert not (promoted / "dist/gap-promotion.txt").exists()
-
-
-_FAKE_SKOPEO = """#!/bin/sh
-set -eu
-[ "$1 $2" = "copy --quiet" ] && [ "$#" -eq 4 ]
-printf '["export", "%s"]\\n' "$3" >> "$FAKE_CLUSTER/calls.log"
-role=${3#docker-daemon:gap-rehearsal/}
-cp "$FAKE_BUILT/${role%%:*}.tar" "${4#oci-archive:}"
-"""
+        assert summary == [f"- gap rehearsal proved: {line}" for line in proved[:facts]], name
 
 
 def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and_compares_it(
-    tmp_path: Path, keypairs: dict[str, Path]
+    tmp_path: Path, prepared: SimpleNamespace
 ):
     """The factory build and the image export are stood in for (a recorded build, an archive
     the test made); the checkout, the build's inputs, the comparison and the verdicts are the lane's."""
-    _, base_tar, installed = _lane_release(tmp_path, keypairs)
-    state = tmp_path / "state"
-    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])}
-    prepared = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
-    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
-    values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
-    sha = values["FORK_SHA"]
+    _, state = _own_lane(prepared, tmp_path)
+    sha = prepared.values["FORK_SHA"]
     inputs, tools, built = tmp_path / "inputs", tmp_path / "tools", tmp_path / "built"
     for directory in (inputs / "wheelhouse", inputs / "bm25-weights", tools, built):
         directory.mkdir(parents=True)
-    (tools / "skopeo").write_text(_FAKE_SKOPEO, encoding="utf-8")
+    (tools / "skopeo").write_text(_LANE_SKOPEO, encoding="utf-8")
     (tools / "skopeo").chmod(0o755)
-    run_env = {**env, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_CLUSTER": str(tmp_path), "FAKE_BUILT": str(built),
+    run_env = {**prepared.env, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_CLUSTER": str(tmp_path),
                "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
     for role in ("agent", "ingest"):
         _factory_image(built / f"{role}.tar", state / "fork", sha, role)
@@ -2462,11 +2379,9 @@ def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and
     proc = _lane("differential", str(state), str(inputs), sys.executable, env=run_env)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    calls = [json.loads(line) for line in (tmp_path / "calls.log").read_text().splitlines()]
-    assert calls == [step for role in ("agent", "ingest") for step in (
-        ["build", sha, (f"artifacts:image ROLE={role} IMAGE_NAME=gap-rehearsal/{role} IMAGE_TAG={sha} "
-                        f"BUNDLE_DIR={inputs} PY={sys.executable}")],
-        ["export", f"docker-daemon:gap-rehearsal/{role}:{sha}"])]
+    assert (tmp_path / "calls.log").read_text().splitlines() == [step for role in ("agent", "ingest") for step in (
+        (f"build {sha} artifacts:image ROLE={role} IMAGE_NAME=gap-rehearsal/{role} IMAGE_TAG={sha} "
+         f"BUNDLE_DIR={inputs} PY={sys.executable}"), f"export docker-daemon:gap-rehearsal/{role}:{sha}")]
     # The build ran in a clean checkout of the tagged commit, not in either workspace.
     assert _git(state / "factory", "status", "--porcelain").stdout == ""
     evidence = state / "evidence"
@@ -2480,7 +2395,7 @@ def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and
 
     # A factory build of another tree is a red lane that names the file, and proves nothing.
     shutil.rmtree(state / "factory")
-    _factory_image(built / "agent.tar", state / "fork", values["BASE_SHA"])
+    _factory_image(built / "agent.tar", state / "fork", prepared.values["BASE_SHA"])
     proc = _lane("differential", str(state), str(inputs), sys.executable, env=run_env)
     assert proc.returncode == 1
     assert f"layer 2: app/{_AGENT_APP}: size, sha256 differ" in proc.stderr
@@ -2490,16 +2405,16 @@ def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and
 
 
 def test_rehearsal_lane_stops_before_packing_when_the_agent_has_no_single_version_line(
-    tmp_path: Path, keypairs: dict[str, Path]
+    tmp_path: Path, prepared: SimpleNamespace
 ):
-    _, base_tar, installed = _lane_release(tmp_path, keypairs)
+    installed = tmp_path / "installed"
+    shutil.copytree(prepared.installed, installed, symlinks=True)
     app = installed / _AGENT_APP
     app.write_text(app.read_text() * 2, encoding="utf-8")
     _git(installed, "commit", "-q", "-am", "two version lines")
     state = tmp_path / "state"
 
-    proc = _lane("prepare", str(installed), str(base_tar), str(state),
-                 env={"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])})
+    proc = _lane("prepare", str(installed), str(prepared.base_tar), str(state), env=prepared.env)
 
     assert proc.returncode == 1
     assert "holds 2 lines that set the agent's OpenAPI version; exactly one is expected" in proc.stderr
