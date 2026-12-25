@@ -3372,8 +3372,8 @@ a Team gateway on and `GATEWAY_CA_CONFIGMAP` set, put the CA into that bundle in
 ### Sign-in
 
 **What the identity team registers.** One confidential OIDC client (AD FS, or Keycloak in front of it); the team
-gives you what the keys above ask for. Every claim must be in the **ID token**: Open WebUI asks userinfo only
-when the e-mail or the name is missing there, and then userinfo wins.
+gives you what the keys above ask for. There is no local login. Every claim must be in the **ID token**: Open
+WebUI asks userinfo only when the e-mail or the name is missing there, and then userinfo wins.
 
 | What | Value or key (default) | Note |
 |---|---|---|
@@ -3492,8 +3492,8 @@ and 6.
 | `mainframe_rag_docs.standard` | Rosetta – Medium | For most questions. | Rosetta |
 | `mainframe_rag_docs.thorough` | Rosetta – High | For hard questions. Takes longer. | Rosetta – thorough |
 
-1. Sign in as an admin. Click your picture at the bottom left, then **Settings**; under **Admin** and **AI**
-   click **Models** (address `/admin/settings/models`).
+1. Sign in as an admin (the labels are those of the English pages). Click your picture at the bottom left, then
+   **Settings**; under **Admin** and **AI** click **Models** (address `/admin/settings/models`).
 2. Click the pencil (**Edit**) in the row of the first model. Its id stands in grey under the name.
 3. Click the name and type the one from the table.
 4. Click the line **Description**. When it says *Custom* at the right, type the text in the field below it.
@@ -3581,8 +3581,9 @@ quotes: `DEPARTMENT_KEY_GROUPS='CORP\storage-team=storage,CORP\network=network'`
 two groups gets the first). A replaced key is used within minutes, without a restart. A new department also
 needs its pair and a deploy. A renamed group matches nobody until its pair follows.
 
-**A user's own key.** In a chat: Controls, Valves, Functions, Rosetta, field *Model Key*, save. An empty field
-brings the department's key back. A key that LiteLLM refuses is reported to the user, not replaced by another.
+**A user's own key.** In a chat: Controls, Valves, Functions, Rosetta, field *Model Key*, save. This needs Open
+WebUI's permissions for chat controls and chat valves, on by default. An empty field brings the department's key
+back. A key that LiteLLM refuses is reported to the user, not replaced by another.
 
 **The agent's certificate.** After the platform has renewed it, run `oc rollout restart deployment/rag-agent`
 before the old one expires; past that, every question ends with the "could not be reached" text.
@@ -3657,12 +3658,12 @@ check").
 
 <a id="script-places"></a>
 **Own guidance and scripts for a new script.** `ANSWER_SCRIPT_PLACES_ENABLED=true`, with
-`ANSWER_CODING_MODE_ENABLED` on. "Write a JCL job that ..." gets up to two sections of your guidance, one
-[approved script](install_and_ops.md#approved-scripts) and one manual example in place of its last excerpts
-([contract](agent.md#script-places)); the response counts them (`script_guidance`, `script_shelf`,
-`script_example`). The model keeps the script's structure: put in only what a reviewer accepts. Users must begin
-with "Write a ..." and name one language. `approved script not placed (<reason>)` in the log: correct that
-document and ingest again.
+`ANSWER_CODING_MODE_ENABLED` on. "Write a JCL job that ..." gets up to two sections of your guidance
+(`house/guidance/<date>/`), a whole [approved script](install_and_ops.md#approved-scripts) close to the request
+and a manual example in place of its last excerpts ([contract](agent.md#script-places)); the response counts
+them (`script_guidance`, `script_shelf`, `script_example`). The model keeps the script's structure: put in only
+what a reviewer accepts. Users begin with "Write a ..." and name one language.
+`approved script not placed (<reason>)` in the log: correct that document and ingest again.
 
 <a id="script-check"></a>
 **The form check of scripts.** `ANSWER_SCRIPT_CHECK_ENABLED=true`, with `ANSWER_CODING_MODE_ENABLED` on. JCL,
@@ -4055,8 +4056,12 @@ source of names.
 
 *What users see.* They may write the kind of library alone. A full name is read as written, but the library that
 a manual names (`SYS1.<KIND>`, or your `manual_names`) is replaced by yours, and the answer says so. The system
-is the one named, else the last one named in the chat, else your `default_system`; the line under the reads
-states it. For questions that must try three libraries set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 3 or more.
+is the one named, else the last one named in the chat, else your `default_system`, else the answer asks; the
+line under the reads states it.
+
+*Trying several libraries.* Set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 3 or more. A library that was read before does
+not count against the limit on [refused names](#zos-no-lists) until three members in a row were not given from
+it.
 
 *Daily facts.* With `facts` in the file the model reads the members in which a job of yours stores the replies
 to `D IPLINFO`, `D SYMBOLS` and the like, and the answer says how old the reply is. Rosetta issues no command.
@@ -4212,9 +4217,9 @@ start; it empties the volume first. Then run A's `airgap:deploy` from A's worksp
 **Allow-list proxy.** Open WebUI hides some features only in its pages; their addresses, uploads for example,
 still work. So the nginx container `proxy` is the only way into the pod. It admits the paths of
 `charts/rosetta/files/openwebui/proxy.nginx.conf` and answers every other one with `403 denied`; it keeps no
-access log. Files, knowledge, audio, video, comments, notifications, the sharing of folders and every change of
-prompts are refused. Chat folders work. When a page fails on a refused path, decide first whether that feature
-is wanted.
+access log. Files, knowledge, audio, video, comments, notifications, sharing folders and changing prompts are
+refused. Chat folders work, but a folder's own system prompt has no effect. When a page fails on a refused path,
+decide first whether that feature is wanted.
 
 **Site acceptance,** with `$C` the session cookie of a signed-in user and `$H` the Route host. Every request
 must return `403` (`400` for the null byte) and store nothing:
