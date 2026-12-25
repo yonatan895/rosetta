@@ -35,6 +35,24 @@ def _connect_again_at_once() -> None:
 _connect_again_at_once()
 
 
+def _ask_no_name_server_for_a_host_of_the_tests() -> None:
+    """Each start of the agent looks for its model server, whose name in the tests is a reserved one that no
+    host has. A name server took 10 ms and more to say so."""
+    import socket
+
+    real, reserved = socket.getaddrinfo, (".internal", ".invalid", ".example", ".test")
+
+    def getaddrinfo(host, *args, **kwargs):
+        if (host.decode() if isinstance(host, bytes) else str(host)).endswith(reserved):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return real(host, *args, **kwargs)
+
+    socket.getaddrinfo = getaddrinfo
+
+
+_ask_no_name_server_for_a_host_of_the_tests()
+
+
 def _know_each_settings_field_once() -> None:
     """For every Settings built, pydantic-settings works out the variable names and the kind of all
     its fields again, 3 ms and more. They follow from the class, so here once is enough."""
@@ -69,14 +87,16 @@ def _read_the_cpu_quota_once() -> None:
 _read_the_cpu_quota_once()
 
 
-def _stop_a_server_at_once() -> None:
-    """A socketserver looks every 0.5 s whether it shall stop, and `shutdown` waits for that look."""
+def _let_a_server_answer_and_stop_at_once() -> None:
+    """A socketserver holds the second small write of an answer back until the client has confirmed the
+    first (up to 40 ms), and looks every 0.5 s whether it shall stop, which `shutdown` waits for."""
     import socketserver
 
+    socketserver.StreamRequestHandler.disable_nagle_algorithm = True
     socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
 
 
-_stop_a_server_at_once()
+_let_a_server_answer_and_stop_at_once()
 
 
 class _HermeticAsyncQdrant:

@@ -344,12 +344,14 @@ class SlowOpenAIUpstream(_LoopServer):
         "- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
     )
 
-    def __init__(self, stream: str = "answer", post: str = "answer", step_s: float = 0.02):
+    def __init__(self, stream: str = "answer", post: str = "answer", step_s: float = 0.02,
+                 on_stall=lambda: None):
         import threading
 
         super().__init__()
         self.scripts = {True: stream, False: post}
         self.step_s = step_s
+        self.on_stall = on_stall
         self.requests: list[dict] = []
         self.disconnects = 0
         self.finished = 0
@@ -403,10 +405,10 @@ class SlowOpenAIUpstream(_LoopServer):
             if is_stream:
                 await send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                            "Connection: close\r\n\r\n")
-            if script == "stall":
-                alive = await pause(3600)
-            elif script == "token_then_stall":
-                await send(sse({"content": "Partial "}))
+            if script in ("stall", "token_then_stall"):
+                if script == "token_then_stall":
+                    await send(sse({"content": "Partial "}))
+                self.on_stall()
                 alive = await pause(3600)
             elif script == "trickle":
                 alive = True
