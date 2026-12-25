@@ -59,7 +59,7 @@ connectors:
     # connection: zosmf               # reads and jobs over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}
 
-# A language for programs that only you have (docs/deploy.md#zos-programs). This one is invented: an interpreter that reads a program from SYSIN.
+# A language for programs that only you have (docs/deploy.md#site-languages). This one is invented: an interpreter that reads a program from SYSIN.
 # src/rosetta/coding_loop/languages/cobol.yaml explains each field and has a compiler and a binder. Of a language of ours, such as cobol, write
 # only the fields that are to differ. Then name it in `programs.languages`.
 # languages:

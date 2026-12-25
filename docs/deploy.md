@@ -2730,8 +2730,8 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   The binder looks in `CEE.SCEELKEX` and `CEE.SCEELKED`. If yours have other names, give `cobol` `steps` with them, as follows.
 - <a id="site-languages"></a>**A language of your own** (proposed 2026-12-26) stands in the systems file under `languages`, as
   `docs/systems.example.yaml` shows. [COBOL's file](../src/rosetta/coding_loop/languages/cobol.yaml) explains each field; of one of ours write only what is to
-  differ. `airgap:validate` names the line of a mistake. Nobody gets a program in it before the self-test has passed with exactly this text. At
-  most seven steps make a program ready, because a `COND` holds eight tests, and none may call a procedure: write out its steps.
+  differ. `airgap:validate` names the line of a mistake. Nobody gets a program in it before the self-test has passed with exactly this text,
+  and again after a release that changes ours. At most seven steps make a program ready, and none may call a procedure: write out its steps.
 - **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy) too, because OpenShift matches a rule against the Service's pods. The self-test shows a
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the

@@ -1,4 +1,4 @@
-"""What a file must say that describes a language of programs (ADR-0028, docs/deploy.md#zos-programs): the one set of rules for the deploy,
+"""What a file must say that describes a language of programs (ADR-0028, docs/deploy.md#site-languages): the one set of rules for the deploy,
 which reads the file, and for the service, which works with it. `coding_loop/languages/cobol.yaml` explains each field.
 
 Standard library only, nothing of the package and Python 3.9: the deploy loads this file on the operator's host. A site's file is trusted as

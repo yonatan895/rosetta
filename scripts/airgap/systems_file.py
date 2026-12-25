@@ -141,7 +141,7 @@ def _groups(node: models_file.Node, where: str) -> list[str]:
 
 
 def _languages(node: models_file.Node) -> dict[str, dict[str, Any]]:
-    """The languages of programs that the site describes itself (docs/deploy.md#zos-programs), judged by the rules of the service, also where no
+    """The languages of programs that the site describes itself (docs/deploy.md#site-languages), judged by the rules of the service, also where no
     connector names them. Of one of ours only what differs is written."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, "languages must map names to descriptions")

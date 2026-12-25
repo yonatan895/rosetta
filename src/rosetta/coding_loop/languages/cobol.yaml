@@ -1,7 +1,7 @@
 # COBOL: a program that is compiled, bound and started from a library of its own job.
 #
 # This file also explains how a language is described. A site describes one of its own in the file of its z/OS systems, under
-# `languages: NAME:` (docs/deploy.md#zos-programs). Under the name of one of ours it writes only the fields that are to differ. Quote a
+# `languages: NAME:` (docs/deploy.md#site-languages). Under the name of one of ours it writes only the fields that are to differ. Quote a
 # text that begins with a sign.
 #
 # The compiler's release is not asked for: the options, data sets and messages used here are the same in releases 4 and 6 of Enterprise COBOL.
