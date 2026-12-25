@@ -78,8 +78,8 @@ from rosetta.ports import (
     Tokenizer,
     TokenUsage,
 )
-from rosetta.regexes import find_message_ids, find_system_codes
-from rosetta.retrieve.filters import parse_query, without_step_names
+from rosetta.regexes import find_system_codes
+from rosetta.retrieve.filters import names_a_message, parse_query, without_step_names
 from rosetta.retrieve.hebrew import (
     COMPARE_WORDS,
     DIFFERENCE_WORDS,
@@ -531,11 +531,10 @@ def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ())
     hebrew = bool(hebrew_prefixes) and has_hebrew(query)
 
     # A message-ID query stays simple unless a complex root is present.
-    msg_ids = find_message_ids(query)
     has_complex_root = any(r in q_lower for r in COMPLEX_ROOTS) or (
         hebrew and _hebrew_complex_root(query, hebrew_prefixes)
     )
-    if msg_ids and not has_complex_root:
+    if names_a_message(query) and not has_complex_root:
         return "simple"
 
     if has_complex_root:
@@ -706,7 +705,7 @@ def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool
     if not marker and all(pattern.search(text) is None
                           for pattern in (_CODING_MARKER_RE, _CODING_OBJECT_RE, _FENCE_RE_MARKER)):
         return False
-    return produce or not find_message_ids(query)
+    return produce or not names_a_message(query)
 
 
 def coding_mode_applies(message: str, settings: Settings) -> bool:
@@ -871,7 +870,7 @@ def is_spl_request(query: str) -> bool:
         return False
     if _SPL_MARKER_RE.search(text) is None:
         return False
-    return produce or not find_message_ids(query)
+    return produce or not names_a_message(query)
 
 
 def spl_mode_applies(message: str, settings: Settings) -> bool:

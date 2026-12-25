@@ -2053,8 +2053,9 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
     assert "ZQXPRM07" in parsed.members and parsed.system_codes == ["0C4"]
     assert "C1D2" not in query and "synthetic" not in query  # no dump body
     # A step's name that only the paste shows as one is no completion code of the derived query.
-    asked = f"Why does S020 run before the other steps of the job?\n//S020 EXEC PGM=SORT\n{message}"
-    assert parse_query(derive_retrieval_query(asked, settings)).system_codes == ["0C4"]
+    asked = f"Why does S020 run before the other steps of the job?\n//S020 EXEC PGM=SORT\n//A DD DSN=SYS1.HASP100.LOAD\n{message}"
+    parsed = parse_query(derive_retrieval_query(asked, settings))
+    assert (parsed.system_codes, parsed.message_ids) == (["0C4"], ["ZQX104E", "ZQX377I"])
     # Hex words are message-id shaped by accident: a dump line adds no ids.
     hexdump = "\n".join(f"FFFF{i:03d}A EEEE{i:03d}B 0000{i:04X}" for i in range(400))
     assert derive_retrieval_query(f"{_PASTE_HEAD}\n{hexdump}", settings) == _PASTE_HEAD
@@ -4250,7 +4251,7 @@ def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_line
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
         # Arabic-Indic digits and a ligature that upper-casing folds: never an identifier.
         "ZQX\u0661\u0662\u0663I and zq\ufb01123e",
-        "see GC99-1234-01 and U4038",
+        "see GC99-1234-01 and U4038 in SYS1.HASP100.LOAD",
     ]
     message = "\n".join(lines)
     assert pasted_identifiers(message) == [

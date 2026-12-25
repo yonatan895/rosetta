@@ -237,13 +237,13 @@ model.
      time stamp, a job or message id) also counts its caseless letters
      against the capitals, and the Hebrew maqaf as a hyphen, so a Hebrew
      question naming RACF or a message id passes. Each
-     line has its whitespace collapsed, and says `step` for a [step's name](#step-names) that only the paste shows as one, so that
-     the derived query names no code. When they exceed the room, whole lines are
+     line has its whitespace collapsed. When they exceed the room, whole lines are
      chosen by priority and then position: lines that contain `?`, then the
      first and the last prose line, then the rest from the top until one
      does not fit. Pasted log lines that read as prose therefore cannot push
      the user's question out. The chosen lines keep their original order; a
      first choice longer than the room is cut at a word.
+     A [step's name](#step-names) that only the paste shows as one becomes `step`.
   2. *Identifiers* the prose does not already carry, taken from the rest of
      the message with the shared patterns: message ids, then system codes
      (written back as `abend 0C4`, `U4038`, `wait state 064` so `parse_query`
@@ -1446,15 +1446,7 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   words of slack. `reason code` is deliberately **not** a phrase here: reason
   codes are a different family, and admitting it routed DYNALLOC's into the
   system-codes filter. On the question side (`filters.find_query_system_codes`, used by
-  `parse_query` and by the derived query of a long message)
-  <a id="step-names"></a>**the name of a job step** is no code (`filters.without_step_names`): steps are often numbered
-  `S010`, `S020`, which has the form of code `010`, and a pasted job was searched only among the passages with such an example.
-  A name is a step's where JCL has one (`//S010 EXEC`,
-  `//S010.SYSUT1 DD`, `COND=(4,LT,S010)`, `RESTART=S010`, `PARM.S010=`, `S010.RC`) or a message of the system has one
-  (`IEF450I job S010 - ABEND=S0C4`, `IEC141I 013-18,module,job,S010,ddname`) and, when it is S and three digits, beside a word for a
-  step (`step S010`, `steps S010 and S020`, `צעד S010`). It is then no code anywhere in the message, except straight after an abend
-  phrase (`abend S013`). A part of a data set name (`PAY.S010.DATA`) is none in that place. Without any of these signs
-  ("S010 copies the file" alone) it still reads as a code, and "it fails in the last step S0C4" names one. Likewise an `X'hhh'` written as a reason or
+  `parse_query` and by the derived query of a long message) an `X'hhh'` written as a reason or
   return code's own value is left out before the pattern reads: `reason code X'008'`, `return code X'008'`,
   `RSN X'008'` or `RC X'008'`, with `is`, `=` or `:` between or nothing, and after `reason codes` or
   `return codes` the list that follows. One that `abend`,
@@ -1468,6 +1460,11 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   admitting letter-prefixed codes (`SB37`) otherwise lets `SC23-6862` through.
   Ingest records the canonical form per entry of a code section (`docs/ingest.md`) in `system_codes`; a bare entry
   takes the `W`-prefix only inside a wait-state section, so both sides agree.
+- <a id="step-names"></a>**Names that are no identifiers**, on the question side only (`rules_version` stays; proposed 2026-12-24).
+  The name of a job step, often `S010`, is no completion code anywhere in the message (`//S010 EXEC`, `COND=(4,LT,S010)`,
+  `IEF450I job S010 -`, `step S010`), except straight after an abend phrase (`abend S013`). With none of these signs it still
+  reads as code `010`. A data set name of three or more qualifiers holds no code, message id or member (`PAY.S010.DATA`,
+  `SYS1.HASP100.LOAD`); a shorter one can, and so can a job called `HASP100`.
 - **Front/back-matter titles** `SKIP_ALWAYS_RE`: notices, trademarks,
   reader comments, bibliography, copyright, index — the whole title, alone or
   after an appendix or chapter number ("Appendix A. Notices"). A longer title

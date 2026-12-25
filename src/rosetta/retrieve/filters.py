@@ -76,8 +76,8 @@ _STEP_NAMED_RE = re.compile(
     + r"(?:(?:\s*[,/–-]\s*|\s+)(?:(?:and|or|to|through|עד)\s+|ו-?)?" + _NUMBERED_STEP + r")*",
     re.IGNORECASE,
 )
-# A part of a data set name or of a reference to one: PAY.S010.DATA, *.S010.SYSUT2.
-_QUALIFIED_RE = re.compile(r"(?<![\w$#@.*])[A-Z0-9$#@*]+(?:\.[A-Z0-9$#@]+){2,}")
+# A data set name of three qualifiers or more, or a reference like one: PAY.S010.DATA, *.S010.SYSUT2.
+_QUALIFIED_RE = re.compile(r"(?<![\w$#@.*])[A-Z0-9$#@*]+(?:\.[A-Z0-9$#@]+){2,}", re.IGNORECASE | re.ASCII)
 _CODE_OR_NAME_RE = re.compile(
     r"(?<!\w)(?:abend\w*|(?:completion|system)\s+codes?)[\s:=(]*(?:(?:codes?|with|of)\s+)*" + _S_NAME
     + r"|" + WORD_START + r"(?P<name>" + _S_NAME + r")",
@@ -124,9 +124,19 @@ def names_a_number(text: str) -> bool:
     return _NUMBERED_NAME_RE.search(text) is not None
 
 
+def without_data_set_names(text: str) -> str:
+    """The text without its data set names: HASP100 is no message in SYS1.HASP100.LOAD, CUST01 no member in PAY.CUST01.DATA."""
+    return _QUALIFIED_RE.sub(" ", text)
+
+
+def names_a_message(text: str) -> bool:
+    """Whether the text names a message id as the shared pattern reads it, other than in a data set name."""
+    return bool(find_message_ids(without_data_set_names(text)))
+
+
 def member_text(text: str) -> str:
-    """The text members are read from: such names left out."""
-    return _NUMBERED_NAME_RE.sub(" ", text)
+    """The text members are read from: such names and data set names left out."""
+    return without_data_set_names(_NUMBERED_NAME_RE.sub(" ", text))
 
 
 class QueryIdentifiers(BaseModel):
@@ -254,7 +264,7 @@ class MessageNumber:
 def message_numbers(question: str) -> list[MessageNumber]:
     """The question's distinct message numbers in order, at most MAX_MESSAGE_NUMBERS."""
     numbers: dict[str, MessageNumber] = {}
-    for match in _MESSAGE_NUMBER_RE.finditer(question.upper()):
+    for match in _MESSAGE_NUMBER_RE.finditer(without_data_set_names(question).upper()):
         asked = match[0]
         if match[2]:
             forms = [asked, match[1]]
@@ -277,10 +287,10 @@ def parse_query(query: str) -> QueryIdentifiers:
     # Members fold to payload-canonical case via find_members_folded
     # (issue #133): the corpus scan proved payloads hold a single case
     # form, so both the exact and the folded form are emitted.
-    upper = query.upper()
+    named = without_data_set_names(query)
     return QueryIdentifiers(
-        doc_ids=sorted(_find_doc_filter_ids(query) | _find_doc_filter_ids(upper)),
-        message_ids=sorted(set(find_message_ids(query)) | set(find_message_ids(upper))),
+        doc_ids=sorted(_find_doc_filter_ids(query) | _find_doc_filter_ids(query.upper())),
+        message_ids=sorted(set(find_message_ids(named)) | set(find_message_ids(named.upper()))),
         members=find_members_folded(member_text(query)),
         system_codes=find_query_system_codes(query),
     )

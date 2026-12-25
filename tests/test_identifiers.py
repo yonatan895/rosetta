@@ -53,6 +53,7 @@ def test_query_kind_flips_only_for_real_identifiers() -> None:
     assert parse_query("abend 0C4").has_identifiers
     assert parse_query("wait state 064").has_identifiers
     assert parse_query("The value is 0C4 in hex").has_identifiers is False
+    assert parse_query("Which jobs read sys1.hasp100.load and write PAY.CUST01.DATA?").has_identifiers is False
 
 
 def test_golden_sweep_flips_are_real_codes() -> None:

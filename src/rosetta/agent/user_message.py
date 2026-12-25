@@ -24,6 +24,7 @@ from rosetta.retrieve.filters import (
     find_query_system_codes,
     member_text,
     parse_query,
+    without_data_set_names,
     without_step_names,
 )
 
@@ -141,7 +142,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
             continue
         found = (
             *(PastedIdentifier("message_id", v)
-              for v in _first_seen(line.translate(_ASCII_UPPER), MSG_RE)),
+              for v in _first_seen(without_data_set_names(line).translate(_ASCII_UPPER), MSG_RE)),
             *(PastedIdentifier("system_code", v) for v in find_query_system_codes(line)),
             *(PastedIdentifier("member", v) for v in _first_seen(member_text(line), MEMBER_RE)),
             *(PastedIdentifier("doc_number", v) for v in _first_seen(line, DOCNO_RE)),
@@ -167,14 +168,14 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     have = parse_query(prose)
     # Every member-shaped name, a record type's too: one the prose holds is not added again.
     known = {*have.message_ids, *have.system_codes, *find_members_folded(prose), *have.doc_ids}
-    upper = message.upper()
+    named = without_data_set_names(message)
     terms: list[str] = []
-    for message_id in _first_seen(upper, MSG_RE):
+    for message_id in _first_seen(named.upper(), MSG_RE):
         if message_id not in known:
             terms.append(message_id)
     terms.extend(_code_term(c) for c in find_query_system_codes(message) if c not in known)
     # Case-sensitive pattern: the folded one admits every `step01` token of a listing.
-    terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)
+    terms.extend(m for m in _first_seen(named, MEMBER_RE) if m not in known)
     terms.extend(d for d in _first_seen(message, DOCNO_RE) if d not in known)
     return list(dict.fromkeys(terms))[:MAX_DERIVED_IDENTIFIERS]
 
