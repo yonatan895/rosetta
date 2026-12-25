@@ -52,7 +52,7 @@ UNIT_PLUGIN_ARGS = ['-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard']
 UNIT_SHARD_ARGS = [*UNIT_PLUGIN_ARGS, '--unit-shard=$CI_NODE_INDEX', '--unit-shards=$CI_NODE_TOTAL',
                    '--unit-durations=tests/unit-durations.json']
 AUTOLOAD_OFF = 'export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1'
-# GitHub's first unit shard checks the suite ceiling from its collection record; GitLab's first test job collects.
+# Each GitHub unit shard checks the suite ceiling, with its own times; GitLab's first test job checks the record.
 CEILING_LINE = 'if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi'
 # One job of each pipeline runs the agents VM's process models: chosen on a merge request, always elsewhere.
 MODELS_LINE = ('if [ "$CI_NODE_INDEX" = 3 ]; then python scripts/agent_models.py run'
