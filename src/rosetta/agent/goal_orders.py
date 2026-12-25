@@ -51,10 +51,14 @@ NOT_ALONE: Final = (
     "This looks like an order about a task, but the message holds more than that, so nothing was done. Write the order alone, for "
     "example: `{example}`"
 )
+EITHER: Final = (
+    "Nothing was done: that question has two answers, and a yes does not say which. Write one of the two lines under it: the test is wrong, or "
+    "the programs are."
+)
 NO_ANSWER: Final = "The service that works on tasks gave no answer. This may have been done or not. Send it again: nothing is done twice."
 TASKS_ON: Final = "**The tasks on {system}**, of everybody, the newest first:"
 NONE_ON: Final = "No task on {system} is kept that you may see."
-_HEADS: Final = ("When (UTC)", "What", "State", "To see it, write", "What was asked for")
+_HEADS: Final = ("When (UTC)", "What", "What was asked for", "State", "To see it, write")
 _FORM: Final = program_orders.FORM
 
 
@@ -106,7 +110,9 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
     if len(said) == 1 and program_orders.YES.fullmatch(job_orders.plain(said[0])):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
         offered = [one for one in job_orders.offered(last) if one.startswith("agree ") and " on " not in one]
-        return program_orders.SAY_THE_CODE.format(line=offered[-1]) if offered else None
+        if offered:
+            return program_orders.SAY_THE_CODE.format(line=offered[-1])
+        return EITHER if re.search(rf"`agree {_CODE} without ", last, re.IGNORECASE) else None
     if (coded := next((line for line in said if (one := _read_line(line)) and one[1].get("code")), None)) is not None:
         return NOT_ALONE.format(example=coded.strip(_AROUND))
     return None

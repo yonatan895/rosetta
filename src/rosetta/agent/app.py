@@ -4642,13 +4642,12 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
     *before, newest = req.messages
     if newest.role != "user":
         return None
-    programs = systems.programs
-    if (listed := my_tasks.order(newest.content, permitted, programs, tag or "")) is not None:
-        return (*listed, goal_orders.Order("mine", tag or "", tuple(sorted(groups)))) if settings.goals_url else listed
-    order: job_orders.Call | goal_orders.Order | program_orders.Draft | str | None = None
-    allowed, refusal = permitted, program_orders.NOT_OPEN
-    if programs:
-        allowed = tuple(one for one in permitted if one in programs)
+    programs, allowed, refusal = systems.programs, permitted, job_orders.NOT_OPEN
+    order: _Ordered | None = my_tasks.order(newest.content, permitted, programs, tag or "")
+    if isinstance(order, tuple) and settings.goals_url and tag:  # who may order nowhere now still has the goals that they gave
+        return (*order, goal_orders.Order("mine", tag, tuple(sorted(groups))))
+    if order is None and programs:
+        allowed, refusal = tuple(one for one in permitted if one in programs), program_orders.NOT_OPEN
         if settings.goals_url:
             order = goal_orders.order(newest.content, before, allowed, tag or "", groups)
         if order is None:

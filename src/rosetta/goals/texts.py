@@ -122,7 +122,7 @@ GO_ON: Final = "Go on with this work.\n\n{state}\n\nWhat you wrote before the ne
 
 NOT_ON: Final = "No goal is taken from you for {system}. You may give goals for: {systems}. Nothing was done."
 NOT_TAKEN: Final = "Nothing was started: {fault}."
-TOO_MANY: Final = "Nothing was started: {n} tasks of yours have not ended: {tasks}. Stop or finish one first."
+TOO_MANY: Final = "Nothing was started: {n} tasks of yours have not ended. Finish or stop one first: {orders}."
 NO_PROPOSAL: Final = "No proposal {code} waits for you. Nothing was done."
 CHANGED: Final = "Nothing was agreed: the proposal {code} was changed since. This is the task as it is now:"
 NOT_NOW: Final = "Nothing was done: this task does not wait for a yes now."

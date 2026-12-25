@@ -4541,6 +4541,15 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-26 Buttons for jobs and programs, and "my tasks" (proposed 2026-12-26)
+
+- Where jobs on a test system are on, the orders that fit an answer stand under it as buttons. A press sends the order as if the user had
+  typed it.
+- "my tasks" lists a user's programs on all systems, and the newest jobs apart.
+- You do nothing: the deploy installs the docs Pipe as always.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-26 Rosetta can work on a goal until its programs are tested, off by default (proposed 2026-12-26)
 
 - With a `goals` block in the systems file a user writes "new task on SYST" and what they want to have. Rosetta reads, proposes programs and tests, and after the user's yes writes and runs them.

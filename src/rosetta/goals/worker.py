@@ -135,7 +135,8 @@ class Worker:
             if rows[0].body == json.loads(json.dumps(header)):
                 return self._page(task, order)
         if len(open_) >= self.limits.open_of_a_user:
-            return _said(texts.TOO_MANY.format(n=len(open_), tasks=", ".join(open_)))
+            orders = [f"result of task {task}" for task in open_]
+            return _said(texts.TOO_MANY.format(n=len(open_), orders=", ".join(f"`{one}`" for one in orders)), orders)
         used = {task for task, _ in self.log.all("task")}
         task = next(code for code in iter(lambda: secrets.token_hex(4), None) if code not in used)
         self.log.add(task, ("task", header), order.row)
@@ -322,7 +323,7 @@ def _named(text: str, names: Sequence[str]) -> tuple[list[str], str]:
     return found, re.sub(r"[\s,;.`'\"*]|\b(?:and|tests?)\b", "", rest)
 
 
-def _said(text: str) -> Page:
-    found = Page()
+def _said(text: str, orders: Sequence[str] = ()) -> Page:
+    found = Page(orders=list(orders))
     found.say(text)
     return found

@@ -64,6 +64,11 @@ def test_what_a_message_orders(message: str, found: object) -> None:
     assert goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) == found
 
 
+def test_a_bare_yes_to_a_question_with_two_answers_is_none() -> None:
+    before = [ChatMessage(role="assistant", content=f"- The test is wrong: `agree {CODE} without blank lines`")]
+    assert goal_orders.order("yes", before, ["SYSA"], "me", {"ops"}) == goal_orders.EITHER
+
+
 def test_who_may_order_nowhere_can_only_ask_about_a_task(tmp_path: Path) -> None:
     def said(message: str, owner: str = "me") -> object:
         return goal_orders.order(message, [], [], owner, {"ops"})
@@ -149,4 +154,5 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     text, orders = until("passed all agreed tests")
     assert "```awk\nNF {" in text and "```sh\necho REPORT KEYS" in text and orders == []
     assert f"`result of task {code}`" in say("tasks on SYSA")[0] and len(rig.stand.started()) == 8
+    assert say("my tasks", groups=("others",))[1] == [f"result of task {code}"]
     assert "stopped on request" in say(f"stop task {code}", groups=("others",))[0], "whatever groups its owner has now"
