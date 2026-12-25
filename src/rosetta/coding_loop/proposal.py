@@ -11,15 +11,24 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from rosetta.coding_loop.agreement import AgreedTest, Agreement, NotCompared, NotUsable
+from rosetta.coding_loop.agreement import (
+    HELD_BACK,
+    TESTS_BEGIN,
+    AgreedTest,
+    Agreement,
+    NotCompared,
+    NotUsable,
+)
 
 ORDER = "new program on"
 _TESTS = "tests:"
+_TESTS_RE = re.compile(TESTS_BEGIN, re.IGNORECASE)
 # Two usable tests, for a person and for a model that writes some.
 EXAMPLE = ("test three numbers", "input:", "|1", "|2", "|3", "output:", "|6",
            "test a word that is no number, held back", "argument: SUM", "input:", "|4", "|x", "output:", "|line 2 is no number",
            "return code: 8")
-_TEST_RE = re.compile(r"test +(?P<name>[^,:]+?)(?P<held> *, *held back)? *:?", re.IGNORECASE)
+_TEST_RE = re.compile(rf"test +(?P<name>[^,:()]+?)(?P<held>[ ,:(-]+{HELD_BACK}\)?)? *:?", re.IGNORECASE)
+_HELD_BACK_RE = re.compile(HELD_BACK, re.IGNORECASE)
 _LINES_RE = re.compile(r"(?P<what>input|output) *:(?P<none> *none)?", re.IGNORECASE)
 _ARGUMENT_RE = re.compile(r"argument *: *(?P<argument>.*)", re.IGNORECASE)
 _CODE_RE = re.compile(r"return code *: *(?P<code>[0-9]{1,4})", re.IGNORECASE)
@@ -62,7 +71,8 @@ def _parts(text: str) -> tuple[list[str], list[str] | None]:
     # What cannot be seen, such as a mark of the writing direction, cannot be agreed to.
     lines = ["".join(" " if char == "\xa0" else char for char in line if unicodedata.category(char) != "Cf").rstrip()
              for line in text.replace("\r\n", "\n").split("\n")]
-    at = next((at for at in reversed(range(len(lines))) if lines[at].strip().lower() == _TESTS), None)
+    # The first such line, so that nothing of a test that stands under one is ever a part of the request.
+    at = next((at for at, line in enumerate(lines) if _TESTS_RE.fullmatch(line)), None)
     return lines[:at], None if at is None else lines[at + 1:]
 
 
@@ -96,7 +106,9 @@ def _tests(lines: Sequence[str]) -> tuple[AgreedTest, ...]:
         if not text or _FENCE_RE.fullmatch(line):
             continue
         into = None
-        if found := _TEST_RE.fullmatch(text):
+        if _TESTS_RE.fullmatch(text):
+            raise refuse(number, "begins the tests a second time. Write all of them under the first line \"tests:\"")
+        if (found := _TEST_RE.fullmatch(text)) and not _HELD_BACK_RE.search(found["name"]):  # it is no name, however it is written
             tests.append(_Read(found["name"], not found["held"]))
             continue
         if not tests:

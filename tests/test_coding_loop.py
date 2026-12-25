@@ -17,7 +17,13 @@ import pytest
 
 from rosetta.coding_loop import loop as loops
 from rosetta.coding_loop import proposal
-from rosetta.coding_loop.agreement import AgreedTest, Agreement, NotCompared, NotUsable
+from rosetta.coding_loop.agreement import (
+    AgreedTest,
+    Agreement,
+    NotCompared,
+    NotUsable,
+    check_request,
+)
 from rosetta.coding_loop.evidence import OUTPUT_LINES_KEPT, Evidence, Ran, Unknown, compare
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import Loop
@@ -975,6 +981,7 @@ def test_a_part_that_is_not_compared_hides_itself_and_nothing_else():
 @pytest.mark.parametrize("tests, words", [
     ((SHOWN, replace(HELD, shown=True)), "at least one held back"),
     ((SHOWN, replace(HELD, name="A")), "same name"),
+    ((replace(SHOWN, name="A held back"), HELD), "test 1: its name must not say"),
     ((SHOWN, replace(HELD, return_code=3)), "return code must be one of"),
     ((replace(SHOWN, argument="A',TIME=1440"), HELD), "test 1: its argument"),
     ((replace(SHOWN, argument="&SYSUID"), HELD), "test 1: its argument"),
@@ -1007,26 +1014,30 @@ def written(tests, request="Add."):
 
 
 def test_what_is_shown_reads_back_as_the_same_request_and_tests():
-    """Generated from what makes a line hard to tell from the form's own ones."""
-    rng = random.Random(20261225)
+    """Generated from what makes a line hard to tell from the form's own ones. A request that seems to hold a test is none."""
+    rng, agreed = random.Random(20261225), 0
     lines = ["", " ", "|", "| x", "tests:", "test A", "input:", "output: none", "return code: 4", "```", "~~~ rexx", "  x  y", "x: y", "none"]
 
     def some(most):
         return tuple(rng.choice(lines).rstrip() for _ in range(rng.randint(0, most)))
-    for _ in range(400):
-        tests = tuple(AgreedTest(rng.choice(["A", "input", "a  b_c-1", "held back", "none", "7"]), some(4), some(4),
+    for _ in range(1000):
+        tests = tuple(AgreedTest(rng.choice(["A", "input", "a  b_c-1", "held", "none", "7"]), some(4), some(4),
                                  rng.choice([0, 4, 20]), rng.random() < 0.5, rng.choice(["", "x", "|", "a: b", "none", "held back"]),
                                  tuple(NotCompared(first, first + rng.randint(0, 9), rng.choice([None, 1, 12]))
                                        for first in rng.sample(range(1, 120), rng.randint(0, 2))))
                       for _ in range(rng.randint(1, 5)))
         said = [*some(3), "Do it.", *some(3), "end"]
         request = "\n".join(line for line in said if not line.startswith(("`", "~")))
-        assert proposal.read(written(tests, request)) == (request.strip("\n"), tests)
+        with contextlib.suppress(NotUsable):
+            check_request(request)
+            assert proposal.read(written(tests, request)) == (request.strip("\n"), tests)
+            agreed += 1
+    assert agreed > 300
 
 
 @pytest.mark.parametrize("text", [
     "Add.\n\n```\nTests: \nTEST a, Held Back:\nInput:\n  | 1 \n\n|\noutput: NONE\n```",
-    "```text\nAdd.\ntests:\ntest a, held back\noutput: none\nreturn code: 0\ninput:\n| 1\n|\n```",
+    "```text\nAdd.\n**The tests**\ntest a: hold it back\noutput: none\nreturn code: 0\ninput:\n| 1\n|\n```",
     "Add.\N{RIGHT-TO-LEFT MARK}\r\ntests:\r\ntest\xa0a,\N{LEFT-TO-RIGHT MARK} held back\r\ninput:\r\n| 1\r\n|\r\noutput: none\r\n"],
     ids=["another case and blanks", "all in a code block", "marks of the writing direction"])
 def test_what_a_person_writes_by_hand_is_read_too(text):
@@ -1047,8 +1058,13 @@ def test_tests_that_cannot_be_read_are_refused_with_their_line_and_without_its_c
     assert "SECRET" not in str(refused.value)
 
 
-def test_a_request_without_tests_is_no_fault():
-    assert proposal.read("Add the numbers.\n\nThe tests: later.") == ("Add the numbers.\n\nThe tests: later.", None)
+@pytest.mark.parametrize("request_text", [
+    "Test each number in IN.\nInput:\none number a line\nOutput: YES or NO\nReturn code: 8 for a word",
+    "Write this table, as the tests of last year have it:\n| 4 | warning |\n| 8 | error |",
+    "Change this:\n```\n/* Test: all of IN */\nsay 'Test:' x ,\n  || y\n```"], ids=["headings", "a table", "a program"])
+def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
+    check_request(request_text)
+    assert proposal.read(request_text) == (request_text, None)
 
 
 @pytest.mark.parametrize("text, runner", [

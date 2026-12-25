@@ -202,6 +202,39 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert not [word for word in ("numbers", "REXX", "SUM", "CONST", KEY, "s3cret") if word in logged]
 
 
+FORM = MINE.partition("tests:\n")[2]
+EXAMPLE = f"{REQUEST} For example, 40 and 2 give 42."
+
+
+@pytest.mark.parametrize("text, says", [
+    (f"{REQUEST}\n## The Tests\n{FORM.replace(', held back', ' (Held-Back)')}", None),
+    (f"{REQUEST}\n{FORM}", "line 2 of the request looks like the title of a test."),
+    (f"{REQUEST}\n\nMy tests\n{FORM.partition(chr(10))[2]}", "line 5 of the request begins with a |, as a line of a test does."),
+    (f"{REQUEST}\ntests:\n{FORM}\n\n**Tests:**\n{FORM}", "line 18 of the tests begins the tests a second time"),
+    (f"{REQUEST}\nTo hold back: 40 and 2 give 42.", 'line 2 of the request says "held back".'),
+    (f"{EXAMPLE}\ntests:\n{FORM}", "test 2 is held back, and the request gives its input and its result"),
+    (f"{REQUEST}\ntests:\n{FORM.replace(', held back', ' held back today')}", "line 9 of the tests cannot be read"),
+], ids=["another heading and mark", "no heading", "an unknown heading", "a second block", "the mark in the request",
+        "an example of the request", "the mark in the middle"])
+def test_a_test_that_is_held_back_reaches_no_model_however_it_is_written(chat, gateway, text, says):
+    said = chat.says(f"new program on SYSA\n{text}")
+    if says is None:
+        assert "test B, held back" in said
+        chat.says(program_orders._OFFERED.search(said)[1])
+        assert "B, held back: return code 0" in chat.until("passes the 2 agreed tests") and REQUEST in str(gateway.calls)
+    else:
+        assert says in said and "42" not in said
+        assert chat.says("status of my programs") == texts.NONE.format(system="SYSA")
+    assert "42" not in str(gateway.calls) + str(chat.asked)
+
+
+def test_a_model_that_holds_back_an_example_of_the_request_is_asked_for_another_test(chat):
+    chat.drafts = [DRAFT, DRAFT.replace("|40", "|50").replace("|42", "|52")]
+    shown = chat.says(f"new program on SYSA\n{EXAMPLE}")
+    assert "It cannot be used: test 2 is held back, and the request gives its input and its result" in chat.asked[1]
+    assert "\n|50\n|\n|2\noutput:\n|52\n" in shown and "The model that writes the program reads all of the request" in shown
+
+
 @pytest.mark.parametrize("tests, says", [
     ("test A\ninput:\n1", "line 3 of the tests cannot be read"),
     (MINE.partition("tests:\n")[2].replace(", held back", ""), "at least one test must be shown to the model and at least one held back"),

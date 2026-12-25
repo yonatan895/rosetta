@@ -31,7 +31,7 @@ Answer with all tests in one fenced code block, in this form:
 
 Rules:
 - Write 3 to 6 tests. The last one or two are marked "held back": whoever writes the program does not see them. Each of these has an
-  input of its own and a result that no other test has.
+  input of its own and a result that no other test has. None is an example that the request gives, because the request is seen.
 - Each line of an input or output has a | before it. For none at all write "input: none" or "output: none".
 - "argument:" and "return code:" stand there only where they are needed. Without them there is no argument, and the code is 0.
 - Take small inputs. Work out each output from its input, step by step, before you write it down. The program is corrected until it

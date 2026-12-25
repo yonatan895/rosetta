@@ -89,8 +89,9 @@ def told_proposal(agreement: Agreement) -> list[str]:
     system = agreement.system
     return [
         (f"If you agree, a model writes the program and corrects it from what is found: at most {agreement.rounds} versions, {agreement.jobs} "
-         f"jobs and {agreement.model_calls} answers of the model, within {agreement.minutes} minutes. The model does not see a test that is "
-         "held back. It learns only that the program failed there, and whether it ended abnormally."),
+         f"jobs and {agreement.model_calls} answers of the model, within {agreement.minutes} minutes. The model that writes the program reads "
+         "all of the request, as it stands above, and the tests that are not held back. Of a test that is held back it learns only that the "
+         "program failed there, and whether it ended abnormally."),
         f"Each run is a job on {system}. The program can do there whatever the user of these jobs may do, by mistake too.",
         f"To agree, write: `agree {agreement.code} on {system}`",
         "To change something, send the text above again with your changes. It gets another code.",

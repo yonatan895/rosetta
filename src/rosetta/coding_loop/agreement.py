@@ -26,6 +26,19 @@ CODE_CHARS = 12
 RETURN_CODES = (0, 4, 8, 12, 16, 20)
 _AGREED_LIMITS = ("rounds", "jobs", "model_calls", "minutes")
 _NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,38}[A-Za-z0-9_-])?")
+# "held back" in any writing: "held-back", "hold it back".
+HELD_BACK = r"h[eo]ld(?:[\W_]+[^\W_]+){0,2}?[\W_]*back"
+# A line that begins the tests of a proposal: "tests:", "The tests:", "## Tests", "**Tests:**".
+TESTS_BEGIN = r"(?:[^\w|\n]|_)*(?:the[^\w|\n]+)?tests(?:[^\w|\n]|_)*"
+# What tells that a line of a request belongs to a test, and how a person is told of it. In doubt it does.
+_LINE = r"^(?:[^\w|/\n]|_|[0-9]+[.)] )*"  # its beginning, with the marks of a list, a quotation or a heading
+_TITLE = "looks like the title of a test"
+_SIGNS = tuple((re.compile(form, re.IGNORECASE | re.MULTILINE), told) for form, told in (
+    (rf"\b{HELD_BACK}\b", 'says "held back"'),
+    (r"^(?:[^\w|\n]|_)*\|[^|\n]*$", "begins with a |, as a line of a test does"),
+    (rf"^{TESTS_BEGIN}$", _TITLE),
+    (rf"{_LINE}(?:the +)?tests?\b[^\n:]{{0,40}}:", _TITLE),
+    (rf"{_LINE}test +[^\n]*[^\s.]\s*\n{_LINE}(?:(?:input|output) *:(?: *none)? *$|argument *:|return code *:)", _TITLE)))
 # It stands between apostrophes in JCL, where an ampersand starts a symbol.
 _ARGUMENT_RE = re.compile(rf"(?:[!-%(-~](?:[ -%(-~]{{0,{ARGUMENT_CHARS_MAX - 2}}}[!-%(-~])?)?")
 
@@ -138,6 +151,9 @@ class Agreement:
                 if (test.input, test.argument) == (seen.input, seen.argument):
                     raise NotUsable(f"test {number} is held back and has the input and argument of test {other}, which is shown: give "
                                     "it another input")
+            if _given_in(self.request, test):
+                raise NotUsable(f"test {number} is held back, and the request gives its input and its result, which the model that writes the "
+                                "program reads there: hold back another one")
         if all(any(_gives_result_of(test, seen) for _, seen in shown) for _, test in held):
             raise NotUsable("a held-back test must expect another result than every shown one: add one that does")
         self.probe()
@@ -156,8 +172,21 @@ class Agreement:
 
 
 def check_request(request: str) -> None:
+    """`NotUsable` also for a request that holds something of a test: the model that writes the program reads all of it."""
     if not request.strip() or len(request) > REQUEST_CHARS_MAX:
         raise NotUsable(f"the request must have 1 to {REQUEST_CHARS_MAX} characters")
+    if signs := [(found.start(), told) for sign, told in _SIGNS if (found := sign.search(request))]:
+        at, told = min(signs)
+        raise NotUsable(f"line {request.count(chr(10), 0, at) + 1} of the request {told}. The model that writes the program reads all of the "
+                        "request, so no test may stand in it. Write all tests under one line \"tests:\", or say this in other words")
+
+
+def _given_in(request: str, test: AgreedTest) -> bool:
+    """Whether all that the program gets and what it is to write, or its return code where that is nothing, stand in the request, as an
+    example there does."""
+    gets, writes = [line.strip() for line in (*test.input, test.argument)], [line.strip() for line in test.output]
+    result = writes if any(writes) else [str(test.return_code)]
+    return any(gets) and all(re.search(rf"(?<!\w){re.escape(line)}(?!\w)", request, re.IGNORECASE) for line in gets + result if line)
 
 
 def _writes(test: AgreedTest) -> bool:
@@ -179,6 +208,8 @@ def _check_test(test: AgreedTest, number: int) -> None:
 
     if not _NAME_RE.fullmatch(test.name):
         refuse("its name must be 1 to 40 letters, digits, blanks, hyphens or underscores, without a blank at its end")
+    if re.search(HELD_BACK, test.name, re.IGNORECASE):
+        refuse("its name must not say \"held back\"")
     if test.return_code not in RETURN_CODES:
         refuse(f"its return code must be one of {', '.join(map(str, RETURN_CODES))}")
     if not _ARGUMENT_RE.fullmatch(test.argument):
