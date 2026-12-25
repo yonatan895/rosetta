@@ -1798,24 +1798,13 @@ def test_airgap_render_carries_the_request_deadline(mapper_env):
     assert yaml.safe_load(output.read_text())["route"]["timeoutSeconds"] > int(actual["REQUEST_DEADLINE_S"])
 
 
-def _agent_env(output):
-    rendered = subprocess.run(
-        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
-        capture_output=True, text=True, check=False,
-    )
-    assert rendered.returncode == 0, rendered.stderr
-    agent = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
-    return {entry["name"]: entry.get("value") for entry in agent["env"]}
-
-
 def test_request_bound_inputs_unset_keep_chart_deadline_and_admission(mapper_env):
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     values = load_values(output)
     assert not {"requestDeadlineSeconds", "requestMaxConcurrent", "requestQueueMax",
                 "requestQueueWaitSeconds"} & values.keys()
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert actual["REQUEST_DEADLINE_S"] == "270"
     assert [actual[n] for n in ("REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")] == ["4", "4", "30"]
 
@@ -1829,7 +1818,7 @@ def test_request_bound_operator_values_reach_the_pod_and_settings(monkeypatch, m
         monkeypatch.setenv(name, value)
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert {name: actual[name] for name in chosen} == chosen
     for name in chosen:
         monkeypatch.setenv(name, actual[name])
@@ -1843,7 +1832,7 @@ def test_request_bound_explicit_zero_is_retained(monkeypatch, mapper_env):
         monkeypatch.setenv(name, "0")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert [actual[n] for n in ("REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT",
                                 "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")] == ["0"] * 4
 
@@ -1875,7 +1864,7 @@ def test_request_body_bounds_unset_keep_chart_defaults(monkeypatch, mapper_env):
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert not {"requestMaxBodyBytes", "requestBodyBudgetBytes"} & load_values(output).keys()
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     names = ("REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES")
     assert [actual[n] for n in names] == ["25165824", "134217728"]
     for n in names:
@@ -1893,7 +1882,7 @@ def test_request_body_bounds_operator_values_reach_the_pod_and_settings(monkeypa
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert load_values(output)["requestBodyBudgetBytes"] == 4294967296
-    actual = _agent_env(output)
+    actual = _rendered_agent_env(output)
     assert {name: actual[name] for name in chosen} == chosen
     for name in chosen:
         monkeypatch.setenv(name, actual[name])
