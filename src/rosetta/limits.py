@@ -124,7 +124,6 @@ def _variable(name: str) -> str:
 
 _TOOLS = {"TOOL_RESEARCH_ENABLED": False}
 _ZOS = {"ZOS_READ_ENABLED": False}
-_CUT = "The answer says that only part of the text was read."
 
 # The table, by name.
 LIMITS: tuple[Limit, ...] = (
