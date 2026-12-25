@@ -3149,462 +3149,137 @@ is no `SITE_EVAL_ARMS` key.
 <a id="http-model-contract"></a>
 ## HTTP/model fallback and lifecycle policy
 
-**Status:** implemented call shapes with tests; semantic answer/completion limits
-are above. **Authority:** ADR-0001/0004 and existing transport contracts.
-**Decision owners:**
-`HttpxLLMClient`, `VllmTokenizer`, `HttpReranker`, `http_client` and lifespan.
+This section says which failed calls are made again, and how often. A new retry, fallback or time limit changes behaviour: it
+needs a bounded setting, a test and a line here.
 
-`LLM_REASONING_EFFORT_SIMPLE` and `LLM_REASONING_EFFORT_COMPLEX` accept `low`,
-`medium`, `high` and explicit `xhigh`; their defaults are `medium` and `medium`.
-The default lives in `config.Settings`, mirrored by the air-gap preflight
-(`model_config.REASONING_EFFORT_DEFAULTS`) and set explicitly in the chart
-`models.reasoning.reasoningEffortSimple/Complex` values, so a rendered pod carries
-`medium`; tests pin the three in step. An operator may still select `xhigh`.
-Shared-core overrides accept the same values. The selected effort reaches the
-reasoning HTTP request verbatim for buffered, streamed and permitted fallback
-calls; `high` is never translated to `xhigh`, and an omitted direct-client effort
-remains omitted. Support depends on the served chat template: the stock
-[Qwen3.8-27B template](https://huggingface.co/Qwen/Qwen3.8-27B/blob/1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0/chat_template.jinja)
-accepts `low`, `medium` and `xhigh` when thinking, so that profile must explicitly
-select compatible settings.
-`LLM_REASONING_EFFORTS` declares the efforts the served template accepts
-(default `low,medium,xhigh`, the stock Qwen3.8 set; the local 8 GB lane pins `low,medium,high`). Settings and
-air-gap preflight refuse a simple/complex effort outside it, naming the field.
-`/v1/chat*` takes an optional `reasoning_effort` from that set and refuses any
-other before a model call (`422 unsupported_reasoning_effort`; no effort is
-remapped), or the symbolic
-`reasoning_depth` resolved from `LLM_REASONING_EFFORTS` (what the Open WebUI
-docs Pipe's answer depths send, [§1](#1-endpoints)); `/v1/answer` has no effort field. Tokenizer requests retain their existing message and
-generation flags; this change does not establish effort-dependent token counts.
+| Operation | When it fails |
+|---|---|
+| Any call to the reasoning model | the HTTP client never repeats it, because the model may still be working on the first one. Only the rows below repeat |
+| Answer for a buffered caller | one request, streamed and put together by the agent. A broken stream is `upstream_error`; more than `ANSWER_TIMEOUT_S` in all is `model_timeout`. With `LLM_STREAM` on, an empty or broken stream is followed by one request without streaming |
+| Answer for a streaming caller, no text shown yet | an error frame: the same request once more over the stream (proposed). Then, or when the stream was empty or broken: one request without streaming. Never after a timeout |
+| The same, after the first text | nothing is repeated, because the reader would see the text twice: the stream ends with an error |
+| Answer cut at the length limit | [length recovery](#length-recovery), off by default |
+| Answer refused with HTTP 400 while [auto-compact](#chat-auto-compact) is on | once more with the last exchange only |
+| Summary of a chat | one attempt; the answer stands, and the next attempt waits for three answers |
+| Prompt count | an estimate takes its place ([count sources](#token-count-sources)) |
+| Embedding, rerank and health calls | only the connection is tried again (`HTTP_CONNECT_RETRIES`, 2), never a request. For an embedding endpoint that is away there is the [word search](#word-search-only), off by default |
+| Rerank | score and rerank address in turn; both refusing with 4xx, once more with passages cut to 2,000 characters; then the order of the search ([rerank failed](#rerank-failed)) |
+| Candidate selection | one attempt; then the order of the search |
+| Planning in research mode | one attempt for each round; a failure ends the rounds, and the answer uses what was found. A failed follow-up search fails the turn (`upstream_error`) |
+| Identifier lookups, read whole, first places for a script | one attempt; the answer goes on without them |
+| Planning and reads of live sources | [tool research](#tool-directed-research), [source observations](#source-observations) |
+| Trace export | traces are dropped; a request never fails for it |
+
+- *One producer.* `answer_core.execute_answer_core_stream` makes every answer; the buffered routes collect its last event. A
+  buffered caller sees nothing before the end, so a failure is an HTTP status there.
+- *Clients.* What the agent opens at its start it closes at its stop, and nothing may open a pool after that. Synchronous calls
+  (embedding, rerank, counting) run outside the event loop.
+- *Errors.* Catch around the smallest call. Every error shape needs a test that reaches it, and no client message holds
+  upstream text.
+
+**Reasoning effort.** `LLM_REASONING_EFFORTS` (`low,medium,xhigh`) lists what the template of the served model accepts. The two
+settings for simple and complex questions (`medium`) must be in the list, else the agent does not start. The effort is sent as
+it is; `high` is never turned into `xhigh`. A chat request may name another one of the list ([endpoints](#1-endpoints)); any other
+value is refused with `unsupported_reasoning_effort` before the model is called.
 
 <a id="model-request-arguments"></a>
 ### Model request arguments and the output cap
 
-The served model and its chat template are platform-owned and can change, so
-the request is configured, not assumed. `ModelRequestArgs`
-(`rosetta.model_args`) is the one value the body builder and the
-tokenizer share; a later named profile can carry its own instance.
+The platform owns the served model and its chat template, so what a request needs is a setting
+([both keys](deploy.md#models-file)):
 
-- **`LLM_EXTRA_BODY`** (default empty) is one JSON object of extra
-  chat-request body fields. `_chat_body` merges it into every chat request:
-  buffered, streamed and the recovery POSTs. Nested objects such as
-  `chat_template_kwargs` pass through intact, and each request gets its own copy.
-- **`LLM_EFFORT_TRANSPORT`** selects how the selected effort travels:
-  `top_level` (default; the `reasoning_effort` field), `chat_template`
-  (`chat_template_kwargs.reasoning_effort`, merged over the extra body's
-  `chat_template_kwargs`) or `none` (not sent). A thinking switch is a static
-  template argument and goes into `LLM_EXTRA_BODY`, for example
+- `LLM_EXTRA_BODY` is one JSON object whose fields join every chat request. Refused at the start are the fields that the agent
+  builds (`model`, `messages`, `stream`, `stream_options`) and those with a setting of their own (`max_tokens`,
+  `max_completion_tokens`, `temperature`, `reasoning_effort`): a second `max_tokens` could exceed the window.
+- `LLM_EFFORT_TRANSPORT` says how the effort travels: `top_level` (the field `reasoning_effort`), `chat_template`
+  (`chat_template_kwargs.reasoning_effort`) or `none`. A switch for thinking belongs in `LLM_EXTRA_BODY`, for example
   `{"chat_template_kwargs": {"enable_thinking": false}}`.
-- **Not through the local/CI gateway:** the LiteLLM gateway that
-  `run_local_gateway.sh` renders answers every chat request carrying
-  `chat_template_kwargs` with HTTP 500 from its adapter, before the model sees
-  it, while its `/tokenize` passthrough accepts the
-  same arguments. So `LLM_EXTRA_BODY` with template arguments and
-  `LLM_EFFORT_TRANSPORT=chat_template` end as `502 upstream_error` on that
-  gateway; the defaults send no template arguments and are unaffected. Check
-  a site gateway with `probe_gateway.py --probe-args` before setting either.
-- **Refused at startup, never per request** (`Settings` validation; messages
-  name the field, not the supplied text): a value that is not one JSON object
-  with unique, nonempty keys and finite numbers, or is longer than 4096
-  characters; the protected fields `model`, `messages`, `stream` and
-  `stream_options`; the fields another setting owns, `max_tokens` and
-  `max_completion_tokens` (the output cap), `temperature` (`LLM_TEMPERATURE`)
-  and `reasoning_effort` (the effort settings and the transport); a
-  `chat_template_kwargs` that is not an object; and
-  `chat_template_kwargs.reasoning_effort` unless the transport is `none`
-  (a fixed template effort is only meaningful when no effort is sent). Owned
-  fields are refused rather than letting either side win: an extra-body
-  `max_tokens` could exceed the window the cap is computed for.
-- **Invariant:** with both settings unset, every chat request body is
-  byte-identical to the earlier one, on every path
-  (`test_unset_model_arguments_send_the_earlier_bytes_on_every_path`,
-  `test_request_bytes_on_the_socket`), and the `/tokenize` body is unchanged.
-- **Token count:** `/tokenize` takes the template arguments the generation
-  sends. On `top_level` that is the selected effort with thinking enabled (what
-  the server derives from the top-level field), with the extra body's
-  `chat_template_kwargs` applied over it; on `chat_template` and `none` it is
-  exactly the request's `chat_template_kwargs`. Body fields outside the
-  template are not sent to `/tokenize`.
-- **Output cap:** with a server-verified count the cap is the answer reserve
-  plus the path's thinking reserve, as before, and it bounds
-  `real prompt + cap <= window − llm_token_safety_margin`. A count is
-  server-verified from one of two sources, `/tokenize` or a 1-token
-  completion's `usage.prompt_tokens`
-  ([token count sources](#token-count-sources)); the estimator is the third
-  source and never verifies. With an
-  estimator-only count (a gateway without `/tokenize` and no completion-usage
-  count selected, or a downgrade window of either) the estimate is never
-  trusted for the cap. The prompt is
-  bounded above by a quantity that cannot undercount: the UTF-8 byte length of
-  every message's role and content, plus a fixed per-message and total
-  overhead for chat-template special tokens (one token is at least one byte).
-  If `window − upper_bound − llm_token_safety_margin` is at least the full
-  cap (answer reserve plus the path's thinking reserve), the full cap is sent,
-  the same one the verified path sends. Otherwise no cap is sent and the
-  prompt runs exactly as it did before this change; a smaller, room-bounded
-  cap is never sent. This is deliberately not a cap on every generation: a
-  long estimator-only prompt is uncapped, so the rule adds no new server
-  refusal (and no new `502`) for a request the earlier code answered, and no
-  estimator-only answer gets a smaller cap than the verified path sends. A
-  sent cap is the runaway bound: an answer longer than it ends as
-  `finish_reason: length`, exactly as on the verified path. A prompt over
-  its limit is still `422 prompt_budget_exceeded` before any model call. Only
-  the no-tokenizer character-packing path (offline and tests; serving always
-  has a tokenizer) also sends no cap.
-- **Counterexample and bound:** a measurement found the estimator undercounting the
-  default 8-excerpt, 4000-character spaced-hex request by 8x (4328 estimated,
-  27459 real); an estimate-ratio cap of 10752 made
-  `real prompt + cap = 38211 > 32768`, so a request the base answered uncapped
-  could be refused. That is why the estimator-only cap is priced against the
-  byte upper bound: whenever a cap is sent, `real prompt + cap <= window −
-  margin` holds; otherwise none is sent. The bound overstates real tokens
-  (about 4x on the measured gate prompts), so a cap sized to the leftover room
-  is too small: in that gate the earlier room-bounded rule sent 3296 for a
-  7412-token prompt (byte bound 29344) and cut off a medium-effort answer the
-  base completed uncapped (`finish_reason: length` in both passes).
-  Hence full cap or none. Measured undercounts on original
-  synthetic text with two tokenizer families (2026-11-13): prose +2%, JCL +35
-  to +41%, tables +47 to +53%, message lines about +140%, hex dumps about 8
-  times. None can break the bound because a token is at least one byte. A
-  refusal reaches the client as the fixed `502 upstream_error`, never upstream
-  text. Serve `/tokenize`, or select the completion-usage count
-  (`LLM_TOKEN_COUNT_SOURCE`), to get the full cap on long prompts.
-- <a id="answer-output-ceiling"></a>**Output ceiling** (`LLM_ANSWER_OUTPUT_CEILING`,
-  a measured [site tunable](deploy.md#site-tunables) of the agent, 1..131072,
-  unset by default; the top is the largest `max_tokens` the two reserves can
-  already send). Reasoning shares the answer call's cap, so at a medium or
-  higher effort a long reasoning trace can spend the cap and leave a short or
-  empty visible answer (`finish_reason: length`). Unset, nothing above changes
-  and every request is byte-identical. Set to N, the two reserves stay the
-  minimum held out of the prompt budget (packing, trimming and every window share
-  are unchanged), and the cap sent is the full cap raised to the room the prompt
-  leaves, up to N (`answer_core._output_cap`):
-  - a turn carrying images: the cap of the key unset, whatever the count. An
-    image is priced by `LLM_IMAGE_TOKEN_RESERVE`, a reserve, not a count, so the
-    room the prompt leaves is not known there.
-  - server-verified count: `max(full, min(N, window − counted prompt − margin))`.
-  - estimator-only count whose byte upper bound leaves at least the full cap:
-    `max(full, min(N, window − upper bound − margin))`.
-  - estimator-only count whose byte upper bound leaves less than the full cap:
-    no cap, exactly as with the key unset. Neither cap that could be sent there is
-    safe: a smaller one cuts answers the uncapped call completes (the gate case
-    above), and the full one is not shown to fit, so the server may refuse it and
-    the answer fails (`502 upstream_error`). At the default window and reserves
-    this is an estimator-only prompt above about 251,000 bytes, roughly a quarter
-    of the window in tokens of ordinary text; a server-verified count (`/tokenize` or the completion-usage count) avoids it.
-    `LLM_LARGE_PROMPT_BUDGET_ENABLED` changes this case where the room is at least half the full cap ([large prompts](#large-prompt-budget)).
-  - no tokenizer: no cap, as before.
-  A value at or below the reserves' sum changes nothing. The cap never goes below
-  today's and never past the window by the count or bound that priced it.
-  A site that sets it keeps two preconditions: `LLM_MAX_MODEL_LEN` must not
-  exceed the window the endpoint serves, and N must not exceed the endpoint's own
-  output limit; otherwise the endpoint refuses the request and the answer fails
-  (`502 upstream_error`).
-  **Time, not only tokens.** A larger cap lets a runaway generation run longer
-  before it ends as `finish_reason: length`. The answer call's wait is bounded
-  elsewhere: a buffered call (JSON `/v1/answer`, the non-streaming paths) by
-  `answer_timeout_s` in total; a streamed answer by `answer_timeout_s` per read
-  and by the request deadline (`REQUEST_DEADLINE_S`), and a tool-research answer
-  by the time the stage leaves it (`TOOL_RESEARCH_ANSWER_RESERVE_S`, inside
-  `TOOL_RESEARCH_DEADLINE_S` or the request deadline). Choose N no higher than
-  the served decode rate (tokens per second at the site's load) times the binding
-  bound, less the time to the first token; above it a long generation ends as a
-  timeout (`504 model_timeout`, or the stream's error frame after the text
-  already shown) instead of a length finish. No start-up rule compares the
-  ceiling with these times, as none compares any token setting with seconds.
-  The planning calls keep their own caps (`TOOL_RESEARCH_PLAN_MAX_TOKENS`,
-  `RESEARCH_PLAN_MAX_TOKENS`, up to 32768 each); a planning reply cut by its cap
-  ends the loop as `malformed_reply` (with `LLM_LENGTH_RETRY_ENABLED` on it is
-  asked once more: [length recovery](#length-recovery)), so raise those keys
-  where the site's stop reasons show it.
-- <a id="length-recovery"></a>**Length recovery** (`LLM_LENGTH_RETRY_ENABLED`, a
-  measured [site tunable](deploy.md#site-tunables) of the agent, off by default; the
-  cut-off line is always on). A call that
-  ends with `finish_reason: length` ran out of its cap.
-  - *A final answer cut before any of it was shown.* With the retry key on, an
-    answer call that ends on length before any model text reached the client (a
-    buffered caller: JSON `/v1/answer` or chat; or a stream that ended on
-    length with no content frame, or only blank ones) is asked once more, with the same
-    messages and cap, at the lowest offered effort (`reasoning_depth_effort("quick")`). The
-    agent's own notices and ledger, already streamed, do not count as shown and
-    are not sent again. There is no retry when it would be the same request: the
-    first call already ran at the lowest offered effort, or the effort is not sent
-    (`LLM_EFFORT_TRANSPORT=none`). Nor when the time left is under half
-    (`answer_core.LENGTH_RETRY_TIME_SHARE`) of the bound, or not above
-    `answer_core.LENGTH_RETRY_MARGIN_S` (1 s). The bound is the turn's operation
-    deadline (`TOOL_RESEARCH_DEADLINE_S` when set on a tool-research turn, else
-    `REQUEST_DEADLINE_S`) or, on a tool-research turn,
-    `TOOL_RESEARCH_ANSWER_RESERVE_S`. Both are ordinary calls through the model
-    client.
-  - *The retry never leaves less than the first call.* It runs in its own time:
-    what the turn has left when it starts, less `LENGTH_RETRY_MARGIN_S`, so the
-    turn's deadline never ends it (with no deadline set, `answer_timeout_s`
-    bounds it, as it bounds the first call). The retry's answer replaces the first
-    only when it brought answer text: on any finish but length, or, cut again,
-    when its text is not shorter. A retry that fails (an error, or its time ran
-    out) or ends with no answer text, on any finish, leaves the first call's cut
-    answer, with its `generation_incomplete` state, exactly as with the key off;
-    a failure logs `answer length retry failed (<error class>)`. On a stream, a
-    retry whose text was shown before it failed or ran out of time ends as a cut
-    answer holding that text. A client that leaves ends the retry with the turn.
-    The answer's log line carries `length_retry: true` when the retry ran.
-  - *The cut-off line.* When the kept answer ended on length with answer text
-    (no text, no line: an empty cut answer is returned as before), the agent adds
-    a blank line and exactly
-    `[The answer was cut off at the length limit before it finished.]` after
-    that text. On a chat stream it is one more delta after the model's last
-    one, before the currency line and the citations list (the docs Pipe reads the last
-    delta as the list), and in chat JSON it sits at the same place. On
-    `/v1/answer` it ends `answer`, and the stream also sends it as a last
-    token event before `final`. It is agent text: citations, the verification
-    state and the log's counts are computed before it is added.
-  - *A planning reply cut by its cap.* With the retry key on, a tool-research
-    or research-mode planning reply that ended on length and does not parse is
-    asked once more, with the same messages and effort and twice the cap. That
-    cap is at most 32768 (`answer_research.PLAN_RETRY_MAX_TOKENS`) and at most
-    the room the planning prompt leaves in the window, counted as the
-    prompt-fit check counts it. There is no retry when that room is not above
-    the cap, or when the stage has no time left. The retry waits only for the
-    time the stage has left (and, on tool research, the time before the answer
-    reserve). A second reply cut that way ends the loop as `plan_length`, with
-    the ledger line "The investigation ended early: a planning call reached the
-    length limit twice." A retry that cannot run, or a retry reply that is
-    malformed but not cut, ends the loop as `malformed_reply`, as with the key
-    off. A reply cut by its cap that does parse is acted on. The retry belongs
-    to its step: one `answer.tool_step` span and one planning frame. Each
-    planning reply cut by its cap logs `tool research planning call ended on the
-    length limit` (research mode: `research planning call ended on the length
-    limit`), key on or off.
-  - *Prompts.* Neither text reaches a prompt. Before any reader of a chat
-    request's messages sees them (the answer, condensing, the earlier-reads
-    list, the state of play), an assistant message loses every line that is
-    exactly the cut-off line (surrounding spaces and up to two line ends before
-    it included), and states a ledger line of `plan_length` as the
-    `malformed_reply` one, so every prompt holds what it held without these
-    keys. Its [excerpt numbers](#plain-excerpt-numbers) go back to `[n]` there
-    too. An assistant message that held nothing but the cut-off line is left
-    out.
-- **Discovery:** `probe_gateway.py --probe-args`, run in the agent pod, sends
-  one fixed synthetic prompt under each candidate argument set (no arguments,
-  the configured request, each served effort on both transports, the two common
-  template thinking switches, plus `--candidates-file` / `--candidate NAME=JSON`)
-  and prints one JSON row per candidate: HTTP status, finish reason, prompt /
-  completion / reasoning tokens (`completion_tokens_details.reasoning_tokens`
-  when present), whether a separate reasoning field came back and its length,
-  time to first token and to first content, decode tokens per second, elapsed
-  time. Rows never carry the prompt, the answer, reasoning text, a key or
-  upstream error text. A refused candidate is a finding (its status); the mode
-  fails only when `baseline` does not complete. The readiness chat of the plain
-  probe sends the configured arguments. `--probe-rerank` compares the reranker with
-  its model's public example ([install](install_and_ops.md#rerank-probe)).
+- The answer and its count use the same arguments (`model_args.py`), because the template decides how long the prompt is.
+- *Before setting either,* run `probe_gateway.py --probe-args` in the agent pod. It sends one fixed prompt for each candidate and
+  prints a JSON row with status, finish reason, tokens and times, never text or keys. The local gateway
+  (`run_local_gateway.sh`) answers every chat request that has `chat_template_kwargs` with HTTP 500.
 
-| Operation | Current permitted recovery / failure boundary |
-|---|---|
-| Reasoning transport | Sync/async reasoning pools use `retries=0`; no connection-level automatic repeat |
-| Buffered `achat` / `_chat_sync` without `LLM_STREAM` | One streamed request assembled into the buffered result; no recovery POST. An upstream error or malformed frame, a missing `[DONE]` or a missing explicit finish is `TruncatedStreamError`; an empty `stop` completion is an empty result; `length`/`content_filter` is returned as that finish. Total wait is `answer_timeout_s`, expiry `model_timeout` |
-| Buffered `achat` / `_chat_sync` with `LLM_STREAM` | Empty content *with a `stop` finish*, caught stream/protocol failures, missing `[DONE]`, upstream error/malformed frame, or missing explicit finish lead to one non-streaming POST; accumulated content is discarded, even if a prefix was buffered. The POST must itself carry an explicit finish, have no top-level error, and have valid string content. Never recovered: a stream that ended with an explicit non-`stop` finish (`length`, `content_filter`) and no content is returned as that finish, and an `httpx` timeout (`answer_timeout_s` spent) propagates as `model_timeout` instead of starting a second ask |
-| Client-visible `chat_stream` | No-content (`stop` finish) or pre-output stream failure (malformed first frame, pre-output error, missing finish/done before any emitted token) can make one non-streaming ask; malformed/rejected/empty/no-finish fallback fails. A pre-output error frame is asked once more over the stream first, so that the person sees the text as it is written; only when that stream fails too is the non-streaming ask made (proposed 2026-12-24). Missing `[DONE]`, an upstream error frame, a malformed frame, or `[DONE]` without an explicit finish after actually emitted content raises truncation; no replay after those tokens. The shared core applies the same gate to the terminal `done` item itself: a falsy/missing `done` finish, or a token-only stream with no `done`, raises truncation and never synthesizes `stop`. A validated stream with zero content deltas and an explicit non-`stop` finish ends with that `done` and no recovery POST; timeouts propagate |
-| Chat auto-compact | Off by default (`CHAT_COMPACT_AT_TOKENS`). On: a chat answer call refused with HTTP 400 before any text is asked once more with only the last exchange, when that is shorter. The summary calls after an answer are one attempt each, within the time stated in [chat auto-compact](#chat-auto-compact); a failure costs the answer nothing, and the next attempt waits for three answers |
-| Length recovery | Off by default (`LLM_LENGTH_RETRY_ENABLED`). On: a final answer call that ends on `length` before any model text was shown is asked once more, same messages and cap, at the lowest offered effort (none when that is the effort used or the effort is not sent), only above half the bound's time left, in its own time ending `LENGTH_RETRY_MARGIN_S` before the turn's deadline; a retry that fails or brings no answer text leaves the first call's cut answer; a planning reply that ends on `length` and does not parse is asked once more at twice its cap (at most 32768 and the window's room), inside the stage's time. Never more than one retry per call, never after text was shown ([length recovery](#length-recovery)) |
-| Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. A large prompt's timeout opens that window for large prompts only ([large prompts](#large-prompt-budget)). Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
-| Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy. With `WORD_SEARCH_FALLBACK_ENABLED` on (off by default), a question's embedding call that finds the endpoint unavailable is answered by the word search alone, marked in every response; any other failure stays `upstream_error` ([word search only](#word-search-only)) |
-| Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000); any failure left, or scoring past a quarter of the request deadline, leaves the whole search in its fused order, marked `rerank_failed` ([rerank failed](#rerank-failed)); [retrieval](retrieval.md) owns dispatch |
-| Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
-| Research planning | Optional reasoning call per round (`research_max_rounds <= 6`, `research_max_searches <= 7`), lowest offered effort, one attempt (one more for a reply cut by the length limit with `LLM_LENGTH_RETRY_ENABLED` on, [length recovery](#length-recovery)), bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `upstream_error` (HTTP 502 buffered, the error frame of a stream; [research mode](#research-mode)) |
-| Identifier lookups | No model call. One filtered Qdrant read per identifier (a BM25 query, then one vector-less read when it returns nothing), one attempt, no retry, at most `identifier_lookups_concurrency` at a time; at `identifier_lookups_budget_s` the lookups still running are cancelled. A cancelled or failed lookup is counted as not checked and the turn answers from the hits held (200); no error text is kept, and only a failed ordinary retrieval is `upstream_error` ([long messages](#long-messages)) |
-| Read whole | No model call. One identity read, then per document tried one count and bounded scrolls, one attempt each, no retry, within `read_whole_budget_s` and half of the time left before the request deadline. A timeout or failed read packs the hits as found (200) with error class logged only; the fixed line then counts those documents as not read in time ([read whole](#read-whole)) |
-| Tool-research planning | Optional reasoning call per step (at most `tool_research_max_steps`, 30 at the ceiling), lowest offered effort unless `tool_research_plan_effort` names a listed one, one attempt (one more for a reply cut by the length limit with `LLM_LENGTH_RETRY_ENABLED` on, [length recovery](#length-recovery)), bounded by `tool_research_stage_budget_s` and the time left before the answer reserve; transport error, timeout, stage-budget expiry, a malformed reply or an action that fails validation ends the loop and answers with held evidence, never a repaired action (with `TOOL_RESEARCH_REPLAN_ENABLED` on, after one more planning step that states it: [tool-directed research](#tool-directed-research), Replan row). A read is one bridge call with no retry; its failure is an observation outcome, not a request failure. A model-written manuals search (at most `tool_research_max_searches`, 4 at the ceiling) is one retrieval call with no retry; its failure is the fixed `upstream_error` (`retrieval failed`) in the stream's error frame. One search outcome falls back to held evidence: a search still running when the answer reserve starts is no longer awaited, the turn answers from the evidence held and its ledger states that the search did not finish (200, never a `502`; its audit line has route `live` and `degraded: timeout`; ADR-0017 D2, the maintainer's ruling of 2026-12-07). A search that adds no new hit, or is asked for at research mode's packed cap, ends the loop and the answer uses the evidence held ([tool-directed research](#tool-directed-research)) |
-| Admission / total deadline | Opt-in (`request_*`, default off; the body cap and budget default on): refusal is `503 overloaded` before any work (an over-cap body is the fixed 413); expiry cancels async legs and is `504 deadline_exceeded` / a terminal SSE `error` event; sync worker-thread legs are bounded by their own timeouts, not interrupted (§6a). No retry or fallback is added |
-| Tracing export | Separately bounded fail-open export; outages drop/log and must not fail request/shutdown |
+**The output cap** (`max_tokens`) is `LLM_RESERVED_OUTPUT_TOKENS` plus the thinking reserve of the question.
 
-**One producer.** `answer_core.execute_answer_core_stream` makes every answer, from
-retrieval to the final record; the buffered `execute_answer_core` collects its final
-event. Three things differ, because a buffered caller sees nothing before the end: the
-model call is the buffered row above (total wait, no recovery POST without
-`LLM_STREAM`, no first-token time), so its failure is an HTTP status; no text of it
-counts as shown to [length recovery](#length-recovery); and a read's notice states the prompt
-that was answered, where a stream has already shown its first prompt's.
+- With a counted prompt the cap always fits the window.
+- With an estimated one the agent uses the number of bytes of the prompt instead, because a token has at least one byte. If the
+  cap fits beside that, it is sent; if not, no cap is sent. A smaller cap is never sent, because it cut answers that end well
+  without one.
 
-This policy describes current operations, not permission to add retries. A new
-fallback/timeout is a behavior change, with bounded Settings and evidence.
-Settings for different call shapes stay separate; add default assertions to
-`tests/test_config.py`. Every client opened by lifespan closes there; closing
-must not cause later calls to rebuild a pool. Sync embed/rerank/tokenizer calls
-run off the event loop. Runtime dispatch must not sniff monkeypatched attributes;
-construct production clients explicitly and use documented awaitable seams.
-Do not read request state that nothing sets or keep handlers nothing can raise.
-Every handler/error shape needs a reachable test; catch narrowly around the
-smallest call, preserve stable 404/405/500 contracts, and never leak internals.
+<a id="answer-output-ceiling"></a>
+**Output ceiling** (`LLM_ANSWER_OUTPUT_CEILING`, [off](deploy.md#answer-cut-off-by-length)). Reasoning uses up the same cap as the
+visible answer, so long reasoning can leave a short answer or none. With the ceiling the cap grows into the room that the prompt
+leaves, up to this value; the prompt keeps its budget.
 
-**Evidence:** `tests/test_stream_truncation.py`, `tests/test_vllm_server_contract.py`,
-`tests/test_agent_api.py`, `tests/test_chat_api.py`,
-`tests/test_probe_gateway.py`, `tests/test_failfast.py`.
-The approved local/CI gateway-only LiteLLM adapter exception is owned by
-[deployment policy](deploy.md#deployment-policy); production gateway protection
-remains the platform team's responsibility.
+- It has no effect on a turn with images, whose room is not known, nor on an uncounted prompt whose bytes leave less room than
+  the cap.
+- `LLM_MAX_MODEL_LEN` must not exceed the served window, nor the ceiling the endpoint's own output limit. Otherwise the endpoint
+  refuses, and the answer fails with `upstream_error`.
+- A larger cap also lets a runaway answer last longer. Keep it below the tokens per second of the model times the time limit of
+  the answer, or such an answer ends as `model_timeout`.
 
+<a id="length-recovery"></a>
+**Length recovery.** An answer that ends with `finish_reason: length` has used up its cap.
+
+- *The line that says so* is always on. When text was shown, the answer ends with
+  `[The answer was cut off at the length limit before it finished.]`, before the citation list. It is the agent's text: it changes
+  neither citations nor state, and it is removed from earlier answers before a prompt holds them.
+- *Asked once more* (`LLM_LENGTH_RETRY_ENABLED`, [off](deploy.md#answer-cut-off-by-length)). An answer that was cut before any text was shown
+  is asked again with the same messages and cap at the lowest offered effort. Not when that is the effort already used, when no
+  effort is sent, or when less than half of the time is left. A second answer that fails or brings no text changes nothing. The log
+  line has `length_retry`, and a failure logs `answer length retry failed (<error class>)`.
+- *A planning reply* that was cut and cannot be read is asked once more with twice its cap, at most 32,768 tokens and the room in the
+  window. If it is cut again, planning ends with `plan_length`.
 
 <a id="token-count-sources"></a>
 ### Token count sources
 
-The prompt builder verifies the packed prompt with one whole-message count
-per trim round (normally one round per answer); planning and long-message
-fitting stay estimator-only. `LLM_TOKEN_COUNT_SOURCE` selects where that
-count comes from (`tokenizer.build_tokenizer`):
+The finished prompt is counted once in each round of cutting, normally one. `LLM_TOKEN_COUNT_SOURCE` says who counts:
 
-- **`tokenize`:** vLLM `/tokenize` at the server origin with the
-  generation's template arguments; else the estimator.
-- **`completion_usage`:** for a gateway without `/tokenize`. The packed
-  request is sent as a non-streaming chat completion with `max_tokens: 1`, and
-  `usage.prompt_tokens` is the count (the server's own template-aware prompt
-  length). The completion content is never read. The body comes from
-  `model_args.chat_request_body`, the builder of the generation itself, with
-  the same model, messages, effort transport, `LLM_EXTRA_BODY` and the
-  request's temperature, so it differs from the sent generation only in
-  `max_tokens` and the streaming flags
-  (`test_completion_usage_count_body_equals_the_sent_body`). Text counts
-  for packing never send a completion.
-- **`auto` (default):** `/tokenize` if it counts; otherwise the completion-usage count
-  if it confirms a usable `usage.prompt_tokens`; otherwise the estimator
-  (`tokenizer.AutoTokenizer`). The choice is made per count: `/tokenize` in a
-  transient or refused window answers from the estimator and keeps
-  re-probing, as `tokenize` does; once its own rules pin it as not served,
-  the same count moves on to the completion, which follows its own rules. So
-  a gateway that was down at startup cannot leave the process estimating for
-  life. A startup check in the lifespan (off the event loop, one fixed
-  synthetic message, warn-only, never a refusal to start) front-loads that
-  discovery and logs the source the next count will ask. The first model's check
-  runs before the agent listens; those of the [further models](#served-models) run
-  after it, one at a time, and until a model's check has ended its counts are estimates: a prompt they
-  put too low is then refused by the server (`upstream_error`), as with `estimate`. A `/tokenize` that
-  keeps refusing (401/403) is not "not served" and never moves on.
-- **`estimate`:** never asks the server; every count is estimated and never
-  verified.
+| Value | Source |
+|---|---|
+| `tokenize` | `/tokenize` of the model server, with the template arguments of the answer |
+| `completion_usage` | the same request with `max_tokens: 1`; the count is `usage.prompt_tokens` of the reply. For a gateway without `/tokenize` |
+| `auto` (default) | `/tokenize`; where that is not served, `completion_usage` |
+| `estimate` | the agent's own estimate; the server is never asked |
 
-**Failures.** The completion-usage count follows the pin and retry rules of
-`/tokenize` (table above): 404/405/501, or a 200 whose
-`usage.prompt_tokens` is missing or not a positive integer, pins the
-estimator; 408/429/5xx and transport errors open the 60 s window (a large
-prompt's timeout for large prompts only: [large prompts](#large-prompt-budget)); auth/policy
-and non-window refusals (401/403, non-window 400, other 4xx, unexpected 3xx)
-open the 600 s window. An over-window HTTP `400` (context/model length
-exceeded, classified in-process without logging or exposing upstream error
-text) does **not** open the 600 s cooldown: it raises
-`PromptWindowExceededError` so `_build_prompt` drops/trims older history or
-trailing excerpts (or raises `422 prompt_budget_exceeded` if nothing trimmable
-remains) instead of falling back to the estimator and sending an over-window
-prompt to generation; subsequent ordinary requests stay verified. Other failed
-counts answer from the estimator (`budget_verified: false`) and log one
-warning with a fixed message (source, URL, status or error type), never
-request content.
+When a source fails, the estimate takes its place and `budget_verified` is `false`:
 
-**Cost, deadline and admission.** One extra request per verification round.
-With prefix caching the generation reuses the counted prefix when the gateway
-routes both to the same replica, so the net cost is
-about one short round trip and one decoded token. The count runs inside the prompt build: it
-holds the request's admission slot, counts against `REQUEST_DEADLINE_S` like
-the `/tokenize` call, and its own wait is bounded by `LLM_TOKENIZE_TIMEOUT_S`
-(not `ANSWER_TIMEOUT_S`). It also counts against any gateway rate limit or
-quota per request. `probe_gateway.py --probe-count` checks the source on a
-running stack: `usage.prompt_tokens` present and stable, larger with one more
-message, and a cold and a warm count timed. It prints numbers only.
+| Reply | What follows |
+|---|---|
+| 404, 405, 501, or no usable number | not served: no more questions until a restart; `auto` goes on to its next source |
+| no connection, timeout, 408, 429, other 5xx | estimates for 60 seconds, then one count tries again |
+| 401, 403 and any other refusal | estimates for 600 seconds, because a rotated key must not end counting for good; `auto` does not go on |
+| 400 "longer than the window", from `completion_usage` | the prompt is cut further, and counting goes on |
+
+- Each change logs one warning with source, address and status, never text.
+- A count takes one short request inside the turn: it holds the turn's place, runs against its deadline, waits at most
+  `LLM_TOKENIZE_TIMEOUT_S` and counts for the gateway's rate limit.
+- At its start the agent checks the first model's source before it listens, and those of [further models](#served-models) after
+  that. Until then their counts are estimates. The start never fails for it.
+- `probe_gateway.py --probe-count` checks the source on a running stack; `--require-tokenizer` fails when only estimates are to be
+  had. The local gateway passes `/tokenize` through; `GATEWAY_TOKENIZE=off` or `GATEWAY_SHAPE=site` starts it without.
 
 <a id="large-prompt-budget"></a>
-**Large prompts.** A large prompt is slow to count, most of all through a
-completion, which makes the model read the whole prompt once more. A prompt or
-text is *large* from 128 KiB by its byte upper bound
-(`tokenizer.LARGE_PROMPT_BYTES`, about 32,000 tokens of ordinary text). Every
-timeout and window length is the same for both sizes.
+**Large prompts,** from 128 KiB (about 32,000 tokens), are slow to count. A timeout on one stops counting for large prompts only, for
+the 60 seconds. `LLM_LARGE_PROMPT_BUDGET_ENABLED` ([off](deploy.md#answer-cut-off-by-length)) adds two rules:
 
-*A timed-out count (always, no key).* A read or write timeout, or HTTP 408 or
-504, on a large prompt's count opens the 60 s window for large prompts only;
-smaller ones are still counted. The same failure on a smaller prompt, and any
-other failure on either (no connection, 429, another 5xx, a refusal), closes
-counting for both. So an endpoint that hangs is probed at most twice per window,
-once by each size, and one that cannot be reached once. Counts already in flight
-when a window opens are not stopped. The warning has the same text for both
-sizes, so it does not say which one it was.
+- A large prompt that `completion_usage` would have to count is not counted when its bytes show that it fits together with its cap. The
+  agent then no longer notices a served window smaller than `LLM_MAX_MODEL_LEN`: the endpoint refuses the answer.
+- An uncounted prompt gets a cap in one more case:
 
-*With `LLM_LARGE_PROMPT_BUDGET_ENABLED`* (a measured
-[site tunable](deploy.md#site-tunables) of the agent, off by default) two more
-rules apply:
-- *No completion count of a large prompt proven to fit.* Where a completion would
-  count (not `/tokenize`), a large prompt is not counted when its byte upper bound
-  leaves room for the output it needs: the full cap, or
-  `LLM_ANSWER_OUTPUT_CEILING` when that is higher, for an answer; the reply cap
-  for a planning call. The model request is the one a count would have led to.
-  `budget_verified` is then `false` and the prompt's token number an estimate,
-  because no server measured it. Such a count also caught a prompt over a served
-  window smaller than `LLM_MAX_MODEL_LEN`; without it the endpoint refuses that
-  answer (`502 upstream_error`), so `LLM_MAX_MODEL_LEN` must not exceed the
-  served window.
-- *The cap of an uncounted answer prompt, of any size.* The room is the window
-  less the byte upper bound, the image reserves and the margin.
-
-  | Room | `max_tokens` |
-  | --- | --- |
-  | at least the full cap | the full cap, or up to the output ceiling (as with the key off) |
-  | at least half the full cap | the room |
-  | less | none: the endpoint's own limit applies (on vLLM, the rest of the window) |
-
-  A cap above the room is not shown to fit, and the endpoint may refuse it. A
-  much smaller cap cuts answers that complete without one (the gate case under
-  [the output cap](#model-request-arguments)); half is the compromise, and an
-  answer longer than the room ends as `finish_reason: length`. The middle row
-  is narrow: at the default window and reserves, prompts of about 251,000 to
-  257,000 bytes. A larger prompt whose count fails still carries no cap.
-
-The key changes no prompt text and no packing rule. It is not a
-`SITE_EVAL_ARMS` key: no row field shows it.
-
-### Exact local prompt counting
-
-The local LiteLLM launcher provides a model-scoped `/tokenize` passthrough to
-the reasoning backend. Chat counts include the assistant generation prefix and
-exclude additional special tokens, matching the pinned vLLM chat defaults.
-Verification counts the final selected block order and sends that same message
-list, including the final bounded empty-evidence recount. Invalid/negative/bool
-counts pin the process to estimation; restart after fixing the endpoint.
-`probe_gateway.py --require-tokenizer` distinguishes this degraded path from
-exact-count acceptance. Estimation remains available for gateways without this
-optional endpoint; it is never reported as verified. Model/window/output-budget
-defaults are unchanged. `GATEWAY_TOKENIZE=off` renders the launcher without the
-passthrough, the platform-gateway shape for the estimator-only lane;
-`GATEWAY_SHAPE=site` also omits it and drops the argument allow-list.
-
-`CHAT_MAX_TURNS`,
-`CHAT_MAX_PRIOR_TURN_CHARS` and `CHAT_FOLLOWUP_ANCHOR_ENABLED` map to
-`models.reasoning.chatMaxTurns`, `chatMaxPriorTurnChars` and
-`followupAnchorEnabled` and render only when set, so an unset value
-keeps the application default (anchoring on, 4000 characters);
-`CHAT_CONDENSE_ENABLED` and `models.reasoning.condenseEnabled` are retired;
-`ANSWER_HIT_LIMIT` and `RETRIEVE_MAX_CHUNKS_PER_DOC` map to `answerHitLimit` and
-`retrieveMaxChunksPerDoc` the same way, and `ANSWER_SELECT_ENABLED`,
-`ANSWER_EXPAND_ENABLED`, `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_COUNT` and
-`CHAT_IMAGE_MAX_PIXELS` map to `answerSelectEnabled`, `answerExpandEnabled`,
-`chatImageMaxBytes`, `chatImageMaxCount` and `chatImageMaxPixels`
-(unset keeps selection and expansion on). Explicit local
-follow-up acceptance is described in [the real-corpus runbook](local-real-corpus.md).
-
+| Room by bytes | `max_tokens` |
+|---|---|
+| at least the cap | the cap, or more up to the output ceiling |
+| at least half of it | the room |
+| less | none; the endpoint's own limit applies |
 
 ### Model-operation stream grammar
 
-The legacy `ModelAdapter` and typed answer-core seam accept zero or more token
-items followed by exactly one done item and end-of-iteration. A token's delta
-must be a string (an empty string is valid); a terminal's finish must be a
-nonempty string. Missing legacy usage defaults to empty `TokenUsage`; explicitly
-supplied usage must be `TokenUsage`, including when falsy. Optional timing is
-`None` or an integer, never a boolean. There are no ignorable metadata or error
-mapping events at this seam: unknown kinds, error-bearing frames, duplicate
-terminals and all postterminal items raise `TruncatedStreamError`. End of stream
-without a terminal retains the explicit missing-finish outcome. A later `stop`
-cannot replace an earlier `length` finish. The core emits a final only after
-iteration ends cleanly, and validates typed-adapter events defensively too.
-
-Wire metadata remains the HTTP model client's responsibility before it emits
-these normalized events. Existing buffered sync/async/string fallback,
-pre-emission retry and post-emission no-replay policy are unchanged. Cleanup
-closes the operation, never the shared model client.
+A model client gives the answer core any number of text items, then exactly one `done` item with a finish reason, then the end.
+Everything else is a `TruncatedStreamError`: an unknown item, an error, a second `done`, anything after it, or an end without it. So a
+broken stream can never pass for a complete answer, and a late `stop` cannot replace an earlier `length`. The core closes the
+stream and never the shared client.
 
 <a id="chat-images"></a>
 ## Chat images
