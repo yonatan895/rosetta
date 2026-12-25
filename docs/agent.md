@@ -1694,14 +1694,16 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 - *Left open.* The program does not work out what a negation rules out. When the words name two languages (a job, a step or a cataloged
   procedure counts as JCL, an exec as REXX) and hold a word of negation or contrast anywhere ("no", "not", "without", "instead", "but",
   `לא`, `אל`, `בלי`, `במקום` and the like), the language is left open, also when the order is clear: "Write a C program without assembler
-  macros". When they name one, it is left open only if such a word stands directly before it ("not in REXX"). So "I am not good at
-  REXX. Write an exec" is REXX, and "REXX is no option. Write a script" is still read as REXX.
+  macros". (proposed 2026-12-24) It is left open without such a word too, when the words name two languages, or another than that of
+  the code in the message, and neither an order nor the target of a conversion is read: "Rewrite this using JCL" and "Change this
+  program so that it calls JCL" with an exec below. When they name one, it is left open only if such a word stands directly before
+  it ("not in REXX"). So "I am not good at REXX. Write an exec" is REXX, and "REXX is no option. Write a script" is still read as REXX.
 - *Code turned into something else* ("Convert this job into a program") is in the language of the target, which is left open when the
   words do not say it, and never in that of the code.
 - *Code in the message* never replaces the language that the words order: "Write a REXX exec that submits this JCL" with a job
   below it asks for a new REXX exec. So does "Write this in REXX", "our job as a REXX exec" or "make this a REXX exec": what is
-  there, wanted in another language, is a new script. The language of the code counts only when the order names none, and then for
-  a change of that code. An order in the language of the code itself is a change too, and so is one for a part of that code
+  there, wanted in another language, is a new script. The language of the code counts only when the words name no other, and then
+  for a change of that code. An order in the language of the code itself is a change too, and so is one for a part of that code
   ("another step in this exec", "a proc in this REXX exec"). A part of other code ("a step in our job that runs this exec") is new.
 
 - *The search.* An identifier in the message is a word of it and filters nothing

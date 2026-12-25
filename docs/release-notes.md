@@ -4156,8 +4156,8 @@ Nothing is removed from the extension surface.
   "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that runs every night to be moved".
 - Where the first places of a request for a script are on: code of another language below the order no longer decides. "Write a REXX
   exec that submits this job", "Write this in REXX" and "our job as a REXX exec" get the places for REXX, not for JCL. "Convert this
-  exec to a job" gets those for JCL. A request that names two languages and holds a word such as "not", "without" or "instead" gets
-  no approved script and no example, because one of the two may be ruled out: name only the language you want. "Write
+  exec to a job" gets those for JCL. A request that names two languages and does not say clearly which one is ordered, or holds a
+  word such as "not", "without" or "instead", gets no approved script and no example: name only the language you want. "Write
   another step in this exec" is a change of the exec. With code below, "I need this in REXX" is a request for a script too.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
@@ -4273,8 +4273,8 @@ Nothing is removed from the extension surface.
   file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
-- Known limit: some ways to rule a language out, mostly in Hebrew, are not recognised, and the examples may then be those of the wrong
-  language. Name only the language you want.
+- Known limits: a request that names two languages without saying clearly which one is ordered gets no examples. A language that is ruled
+  out and is the only one named ("REXX is no option. Write a script") can still be taken for the one you want. Name only that one.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it

@@ -128,6 +128,9 @@ _EXEC_THING_RE: Final = re.compile(r"(?i)\bexecs?$")
 
 def _ordered_languages(order: Ordered) -> set[str]:
     """The languages an order names for its thing; OTHER for one without a shelf."""
+    thing, _, compared = order.thing.partition(" than ")
+    if named(compared) and not named(thing):
+        return {"OTHER"}  # "something other than JCL"
     beside = re.match(r" (?:and|or|plus) (?:an? )?(?:\w+ )?\S+", order.rest)
     languages = named(order.thing) + (named(beside.group()) if beside else [])
     if not languages and (within := re.search(r"\b(?:in|ב) (?=" + LANGUAGE_WORDS + AFTER + ")", order.rest)):
@@ -149,11 +152,15 @@ def _is_part(message: str, pasted: ScriptLanguage | None) -> bool:
     return all(pasted in languages for languages in (whole, named(part.other)) if languages)
 
 
-def _left_open(message: str, language: ScriptLanguage | None) -> bool:
-    """Whether the words may rule this language out: they name two and hold a word of negation or contrast,
-    or such a word stands directly before the only one."""
+def _left_open(message: str, language: ScriptLanguage | None, hebrew: bool, pasted: ScriptLanguage | None = None) -> bool:
+    """Whether the words may mean another language than this one. They name two, or another than that of the
+    code below, and no order, conversion or new part is read. Or they name two and hold a word of negation or
+    contrast, or such a word stands directly before the only one."""
     text = SEAM_RE.sub(" ", prose(message))
     languages = {*named(text), *(["JCL"] if _JCL_RE.search(text) else []), *(["REXX"] if _EXEC_RE.search(text) else [])}
+    if len({*languages, pasted} - {None}) > 1 and not (
+            remade(message, hebrew) or ordered_thing(message, hebrew) or part_of_code(message)):
+        return True
     if len(languages) > 1:
         return _CONTRAST_RE.search(text) is not None
     return language in languages and _RULED_OUT_RE.search(text) is not None
@@ -164,7 +171,7 @@ def written_language(message: str, hebrew: bool = False) -> ScriptLanguage | Non
     that is ordered (a job, a step or a proc is JCL), else the only one the message names. None for two
     without a target, for a language without a shelf and for one that the words may rule out."""
     language = _named_language(message, hebrew)
-    return None if _left_open(message, language) else language
+    return None if _left_open(message, language, hebrew) else language
 
 
 def _named_language(message: str, hebrew: bool) -> ScriptLanguage | None:
@@ -203,6 +210,7 @@ def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> Scrip
         languages = _ordered_languages(order) if order is not None and order.how == "asked" and not part else set()
         if languages and pasted not in languages:
             return ScriptRequest("new", language)  # the code below is what the new script works on
-        language = language if pasted is None or _left_open(message, pasted) else pasted
+        if pasted is not None:
+            language = None if _left_open(message, pasted, hebrew, pasted) else pasted
         return ScriptRequest("change", language) if wanted or part or _CHANGE_RE.search(message) else None
     return ScriptRequest("new", language) if wanted and target is None else None

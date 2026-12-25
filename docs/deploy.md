@@ -4039,9 +4039,11 @@ variable: manifests, release values, the output of validate and deploy, and ever
   with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
   without a folder, such as COBOL or CLIST, gets only the guidance that names no language. With
   `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
-- **Known limit.** Some ways to rule a language out or to ask for a conversion are not recognised, mostly in Hebrew ("REXX is blocked
-  here, write a job"). The guidance and the approved script may then be those of the wrong language. The request itself still
-  reaches the model unchanged. Name only the language you want.
+- **Known limits.** When a message names two languages, or another one than its code, and it is not clear which one is ordered, it
+  gets only the guidance that names no language. That also holds for a change that merely mentions another language ("Change this job
+  so that the REXX step runs last"). A language that is ruled out and is the only one named ("REXX is no option. Write a script"), in
+  Hebrew also one that opens the message, can still be taken for the one you want: its guidance and an approved script in it may then
+  be shown to the model. The request itself always reaches the model unchanged. Name only the language you want.
 - **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
   scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
