@@ -692,6 +692,21 @@ def test_effective_gives_every_tunable_setting_as_the_pods_will_hold_it():
         tunables.effective({tunables.TUNABLES[0].name: SUPPLIED})
 
 
+@pytest.mark.parametrize(("env", "said"), [
+    ({"ANSWER_HIT_LIMIT": "40"}, ""),
+    ({"ANSWER_HIT_LIMIT": "40", "ANSWER_SELECT_ENABLED": "false"}, None),
+    ({"ANSWER_HIT_LIMIT": "39", tunables.MODELS_ENV: json.dumps({"keys": ["ANSWER_HIT_LIMIT"], "models": [
+        {"id": "first", "settings": {"ANSWER_HIT_LIMIT": "39"}}, {"id": "b", "settings": {"ANSWER_HIT_LIMIT": "40"}}]})},
+     "models.b: "),
+], ids=["as many as offered", "selection off", "of two models one"])
+def test_a_hit_limit_that_leaves_the_selection_call_nothing_to_choose_is_told(env, said):
+    done = run_tool("model_config.py", env={**_MODEL, **env})
+    line = ("    Notice: {}ANSWER_HIT_LIMIT (40) is not below ANSWER_SELECT_CANDIDATES (40), so the selection call never runs: "
+            "the answer takes the passages in the order of the search. Lower ANSWER_HIT_LIMIT or raise "
+            "ANSWER_SELECT_CANDIDATES; ANSWER_SELECT_ENABLED=false says that it is meant and ends this notice\n")
+    assert (done.returncode, done.stdout) == (0, "" if said is None else line.format(said))
+
+
 def _stage(tmp_path: Path, script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     """One stage script in a hermetic copy of the operator scripts, dry run, tools stubbed."""
     if not (tmp_path / "scripts").exists():

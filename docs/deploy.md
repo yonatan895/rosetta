@@ -6835,6 +6835,7 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
 
 - **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
   unset): nothing is left to choose. To keep it at 60 hits, set the candidates above 60 as well.
+  `airgap:validate` prints a notice; `ANSWER_SELECT_ENABLED=false` says that it is meant.
 - **Depth alone spreads out.** A deeper pool or a higher hit limit under the same per-manual cap gives
   the new places to further manuals. Raise `RETRIEVE_MAX_CHUNKS_PER_DOC` with it when the answers lie in
   one manual. `RETRIEVE_MAX_CHUNKS_PER_PAGE` still holds each page to its own cap.
