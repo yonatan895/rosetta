@@ -26,7 +26,7 @@ from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, program_orders
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.prompt import for_tests
 from rosetta.config import new_http_client
 from rosetta.mcp.bridge import LogonBreaker
@@ -515,22 +515,27 @@ SITE4 = yaml.safe_load(LANGUAGE)["languages"]["site4"]
 
 @pytest.mark.parametrize("chat", [{"languages": ["site4"], "described": {"site4": SITE4}, "own": ["site4"]}], indirect=True)
 def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch, tmp_path):
-    monkeypatch.setitem(PROGRAMS, "MISTAKE", lambda step: step.said("ST4012E LINE 2 - WHAT IS MISTAKE?") or 0)
     form, closed = MINE.replace("rexx", "site4"), texts.NOT_TRIED.format(title="Site/4", system="SYSA")
-    assert chat.says(form) == closed
-    told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
-    assert told["ok"] and told["text"].endswith("\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
+    for says, good in (("AN UNKNOWN WORD", False), ("ST4012E LINE 2 - WHAT IS MISTAKE?", True)):
+        assert chat.says(form) == closed
+        monkeypatch.setitem(PROGRAMS, "MISTAKE", lambda step, says=says: step.said(says) or 0)
+        told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
+        assert told["ok"] is good
+    assert told["text"].endswith("\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
                                                 "Line 2: MISTAKE ST4012E LINE 2 - WHAT IS MISTAKE?")
     agree = program_orders._OFFERED.search(chat.says(form))[1]
     # With another description, in the same store, what waits for a yes waits for the self-test again.
     other = block(tmp_path, languages=["site4"], described={"site4": SITE4 | {"title": "Site/5"}}, own=["site4"])
     order = {"action": "program-agree", "owner": "a" * 64, "id": agree.split()[1]}
     assert closed.replace("Site/4", "Site/5") in connector(chat.site.system, tmp_path, other)[1](**order).text
-    gateway.programs = ["for the self-test", "MISTAKE", "SUM"]
+    gateway.programs = ["for the self-tests"] * 2 + ["MISTAKE", "SUM"]
     chat.says(agree)
     done = chat.until("passes the 2 agreed tests")
     assert "Version 2 passes" in done and "\n```site4\n" in done
     assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT IS MISTAKE?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    # When the file no longer has it, what was written can still be read.
+    del KNOWN["site4"]
+    assert "\n```site4\n" in chat.says("result of my program") and texts.PROGRAM.format(n=2) in chat.says("result of my program")
 
 
 def elsewhere(system):

@@ -1748,12 +1748,21 @@ def test_the_loop_works_in_a_language_that_it_knows_from_its_record_alone(tmp_pa
     assert "```made\n/* REXX */\nREFUSED\n```" in model.prompts[1].user and proposal.write(done.agreement)[0] == "new made program on SYSA"
 
 
-def test_a_task_whose_language_is_not_set_any_more_ends(tmp_path, zos, made):
+@pytest.mark.parametrize("end, jobs", [(End.STOPPED, 0), (End.NOT_KNOWN, 1)], ids=["before a run", "while its job runs"])
+def test_a_task_whose_language_is_not_set_any_more_ends(tmp_path, zos, made, end, jobs):
+    """What a job leaves can be read in its language only, so nothing is told of one that was still running."""
     world = World(tmp_path / "w", zos, language="made")
-    task_id, world.language = world.task(), "rexx"
+    task_id = world.task()
+    if jobs:
+        zos.execute, world.clock.sleep = zos.start, lambda _: signal.raise_signal(signal.SIGINT)
+        with pytest.raises(KeyboardInterrupt), world.loop(Scripted("SUM")) as loop:
+            loop.work_once()
+        del world.clock.sleep
+    world.language = "rexx"
     with world.loop(Scripted("SUM")) as loop:
         assert loop.work_once()
-    assert (world.read(task_id).why, zos.ours) == (Why.OTHER_AGREEMENT, [])
+    done = world.read(task_id)
+    assert (done.end, done.why, len(zos.ours)) == (end, Why.OTHER_AGREEMENT, jobs)
 
 
 def test_a_language_is_refused_where_the_end_of_its_programs_cannot_be_proven(monkeypatch):
@@ -1820,7 +1829,7 @@ def test_what_the_rules_of_a_description_know_of_the_job_around_it_is_so(tmp_pat
 
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
     """What a language needs stands in its record, so that a correction of the loop or of the frame is right for all."""
-    assert KNOWN.keys() == LANGUAGES.keys()
+    assert KNOWN.keys() >= LANGUAGES.keys()
     loop = Path(loops.__file__).parent
     named = re.compile(rf"(?<![\w.])(?:{'|'.join(LANGUAGES)})\b", re.IGNORECASE)
     for path in (*sorted(loop.glob("*.py")), loop.parent / "agent" / "program_orders.py"):
