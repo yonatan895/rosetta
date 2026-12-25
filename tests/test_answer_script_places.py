@@ -34,7 +34,7 @@ from tests.test_answer_core import CoreFakeLLM, _hit, _settings
 
 _ASKED = "Write a JCL job that copies TEST.INPUT with IEBGENER. It must catch an abend S0C4."
 _JOB = """//COPY JOB (ACCT),'COPY',CLASS=A
-//S1 EXEC PGM=IEBGENER
+//S010 EXEC PGM=IEBGENER
 //SYSUT1 DD DSN=ANY.INPUT,DISP=SHR
 //SYSUT2 DD SYSOUT=*"""
 _PASTED_EXEC = "/* REXX */\narg name\nsay name"

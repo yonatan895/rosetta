@@ -2052,6 +2052,9 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
     assert parsed.message_ids == ["ZQX104E", "ZQX377I"]
     assert "ZQXPRM07" in parsed.members and parsed.system_codes == ["0C4"]
     assert "C1D2" not in query and "synthetic" not in query  # no dump body
+    # A step's name that only the paste shows as one is no completion code of the derived query.
+    asked = f"Why does S020 run before the other steps of the job?\n//S020 EXEC PGM=SORT\n{message}"
+    assert parse_query(derive_retrieval_query(asked, settings)).system_codes == ["0C4"]
     # Hex words are message-id shaped by accident: a dump line adds no ids.
     hexdump = "\n".join(f"FFFF{i:03d}A EEEE{i:03d}B 0000{i:04X}" for i in range(400))
     assert derive_retrieval_query(f"{_PASTE_HEAD}\n{hexdump}", settings) == _PASTE_HEAD
@@ -4239,7 +4242,8 @@ def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_line
     from rosetta.agent.user_message import PastedIdentifier, pasted_identifiers
 
     lines = [
-        "Why did the nightly job end this way?",
+        "Why did S020 of the nightly job end this way?",
+        "//S020 EXEC PGM=SORT",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
         "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4 REASON CODE X'008' IN SMF30",
         "00001000  FFFF001A EEEE002B 0000ABCD 12345678",

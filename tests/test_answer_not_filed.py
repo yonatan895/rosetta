@@ -149,7 +149,7 @@ def test_more_texts_of_a_manuals_form_letters_than_one_read_holds_prove_nothing(
     ("מה המשמעות של ההודעה ZZQ711I?", [(_MESSAGE, "ZZQ711I", True)]),
     ("Job ZZQ711I read USER.ZZQ712I and MSG=ZZQ713I", []),
     ("00000010 FFFF001A ZZQ711I 0000001A FFFF001B", []),
-    ("abend S0C4, then ABEND=S000 U0000, model S9F9", [(_CODE, "0C4", True)]),
+    ("abend S0C4, then ABEND=S000 U0000, model S9F9, S020 abends\n//S020 EXEC PGM=SORT", [(_CODE, "0C4", True)]),
     ("the manual SA99-9999-07, not SA99-1234-05-03", [(_BOOK, "SA99-9999-07", True)]),
 ], ids=["folded-case", "console-line", "hebrew", "names-of-other-things", "hex-dump", "codes", "books"])
 def test_only_what_is_certainly_an_identifier_is_looked_up(text, named):

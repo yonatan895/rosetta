@@ -1128,7 +1128,7 @@ the same day) needs none of these verbs. A message is one when three things hold
 3. *It asks nothing.* One question anywhere makes it a lookup, with or without its sign ("..., is this true"). "Could you write ..."
    orders.
 
-Beside a message identifier or a completion code three kinds of marks are needed: a few words are a report. With code in the message
+Beside a message identifier or a completion code ([a step's name](retrieval.md#step-names) such as `S010` is none) three kinds of marks are needed: a few words are a report. With code in the message
 and neither of these, no mark is needed: the code says what it must do. Then an order, an imperative that changes the code ("Update this
 exec"), a new part of it ("Add a step to this job") and a want or an imperative for it in one of the four languages ("I need this in REXX")
 are requests. The rule reads words, not meaning. It misses an order that never names the thing ("same idea, but run REPORT when UPDATE ends with 4") and one with

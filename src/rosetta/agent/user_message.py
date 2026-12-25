@@ -24,6 +24,7 @@ from rosetta.retrieve.filters import (
     find_query_system_codes,
     member_text,
     parse_query,
+    without_step_names,
 )
 
 if TYPE_CHECKING:
@@ -135,7 +136,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
     ASCII only: a non-ASCII digit the patterns' digit class accepts, or a letter that upper-casing
     folds into ASCII (a ligature), never makes an identifier here."""
     seen: dict[PastedIdentifier, None] = {}
-    for line in message.splitlines():
+    for line in without_step_names(message).splitlines():
         if is_hex_line(line):
             continue
         found = (
@@ -215,6 +216,14 @@ def _select_prose(lines: list[str], room: int) -> str:
     return " ".join(lines[i] for i in sorted(chosen))
 
 
+def _prose_lines(message: str) -> list[str]:
+    """The message's sentences. Where only the paste shows that a name is a job step's ("//S010 EXEC"),
+    a sentence says "step" for it: without the paste it would name completion code 010."""
+    return [" ".join((line if find_query_system_codes(line) == find_query_system_codes(named) else named).split())
+            for line, named in zip(message.splitlines(), without_step_names(message).splitlines(), strict=True)
+            if is_prose_line(line)]
+
+
 def derive_retrieval_query(message: str, settings: Settings) -> str:
     """The message itself within `query_max_chars`; else prose plus identifiers, or its head.
 
@@ -223,7 +232,7 @@ def derive_retrieval_query(message: str, settings: Settings) -> str:
     if len(message) <= settings.query_max_chars:
         return message
     limit = retrieval_query_limit(settings)
-    lines = [" ".join(line.split()) for line in message.splitlines() if is_prose_line(line)]
+    lines = _prose_lines(message)
     terms = _identifier_terms(message, " ".join(lines))
     suffix = " ".join(terms)[:limit].rstrip()
     if not lines and not suffix:

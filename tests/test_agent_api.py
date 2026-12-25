@@ -2096,7 +2096,7 @@ CODING_REQUESTS = [
     "Write a REXX exec that lists the members of a PDS",
     "I need job steps that copy a file and end with 4 if it is empty",
     "I need JCL steps that end with 4 if the file is empty",
-    "Update this exec\n/* REXX */\nsay 1",
+    "Update this exec for step S010\n/* REXX */\nsay 1",
     "Make a REXX exec out of this\n//S1 EXEC PGM=IEFBR14",
     "Add a step to this job\n//S1 EXEC PGM=IEFBR14",
     "write me a JCL job to copy a sequential data set with IEBGENER",

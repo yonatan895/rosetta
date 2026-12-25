@@ -57,9 +57,54 @@ _REASON_CODE_RE = re.compile(
 )
 
 
+# Job steps are often numbered (S010, S020), and S010 also reads as completion code 010. What shows that
+# such a name is a step's: its place in JCL or in a message of the system, or a word for a step before it.
+# After a word only a name of digits: "it fails in the last step S0C4" names the code.
+_S_NAME = r"S[0-9A-F]{3}" + WORD_END
+_S_NAME_RE = re.compile(WORD_START + _S_NAME, re.IGNORECASE)
+_NUMBERED_STEP = r"S\d{3}" + WORD_END
+_STEP_NAMED_RE = re.compile(
+    r"(?<![\w:/*])//" + _S_NAME  # //S010 EXEC PGM=SORT, //S010.SYSUT1 DD
+    + r"|,(?:GT|GE|EQ|LT|LE|NE)," + _S_NAME + r"|(?<!\w)RESTART=\(?" + _S_NAME  # COND=(4,LT,S010)
+    + r"|\." + _S_NAME + r"(?==)|" + WORD_START + _S_NAME + r"(?=\.(?:RC|RUN|ABEND(?:CC)?)(?!\w))"  # PARM.S010='A', S010.RC
+    + r"|(?<!\w)IEF\d{3}[A-Z]\s+(?:[\w$#@]+\s+){2,4}(?:\+\s*\d+\s+)?-\s"  # IEF450I PAYJOB S010 - ABEND=S0C4
+    + r"|(?<!\w)ALLOC\.[ \t]+FOR(?:[ \t]+[\w$#@]+){2,3}"  # IEF236I ALLOC. FOR PAYJOB S010
+    + r"|(?<!\w)IEC\d{3}[A-Z]\s+\S+,"  # IEC141I 013-18,IGG0191B,PAYJOB,S010,SYSUT1
+    + r"|(?:(?<!\w)step(?:\s?name(?:\s+is|\s*[:(])?|\s+named|\s+called)?|צעד|שלב|סטפ)[\s=/'\"]{1,2}(?:[\w$#@]+\.)?" + _NUMBERED_STEP
+    + r"|(?<!\w)the\s+" + _NUMBERED_STEP + r"\s+step(?!\w)"
+    + r"|(?:(?<!\w)steps|צעדים|שלבים|סטפים)\s+" + _NUMBERED_STEP
+    + r"(?:(?:\s*[,/–-]\s*|\s+)(?:(?:and|or|to|through|עד)\s+|ו-?)?" + _NUMBERED_STEP + r")*",
+    re.IGNORECASE,
+)
+# A part of a data set name or of a reference to one: PAY.S010.DATA, *.S010.SYSUT2.
+_QUALIFIED_RE = re.compile(r"(?<![\w$#@.*])[A-Z0-9$#@*]+(?:\.[A-Z0-9$#@]+){2,}")
+_CODE_OR_NAME_RE = re.compile(
+    r"(?<!\w)(?:abend\w*|(?:completion|system)\s+codes?)[\s:=(]*(?:(?:codes?|with|of)\s+)*" + _S_NAME
+    + r"|" + WORD_START + r"(?P<name>" + _S_NAME + r")",
+    re.IGNORECASE,
+)
+
+
+def without_step_names(text: str) -> str:
+    """The text with "step", which is as long, for each name of the form S010 that is a job step's or a
+    part of a data set name. A step's name goes wherever it stands, except straight after an abend phrase."""
+    steps: set[str] = set()
+
+    def step(match: re.Match[str]) -> str:
+        steps.update(name.upper() for name in _S_NAME_RE.findall(match[0]))
+        return _S_NAME_RE.sub("step", match[0])
+
+    text = _QUALIFIED_RE.sub(lambda match: _S_NAME_RE.sub("step", match[0]), text)
+    text = _STEP_NAMED_RE.sub(step, text)
+    if not steps:
+        return text
+    return _CODE_OR_NAME_RE.sub(lambda m: "step" if (m["name"] or "").upper() in steps else m[0], text)
+
+
 def find_query_system_codes(text: str) -> list[str]:
-    """Completion codes a question or a pasted message names, its reason and return codes left out."""
-    return find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", text))
+    """Completion codes a question or a pasted message names, its reason codes, return codes and the
+    names of its job steps left out."""
+    return find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", without_step_names(text)))
 
 
 # Names of the member shape that number something else, by what public z/OS naming calls them:
