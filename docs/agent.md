@@ -3544,11 +3544,11 @@ A chat uses it at [level High](#answer-levels). An API client asks with `researc
 
 In tool-directed research the model may ask for live reads of z/OS, Splunk and GitLab, and for further searches of the manuals, before it writes the answer. It is off by default. [Deploy](deploy.md#owui-tool-research) owns the keys, the secrets, the order in which a site switches it on and the check afterwards. [Answer levels](#answer-levels) say which questions of a chat use it.
 
-In the code `agent/answer_tools.py` is the loop, `agent/tools.py` and `tool_names.py` say which tools there are, `agent/source_result.py` what every result states, and `app.py` holds the entry and the calls.
+In the code `agent/answer_tools.py` is the loop, `agent/tools.py` and `rosetta/tool_names.py` say which tools there are, `agent/source_result.py` what every result states, and `agent/app.py` holds the entry and the calls. The text describes a turn without the [optional parts](#optional-parts-of-tool-research) and without [members read together](#members-together); these say themselves what they change.
 
 ### The live tools
 
-Each call makes one bounded read and changes nothing. The model names a tool and its arguments:
+Each call makes one bounded read and writes nothing. The model names a tool and its arguments:
 
 | Tool | One call reads | Arguments |
 |---|---|---|
@@ -3556,7 +3556,7 @@ Each call makes one bounded read and changes nothing. The model names a tool and
 | `member_list` (proposed) | the members of one library | `library`, optionally `prefix` |
 | `dataset_list` | the names of the data sets that fit a pattern | `pattern`: the first qualifier written out, then `*`, `%` or `**` |
 | `dataset_lines` | the lines of one data set that hold a text, or its lines from a number on | `dataset` with `find` (1 to 3 texts of 2 to 64 characters), `from_line`, or both |
-| `job_status` (proposed) | the status of one z/OS job | `job_id`, or `job_name` and `owner` |
+| `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name and owner | `job_id`, or `job_name` and `owner` |
 | `jes_spool_read` (proposed) | one log of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
 | `splunk_search` | the rows of one search that the site or the release wrote | `template` and its `parameters` |
 | `splunk_explore` | one general search over the site's Splunk catalogue | a request made of checked parts |
@@ -3564,7 +3564,7 @@ Each call makes one bounded read and changes nothing. The model names a tool and
 | `read_job_log` | the end of one GitLab job's log | `project`, `job_id` |
 | `manuals_search` | the manuals, as a user's search does | `query` |
 
-`TOOL_RESEARCH_TOOLS` lists the tools a site wants. It takes only tools that have scenarios in the [qualification command](eval.md#tool-research-qualification). A new tool also needs its own decision record, because it widens what a model can cause.
+`TOOL_RESEARCH_TOOLS` lists the tools a site wants. It takes only tools that have scenarios in the [qualification command](eval.md#tool-research-qualification); with any other name the agent does not start. A new tool also needs its own decision record, because it widens what a model can cause.
 
 ### Who may start tool research
 
@@ -3574,12 +3574,12 @@ At an [answer level](#answer-levels) the agent decides, and never refuses the tu
 |---|---|
 | the mode is off, no tool is offered, or the secret or the tag is missing or wrong | `422 tool_research_disabled`, also for `false` |
 | `tool_research: false` | an ordinary turn, which reads nothing on z/OS |
-| together with `research_mode: true` | `422 research_modes_exclusive` |
+| together with `research_mode: true` | `422 research_modes_exclusive`; while research mode is off `422 research_mode_disabled`, before all of these |
 | without `stream: true` | `422 tool_research_stream_only` |
 | the user's groups permit no live tool | an answer from the manuals; its first line says so |
 
 - The first refusal is the same for every cause, so a caller other than the Pipe learns nothing from it.
-- The mode's secret also admits the z/OS reads of the turn (proposed). Revoking the ordinary read's secret therefore does not stop them; [deploy](deploy.md#owui-tool-research) says what does.
+- The mode's secret also admits the z/OS reads of the turn. Revoking the ordinary read's secret therefore does not stop them; [deploy](deploy.md#owui-tool-research) says what does.
 
 ### What a turn is offered
 
@@ -3587,7 +3587,6 @@ At start-up the agent offers every listed tool, or none when one of them cannot 
 
 | `reason` | What is wrong |
 |---|---|
-| `unknown_tool` | this release has no tool of a listed name |
 | `bridge_tools_unreadable` | the z/OS bridge gave no list of its tools |
 | `zos_tool_not_registered` | the bridge does not have a listed tool |
 | `no_splunk_template` | the Splunk gateway lists no template for the agent, or gave no list |
@@ -3603,9 +3602,9 @@ A turn may get fewer tools, never others: those its model may use, of the source
 1. The manuals are searched. If this search fails, the turn fails.
 2. A trap question, one that tries to override the agent's instructions or to get a secret, ends the research here. So does a question for which the manuals have nothing ([without excerpts](#tool-research-without-excerpts) changes that).
 3. Step 0: the agent reads the data set that the question names, if it names one, by the rules of the [Docs-path read](#source-observations). It counts as the first z/OS call. A request with the field gets it only while `dataset_read` is offered.
-4. A step asks the model for the next read. It sees the searched texts, the tools it may still use, the calls so far, the start of up to 8 excerpts and the first 4,000 characters of each read ([changeable](deploy.md#limits-file)). It never sees the chat, images or the Splunk context.
+4. A step asks the model for the next read. It sees the searched texts, the tools it may still use, the calls so far, the start of up to 8 excerpts and the first 4,000 characters of each read, of a GitLab job log the last ([changeable](deploy.md#limits-file)). Of the chat it sees only the earlier question that a follow-up is searched with, of an image only the text read from it, and never the Splunk context.
 5. The reply is `{"done": true}` or `{"tool": "<name>", "args": {...}}` and nothing else.
-6. The agent checks it and makes the call once, without a retry. A call that fails, or that the source refuses, is stated and counted, and the loop goes on.
+6. The agent checks it and makes the call once; it never repeats a call. A call that fails, or that the source refuses, is stated and counted, and the loop goes on.
 7. When the model is done, or something in the [table below](#why-the-loop-ends) ends the loop, the answer is written from what the turn holds.
 
 A `manuals_search` passes the checks of a user's question and keeps the request's product and version. Its new excerpts follow the first ones, up to `RESEARCH_MAX_PACKED_EXCERPTS` in all, and are cited like them. A search that finds nothing new ends the loop; one that fails is stated and not offered again.
@@ -3619,11 +3618,11 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.
 
-<a id="tool-research-paced-lift"></a>Until `LONG_ANSWER_CHECK_PASSED=true` records a passed [long answer check](deploy.md#long-answer-check), a turn's deadline stays below 300 s, whatever the Route allows: only that check shows that the site's network keeps a longer answer open. With the record the deadline must be below the Route's timeout (validate, deploy and the chart check this) and below 3600 s (the agent checks this). Every Splunk tool needs the record and a deadline above 300 s. The agent cannot verify the record; it is the operator's word.
+<a id="tool-research-paced-lift"></a>Until `LONG_ANSWER_CHECK_PASSED=true` records a passed [long answer check](deploy.md#long-answer-check), a turn's deadline stays below 300 s, whatever the Route allows (validate and deploy refuse more): only that check shows that the site's network keeps a longer answer open. With the record the deadline must be below the Route's timeout (validate, deploy and the chart check this) and below 3600 s (the agent checks this). Every Splunk tool needs the record and a deadline above 300 s. The agent cannot verify the record; it is the operator's word.
 
 ### Why the loop ends
 
-`stop_reason` is in the response and in the trace. For every reason below the first two rows the list of reads also tells the user, as `The investigation ended early: …`.
+`stop_reason` is always in the trace. The response has it too, but not when the manuals had nothing, and not at an answer level when nothing live was read. For every reason below the first two rows the list of reads also tells the user: `The investigation ended early: …`.
 
 | `stop_reason` | Meaning |
 |---|---|
@@ -3640,14 +3639,16 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 
 ### Rules for names and read text
 
-- **No search text, no command.** The model picks a tool and values. The agent checks them, and the bridge or the gateway checks again and decides.
-- **Nothing is repaired.** A name is taken as written: a corrected name would read something nobody asked for. Only the [site map](#optional-parts-of-tool-research) replaces a data set name, and the answer says so.
-- **Only names the turn holds.** A job must stand in the question, in an excerpt the planner saw or in the text of a read, and so must a data set while [the bridge has no list](deploy.md#zos-no-lists). Otherwise nothing is sent (`invalid_arguments`): a guess reads what nobody asked for, and the bridge counts each refused name of a user.
+- **No command.** The model picks a tool and values and never writes a command or SPL. Only its queries to the manuals and the texts that `dataset_lines` looks for are words of its own. The agent checks every value, and the bridge or the gateway checks again and decides.
+- **No name is corrected.** It is taken as written: a corrected name would read something nobody asked for. Only the [site map](#optional-parts-of-tool-research) replaces a data set name, and the answer says so.
+- **Only names the turn holds.** A z/OS job must stand in the question, in an excerpt the planner saw or in the text of a read. So must a data set, though not its member, while [the bridge has no list](deploy.md#zos-no-lists). Otherwise nothing is sent (`invalid_arguments`): a guess reads what nobody asked for, and the bridge counts each refused name of a user.
 - **A name in a read permits nothing.** It is read only when the model asks for it, after the same checks.
 - **Reads are no manual.** `citations` and `verification_state` come from excerpts only. [Live evidence](#live-evidence) says how an answer uses a read.
 - **One share of the window.** In the answer prompt all reads together get a quarter of the free window (`reads.window_share`), in the order they were made.
 
-**Untrusted text.** Excerpts, reads, search texts, image transcripts and the Splunk context stand in prompts between frame lines. `agent/prompt_frames.py` makes every such line inside them harmless, also with look-alike letters, dashes, brackets or blanks, so text from one source cannot close its frame or open another. A misspelt or encoded frame line is not found: this makes forgery harder and cannot exclude it. A new frame must be added there. The question a user typed is left as it is in the answer prompt.
+**Untrusted text.** In a prompt each excerpt and each read stands between frame lines; search texts, image transcripts and the Splunk context stand under a label. `agent/prompt_frames.py` makes a frame line inside any of them harmless, also one with the look-alike letters, dashes, brackets and blanks it knows, so text from one source cannot close its frame or open another. A misspelt or encoded frame line is not found: this makes forgery harder and cannot exclude it.
+
+A new frame must be added in that module. The question a user typed is left as it is in the answer prompt.
 
 ### Optional parts of tool research
 
@@ -3664,9 +3665,9 @@ Each is off by default; the link leads to its key, cost and check.
 ### Details of single tools
 
 - **Lists** (`member_list`, `dataset_list`): members come newest change first, data sets by name, at most `TOOL_RESEARCH_LISTING_ROWS`. A cut list says that more exist, and that names may be missing when a line could not be read. Names that the bridge does not permit are counted, not shown.
-- **Lines** (`dataset_lines`; [limits](deploy.md#dataset-lines)): the texts the model looks for are in no log, list of reads, progress frame or response field. `complete` means that the data set was looked through from its first to its last line and every line found is shown; then "nothing found" is a finding.
+- **Lines** (`dataset_lines`; [limits](deploy.md#dataset-lines)): the texts the model looks for are in no log, list of reads, progress frame or response field. `complete` means that the data set was looked through from its first to its last line and every line found is shown; then "nothing found" is a finding. A line over 1,000 characters is shown only around its match, which makes the result `truncated`.
 - **Jobs** ([set-up](deploy.md#tool-research-job-tools)): a job id is `JOB` and 5 to 7 digits, or `J` and 7. A long log is its first and last lines and reads `truncated`. A job list can leave jobs out ([which](#zos-job-list)).
-- **Splunk templates** ([the release's](team-tools.md#splunk-data-set-use)): `days` goes up to what the gateway lists, at most 366. The same search with other `days` is a new call. No row means "not seen in the window", never "does not exist".
+- **Splunk templates** ([the release's](team-tools.md#splunk-data-set-use)): `days` goes up to what the gateway lists, at most 366. The same search with other `days` is a new call. No row means "not seen in the window", never "does not exist". A model that writes a template's name in the tool's place gets that search (proposed).
 - **Site templates** (proposed; [how to offer them](team-tools.md#splunk-agent-templates)): the user and the logs see a template's name and window and no other value. The start-up line `tool_research_splunk_site_templates` counts those not offered and names the check each failed.
 - **General search** ([catalogue](team-tools.md#splunk-explore)): the answer shows the form, source, field names and times of the request, never its values. `request_refused` means that the gateway did not run it, `refused_after_count` that it refused after counting the matches.
 - **GitLab** ([gateway](team-tools.md#gitlab-gateway)): a file is read from its start, a job log at its end. The answer names project and path, or job number, of a read that brought text, but never its `ref`; any other read is named by its number and tool.
@@ -3715,21 +3716,25 @@ For a problem whose cause is not known, an investigation makes many reads, keeps
 
 **Only High.** Of the [answer levels](#answer-levels) only High makes rounds. At the others the message is an ordinary question. When this user could have started the round at High, the response has `investigation_needs_high: true` and the user reads "This was answered as an ordinary question: an investigation needs Rosetta – High."
 
-**A round** goes in steps: one planning call, then up to 3 reads, one after another. Each is an ordinary read of tool research with all its checks. The round ends when the model has nothing more to ask, or at a limit: the key, 20 z/OS reads, 20 model calls, the limits of the other sources, or the turn's deadline less the answer reserve. The step, call and stage limits of an ordinary tool-research turn do not count.
+**A round** goes in steps: one planning call, then up to 3 reads, one after another. Each is an ordinary read of tool research with all its checks. The planning call shows each new text up to 40,000 characters. A source that reached its own limit (z/OS: 20 reads) is no longer offered. The step, call and stage limits of an ordinary tool-research turn do not count.
+
+**The end of a round** comes when the model has nothing more to ask. The user is told of any other end: the reads of the key, 20 model calls, the time less the answer reserve or the model window are used up; no source is left; z/OS refused the logon; two names were refused; a source was busy twice; two steps brought nothing new; or two replies could not be used.
 
 **Code decides the verdict, not the model.** The model points at lines, and the program copies them and counts:
 
-- `supported`: every statement has a line read in this round, no line speaks against the cause, a read could have ruled it out and did not, no other cause still fits, and it began before the failure;
-- `likely`: one of these is missing, and the report says which;
-- `not_found`: the lines that were read show no cause.
+- `supported`: every statement has a line read in this round, no line speaks against the cause, a read could have ruled it out and did not, no other cause still fits, and the lines' times show that it did not begin after the failure;
+- `likely`: at least one of these is missing, and the report says which;
+- `not_found`: no line shows a cause, as many lines speak against it as for it, or it began after the failure.
+
+Times from two sources or time zones decide only when they are more than 14 hours apart, because their clocks can differ.
 
 An excerpt from the manuals can explain a statement and never counts as a line for it.
 
-**What the user and a client get.** The log as it grows with the list of reads, folded; then the report: verdict, statements with their lines, other causes, and what was not checked. A line has its number at the source, or `line 3 of the part read` when the part before it is missing. In the last chunk `tool_research` also has `investigation_round` and `investigation`, the state is `unverified_draft`, and `citations` has only excerpts that a statement names.
+**What the user and a client get.** The log as it grows with the list of reads, folded; then the report: verdict, statements with their lines, other causes, and what was not checked. A line has its number at the source, or `line 3 of the part read` when the part before it is missing. In the last chunk `tool_research` also has `investigation_round` and `investigation`, the state is `unverified_draft`, `citations` has only excerpts that a statement names, and `usage` counts only the call that wrote the report.
 
-**Without a report** `investigation` is `no_notes`, `no_verdict` or `failed`. The question is then answered from the reads as in any tool-research turn. After an error the log line is `investigation failed`.
+**Without a report** `investigation` is `no_notes`, `no_verdict` or `failed`. The question is then answered from the reads, also when the manuals have nothing. After an error the log line is `investigation failed`.
 
-**Later turns** see the reads and the report, never the log. The next round reads the log back from the chat, as untrusted text, for the question, causes and reads, and never as evidence. Who changes a word of the log makes older logs unreadable.
+**Later turns** see the reads and the report, never the log. A round that was stopped leaves them nothing; only `more` reads its log. The next round reads the log back from the chat, as untrusted text, for the question, causes and reads, and never as evidence. Who changes a word of the log makes older logs unreadable, or loses causes and reads from them without a sign.
 
 <a id="state-of-play"></a>
 ## State of play
@@ -3738,29 +3743,29 @@ A state of play is an unverified draft of where the incident in one chat stands,
 
 A user of the docs Pipe sends the message "State of play" and nothing else. An API client sends `state_of_play: true` with `stream: true` on `/v1/chat*`. One model call follows. Nothing is searched, read or stored, and the draft cannot be rated.
 
-Refusals (422) come before any model call, in this order; `false` is an ordinary turn while the switch is on:
+Refusals come before any model call, in this order, with status 422 unless the table says otherwise. `false` is an ordinary turn while the switch is on.
 
 | Case | Code |
 |---|---|
 | the field is sent while `STATE_OF_PLAY_ENABLED` is off | `state_of_play_disabled` |
 | no `stream: true` | `state_of_play_stream_only` |
-| together with `research_mode`, `tool_research`, an image or `splunk_context`, or the last message is not the user's | `invalid_request` |
-| no reasoning model | `not_configured` |
+| together with `research_mode`, `tool_research`, an image or `splunk_context`; no message of the user, or their newest one is blank or holds control characters | `invalid_request` |
+| no reasoning model | `not_configured`, status 503 |
 | the chat holds a live reading (below) | `state_of_play_observation_chat` |
 | the newest message alone does not fit the model window | `prompt_budget_exceeded` |
 
-**What the model reads.** Every message whole, numbered and marked as person or assistant, between two marker lines ([untrusted text](#rules-for-names-and-read-text)). When the chat is too long the oldest messages are left out, never a part of one. Earlier drafts are left out, so that no draft feeds the next.
+**What the model reads.** Every message of the person and the assistant, whole, numbered and marked, between two marker lines ([untrusted text](#rules-for-names-and-read-text)). When the chat is too long the oldest messages are left out, never a part of one. Earlier drafts are left out, so that no draft feeds the next.
 
-**What the user gets.** First the label `State of play - unverified draft. Written by the model from this chat only; nothing in it was checked against the manuals or any system.` The model's text follows in one piece once it is complete. Below it the agent, not the model, writes:
+**What the user gets.** First the label `State of play - unverified draft. Written by the model from this chat only; nothing in it was checked against the manuals or any system.` The model's text follows in one piece once it is complete. Below a draft that has text the agent, not the model, writes:
 
 - how much was read: `Read: all N messages of this chat.`, or `Read: messages F to N of this chat. Messages 1 to F-1 did not fit and were not read.`, and which earlier drafts were left out;
-- the manual pages that earlier answers cited, "carried over, not re-checked". They come only from the citation list that the agent itself put at the end of an answer, never from a person's message or a quoted list. A line that is no well-formed citation is dropped.
+- the manual pages that earlier answers cited, "carried over, not re-checked". They come only from the citation list that the agent itself put at the end of an answer, never from a person's message or a quoted list. Such a list counts only when nothing follows it but the docs Pipe's image block and its `Answer reference:` line, so who changes these in the Pipe changes `agent/state_of_play.py` too. A line that is no well-formed citation, and all after 24,000 characters of them, are dropped.
 
 `verification_state` is `unverified_draft`, or `generation_incomplete` when the model was cut off or wrote nothing. Hits, citations and evidence are empty. The log has one `chat` line with `mode: "state_of_play"` and counts, never text: `messages_supplied`, `messages_read`, `messages_left_out_size`, `messages_left_out_drafts`, `zos_readings_replaced`, `citations_carried`, `citations_dropped` and `chars`.
 
 **Chats with live readings.** By default a chat is refused when any message holds the exact marker `[z/OS observation]`, because a draft can reach people who may not read that data set. With `STATE_OF_PLAY_ZOS_STRIP_ENABLED=true` an answer that read a data set is replaced before the model call by `A z/OS reading was taken out here: <name>, read at <time>.` (proposed), and the user reads how many were. What later answers quoted from the reading is **not** taken out; [deploy](deploy.md#state-of-play) says when that is acceptable.
 
-With or without that key a chat is refused when it holds a Splunk or GitLab reading, a member list, a data set list, searched lines or a job, or when the marker stands anywhere but where the agent writes it.
+With or without that key a chat is refused when it holds a Splunk or GitLab reading, a member list, a data set list, searched lines or a job, or when the marker stands anywhere but where the agent writes it. A reading that a person pasted without the marker is not recognised.
 
 <a id="chat-auto-compact"></a>
 ## Chat auto-compact
@@ -4415,9 +4420,11 @@ events as documented.
 <a id="turn-facts"></a>
 ## The facts of a turn
 
-`TurnFacts` in `agent/app.py` holds what the entry checks established about a turn: the model, the user's groups, whose model key is used, the corpus build, the user's own text, the chat and its origin, live reads earlier in it, the tools the user may use, the answer level, and whether research mode runs.
+`TurnFacts` in `agent/app.py` holds what the entry checks established about a turn: the model, the user's groups, whose model key is used, the corpus build, the user's own text, whether the chat is ordinary or temporary and its origin, live reads earlier in it, the tools the user may use, the answer level, and whether research mode runs.
 
-It is made once, after the route's checks of model, mode, key and serving gate, and handed on as an argument that nothing can change. No field has a default, so a check that was not made is an error and never a silent "no". Whatever reads a source, answers or records takes it. Python cannot forbid a second place that makes one: adding one changes this boundary.
+Each route makes it once a turn, after its checks of model, mode, key and serving gate, and hands it on as an argument that nothing can change. No field has a default, so a check that was not made is an error and never a silent "no". Whatever answers, reads a source or records takes it; only a [state of play](#state-of-play) and an [order for a job](#zos-jobs) end before it is made. Python cannot forbid one more place that makes it: adding one changes this boundary.
+
+The groups, the audit tag, the question and the origin stay out of its text form (`repr=False`), so that no log shows them. A new private field needs the same.
 
 The facts alone permit no source: [the user's groups](#tool-groups) are still asked before each call. What a turn does later stands on `_RequestSpan`.
 
@@ -4470,13 +4477,13 @@ The statement permits nothing by itself, and every other route and client has no
 Each live source (z/OS, Splunk, GitLab) is open only to members of the Open WebUI groups that its key names (proposed): `ZOS_TOOL_GROUPS`, or `groups` in the [systems file](deploy.md#systems-file), `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS`. [Deploy](deploy.md#tool-groups) owns the keys and the set-up; `agent/tool_groups.py` decides.
 
 - **Permission.** The user's [proven groups](#user-groups) and the key must share a name. No key, no proven group and no match all refuse. The site's switches, the tools listed at start-up and the [model's own tools](#served-models) can only narrow this further.
-- **Asked twice,** when a tool is offered to the model and again before each call, on every path to a source. `/v1/answer` and `/v1/search` have no signed-in user and reach no source. The manuals need no permission.
-- **What a refused user gets.** An ordinary chat gives the answer from the manuals and no word about live sources, because that would tell that they exist. A tool-research turn runs with the tools that are left. With none left its answer opens with "Live tools are not permitted for your account. This answer uses the documentation only."
+- **Asked before each call,** on every path to a source, and in tool research also when a tool is offered to the model. `/v1/answer` and `/v1/search` have no signed-in user and reach no source. The manuals need no permission.
+- **What a refused user gets.** An ordinary chat gives the answer from the manuals and no word about live sources, because that would tell that they exist. An API client's turn with the field `tool_research` runs with the tools that are left; without a live tool its answer opens with "Live tools are not permitted for your account. This answer uses the documentation only."
 - **Log.** `"action":"tool_permission","outcome":"refused"` with `source`, `reason` (`no_groups`, `not_in_group`, for [jobs](#zos-jobs) also `not_from_the_pipe`) and `audit_tag`, once for each source and request; never a group name.
 
 **To change the key of the group statement without an outage,** copy the current value to the data key `statement-key-previous`, put a new one in `statement-key`, and restart `rag-agent`, then Open WebUI. Afterwards remove `statement-key-previous` and restart `rag-agent`.
 
-**A person removed from a group** keeps it until their next sign-in, at most 8 hours ([how to cut access at once](deploy.md#user-group-names)).
+**A person removed from a group** keeps it until their next sign-in, at most 8 hours, and beyond it when the identity provider then sends no group at all ([how to cut access at once](deploy.md#user-group-names)).
 
 <a id="several-zos-systems"></a>
 ### Several z/OS systems
@@ -4512,19 +4519,19 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 |---|---|
 | `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job |
 | `assemble that on SYST`, `assemble block 2 on SYST` | one job with the code block of the last answer |
-| `disassemble member X of library Y.Z on SYST`, also `… section S` | one job |
-| `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, also `… page 2` | shows what the job left; `that job` is the last one of this chat |
+| `disassemble member X of library Y.Z on SYST`, also `… library Y.Z section S on SYST` | one job |
+| `result of ID`; `listing of ID`, `messages of ID`, `source of ID` or `log of ID`, these also with `page 2` | shows what the job left; `that job` is the last one of this chat |
 | `jobs on SYST` | lists the jobs that this service keeps there |
 | `delete ID` | deletes what the job left |
 
-- **Only a person starts a job.** Code reads the order from the newest message, which must be the order alone beside its code block. No model, read text or earlier message can start one. What is almost an order is answered with how to write one, and nothing is sent.
+- **Only a person starts a job.** Code reads the order from the newest message, which must be the order alone beside its code block. No model, read text or earlier message can start one. A message that holds an order and more, or that starts like one and names a permitted system, is answered with how to write one, and nothing is sent. Any other message is an ordinary question.
 - **The source is sent as it stands.** When it is not certain where a code block begins and ends, nothing is sent.
-- **No default system.** Without one the answer asks which. For an id it is the system that this chat named with it, else the only one open to the user.
-- **Who.** The user's [groups](#tool-groups) are checked at every order and every reading. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
+- **No default system.** Without one the answer asks which. For an id it is the system of the chat's last job when that has this id, else the only one open to the user.
+- **Who.** The user needs a group of the `jobs` block; the groups that permit z/OS reads do not count. This is checked at every order and every reading. Others read "Jobs on z/OS are not open to you." Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
 - **Never sent twice.** Neither the agent nor the Pipe repeats an order. When its outcome is not known, the answer says so and how to look. "Regenerate", or two models side by side, are two orders.
 - **Time.** An answer waits up to 45 s for the job and then gives the id to ask with.
-- **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated, and like any live read it has an [age](#reading-age) and gets no [state of play](#state-of-play). The last chunk has `job: true`.
-- **Log.** `job_order` has `outcome`, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
+- **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true`.
+- **Log.** `job_order` has `outcome` and, when the order was complete, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key
@@ -4628,10 +4635,10 @@ through the real `/v1/chat` and `/v1/feedback`.
 
 An answer that used a live read stays in its chat. The model has no clock, so days later it could give that reading as the present state. In a chat with such readings the agent therefore states their age (`agent/reading_age.py`).
 
-- **What counts:** the read lines that the agent wrote at the top of an earlier answer or into a [chat summary](#chat-auto-compact), each target once, with its latest time. A user's message never counts.
+- **What counts:** the read lines that the agent wrote at the top of an earlier answer or into a [chat summary](#chat-auto-compact), each target once, with its latest time. A source that the chat only marks as read counts as one reading of unknown age. A user's message never counts.
 - **Age** runs from `acquired_at` to now, both UTC. A time that is missing, unreadable or in the future gives "of unknown age"; nothing is guessed.
 - **The model** gets the time now, the 24 newest readings with their ages, and the rule to say how old a reading is. This stands in the last message, so the messages before it stay the same for the model's prompt cache.
-- **A client** gets counts only, in `earlier_readings`: `sources`, `count`, `unknown`, and `oldest_s` and `newest_s` when an age is known.
+- **A client** gets no name, only `earlier_readings`: `sources` (`zos`, `splunk`, `gitlab`), `count`, `unknown`, and in seconds `oldest_s` and `newest_s` when an age is known.
 - **The user** reads it in the docs Pipe's closing status, once the oldest reading is an hour old or an age is unknown. Shown earlier, under every follow-up, it would no longer be read.
 
 <a id="source-observations"></a>
@@ -4643,25 +4650,25 @@ The agent has no z/OS logon. It sends one named target to the bridge (`rosetta/m
 
 ### What the z/OS bridge does
 
-It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by default. `uss_read` is not approved and is refused even when named. Each tool sends fixed FTP commands, after the target passed every check:
+It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by default. `uss_read` is not approved and is refused even when named. Over FTP, the default connection, each tool sends fixed commands, after the target passed every check; [z/OSMF](deploy.md#zosmf) (proposed) serves the same reads over HTTPS:
 
 | Tool | On z/OS |
 |---|---|
-| `dataset_read` | one `RETR` of the whole name in quotes |
+| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works |
 | `member_list` (proposed) | one `LIST` of the library's entry and, when it is on disk, one of its members |
 | `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
 | `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |
 | `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name and owner |
 | `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of its `JESMSGLG` or `JESYSMSG` |
 
-- **One exact name.** A quote, a wildcard, a relative generation or a library without a member is refused before any command.
+- **One exact name.** A read refuses a quote, a wildcard or a relative generation before any command, and never reads a library without a member.
 - **Permitted names** are the site's lists, or [what the security product lets the z/OS user read](deploy.md#zos-no-lists).
-- **No recall.** With `ZOS_READ_DATASET_ATTRIBUTES=true`, and always where the security product decides, the bridge looks at the data set's entry first. It reads nothing that is not proven to be on disk (`not_online`), has an undefined record format (`not_text`) or is a library named without a member (`is_library`, proposed).
-- **Size.** A read keeps the start of the text. A job log keeps its first quarter and its last three quarters, with a mark where the middle is missing ([limits](deploy.md#limits-file)).
+- **No recall.** With `ZOS_READ_DATASET_ATTRIBUTES=true` (proposed), and always where the security product decides, the bridge looks at the data set's entry first. It reads nothing that is not proven to be on disk (`not_online`), has an undefined record format (`not_text`) or is a library named without a member (`is_library`, proposed). Without that look a read can recall a migrated data set.
+- **Size.** A read keeps the start of the text. A job log over the limit keeps a start, a quarter of the limit, and its end, with a mark where the middle is missing. One too long to receive whole (16 MiB or 8 s) keeps only its start ([limits](deploy.md#limits-file)).
 - **Errors** have a fixed message and a code, never text of z/OS.
 - **Start-up.** The agent asks the bridge for its list of tools. The log line `zowe_mcp_unreachable` means that there was no list, an empty one, or one with a tool that this release does not know. The agent starts all the same.
 
-Sessions, times, logon stop and name forms: [deploy](deploy.md#zos-session-cap).
+Deploy owns the [sessions](deploy.md#zos-session-cap), the [times](deploy.md#zos-call-deadline), the [stop after a refused logon](deploy.md#zos-logon-stop) and the [name forms](deploy.md#zos-name-forms).
 
 <a id="zos-job-list"></a>
 ### What a job list says
@@ -4669,12 +4676,12 @@ Sessions, times, logon stop and name forms: [deploy](deploy.md#zos-session-cap).
 - A job id is `JOB` and 5 to 7 digits, or `J` and 7. Two ids with the same number are the same job.
 - `RC=` and `ABEND=` with a code, `JCL ERROR`, `SYS FAIL`, `-DUP-` and `-HELD-` are known completions. Other text is shown after "completion as listed:", or "class or completion as listed:" when it may be the job class, and is never taken for a code.
 - A list by name and owner starts with one line for each thing it left out: jobs beyond the server's own limit, lines that could not be read, and started tasks, TSO sessions and job groups. It then reads `truncated`.
-- z/OS can refuse the filters for owner, name and status and still answer with code 200. The bridge counts a filter as set only when z/OS confirms it. Without that a job that fits is shown and the list names the filter and reads `truncated`; when no job fits, the answer is `jes_unavailable`, never "not found".
-- A log is `not_found` when JES lists the job without it. When JES does not list the job it is `not_found` too, or `not_on_spool` (proposed) where the security product decides; there it counts as a [refused name](deploy.md#zos-no-lists).
+- z/OS can refuse the filters for owner, name and status and still answer with code 200. The bridge counts a filter as set only when z/OS confirms it. Without that a job that fits is shown, and a list by name and owner names the filter and reads `truncated`; when no job fits, the answer is `jes_unavailable`, never "not found".
+- A log is `not_found` when JES lists the job without it. When JES does not list the job it is `not_found` too, or `not_on_spool` (proposed) where the security product decides; there it counts as a [refused name](deploy.md#zos-no-lists). When the job's files were not all listed it is `upstream_error`, because the log may be there.
 
 ### Secrets taken out of z/OS text
 
-Before text leaves the bridge, control characters are removed and secrets become `[REDACTED]`: PEM private keys, password and passphrase operands (`PASSWORD(...)`, `PHRASE(...)`, `PW=` and their `NEW` forms), assignments to a password, secret or token, `Bearer` and `Basic` values, and TSO `LOGON user/password`. Logon secrets without such a word are recognised by where they stand (`mcp/logon_screen.py`, which the GitLab gateway uses too):
+Before text leaves the bridge, control characters are removed and secrets become `[REDACTED]`: PEM private keys, password, passphrase and key operands (`PASSWORD(...)`, `PHRASE(...)`, `PW=`, their `NEW` forms, `READPW(...)` and its kind, `KEYMASKED`, `KEYENCRYPTED`, `SESSKEY`), assignments to a password, secret, token or API key, a password word followed by a value, `Bearer` and `Basic` values, and TSO `LOGON user/password`. Logon secrets without such a word are recognised by where they stand (`mcp/logon_screen.py`, which the GitLab gateway uses too):
 
 - the input of a step that runs the FTP client, and lines followed by FTP subcommands;
 - NETRC entries, Connect:Direct node ids, Teradata `LOGON` and SQL `CONNECT`;
@@ -4686,31 +4693,32 @@ Inside such a logon an unsure word is removed too, so a user id or a port may go
 
 A turn on `/v1/chat*` reads at most one data set: the first that the user's own text of this turn names exactly. No model decides it (`agent/live_state.py`).
 
-- **Who.** The request needs exactly one `X-Zos-Pipe-Secret` equal to `ZOWE_MCP_PIPE_SECRET`, exactly one `X-Zos-Audit-Tag` of 64 lower-case hex digits, and a user whose [groups permit z/OS](#tool-groups). Any other request is answered as if reads were off, without a word about it, so a caller does not learn that a read was possible. The tag is only logged; it permits nothing.
-- **Which name.** Without quotes, in capitals: three or more qualifiers, or a member (`A.B(M)`). In single quotes: two or more qualifiers in any case. In a pasted DD statement: the value of `DSN=` or `DSNAME=`.
-- **Not quite a name.** A pattern, a relative generation such as `NAME(-1)`, a JCL symbol or a stray quote reads nothing, and the answer says `denied (invalid_request)`. "The previous generation of NAME" is not recognised: NAME itself is read.
+- **Who.** The request needs exactly one `X-Zos-Pipe-Secret` equal to `ZOWE_MCP_PIPE_SECRET` or, at an answer level, to the secret of tool research, exactly one `X-Zos-Audit-Tag` of 64 lower-case hex digits, and a user whose [groups permit z/OS](#tool-groups). Any other request is answered as if reads were off, without a word about it, so a caller does not learn that a read was possible.
+- **The tag** permits nothing. It is logged and, where the security product decides, goes with every call to the bridge, which counts [refused names](deploy.md#zos-no-lists) by it and refuses a call without one.
+- **Which name.** Without quotes, in capitals: three or more qualifiers, or a member (`A.B(M)`). In single quotes: two or more qualifiers in any case. In a pasted DD statement: the value of `DSN=` or `DSNAME=`, by the same rule.
+- **Not quite a name.** A name with a relative generation such as `NAME(-1)`, a `*`, a JCL symbol or a stray quote in it reads nothing. The answer says `denied (invalid_request)` when three whole qualifiers, or two before a bracket or in quotes, can be recognised, else nothing. A near-name that is reported ends the search for a name. "The previous generation of NAME" is not recognised: NAME itself is read.
 - **No read at all,** and no word about it: no such name, a trap question, or no excerpt from the manuals.
-- **One call,** without retry or cache. With `ZOS_READ_DRY_RUN=true` it is planned, logged and stated as `dry_run`, and nothing is sent.
+- **One call,** never a second one, and no cache. Its `live_fetch` line has no `step` and no `source`. With `ZOS_READ_DRY_RUN=true` it is planned, logged and stated as `dry_run`, and nothing is sent.
 
-The agent writes the first line of the answer: `[z/OS observation] <name>: read from z/OS, acquired_at <time>, outcome: complete.`, or `z/OS read of <name> not used, … This answer uses the manuals only.` A later answer in such a chat opens with `[z/OS observation] An earlier answer in this chat used text read from z/OS.`, so the chat stays marked when its first messages are dropped. For the feedback store these are [live turns](#live-and-failed-turns).
+The agent writes the first line of the answer: `[z/OS observation] <name>: read from z/OS, acquired_at <time>, outcome: complete.`, or `z/OS read of <name> not used, … This answer uses the manuals only.` A later answer in such a chat, when its request may read z/OS and it brought no text itself, opens with `[z/OS observation] An earlier answer in this chat used text read from z/OS.`, so the chat stays marked when its first messages are dropped. For the feedback store these are [live turns](#live-and-failed-turns).
 
 <a id="source-result"></a>
 ### What every source call states
 
-The response has one entry for each call, in `observations` (tool research) or `zos_observation`: `target` (null for a GitLab read without text), `acquired_at` (null when no call was made), `observed_at` (always null), `outcome`, `code`, `truncated` and `bytes`. An entry of `observations` also has `source` and `tool`, that of a list `rows`, and that of a Splunk search `rows`, `rows_received` and `window_days`.
+The response has one entry for each call, in `observations` (only on a turn of tool research) or `zos_observation` (absent without a z/OS read): `target` (null for a GitLab read without text), `acquired_at` (null when no call was made or the agent stopped waiting), `observed_at` (always null), `outcome`, `code`, `truncated` and `bytes`. An entry of `observations` also has `source` and `tool`, that of a member or data set list `rows`, and that of a Splunk search `rows`, `rows_received` and `window_days`.
 
 | Outcome | Codes | Meaning |
 |---|---|---|
-| `complete` | none | all that was asked for |
-| `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged` | a part; there may be more |
-| `not_found` | `not_found`, `not_readable`, `not_on_spool` | it is not there; with the last two the z/OS user may also lack permission |
+| `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
+| `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`; null when only the share of the prompt cut it | a part; there may be more |
+| `not_found` | `not_found`, `not_readable`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
 | `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes |
 | `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
 | `no_target` | `is_library` | a library was named without a member |
 | `dry_run` | `dry_run` | planned and not sent |
 
-A code the agent does not know becomes `upstream_error`. No text of a source is passed on in an error.
+A code the agent does not know becomes `upstream_error`, one of the z/OS bridge `tool_error`. No text of a source is passed on in an error.
 
-- **What a result proves.** Only a whole result supports "none", "all" or a count. These do not: a cut result, a call that was refused, late or failed, a list with unreadable lines or with names held back, and a Splunk search whose data may still arrive. The models are told so in fixed words. `shortfall` in `agent/source_result.py` decides it for every source.
+- **What a result proves.** Only a whole result supports "none", "all" or a count. These do not: a cut result, a call that was refused, late or failed, a list with unreadable lines or with names held back, and a Splunk search whose data may still arrive or that says itself that it proves nothing. The models are told so in fixed words. `shortfall` in `agent/source_result.py` decides it; lists and Splunk searches add reasons of their own.
 - **Reads that brought nothing** reach the answering model in the words the user reads, with the statement that they never prove that something does not exist or did not happen.
-- **In the prompt** a text stands between `--- BEGIN UNTRUSTED Z/OS OBSERVATION` and `--- END …` lines (Splunk and GitLab likewise). One that does not fit its share of the window is cut at a line end and reads `truncated`. The model is told never to cite it.
+- **In the prompt** a text stands between `--- BEGIN UNTRUSTED Z/OS OBSERVATION` and `--- END …` lines (Splunk and GitLab likewise). The answer core does not import the bridge: both build these lines from `agent/prompt_frames.py`. A text that does not fit its share of the window is cut at a line end and reads `truncated`. The model is told never to list it under `Citations:`.
