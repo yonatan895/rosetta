@@ -2289,7 +2289,8 @@ class TestAcceptanceSnapshot(unittest.TestCase):
         root = pathlib.Path(__file__).resolve().parents[1]
         workflow = yaml.safe_load((root / '.github/workflows/acceptance.yml').read_text())
         events = workflow.get('on', workflow.get(True))
-        self.assertTrue({'pull_request_target', 'workflow_run', 'push', 'schedule'} <= events.keys())
+        # GitHub does not start pull_request_target in a public repository without a policy of its own.
+        self.assertEqual({'workflow_run', 'push', 'schedule', 'workflow_dispatch'}, events.keys())
         for name, job in workflow['jobs'].items():
             self.assertIn("github.ref == 'refs/heads/main'", job['if'])
             checkout = next(step for step in job['steps'] if 'actions/checkout@' in step.get('uses', ''))
@@ -2316,8 +2317,12 @@ class TestAcceptanceSnapshot(unittest.TestCase):
         # Candidate events serialize per head SHA; everything else keeps the
         # single global group so base pushes and the sweep stay ordered.
         group = workflow['concurrency']['group']
-        self.assertIn('github.event.pull_request.head.sha', group)
         self.assertIn("github.event.workflow_run.event == 'pull_request'", group)
+        # What starts no evaluation must not cancel one that waits: it is alone in its group.
+        unneeded = "github.event.workflow_run.event == 'issue_comment' && github.event.workflow_run.conclusion == 'skipped'"
+        self.assertIn(f"({unneeded} && format('-none-{{0}}', github.run_id))", ' '.join(group.split()))
+        for job in workflow['jobs'].values():
+            self.assertIn(f'&& !({unneeded})', ' '.join(job['if'].split()))
         self.assertIs(workflow['concurrency']['cancel-in-progress'], False)
         for job in workflow['jobs'].values():
             step = next(step for step in job['steps'] if 'run' in step)
@@ -2327,10 +2332,10 @@ class TestAcceptanceSnapshot(unittest.TestCase):
         self.assertNotIn('issue_comment', events)
         self.assertNotIn('acceptance-review-signal', events['workflow_run']['workflows'])
         self.assertFalse((root / '.github/workflows/acceptance-review-signal.yml').exists())
-        # in_progress is the same pending state `requested` already
-        # published (ACTIVE_RUN_STATUSES), so only creation and completion wake
-        # the publisher; the sweep for missed signals runs every 15-20 minutes.
-        self.assertEqual(events['workflow_run']['types'], ['requested', 'completed'])
+        # A new candidate has no earlier result to withdraw, and GitHub sends no
+        # `requested` for a re-run, so only completion wakes the publisher; the
+        # sweep, for missed signals and re-runs, comes every 15-20 minutes.
+        self.assertEqual(events['workflow_run']['types'], ['completed'])
         self.assertTrue({'requested', 'queued', 'in_progress'} <= ACTIVE_RUN_STATUSES)
         (schedule,) = events['schedule']
         minute, *rest = schedule['cron'].split()
