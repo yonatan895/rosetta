@@ -3627,127 +3627,128 @@ Pasted screenshots on `/v1/chat` and `/v1/chat/completions` only;
 | Final frame | Image turns only add `image_reads: [{"index": n, "text": SCREEN TEXT + DESCRIPTION}]` and, when a read failed, `image_read_failed: true` to the finish chunk and to the buffered JSON body. Other turns have no new key |
 | Logs, spans, feedback | One `image_read` log line and the final chat line carry `image_count`, `image_bytes`, `image_pixels`, `image_mime`, `image_read_ms`, `image_read_chars`, `image_read_failed`, `image_read_error` (the first failed read's exception type name or `empty_read`, a fixed label); spans `rag.image_count`, `rag.image_read_ms`, `rag.image_read_failed` and a `chat.image_read` client span. Never bytes, base64, hashes or transcript text. The docs Pipe takes images in temporary chats only, so such a turn is not [recorded](#temporary-chats); a direct caller's record keeps the typed text (the fixed question on an image-only turn) and `image_count` in its telemetry |
 
-<a id="openwebui-docs-pipe"></a>
+<a id="openwebui-docs-pipe"></a><a id="docs-pipe"></a>
 ## Open WebUI docs Pipe (front end)
 
-**Status:** shipped, on by default with the chart's Open WebUI
-(`openwebui.enabled: true`). The deployment decision is ADR-0007 as ADR-0008
-amends it; the image is `images/openwebui/Containerfile` and the offline Kind
-acceptance lane is `scripts/openwebui/acceptance.sh` ([openwebui-dev](openwebui-dev.md)).
-There is no UI fallback: while Open WebUI is down, users have no chat UI
-([ADR-0018](adr/0018-retire-operator-console.md)). **Decision owner:**
-[`charts/rosetta/files/openwebui/docs_pipe.py`](../charts/rosetta/files/openwebui/docs_pipe.py)
-(the only copy; the chart ships it).
-**Evidence:** [Pipe tests](../tests/test_openwebui_docs_pipe.py), which drive
-the documented Pipe interface against a fake agent built from the agent's own
-SSE formatters and `SuppliedExcerpt`, plus a round trip through the real app.
+The Pipe is the Open WebUI function that gives the users the agent as three chat models. It translates between Open WebUI and
+the agent's streaming `POST /v1/chat` and keeps no state. The only copy is
+`charts/rosetta/files/openwebui/docs_pipe.py`. The chart ships it, and `airgap:deploy` installs it and compares its SHA-256
+(`provision_pipe.py`). There is no other chat: while Open WebUI is down, users have none
+([ADR-0018](adr/0018-retire-operator-console.md)).
 
-The Pipe is one admin-installed Open WebUI Function that shows the docs corpus
-as three models, one per [answer level](#answer-levels) (a manifold). It is a stateless translator over the streaming
-`POST /v1/chat` (§1, §3); the only agent field it adds is the entry's
-`level`, plus `state_of_play: true` for the message that asks for one and
-`temporary_chat: true` in a [temporary chat](#temporary-chats) only, and `left_out` for a chat that it shortened at
-a site with [several z/OS systems](#several-zos-systems). The target version is
-pinned: Open WebUI **v0.13.4**, in `OPEN_WEBUI_VERSION` and the
-`required_open_webui_version` frontmatter, kept equal by a test. The file
-imports only the standard library, `httpx` and `pydantic`, and its
-frontmatter has no `requirements:` line, so Open WebUI installs no packages at
-load time. It lives outside `src/` and outside the agent image, and needs no
-Open WebUI to import or test. CI's ruff/mypy tasks cover `src` and `tests`
-only; the PR lints and types this file directly.
+**Rules for a change:**
 
-| Concern | Behaviour |
+- It is written for Open WebUI **0.13.4**. A new version is a change of its own: raise `OPEN_WEBUI_VERSION` and the line
+  `required_open_webui_version` together, and run the Pipe tests against the new interface.
+- It imports only the standard library, `httpx` and `pydantic`, and has no `requirements:` line, because Open WebUI would
+  install packages when it loads the file.
+- It cannot import the agent. What it copies from there (headers of a citation list, progress kinds, the summary block) is held
+  equal by tests.
+- It calls only the agent: one call for a question, or two when [the connection was lost](#asking-once-more). No model, no tool,
+  no proxy, no redirect, no log of requests.
+- No user name, address or token leaves it. What does leave is in the table below.
+- It never raises into Open WebUI, which would show the exception. The agent's `message` is never shown either: the
+  [error code](#2-error-contract) selects a fixed text, and an unknown code or a broken reply gives "The documentation service
+  could not be reached".
+- Text goes out as chunk objects, never as strings. Open WebUI passes on a string that begins with `data:` as an event, so a
+  model could forge a source or a banner.
+
+**What it sends:**
+
+| Field or header | Content |
 |---|---|
-| Request | Only `ChatRequest` fields: `messages` (only `user`/`assistant` turns as plain text: a string, or the text parts of an Open WebUI content list joined by newlines; system prompts, image and file parts, tool turns (including the hidden tool-call assistant turn and tool results that v0.13.x native function calling appends after the question) and every other Open WebUI key are dropped), `stream: true`, `level` (below), and `product`/`version` from the per-user **UserValves** only when set (trimmed, blank = not sent). The last message is the question: unless it is a user turn with text, the Pipe returns a fixed hint and makes no agent call, never asking an earlier turn in its place |
-| Answer level | `pipes()` returns the three `ENTRIES`, in this order, whatever is switched on and however many models are served: `quick` "Rosetta – Low", `standard` "Rosetta – Medium" and `thorough` "Rosetta – High". The ids are those of the earlier depth entries, because chats and grants store them. Open WebUI v0.13.4 shows each as the model `mainframe_rag_docs.<id>` under the entry's name and passes that id as `body["model"]`; it shows a description only from the model's own row in its database, and a name in that row wins over the entry's. An admin writes both by hand ([deploy](deploy.md#owui-model-rows)): the installer's API key may not touch a row. Each entry sends its level and nothing else of it: the agent holds what a level means. Medium is the default (chart `DEFAULT_MODELS`). An id that is not listed any more: `research` is High and every other one Medium. v0.13.4 refuses an unlisted id before the Pipe, and its browser page moves such a chat to the user's default or `DEFAULT_MODELS` when it is opened, so the rule is a second line of defence ([upgrade](deploy.md#owui-answer-levels)). No per-level timeout exists: every level shares `TIMEOUT_S` and the agent's deadlines ([§6a](#6a-request-admission-total-deadline-and-embed-input-bound)). Names and descriptions are pending maintainer approval |
-| Follow-up searches (ADR-0013 D5) | No entry and no field: with `RESEARCH_MODE_ENABLED` the agent uses research mode at High. When the final frame's `research_searches` is 2 to 7 the final status adds "Searched the documentation N times"; no follow-up query text is ever shown (D8 pt 7) |
-| Live tools (ADR-0017 D10) | No entry and no field: the agent decides ([levels](#answer-levels)). While the Open WebUI pod has `RAG_TOOL_RESEARCH=true` (exactly `true`; the chart sets it from `toolResearch` together with the agent's switch, only when a tool is listed) every call carries the mode's secret and the audit tag in the z/OS read's header pair: `X-Zos-Pipe-Secret` holds the value of `RAG_TOOL_RESEARCH_ENTRY_SECRET` (a reference to the operator Secret the agent also reads, data key `pipe-secret`, under the read secret's shape rule), in the read secret's place and never beside it. There is no valve for it and no state. The tag is the z/OS audit tag below whenever that switch is on, so a user has one tag on every audit line; with it off the same construction is keyed with `RAG_TOOL_RESEARCH_AUDIT_KEY` (its own Secret reference, rendered only while z/OS reads are off; at least 32 bytes). With an unusable secret or no tag to send, the call goes out as with tool research off, and the answer is an ordinary one. On every stream a [progress frame](#3-streaming-sse) becomes one `status` event with a fixed text, "Step N: " plus the text of its `kind`/`state` pair in `PROGRESS_TEXTS` (a test pins the table to `sse.PROGRESS_KINDS` × `sse.PROGRESS_STATES`; `step` must be an integer 1..99); a frame outside the vocabulary is skipped, and no frame field reaches the message content. The first status, shown before the request, has no number, because the Pipe does not know yet whether the turn has steps. Status wording is pending maintainer approval |
-| The user's messages left out | While the Open WebUI pod has `RAG_ZOS_SYSTEMS=true` (the chart sets it with a [systems file](deploy.md#systems-file)), a request whose oldest turns were left out has `left_out`: [several z/OS systems](#several-zos-systems). An agent from before this field answers it with 422: [while a deploy runs](deploy.md#systems-file) |
-| State of play | Not in the model picker. While the Open WebUI pod has `RAG_STATE_OF_PLAY=true` (exactly `true`; the chart sets it when the site tunable `STATE_OF_PLAY_ENABLED` is true, the agent's same switch), a last message that says only "State of play" (in any case, with or without a full stop) sends `state_of_play: true` with every turn of the chat, at the chat's level, and is never trimmed: a chat over `MAX_BODY_CHARS` (counted as for the trim) gets the fixed line "This chat is longer than a state of play can read (<limit> characters), so none was written." and no agent call, so a z/OS observation in an early message cannot be dropped before the agent's check. No working status is shown before the draft. The label, the coverage line and the carried-over block pass the citations filter unchanged; the draft's final frame carries `feedback_suppressed`, so no answer reference is added. With the switch off the message is an ordinary question. The agent's `state_of_play_disabled` and `state_of_play_observation_chat` map to fixed lines (below) |
-| Answer text | Prose deltas stream through in order. The model's own citations section (answer prompt rule 7) is unvalidated, so the Pipe hides it: a header alone on its line, as `cites.py` recognizes it (`Citations:`, or the `Sources:`/`References:` aliases), starts a section; a `Citations:` section takes citation and bullet lines, an alias section only citation lines; a blank line after a citation, or any other line, ends it and the text is prose again (an alias header followed by prose is kept). A citation here is any line with a `, ` gap before a `, p. ` tail, a superset of the agent's shape test, which needs the supplied doc ids, so such a line right after a `Citations:` header is hidden even where `cites.py` keeps it as prose. Fenced code is never touched, so a raw section inside a prose fence still shows (the agent unwraps those). Both divergences are accepted. Only the undecided current line is held: at most 64 characters outside a section, where a line that cannot be a header streams at once, and 2048 inside one, past which it is prose; each delta is also held until the next frame. When the terminal frame carries a validated `**Citations:**` list the Pipe shows that list, spelled exactly as `_chat_final_frames` spells it for that frame's `citations`, and it follows the prose unchanged: a held last delta equal to that list is used as the list, not shown as model text, and any other last delta stays model text while the list is rendered from the terminal frame's `citations`; with no validated list none is shown. The header and list-marker patterns are copies of `cites.py`'s, pinned equal by a test. Each delta is yielded as an OpenAI chunk dict, never a raw string, because Open WebUI forwards a yielded string that starts with `data:` as an SSE frame and emits its `event`: model text cannot forge a banner, source or replace event. A non-streaming call gets one string. Tokens are provisional ([answer states](#answer-contract)): the banner arrives only after the terminal frame |
-| Completion | Complete only with a non-null `finish_reason` frame **and** `[DONE]`. A missing finish, a missing `[DONE]` or a malformed frame appends the fixed "stream ended before it completed" text with the incomplete banner |
-| Lost connection | Before any answer text, the question is asked once more under the status "The connection was lost. Asking once more." ([rules](#asking-once-more)); otherwise the fixed "could not be reached" text of the row Errors |
-| Citations | One `source` event per validated citation in the terminal frame: `source{name: citation, id: doc_id}`, `document[]` = the `supplied_evidence[].text` entries carrying that citation (the excerpt the prompt actually held, never a new search), parallel `metadata[]` with `[index] citation`, doc id, page label, product, version and `label` (`source-matched`, or `inferred, not grounding` when `citations_inferred`). No URLs: a name or id that Open WebUI could render as a link (a scheme such as `http:` or `javascript:`, a bare `http` prefix, `//` or `www.`) is prefixed with `Citation: `. Supplied but uncited excerpts are not sources |
-| Verification | One final `status` event (`done: true`): "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history. An answer whose prompt held observation text adds one fixed part after the state, in every verification state, so it never shows "Source-matched" alone (ADR-0017 D7, G7): each entry of the final frame's `observations` with outcome `complete` or `truncated` counts under its source's label (`OBSERVATION_LABELS`: `z/OS`, `Splunk`, `GitLab`; a source missing from the table counts under `live`), and a `zos_observation` with such an outcome counts as one z/OS read when the list holds none ([source observations](#source-observations)). One observation reads "Includes a z/OS observation — live text, not a manual citation" (unchanged) , "Includes a Splunk observation — live text, not a manual citation" or "Includes a GitLab observation — live text, not a manual citation"; several read, for example, "Includes 2 z/OS observations and a Splunk observation — live text, not manual citations", labels in the order the list first names them. **Proposed text, the maintainer's to approve**, except the unchanged z/OS text. A call that brought no text, and a follow-up in a marked chat, add nothing |
-| Earlier live readings | The final status ends with one notice on the readings the chat holds, such as "This chat holds a z/OS reading made 3 days ago. It may have changed." ([ages](#reading-age)); never in the answer, where it would be sent back as history and be wrong the next day |
-| Errors | An error envelope's stable `code` selects a fixed message (`invalid_request`, `prompt_budget_exceeded`, `upstream_error`, `model_timeout`, `deadline_exceeded`, `overloaded`, `not_configured`, `representation_unavailable`, `internal`, `unsupported_reasoning_effort`, `unsupported_image`, `research_mode_disabled`, `tool_research_disabled`, `state_of_play_disabled`, `state_of_play_observation_chat`, the seven [model key codes](#model-key-refusals); `not_found`/`method_not_allowed`/`http_error` = configuration). An in-stream error frame uses the same table; the final status is the incomplete banner when answer text was shown before it and "Request failed" when none was (the agent reports a failure before its answer call in the stream), as for an HTTP error. When the frame carries [passages](#passages-of-a-failed-answer), the fixed text is followed by "No answer was completed. These passages were found for your question:" and one line per citation, and each is attached as a source with the label "found by the search, no answer completed". Unknown codes, non-JSON bodies, transport failures and any internal fault give one fixed "could not be reached" text: the agent's `message`, upstream bodies and exception text are never shown, and the Pipe never raises into Open WebUI (which would display the exception) |
-| Images | On only when the Open WebUI pod has `RAG_CHAT_IMAGES=true` (the chart sets it with `models.reasoning.chatImagesEnabled`). Every turn's `<attached_files>` text part is stripped, with images on or off: it appears only when a file is attached, and uploads are off, so with images off requests for messages without attachments are unchanged by the stripping. Off, a last user turn with any image part gets the fixed `IMAGES_OFF` text and no agent call. On, the last turn's `data:image/` parts are forwarded as content parts (image-only allowed); a non-`data:` image (a saved chat's file reference) gets `IMAGE_UNUSABLE`, and more than `MAX_IMAGES` or one over `MAX_IMAGE_BYTES` (valves pinned to the agent's defaults, checked by base64 length) get fixed texts, all without an agent call. The agent's `image_reads` render as a collapsed `<details>` block ("What Rosetta read from your image", each read in a backtick fence longer than any run in it, `&<>` entity-escaped) before the answer reference line; on the next turn the Pipe moves each block's text back into the preceding user turn as `[Image n, as read by the model]: ...`, removes the block and drops that turn's images; an earlier image with no block is dropped with the status "An earlier image was not re-sent". `image_read_failed` adds a fixed status note; `unsupported_image` has a fixed text. Text-only request bodies are byte-identical with images on or off ([chat images](#chat-images)) |
-| History trim | Open WebUI resends the whole chat each turn, so the Pipe fits the body to the agent's cap before sending, counted as the agent counts it (`chat_body_chars`: message characters plus `product` plus `version`, not JSON bytes). It drops the oldest turns first, then any leading assistant turn (history never starts with an answer to a dropped question); the last user turn is always kept. If that turn alone exceeds the cap, the Pipe returns its fixed too-long text, which states the valve's limit, and makes no agent call. When turns were dropped it emits the fixed status "Earlier messages in this chat were not sent" (no content) and appends it to the final banner. When the agent reports `message_omitted_chars` > 0 the final banner also carries the fixed note "Your message was too long for the model; its middle part was not read" (no count, no text). The agent has no turn-count cap on the request, so the character cap is the only limit. A long last turn under the cap is sent whole and unchanged; the agent answers it ([long messages](#long-messages)) |
-| Chat auto-compact | Only with `RAG_CHAT_COMPACT_AT_TOKENS` a whole number up to 1,000,000 (the chart sets it with the agent's `CHAT_COMPACT_AT_TOKENS`): the cap of the row above becomes 8 characters a token for the chat, the newest summary block that fits the chat's messages is sent in place of the messages it covers, and a trim drops the messages after the block first. A connection lost while the summary is written leaves the complete answer. Blocks are always taken out of the other messages, with the key unset too ([contract](#chat-auto-compact)) |
-| Answer reference | Only with `RAG_ANSWER_REFERENCE=true` in Open WebUI's environment (the chart sets it whenever ratings are on; [install](#openwebui-ratings)): a completed answer (finish frame plus `[DONE]`) whose chunk id is the agent's `chatcmpl-<12-hex request id>` ends with the fixed line ``Answer reference: `<id>` `` after the validated list; only a chat summary or the line that it failed ([chat auto-compact](#chat-auto-compact)) may stand after it. This is the only message field Open WebUI hands the [rating Action](#openwebui-ratings). A failed or truncated answer gets none, and neither does a turn whose finish chunk carries `feedback_suppressed: true` (a z/OS observation turn, ADR-0012 D6: it has no answer record to rate) or a turn of a [temporary chat](#temporary-chats). Off (the default), the answer output is unchanged. Whether the switch is on or off, the Pipe removes that exact trailing line from assistant turns when it builds a request, so the agent sees its own answer, including in chats from before ratings were turned off. Pipe and Action read the line from the end of the message (`split_reference`, the same function in both files), in time in line with its length, also when a person edited the summary after it |
-| Tasks | Background task calls (title, tags, follow-ups, summaries), detected by `__task__`, `__metadata__["task"]`, or a `task`/`metadata.task` body key, return the fixed text `Docs question` and never call the agent |
-| z/OS audit tag (ADR-0012 D3(d)) | Off by default, and off the request carries no audit header and is otherwise unchanged (a recorded-request test pins method, URL, headers and body). On only when the Open WebUI pod has `RAG_ZOS_AUDIT_TAG=true` (exactly `true`): every agent call then carries one extra header, `X-Zos-Audit-Tag`. **Pending maintainer approval:** the separate switch (the chart sets it exactly when dataset reads are enabled; the agent never reads for a request without a tag), the header name and 64-hex form, and both fail-closed cases below. **Construction:** HMAC-SHA256; key = the UTF-8 bytes of `RAG_ZOS_AUDIT_KEY` with surrounding whitespace removed (a Secret reference in the pod environment, at least 32 bytes; never a valve, a default or git). The key must be printable ASCII, for example hex or base64 of 32 or more random bytes: raw random bytes are not valid UTF-8 and fail closed for every Docs answer, and `strip()` also removes Unicode spaces that the `openssl` recipe below would keep; message = the UTF-8 bytes of the Open WebUI user id (`__user__["id"]`) exactly as given, no prefix or normalization; output = 64 lower-case hex (keyed and untruncated, unlike the team-tool gateways' `sub_hash`, a domain-separated SHA-256 cut to 16 hex). The key holder reproduces a tag with `printf '%s' "$id" \| openssl dgst -sha256 -hmac "$key"`; a test pins that vector and RFC 4231 case 2. The agent logs the tag in the `live_fetch` line of a read and never compares or trusts it ([source observations](#source-observations)): it authorizes nothing, and any well-formed tag, forged or genuine, gives the same read, prompt and response; a request without one well-formed tag reads nothing. **Fail closed:** on with no key of 32 bytes or more, or with no string user id, the Pipe makes no agent call and returns the fixed text "Rosetta cannot answer in this deployment: its z/OS audit setup is incomplete. Contact the operators." (every Docs answer, manual-only ones included, because the Pipe cannot know which turn will read; ADR-0012 does not decide either case). Calls that never reach the agent (tasks, fixed hints) are unchanged. The tag is pseudonymous, not anonymous: whoever holds the key and the Open WebUI user list can map a tag to a user, and rotating the key breaks the link to earlier tags |
-| z/OS read secret (ADR-0012 D3(e)) | With the switch on, every agent call also carries `X-Zos-Pipe-Secret` (while tool research is on, the mode's secret instead, row above) (after the tag): the value of `RAG_ZOS_PIPE_SECRET` (a reference to the operator Secret the agent also reads, data key `pipe-secret`; never a valve, a default or git) with surrounding whitespace removed, sent only when it is then at least 32 of A-Z a-z 0-9 _ -, the agent's own rule for its copy. Outside tool research the agent plans a z/OS read only for a request that carries it ([who may read](#source-observations)); a caller that bypasses the Pipe gets the reads-off answer. A [tool-research](#tool-directed-research) turn is the exception: it is admitted on the mode's own secret and its reads ask for no other, so it reads z/OS without this one while z/OS reads are on and `dataset_read` is listed (ADR-0017 D4). An unusable or missing value is not sent and the call goes ahead with the tag alone, so Docs answers continue as with reads off (render and deploy refuse that configuration); the audit-key fail-closed above is unchanged. The switch off sends neither header (the recorded-request test runs with the secret set). The value is in no answer text, event or log. Holders: the agent and Open WebUI pods, readers of the Secret, and Open WebUI admins (functions run code in the Open WebUI pod), all inside ADR-0012 E3's premise |
-| Allowed calls | One `POST {AGENT_URL}/v1/chat` per question, or two when the first call's connection was lost ([asking once more](#asking-once-more)). No tools, no model calls, no other host, `trust_env=False` (no proxy environment), no redirects (a 3xx is the fixed "could not be reached" text), no forwarded identity headers (the user id, name, email and tokens never leave the Pipe; with dataset reads or tool research on, only the audit tag and one of the two secrets above do), no logging |
+| `messages` | the text of user and assistant turns; system prompts, files and tool turns are dropped. The last must be a user turn with text, else the user gets a hint and no call is made |
+| `level` | `quick` is low, `standard` medium, `thorough` high ([levels](#answer-levels)). Chats and grants store these ids, so they never change. An old `research` is high, any other unknown id medium |
+| `product`, `version` | when the user entered them in the function's own settings |
+| `state_of_play` | `true` when the message is only "State of play" and [the feature](#state-of-play) is on |
+| `temporary_chat`, `X-Rosetta-Chat` | whether the turn may be [recorded](#temporary-chats) |
+| `left_out` | the user's messages that were not sent, at a site with [several z/OS systems](#several-zos-systems) |
+| `X-Zos-Audit-Tag`, `X-Zos-Pipe-Secret` | proof and tag for live reads, below |
+| `X-Rosetta-Groups` | the user's signed [group names](#user-groups) |
+| `X-Model-Key` | the user's own [model key](#caller-model-keys) |
+
+**What the user sees:**
+
+- *Text* streams as the model writes it. The model's own citation list is hidden, because nobody checked it; the agent's
+  checked list stands in its place. Only a line that may belong to such a list is held back. A list inside a code block still
+  shows.
+- *Sources.* One for each citation in the checked list, with the excerpts that the prompt really held. An excerpt that was
+  supplied and not cited is no source. The label is `source-matched` or `inferred, not grounding`. Nothing becomes a link: a name
+  that looks like an address gets `Citation: ` in front.
+- *Steps.* Each [progress frame](#3-streaming-sse) becomes "Step N: " and a fixed text. An unknown frame is skipped.
+- *The closing status* states the [answer state](#answer-contract):
+
+| Answer | Status |
+|---|---|
+| `accepted`, citations not inferred | `Source-matched · N citations`, with `(incl. house guidance)` when a cited document's id begins with `HOUSE-` |
+| `insufficient_evidence` | `Insufficient evidence — not operational guidance` |
+| `unverified_draft` | `Unverified draft — no eligible citation` |
+| `generation_incomplete` | `Incomplete generation — output was cut off` |
+| anything else | `Unverified — verification state unknown` |
+
+- *Notes after the state* say what else the user should know: live text was used (proposed wording, except for a single z/OS
+  read), citations are inferred, a script needs review, the documentation was searched several times, earlier or middle parts of
+  the text were not sent, an image could not be read, a [live reading](#reading-age) is old. They are never part of the answer,
+  so they do not come back as history.
+- *A failure* after some text ends with the incomplete status, one before any text with `Request failed`. When the agent sent
+  [the passages it had found](#passages-of-a-failed-answer), these follow as a list and as sources.
+- *The answer reference.* With [ratings](#openwebui-ratings) on, a complete answer ends with `` Answer reference: `<id>` ``, the only
+  way for the rating to know its answer. Turns that are not recorded get none. The line is removed before the chat is sent again.
+
+**Long chats.** Open WebUI sends the whole chat at every turn. The Pipe leaves out the oldest turns until the message characters,
+`product` and `version` together fit `MAX_BODY_CHARS`, and tells the user. It never drops the question: one that is too long alone
+gets a fixed text with the limit. [Auto-compact](#chat-auto-compact) and [state of play](#state-of-play) have rules of their own.
+
+**Background tasks** of Open WebUI (titles, tags, suggestions) get the fixed text `Docs question` and never reach the agent. An
+operator still turns them off or points `TASK_MODEL_EXTERNAL` at another model.
+
+**Proof and tag for live reads** ([ADR-0012](adr/0012-zos-dataset-read-pilot.md)). While z/OS reads are on
+(`RAG_ZOS_AUDIT_TAG=true`), every call has two headers:
+
+- `X-Zos-Audit-Tag` is the HMAC-SHA256 of the Open WebUI user id, as 64 lower-case hex digits. The key, `RAG_ZOS_AUDIT_KEY`, is
+  printable ASCII of at least 32 bytes. The agent only logs the tag; it permits nothing. Who holds the key finds a user's tag with
+  `printf '%s' "$id" | openssl dgst -sha256 -hmac "$key"`. A new key breaks the link to older tags.
+- `X-Zos-Pipe-Secret` is `RAG_ZOS_PIPE_SECRET`, at least 32 of `A-Z a-z 0-9 _ -`. The agent reads z/OS only for a call that has
+  it ([who may read](#source-observations)). An unusable value is not sent, and answers then come from the manuals alone.
+- Without a usable key or user id no call is made. Every answer is then "Rosetta cannot answer in this deployment: its z/OS
+  audit setup is incomplete. Contact the operators.", because the Pipe cannot know which question will read.
+- With [live tools](#tool-directed-research) on (`RAG_TOOL_RESEARCH=true`) the second header has `RAG_TOOL_RESEARCH_ENTRY_SECRET`
+  instead. While z/OS reads are off, the tag's key is `RAG_TOOL_RESEARCH_AUDIT_KEY`. If either is unusable, the call goes out as with
+  live tools off.
+
+**Switches.** The chart sets these variables of the Open WebUI pod from the agent's own settings, so that both sides agree. A switch
+is on only when it is exactly `true`:
+`RAG_LEVELS`, `RAG_TURN_SECONDS`, `RAG_CHAT_MAX_BODY_CHARS`, `RAG_CHAT_COMPACT_AT_TOKENS`, `RAG_CHAT_IMAGES`, `RAG_STATE_OF_PLAY`,
+`RAG_ANSWER_REFERENCE`, `RAG_ZOS_SYSTEMS`, `RAG_ZOS_JOBS`, `RAG_TOOL_RESEARCH`, `RAG_ZOS_AUDIT_TAG`, `RAG_GROUP_STATEMENT_KEY`,
+`RAG_AGENT_TLS_URL`. Keys and secrets come from Secrets and never from a valve, which Open WebUI's database would store.
+
+**Valves**, set by an admin in Open WebUI:
+
+| Valve | Default | Meaning |
+|---|---|---|
+| `AGENT_URL` | `http://rag-agent:8080` | the agent; `http://rag-agent.<ns>.svc:8080` from another namespace, which [the agent's NetworkPolicy](deploy.md#agent-networkpolicy) must allow |
+| `TIMEOUT_S` | 300 | the longest silence of the agent, in seconds, for every level |
+| `MAX_BODY_CHARS` | 131072 | must equal the agent's limit, or the agent refuses with 422, or turns are left out without need. `chat.message_max_chars` in [limits.yaml](deploy.md#limits-file) sets both, and the valve is then ignored |
+| `MAX_IMAGES`, `MAX_IMAGE_BYTES` | 3, 5242880 | must equal the agent's [image limits](#chat-images) |
+
+**In Open WebUI** each of the three models needs a grant for the docs group ([steps](deploy.md#owui-model-rows)). Keep the capability
+`citations` on, else no source is shown. Leave tools, knowledge, web search, code interpreter, file upload and memory off.
 
 <a id="asking-once-more"></a>
-**Asking once more.** An agent pod that ends, or a connection that breaks, before the first word of an answer costs
-the user a wait, not the question. The Pipe sends the same request again when all of this holds:
+**Asking once more.** When the agent's pod ends or the connection breaks before the first word of an answer, the Pipe sends the
+question once more by itself, after 3 seconds, under the status "The connection was lost. Asking once more." It does so only when all
+of this holds:
 
-- The connection could not be made or broke (`LOST`). Any reply of the agent that is an error, a stream that ends
-  without its last frames and a silence up to `TIMEOUT_S` are answers of the agent or say nothing about its pod: never
-  asked again.
-- No answer text was shown, and no last frame came. This is the first loss: there is no third call.
-- At most half of the longest turn has gone (`RAG_TURN_SECONDS`, set by the chart from the deadlines). The second call
-  ends with the turn's time, with the `deadline_exceeded` text.
-- Every step that the lost call reported is in `REPEATABLE_STEPS`, the steps that change nothing outside. An agent step
-  that does change something needs a progress kind of its own, sent before the step starts and at every level, and must
-  not be added to that set. An unknown kind is not repeated. `job` is such a kind. At a site with [jobs](#zos-jobs) a question that
-  can be an order for one is not asked again either while no step was reported.
-- With z/OS reads on, nothing says that a read had begun: no read step was reported and, from an agent that reported
-  no step at all, the question names nothing like a data set. Otherwise it is not asked again. Each read is a logon with the one user that
-  everybody reads with; a logon that got no answer counts towards the stop of all logons, and a refused one stops them at
-  once ([ADR-0012](adr/0012-zos-dataset-read-pilot.md)). A connection that was never made carried no question and is always
-  tried again.
+- The connection could not be made, or it broke. An error reply, a stream that ends early and a long silence are never repeated.
+- No text was shown, this is the first loss, and at most half of the longest turn (`RAG_TURN_SECONDS`) has passed.
+- The lost call reported only steps that change nothing outside (`REPEATABLE_STEPS`). A new agent step that changes something needs
+  a progress kind of its own, sent before the step starts, and must not join that set. `job` is such a kind. Where a chat can
+  order [jobs](#zos-jobs), a question that may be such an order is not repeated either.
+- With z/OS reads on, no read step was reported, and when no step was reported at all, the question names nothing like a data set.
+  Each read is a logon with the one user that everybody reads with, and failed logons stop all reads.
 
-What this means for logons: outside the tool stage the second call never repeats a read. In the tool stage there is one gap.
-The agent reports a read just before it starts it; when the connection breaks at that moment and the agent's pod lives on,
-the report is lost, the read is made, and the second call can make the turn's reads again, each with its logon.
-
-The second call follows a pause of 3 s, in which a dead pod leaves the Service (`rag-agent` has no session affinity and
-nothing stands between it and the Pipe), on a new connection and with a new group statement, because the agent takes one
-only once. Pressing stop ends the turn in either call and in the pause.
-
-**Valves.** `AGENT_URL` (default `http://rag-agent:8080`, the agent Service in
-the same namespace; use `http://rag-agent.<ns>.svc:8080` across namespaces)
-`TIMEOUT_S` (read timeout, default 300 s; connect 10 s) and `MAX_BODY_CHARS` (default 131072, the agent's `chat_max_body_chars` default; **it must equal the deployed agent's**, or the agent answers 422 for a longer body, or history is trimmed needlessly for a shorter one). `chat.message_max_chars` of [limits.yaml](deploy.md#limits-file) sets both; the Pipe then ignores the stored valve. UserValves:
-`product`, `version`. Valves hold no secret: the agent port is
-unauthenticated and namespace-scoped by its
-[NetworkPolicy](deploy.md#agent-networkpolicy), so Open WebUI must run in the
-release namespace or in `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. The z/OS audit key and read secret are not valves: they
-are read from the pod environment (Secret references), so they are never stored in
-Open WebUI's database or shown in the admin UI. Every Open WebUI user is
-anonymous to the agent; with dataset reads on, each call carries the
-pseudonymous audit tag above and nothing else about the user (the read
-secret identifies the Pipe, not a user).
-
-**Install (admin; verify each step on the pinned version).**
-
-1. Review the file at a merged commit and record `sha256sum
-   charts/rosetta/files/openwebui/docs_pipe.py`.
-2. Admin Panel → Functions → new function: id `mainframe_rag_docs` (a deploy
-   refuses a Function with another id), name `Rosetta`, content = the file. The
-   API equivalent is `POST /api/v1/functions/create` with
-   `{"id": "mainframe_rag_docs", "name": "Rosetta", "content": <file>, "meta": {...}}`
-   and an admin key, then `POST /api/v1/functions/id/mainframe_rag_docs/toggle`
-   to enable it.
-3. Set `AGENT_URL` (Function valves, or
-   `POST /api/v1/functions/id/mainframe_rag_docs/valves/update`).
-4. Model settings for each Rosetta entry (one model per answer level): no
-   tools, no knowledge, and web search, code interpreter, file upload and memory
-   off. Keep the `citations` capability on so source events render. Grant each
-   entry to the docs group.
-5. Point `TASK_MODEL_EXTERNAL` at a platform model or turn the generation
-   tasks off. The Pipe's fixed task reply is the backstop, not the setting.
-6. Integrity: `GET /api/v1/functions/id/mainframe_rag_docs` and compare the
-   sha256 of its `content` with step 1. Repeat after every Open WebUI upgrade or admin edit;
-   any difference means reinstall from the repository.
-
-An Open WebUI upgrade is a dedicated change: bump the constant and the
-frontmatter together and rerun the Pipe tests against the new Pipe interface.
-Assumptions still to prove on the pinned image: `httpx` ships in it,
-and v0.13.4 passes `__task__`/`__metadata__` and renders `source` and `status`
-events as documented.
+A connection that was never made carried no question and is always tried again. *Known limit:* when the connection breaks just as a
+live read is reported, the second call can make that read again.
 
 <a id="turn-facts"></a>
 ## The facts of a turn
