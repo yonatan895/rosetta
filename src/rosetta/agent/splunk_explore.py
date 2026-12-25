@@ -288,7 +288,6 @@ _EXPLORE_OUTCOMES: Final[Mapping[str, OutcomeText]] = {
     **_OUTCOMES, REQUEST_REFUSED: ("denied", "the gateway did not run the search"),
     REFUSED_AFTER_COUNT: ("denied", "the gateway counted the events and did not run the search"),
 }
-EXPLORE_CODES: Final = frozenset(_EXPLORE_OUTCOMES)
 
 
 @dataclass(frozen=True, slots=True)
