@@ -123,7 +123,7 @@ from rosetta.agent.chat_turn import (
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
-from rosetta.agent.earlier_reads import dated_lines, earlier_reads
+from rosetta.agent.earlier_reads import dated_lines, earlier_reads, zos_targets
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -1546,6 +1546,16 @@ async def _attach_tool_research(
             systems=systems,
         )
     else:
+        # The history's own reads, names only, once per turn; nothing with the key off. Only
+        # reads this request could name itself: its tools, offered templates and schemas
+        # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+        listed_reads = earlier_reads(
+            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
+            settings, catalogue,
+            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+            gitlab_schemas=gitlab_schemas,
+            systems=("",) if systems is None else systems.systems,
+        )
         ledger = await run_tool_research(
             searched=core_input.searched_texts,
             hits=core_input.hits or [],
@@ -1560,16 +1570,8 @@ async def _attach_tool_research(
             splunk_offers=splunk_offers,
             gitlab_schemas=gitlab_schemas,
             in_flight=tool_reads_in_flight,
-            # The history's own reads, names only, once per turn; nothing with the key off. Only
-            # reads this request could name itself: its tools, offered templates and schemas
-            # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
-            earlier=dated_lines(earlier_reads(
-                [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
-                settings, catalogue,
-                splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
-                gitlab_schemas=gitlab_schemas,
-                systems=("",) if systems is None else systems.systems,
-            ), utc_now()),
+            earlier=dated_lines(listed_reads, utc_now()),
+            earlier_names=zos_targets(listed_reads),
             said=said,
             systems=systems,
         )

@@ -15,6 +15,7 @@ import yaml
 from scripts.airgap import systems_file
 
 from rosetta import zos_systems
+from rosetta.mcp import __main__ as mcp_main
 from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
@@ -205,6 +206,98 @@ def test_the_chart_itself_refuses_two_connectors_with_one_secret_or_system(tmp_p
     assert done.returncode != 0 and "a name, a system or a Secret stands twice" in done.stderr
 
 
+_ZOSMF = """    connection: zosmf
+    zosmf:
+      host: syst.example.invalid
+      host_ip: 192.0.2.35
+      ca_file: zos-ca.pem
+      code_page: IBM-1047
+"""
+
+
+def _over_zosmf(text: str = EXAMPLE, block: str = _ZOSMF) -> str:
+    """The example with its test system read over z/OSMF; its ftp block stays, for the way back."""
+    return text.replace("    token_secret: zos-token-test\n", "    token_secret: zos-token-test\n" + block)
+
+
+def test_a_connector_over_zosmf_reaches_one_port_of_a_server_it_verifies(tmp_path, monkeypatch):
+    before, found = _objects(_values(tmp_path)), _objects(_values(tmp_path, _over_zosmf()))
+    # Its own Deployment, rule and authority differ. No other object does, so the way back is the word alone.
+    assert set(found) == set(before)
+    assert {key for key in found if found[key] != before[key]} == {
+        ("Deployment", "rag-mcp-ftp-test"), ("NetworkPolicy", "rag-mcp-ftp-test")}
+    egress = found["NetworkPolicy", "rag-mcp-ftp-test"]["spec"]["egress"]
+    assert [rule for rule in egress if "ipBlock" in rule["to"][0]] == [
+        {"to": [{"ipBlock": {"cidr": "192.0.2.35/32"}}], "ports": [{"protocol": "TCP", "port": 443}]}]
+    bridge, ftp = found["Deployment", "rag-mcp-ftp-test"], before["Deployment", "rag-mcp-ftp-test"]
+    assert bridge["spec"]["template"]["metadata"] == ftp["spec"]["template"]["metadata"]
+    env = _env(bridge)
+    kept = {name: value for name, value in _env(ftp).items()
+            if name not in ("MCP_FTP_HOST", "MCP_FTP_PORT", "MCP_FTP_TRANSPORT_MODE", "MCP_FTP_CA_FILE", "MCP_FTP_ENCODING")}
+    assert all(env[name] == value for name, value in kept.items())
+    assert set(env) - set(kept) == {"MCP_ZOS_BACKEND", "MCP_ZOSMF_HOST", "MCP_ZOSMF_PORT", "MCP_ZOSMF_CA_FILE", "MCP_ZOSMF_CODE_PAGE"}
+    # What the pod's process makes of it.
+    for name, value in env.items():
+        monkeypatch.setenv(name, value if isinstance(value, str) else "x")
+    config = mcp_main._config_from_env()
+    assert (config.backend, config.host, config.port, config.code_page) == ("zosmf", "syst.example.invalid", 443, "IBM-1047")
+    mounts = bridge["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+    assert config.ca_file in [f"{one['mountPath']}/ca-bundle.crt" for one in mounts]
+    assert "BEGIN CERTIFICATE" in found["ConfigMap", "rag-mcp-ftp-test"]["data"]["ca-bundle.crt"]
+    assert systems_file.describe(_selected(tmp_path, _over_zosmf()))[2] == (
+        "  test: systems SYST; groups zos-test,docs-admins; syst.example.invalid port 443, z/OSMF; Secrets zos-user-test, "
+        "zos-token-test; 0 hints")
+
+
+def test_jobs_and_reads_over_zosmf_are_refused_together_before_a_deploy_and_in_the_pod(tmp_path, monkeypatch, capsys):
+    # The job library speaks FTP: over z/OSMF it would send the password to a port that is none.
+    both = _over_zosmf(JOBS)
+    with pytest.raises(ValueError, match="connectors.test reads over z/OSMF, and jobs run over FTP only"):
+        _selected(tmp_path, both)
+    off = _values(tmp_path, both.replace("enabled: true", "enabled: false"))
+    bridge = _env(_objects(off)["Deployment", "rag-mcp-ftp-test"])
+    assert bridge["MCP_ZOS_BACKEND"] == "zosmf" and "MCP_JOBS" not in bridge
+    for name, value in (bridge | {"MCP_JOBS": "{}", "MCP_ZOSMF_CA_FILE": f"{REPO}/scripts/ci/chart-options/ca.pem"}).items():
+        monkeypatch.setenv(name, value if isinstance(value, str) else "x")
+    monkeypatch.setattr(mcp_main, "serve_http", lambda *_args: pytest.fail("the bridge started"))
+    assert mcp_main.main(["--transport", "http"]) == 2
+    assert "MCP_JOBS needs the FTP connection" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("old", "new", "says"), [
+    ("connection: zosmf", "connection: https", "connectors.test.connection must be one of ftp, zosmf"),
+    ("      host: syst.example.invalid\n", "", "connectors.test must set zosmf.host"),
+    ("      code_page: IBM-1047\n", "      verify: false\n", "a field that connectors.test.zosmf does not take"),
+    ("      ca_file: zos-ca.pem\n", "", "connectors.test: ZOS_READ_ENABLED=true but required inputs are missing: zosmf.ca_file"),
+    ("      host_ip: 192.0.2.35\n", "", "required inputs are missing: zosmf.host_ip"),
+    ("code_page: IBM-1047", "code_page: cp1047", "zosmf.code_page must be written as IBM-1047 is"),
+    # Named by no connection, and its shape is still checked.
+    ("connection: zosmf\n    zosmf:\n      host: syst.example.invalid", "zosmf:\n      host: https://syst", "zosmf.host must be a host name"),
+], ids=["connection", "host", "no-switch", "authority", "address", "code-page", "unused-block"])
+def test_a_zosmf_entry_that_would_not_reach_one_verified_server_is_refused(tmp_path, old, new, says):
+    assert old in _ZOSMF
+    text = _over_zosmf(block=_ZOSMF.replace(old, new)).replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
+    try:
+        env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins"} | _selected(tmp_path, text)
+    except ValueError as refused:
+        assert says in str(refused)
+        return
+    done = _run_mapper(env, tmp_path / "values.yaml")
+    assert done.returncode != 0 and says in done.stderr
+
+
+@pytest.mark.parametrize(("given", "says"), [
+    ({"caBundle": ""}, "required inputs are missing: zosRead.connectors[].zosmf.caBundle"),
+    ({"port": None}, "zosRead.connectors[].zosmf.port must not be empty or null"),
+], ids=["authority", "port"])
+def test_the_chart_itself_refuses_a_zosmf_entry_without_authority_or_port(tmp_path, given, says):
+    values = _values(tmp_path, _over_zosmf())
+    values["zosRead"]["connectors"][1]["zosmf"].update(given)
+    done = _helm_render(values, skip_schema=True)
+    assert done.returncode != 0 and says in done.stderr
+
+
 # --- before a deploy --------------------------------------------------------------------------
 
 def _pods(secret: str = "zos-user-test", connector: str = "test") -> dict:
@@ -265,10 +358,13 @@ _OF_FILE, _OF_KEYS = "test of systems.yaml", "the z/OS bridge (ZOS_READ_SECRET={
     ("test", _SINGLE.format("zos-user-test"), _OF_KEYS.format("zos-user-test")),
     ("test", _SINGLE.format("zos-user-copy"), _OF_KEYS.format("zos-user-copy")),
     ("", _FILE, _OF_FILE),
-], ids=["file-to-file", "renamed-entry", "file-to-single-keys", "rollback-with-another-secret-of-one-password", "single-keys-to-file"])
+    ("zosmf", _FILE, _OF_FILE),
+], ids=["file-to-file", "renamed-entry", "file-to-single-keys", "rollback-with-another-secret-of-one-password", "single-keys-to-file",
+        "to-the-other-connection"])
 def test_a_deploy_stops_before_a_new_pod_sends_a_refused_password_again(tmp_path, before, env, who):
     """Every way a running pod is replaced. Reads off and on again is the test below."""
-    done = _preflight(tmp_path, "True", pods=_pods(connector=before), env=env)
+    text, before = (_over_zosmf(), "test") if before == "zosmf" else (EXAMPLE, before)
+    done = _preflight(tmp_path, "True", pods=_pods(connector=before), env=env, text=text)
     assert done.returncode != 0 and "went-on" not in done.stdout
     assert _STOPPED.format(before or "only", who) in done.stderr
     assert "c2FtZQ" not in done.stdout + done.stderr

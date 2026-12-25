@@ -785,10 +785,13 @@ code; without it reads would be unattributed. */ -}}
 {{- if has (toString $pipe.secretName) (list (toString $z.secretName) (toString $token.secretName) (toString (($z.auditKey | default dict).secretName))) -}}
 {{- fail "zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName and zosRead.auditKey.secretName: the Pipe secret has its own Secret, rotation and readers" -}}
 {{- end -}}
-{{- $f := $z.ftp | default dict -}}
+{{- /* A connector that reads over z/OSMF: always over TLS, one port, no passive range. */ -}}
+{{- $zosmf := eq ($z.connection | default "ftp") "zosmf" -}}
+{{- $f := (ternary $z.zosmf $z.ftp $zosmf) | default dict -}}
+{{- $at := ternary "zosRead.connectors[].zosmf" "zosRead.ftp" $zosmf -}}
 {{- $pp := $f.passivePorts | default dict -}}
-{{- $mode := $f.transportMode | default "" -}}
-{{- if not (has $mode (list "ftps" "plain")) -}}
+{{- $mode := ternary "zosmf" ($f.transportMode | default "") $zosmf -}}
+{{- if not (has $mode (list "ftps" "plain" "zosmf")) -}}
 {{- fail "zosRead.ftp.transportMode must be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)" -}}
 {{- end -}}
 {{- $missing := list -}}
@@ -801,27 +804,30 @@ operator said so, never through an empty list, and never beside a list of the sa
 {{- end -}}
 {{- /* Either list admits reads; with both empty the message names the member list. */ -}}
 {{- if and (not $z.datasetAllowlist) (not $z.libraryAllowlist) (not (has "datasets" $open)) }}{{ $missing = append $missing "zosRead.datasetAllowlist" }}{{ end -}}
-{{- if not $f.host }}{{ $missing = append $missing "zosRead.ftp.host" }}{{ end -}}
-{{- if not $f.hostIp }}{{ $missing = append $missing "zosRead.ftp.hostIp" }}{{ end -}}
-{{- if or (not $pp.first) (not $pp.last) }}{{ $missing = append $missing "zosRead.ftp.passivePorts" }}{{ end -}}
-{{- if and (eq $mode "ftps") (not ($f.caBundle | default "" | trim)) }}{{ $missing = append $missing "zosRead.ftp.caBundle" }}{{ end -}}
+{{- if not $f.host }}{{ $missing = append $missing (printf "%s.host" $at) }}{{ end -}}
+{{- if not $f.hostIp }}{{ $missing = append $missing (printf "%s.hostIp" $at) }}{{ end -}}
+{{- if and (not $zosmf) (or (not $pp.first) (not $pp.last)) }}{{ $missing = append $missing "zosRead.ftp.passivePorts" }}{{ end -}}
+{{- if and (ne $mode "plain") (not ($f.caBundle | default "" | trim)) }}{{ $missing = append $missing (printf "%s.caBundle" $at) }}{{ end -}}
 {{- if $missing -}}
 {{- fail (printf "zosRead.enabled=true but required inputs are missing: %s. Set them, or leave z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)." (join ", " $missing)) -}}
 {{- end -}}
-{{- if or (not $f.port) (not $f.encoding) -}}
+{{- if and $zosmf (not $f.port) -}}
+{{- fail "zosRead.connectors[].zosmf.port must not be empty or null (a null port would open the egress rule to every TCP port)" -}}
+{{- end -}}
+{{- if and (not $zosmf) (or (not $f.port) (not $f.encoding)) -}}
 {{- fail "zosRead.ftp.port and zosRead.ftp.encoding must not be empty or null (a null port would open the egress rule to every TCP port)" -}}
 {{- end -}}
-{{- if gt (int $pp.first) (int $pp.last) -}}
+{{- if and (not $zosmf) (gt (int $pp.first) (int $pp.last)) -}}
 {{- fail "zosRead.ftp.passivePorts.first must not be above zosRead.ftp.passivePorts.last" -}}
 {{- end -}}
 {{- if and (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" (toString $f.host)) (ne (toString $f.host) (toString $f.hostIp)) -}}
-{{- fail "zosRead.ftp.host is an IPv4 address that differs from zosRead.ftp.hostIp: the bridge reaches one z/OS host" -}}
+{{- fail (printf "%s.host is an IPv4 address that differs from %s.hostIp: the bridge reaches one z/OS host" $at $at) -}}
 {{- end -}}
 {{- if and (eq $mode "plain") (not $f.plainAccepted) -}}
 {{- fail "zosRead.ftp.transportMode=plain requires zosRead.ftp.plainAccepted=true: the site security owner's written acceptance of plain FTP (ADR-0012 D5)" -}}
 {{- end -}}
-{{- if and (eq $mode "ftps") (not (regexMatch "^\\s*(-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\s*)+$" (toString $f.caBundle))) -}}
-{{- fail "zosRead.ftp.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" -}}
+{{- if and (ne $mode "plain") (not (regexMatch "^\\s*(-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\s*)+$" (toString $f.caBundle))) -}}
+{{- fail (printf "%s.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" $at) -}}
 {{- end -}}
 {{- $tools := $z.enabledTools | default list -}}
 {{- if not $tools -}}

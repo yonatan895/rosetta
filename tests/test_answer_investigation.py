@@ -69,6 +69,7 @@ from rosetta.mcp import logon_screen
 from rosetta.mcp.bridge import SPOOL_GAP_MARKER
 from rosetta.ports import ChatMessage, ChatResult
 from rosetta.retrieve.query import SearchHit
+from tests.test_answer_tools import _many_sites
 
 _AT = "2026-12-23T19:40:02Z"
 _validate = partial(lambda catalogue, action: validated_target(action, catalogue), ("dataset_read", "member_list"))
@@ -613,6 +614,20 @@ async def test_every_end_stops_the_reads_and_is_stated(replies, options, reads, 
 
 
 @pytest.mark.anyio
+async def test_job_logs_that_are_gone_and_libraries_without_a_member_are_no_refused_names():
+    jobs = [f"JOB0471{n}" for n in range(3)]
+    logs = {f"{job}(JESMSGLG)": ZosJobLog(target=f"{job}(JESMSGLG)", outcome="not_found", code="not_on_spool", acquired_at=_AT)
+            for job in jobs}
+    libraries = {name: _zos(name, "", "no_target", "is_library") for name in ("LAB1.JCL", "LAB2.JCL")}
+    asked = [*({"tool": "jes_spool_read", "args": {"job_id": job, "ddname": "JESMSGLG"}} for job in jobs),
+             *map(_read, libraries)]
+    ran = await _investigate(_reply(causes=_CAUSES, reads=asked[:3]), _reply(reads=[*asked[3:], _read(_NIGHT)]), _SECOND,
+                             _THIRD, _ANSWER, texts=_TEXTS | logs | libraries, catalogue=("dataset_read", "jes_spool_read"),
+                             message=f"investigate Why did NIGHT01 in {_NIGHT} fail? It ran as {', '.join(jobs)}.")
+    assert ran.reads[:6] == [*logs, *libraries, _NIGHT]
+
+
+@pytest.mark.anyio
 async def test_a_search_refused_for_its_text_takes_no_zos_read_of_the_round(monkeypatch):
     monkeypatch.setattr(investigate, "ZOS_READS_MAX", 1)
     search = {"tool": "dataset_lines", "args": {"dataset": _NIGHT, "find": ["REGION"]}}
@@ -675,6 +690,12 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(causes=_CAUSES, reads=[_read("LAB1.SECRET(PAY)"), _read(_NIGHT)]), _THIRD, _ANSWER,
         zowe_mcp_security_product_decides="datasets")
     assert ran.reads == [_NIGHT] and "its name stands in no text that is held" in ran.prompts[1]
+    # What the log of the round before says was read counts as named, with any member of its library.
+    first = await _investigate(_reply(causes=_CAUSES, reads=[_read("LAB2.CNTL(A)")]), _reply(), texts={"LAB2.CNTL(A)": _zos("LAB2.CNTL(A)", "X=1")})
+    ran = await _investigate(
+        _reply(reads=[_read("LAB2.CNTL(B)")]), _reply(), message="more", zowe_mcp_security_product_decides="datasets",
+        before=[ChatMessage(role="user", content="investigate Why?"), ChatMessage(role="assistant", content=first.log)])
+    assert first.reads == ["LAB2.CNTL(A)"] and ran.reads == ["LAB2.CNTL(B)"]
 
 
 @pytest.mark.anyio
@@ -972,6 +993,20 @@ async def test_a_summarised_round_leaves_its_reads_by_name_and_time_as_any_answe
             [*covered, ChatMessage(role="user", content="And?"),
              ChatMessage(role="assistant", content=f"Yes.{chat_compact.render(block)}"), covered[0]], at=32_000)
         assert history.summary is not None and f"- It ended early. ({UNKNOWN})" in history.summary
+
+
+@pytest.mark.anyio
+async def test_a_template_named_as_a_tool_is_searched_in_a_round_as_in_an_ordinary_turn():
+    """A wrong call of a template shown by its short line brings the whole line, as splunk_search does."""
+    offers = _many_sites(30)
+    whole, target = offers[20].line(), "feed_020 earliest=-4h latest=now tran=QX01"
+    found = SplunkObservation(target=target, days=0, outcome="complete", **_ROWS_READ)
+    wrong, right = ({"tool": "feed_020", "args": args} for args in (
+        {"tran": "QX01"}, {"tran": "QX01", "earliest": "-4h", "latest": "now"}))
+    ran = await _investigate(_reply(causes=_CAUSES, reads=[wrong]), _reply(reads=[right]), "no JSON",
+                             texts={target: found}, catalogue=("splunk_search",), offers=offers, **_SPLUNK_ON)
+    assert ran.reads == [target]
+    assert [whole in prompt for prompt in ran.prompts[:2]] == [False, True]
 
 
 @pytest.mark.anyio

@@ -1221,6 +1221,14 @@ class Turn:
     reads_per_step: int = 1                            # reads one planning reply could name
     most_zos_sessions: int = 0                         # FTP sessions the fixture z/OS held at once
     plan_prompts: list[str] = field(default_factory=list)  # per planning call: the user prompt it was sent
+    splunk_offers: Sequence[Any] = ()                  # the Splunk templates offered
+
+    def _reads(self, plan: str) -> list[Any]:
+        """The reads one planning reply names, parsed and meant as the agent takes them."""
+        from rosetta.agent.answer_tools import as_search, parse_action
+
+        action = parse_action(plan, self.reads_per_step)
+        return [as_search(read, self.splunk_offers) for read in (action.reads or (action,)) if read.kind == "tool"]
 
     def resent(self, index: int) -> bool:
         """Whether planning call `index` was sent the prompt of the call before it: the agent
@@ -1239,14 +1247,11 @@ class Turn:
     def asks_by_step(self) -> list[tuple[int, list[Any]]]:
         """Each planning call's reads, parsed as the agent parses them, with its step: a call
         sent again after a cut reply is its step's."""
-        from rosetta.agent.answer_tools import parse_action
-
         steps: list[tuple[int, list[Any]]] = []
         step = 0
         for index, plan in enumerate(self.plans):
             step += 0 if self.resent(index) else 1
-            action = parse_action(plan, self.reads_per_step)
-            steps.append((step, [read for read in (action.reads or (action,)) if read.kind == "tool"]))
+            steps.append((step, self._reads(plan)))
         return steps
 
     @property
@@ -1288,11 +1293,7 @@ class Turn:
     def asked(self) -> list[Any]:
         """Each read the planning replies named, in order, parsed as the agent parses them: the
         one of a reply, or each of a reply that names several."""
-        from rosetta.agent.answer_tools import parse_action
-
-        actions = (parse_action(plan, self.reads_per_step) for plan in self.plans)
-        return [read for action in actions for read in (action.reads or (action,))
-                if read.kind == "tool"]
+        return [read for plan in self.plans for read in self._reads(plan)]
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -2456,7 +2457,8 @@ def ask(agent: Agent, row: Scenario) -> Turn:
                 cut=list(agent.model.cut), plan_prompts=list(agent.model.prompts),
                 retrs=agent.zos.retrs(),
                 gateway_calls=agent.splunk.calls, spl=list(agent.splunk.spl),
-                shown=list(agent.model.shown), served=list(agent.gitlab.served))
+                shown=list(agent.model.shown), served=list(agent.gitlab.served),
+                splunk_offers=agent.app.splunk_offers)
     if response.status_code != 200:
         return turn
     texts: list[str] = []

@@ -53,11 +53,17 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "jes_unavailable": ("jes_unavailable", "z/OS JES interface is unavailable"),
     "not_text": ("not_text", "z/OS data set is not text"),
     "not_online": ("not_online", "z/OS data set is not on disk"),
+    "is_library": ("is_library", "z/OS data set is a library and no member was named"),
+    "not_on_spool": ("not_on_spool", "z/OS JES lists no such job"),
     "not_in_code_page": ("not_in_code_page", "z/OS bridge cannot look for this text"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),
 }
+
+
+# The two of them that name FTP, for a bridge whose own words name no FTP: it reads over z/OSMF.
+_NOT_FTP = {"logon_failed": "z/OS authentication failed", "tls_error": "z/OS server verification failed"}
 
 
 class ZoweMCPError(Exception):
@@ -76,6 +82,8 @@ def _classify_tool_error(content: list) -> tuple[str, str]:
             prefix = item["text"].split(":", 1)[0].strip()
             mapped = _BRIDGE_ERROR_MAP.get(prefix)
             if mapped is not None:
+                if prefix in _NOT_FTP and item["text"].startswith(f"{prefix}: z/OS "):
+                    return prefix, _NOT_FTP[prefix]
                 return mapped
             break
     return "tool_error", "z/OS bridge tool call failed"

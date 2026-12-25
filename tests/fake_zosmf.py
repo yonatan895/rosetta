@@ -1,0 +1,406 @@
+"""One small z/OS as data, and a z/OSMF stand-in that answers from it over TLS.
+
+No real z/OSMF was ever asked. Each reply names its ground:
+  BOOK   IBM's z/OSMF Programming Guide says so
+  SEEN   the MIT-licensed project mvslovers/mvsmf wrote down a reply of a real z/OSMF in its documents; where
+         that contradicts the book, `style` chooses
+  GUESS  written down nowhere that we could read: the site check looks at it first
+`style="book"` answers as the book says, `style="seen"` as was written down. A client must live with both.
+The records are EBCDIC bytes, as on disk, and original test data."""
+
+from __future__ import annotations
+
+import base64
+import codecs
+import http.server
+import json
+import re
+import ssl
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+
+USER, PASSWORD = "READER", "s3cret-Pw"
+CSRF = "X-CSRF-ZOSMF-HEADER"
+HEBREW = "\N{HEBREW LETTER SHIN}\N{HEBREW LETTER LAMED}\N{HEBREW LETTER VAV}\N{HEBREW LETTER FINAL MEM} 123"
+
+# IBM-1047 from Python's cp037: the six characters that differ, and the two line controls as z/OS UNIX has them.
+_SWAPS = {0xBA: chr(0xDD), 0xBB: chr(0xA8), 0xAD: "[", 0xBD: "]", 0x5F: "^", 0xB0: chr(0xAC), 0x15: chr(10), 0x25: chr(0x85)}
+_TO_TEXT = [_SWAPS.get(i, bytes([i]).decode("cp037")) for i in range(256)]
+_FROM_TEXT = {char: i for i, char in enumerate(_TO_TEXT)}
+
+
+def from_ebcdic(raw: bytes, page: str = "IBM-1047") -> str:
+    if page == "IBM-1047":
+        return "".join(_TO_TEXT[b] for b in raw)
+    # GUESS: SUB for what the page lacks.
+    return codecs.decode(raw, page.replace("IBM-", "cp"), "replace").replace("\N{REPLACEMENT CHARACTER}", chr(0x1A))
+
+
+def ebcdic(text: str, page: str = "IBM-1047") -> bytes:
+    return bytes(_FROM_TEXT[c] for c in text) if page == "IBM-1047" else text.encode(page.replace("IBM-", "cp"))
+
+
+@dataclass
+class Member:
+    records: list[bytes] = field(default_factory=list)
+    changed: tuple[str, str] | None = None  # date and time, or no statistics
+
+
+@dataclass
+class DataSet:
+    name: str
+    dsorg: str = "PS"
+    recfm: str = "FB"
+    lrecl: int = 80
+    blksize: int = 27920
+    volume: str = "WRK001"
+    unit: str = "3390"
+    place: str = "disk"  # disk, migrated, tape, vsam
+    readable: bool = True
+    records: list[bytes] = field(default_factory=list)
+    members: dict[str, Member] = field(default_factory=dict)
+
+
+@dataclass
+class SpoolFile:
+    id: int
+    ddname: str
+    records: list[bytes]
+
+
+@dataclass
+class Job:
+    name: str
+    number: str
+    owner: str
+    status: str
+    ended: str | None  # as z/OSMF writes it
+    listed: str = ""  # the same end as the FTP list writes it
+    files: list[SpoolFile] = field(default_factory=list)
+    readable: bool = True
+
+
+def fixed(lines: list[str], page: str = "IBM-1047") -> list[bytes]:
+    return [ebcdic(line.ljust(80), page) for line in lines]
+
+
+def variable(lines: list[str]) -> list[bytes]:
+    return [ebcdic(line) for line in lines]
+
+
+def log(kind: str, lines: int) -> list[bytes]:
+    return variable([f" {kind} LINE {n:05d} OF THE LOG" for n in range(1, lines + 1)])
+
+
+def world() -> tuple[dict[str, DataSet], list[Job]]:
+    sets = [
+        DataSet("PROD.TEXT.FIXED", records=fixed(["FIRST LINE", "", "THIRD [LINE] ^ HERE", "LAST"])),
+        DataSet("PROD.TEXT.VARY", recfm="VB", lrecl=255, records=variable(["SHORT", "WITH BLANKS AT END   ", "", "END"])),
+        DataSet("PROD.TEXT", records=fixed(["PARENT OF OTHER NAMES"])),
+        DataSet("PROD.NEXT", records=fixed(["NEXT"])),
+        DataSet("PROD.BIG", records=fixed([f"RECORD {n:05d} SOME TEXT" for n in range(1, 3001)])),
+        DataSet("PROD.HEBREW", records=fixed([HEBREW], page="IBM-424")),
+        DataSet("PROD.LIB", dsorg="PO", members={
+            "ALPHA": Member(fixed(["//ALPHA JOB (1),CLASS=A", "//S1 EXEC PGM=IEFBR14"]), ("2026/11/02", "09:14")),
+            "BETA": Member(fixed(["BETA TEXT"])),
+            "$GAMMA": Member(fixed(["GAMMA TEXT"]), ("2025/01/31", "23:59")),
+        }),
+        DataSet("PROD.EMPTY.LIB", dsorg="PO"),
+        DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])])}),
+        DataSet("PROD.MIGRATED", place="migrated", records=fixed(["RECALL ME NOT"])),
+        DataSet("PROD.TAPE", place="tape", volume="T00001", unit="3490", records=fixed(["ON TAPE"])),
+        DataSet("PROD.VSAM", dsorg="VS", place="vsam"),
+        DataSet("PROD.SECRET", readable=False, records=fixed(["NOT FOR YOU"])),
+    ]
+    message_log = variable(["  J E S 2  J O B  L O G  --  S Y S T E M  T E S T"]) + log("MSG", 5)
+    jobs = [
+        Job("PAYROLL", "JOB00123", USER, "OUTPUT", "CC 0000", "RC=0000", [
+            SpoolFile(2, "JESMSGLG", message_log), SpoolFile(3, "JESJCL", log("JCL", 3)), SpoolFile(4, "JESYSMSG", log("SYS", 900))]),
+        Job("PAYFAIL", "JOB00124", USER, "OUTPUT", "ABEND S0C4", "ABEND=0C4"),
+        Job("PAYUSER", "JOB00125", USER, "OUTPUT", "ABENDU0099", "ABEND=U0099"),
+        Job("PAYJCL", "JOB00126", USER, "OUTPUT", "JCL ERROR", "(JCL error)"),
+        Job("PAYSTOP", "JOB00127", USER, "OUTPUT", "CANCELED", "CANCELED"),
+        Job("PAYRUN", "JOB00129", USER, "ACTIVE", None, "STEP=STEP1    PROC=         CPUT=   0.1 ELAPT=   3.0"),
+        Job("PAYWAIT", "JOB00130", USER, "INPUT", None),
+        Job("PAYROLL", "JOB00200", USER, "OUTPUT", "CC 0012", "RC=0012"),
+        Job("PAYSTC", "STC00010", USER, "ACTIVE", None),
+        Job("SECRET", "JOB00300", "OTHER", "OUTPUT", "CC 0000", "RC=0000", [SpoolFile(2, "JESMSGLG", log("MSG", 2))], readable=False),
+    ]
+    return {ds.name: ds for ds in sets}, jobs
+
+
+class Zosmf:
+    """The server. `faults` names what goes wrong; the lists hold what reached it."""
+
+    def __init__(self, style: str = "book", *, password: str = PASSWORD, logon: tuple[int, int, int] | None = None,
+                 faults: set[str] | None = None) -> None:
+        self.style, self.password, self.faults = style, password, set(faults or ())
+        self.logon = logon  # (status, returnCode, reasonCode) of every logon, whatever its password
+        self.sets, self.jobs = world()
+        self.logons = 0
+        self.recalled: list[str] = []
+        self.requests: list[tuple[str, str, dict[str, str]]] = []
+        self.tokens: set[str] = set()
+        self.open = self.most_open = 0
+        self.lock = threading.Lock()
+
+    def start(self, tls: ssl.SSLContext) -> int:
+        outer = self
+
+        class Handler(_Handler):
+            z = outer
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def finish_request(self, request, client_address) -> None:
+                request.settimeout(10)
+                super().finish_request(tls.wrap_socket(request, server_side=True), client_address)
+
+            def handle_error(self, *_: object) -> None:
+                """A client that hangs up is a case, not a trace."""
+
+        self._server = Server(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
+        return self._server.server_port
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _level(pattern: str) -> str:
+    """BOOK: % is one character, * any of one qualifier, ** any qualifiers."""
+    regex = ""
+    for index, part in enumerate(pattern.split(".")):
+        if part == "**":
+            regex += r"(?:\.[^.]+)*" if index else r"[^.]+(?:\.[^.]+)*"
+        else:
+            regex += (r"\." if index else "") + "".join({"*": "[^.]*", "%": "[^.]"}.get(c, re.escape(c)) for c in part)
+    return regex
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    z: Zosmf
+
+    def log_message(self, *_: object) -> None: ...
+
+    # ---- replies
+    def _send(self, status: int, body: bytes = b"", kind: str = "application/json; charset=UTF-8", *, chunked: bool = False, **more: str) -> None:
+        faults = self.z.faults if kind.startswith("text/plain") else set()
+        self.send_response(status)
+        if body or status != 204:
+            self.send_header("Content-Type", kind)
+        for name, value in more.items():
+            self.send_header(name.replace("_", "-"), value)
+        if "no_end" in faults:
+            self.send_header("Connection", "close")  # neither length nor chunks: the end proves nothing
+        elif chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+            parts = [body[at : at + 500] for at in range(0, len(body), 500)]
+            body = b"".join(f"{len(part):x}\r\n".encode() + part + b"\r\n" for part in parts) + b"0\r\n\r\n"
+        elif status != 204:
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if "trickle" in faults:
+            for at in range(100):
+                self.wfile.write(body[at : at + 1])
+                time.sleep(0.05)
+        self.wfile.write(body[: len(body) // 2] if "cut" in faults else body)
+        if faults & {"cut", "no_end"}:
+            self.close_connection = True
+
+    def _json(self, status: int, document: object, **more: str) -> None:
+        self._send(status, json.dumps(document).encode(), X_IBM_Txid="tx0000000000000001", **more)
+
+    def _fault(self, status: int, category: int, rc: int, reason: int, message: str, *details: str) -> None:
+        self._json(status, {"category": category, "rc": rc, "reason": reason, "message": message, **({"details": details} if details else {})})
+
+    def _list(self, rows: list[dict[str, object]]) -> None:
+        value = self.headers.get("X-IBM-Max-Items", "1000")  # BOOK: 1000 unless said, 0 for all
+        limit = int(value) if value.isdigit() else 1000
+        more = bool(limit) and len(rows) > limit
+        rows = rows[:limit] if limit else rows
+        if self.z.style == "book" and not rows:
+            return self._send(204)  # BOOK. SEEN: 200 with an empty list
+        # BOOK: 206 for a cut list. SEEN: 200, and the key is there only when it is true.
+        return self._json(206 if self.z.style == "book" and more else 200,
+                          {"items": rows, "returnedRows": len(rows), **({"moreRows": True} if more else {}), "JSONversion": 1})
+
+    # ---- who asks
+    def _admitted(self) -> bool:
+        if CSRF not in self.headers:  # BOOK; the status is a GUESS
+            self._json(403, {"errorID": "IZUG846W", "errorMsg": "IZUG846W: An HTTP request was received from a remote site."})
+            return False
+        cookies = dict(part.strip().partition("=")[::2] for part in self.headers.get("Cookie", "").split(";"))
+        if cookies.get("LtpaToken2") in self.z.tokens or self._password():  # BOOK: any request may carry the password
+            return True
+        self._send(401, WWW_Authenticate='Basic realm="defaultRealm"')  # SEEN: no body, on every service
+        return False
+
+    def _password(self) -> bool:
+        given = self.headers.get("Authorization", "")
+        if not given.startswith("Basic "):
+            return False
+        with self.z.lock:
+            self.z.logons += 1
+        return base64.b64decode(given[6:]).decode() == f"{USER}:{self.z.password}"
+
+    def do_POST(self) -> None:
+        z = self.z
+        z.requests.append((self.command, self.path, dict(self.headers.items())))
+        good = self._password()
+        if "logon_silent" in z.faults:
+            self.close_connection = True
+            return None
+        if "logon_slow" in z.faults:
+            time.sleep(1.0)
+        if z.logon or not good:
+            status, code, reason = z.logon or (401, 8, 1)  # BOOK: 8/1 password or permission, 8/12 expired, 8/28 revoked
+            return self._json(status, {"returnCode": code, "reasonCode": reason, "message": "Login failed for READER."},
+                              Location="https://elsewhere.example/")
+        token = f"token{z.logons}+/="
+        if "token_refused" not in z.faults:
+            z.tokens.add(token)
+        return self._json(200, {"returnCode": 0, "reasonCode": 0, "message": "Success."}, Set_Cookie=f"LtpaToken2={token}; Path=/; Secure; HttpOnly")
+
+    def do_GET(self) -> None:
+        z = self.z
+        with z.lock:
+            z.open += 1
+            z.most_open = max(z.most_open, z.open)
+        try:
+            self._get()
+        finally:
+            with z.lock:
+                z.open -= 1
+
+    def _get(self) -> None:
+        z = self.z
+        z.requests.append((self.command, self.path, dict(self.headers.items())))
+        if "drop_once" in z.faults:  # BOOK: a busy server refuses or resets, "try the request again"
+            z.faults.discard("drop_once")
+            self.close_connection = True
+            return None
+        if "slow" in z.faults:
+            time.sleep(1.0)
+        if "moved" in z.faults:
+            return self._send(302, Location=f"https://localhost:{self.server.server_port}/zosmf/elsewhere")
+        if "bare_404" in z.faults:  # SEEN: what the web server under z/OSMF says of a service that is not there
+            return self._send(404, b"SRVE0190E: File not found", "text/html")
+        if "huge" in z.faults:
+            return self._send(200, b'{"items": [' + b" " * 2_000_000 + b"]}")
+        if "not_json" in z.faults:
+            return self._send(200, b'{"items":[{"dsname":"A.B"}')
+        if not self._admitted():
+            return None
+        path, _, query = self.path.partition("?")
+        asked = {k: v[0] for k, v in urllib.parse.parse_qs(query, keep_blank_values=True).items()}
+        parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+        if parts[:3] == ["zosmf", "restfiles", "ds"]:
+            if "no_space" in z.faults:  # BOOK: no address space can be started for this user
+                return self._fault(500, 2, 16, 1141, "ServletDispatcher failed for READER.")
+            if "tso_timeout" in z.faults:
+                return self._fault(500, 2, 4, 1, "Timeout")
+            return self._datasets(parts[3:], asked)
+        if parts[:3] == ["zosmf", "restjobs", "jobs"]:
+            return self._jobs(parts[3:], asked)
+        if parts == ["zosmf", "info"]:
+            return self._json(200, {"zos_version": "00.00.00", "zosmf_version": "0", "zosmf_hostname": "localhost", "plugins": []})
+        return self._send(404, b"SRVE0190E: File not found", "text/html")
+
+    # ---- data sets
+    def _attributes(self, ds: DataSet) -> dict[str, object]:
+        """BOOK: with X-IBM-Attributes: base, every value a text."""
+        if ds.place == "vsam":
+            return {"dsname": ds.name, "catnm": "CATALOG.MASTER", "dsorg": "VS", "migr": "NO", "mvol": "N", "vol": "*VSAM*"}
+        if ds.place == "migrated":
+            return {"dsname": ds.name, "migr": "YES", "vol": "MIGRAT"}  # GUESS beyond migr
+        row: dict[str, object] = {
+            "dsname": ds.name, "blksz": str(ds.blksize), "catnm": "CATALOG.MASTER", "cdate": "2026/01/05", "dev": ds.unit, "dsorg": ds.dsorg,
+            "extx": "1", "lrecl": str(ds.lrecl), "migr": "NO", "mvol": "N", "recfm": ds.recfm, "spacu": "TRACKS", "vol": ds.volume}
+        if ds.place == "tape":
+            row.update(blksz="?", recfm="?", lrecl="?", dsorg="?")  # GUESS
+        if "strange_dev" in self.z.faults:
+            row["dev"] = "SYSDA"
+        if "no_migr" in self.z.faults:
+            del row["migr"]
+        if "no_name" in self.z.faults:
+            del row["dsname"]
+        return row
+
+    def _datasets(self, parts: list[str], asked: dict[str, str]) -> None:
+        z = self.z
+        if not parts:
+            level, first = asked.get("dslevel", "").upper(), asked.get("start", "").upper()
+            names = [n for n in sorted(z.sets) if n >= first and any(re.fullmatch(_level(p), n) for p in (level, level + ".**"))]
+            base = self.headers.get("X-IBM-Attributes") == "base"
+            return self._list([self._attributes(z.sets[n]) if base else {"dsname": n} for n in names])  # SEEN: also names the user may not open
+        name, _, member = parts[0].partition("(")
+        ds, member = z.sets.get(name.upper()), member.rstrip(")")
+        if ds is None:
+            return self._fault(404, 6, 8, 0x1708020A, "Data set not found.", "IKJ56228I DATA SET NOT IN CATALOG")  # SEEN
+        if not ds.readable:  # SEEN, not in the book
+            return self._fault(500, 4, 8, 0, "LMOPEN error", "Authorization failed - You may not use this protected data set. Open 913 abend.")
+        if ds.place == "migrated":
+            if self.headers.get("X-IBM-Migrated-Recall") == "error":
+                return self._fault(500, 6, 8, 0x20A, "Dynamic allocation failed.")  # GUESS
+            z.recalled.append(ds.name)  # BOOK: it waits for the recall
+        if parts[1:] == ["member"]:
+            pattern = re.escape(asked.get("pattern", "*").upper()).replace(r"\*", ".*")
+            return self._list([self._member(ds, m) for m in sorted(ds.members) if re.fullmatch(pattern, m)])
+        if member and member not in ds.members:
+            return self._fault(404, 6, 8, 0x20C, "Member not found.")  # BOOK; the status is a GUESS
+        if not member and ds.dsorg == "PO":
+            return self._fault(500, 6, 8, 0x201, "fopen() failed")  # GUESS
+        options = self.headers.get("X-IBM-Data-Type", "text").split(";")[1:]
+        page = next((o.partition("=")[2] for o in options if o.startswith("fileEncoding=")), "IBM-1047")
+        return self._content(ds.members[member].records if member else ds.records, page, fixed=ds.recfm.startswith("F"), chunked=False)
+
+    @staticmethod
+    def _member(ds: DataSet, name: str) -> dict[str, object]:
+        if ds.recfm == "U":
+            return {"member": name, "ac": "00", "amode": "31", "attr": "RN RU", "rmode": "ANY", "size": "00000008", "ttr": "000012"}
+        changed, lines = ds.members[name].changed, len(ds.members[name].records)
+        return {"member": name, **({"vers": 1, "mod": 3, "c4date": "2020/01/01", "m4date": changed[0], "mtime": changed[1], "msec": "43",
+                                    "cnorc": lines, "inorc": lines, "mnorc": 0, "user": "USER1"} if changed else {})}
+
+    def _content(self, records: list[bytes], page: str, *, fixed: bool, chunked: bool) -> None:
+        """BOOK: in the character set of the request's Content-Type, a newline between records, and no blanks at
+        the end of fixed ones. One newline after the last is a GUESS."""
+        if page not in ("IBM-1047", "IBM-037", "IBM-424"):
+            return self._fault(500, 16, 121, -1037303780, "iconv_open() failed.")  # SEEN
+        found = re.search(r"charset=([\w-]+)", self.headers.get("Content-Type", ""))
+        charset = found[1] if found else "ISO8859-1"
+        lines = [from_ebcdic(r, page).rstrip(" ") if fixed else from_ebcdic(r, page) for r in records]
+        return self._send(200, "".join(line + "\n" for line in lines).encode(charset, "replace"), f"text/plain; charset={charset}", chunked=chunked)
+
+    # ---- jobs
+    def _jobs(self, parts: list[str], asked: dict[str, str]) -> None:
+        def fits(pattern: str, value: str) -> bool:
+            return re.fullmatch(re.escape(pattern.upper()).replace(r"\*", ".*").replace(r"\?", "."), value) is not None
+
+        if not parts:
+            rows = [{"jobid": j.number, "jobname": j.name, "owner": j.owner, "status": j.status, "type": j.number[:3], "class": "A",
+                     "retcode": j.ended, "phase": 20, "job-correlator": None, "url": "https://x", "files-url": "https://x"} for j in self.z.jobs
+                    if fits(asked.get("owner", USER), j.owner) and fits(asked.get("prefix", "*"), j.name)
+                    and ("jobid" not in asked or asked["jobid"].upper() == j.number)]
+            if "no_name" in self.z.faults:
+                rows = [{**row, "jobname": None} for row in rows]
+            return self._json(200, rows[: min(1000, int(asked.get("max-jobs", "1000")))])  # BOOK: nothing says that there are more
+        job = next((j for j in self.z.jobs if parts[:2] == [j.name, j.number]), None)
+        if job is None:
+            return self._fault(400, 6, 4, 10, "No job found for reference")  # BOOK; the status is SEEN
+        if len(parts) == 3:
+            return self._json(200, [{"id": f.id, "ddname": f.ddname, "stepname": "JES2", "byte-count": sum(map(len, f.records)),
+                                     "record-count": len(f.records)} for f in job.files])
+        file = next((f for f in job.files if str(f.id) == parts[3]), None)
+        if file is None:
+            return self._fault(400, 6, 4, 12, "Job does not contain spool file id")  # SEEN
+        if not job.readable:
+            return self._fault(500, 6, 12, 1, "Not authorized to access spool file")  # SEEN
+        # BOOK: the code page is a query parameter here, and the answer states no length.
+        return self._content(file.records, asked.get("fileEncoding", "IBM-1047"), fixed=True, chunked=True)

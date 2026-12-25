@@ -292,6 +292,19 @@
      `denied` by the bridge with no FTP command, as when the user types its name. It does
      not make an earlier read's text available (a follow-up that needs the text reads again),
      and it does not prove that a read happened: a ledger in history can be pasted (D7).
+     *Proposed amendment (2026-12-24, pending the maintainer): a listed data set counts as
+     named.* Where the bridge has no list of data sets (ADR-0012), a data set the planner asks
+     for must be named by what the turn holds. The list's heading tells the planner that a target
+     in it counts as named, but the check did not count it, so the right read was refused. Now the
+     z/OS targets of the list count as a name in the query does, once a planning prompt of the
+     turn held the list: the library, with any member of it, and only on the system the target
+     states. Of a listed pattern only the first qualifier counts: the rest may be the model's own
+     choice and was not checked when the pattern was asked for. The targets are taken from the
+     parsed reads, not from a text, so a user's message or a read that looks like the list adds no name. A Splunk or GitLab target names no data set, and the
+     list still names no job. What can defeat it: the history is not signed, so an assistant
+     message that opens with a ledger in the writers' exact form, forged by the client or written
+     by a model, names what it states. What still bounds such a read: the catalogue, the target
+     grammar, the ceilings, the bridge's limits on refused names and the security product.
    - *No first-round evidence, or a trap:* an empty first retrieval, hits
      with no usable excerpt, or a searched text that screens as a trap makes
      zero planning calls and zero tool calls beyond what the existing paths
@@ -2989,3 +3002,14 @@ The contract is [not filed](../agent.md#not-filed).
   (it multiplies logons, and names the user did not ask about count against each connector's limits); *a system's name in the tool's name* (the catalogue would grow with the site).
 
 The contract is [several z/OS systems](../agent.md#several-zos-systems).
+
+## Proposed amendment (2026-12-24): a template's name in the tool's place
+
+- **Status:** proposed, pending the maintainer. Built; no key and no new prompt bytes.
+- **D1, D3.** `{"tool": "<template>", "args": {<its parameters>}}` is read as `splunk_search` with that template and those parameters, when the search is in the
+  request's catalogue and the template among those this reader is offered. The step then goes through the one check of a planned step, as if it had been written in full.
+- **Why this is no repair of a reply.** The template's name says which search is meant, and nothing in the arguments is changed, added or left out. A tool's name is always the
+  tool's, so a site cannot give a template the place of a tool. Any other name stays `unknown_tool`.
+- **Rejected:** *a sentence in the prompt instead* (new prompt bytes, and a model may still write the form); *a wrapper around the parameters accepted too* (not seen, and each further form is a grammar of its own).
+
+The contract is the Action row of [tool research](../agent.md#tool-directed-research).

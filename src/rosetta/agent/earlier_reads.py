@@ -16,7 +16,8 @@ error drops the whole list for the turn, which then goes on as with the key off.
 rendered line the prompt's neutraliser would change is not listed, so what is parsed is what is
 shown. Read text, an answer's prose, planning replies and manuals searches are never taken. The
 list authorises nothing: a target named in it is validated by the loop exactly as a
-target the model writes from nowhere (allowlists, ceilings, argument screens, trap screen).
+target the user names (allowlists, ceilings, argument screens, trap screen). Where the site's security
+product decides alone, a listed z/OS target counts as named, as the list's heading says (`zos_targets`).
 
 Because the parse pins the ledger's wording, a changed ledger line breaks this grammar; the
 round-trip tests in tests/test_earlier_reads.py drive every writer and fail on such a change."""
@@ -168,6 +169,14 @@ def dated_lines(reads: Sequence[EarlierRead], now: str) -> tuple[str, ...]:
     lines = [read.line() + (EARLIER_READ_NO_AGE if age is None else EARLIER_READ_AGE.format(age=age_text(age)))
              for read, age in zip(reads, ages, strict=True)]
     return (*lines, EARLIER_READS_NOW.format(now=now)) if lines else ()
+
+
+def zos_targets(reads: Sequence[EarlierRead]) -> tuple[str, ...]:
+    """The data sets and libraries the listed reads name, each with its system where the site has several.
+    Of a pattern its first qualifier alone: the rest was the model's own choice when it was asked for
+    (`answer_tools.dataset_named`). A Splunk or GitLab target is a request's arguments and names none."""
+    return tuple(read.target.partition(".")[0] if read.tool == live_state.ZosDatasetList.tool else read.target
+                 for read in reads if read.source == "zos")
 
 
 def _failed_ok(match: re.Match[str], table: Mapping[str, tuple[str, str]]) -> bool:

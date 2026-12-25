@@ -14,10 +14,13 @@ pods and policies apart, while app: rag-mcp-ftp still names all of them.
 {{- if include "rosetta.zosReadEnabled" . }}
 {{- range $z := include "rosetta.zosConnectors" . | fromJsonArray }}
 {{- with $ }}
-{{- $f := $z.ftp }}
-{{- $ftps := eq $f.transportMode "ftps" }}
+{{- /* zosmf: the bridge reads over z/OSMF, always over TLS and on one port. The objects keep their names
+     and labels, and the user, the password and the count of logons their variables. */}}
+{{- $zosmf := eq ($z.connection | default "ftp") "zosmf" }}
+{{- $f := ternary $z.zosmf $z.ftp $zosmf }}
+{{- $tls := or $zosmf (eq ($f.transportMode | default "") "ftps") }}
 {{- $caPath := include "rosetta.zosBridgeCaPath" . }}
-{{- if $ftps }}
+{{- if $tls }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -63,7 +66,7 @@ spec:
         {{- with $z.id }}
         zos-connector: {{ . | quote }}
         {{- end }}
-      {{- if $ftps }}
+      {{- if $tls }}
       annotations:
         # The bridge reads the CA when it connects; a change rolls the pod.
         checksum/ca: {{ $f.caBundle | sha256sum | quote }}
@@ -108,13 +111,27 @@ spec:
             - containerPort: 8081
               name: http
           env:
+            {{- if $zosmf }}
+            - name: MCP_ZOS_BACKEND
+              value: zosmf
+            - name: MCP_ZOSMF_HOST
+              value: {{ $f.host | quote }}
+            - name: MCP_ZOSMF_PORT
+              value: {{ $f.port | int | toString | quote }}
+            - name: MCP_ZOSMF_CA_FILE
+              value: {{ printf "%s/ca-bundle.crt" $caPath | quote }}
+            {{- with $f.codePage }}
+            - name: MCP_ZOSMF_CODE_PAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- else }}
             - name: MCP_FTP_HOST
               value: {{ $f.host | quote }}
             - name: MCP_FTP_PORT
               value: {{ $f.port | int | toString | quote }}
             - name: MCP_FTP_TRANSPORT_MODE
               value: {{ $f.transportMode | quote }}
-            {{- if $ftps }}
+            {{- if $tls }}
             - name: MCP_FTP_CA_FILE
               value: {{ printf "%s/ca-bundle.crt" $caPath | quote }}
             {{- else }}
@@ -134,6 +151,7 @@ spec:
             {{- with $f.maxSessions }}
             - name: MCP_FTP_MAX_SESSIONS
               value: {{ . | int | toString | quote }}
+            {{- end }}
             {{- end }}
             {{- /* Each call's total deadline is the agent's own wait for it: one tunable, or the
                  agent's default (config.Settings.zowe_mcp_timeout_s, a test pins the two). */}}
@@ -226,7 +244,7 @@ spec:
           resources:
             {{- toYaml .Values.zosRead.resources | nindent 12 }}
           volumeMounts:
-            {{- if $ftps }}
+            {{- if $tls }}
             - name: ca
               mountPath: {{ $caPath }}
               readOnly: true
@@ -235,7 +253,7 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
-        {{- if $ftps }}
+        {{- if $tls }}
         - name: ca
           configMap:
             name: {{ $z.name }}
@@ -317,9 +335,11 @@ spec:
       ports:
         - protocol: TCP
           port: {{ $f.port | int }}
+        {{- if not $zosmf }}
         - protocol: TCP
           port: {{ $f.passivePorts.first | int }}
           endPort: {{ $f.passivePorts.last | int }}
+        {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

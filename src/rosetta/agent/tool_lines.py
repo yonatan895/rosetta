@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from rosetta.ports import ChatMessage, Tokenizer
@@ -34,10 +34,12 @@ SHORTER_COUNTS_S: Final = 2.0
 @dataclass(frozen=True)
 class Chosen:
     """The prompt a step sends, and per tool of `Forms` which of its forms stands in it (0 the
-    usual one, None the tool is not offered in this step)."""
+    usual one, None the tool is not offered in this step). `write` is the place of the prompt taken
+    among the `writes` of `choose`."""
 
     messages: list[ChatMessage]
     forms: Mapping[str, int | None]
+    write: int = 0
 
 
 class ToolLines:
@@ -53,19 +55,20 @@ class ToolLines:
         shorter ones. Of several tools the first is brought to its shortest form before the next is
         shortened, and all of them before the first is left out. The others then start again from their
         usual forms: they stand as they would without that tool."""
-        for write in writes:
+        for place, write in enumerate(writes):
             found = await self._counted(write, forms, dict.fromkeys(forms, 0))
             if found is not None:
-                return found
-        write, tools = writes[-1], list(forms)
+                return replace(found, write=place)
+        last, write, tools = len(writes) - 1, writes[-1], list(forms)
         for out in range(len(tools)):
             # With every tool the usual forms were counted above; without the first `out` they were not.
             rungs = _ladder(forms, tools[:out])[0 if out else 1:]
             at = await self._longest(write, forms, rungs, others=out + 1 < len(tools))
             messages = None if at is None else write(_lines(forms, rungs[at]))
             if at is not None and messages is not None:
-                return Chosen(messages, rungs[at])
-        return await self._counted(write, forms, dict.fromkeys(forms)) if forms else None
+                return Chosen(messages, rungs[at], last)
+        found = await self._counted(write, forms, dict.fromkeys(forms)) if forms else None
+        return found and replace(found, write=last)
 
     async def _longest(self, write: Write, forms: Mapping[str, Forms], rungs: Sequence[Mapping[str, int | None]],
                        others: bool) -> int | None:
