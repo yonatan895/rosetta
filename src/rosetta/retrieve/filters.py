@@ -58,11 +58,12 @@ _REASON_CODE_RE = re.compile(
 
 
 # How a dump and the job log write completion codes: "SYSTEM COMPLETION CODE=0C4", "COMPLETION CODE - SYSTEM=0C4
-# USER=0000", "USER COMPLETION CODE=4038". The shared pattern reads a bare code only behind blanks.
+# USER=0000", "USER COMPLETION CODE=4038". The shared pattern reads a bare code only behind blanks. A plain
+# "COMPLETION CODE=008" is as often the return code of a program, so it is not read.
 _DUMP_CODE_RE = re.compile(
     r"(?<!\w)(?:user\s+completion\s+code\s*[=:]\s*(?P<user>\d{4})"
     r"|completion\s+code[\s:-]+system\s*=\s*(?P<system>[0-9A-F]{3})(?:[\s,]+user\s*=\s*(?P<beside>\d{4}))?"
-    r"|(?:abend(?:\s+code)?|(?:completion|system)\s+code)\s*[=:]\s*(?P<code>(?=[A-F]{0,2}\d)[0-9A-F]{3}))(?!\w)",
+    r"|(?:abend(?:\s+code)?|system\s+(?:completion\s+)?code)\s*[=:]\s*(?P<code>(?=[A-F]{0,2}\d)[0-9A-F]{3}))(?!\w)",
     re.IGNORECASE,
 )
 # What a step that did not abend reports.
