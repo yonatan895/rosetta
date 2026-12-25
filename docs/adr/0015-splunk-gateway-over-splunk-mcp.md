@@ -48,8 +48,11 @@ model writes no SPL is as old as the record.
   decision.
 - **Counting from the index** (2026-12-22). A second kind of template counts without reading events. It holds only
   filters and one to four fields; the gateway writes the `tstats` command. As text `tstats` stays refused, because it
-  can name an index, a time range or a data model of its own. An event without the counted field is not counted, so a
-  missing row proves nothing, and the result says so.
+  can name an index, a time range or a data model of its own. This is accepted in exactly this form, after a security
+  review of its own; anything wider is a new decision.
+- **What a count proves.** A filter over a field that is not indexed finds nothing, without an error. So a missing row
+  proves nothing, and the result says so. *Refused:* a check of the fields at every start, because a start must not
+  depend on the data of the day.
 - **An empty SMF 30 search** (proposed, wording only). When a fixed template finds no step end, the gateway looks once
   whether any arrived in the last day, and says so when none did. A wrong field name or a dead feed would otherwise
   answer every question with "not seen". *Refused:* counting step ends in the same search, which would read all of them,
@@ -60,7 +63,8 @@ model writes no SPL is as old as the record.
 `splunk_explore` (2026-12-24). For the agent only, and only while the configuration holds a catalogue.
 
 - **A request of checked parts.** One of six forms, sources and fields by the catalogue's names, a closed list of
-  filters, values of a closed character set, times and numbers. The gateway writes everything else.
+  filters, values of a closed character set, times and numbers. The gateway writes everything else, and the finished
+  search passes the checks of D3.
 - **The catalogue is the limit of what is seen.** It is a file of the site, and a wrong one stops the start. A field is
   hidden until the site opens it, and a hidden field is answered exactly as an unknown one.
 - **The price comes first.** It is the source's events a day times the time range, as if no filter narrowed it. Above
@@ -143,8 +147,9 @@ Why the gateway counts everybody (last changed 2026-12-24).
 
 - Splunk lets one user run 3 searches at once by default. So the gateway runs 3 at once and 60 a minute, for all callers
   together. The limits are counted in one pod, so there is one replica.
-- One key raises the total and the agent's part with it. The agent's own rate stays 60 a minute, so a site that raises
-  the one raises the other too.
+- One key raises the total and the agent's part with it. A free place goes to the caller with fewer searches running, so
+  the agent cannot keep Open WebUI out. The agent's own rate stays 60 a minute, so a site that raises the one raises the
+  other too.
 - A search that finds the gateway full waits for at most half of its time (ADR-0017 S15).
 - Searches of an investigation take at most one place less than the total, so that they alone never fill it.
 
@@ -188,7 +193,7 @@ What a site finds out before anybody uses the gateway. The probe answers 1 to 3 
 ## What this record changes in others
 
 - [ADR-0010](0010-team-tools-on-open-webui.md): TD7's one Splunk token is E1; TD5's comment can be switched off (D6);
-  its third go-live input is the list above.
+  its third go-live input is the list above. With `bearer` Open WebUI calls with a fixed key.
 - [ADR-0011](0011-gateway-caller-classes.md): E1 as above, and B2 as a second exception.
 
 ## Consequences

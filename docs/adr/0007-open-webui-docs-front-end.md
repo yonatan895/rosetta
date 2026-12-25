@@ -118,15 +118,17 @@ ADR.
   chats.
 - **Share links** are off by default. A link opens only after sign-in. It is a copy, which the purge deletes too. In the
   mode "continue" the others read and write the chat itself (accepted 2026-11-16).
-- **Temporary chats** are never saved. A site can make them the rule for everybody but admins.
+- **Temporary chats** are never saved. A site can make them the rule for everybody but admins. Admins cannot export
+  chats.
 - **Folders** cannot be shared. One goes when it is as old as that and no chat, folder or other row names it. A folder
   of unknown age stays (2026-11-16), and one in use keeps its name, prompt and picture.
 
 ### S3. Copies and admins
 
 - Backups of the volume hold chats. They never leave the organisation and follow the same time limit.
-- Admins, Functions and whoever reaches the volume can read chats. The switch against it only hides them in the pages.
-  This is accepted, and kept small by a small admin group.
+- Admins, Functions and whoever reaches the volume can read chats. The switch against it only hides them in the pages,
+  and an admin can change another user's folder or delete it with its chats. This is accepted, and kept small by a small
+  admin group.
 - Encryption at rest, where it is required, comes from the storage class.
 - The maintainer, as owner of the corpus, accepted chats on the volume and in backups under these rules (2026-10-24). If
   that is withdrawn, a no-go condition applies.

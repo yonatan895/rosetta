@@ -84,8 +84,8 @@ What keeps the loop short (last changed 2026-12-10). At each bound the loop stop
 - **Time** (point 12): one budget for all rounds, checked before each planning call and each search. It cuts a planning
   call off, but a search that runs is finished and its hits are kept: it cannot be interrupted, and giving it up would
   spend the time and lose the result.
-- **Deadline:** the stage can therefore overrun by one search. The agent does not start unless a request deadline is set
-  and lies above the budget plus one search.
+- **Deadline:** the stage can therefore overrun by one search. With the mode on, the agent starts only when a request
+  deadline is set and lies above the budget plus one search.
 - **Evidence:** hits of the first search are never dropped or reordered. New ones are added behind them up to a limit. A
   round that adds nothing ends the loop.
 
@@ -144,7 +144,8 @@ What a decision to turn it on for everybody needs.
 - A paired run with and without the mode, on questions whose passage is known. It gives the share of answers that hold
   the right passage, the calls, searches and time of an answer, the reasons for stopping, and the unchanged behaviour on
   trap questions and questions without an answer.
-- Results with a stand-in model are a reason to go on, not a reason for a default or for a site to switch it on (point 15).
+- Results with a stand-in model are a reason to go on, not a reason for a default. The roadmap's opening for new
+  measurements let the mode be built and measured; it did not permit a site's pilot, which rests on point 9 alone (point 15).
 
 ### D10. What this does not reopen
 

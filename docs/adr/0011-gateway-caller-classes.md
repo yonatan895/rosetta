@@ -65,7 +65,8 @@ The first one for the agents is to be a read-only gateway for telemetry. It is n
 - It passes on only searches, with limits on time range, rows, duration and number, and has one entry, for the agents'
   machine alone. The telemetry store itself gets no Route.
 - It cannot be deployed before [ADR-0006](0006-openobserve-traces-metrics-backend.md) is changed for it: for a reader
-  other than the operator, for the way in from outside the cluster, and for the store's network rule.
+  other than the operator, for the way in from outside the cluster, and for the store's network rule. Only then does the
+  fence of the agents' machine let its address through.
 - The dev pod and CI jobs get no entry. That would be a decision of its own.
 
 ### D4. Not adopted
@@ -90,7 +91,7 @@ right is a read, except the product's own ratings and telemetry, and the agents'
 | Manuals | everybody (E2) | none in production |
 | z/OS | E3 | none |
 | Splunk | E1 | none; the product's own logs: open point (b) |
-| Telemetry | none; operators look at it with their cluster rights | read-only, through D3's gateway once there is one |
+| Telemetry | none; operators look at it with their cluster rights | production: read-only, through D3's gateway once there is one. Their own development store: directly |
 | GitLab | E4 | the project's own repository, through [their broker](../agents-vm/gitlab-broker.md#gitlab-broker): `agents/*` branches, draft merge requests and a fixed list of reads |
 | Mail | not approved | none |
 | Feedback store | the product writes answers and ratings; users read nothing | exports of rated answers, no live query |
@@ -108,7 +109,7 @@ Every standing credential of the product, judged by D1.
 | E4. GitLab token | named exception | [ADR-0014](0014-gitlab-team-token-gateway.md) |
 | Bearer secrets of the two gateways | a caller's credential, named exceptions | ADR-0014 B1, ADR-0015 B2 |
 | Model keys | reach no stored data | |
-| Keys between services: feedback, telemetry, the writer of the vector store | no access to user data | the feedback service has no route that returns stored text |
+| Keys between services: feedback, telemetry, the writer of the vector store | no access to user data | the feedback service has no route that returns stored text. The telemetry key is the store's one operator account, which can also read and delete there; the store holds no such text (G5) |
 
 ## Guarantees
 
@@ -125,7 +126,7 @@ What holds, and who can change it.
 
 ## Open points
 
-What the maintainer decides after an answer from the site.
+What the maintainer decides after an answer from the site, (a) before any entry for the agents is built.
 
 - **(a) How the agents' identity is issued.** One way is a token of the identity provider with one audience, a name
   (`sub`) and both groups. If the provider can issue it only as client credentials, without a user, ADR-0010 TD6 must

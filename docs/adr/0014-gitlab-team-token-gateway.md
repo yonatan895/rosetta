@@ -61,8 +61,10 @@ Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the a
 - **Guard (a):** a network rule that admits only Open WebUI's pods, and the agent's while the agent is a caller.
 - **Guard (b)** (proposed): `GITLAB_TOOL_GROUPS`, required in both ways, names the groups whose members may use the
   tools. It holds every admin role of Open WebUI, because an admin passes every grant. A site lists a group only after
-  E4 was confirmed for each member; a listing for another source does not count. Others may sign in without the tools.
-  It replaces a list of approved sign-in roles.
+  E4 was confirmed for each member; a listing for another source does not count. It replaces a list of approved sign-in
+  roles.
+- Others may sign in without the tools. With `bearer` the grants of Open WebUI are then the only control in front of
+  GitLab: an admin who makes the Team model public opens it to them. That is accepted for the pilot only.
 - **The agent** (2026-12-10) is a second caller in both ways, with a secret of its own that Open WebUI never holds. It
   gets `read_file` and `read_job_log` and no other tool, under limits of its own, and each call carries the user's audit
   tag.
