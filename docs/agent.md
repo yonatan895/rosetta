@@ -130,248 +130,112 @@ With this setting the second search uses the latest of the last five user messag
 <a id="answer-feedback"></a>
 ### Answer feedback
 
-Off unless `FEEDBACK_ENABLED` (which then requires `FEEDBACK_URL` and
-`FEEDBACK_API_KEY`). When off, no feedback client exists, nothing is recorded,
-no call is made. Data boundaries and
-retention: [observability](observability.md#data-tiers).
+This section says what the feedback store keeps of an answer, how a rating finds it, and how records leave the store. It is off
+unless [`FEEDBACK_ENABLED`](deploy.md#feedback-service) is set. The limits of the data are decided in
+[ADR-0005](adr/0005-answer-feedback-data-boundary.md) and listed in [observability](observability.md#data-tiers).
 
-- **Records:** every finalized answer, including zero-evidence declines but not
-  those of [temporary chats](#temporary-chats), is
-  handed once to the single-writer feedback service. Delivery is at most once:
-  never duplicated (the first record wins), never retried; a failed delivery
-  is counted, not raised. The paths are: `/v1/answer` JSON (`answer`) and SSE
-  (`answer_stream`), and `/v1/chat` JSON (`chat`) and SSE (`chat_stream`).
-  Records written by the operator console before its removal (ADR-0018) carry
-  `console`; no new record does. A record holds:
-  - the request's own query (the latest user turn for chat);
-  - the final answer, script and validated citations;
-  - the citations of the excerpts actually supplied to the model;
-  - a scalar telemetry snapshot: the finalized log fields (with the
-    [settings digest](#settings-digest) and the corpus build) plus the effort the
-    answer was generated at, the model identities, the extraction-rules version
-    and the release (`IMAGE_SHA`);
-  - the agent's finalize time, from which retention counts.
+**A record** is made of every finished answer of `/v1/answer` and of ordinary chats. It holds:
+
+- the question (of a chat the last user message), the answer, the script and the checked citations;
+- the citations of the excerpts that the model had;
+- numbers and labels: the fields of the answer's log line with the [settings digest](#settings-digest), effort, model, rules version,
+  release and build of the index. Never a user.
+
+The agent hands a record over once, beside the answer. A full queue or a failed delivery is counted on `rag.feedback.records` and
+never delays or fails an answer; the record is then lost.
+
 <a id="saved-text-screening"></a>
-- **Passwords are screened out of every record and rating comment** (ADR-0005). The question, answer, script and
-  read targets, and the comment, pass the gateways', the z/OS bridge's and the chat summary's credential screens in the
-  client's own task, off the answer path (`feedback/screen.py`). The stored copy only is changed, a manual's own `PASSWORD(...)`
-  example included. A password that nothing announces, such as one after a user name or alone on a line, is not found.
-  - A text that cannot be screened is not sent: a record is counted `failed`, a rating is answered `feedback_unavailable`.
-  - A regular expression holds every running turn until it has read its text. So a text over 16,000 characters is first
-    screened in slices, and refused once they took 0.25 s of processor time (`ScreenTooSlow` in the log). An ordinary answer of
-    500,000 characters passes; the same length of nothing but secret words, which held the turns for 2.3 s, now holds them
-    for 0.08 s and is not stored.
+**Passwords** are taken out of the stored copy of a record and of a rating's comment (`feedback/screen.py`). One that nothing
+announces, such as a word alone on a line, is not found. A text that cannot be screened is not stored. Neither is a text over 16,000
+characters that takes more than 0.25 seconds, because the screen holds up every running turn.
+
 <a id="live-and-failed-turns"></a>
-- **Live and failed turns** (ADR-0005). With
-  `FEEDBACK_LIVE_AND_FAILED_ENABLED` off, the default, a turn that read z/OS, Splunk or GitLab, a later turn of
-  its chat, and a turn that ended in an error leave no record. With it on:
-  - *Live turn:* an ordinary record whose telemetry also holds `record_class: "live"`, `earlier_read` (the chat held a
-    reading before) and `reads`, a JSON list of source, tool, target, outcome, code, `ms` and `bytes`, in the order the reads
-    ended (`agent/read_list.py`). The target is the one the answer's ledger names. What a read returned is not there; the answer
-    is stored with what it quotes. The final frame no longer carries `feedback_suppressed`, so the docs Pipe shows the
-    answer reference and the turn can be rated.
-  - *Failed turn:* the question, an empty answer, `record_class: "failed"`, `error_code` (the code the turn's outcome is counted
-    under, `internal` for an unforeseen fault), `elapsed_ms` and `reads`. The part a stream had sent is not kept. Not recorded:
-    a turn whose user stopped it or left, and a request refused before the turn was formed (a refused body, `overloaded`, a corpus
-    that is not servable). `_RequestSpan.end` is the one place that hands it over.
-  - *Window:* the service purges marked records after 90 days, or after `FEEDBACK_RETENTION_DAYS` when that is shorter, whatever the
-    key says now. Schema and export format are unchanged.
-  - The rules on temporary and unstated chats below hold for both. State-of-play turns are never recorded.
+**Live and failed turns.** A turn that read z/OS, Splunk or GitLab, the later turns of its chat, and a turn that ended in an error leave
+no record, unless [`FEEDBACK_LIVE_AND_FAILED_ENABLED`](deploy.md#feedback-live-and-failed) is on:
+
+- *Live:* the record also has `record_class: "live"`, `earlier_read` and `reads`: source, tool, target, outcome, code, time and size of
+  each read. What a read returned is not there, but the answer is stored with what it quotes.
+- *Failed:* the question, an empty answer, `record_class: "failed"`, `error_code`, `elapsed_ms` and `reads`. There is none for a turn
+  that the user stopped, or that was refused before it began.
+- These records are deleted after 90 days, or after `FEEDBACK_RETENTION_DAYS` if that is shorter. A state of play is never recorded.
+
 <a id="replay-part"></a>
-- **What a replay needs** (ADR-0005). With `FEEDBACK_REPLAY_ENABLED` on, a record also has `replay`
-  (`ReplayPart` in `feedback/store.py`, built by `agent/replay_part.py` from what the answer core used): the earlier messages
-  as they stood in the prompt, the supplied excerpts by chunk id, digest of the text, range and, in a request for a script,
-  the kind of [first place](#script-places) it held, and what the request asked for. Off, the default, record, request to the service and store are as without the key.
-  - A part is whole or holds only `not_kept`: `live_source` (whatever `FEEDBACK_LIVE_AND_FAILED_ENABLED` says), `image`,
-    `splunk_context` (the caller's own telemetry text), `origin_unknown` (next point), `too_long` (over 64,000 characters or
-    1,000 excerpts) or `not_screened`. A failed turn has none.
-  - **Origin.** The text of an earlier answer does not say who wrote it, so the agent sends two digests with the part
-    (`ChatOrigin` in `agent/replay_part.py`): `chat_before` of the chat before the question, and `chat_after` of the chat with the
-    answer as the docs Pipe shows it. The service keeps the part only when `chat_before` is `""` (a first question) or the `chat_after` of an
-    answer it holds (`_proven` in `feedback/store.py`); otherwise it stores `origin_unknown` and no digest, so every later turn of that chat is
-    unproven too. Line ends and blanks do not count. The agent sends no `chat_after` for a turn with a live source, an image
-    or `splunk_context`, and no `chat_before` when a [summary](#chat-auto-compact) stands for earlier messages.
-    An answer the Pipe shows otherwise than the agent expects (a "Citations:" line inside a code block) fails closed. A streaming caller that does not
-    take out the model's own citation list, as the Pipe does, gets the same.
-  - The service stores it in the table `replays`, made with the first part and emptied by the purge through its foreign key. The
-    schema number stays 1: the release before opens the store and ignores the table.
-  - An older service drops the field and keeps the rest of the record.
+**What asking again needs.** With [`FEEDBACK_REPLAY_ENABLED`](deploy.md#feedback-replay) a record also has `replay`: the earlier messages as
+the prompt held them, the excerpts by id and digest, and what the request asked for. It is whole, or holds only the reason
+`not_kept`: `live_source`, `image`, `splunk_context`, `too_long` (64,000 characters or 1,000 excerpts), `not_screened` or
+`origin_unknown`.
+
+The last one means: the text of an earlier answer does not say who wrote it. So the service keeps the part only for a first question, or
+when the chat before it is, by digest, one whose last answer it holds. After an edited message all later turns of that chat are
+`origin_unknown`.
+
 <a id="temporary-chats"></a>
-- **Temporary chats are not recorded** (ADR-0005). A `/v1/chat*` turn is recorded only when it
-  carries exactly one header `X-Rosetta-Chat: ordinary` and no `temporary_chat: true`. The docs Pipe
-  sends the header for an ordinary chat and, in its place, the field for a temporary one. It decides
-  by Open WebUI's chat id (`temporary:`, `local:` or any prefix but `channel:`), which stays in
-  Open WebUI. Nothing logs or counts either statement. `_record_feedback` owns the check.
-  - *A turn with neither statement* that would otherwise be recorded is counted on `rag.feedback.records` as
-    `unstated`. The log warns at the first one in a process, then at most once an hour, with their number and
-    nothing about them (`chat turns are answered but not saved in the feedback store`).
-  - *Any other caller* of `/v1/chat*` gets the same answer and no record unless it sends the
-    header: its call looks like one from a Pipe that does not know the statement.
-    `/v1/answer` is recorded as before; no chat reaches it.
-  - *Older Pipe, newer agent* (each upgrade, until the deploy has installed the new Pipe): no chat
-    turn is recorded, ordinary ones included. An answer still shows its reference; rating it
-    gives the fixed "not recorded" text. A deploy without `admin-api-key` in the Secret stays in this state.
-  - *Newer Pipe, older agent* (going back a release): the older agent ignores the header, so
-    ordinary chats are recorded, and refuses the unknown field (`422 invalid_request`), so a
-    temporary chat gets the fixed "refused as invalid" text and no record.
-  - *What is unchanged:* logs, spans and the turn record hold no text of any chat. A live read's audit line
-    names its target and audit tag in a temporary chat as in any other. The summary of a long chat stands only in that chat.
-  - The statement is not proof of the caller. A false one affects only that caller's own turn.
-  - A temporary chat that the user saves in Open WebUI has an ordinary id from then on: its next turns are recorded.
-- **Never on the critical path:** records go into a bounded in-memory queue
-  (`FEEDBACK_QUEUE_SIZE`) drained by one background task. A full queue or a
-  failed delivery is counted on `rag.feedback.records` and logged by error type
-  only; the answer is unchanged. Shutdown drains for at most
-  `FEEDBACK_DRAIN_TIMEOUT_S` and counts whatever is left as dropped.
-- **Ratings:** `POST /v1/feedback {request_id, rating, reasons, comment}`
-  answers `{"status": "recorded"}` or a fixed `{code, message}`. Open WebUI's
-  rating Action posts to it ([Open WebUI ratings](#openwebui-ratings)). The
-  rating contract (the `UiFeedbackRequest` body, the outcome-to-status mapping
-  and the fixed texts) lives in
-  [`feedback/rating.py`](../src/rosetta/feedback/rating.py).
-  - `request_id` must be the 12-hex server id; extra fields, such as an answer
-    text, are refused with 422.
-  - The store attaches the rating to its own record and refuses unknown ids:
-    404 `unknown_answer`. One rating per answer: a resend converges and
-    re-rating replaces it, so retries and double submits are idempotent.
-    Delivery is asynchronous and records can be dropped or purged, so the
-    message ("not recorded, or not yet") promises neither a final refusal nor a
-    successful retry. Only the service's `unknown_answer` 404 maps here; any
-    other 404 (such as a wrong `FEEDBACK_URL` path) is `feedback_unavailable`
-    and logged.
-  - Reasons must be distinct.
-  - Other fixed codes: 422 `invalid_request`, 503 `feedback_unavailable` (an
-    unexpected service status is logged by status only), 404 `feedback_disabled`.
-  - No rater identity is recorded or accepted: the service refuses a `rater`
-    field (422). The agent port is unauthenticated (reachable from the
-    release namespace and any allowed namespace), so a
-    forwarded-user header proves nothing; attribution needs proven header
-    provenance from the deployment (PR B).
-  - `rag.feedback.ratings` counts accepted submissions, re-ratings included;
-    the store (latest rating per answer) is the authority on rated answers.
-- **Store and service** (`rosetta.feedback`): SQLite in WAL mode, owned
-  by one process. The first record per `request_id` wins, so a rated answer is
-  never rewritten. Configuration comes from `Settings`: `FEEDBACK_STORE_PATH`,
-  `FEEDBACK_SERVICE_TOKEN` (the agents' `FEEDBACK_API_KEY` value; both sides
-  strip whitespace) and `FEEDBACK_RETENTION_DAYS` (180, ADR-0005). Fixed client
-  errors with stable codes (`unauthorized`, `invalid_request`, `unknown_answer`,
-  `not_found`, `method_not_allowed`, `internal_error`); JSON-line logs with
-  `request_id` and counts only. Retention is enforced by the service itself
-  (ADR-0005): one in-process task, started with the app, runs the purge
-  `FEEDBACK_PURGE_FIRST_DELAY_S` (30 s) after start and then every
-  `FEEDBACK_PURGE_INTERVAL_S` (24 h); the authenticated `POST /v1/purge` stays
-  as the manual operator action and runs the same attempt. The store runs with
-  `secure_delete` and the purge then truncates the WAL, so purged text leaves
-  the disk. Only a result with `wal_truncated: true` is success. A concurrent
-  read snapshot (an export) makes the truncation busy: the purge does not wait
-  (writers would stall), returns `wal_truncated: false` (outcome `deferred`) and
-  an exception such as `database is locked` is outcome `error`. Both are
-  retried, never counted as done: after 60, 300 and 900 seconds within the
-  cycle, then one attempt per hour until a truncated result, then the daily
-  cadence again (the ladder is a code constant, not configuration). Each
-  attempt repeats the same idempotent delete and checkpoint, so a restart or a
-  retry converges; each non-truncated attempt logs a WARNING with counts, the
-  boolean and the exception type only.
-  `GET /metrics` is 404 unless `METRICS_ENABLED`, and needs the service bearer
-  token like every route except `/healthz`. It exposes
-  `rag_feedback_purge_total{outcome="truncated|deferred|error"}`,
-  `rag_feedback_purge_last_success_timestamp_seconds` (set only on `truncated`;
-  0 until the first success) and `rag_feedback_purged_rows_total{kind="answers|ratings"}`,
-  from the service's own registry: no request- or content-derived labels.
-  Suggested platform-owned alerts: [purge alerts](observability.md#purge-alerts).
-  Single replica, single uvicorn worker only (one SQLite writer, one
-  scheduler, one per-process registry). The service entry point is
-  `python -m uvicorn --factory rosetta.feedback.service:app_from_env`;
-  `tests/test_feedback_store.py` launches that command.
-  **Export and import** (ADR-0005; operator CLI, no HTTP route):
-  `python -m rosetta.feedback.exchange export --db P --out FILE|-` and
-  `import --in FILE|- --db P [--merge] [--keep-existing]`. The file is canonical
-  JSONL v1: a `header` (format, version, store_schema, `exported_at`,
-  `retention_days`), `answer` lines then `rating` lines in request_id order
-  (sorted keys, ASCII-escaped; ratings carry no local id), and a `trailer` with
-  the counts and the sha256 of every preceding byte (integrity, not
-  authenticity). Export opens the store read-only (`mode=ro`: it never writes
-  the live file or takes the write lock) and lists the ids of the answers it will write; then it reads and writes
-  one record at a time (`StoreReader`), so its memory does not grow with the texts, and it holds no
-  read snapshot while it writes, so a slow reader cannot pin the WAL and defer the purge. A recorded
-  answer never changes, so each is as it was when listed, or is left out with its rating when a purge took it
-  meanwhile; an answer recorded meanwhile is not in the file, and a rating is that of the moment it is read. An export that fails
-  midway removes its `--out` file; on stdout the trailer is missing (`no_trailer` at import). The output is created `O_EXCL` with mode 0600, refused
-  inside a git work tree or on a terminal; with `--out -` a redirected regular
-  file must be private (no group/other bits) and outside a git work tree, while
-  a pipe cannot be inspected (the runbook's `umask 077` covers the receiving
-  file). It holds question, answer and
-  comment text and escapes the 180-day purge: the operator deletes it. Import
-  validates the whole file first (hash, counts, version, schema, finite timestamps no later than the importer's clock and the header's `exported_at`, each plus 300 s, so a hand-edited file cannot outlive the retention window, finite telemetry, the live
-  `AnswerRecord`/`Rating` models, unknown fields, duplicate ids, a rating
-  needs an answer in the file or the target), refuses a group/world-readable
-  input, then applies it in one transaction preserving `created_at`. The
-  service must be stopped first (runbook: scale to 0). Defence in depth, not a
-  guarantee: an exclusive-lock probe (`store_in_use`, refusal `store_in_use`)
-  sees any connection that holds the WAL store at that moment, an idle open
-  service included, but it is point-in-time (a service started afterwards is not
-  seen) and unreliable across hosts or NFS. The target is empty unless `--merge`. An answer already present is never rewritten
-  (identical is a duplicate, different a conflict); a rating that differs is
-  replaced when newer, kept when older, a conflict at equal `created_at`. Any
-  conflict refuses the whole import unless `--keep-existing`. Refusals are a
-  fixed code on stderr and exit 2 (never row text); the header's `retention_days` is informational, import uses the importer's own; success prints counts
-  (`inserted`, `duplicate`, `conflict`, `superseded`, `expired`; `expired` rows
-  are removed by the next purge). Tests: `tests/test_feedback_exchange.py`. An export leaves out the records of [live and failed turns](#live-and-failed-turns) and their
-  ratings and prints how many on stderr; `--with-live-and-failed` includes them, for a backup or the team's own analysis, never for the coding
-  agents' machine. It also leaves out every [replay part](#replay-part) and prints for how many answers; `--with-replay` includes them, for a
-  backup or a replay, never for that machine. Such a file is format version 2, which a release from before the part refuses
-  (`unsupported_version`); every other file is version 1 as before. `--rated good|neutral|bad` and `--request-id ID` export only those answers.
-  An answer that is there already, once with and once without its part, is a duplicate and keeps the part.
-  Local tasks: `feedback:export DB= OUT=`, `feedback:import IN= DB= [MERGE=1] [KEEP_EXISTING=1]`.
-  **Report** (`python -m rosetta.feedback.report --in FILE|- [--out FILE|-] [--format md|json]`,
-  task `feedback:report IN= [OUT=] [FORMAT=]`, D5): reads an export file only, never the live store, through
-  the same `parse_export` as import (so it refuses what import refuses, same codes, plus `dangling_rating`
-  for a rating whose answer is not in the file), and calls no model. It prints counts and bounded labels:
-  coverage (answers, ratings, rated share, first/last date), ratings by rating, reason, endpoint,
-  verification state, finish reason, query kind/complexity, reasoning effort, date and release / extraction-rules
-  version (model names are not reported); bad share per cell (query kind x verification state, effort, `units_omitted`, `budget_verified`,
-  evidence, `has_script`; `low_n` below 5, no significance claim); top reason and verification codes of bad
-  ratings; median/p95 of latency and token telemetry for bad vs good; one group per
-  [settings digest](#settings-digest) over every answer, rated or not (answers, ratings and share bad,
-  abstained, cut by the length limit, cited, citations rejected by reason, reranked, median/p95 of stage
-  times and tokens, and the releases, rules versions and corpus builds it mixes; `low_n` below 30; the 20
-  largest groups are named; `unknown` holds the records written before the field, and an outcome a record
-  does not hold is left out of its `n`); and a review queue of the
-  `request_id`s of bad ratings (newest first, at most 200) as the trace join key. Only allow-listed telemetry
-  keys are read; a value outside its closed vocabulary is `other`, an absent one `unknown`; release, rules-version
-  and settings-digest labels must be 6-40 lowercase hex characters and a corpus build a UUID, and only the 8 most
-  frequent (20 settings digests) are named, so those are the only free-form strings that can appear. Question, answer, comment, script and
-  citation fields are never read. Numeric telemetry outside finite floats or signed 64-bit ints is refused by
-  the shared parser (`invalid_answer_line_N`). `--out -` applies export's stdout checks (terminal, group/other
-  readable file, git work tree). The output is a monitoring view, never an evaluation or a release
-  input: it has no pass rate and no gate. Output is deterministic for a file except `stale` and
-  `trace_expected`, which compare with the run-time clock. `--out FILE` is created `O_EXCL`, mode 0600, and
-  refused inside a git work tree. Tests: `tests/test_feedback_report.py`.
-  An export made with live and failed turns adds one section, "Live and failed turns", and changes no other figure: records by
-  class, ratings, failed turns by error code, reads by source and outcome with their times, and the `request_id`s of the
-  bad ratings; a read's target is never read.
-  <a id="replay"></a>
-  **Asking rated questions again** (`python -m rosetta.feedback.replay --in FILE|- [--limit N] [--answers]`, ADR-0005; runbook:
-  [install_and_ops.md](install_and_ops.md#replay-rated-answers)): reads an export and answers each case twice, one after the
-  other, through the answer core of an agent started in its own process, with the configuration of its environment. The feedback, metrics,
-  trace-export, z/OS, tool-research, group and caller-key settings are taken out first, so nothing is recorded and no live source is read.
-  - `same excerpts`: the chunks of then, fetched by id in their order; what stood in a first place of a request for a script gets its
-    label again, and an approved script is joined from its passages as it was then. An id that is gone, or a text with another
-    digest, ends this way for the case with a note. The prompt is built by the build of now, so its instructions and its cut of a chunk can
-    differ; a note says so. Not noted: a change of the text around the excerpts in the user message.
-  - `own search`: the question with its earlier messages, searched as an ordinary turn. A record without a part is asked this
-    way alone, without its chat, and says so; so is one with `origin_unknown`. Any other part that was not kept is not asked again: the reason is shown.
-  - *Model key:* the agent's own, the site's (`LLM_API_KEY` or that of the model in the models file), never a user's or a department's.
-  - *Model:* that of the record's answer level, or of its `model_id`; one that is not served any more gives way to the first model, with a note.
-  - *The report* holds no text: per way the sources supplied, how many of them were supplied then (by citation), sources cited, length,
-    stop reason, seconds, and where the document that the rating's comment names stands: `cited`, `supplied, not cited`, `not supplied`, or `-` when
-    the comment names none. A document is recognised by its stored id, or by an IBM form number also without its edition; not by its title.
-  - `--answers` writes the question, the comment and the old and new answers to stdout, and the report to stderr. Stdout must be a
-    terminal, a pipe or a private file outside a git work tree.
-  - No model judges, and nothing goes into `evals/`. Exit codes: 0 every way was asked, 1 a call failed, 2 refused. Tests: `tests/test_feedback_replay.py`.
-  Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
-  `rag-feedback-data`, the operator Secret and its own NetworkPolicy,
-  default off) is in the chart: [deploy.md](deploy.md#feedback-service).
+**Temporary chats are not recorded.** A turn of `/v1/chat*` is recorded only when it has exactly one header `X-Rosetta-Chat: ordinary`
+and no `temporary_chat: true`. The Pipe sends one or the other, by the chat id of Open WebUI.
+
+- A turn with neither is answered and not recorded. It counts as `unstated`, and the log warns at most once an hour. Another client of
+  these routes must send the header if its turns shall be recorded.
+- During an upgrade no chat is recorded until the new Pipe is installed; rating such an answer says "not recorded". After going back to
+  a release that does not know the field, a temporary chat is refused as invalid rather than recorded.
+- A temporary chat that the user saves is recorded from then on. Logs never hold the text of any chat.
+
+**Ratings.** `POST /v1/feedback` takes `request_id`, `rating` (`good`, `neutral`, `bad`), `reasons` and `comment`, and answers 201 with
+`{"status": "recorded"}` or an error (`feedback/rating.py`):
+
+| Error | Meaning |
+|---|---|
+| 404 `unknown_answer` | the record is not there, not there yet, or deleted; trying later may help |
+| 422 `invalid_request` | a field is wrong or unknown; an answer text or a rater is never accepted |
+| 503 `feedback_unavailable` | the service cannot be used |
+| 404 `feedback_disabled` | feedback is off |
+
+An answer has one rating; a new one replaces it. No rater is stored, because the port has no login and a name would prove nothing.
+`rag.feedback.ratings` counts what was accepted.
+
+**The service** is `python -m uvicorn --factory rosetta.feedback.service:app_from_env`, one replica with one worker, because its SQLite
+file has one writer. Every route but `/healthz` needs `FEEDBACK_SERVICE_TOKEN` as bearer token, the agent's `FEEDBACK_API_KEY`.
+
+- *Deleting old records.* Records older than `FEEDBACK_RETENTION_DAYS` (180) go 30 seconds after the start and then once a day.
+  `POST /v1/purge` does it at once. It is done only when the response has `wal_truncated: true`; until then deleted text is still on the
+  disk. An export that runs at that moment prevents it. The service tries again after 1, 5 and 15 minutes, then every hour.
+- *Metrics,* with `METRICS_ENABLED`: `rag_feedback_purge_total{outcome="truncated|deferred|error"}`,
+  `rag_feedback_purge_last_success_timestamp_seconds`, `rag_feedback_purged_rows_total{kind="answers|ratings"}`
+  ([alerts](observability.md#purge-alerts)).
+
+**Export and import**
+
+```text
+python -m rosetta.feedback.exchange export --db P --out FILE|-
+python -m rosetta.feedback.exchange import --in FILE|- --db P [--merge] [--keep-existing]
+```
+
+On a development machine: `feedback:export DB= OUT=` and `feedback:import IN= DB= [MERGE=1] [KEEP_EXISTING=1]`.
+
+- *The file* has one JSON object in a line: a `header`, the `answer` lines, the `rating` lines, and a `trailer` with counts and the
+  SHA-256 of all before it. It is version 1, or 2 when it holds replay parts, which an older release refuses.
+- *Which records.* `--rated good|neutral|bad` or `--request-id ID` takes only those. Live and failed turns and replay parts are left out and
+  counted on stderr; `--with-live-and-failed` and `--with-replay` add them, never for the machine of the coding agents.
+- *Care.* The file holds questions and answers, and no purge reaches it: delete it yourself. It gets mode 0600, and is refused in a git
+  work tree and on a terminal. An export may run beside the service.
+- *Import.* Stop the service first. The whole file is checked before anything is written. The target must be empty, unless `--merge`. A
+  stored answer is never rewritten: a different one with the same id refuses the import, unless `--keep-existing`. Of two ratings the
+  newer one wins.
+- A refusal prints a fixed code on stderr and ends with exit code 2.
+
+**Report:** `python -m rosetta.feedback.report --in FILE|- [--out FILE|-] [--format md|json]`, or `feedback:report IN= [OUT=] [FORMAT=]`. It
+counts an export file and prints no text: ratings by reason, state, effort and release, times, one group for each settings digest, and
+the `request_id`s of bad ratings. Small groups are marked `low_n`. It is a view for people, not a pass or fail.
+
+<a id="replay"></a>
+**Asking rated questions again:** `python -m rosetta.feedback.replay --in FILE|- [--limit N] [--answers]`
+([steps](install_and_ops.md#replay-rated-answers)). It asks each question of an export twice, with today's settings and the site's model
+key. Nothing is recorded and no live source is read.
+
+- *Same excerpts:* with the passages of then, by id. A passage that is gone or changed ends this way with a note.
+- *Own search:* as an ordinary question; the only way for a record without a replay part.
+- The report compares sources, length, stop reason and seconds, and says whether the document that the comment names was cited. No model
+  judges. `--answers` also prints question, comment and both answers.
+- Exit codes: 0 every way was asked, 1 a call failed, 2 refused.
 
 ## 2. Error contract
 
