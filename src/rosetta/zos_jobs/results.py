@@ -42,7 +42,7 @@ class Output(Protocol):
     def each(self, part: Part, on_line: Callable[[str], bool]) -> End: ...
 
     def log(self) -> JobLog | None:
-        """The job's log; None where it cannot be asked for."""
+        """What the job's log says, and the list of jobs before it; None where they cannot be asked for."""
 
     def ended_with_0(self) -> bool:
         """A proof that the disassembler ended with return code 0."""
@@ -122,6 +122,8 @@ class SpoolOutput:
             with contextlib.suppress(PartGone):  # then without the file that is gone
                 whole(lambda on_line: self.each("LOG", on_line), lines.append)
                 self._log = read_log(lines, self._job_name)
+                if self._job.told is not None:
+                    self._log = self._job.told.completed_by(self._log)
         return self._log
 
     def ended_with_0(self) -> bool:
@@ -176,7 +178,7 @@ def _outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
     missing = tuple(part for part in MADE[kind] if not output.has(part))
     report = replace(report, state=State.READ, reason=None, kind=kind, missing=missing, log_read=log is not None,
                      steps=log.steps if log else ())
-    if log and any(step.abend in CANCELLED for step in log.steps):
+    if log and (log.cancelled or any(step.abend in CANCELLED for step in log.steps)):
         return _with_text(output, "LOG", report, Reason.CANCELLED)
     if log and log.jcl_error and not any(step.abend for step in log.steps):
         return _with_text(output, "LOG", report, Reason.JCL_ERROR)

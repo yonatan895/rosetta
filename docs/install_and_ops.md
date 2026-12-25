@@ -828,11 +828,6 @@ text files. The converters below work inside the gap on local files, without a n
   2 where the exact section matters: the text at the top of a page is filed under the first heading on that page. A heading
   named Contents, Figures, Tables, Summary of changes, Index, Notices, Copyright, Trademarks or Bibliography loses its section
   in a PDF, and a Markdown file that has one is refused.
-- <a id="approved-scripts"></a>**Approved scripts:** one Markdown document for each script, in `site/scripts-jcl/<date>/`,
-  `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` or `site/scripts-c/<date>/`. The title says what the script does, in
-  the words that a request would use; one `##` heading in other words and the script in a fenced block follow. Stay within
-  12,000 characters (145 lines of 80 columns), write comment lines instead of blank lines, and leave no blanks at the end of a
-  line: any other script is found by a question but not copied ([script places](deploy.md#script-places)).
 - **Licensing.** Library contents (MACLIB, MODGEN, SAMPLIB, PROCLIB) are licensed with the site's z/OS, and internal documents
   belong to the site. Convert, store and ingest them inside the gap only. Neither they nor the PDFs made from them go into git,
   an issue, a release or a kit.
@@ -852,6 +847,26 @@ vendor-c
   the file too, because a listed folder that is missing or empty is refused ([rules](ingest.md#access-labels)).
 - To change a label, edit the file and run an ordinary ingest. It embeds nothing, but needs room for one more generation. When
   its log says `"result": "outdated"`, run it once more. To remove all labels, empty the file; do not delete it.
+
+<a id="approved-scripts"></a>
+**Approved scripts** (proposed). A tool makes one document for each script from its member, and says `ready` only when the
+product reads the script back whole ([what it is used for](deploy.md#script-places)). It never changes code. It leaves out
+blanks at line ends and sequence numbers, and writes a comment line where the index would lose an empty one.
+
+1. Put the approved members into one folder, as text ([how](#member-libraries-and-markdown-guides-to-pdf)).
+2. Run the tool. It writes into this folder only. Where the checkout's Python packages are:
+   `python3 -m rosetta.tools.approved_scripts "$MEMBERS"`. In the agent pod:
+
+   ```bash
+   tar -C "$MEMBERS" -cf - . | oc -n "$NAMESPACE" exec -i deploy/rag-agent -- \
+     python3 -m rosetta.tools.approved_scripts - | tar -C "$MEMBERS" -xf -
+   ```
+
+3. Give each script a title (the words of a request for it) and a purpose (the same in other words) in `approved-scripts.txt`
+   in the folder.
+4. Run the tool again and do what its lines say, until every member is `ready`.
+5. Copy `ready/site` into the corpus root and run an ordinary [ingest](#place-ingest-and-verify). Keep the folder for later
+   changes.
 
 ##### Member libraries and Markdown guides to PDF
 

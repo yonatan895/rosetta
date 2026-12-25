@@ -51,8 +51,7 @@ from rosetta.agent.investigation_texts import (
 from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.read_parts import source_place
-from rosetta.agent.source_result import Read as Asked
-from rosetta.agent.source_result import SourceResult
+from rosetta.agent.source_result import SourceRead, SourceResult
 from rosetta.zos_names import split_system
 
 OTHER: Final = "Z"
@@ -71,7 +70,7 @@ type Side = Literal["for", "against"]
 SIDES: Final[tuple[Side, ...]] = ("for", "against")
 # A read that may be made, else the refusal's fixed word (`answer_tools.validated_read` with the
 # request's catalogue).
-type Validate = Callable[[Action], Asked | str]
+type Validate = Callable[[Action], SourceRead | str]
 
 
 class LineOf(Protocol):
@@ -139,7 +138,7 @@ class Test(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class Planned:
-    asked: Asked
+    asked: SourceRead
     tests: Mapping[str, Test] = field(default_factory=dict)
 
 
@@ -147,7 +146,7 @@ class Planned:
 class Read:
     planned: Planned
     observation: SourceResult
-    name: str  # as the log and the report show it (`Asked.shown`, `name_after`); "" for none
+    name: str  # as the log and the report show it (`SourceRead.shown`, `name_after`); "" for none
     step: int
     number: int  # among the reads and the searches of this round
     named_in: tuple[int, Place] | None = None  # (read, where) of this round
@@ -327,7 +326,7 @@ class Investigation:
     # --- one reply of a step ---
 
     def take(self, content: str, line_of: LineOf, validate: Validate, *,
-             again: Callable[[Asked], bool] = lambda read: False) -> Taken:
+             again: Callable[[SourceRead], bool] = lambda read: False) -> Taken:
         """Take one reply in. A bad cause, note or read costs itself alone. `again` says which read
         may be asked for although it was made (one with the members it uses)."""
         self.step += 1
@@ -381,7 +380,7 @@ class Investigation:
         self.notes.append(note)
         return note
 
-    def _reads(self, given: list[Any], validate: Validate, again: Callable[[Asked], bool],
+    def _reads(self, given: list[Any], validate: Validate, again: Callable[[SourceRead], bool],
                faults: list[str]) -> tuple[Planned, ...]:
         if len(given) > MAX_READS_PER_STEP:
             faults.append(FAULT_READS_MANY.format(most=MAX_READS_PER_STEP))

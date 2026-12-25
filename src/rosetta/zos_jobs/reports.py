@@ -51,6 +51,7 @@ class Reason(StrEnum):
     NOT_ENDED = "not_ended"
     NO_RECORD = "no_record"
     NOT_DELETED = "not_deleted"
+    DELETION_ASKED = "deletion_asked"  # the system took the order, and the output was still there at the end of the call
     IN_USE = "in_use"  # somebody reads or deletes the job just now
     NO_CATALOG = "no_catalog"
     NOT_FOUND = "not_found"  # what was just stored
@@ -99,7 +100,7 @@ class JobReport:
     kind: Kind | None = None
     missing: tuple[Part, ...] = ()  # what this kind of job makes and this user is not shown
     log_read: bool = False
-    steps: tuple[Step, ...] = ()  # from the job's log, where it can be read
+    steps: tuple[Step, ...] = ()  # from the job's log, where it can be read, and from the list of jobs
     terminal: tuple[str, ...] = ()  # the assembler's short output, as it stands
     text: tuple[str, ...] = ()  # a disassembly's source, or a listing or job log that has to tell the outcome: its first part
     more: bool = False  # `part` has more of `text`

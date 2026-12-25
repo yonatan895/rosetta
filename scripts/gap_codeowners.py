@@ -31,6 +31,7 @@ VERIFIER_LIST = (
     'scripts/dependency_lock.py', 'scripts/agent_doctor.py',
     'scripts/review_tooling.py', 'scripts/ci_evidence.py', 'Taskfile.yml', 'scripts/tools/run-task.sh',
     'scripts/tools/task-pin.txt', 'scripts/check_hazard_sensitivity.py', 'tests/hazards/critical.json',
+    'scripts/suite_ceiling.py', 'tests/suite-ceiling.json',
     TASKFILES,
     '.github/workflows/agent-context.yml', '.github/workflows/agent-probes.yml', '.github/workflows/ci.yml',
     '.github/workflows/e2e.yml', '.github/workflows/ha.yml', '.github/workflows/load.yml',
