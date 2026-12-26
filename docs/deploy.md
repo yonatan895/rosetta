@@ -745,6 +745,9 @@ and the run proves the copy on every pod. It needs two or more plain HTTP addres
 every pod and at least as many shards as pods, and each pod must reach the others at these addresses: the run asks each
 one first, which changes nothing.
 
+Take this and not more `INGEST_COPY_STREAMS`: the pods pass on whole shards with their finished search index, so nothing
+is built again, and the run and every pod have less to do. More streams are for pods that cannot copy among themselves.
+
 Otherwise, and when it retires documents, the run copies as usual, and a `server_copy` line gives the reason. With the
 reason `fetch` the line before it names the pod, the source and the answer: `500` the pod does not reach the source,
 `400` the source refused the key, `403` this Qdrant may not fetch from addresses, an error name: no answer in time.
