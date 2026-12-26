@@ -2193,7 +2193,7 @@ of the goals has `goal` beside `job`, and the docs Pipe then names the service f
 worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/test_goals.py).
 
 **New also without that block,** in the loop for single programs: `yes, go ahead`, `sure`, `כן` and the like under a proposal get the line to write; `stop program CODE` is taken with any words behind it, but not
-with a second code; a question proposes, agrees to, stops and deletes no program, so `delete program CODE?` gets the line to write too; the name of a test may have letters of every alphabet; and a record of `OUT` with
+with a second code; a question orders nothing, by the rule for tasks below, so `delete program CODE?` and `stop program?` get the line to write too; tests under an order that takes none are named; the name of a test may have letters of every alphabet; and a record of `OUT` with
 more than 133 characters fails its test, where its end was cut off before and nobody was told.
 
 | A user writes | What happens |
@@ -2207,8 +2207,10 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A yes in words, a message with a code that the chat has shown, and one short line under a page that waits are answered with the lines to write, and
   never by the model that answers from the manuals. Where several tasks wait, each stands there under its name, and so does the single program that came last.
 - **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it
-  works or waits for its turn. With a code a stop is taken with any words behind it. A question mark in an order to agree, stop or delete makes it a question: nothing is done, and the answer is the line to write.
-  A goal and an answer may hold questions.
+  works or waits for its turn. With a code a stop is taken with any words behind it.
+- **A question orders nothing:** a question mark of any script in its user's own words, wherever it stands, keeps a message from agreeing, stopping, deleting and going on, for tasks and for single programs. An order in it gets the line to write.
+  Own words are all but code, text in double quotation marks or behind `>`, and tests under `tests:`. A goal, a request and an answer may ask. Where an order takes no tests, the answer says that they were not taken and how to send them.
+  Orders for [jobs](#zos-jobs) do not follow this rule: `could you …?` is one there.
 - **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
   field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
 - **Tests of the user in an answer** stand in the form of the page under a line `tests:`. The proposal comes back with them under a new code, without a model; the old code agrees to nothing, and nothing runs before the new yes.
