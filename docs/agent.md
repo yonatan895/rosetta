@@ -2188,23 +2188,30 @@ of the goals has `goal` beside `job`, and the docs Pipe then names the service f
 <a id="goals"></a>
 ### A goal that ends in tested programs
 
-**Status:** built, off, proposed ([ADR-0029](adr/0029-goals.md)); no real model and no real z/OS system has run it. On only where the systems file has a `goals` block ([set-up](deploy.md#goals)); elsewhere every
-byte is as before. **Decision owners:** `agent/goal_orders.py` (what is an order, and the agent's texts), `src/rosetta/goals/` (the work, its texts and its limits). **Evidence:** [from the chat to the
+**Status:** built, off, proposed ([ADR-0029](adr/0029-goals.md)); no real model and no real z/OS system has run it. On only where the systems file has a `goals` block ([set-up](deploy.md#goals)).
+**Decision owners:** `agent/goal_orders.py` (what is an order, and the agent's texts), `src/rosetta/goals/` (the work, its texts and its limits). **Evidence:** [from the chat to the
 worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/test_goals.py).
+
+**New also without that block,** in the loop for single programs: `yes, go ahead`, `sure`, `כן` and the like under a proposal get the line to write; `stop program CODE` is taken with any words behind it; the name of a test may have
+letters of every alphabet; and a record of `OUT` with more than 133 characters fails its test, where its end was cut off before and nobody was told.
 
 | A user writes | What happens |
 |---|---|
 | `new task on SYST` and under it what they want to have in the end | Rosetta reads manuals and systems, asks what only the user can know, and proposes the programs, their tests and what they may change |
-| `answer task CODE: …` | the answer to a question, a wish to change something, `2: no` for the second point of a proposal, or `go on` |
+| `answer task CODE: …` | the answer to a question, a question, a wish to change something, `2: no` for the second point of a proposal, or `go on`. After all passed a wish needs a new proposal and a new yes |
 | `agree CODE`, or `agree CODE without TEST, TEST` where tests are wrong | the programs are written, run and corrected until every agreed test passes in one last check, or a limit ends the work |
 | `result of task CODE`, `tasks on SYST` | how far a task is, or its result, with what was not tested first |
 | `stop task CODE`, `delete task CODE` | no further run starts; the page names what is not deleted yet, and `answer task CODE: go on` takes the task up again. All that is kept of a task goes |
 
 - **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A yes in words, a message with a code that the chat has shown, and one short line under a page that waits are answered with the lines to write, and
-  never by the model that answers from the manuals. A stop is taken with any words behind its code.
-- **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, with the
-  lines that the expected outputs rest on: the model copies a piece, and code finds the whole line or says that there is none. Each
+  never by the model that answers from the manuals. Where several tasks or programs wait, each stands there under its name.
+- **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it works or
+  waits for its turn. With a code a stop is taken whatever stands behind it.
+- **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
   field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
+- **What a test or a point rests on:** the model copies a piece of text. Code looks for its whole words in what the user wrote, then in what was read, the newest first, and shows the line under its system, or under
+  book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test, point and assumption without a source is named. Nobody checks
+  that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order. 24 hours after it the task waits for the user. Data sets and jobs of test
   runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
@@ -2216,7 +2223,9 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
 - **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
   sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
 - **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `go on` the
-  same step is made again and the same run is looked at. A system or a model server that gives no answer is asked again, and the page says since when.
+  same step is made again and the same run is looked at. A system or a model server that gives no answer is asked again, and the page says since when; after an hour a silent system lets its tasks wait too.
+- **A model that gets nowhere** ends its turn, and the page says why: three replies in a row that bring nothing, the very same call again and again, or a third proposal without a word of the user. What it asks for again is
+  answered from what is there, without another run. It hands in with a reply without a call, once every file is written and one has changed since the last check.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
 - **What a page of the end says:** what was not tested, what was asked for after the yes, which tests the yes left out and whether they had failed, the files, and until when they are kept. If later work does not
   pass, the files that had passed stand there too.

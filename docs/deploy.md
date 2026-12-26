@@ -2782,6 +2782,7 @@ proposes programs and tests, and after the user's yes writes, runs and corrects 
 
 - **What it reads** is what the chat's [live tools](#live-tools) may read; without them it has the manuals alone. Where the namespace refuses all traffic by default, `rag-goals` needs the ways out that `rag-agent` has.
 - **What is kept:** goals, programs, passages of manuals and what was read of the site lie on the claim, for whoever may open the pod, until 30 days after the last order or until the owner deletes the task.
+- **Never put a copy of that claim or of its `goals.db` back:** goals that were stopped or deleted since would work on, and runs would be made again. After a loss begin with an empty claim; the worker then deletes what is left of its runs on z/OS.
 - **Log lines** have `"request_id":"goals"`, and those of its reads the audit tag, as the agent's: codes, counts and states, no goal, program or text of a manual.
 - **To turn it off,** let somebody who may have programs written on each system stop its tasks: `tasks on SYST`, then `stop task CODE`. Leave the pod until its log has `"action":"tidy"` with `"left":0`, because only this
   worker deletes what the runs left on z/OS. Then set `enabled: false` and deploy. The claim and its tasks stay; delete it by hand if it is not wanted any more.
