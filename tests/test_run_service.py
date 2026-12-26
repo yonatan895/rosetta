@@ -39,13 +39,12 @@ from tests.test_coding_loop_chat import block
 from tests.test_zos_jobs import connector
 
 ADDS = (("ADD", "hlasm", "SUM"), ("REPORT", "rexx", "STARTS ADD"))
-ENDS = {"hlasm": ["         END"]}  # without it the connector would refuse the program
 
 
 def order(*files, input=("1", "2", "3"), **more):
     """What a worker sends for one run. The last file is started."""
     run = new_run()
-    files = [{"name": name, "language": spoken, "text": "\n".join([*WRITTEN[spoken](what), *ENDS.get(spoken, ())])} for name, spoken, what in files]
+    files = [{"name": name, "language": spoken, "text": "\n".join(WRITTEN[spoken](what) if isinstance(what, str) else what)} for name, spoken, what in files]
     return {"system": "SYSA", "id": run.id, "mark": run.mark, "files": files, "start": files[-1]["name"], "argument": "", "input": list(input)} | more
 
 
@@ -402,9 +401,10 @@ def test_a_job_from_before_the_settings_changed_is_not_read_by_the_new_ones(ftp)
 @pytest.mark.parametrize("program, state, tells", [
     ("IS CANCELLED", "not_known", {"unknown": {"data_sets": "no_end", "spool": "records"}}), ("FILLS", "done", {"ran": "ended", "whole": False}),
     ("OVERWRITES ALL", "not_known", {"unknown": {"data_sets": "records"}}), ("ABEND", "done", {"ran": "abnormal", "code": {"spool": "S322"}}),
+    ("LACKS", "done", {"ran": "not_started", "said": ("The user of these jobs has no access to z/OS UNIX, and Java needs it",)}),
 ])
 def test_what_is_not_known_is_told_as_that(ftp, program, state, tells):
-    asked, service = order(("REPORT", "rexx", program)), ftp.service()
+    asked, service = order(("REPORT", "java" if program == "LACKS" else "rexx", program)), ftp.service()
     service.start(asked, now())
     seen = service.look(asked, now())
     if program == "OVERWRITES ALL" and ftp.way == "spool":
@@ -496,15 +496,30 @@ def test_a_refused_logon_ends_every_call_until_a_person_acts(ftp):
     assert ftp.zos.logons == 1
 
 
-def test_an_output_that_the_system_lists_and_does_not_show_is_a_finding_of_its_own(ftp):
-    asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
+@pytest.mark.parametrize("hides", ["file", "row"])
+def test_an_output_that_the_system_does_not_show_is_a_finding_of_its_own(ftp, monkeypatch, hides):
+    asked, service, listed = order(("REPORT", "rexx", "SUM")), ftp.service(), SpooledJob.listed
     number = service.start(asked, now())["job"]["number"]
-    ftp.zos.replies[f"RETR {number}.2"] = "550 not authorized"
+    if hides == "file":
+        ftp.zos.replies[f"RETR {number}.2"] = "550 not authorized"
+    else:  # then nothing shows whose job it is
+        monkeypatch.setattr(SpooledJob, "listed", lambda job, number: [row.replace("JESJCL", "JES?CL") for row in listed(job, number)])
     seen = service.look(asked, now())
     if ftp.way == "data_sets":  # there no finding needs it
-        assert seen["evidence"]["output"] == ("6",)
+        assert seen["evidence"]["output"] == ("6",) and service.delete(asked["id"], None, now())["gone"]
     else:
         assert (seen["state"], seen["evidence"]["unknown"]) == ("not_known", "no_output")
+        assert refused(service.delete, asked["id"], None) == (503, "not_read")
+
+
+@pytest.mark.parametrize("site", ["zosmf"], indirect=True)
+def test_a_character_that_cannot_stand_in_a_job_is_told_before_anything_is_sent(site):
+    asked = order(("DAILY", "jcl", ("//ONLY     EXEC PGM=PROGRAM,PARM='SUM'", "//* FÜR A")))
+    with pytest.raises(_Answer) as said:
+        site.service().start(asked, now())
+    assert (said.value.status, said.value.body["file"], site.names, site.zos.jobs) == (400, "DAILY", set(), [])
+    assert said.value.body["message"].startswith(
+        "DAILY was not run. It stands in the text of its job, and that goes to this system in ASCII only. Line 2: Ü (U+00DC). Leave")
 
 
 ONE = {"name": "SUMUP", "language": "rexx", "text": "/* REXX */\nSUM"}
@@ -566,7 +581,8 @@ def test_the_model_is_told_how_each_file_runs_and_how_they_start_each_other(tmp_
     told = service.about(now())
     for one in told["languages"]:
         spoken = language(one["name"])
-        assert one == {"name": spoken.name, "title": spoken.title, "about": spoken.about} and f"{spoken.title}:\n{spoken.beside}" in told["together"]
+        assert one == {"name": spoken.name, "title": spoken.title, "about": spoken.about, "wrote": spoken.wrote, "only_started": spoken.name in ("jcl", "java")}
+        assert f"{spoken.title}:\n{spoken.beside}" in told["together"]
         rest = spoken.how
         for part in spoken.alone:  # what holds only for a program without other files
             assert part in spoken.how and part.strip() not in spoken.about
