@@ -954,7 +954,8 @@ def test_what_could_not_be_cleaned_after_a_run_is_cleaned_a_minute_later(world, 
         assert not loop.work_once() and set(zos.data) == {OTHERS}
 
 
-def test_runs_that_cannot_be_cleaned_do_not_keep_the_others_from_it(tmp_path, zos, monkeypatch):
+@pytest.mark.parametrize("refused", [False, True], ids=["an error", "refused by z/OS"])
+def test_runs_that_cannot_be_cleaned_do_not_keep_the_others_from_it(tmp_path, zos, monkeypatch, refused):
     world, clear = World(tmp_path / "w", zos), loops.RunSession.clear
     with monkeypatch.context() as patch:
         patch.setattr(Loop, "_tidy", lambda *_: None)
@@ -966,7 +967,10 @@ def test_runs_that_cannot_be_cleaned_do_not_keep_the_others_from_it(tmp_path, zo
         if run.id in zos.ours[:3]:
             raise UpstreamError("words of a server")
         return clear(at, run)
-    monkeypatch.setattr(loops.RunSession, "clear", broken)
+    if refused:  # after that a session sends no other deletion
+        zos.replies |= {f"DELE '{PREFIX}.{run}.IN'": "550 DELE fails: User not authorized." for run in zos.ours[:3]}
+    else:
+        monkeypatch.setattr(loops.RunSession, "clear", broken)
     with world.loop(Scripted("SUM")) as loop:
         for _ in range(2):
             world.clock.ticks += 61

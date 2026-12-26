@@ -532,9 +532,12 @@ class JobService:
                     continue
                 stay = []
                 for kind in entry.in_order():
-                    # A call for a job leaves the number, and so the output on the spool, to `clean`. The number can be another user's job by
-                    # now. z/OS refuses that one, and then this session would not ask for the call's own job.
-                    if limit is not None and (deleted >= limit or kind == entry.number) or not session.delete(self._name(entry, kind)):
+                    # The number, and so the output on the spool, waits for the next `clean` in a call for a job: it can be another user's job
+                    # by now. z/OS refuses that one, and then this session would not ask for the call's own job. It waits too once z/OS
+                    # has refused a job in this session, which then asks for no other. Not for long: where no output may be deleted, the
+                    # numbers would pile up.
+                    waits = kind == entry.number and (limit is not None or session.jobs_refused and self._age(entry) <= 3 * KEEP_FOR)
+                    if waits or (limit is not None and deleted >= limit) or not session.delete(self._name(entry, kind)):
                         stay.append(kind)
                     else:
                         deleted += 1

@@ -88,10 +88,18 @@ job. Where each FTP logon is such a session, a count over many reads protects fr
 not say that it is, so the site's security team confirms it first. z/OSMF can serve many reads in one session, so there
 the limits are kept. A refused name is not sent again for 10 minutes in any case.
 
-In one FTP session z/OS refuses each kind of command once (proposed 2026-12-26). It says "not authorized" when it refuses
-an access, and other words when a name is not there. After "not authorized" the session sends no other command of that
-kind, and the caller gets the same reply. The job filters are one kind; `RETR`, `LIST`, `STOR` and `DELE` are one each
-for data sets and for jobs.
+An FTP session sends no other command of a kind that z/OS has refused in it (proposed 2026-12-26). z/OS says "not
+authorized" when it refuses an access, in its first reply or its last, and has other words for a name that is not there.
+The next command of that kind gets the same reply from the bridge. The job filters are one kind; `RETR`, `LIST`, `STOR`
+and `DELE` are one each for data sets and for jobs.
+
+*That reply says nothing of the next name.* So the coding loop cleans each run in a session of its own
+([ADR-0028](0028-coding-loop.md)), and the cleaning of jobs keeps the numbers of those that it did not ask for
+([ADR-0027](0027-jobs-on-a-test-system.md)).
+
+*Known and left,* where z/OS refuses only one: after one refused file of a job its other files read as missing; after one refused job filter a job that is asked for by its number can read as "not known"; where only the first
+look at an own job is refused, an order ends without its result, which the next question gets, and a run of the coding
+loop on the spool is "not known" when its time is over. The self-test of the jobs fails there too.
 
 *Not bounded by that:* a `dataset_list` (one command, many catalogs), a catalog that may not be searched ("no data sets
 found"), an open that fails after the check of the FTP server (abend 913, other words), the program that a job runs, and

@@ -56,6 +56,7 @@ class FakeFTP:
     # MVS (non-JES) LIST argument -> listing lines, or the exception the LIST raises.
     mvs_lists: dict[str, list[str] | Exception] | None = None
     no_file: str = "550 File not found"
+    getmultiline = None  # ftplib's; every reply here comes from the methods below
 
     def __init__(self) -> None:
         self.commands: list[str] = []

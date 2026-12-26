@@ -701,31 +701,32 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
 
 def _stop_after_a_refusal(ftp: Any) -> None:
     """A security product can count what it refuses in one session. So once z/OS has said that a
-    command is not authorized, no other of its kind is sent in this session: each gets the same
-    reply from here. The job filters are one kind; RETR, LIST, STOR and DELE are one each for data
-    sets and one each for jobs (ADR-0012)."""
-    send, refused, mode = ftp.sendcmd, dict[tuple[str, str], str](), "FILETYPE=SEQ"
+    command is not authorized, in its first reply or its last, no other of its kind is sent in this
+    session: each gets the same reply from here, which says nothing of the name that it asked for.
+    The job filters are one kind; RETR, LIST, STOR and DELE are one each for data sets and one each
+    for jobs (ADR-0012)."""
+    send, receive, refused = ftp.sendcmd, ftp.getmultiline, dict[tuple[str, str] | None, str]()
+    mode, kind = "FILETYPE=SEQ", None  # of the last command
 
     def sendcmd(cmd: str) -> str:
-        nonlocal mode
+        nonlocal mode, kind
         verb, _, operand = cmd.partition(" ")
         if operand.startswith("FILETYPE="):
             mode = operand
-        if verb not in ("RETR", "LIST", "STOR", "DELE") and not operand.startswith("JES"):
-            return str(send(cmd))
-        kind = (verb, mode)
+        kind = (verb, mode) if verb in ("RETR", "LIST", "STOR", "DELE") or operand.startswith("JES") else None
         if (reply := refused.get(kind)) is None:
-            try:
-                reply = str(send(cmd))
-            except ftplib.error_perm as exc:
-                reply = str(exc)
-            if _NOT_AUTHORIZED in reply.lower():
-                refused[kind] = reply
+            return str(send(cmd))
         if reply.startswith("5"):
             raise ftplib.error_perm(reply)
         return reply
 
-    ftp.sendcmd = sendcmd
+    def getmultiline() -> str:
+        reply = str(receive())
+        if kind and _NOT_AUTHORIZED in reply.lower():
+            refused[kind] = reply
+        return reply
+
+    ftp.sendcmd, ftp.getmultiline, ftp.refused = sendcmd, getmultiline, refused
 
 
 def _pin_text_format(ftp: Any) -> tuple[str, ...]:

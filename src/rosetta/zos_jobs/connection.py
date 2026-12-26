@@ -148,6 +148,10 @@ class JobConnection(Protocol):
     def delete_output(self, job: SpoolJob) -> bool:
         """Never for a job that has not ended. True: it is gone. `DeletionAsked`: that is not known yet."""
 
+    @property
+    def jobs_refused(self) -> bool:
+        """FTP: z/OS refused a command on a job here, so this session asks for no other job, and each reads as one that is not there."""
+
     def back_to_data_sets(self) -> None:
         """FTP: leave the mode in which every read of a data set would submit it."""
 
