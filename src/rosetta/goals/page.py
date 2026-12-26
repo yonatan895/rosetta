@@ -35,6 +35,7 @@ from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Row, newest, of, since
 from rosetta.goals.loop import calls_of, tokens_of
 from rosetta.goals.place import evidence_of
+from rosetta.zos_names import bare
 
 ABOUT_CHARS, WISH_CHARS = 60, 200
 DAY_S = 86_400.0
@@ -83,8 +84,8 @@ def seen(rows: Sequence[Row]) -> bool:
 
 
 def sources(rows: Sequence[Row]) -> list[str]:
-    """What a user must be allowed to read to see this task."""
-    return sorted({body["source"] for body in of(rows, "read")})
+    """What a user must be allowed to read to see this task, without the accounts, of which a reader may not know."""
+    return sorted({bare(body["source"]) for body in of(rows, "read")})
 
 
 def about(rows: Sequence[Row]) -> str:
@@ -383,8 +384,8 @@ def _reads(rows: Sequence[Row]) -> list[str]:
     """What was read, source by source: the books of the manuals in one line, or the names in a live source, a line for each library, and what
     could not be read there."""
     lines: list[str] = []
-    for source in dict.fromkeys(body["source"] for body in of(rows, "read")):
-        reads, name = [body for body in of(rows, "read") if body["source"] == source], texts.source_name(source)
+    for source in dict.fromkeys(bare(body["source"]) for body in of(rows, "read")):
+        reads, name = [body for body in of(rows, "read") if bare(body["source"]) == source], texts.source_name(source)
         got, missed = [one for one in reads if one["got"]], [one for one in reads if not one["got"]]
         parts = [(texts.BOOKS.format(n=len(got)), ["; ".join(dict.fromkeys(book for one in got for book in one["came"]))])] if source == "manuals" else [
             (texts.READ.format(source=name, first=_minute(reads[0]["at"]), last=_minute(reads[-1]["at"])),

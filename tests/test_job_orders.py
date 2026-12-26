@@ -169,7 +169,7 @@ class Site:
     real, with the jobs block `block`. `programs`: a model writes programs for both. `second`: the system of the second connector."""
 
     def __init__(self, monkeypatch, tmp_path, runs=("SYSA", "SYSB"), system=None, block=BLOCK, programs=False, second="SYSB"):
-        self.system, self.sent = system or Zos(), []
+        self.system, self.sent, self.others = system or Zos(), [], None  # `others`: a connector of its own at the second address
         spoken = block.get("programs", {"languages": ["rexx"]})["languages"]
         self.bridge, _ = connector(self.system, tmp_path, block)
         self.config = {"default": "SYSA", "connectors": [
@@ -189,7 +189,8 @@ class Site:
     def answer(self, request):
         if request.url.path == "/jobs":
             self.sent.append((request.url.host, json.loads(request.content)))
-        reply = self.bridge.post(request.url.path, content=request.content, headers={"Authorization": request.headers["authorization"]})
+        bridge = self.others if self.others and request.url.host == "sysb" else self.bridge
+        reply = bridge.post(request.url.path, content=request.content, headers={"Authorization": request.headers["authorization"]})
         return httpx2.Response(reply.status_code, content=reply.content)
 
 

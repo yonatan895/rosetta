@@ -273,6 +273,12 @@ class Investigation:
     def __post_init__(self) -> None:
         self.question = one_line(self.question, QUESTION_CHARS)
 
+    def leave_out(self, doubted: Callable[[str], bool]) -> None:
+        """Forget what the rounds before read on the systems that are `doubted`, with what they noted and found there."""
+        self.read_before = tuple(one for one in self.read_before if not doubted(split_system(one.name)[0]))
+        self.noted_before = tuple(one for one in self.noted_before if not doubted(split_system(one.name)[0]))
+        self.unread = {name: one for name, one in self.unread.items() if not doubted(split_system(name)[0])}
+
     def tally(self, letter: str) -> tuple[int, int]:
         """This round's lines for and against a cause."""
         mine = [note.side for note in self.notes if note.letter == letter]

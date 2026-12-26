@@ -25,6 +25,14 @@ from rosetta.agent.answer import build_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, client_history
 from rosetta.agent.earlier_reads import EarlierRead, earlier_reads, zos_targets
 from rosetta.agent.investigate import run_investigation, start_of
+from rosetta.agent.investigation import (
+    Investigation,
+    Place,
+    Pointer,
+    ReadBefore,
+    Unread,
+)
+from rosetta.agent.investigation_log import LOG_CLOSE, open_log
 from rosetta.agent.live_state import ZoweMCPError
 from rosetta.agent.replay_part import chat_origin
 from rosetta.agent.tools import tools_for
@@ -472,13 +480,14 @@ def test_two_teams_on_one_system_each_read_with_their_own_account(tools, sides, 
     # A system without its account leads to no connector at all.
     with pytest.raises(ZoweMCPError, match="no z/OS connector speaks for this system"):
         client.call_tool("dataset_read", {"dataset": "A.B"}, system="SYST")
-    # Research is told of what the chat read before, but not to who has two accounts: the chat does not say which one read it.
+    # Research is told of what the chat read before only while one entry has the system: with two the chat does not say with which account it was read.
     monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
-    for groups, told in (["billers"], True), ([*_BOTH], False):
+    for entries in _TEAMS["connectors"][1:], _TEAMS["connectors"]:
+        monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps({**_TEAMS, "connectors": entries}))
         tools.plan('{"done": true}')
-        _, prompts = _post_as(tools, groups, _chat_payload(
-            "What else runs on SYST as pay?", history=[first, {"role": "assistant", "content": text}], tool_research=True))
-        assert ("- z/OS dataset_read SYST:PAY.JCL(NIGHT1), outcome: complete" in prompts[0][1][1]) is told
+        _, prompts = _post_as(tools, ["billers"], _chat_payload(
+            "What else runs on SYST?", history=[first, {"role": "assistant", "content": text}], tool_research=True))
+        assert ("- z/OS dataset_read SYST:PAY.JCL(NIGHT1), outcome: complete" in prompts[0][1][1]) is (len(entries) == 1)
     tools.plan(json.dumps({"tool": "dataset_read", "args": {"dataset": "PAY.JCL(NIGHT1)"}}), '{"done": true}')
     before = sides["pay"].logons
     _post_as(tools, [*_BOTH], _chat_payload("What does PAY.JCL start on SYST as pay?", tool_research=True))
@@ -587,6 +596,30 @@ async def test_a_round_goes_on_with_the_other_system_when_one_refuses_the_logon(
         search=None, deps=AnswerCoreDeps(settings=_settings(zos_systems=json.dumps(_SYSTEMS), investigation_reads=5), llm=Model(), retrieve=None),
         systems=_turn(question))
     assert sent == ["SYSA:PAY.JCL(A)", "SYST:PAY.JCL(A)"] and ledger.stop_reason != "source_unavailable"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("config", "times"), [(_SYSTEMS, 1), (_TEAMS, 0)], ids=["one entry", "two entries"])
+async def test_a_next_round_is_told_what_the_last_one_read_only_while_one_entry_has_the_system(config, times):
+    """The log names a read `SYST:NAME`. With two entries it does not say with which account it was read."""
+    prompts, shown = [], []
+    state = Investigation("Why did the night job fail on SYST?", read_before=(ReadBefore("dataset_read", "SYST:PAY.JCL(A)", "complete"),),
+                          noted_before=(Pointer("for", "Z", "SYST:PAY.JCL(B)", Place(2), "ends with 8"),),
+                          unread={"SYST:PAY.PROC(C)": Unread("SYST:PAY.PROC(C)", "SYST:PAY.JCL(A)", Place(3))})
+
+    class Model:
+        async def chat(self, messages, **_):
+            prompts.append(messages[-1].content)
+            return ChatResult(content='{"causes": [], "notes": [], "next": "report"}', finish_reason="stop")
+
+    messages = [ChatMessage(role=role, content=text) for role, text in (
+        ("user", f"investigate {state.question}"), ("assistant", open_log(state, "") + LOG_CLOSE), ("user", "more"))]
+    config = zos_systems.load(json.dumps(config))
+    await run_investigation(
+        start_of(client_history(messages), messages), emit=shown.append, searched=(state.question,), hits=[], step0=None, catalogue=("dataset_read",),
+        read=None, search=None, deps=AnswerCoreDeps(settings=_settings(investigation_reads=5), llm=Model(), retrieve=None),
+        systems=_turn(state.question, groups=("testers", "billers"), config=config))
+    assert [min(text.count(name), 1) for text in (prompts[0], "".join(shown)) for name in ("PAY.JCL(A)", "PAY.JCL(B)", "PAY.PROC(C)")] == [times] * 6
 
 
 # --- the ordinary answer ---------------------------------------------------------------------
