@@ -322,10 +322,11 @@ def test_fetch_truncates_with_suffix() -> None:
     assert out.truncated is True and out.texts == ("x" * 1000 + "\n[... truncated: live byte cap ...]",)
 
 
-def test_fetch_errors_degrade_with_codes() -> None:
+def test_fetch_errors_degrade_with_codes(caplog) -> None:
     for error, code in ((ZoweMCPError("tool_error", "not_found: gone"), "tool_error"), (RuntimeError("socket died"), "upstream_error")):
         out = _fetch(FakeZoweMCP(error=error), _SPOOL)
         assert (out.degraded, out.texts) == (code, ())
+    assert caplog.text.count("live_fetch_error") == 2 and not re.search("gone|died", caplog.text)
 
 
 def test_fetch_emits_bounded_live_span(monkeypatch) -> None:
