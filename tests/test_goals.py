@@ -565,7 +565,7 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
     def proposes(output: str) -> Rig:
         tests = [*PROPOSAL["tests"], {"name": name, "input": "C 1\n", "output": f"REPORT KEYS\n{output}"},
                  {"name": "by PREP", "start": "PREP", "output": "REPORT KEYS"},
-                 *({"name": f"more {n}", "input": f"E{n} 1\n", "output": f"REPORT KEYS\nE{n} 1"} for n in range(6))]
+                 *({"name": "more", "input": f"E{n} 1\n", "output": f"REPORT KEYS\nE{n} 1"} for n in range(6))]
         rig = Rig(tmp_path / output[-1], Script(
             line(call("propose", {**PROPOSAL, "tests": []}), call("propose", {**PROPOSAL, "files": files_}),
                  call("propose", {**PROPOSAL, "files": files_, "tests": tests})), line(text="Proposed."),
