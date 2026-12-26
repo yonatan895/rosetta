@@ -356,6 +356,16 @@ def test_parallel_acquisition_overlaps_and_verifies_each_download_before_reuse(l
     assert locks.prepare(root, 'dev', wheels, workers=2) == result
 
 
+def test_a_wheel_whose_lock_names_another_host_is_not_fetched(locked, monkeypatch):
+    root, _, wheels = locked
+    (wheels / 'example-1.0-py3-none-any.whl').unlink()
+    lock = root / locks.MANIFEST
+    lock.write_text(lock.read_text().replace('//files.pythonhosted.org/', '//files-pythonhosted.org/'))
+    monkeypatch.setattr(locks.urllib.request, 'urlopen', lambda *a, **kw: pytest.fail('asked the other host'))
+    with pytest.raises(locks.LockError, match='unapproved connected acquisition origin'):
+        locks.prepare(root, 'dev', wheels)
+
+
 @pytest.mark.parametrize('failure', ['checksum', 'transport'])
 def test_parallel_failure_drains_workers_preserves_cache_and_next_prepare_recovers(locked, monkeypatch, failure):
 
@@ -902,6 +912,14 @@ def test_actual_image_layers_and_receipt_reconcile(locked, compressed):
     write_image(archive, [files, {extra_dir + '/METADATA': b'Name: injected\nVersion: 1.0\n'},
                           {extra_dir.rsplit('/', 1)[0] + '/.wh.injected-1.0.dist-info': b''}])
     assert inventory(root, archive)['packages'] == {'example': '1.0', 'pip': '24.2'}
+    # One that stays is no part of the lock, also where the image's own receipt lists it.
+    receipt = next(p for p in files if p.endswith('installed-inventory.json'))
+    owned = json.loads(files[receipt])
+    owned['packages']['injected'] = '1.0'
+    write_image(archive, [files, {extra_dir + '/METADATA': b'Name: injected\nVersion: 1.0\n',
+                                  receipt: json.dumps(owned).encode()}])
+    with pytest.raises(locks.LockError, match='actual installed'):
+        inventory(root, archive)
 
 
 def test_image_layer_tamper_is_detected_even_when_metadata_stays_valid(locked):
