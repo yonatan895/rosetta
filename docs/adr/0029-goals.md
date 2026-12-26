@@ -25,7 +25,8 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 
 1. **One log is the only state.** An order, a call, a file, a run and its evidence are rows that are only added. What the model is sent is computed from them, so
    a worker that was killed goes on by reading them, and an order that comes twice does nothing twice. A piece of work has a name of its own and one run. After a
-   lost answer the same run is asked for again under the same id; a new id is given once, when z/OS shows that a run had begun and no end of it can be found.
+   lost answer the same run is asked for again under the same id. A new id is given once, and the program can run twice: when z/OS shows that a run had begun and no end of it can be
+   found, and when the connector gets other settings or another release during a run, because it cannot read the end of a job that it would now write differently.
 2. **Nothing runs before the yes,** and the yes names the checksum of all that was shown: what the user must decide, with an answer proposed for each point, what the model
    assumed, what is built, the files, every test, what the programs may change, the limits. Each field is short, because a person must read all of it. Another proposal needs another yes, also when an earlier one comes back, and so does a wish once all has passed. The same yes sent again changes nothing. A bare "yes" is none. Where two tests get the same and expect different results, no yes is taken.
 3. **The model does not judge itself.** Its own tests are shown to it. A second call writes others, at least one of them held back from the first; or the user
