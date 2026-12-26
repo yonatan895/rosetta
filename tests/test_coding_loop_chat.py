@@ -587,9 +587,14 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
         told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
         assert told["ok"] is good and told["text"].endswith(seen)
     agree = program_orders._OFFERED.search(chat.says(form))[1]
-    with monkeypatch.context() as anew:  # described in other words, so what waits for a yes waits for the self-test again
-        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
-        assert chat.says(agree) == closed
+    # After any change in its description it is closed again, also for what waits for a yes.
+    for field, value in SITE4.items():
+        other = value | {"pgm": "SITE5"} if isinstance(value, dict) else value * 2 if isinstance(value, list) else value + ("X\n" if "\n" in value else "X")
+        with monkeypatch.context() as anew:
+            anew.setitem(KNOWN, "site4", KNOWN["site4"])
+            changed = {"site4": SITE4 | {field: other.replace("X", "//* X") if field == "steps" else other}}
+            connector(chat.site.system, tmp_path, block(tmp_path, "other.sqlite3", languages=["site4"], described=changed, own=["site4"]))
+            assert chat.says(agree) == texts.NOT_TRIED.format(title=KNOWN["site4"].title, system="SYSA"), field
     # When there is no time for all, one that waits for it does not come behind one that is open.
     runs = SimpleNamespace(system=SimpleNamespace(name="SYSA"), languages={
         "site4": KNOWN["site4"], "site5": replace(KNOWN["site4"], name="site5", title="Site/5")})
@@ -600,6 +605,10 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
     done = chat.until("passes the 2 agreed tests")
     assert "Version 2 passes" in done and "\n```site4\n" in done
     assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    chat.says(form)  # the same again, beside the task that has ended
+    with monkeypatch.context() as anew:
+        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
+        assert chat.says(agree) == closed
     # When the file no longer has it, what was written can still be read.
     del KNOWN["site4"]
     assert "\n```site4\n" in chat.says("result of my program") and texts.PROGRAM.format(n=2) in chat.says("result of my program")

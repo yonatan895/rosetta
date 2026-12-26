@@ -1,6 +1,7 @@
 """COBOL as a language of the coding loop (ADR-0028): what its record says beyond the contract that tests/test_coding_loop.py puts to every
 language. The messages of the compiler, the binder and Language Environment are written here in the form that IBM's books show."""
 
+import itertools
 import json
 import time
 import types
@@ -102,11 +103,15 @@ def test_what_the_binder_said_is_told_under_the_call_of_the_name():
     (lambda text: f"//COB EXEC IGYWCLG\n//COBOL.SYSIN DD *\n{text}\n/*", "Line 1: this is JCL. Give the source alone."),
     (lambda text: f"{text}\n/*\n//", "Line 14: this is JCL. Give the source alone."),
     (lambda text: text.replace("AMOUNT", f"AMOUNT{'':45}"), "Line 10: the compiler does not read what stands behind column 72."),
-    (lambda text: f"000100 process apost,nof\n{text}", "Line 1: FLAG can hide messages of the compiler."),
-], ids=["good", "inside its job", "a job behind it", "too long a line", "options over ours"])
+], ids=["good", "inside its job", "a job behind it", "too long a line"])
 def test_what_would_go_wrong_without_a_word_of_the_compiler_is_refused_before_a_job(change, words):
     fault = COBOL.fault(change("\n".join(SOURCE if words else COBOL.copies)).split("\n"))
     assert fault == (words and f"The program was not run. {words}")
+
+
+def test_an_option_that_can_hide_messages_is_refused_wherever_it_stands():
+    for line in map("".join, itertools.product(("       CBL ", "000100 process "), ("", "apost,", "LIB "), ("f(s)", "NOF", "FLAG(S)", "noflag"))):
+        assert COBOL.fault([line, *SOURCE]) == "The program was not run. Line 1: FLAG can hide messages of the compiler.", line
 
 
 SORTED = " ICE143I 0 BLOCKSET     SORT  TECHNIQUE SELECTED"  # by the sort of a SORT statement, which writes to the same file

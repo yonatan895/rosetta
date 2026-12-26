@@ -138,8 +138,7 @@ class Programs:
         return _proposal(agreement)
 
     def _agree(self, store: TaskStore, owner: str, code: str) -> Answer:
-        waits = store.find(owner, code)
-        if waits and waits.state == "proposed" and (closed := self._closed(store, waits.agreement.language)):
+        if (waits := store.waits(owner, code)) and (closed := self._closed(store, waits.agreement.language)):
             return closed
         yes = store.agree(owner, code)
         if yes is Yes.RUN_GOES_ON:

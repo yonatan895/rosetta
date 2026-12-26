@@ -424,7 +424,7 @@ class Mainframe(Zos):
             if "SYSUT2" not in dds:  # a step that only deletes what an earlier job may have left
                 for dd in dds.values():
                     data.pop(dd.name, None)
-                job.tell(name, 0)
+                job.tell(name, codes[name])
                 continue
             if name == "WHERE":
                 agreed, *said = re.search(r"PGM=IRXJCL,.*PARM='ROSETTA (.*?)'", operands)[1].split()
@@ -1924,18 +1924,20 @@ def test_the_steps_of_a_language_that_do_not_fit_are_an_error_at_the_start(tmp_p
 
 
 def test_a_program_that_many_steps_make_ready_is_started_only_when_each_of_them_went_well(world, zos, monkeypatch):
-    """A condition holds eight tests, and the job around the program needs six of them."""
-    more = "".join(f"//MORE{n}    EXEC PGM=IEFBR14,COND=((0,NE,OWN),(0,NE,WHERE))\n" for n in (1, 2, 3))
-    monkeypatch.setitem(KNOWN, "made", replace(MADE, steps=more + MADE.steps, makes={"MORE1": 0, "MORE2": 4, "MORE3": 0, **MADE.makes}))
+    """A condition holds eight tests, and the job around the program needs six of them. The next step but one does not run either."""
+    held = DESCRIBED["rexx"] | {"steps": "//C1 EXEC PGM=IEFBR14\n//C2 EXEC PGM=IEFBR14\n" + DESCRIBED["rexx"]["steps"], "good": {"C2": 4}}
+    monkeypatch.setitem(KNOWN, "made", described("made", held))
     world.language = "made"
-    for ends, starts in (({"MORE2": 4}, True), ({"MORE1": 4}, False), ({"MORE2": 8}, False), ({"CHECK": 8}, False), ({"MORE3": "S80A"}, False)):
+    assert len(KNOWN["made"].makes) == 3  # one more than a condition has room for
+    for ends, ran in (({"C2": 4}, "C1 C2 LIB"), ({"C1": 4}, "C1"), ({"C2": 8}, "C1 C2"), ({"LIB": 8}, "C1 C2 LIB"), ({"LIB": "S80A"}, "C1 C2")):
         zos.reset()
         zos.ends = ends
-        trial, run = Trial(KNOWN["made"], ("* MADE", "SUM"), "", SHOWN.input), Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+        trial, run = Trial(KNOWN["made"], ("/* REXX */", "SUM"), KNOWN["made"].start(()), SHOWN.input), Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
         with world.runs().session(60) as at:
             at.write(run, trial)
             found = at.look(replace(run, number=at.submit(run, trial)), trial)
-        assert (found.ran, len(zos.ran)) == ((Ran.ENDED, 1) if starts else (Ran.NOT_STARTED, 0)), ends
+        assert (found.ran, len(zos.ran)) == ((Ran.ENDED, 1) if ends == {"C2": 4} else (Ran.NOT_STARTED, 0)), ends
+        assert " ".join(re.findall(r" (C1|C2|LIB) - STEP WAS EXECUTED", "\n".join(*(job.log for job in zos.spool.values())))) == ran, ends
 
 
 def test_what_the_rules_of_a_description_know_of_the_job_around_it_is_so(tmp_path, zos):
@@ -1957,9 +1959,13 @@ def test_what_the_rules_of_a_description_know_of_the_job_around_it_is_so(tmp_pat
                                      "STEPLIBS": form.MVS_DSN_MAX, "MACLIBS": form.MVS_DSN_MAX}
     with pytest.raises(language_form.Mistake, match=f"start.parm: must be at most {language_form.PARM_MAX} characters"):
         described("made", {**held, "start": {"parm": f"1234567890{language_form.ARGUMENT}"}})
-    # Where the steps give a program its argument, there is no PARM.
-    asked = described("made", {**rexx, "start": {"pgm": "PROGRAM8"}, "steps": f"{rexx['steps']}//ASKED DD *\n{language_form.ARGUMENT}\n"})
-    assert asked.call(asked.start(("",)), "A") == ("PROGRAM8", "")
+    # Where the steps give a program its argument, there is no PARM. A comment gives it none.
+    noted = f"//* {language_form.ARGUMENT}\n"
+    for more, parm in ((f"//ASKED DD *\n {language_form.ARGUMENT}\n", ""), (noted, "A")):
+        asked = described("made", {**rexx, "start": {"pgm": "PROGRAM8"}, "steps": rexx["steps"] + more})
+        assert asked.call(asked.start(("",)), "A") == ("PROGRAM8", parm)
+    with pytest.raises(language_form.Mistake, match="must hold @ARGUMENT@, or the steps must"):
+        described("made", {**rexx, "start": {"parm": "GO"}, "steps": rexx["steps"] + noted})
 
 
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
