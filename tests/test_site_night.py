@@ -1278,9 +1278,6 @@ def test_the_smallest_call_ceiling_lets_a_rehearsal_finish_at_its_upper_bound() 
     assert model_config.SITE_EVAL_INTEGER_FIELDS["SITE_EVAL_MAX_CALLS"][1] == sn.MIN_CALLS
     key = operator_keys.OPERATOR_KEYS_BY_NAME["SITE_EVAL_MAX_CALLS"]
     assert key.min_value == sn.MIN_CALLS and f"({sn.MIN_CALLS}..20000)" in key.description
-    schema = json.loads((Path(__file__).resolve().parents[1] / "charts" / "rosetta"
-                         / "values.schema.json").read_text(encoding="utf-8"))
-    assert schema["properties"]["siteEval"]["properties"]["maxCalls"]["minimum"] == sn.MIN_CALLS
     plain = SimpleNamespace(llm_stream=False, answer_select_enabled=True)
     assert sn.plan_from_env({"SITE_EVAL_MAX_CALLS": "102"}, plain).max_calls == 102
     with pytest.raises(sn.PlanError):

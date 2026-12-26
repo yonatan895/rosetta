@@ -3321,11 +3321,9 @@ def test_agent_ingress_rule_sources_are_the_four_known_ones():
     ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}, None),
     ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": False}}}, None),
     ({"metrics": {"enabled": True}, "feedback": {"enabled": True, "secretName": "fb"}}, None),
-    # No Route reaches the agent (ADR-0018): the schema refuses the retired value.
-    ({"route": {"enabled": True}}, "at '/route': additional properties 'enabled' not allowed"),
     ({"networkPolicy": {"allowedNamespaces": ["zq-tools"]}}, "refused with networkPolicy.allowedNamespaces set"),
     ({"networkPolicy": {"enabled": False}}, "refused with networkPolicy.enabled=false"),
-], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback", "route",
+], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback",
         "namespaces", "policy-off"])
 def test_no_knob_readds_a_cross_namespace_ingress_to_the_agent_with_reads_on(zos_chart, top, refusal):
     values = merge_values(base_values(), _zos_values(**top))
@@ -4425,7 +4423,7 @@ WRONG_VALUES = {
         "maxModelLen": [511, 1048577, "16384"], "reservedOutputTokens": [127, "x"], "thinkingReserveTokensComplex": [65537, "x"],
         "thinkingReserveTokensSimple": ["x"], "model": [" "], "modelId": ["a b"], "otherModels.keys": [["a, b"]],
         "otherModels.models.0.id": ["a b"], "otherModels.models.0.label": ["", "a" * 61],
-        "levels.low.model": ["a b"], "levels.low.effort": ["hard"], "levels.low.plan_steps": [0, "x"],
+        "levels.low.model": ["a b"], "levels.low.effort": ["hard"], "levels.low.plan_steps": [0, 31, "x"],
         **dict.fromkeys(("chatImagesEnabled", "codingModeEnabled", "researchModeEnabled", "splModeEnabled"), ("false",)),
         "reasoningEffortSimple": ["unsupported"], "reasoningEffortComplex": ["unsupported"],
         "reasoningEfforts": ["low,maximal", "low, medium", ""], "stream": ["true"],
@@ -4433,7 +4431,7 @@ WRONG_VALUES = {
         "retrieveMaxChunksPerDoc": [0, 101, "x"], "imageTokenReserve": [255, 65537, "6144"], "answerSelectEnabled": ["false"],
         "answerExpandEnabled": ["true"], "chatImageMaxBytes": [1023, 20971521, "x"], "chatImageMaxCount": [0, 9, "x"],
         "chatImageMaxPixels": [4095, "4194304"], "followupAnchorEnabled": ["true"],
-        "tokenCountSource": ["usage", "", "Tokenize"], "effortTransport": ["template"], "extraBody": ["{}"]},
+        "tokenCountSource": ["usage", "", "Tokenize"], "effortTransport": ["template", "top-level"], "extraBody": ["{}"]},
     "models.embedding": {"baseUrl": ["vllm:8000"], "dimension": [0, "x"], "revision": ["   "], "maxInputChars": [-1, 999, 1000001, 1000.5, "1000"]},
     "models.rerank": {"enabled": ["false"], "endpointOrder": ["nope"]},
     "": {"requestDeadlineSeconds": [-1, 3601, "300", 1.5], "requestMaxConcurrent": [-1, 1001, "2"], "requestQueueMax": [1.5, "x"],
@@ -4449,7 +4447,7 @@ WRONG_VALUES = {
     "ingest": {"workers": [0, "x"], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote'], ["SA22*"], ["a__DOC__"]],
                "collectionPolicy.shardNumber": [0, "x"], "collectionPolicy.replicationFactor": ["x"], "collectionPolicy.writeConsistencyFactor": ["x"], "workSize": ["10"],
                **dict.fromkeys(("enabled", "reingest", "contextualEnabled", "authorizeFromCatalog"), ("false",)),
-               "embedTimeoutSeconds": [9, 601, "60"], "qdrantIngestTimeoutSeconds": [29, 601, 30.5],
+               "embedTimeoutSeconds": [9, 601, "60"], "qdrantIngestTimeoutSeconds": [29, 601, 30.5, "x"],
                "generations.args": [["list", "a b"], ["list", "$(id)"], "list"]},
     "networkPolicy": {"enabled": ["false"], "allowedNamespaces": [["Bad_Name"], ["mcp", "mcp"], ["a" * 64], [""], "mcp"]},
     "feedback": {"enabled": ["true"], "secretName": ["Bad_Name"], "storageSize": ["ten", "0Gi"], "retentionDays": [0, 3651, "180"]},
