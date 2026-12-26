@@ -1547,7 +1547,7 @@ DENIED_PATHS = [
     "/api/v1/retrieval/config", "/api/v1/knowledge/", "/api/v1/knowledge/create", "/api/v1/audio/transcriptions",
     "/api/v1/images/generations", "/api/v1/memories/add", "/api/v1/notes/", "/api/v1/channels/",
     "/api/v1/utils/code/execute", "/api/v1/utils/db/download", "/api/v1/pipelines/",
-    "/api/v1/scim/v2/Users", "/api/v1/terminals/", "/api/v1/search", "/api/v1/skills/",
+    "/api/v1/scim/v2/Users", "/api/v1/terminals/", "/api/v1/configs/terminal_servers", "/api/v1/search", "/api/v1/skills/",
     "/api/v1/evaluations/feedbacks", "/api/v1/automations/", "/openai/chat/completions",
     "/ollama/api/chat", "/docs", "/openapi.json", "/api/version/updates", "/api/changelog",
     "/api/chat", "/api/v1", "/api/v1/", "/api/", "/api", "/api/v1/chatsX", "/api/v1/auths_x",

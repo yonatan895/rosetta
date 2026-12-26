@@ -1896,7 +1896,7 @@ This section says what happens to a pasted screenshot. Images are off by default
 ## Open WebUI docs Pipe (front end)
 
 The Pipe is the Open WebUI function that gives the users the agent as three chat models. It translates between Open WebUI and
-the agent's streaming `POST /v1/chat` and keeps no state. The only copy is
+the agent's streaming `POST /v1/chat` and keeps no state of its own. The only copy is
 `charts/rosetta/files/openwebui/docs_pipe.py`. The chart ships it, and `airgap:deploy` installs it and compares its SHA-256
 (`provision_pipe.py`). There is no other chat: while Open WebUI is down, users have none
 ([ADR-0018](adr/0018-retire-operator-console.md)).
@@ -1906,7 +1906,8 @@ the agent's streaming `POST /v1/chat` and keeps no state. The only copy is
 - It is written for Open WebUI **0.13.4**. A new version is a change of its own: raise `OPEN_WEBUI_VERSION` and the line
   `required_open_webui_version` together, and run the Pipe tests against the new interface.
 - It imports only the standard library, `httpx` and `pydantic`, and has no `requirements:` line, because Open WebUI would
-  install packages when it loads the file.
+  install packages when it loads the file. Two of Open WebUI's own tables are imported where they are used: groups for the
+  [statement](#user-groups), chats for the [buttons](#task-buttons). A failure there costs no answer.
 - It cannot import the agent. What it copies from there (headers of a citation list, progress kinds, the summary block) is held
   equal by tests.
 - It calls only the agent: one call for a question, or two when [the connection was lost](#asking-once-more). No model, no tool,
@@ -1957,6 +1958,7 @@ the agent's streaming `POST /v1/chat` and keeps no state. The only copy is
   so they do not come back as history.
 - *A failure* after some text ends with the incomplete status, one before any text with `Request failed`. When the agent sent
   [the passages it had found](#passages-of-a-failed-answer), these follow as a list and as sources.
+- *Buttons* under an answer about a job, a program or a goal: [the orders that fit next](#task-buttons).
 - *The answer reference.* With [ratings](#openwebui-ratings) on, a complete answer ends with `` Answer reference: `<id>` ``, the only
   way for the rating to know its answer. Turns that are not recorded get none. The line is removed before the chat is sent again.
 
@@ -2111,10 +2113,10 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 - **Only a person starts a job.** Code reads the order from the newest message, which must be the order alone beside its code block. No model, read text or earlier message can start one. A message that holds an order and more, or that starts like one and names a permitted system, is answered with how to write one, and nothing is sent. Any other message is an ordinary question.
 - **The source is sent as it stands.** When it is not certain where a code block begins and ends, nothing is sent.
 - **No default system.** Without one the answer asks which. For an id it is the system of the chat's last job when that has this id, else the only one open to the user.
-- **Who.** The user needs a group of the `jobs` block; the groups that permit z/OS reads do not count. This is checked at every order and every reading. Others who order an assembly or a disassembly read "Jobs on z/OS are not open to you."; what else they write is an ordinary question. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
+- **Who.** The user needs a group of the `jobs` block; the groups that permit z/OS reads do not count. This is checked at every order and every reading. Others who order an assembly or a disassembly, or ask for [their tasks](#my-tasks), read "Jobs on z/OS are not open to you."; what else they write is an ordinary question. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
 - **Never sent twice.** Neither the agent nor the Pipe repeats an order. When its outcome is not known, the answer says so and how to look. "Regenerate", or two models side by side, are two orders. At a site with jobs the Pipe also does not ask a question with a word like "assemble" again after a lost connection.
 - **Time.** An answer waits up to 45 s for the job and then gives the id to ask with.
-- **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true`.
+- **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true` and the [orders](#task-buttons) that fit next.
 - **Log.** `job_order` has `outcome` and, when the order was complete, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
 
 <a id="programs"></a>
@@ -2142,6 +2144,24 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
   permitted system, and every order can be sent twice and does nothing twice.
 - **The agent holds nothing.** Each order reads or writes the connector's store and is answered at once; the work goes on there, whatever happens to the chat. Nothing comes by itself: the user asks.
   If the agent is lost during an order, the docs Pipe [asks once more](#asking-once-more), because its step is `planning` and not `job`.
+
+<a id="task-buttons"></a>
+### Buttons and one list for every kind of task
+
+**Status:** built, proposed; there wherever [jobs](#zos-jobs) are on, without a setting of their own. **Decision owners:**
+`agent/job_orders.py` (which orders fit), `agent/my_tasks.py` (the list, and the form in which each kind of task gives its lines).
+
+**Buttons.** The last chunk has `orders`: the orders that the service's own sentences name to agree, to see a result or to stop. What a
+user, a model or a system wrote is never one. The docs Pipe shows them in Open WebUI's row for follow-ups, five at most and a stop last,
+because Tab writes the first into the empty field. A press sends the order as the user's next message, and it is checked like a typed
+one. A saved chat keeps them with the answer.
+
+<a id="my-tasks"></a>
+**`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
+programs of each system, each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
+day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named.
+
+**Another kind of task** names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key
