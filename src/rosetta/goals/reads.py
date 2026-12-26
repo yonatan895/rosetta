@@ -235,7 +235,7 @@ class Reads:
             raise Refused(texts.NO_RIGHT)
         asked = validated_read(Action("tool", name, args), sources.catalogue, sources.clients.offers, sources.clients.schemas)
         if not isinstance(asked, SourceRead):
-            raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else TOOLS[name].usage)
+            raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else TOOLS[name].usage + (texts.THE_REST if system else ""))
         if code_search_refused(asked, sources.settings):
             raise Refused(texts.NOT_SEARCHED)
         runs = self._runs()

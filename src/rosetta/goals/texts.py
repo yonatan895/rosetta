@@ -77,7 +77,7 @@ NO_SECOND: Final = ("Not proposed: a second writer, who knows the user's words a
                     "for an example of both; expect different results in your own tests of {start}; then propose again.")
 BEFORE_YES: Final = "Not run: nothing runs before the user agrees to the newest proposal."
 STORED: Final = "{name} is stored: {n}."
-REPAIRED: Final = " Its form was put right before it was stored: {changed}."
+REPAIRED: Final = " Its form was put right before it was stored, so you need not store it again: {changed}."
 FORM: Final = " It cannot run like this, so correct it before a run. {fault}"
 NOT_A_FILE: Final = '"{name}" is no file of the proposal. Its files are: {names}. For another one propose again.'
 NOT_WRITTEN: Final = "{names} not written yet"
@@ -106,6 +106,7 @@ NOTHING_FOUND: Final = "The manuals hold nothing that fits this query. That does
 NO_MANUALS: Final = "The manuals cannot be searched now. Go on with something else and try again later."
 NOT_SEARCHED: Final = "Not searched: the text is empty, too long, or asks for something that is not looked up. Write a short query in other words."
 NO_RIGHT: Final = "Not read: this user may not use that source. Go on without it, and say in the goal or at the end what is missing."
+THE_REST: Final = ' The "system" was right, so the fault is in the rest.'
 PATH_WITH_SPACE: Final = "Not read: a file whose path holds a space cannot be read."
 A_RUN: Final = "Not read: this belongs to a test run. What came of a run is told only by run_test."
 LEFT_OUT: Final = "({n} lines are left out: they belong to a test that is held back from you.)"
