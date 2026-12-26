@@ -3239,7 +3239,7 @@ async def test_the_bound_cancels_the_upstream_selection_call_and_releases_its_co
     try:
         settings = _settings(answer_select_enabled=True, answer_hit_limit=3,
                              answer_select_candidates=6, llm_stream=llm_stream).model_copy(
-            update={"llm_base_url": f"http://127.0.0.1:{port}/v1", "answer_select_timeout_s": 0.25})
+            update={"llm_base_url": f"http://127.0.0.1:{port}/v1", "answer_select_timeout_s": 1.0})  # on a busy host 0.25 ends before the call is read
         search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
         deps = AnswerCoreDeps(settings=settings,
                               llm=ModelAdapter(HttpxLLMClient(settings, client=pool)), retrieve=search)

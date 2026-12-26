@@ -7,27 +7,31 @@ import sys
 from pathlib import Path
 
 HERE = str(Path(__file__).parent)
-# A check in Python says what is wrong, in one line for each thing; the script's own last line says what that means.
-SUMS_UP = re.compile(
-    r"\(see [a-z ]*above|the cause is above|FAIL: (running pods do not use the verified|requested Qdrant volume sizes differ"
-    r"|Route \S+ (did not converge|ownership is not established)|E_RULES_CHANGED: the new generation must be built)")
+# What one check prints for each thing that it finds: such lines come in any number, before the line with which the script ends.
+_FOUND = (
+    r"pod \S+ (container|is) ", r"(Deployment|StatefulSet) \S+ (container|has) ", "missing or ambiguous ", "cannot establish current ",
+    "workload inventory is invalid", "rendered Qdrant release refused: ", "the existing Qdrant StatefulSet has different volume sizes",
+    "Route exposure preflight refused: ", "application ownership preflight refused ", "(docs Pipe|shared prompt) provisioning refused: ",
+    "served code differs from the signed commit ", "/app cannot be listed ", "the agent rollout is not complete ", r"\d+ (of \d+ )?agent pod\(s\) ",
+    "E_(RULES_CHANGED: the live|REPOINT_NOT_PUBLISHED|UNKNOWN_KEY|UNATTENDED_QDRANT)[: ]", r"\S+ must be (true/false$|http\(s\) )")
+FOUND = re.compile(f"FAIL: ({'|'.join(_FOUND)})")
 
 
 def ends_where_it_refuses(run):
     """`subprocess.run` for the tests. A refusal that is only printed looks right to a test that reads the message,
-    because a later check may stop the run after all. So a run that prints FAIL: does not end with 0, and nothing
-    else refuses behind it."""
+    because a later check may stop the run after all. So a run that prints FAIL: does not end with 0, and no other
+    refusal of a script stands behind it."""
 
     def checked(*args, **kwargs):
         done = run(*args, **kwargs)
         if done.stderr and sys._getframe(1).f_code.co_filename.startswith(HERE):
             text = done.stderr if isinstance(done.stderr, str) else done.stderr.decode("utf-8", "replace")
-            refusals = list(dict.fromkeys(line for line in text.splitlines() if line.startswith("FAIL: ")))
-            if refusals:
-                assert done.returncode != 0, f"refused, but it ended with 0: {refusals}"
-                *found, last = refusals
-                kinds = {line.split()[1] for line in found}
-                assert not found or (SUMS_UP.search(last) and len(kinds) == 1), f"it went on after a refusal: {refusals}"
+            lines = list(dict.fromkeys(line for line in text.splitlines() if line.startswith("FAIL: ")))
+            assert not lines or done.returncode != 0, f"it refused, and ended with 0: {lines}"
+            command = args[0] if args else kwargs["args"]
+            in_python = not isinstance(command, str) and Path(str(command[0])).name.startswith("python")  # one line for each thing it finds
+            own = [line for line in lines if not FOUND.match(line)]
+            assert in_python or own in ([], lines[-1:]), f"it went on after it refused, or one check says all this (add it to FOUND): {lines}"
         return done
 
     return checked
