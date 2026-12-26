@@ -165,7 +165,8 @@ class RunJobs:
 
 class _Counted:
     """A connection of which every operation, also one that is new, says what the system refused: it raises `NotDone`. A deletion comes back with
-    False and is only noted, because the next one is still worth a try; not after "not authorized", which is asked for once."""
+    False and is only noted, because the next one is still worth a try; not after "not authorized", which is asked for once. A refused list is no
+    empty one."""
 
     def __init__(self, connection: JobConnection, refused: dict[str, Said]) -> None:
         self._connection, self._refused, self.last = connection, refused, ""
@@ -183,7 +184,7 @@ class _Counted:
                     result = found(*args, **more)
                 except (NotSent, NoSpace, ReplyLost, *LINK_ERRORS) as exc:
                     fault = exc
-                said = self._connection.said(fault) if fault or result in (None, False) else None
+                said = self._connection.said(fault) if fault or result in (None, False, ((), True)) else None
             if said in (Said.NOT_AUTHORIZED, Said.NO_SPACE, Said.REFUSED):
                 self._refused[name] = said
                 if fault or name not in ("delete", "delete_output"):

@@ -304,9 +304,7 @@ class JobSession:
         self._switch("SEQ")
         try:
             listing = self._reader.list_datasets(f"{path}.**")
-        except SourceNotFound as exc:
-            if self.said(exc) is not Said.NOTHING:  # a list that is refused is no empty one
-                raise UpstreamError("the list of data sets was refused") from exc
+        except SourceNotFound:
             return (), True
         if listing.stopped:
             self._mode = None
