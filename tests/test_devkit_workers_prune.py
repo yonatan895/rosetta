@@ -849,12 +849,12 @@ def test_workers_refuse_a_time_limit_outside_its_range_before_any_start(workers_
     assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-one.md").exists()
 
 
-def _supervise(tmp_path, script, *limit):
+def _supervise(tmp_path, script, *limit, speed=20):
     worker = tmp_path / "worker.sh"
     worker.write_text("#!/bin/sh\n" + script)
     worker.chmod(0o755)
     # A second of its limit or grace takes 50 ms.
-    return subprocess.Popen([sys.executable, "-c", kit.fast_clock(20), str(kit.WORKERS_BIN), "supervise", *limit, "--",
+    return subprocess.Popen([sys.executable, "-c", kit.fast_clock(speed), str(kit.WORKERS_BIN), "supervise", *limit, "--",
                              str(worker)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
 
@@ -868,9 +868,10 @@ def test_a_worker_that_ends_within_its_time_limit_keeps_its_exit_code(tmp_path, 
 
 def test_a_worker_past_its_time_limit_gets_sigterm_and_the_supervisor_exits_124(tmp_path):
     # Between two looks at the disk the limit alone can end the wait.
-    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1", "--check-every", "3600")
+    began = time.monotonic()
+    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1", "--check-every", "3600", speed=1)
     _, err = proc.communicate(timeout=30)
-    assert proc.returncode == 124
+    assert proc.returncode == 124 and time.monotonic() - began < 10
     # rc 143: SIGTERM ended it, not the kill after the grace.
     assert err == "mfr-agent-workers: worker stopped at its time limit of 1 s (worker rc 143)\n"
 
@@ -894,6 +895,8 @@ def test_a_signal_to_the_supervisor_reaches_the_worker_and_is_not_a_time_limit(t
     for _ in range(1000):
         if ready.exists():
             break
+        time.sleep(0.005)
+    while not int(re.search(r"SigCgt:\s*(\w+)", Path(f"/proc/{proc.pid}/status").read_text())[1], 16) >> (signal.SIGTERM - 1) & 1:
         time.sleep(0.005)
     proc.send_signal(signal.SIGTERM)  # what hc kill sends the terminal's program
     out, err = proc.communicate(timeout=30)
