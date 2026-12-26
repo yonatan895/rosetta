@@ -65,8 +65,9 @@ def _gen_rsa3072(dest: Path, prefix: str) -> tuple[Path, Path]:
     return priv, pub
 
 
-def _make_oci_archive(path: Path, label: str, *, corrupt_diff_id: bool = False, bad_history: bool = False) -> tuple[str, str]:
-    """Create a valid single-image OCI archive (gzip layer) and return (manifest_digest, config_digest)."""
+def _make_oci_archive(path: Path, label: str, *, corrupt_diff_id: bool = False, bad_history: bool = False,
+                      plain: bool = False) -> tuple[str, str]:
+    """Create a valid single-image OCI archive (gzip layer, or a plain one) and return (manifest_digest, config_digest)."""
     layer_tar_buf = io.BytesIO()
     with tarfile.open(fileobj=layer_tar_buf, mode="w:") as lt:
         data = f"layer-content-{label}\n".encode()
@@ -82,7 +83,7 @@ def _make_oci_archive(path: Path, label: str, *, corrupt_diff_id: bool = False, 
     gz_buf = io.BytesIO()
     with gzip.GzipFile(fileobj=gz_buf, mode="wb", mtime=0) as gz:
         gz.write(raw_layer)
-    gz_bytes = gz_buf.getvalue()
+    gz_bytes = raw_layer if plain else gz_buf.getvalue()
     layer_digest = "sha256:" + hashlib.sha256(gz_bytes).hexdigest()
 
     history = [{"created_by": f"COPY {label}", "empty_layer": False}]
@@ -288,10 +289,11 @@ class GapTool:
         self.fx, self.keys = fx, keypairs
         self.anchors = {"upstream_pub": keypairs["up_pub"], "gap_pub": keypairs["gap_pub"], "repo_root": REPO}
 
-    def pack(self, work: Path, tag: str = "gap-release-1", remote: Path | None = None) -> dict[str, str]:
+    def pack(self, work: Path, tag: str = "gap-release-1", remote: Path | None = None,
+             session: Path | None = None) -> dict[str, str]:
         return release.cmd_pack(
             tag=tag, remote=str(remote or self.fx.remote), base_bundle=self.fx.base_tar, work_dir=work,
-            session_dir=self.fx.root / "empty-session", require_gap_rsa3072=True, **self.anchors)
+            session_dir=session or self.fx.root / "empty-session", require_gap_rsa3072=True, **self.anchors)
 
     def assemble(self, work: Path, signature: Path) -> dict[str, str]:
         return release.cmd_assemble(work_dir=work, signature_path=signature, **self.anchors)
@@ -344,15 +346,18 @@ def test_a_chart_change_keeps_the_app_archives(world: SimpleNamespace):
     assert verified["changed_upstream_paths"] == ["charts/rosetta/values.yaml"]
 
 
-def test_pack_refuses_bastion_session_credentials_and_succeeds_once_cleared(tmp_path: Path):
+def test_pack_refuses_bastion_session_credentials_and_succeeds_once_cleared(tmp_path: Path, world: SimpleNamespace):
     session_dir = tmp_path / "session"
     priv_dir = session_dir / "private"
     priv_dir.mkdir(parents=True)
 
     (priv_dir / "kubeconfig").write_text("apiVersion: v1\n", encoding="utf-8")
-    with pytest.raises(release.ReleaseStop, match="kubeconfig"):
-        release.check_pack_session(session_dir, env={})
-    (priv_dir / "kubeconfig").unlink()
+    with pytest.raises(release.ReleaseStop, match="session kubeconfig is present"):
+        world.tool.pack(tmp_path / "work", session=session_dir)
+    login = (priv_dir / "kubeconfig").rename(tmp_path / "login")
+    for name in ("KUBECONFIG", "REGISTRY_AUTH_FILE"):
+        with pytest.raises(release.ReleaseStop, match=f"{name} points to an active credential file"):
+            release.check_pack_session(session_dir, env={name: str(login)})
 
     (priv_dir / "auth.json").write_text("{}\n", encoding="utf-8")
     with pytest.raises(release.ReleaseStop, match="auth.json"):
@@ -401,24 +406,31 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(
     assert "one work directory per tag" in refused("gap-release-2", work)
     assert (work / "request.txt").read_bytes() == (world.chart.packed / "request.txt").read_bytes()
     assert tool.pack(tmp_path / "fresh", "gap-release-1", remote)["sha"] == moved
+    with pytest.raises(release.ReleaseStop, match=f"tag gap-release-1 resolves to {moved}, not"):  # after its signature
+        tool.verify(world.chart.out, remote=str(remote))
+
+    def verify_alone(tag: str, sha: str, module: object, check: str, weaker: Callable[..., object]) -> str:
+        """What verify says of the bundle that a pack with the weaker check lets through."""
+        out = tmp_path / f"{tag}-forced/out"
+        with monkeypatch.context() as patched:
+            patched.setattr(module, check, weaker)
+            tool.pack(out.parent, tag, remote)
+        tool.resign(out, sha)
+        with pytest.raises(release.ReleaseStop) as stop:
+            tool.verify(out)
+        return str(stop.value)
 
     # An upstream-owned change that gap/patches.md does not name is refused.
-    _merge_change(remote, "gap-unledgered", "GL#46", {"docs/deploy.md": b"# Deploy\nchanged\n"}, ledger=False)
+    sha = _merge_change(remote, "gap-unledgered", "GL#46", {"docs/deploy.md": b"# Deploy\nchanged\n"}, ledger=False)
     assert "gap/patches.md" in refused("gap-unledgered")
+    assert "gap/patches.md" in verify_alone("gap-unledgered", sha, release, "verify_ledger_proof", lambda *_: [])
     _git(remote, "reset", "-q", "--hard", moved)
-    # A ledgered change the allow-list refuses, too; and of a bundle that a weaker allow-list let
-    # through, verify refuses it on its own.
+    # A ledgered change the allow-list refuses, too.
     sha = _merge_change(remote, "gap-subchart", "GL#50", {"charts/rosetta/charts/thirdparty-1.0.0.tgz": b"not a chart"})
     assert refused("gap-subchart") == allowlist.REFUSAL_MESSAGE
     real = allowlist.classify_paths
-    monkeypatch.setattr(allowlist, "classify_paths", lambda paths: real(["docs/deploy.md"]))
-    out = tmp_path / "forced/out"
-    tool.pack(out.parent, "gap-subchart", remote)
-    monkeypatch.undo()
-    tool.resign(out, sha)
-    with pytest.raises(release.ReleaseStop) as stop:
-        tool.verify(out)
-    assert str(stop.value) == allowlist.REFUSAL_MESSAGE
+    assert verify_alone("gap-subchart", sha, allowlist, "classify_paths", lambda _: real(["docs/deploy.md"])) \
+        == allowlist.REFUSAL_MESSAGE
 
 
 def _bare(path: Path, remote: Path, sha: str) -> Path:
@@ -483,6 +495,14 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, world: Simpl
         # A gap MANIFEST missing one gap field is refused even when signed.
         ("no gap_issue", edit("MANIFEST.txt", lambda text: re.sub(rb"(?m)^gap_issue: .*\n", b"", text)),
          "missing or duplicates gap_issue"),
+        ("a MANIFEST line added by hand", edit("MANIFEST.txt", lambda text: text + b"note: by hand\n"),
+         "MANIFEST.txt does not match the deterministic regeneration"),
+        ("another task runner", edit("task_linux_amd64.tar.gz", lambda _: b"other"), "task_linux_amd64.tar.gz differs from verified base"),
+        ("another install script", edit("bootstrap.sh", lambda text: text + b"#\n"), "bootstrap.sh does not match tagged commit"),
+        # Nothing is signed again.
+        ("an unlisted file", lambda bundle: (bundle / "notes.txt").write_bytes(b"x"), "bundle holds an unlisted member"),
+        ("another image archive", lambda bundle: (bundle / "qdrant-image.tar").write_bytes(b"x"),
+         "bundle member qdrant-image.tar does not match its signed SHA256SUMS entry"),
     ):
         bundle = tmp_path / name
         shutil.copytree(world.chart.out, bundle)
@@ -493,11 +513,42 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, world: Simpl
     # An upstream bundle offered as the gap candidate does not verify with the gap anchor.
     with pytest.raises(release.ReleaseStop, match="does not match the release trust anchor for origin: gap"):
         tool.verify(world.base_tar)
+    # A base bundle whose repository is at the gap release's commit.
+    base = tmp_path / "base"
+    shutil.copytree(world.base_dir, base)
+    shutil.copy(world.chart.out / "repo.bundle", base)
+    tool.resign(base, world.base_sha, key="up_priv")
+    with pytest.raises(release.ReleaseStop, match="base bundle repo.bundle HEAD does not match its MANIFEST sha"):
+        release.cmd_verify(bundle=world.chart.out, base_bundle=base, **tool.anchors)
+
+
+def test_a_bundle_holds_plain_files_under_one_plain_name_each(tmp_path: Path):
+    tarball, folder = tmp_path / "bundle.tar", tmp_path / "folder"
+    for second, message in (("../outside.txt", "unsafe path"), ("MANIFEST.txt", "duplicate member name")):
+        tarball.write_bytes(gzip.decompress(tar_gz([tar_file("MANIFEST.txt", b"x"), tar_file(second, b"y")])))
+        with pytest.raises(release.ReleaseStop, match=message):
+            release.inspect_and_unpack_tarball(tarball, folder)
+        assert not folder.exists()
+    folder.mkdir()
+    (folder / "MANIFEST.txt").symlink_to(tarball)
+    with pytest.raises(release.ReleaseStop, match="non-regular entry"):
+        release.check_directory_inventory(folder)
+
+
+def test_a_trust_anchor_lies_outside_what_it_judges_and_each_origin_has_its_own_key(tmp_path: Path, keypairs: dict[str, Path]):
+    nested = tmp_path / "checkout/docs/gap.pub"
+    nested.parent.mkdir(parents=True)
+    for key, roots, message in (("gap_pub", (tmp_path / "checkout",), "SNEAKERNET_GAP_TRUSTED_PUB lies inside the checkout"),
+                                ("up_pub", (), "hold the same key")):
+        shutil.copy(keypairs[key], nested)
+        with pytest.raises(release.ReleaseStop, match=message):
+            release.validate_anchors(keypairs["up_pub"], nested, forbidden_roots=roots)
 
 
 def test_images_the_pack_cannot_read_as_the_factory_builds_them_are_refused(tmp_path: Path, world: SimpleNamespace):
     archive = tmp_path / "agent.tar"
-    for change, message in (({"corrupt_diff_id": True}, "diff_id"), ({"bad_history": True}, "history")):
+    for change, message in (({"corrupt_diff_id": True}, "diff_id"), ({"corrupt_diff_id": True, "plain": True}, "diff_id"),
+                            ({"bad_history": True}, "history")):
         _make_oci_archive(archive, "agent", **change)
         with pytest.raises(release.ReleaseStop, match=message):
             release.verify_oci_archive_consistency(archive)
@@ -514,6 +565,8 @@ def test_release_sh_cli_contracts(tmp_path: Path, world: SimpleNamespace):
         (["sign"], "STOP: signing never runs in the bastion"),
         # Without the CI_REHEARSAL opt-out.
         (["verify", "--bundle", str(world.base_tar), "--base-bundle", str(world.base_tar)],
+         "executing workspace is not a verified signed release"),
+        (["assemble", "--work-dir", str(world.chart.work), "--signature", str(world.chart.signature)],
          "executing workspace is not a verified signed release"),
         (["classify", "--repo", str(world.remote), "--tag", "gap-release-1", "--base-sha", world.base_sha, "--json"], None),
     ):
@@ -538,13 +591,24 @@ def test_one_release_identity_per_tag_refuses_a_second_signed_bundle(tmp_path: P
     tool.resign(out, sha)
     assert tool.verify(out)["sha"] == sha
 
-    second = sha256_bytes((out / "SHA256SUMS").read_bytes())
+    second, marker = sha256_bytes((out / "SHA256SUMS").read_bytes()), work / "signed.sha256"
+    marker.unlink()
+    with pytest.raises(release.ReleaseStop, match="SHA256SUMS differs from request.txt release_identity"):
+        tool.assemble(work, out / "SHA256SUMS.sig")  # a list that changed after the pack
+    marker.write_text(first["release_identity"] + "\n", encoding="utf-8")
     request.write_text(request.read_text().replace(first["release_identity"], second), encoding="utf-8")
     signature = (out / "SHA256SUMS.sig").rename(tmp_path / "second.sig")
     with pytest.raises(release.ReleaseStop, match="already signed for this tag"):
         tool.assemble(work, signature)
-    assert (work / "signed.sha256").read_text().strip() == first["release_identity"] != second
+    assert marker.read_text().strip() == first["release_identity"] != second
     assert not (out / "SHA256SUMS.sig").exists()
+
+    # So is a pack whose content is not the signed one.
+    shutil.rmtree(out)
+    marker.write_text(second + "\n", encoding="utf-8")
+    with pytest.raises(release.ReleaseStop, match=f"already signed with release identity {second}"):
+        tool.pack(work)
+    marker.write_text(first["release_identity"] + "\n", encoding="utf-8")
 
     # The next ordinary run with the signed members assembles the same release again.
     shutil.rmtree(out)
@@ -583,11 +647,14 @@ def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path:
            "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
            "SNEAKERNET_GAP_TRUSTED_PUB": str(keypairs["gap_pub"])}
 
-    def verify() -> subprocess.CompletedProcess[str]:
+    # The workspace's own settings are not read: common.sh would stop at this line.
+    (installed / "airgap.env").write_text("no setting\n", encoding="utf-8")
+
+    def verify(**shell: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["sh", str(installed / "scripts/gap/release.sh"), "verify",
              "--bundle", world.chart.assembled["tarball"], "--base-bundle", str(world.base_tar)],
-            env=env, cwd=tmp_path, capture_output=True, text=True, check=False,
+            env={**env, **shell}, cwd=tmp_path, capture_output=True, text=True, check=False,
         )
 
     ok = verify()
@@ -596,7 +663,7 @@ def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path:
 
     with (installed / "scripts/gap/release.py").open("a", encoding="utf-8") as fh:
         fh.write("\n# edited after install\n")
-    edited = verify()
+    edited = verify(AIRGAP_DRYRUN="1")
     assert edited.returncode == 1
     assert "executing workspace is not a verified signed release" in edited.stderr
     assert "VERIFIED" not in edited.stdout
@@ -712,6 +779,8 @@ def test_rehearse_check_reports_the_effective_target_or_that_it_is_not_empty(sit
         "qdrant_release=qdrant app_release=mainframe-rag\n")), proc.stderr
     # The emptiness check asked the deploy's KC about the effective namespace only.
     assert sites.listed() == {(REH_NS, CTX)}
+    assert {line.split(" ")[1] for line in sites.log.read_text(encoding="utf-8").splitlines()} == {
+        "deployments.apps", "statefulsets.apps", "jobs.batch", "pods", "pvc", "secrets"}
 
     (sites.kube_dir / f"{REH_NS}.json").write_text(
         '{"items": [{"kind": "Deployment", "metadata": {"name": "rag-agent"}}]}', encoding="utf-8")
@@ -788,16 +857,17 @@ def test_rehearse_check_judges_the_fixed_tag_images_of_a_shared_registry(tmp_pat
     so the check does not pick one of the two lines (the last one used to win)."""
     same, changed = f"qdrant_digest: {_DIGEST_A}\n", f"qdrant_digest: {_DIGEST_C}\n"
 
-    def judged(registry: str, candidate: str, installed: str = same) -> str | list[str]:
+    def judged(registry: str, candidate: str, installed: str = same, **rehearsal: str) -> str | list[str]:
         for name, text in (("candidate", candidate), ("installed", installed)):
             (tmp_path / name).write_bytes(text.encode())
         try:
-            return release.judge_rehearsal_target(*_targets(registry=registry), candidate_manifest=tmp_path / "candidate",
+            return release.judge_rehearsal_target(*_targets(registry=registry, **rehearsal), candidate_manifest=tmp_path / "candidate",
                                                   installed_manifest=tmp_path / "installed")
         except release.ReleaseStop as stop:
             return str(stop)
 
     assert judged(REH_REG, changed) == ["qdrant_digest"]
+    assert _WOULD_HIT_LIVE in judged(REH_REG, same, namespace=LIVE_NS.upper())
     for spelling in (LIVE_REG, "REG.example/rosetta", "reg.example:443/rosetta", "reg.example/rosetta/"):
         assert "changes a fixed-tag third-party image while sharing INTERNAL_REGISTRY" in judged(spelling, changed), spelling
         assert judged(spelling, same) == [], spelling
@@ -1081,12 +1151,14 @@ def test_ledger_proof_refuses_an_unledgered_line_on_a_ledgered_path_until_main_r
     patch = _edit_line(repo, "a.txt", 3, "gap 3", "Gap patch\n\nGap-Patch: GL#7")
     _ledger(repo, f"## GL#7 {patch}\n- path: a.txt\n".encode())
     stray = _edit_line(repo, "a.txt", 15, "unledgered", "Unledgered")
+    _git(repo, "replace", stray, f"{stray}^")  # git would now show the clean commit before it
 
     with pytest.raises(release.ReleaseStop) as refused:
         release.verify_ledger_proof(repo, base, stray)
 
     assert str(refused.value) == ("STOP: upstream-owned content differs from gap_base plus the ledgered patches in: a.txt "
                                   "— ledger every upstream-owned change or revert it on main")
+    _git(repo, "replace", "-d", stray)
     _git(repo, "revert", "--no-edit", stray)
     assert release.verify_ledger_proof(repo, base, _git(repo, "rev-parse", "HEAD").stdout.strip()) == ["a.txt"]
 
@@ -1161,6 +1233,12 @@ def test_ledger_proof_refuses_a_ledgered_merge_commit(tmp_path: Path):
     _git(repo, "switch", "-q", "-c", "feat", fork)
     patch = _edit_line(repo, "a.txt", 4, "gap 4", "Gap patch\n\nGap-Patch: GL#13")
     _git(repo, "switch", "-q", "main")
+    # main holds the same change through another commit; the one the ledger names stayed on its branch.
+    _edit_line(repo, "a.txt", 4, "gap 4", "Copied")
+    target = _ledger(repo, f"## GL#13 {patch}\n- path: a.txt\n".encode())
+    with pytest.raises(release.ReleaseStop, match=f"names {patch}, which is not an ancestor of {target}"):
+        release.verify_ledger_proof(repo, base, target)
+    _git(repo, "reset", "-q", "--hard", fork)
     _git(repo, "merge", "-q", "--no-ff", "-m", "Merge feat", "feat")
     merge = _git(repo, "rev-parse", "HEAD").stdout.strip()
     target = _ledger(repo, f"## GL#13 {merge}\n- path: a.txt\n".encode())
