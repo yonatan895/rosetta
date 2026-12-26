@@ -266,6 +266,8 @@ class Worker:
             spoken = await answered(place, place.spoken, self.log.clock() + limits.run_minutes * 60, self.log.clock, limits.look_s, self._sleep)
         except TimeOver:
             raise Stop("connector", texts.NO_CONNECTOR.format(system=system), final=False) from None
+        if not spoken.languages:
+            raise Stop("connector", texts.NO_LANGUAGE.format(system=system), final=False)
         goal = Goal(self.log, task, place, spoken, lambda *said: second_tests(ask_second, *said), limits, reads.explained, sleep=self._sleep)
         if not of(rows, "start"):
             self.log.add(task, *goal.begin(reads.about(), await reads.first_look(rows[0].body["goal"])))

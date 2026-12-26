@@ -221,7 +221,7 @@ def zos(text: Callable[[], str]) -> dict[str, Any]:
             "zowe_mcp_security_product_decides": "datasets"}
 
 
-def test_no_read_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> None:
+def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> None:
     def everything() -> str:
         runs = [f"{run} ran as DEMO{run[-4:]}" for run in rig.stand.started()]
         return "\n".join(["REPORT KEYS", f"left by somebody: {SECRET} 1", *runs, "the end"])
@@ -230,11 +230,12 @@ def test_no_read_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
         return next(body["id"] for body in reversed(of(rig.rows(), "job")) if body["shown"] is shown)
 
     read = call("dataset_read", {"dataset": "SITE.NAMES"})
-    rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, RUN), line(text="Done."), line(read),
+    rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, RUN), line(text="Done."), line(read, call("run_test", {"test": "blank lines"})),
                                lambda: line(call("dataset_read", {"dataset": f"U.{run_id(False)}.IN"})), line(WHOLE), line(text="Done.")),
               **zos(everything))
     assert rig.play(new, agree) == ["proposes", "passed"]
-    listed, refused = tool_texts(rig)[-3:-1]
+    by_name, listed, refused = tool_texts(rig)[-4:-1]
+    assert by_name == texts.NO_TEST.format(name="blank lines", names="two keys, all together")
     assert "the end" in listed and "2 lines are left out" in listed and listed.count(" ran as DEMO") == 2
     assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 1  # type: ignore[union-attr]
     assert SECRET not in "".join(rig.model.sent)
@@ -266,10 +267,12 @@ def test_a_gateway_that_starts_later_than_the_worker_is_asked_again(tmp_path: Pa
     assert ["dataset_read" in sent for sent in rig.model.offered] == [False, True, True] and offers == []
 
 
-def test_a_connector_that_stays_silent_lets_the_task_wait_for_its_user(tmp_path: Path) -> None:
+def test_a_connector_that_is_silent_or_can_run_nothing_lets_the_task_wait_for_its_user(tmp_path: Path) -> None:
     rig = Rig(tmp_path, Script(line(text="No.")), Limits(run_minutes=0.001, **SMALL))
     there, rig.client = rig.client, httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: httpx2.Response(502)))
     assert rig.play(new) == ["paused"] and texts.NO_CONNECTOR.format(system="SYSA") in said(rig.order("result"))
+    rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: httpx2.Response(200, json={"languages": [], "together": ""})))
+    assert rig.play(answer("go on")) == ["paused"] and texts.NO_LANGUAGE.format(system="SYSA") in said(rig.order("result"))
     rig.client = there
     assert rig.play(answer("go on")) == ["not_finished"]
 

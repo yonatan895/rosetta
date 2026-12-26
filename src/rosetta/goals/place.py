@@ -15,6 +15,7 @@ import httpx2
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 
 START_S, LOOK_S, DELETE_S, ABOUT_S = 180.0, 90.0, 90.0, 30.0
+WAIT_S = 20  # that a look stays for the end of a run, so that a long one takes few logons
 NOT_KNOWN: Mapping[str, Any] = {"ran": "not_known", "return_code": None, "output": [], "whole": True, "said": [], "code": None, "file": None,
              "unknown": "no_end", "system": None, "steps": []}
 
@@ -89,7 +90,7 @@ class Place:
         return job
 
     async def look(self, run: Mapping[str, Any]) -> Seen:
-        said = await self._ask("POST", "/look", LOOK_S, json=run)
+        said = await self._ask("POST", "/look", LOOK_S, json={**run, "wait_s": WAIT_S})
         return Seen(said["state"], said.get("evidence"), said["job"])
 
     async def delete(self, run_id: str, number: str | None) -> list[str]:

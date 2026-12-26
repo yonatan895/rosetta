@@ -139,6 +139,8 @@ STOPPED: Final = "You stopped it. What a test run left on z/OS is deleted."
 DELETED: Final = "Task {code} is deleted, with all that was kept of it."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
 NO_CONNECTOR: Final = ("The connector of {system} gives no answer, so the task waits. When its operators corrected that, answer the task: go on.")
+NO_LANGUAGE: Final = ("The connector of {system} names no language in which programs can run there now, so the task waits. When its operators corrected "
+                      "that, answer the task: go on.")
 RIGHTS_OLD: Final = ("Your last word to this task is more than {hours} hours old. Rosetta acts with your rights only as long as you come back to it, so "
                      "the task waits.")
 SILENT: Final = "The model server gives no answer since {at}. It is asked again until it does, and the task goes on then."
