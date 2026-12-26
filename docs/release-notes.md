@@ -4573,3 +4573,11 @@ Nothing is removed from the extension surface.
 - REXX, CLIST and COBOL are such files of ours now (`src/rosetta/coding_loop/languages/`), so a correction of one is a change of text.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Unused programs for measurements and upkeep are gone (proposed 2026-12-26)
+
+- Gone are release acceptance, the triage of missed questions, the failure and packing reports, review sheets, the builder of the
+  question sets, two coverage measures, the rename script, and a search server that the chart never started.
+- You do nothing: no deploy, ingest or answer uses them.
+
+Nothing is removed from the extension surface.
