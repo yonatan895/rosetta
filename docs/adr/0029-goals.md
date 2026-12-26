@@ -50,7 +50,8 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    that it read; others see its state and the names of those sources. Whoever may order on the system may stop it; only its owner agrees, answers and deletes.
 9. **A pod of its own.** The connector holds the z/OS password, and a model that chooses its reads does not belong beside it; the agent restarts with every release and has replicas.
    The worker has one replica, one claim, its own key of the model, and takes orders from the agent alone. It has the bearers of the live sources and no z/OS user.
-10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own.
+10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own. An expected output may name what it rests on by a
+    piece of text; code finds the whole line in what was read or in the user's words, so a source cannot be made up.
 
 ## What is promised, and what is not
 

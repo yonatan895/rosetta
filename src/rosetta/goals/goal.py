@@ -22,6 +22,7 @@ from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.goals import texts
 from rosetta.goals.agreement import (
+    PIECES_MAX,
     Case,
     Proposal,
     drafted,
@@ -44,6 +45,7 @@ from rosetta.goals.place import (
     evidence_of,
 )
 from rosetta.goals.refused import Statement, refused
+from rosetta.goals.rests import line_with
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
@@ -255,9 +257,10 @@ class Goal:
     def tools(self) -> dict[str, Tool]:
         a_try = {"start": {**_TEXT, "description": "the file that is started; without it the file that the user will start"}, "argument": _TEXT,
                  "input": {**_TEXT, "description": f"the records of DD IN, line by line, at most {SOURCE_LINES_MAX}"}}
+        rests = {"type": "array", "maxItems": PIECES_MAX, "items": _TEXT, "description": texts.PIECES}
         test = {"type": "object", "properties": {
             "name": {**_TEXT, "description": "1 to 40 letters, digits, blanks and hyphens"}, **a_try,
-            "output": {**_TEXT, "description": "the whole of DD OUT, line by line"}, "return_code": {"type": "integer"},
+            "output": {**_TEXT, "description": "the whole of DD OUT, line by line"}, "return_code": {"type": "integer"}, "rests_on": rests,
             "not_compared": {"type": "array", "description": "columns that differ from run to run, such as a date", "items": {
                 "type": "object", "properties": {name: {"type": "integer"} for name in ("first", "last", "line")},
                 "required": ["first", "last"]}}}, "required": ["name", "output"]}
@@ -269,7 +272,7 @@ class Goal:
         def entries(name: str, one: Mapping[str, Any]) -> Mapping[str, Any]:
             most, what = texts.LISTS[name]
             return {"type": "array", "description": f"at most {most}: {what}", "maxItems": most, "items": one}
-        point = {"type": "object", "properties": {name: words(name) for name in ("point", "proposed")}, "required": ["point", "proposed"]}
+        point = {"type": "object", "properties": {**{name: words(name) for name in ("point", "proposed")}, "rests_on": rests}, "required": ["point", "proposed"]}
         file = {"type": "object", "properties": {"name": {**_TEXT, "description": "1 to 8 letters and digits, a letter first"},
                                                  "language": {**_TEXT, "enum": list(self.spoken.languages)}, "does": words("does")},
                 "required": ["name", "language", "does"]}
@@ -295,6 +298,11 @@ class Goal:
                 draft = replace(drafted(args, self.place.system, self.spoken.languages, self.limits.agreed(), shown), task=self.task)
             except NotUsable as fault:
                 raise Refused(f"Not proposed: {fault}.") from None
+            found = [(name, [(piece, line_with(rows, said, piece)) for piece in pieces]) for name, pieces in draft.rests]
+            missing, refusal = [f'"{piece}"' for _, pairs in found for piece, line in pairs if not line], texts.NO_SOURCE.partition("{")[0]
+            if missing and not any(str(body["content"]).startswith(refusal) for body in of(since(rows, "question"), "message")):
+                raise Refused(texts.NO_SOURCE.format(pieces=", ".join(missing)))
+            draft = replace(draft, rests=tuple((name, lines) for name, pairs in found if (lines := tuple(line for _, line in pairs if line))))
 
             def with_tests(added: Sequence[AgreedTest] = (), one_new: bool = True) -> Proposal:
                 return draft.with_tests("\n".join((said, draft.goal, *draft.points)), users, added, one_new)

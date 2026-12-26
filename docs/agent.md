@@ -2207,7 +2207,8 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
 
 - **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A yes in words, a message with a code that the chat has shown, and one short line under a page that waits are answered with the lines to write, and
   never by the model that answers from the manuals. A stop is taken with any words behind its code.
-- **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests. Each
+- **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, with the
+  lines that the expected outputs rest on: the model copies a piece, and code finds the whole line or says that there is none. Each
   field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order. 24 hours after it the task waits for the user. Data sets and jobs of test
   runs are refused, since a held-back test could be read there.

@@ -217,6 +217,10 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
     out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=", ".join(new)) if new else ""),
             *([texts.ADDED.format(names=added)] if added else []), *([texts.KNOWN_ARE.format(names=known)] if known else []), *([] if new else [texts.NOT_NEW]))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
+    lines = [f"{name}: {one}" for name, found in proposal.rests for one in found]
+    if none := [case.test.name for case in proposal.cases[:asked["own"]] if case.test.name not in dict(proposal.rests)]:
+        lines.append(texts.NO_SOURCE_FOUND.format(names=", ".join(none)))
+    out.block("data", "\n".join(lines), texts.SHOWN_BY)
     if alone := _never_started(proposal, {}):
         out.say(texts.NOT_BY_ITSELF.format(names=", ".join(alone)))
     if pairs := proposal.against():

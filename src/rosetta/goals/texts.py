@@ -86,6 +86,11 @@ LISTS: Final = {
                    f"input by hand. All tests together may have {TEST_LINES_MAX} lines")),
     "not_tested": (8, "what these tests cannot show, one thing in each: the size of real data, rights, other programs, special cases")}
 
+PIECES: Final = ("at most 2 pieces of text, copied as you read them or as the user wrote them, that show why this is right, for example the line of a list of "
+                 "codes. The user is shown the whole lines")
+NO_SOURCE: Final = ("Not proposed: neither what you read nor the user's words hold {pieces}. Copy each piece of rests_on as it stands there, or read it first. "
+                    "If you propose the same again it is taken, and the user is told that no source was found.")
+YOUR_WORDS, IN_MANUALS, FIRST_READ = "your words", "the manuals", "the first look"  # stand before a line that a test rests on
 PROPOSED: Final = "The proposal is shown to the user, with all tests. Its points are numbered through, first to_decide, then assumed."
 COPIES: Final = "Left out of your tests, because the user brought the same: {n}."
 ADDED_SHOWN: Final = ("A second writer, who knows the user's words and what you read of the site, but nothing that you wrote, added these tests, "
@@ -229,7 +234,7 @@ CHANGED: Final = "**Changed since the proposal of {at}:** {parts}. All the rest 
 UNCHANGED: Final = "**This is the proposal from before your last answer, unchanged.**"
 TESTS_THAT: Final = ("tests with another content", "new tests", "tests that are gone")
 PARTS: Final = {"to_decide": "what you are to decide", "assumed": "what is assumed", "goal": "what will be built", "files": "the files", "start": "what you start",
-                "may_touch": "what the programs may change", "not_tested": "what the tests cannot show", "limits": "the limits"}
+                "may_touch": "what the programs may change", "not_tested": "what the tests cannot show", "limits": "the limits", "rests": "what the outputs rest on"}
 AGREED: Final = "Agreed at {at}, {left}."
 ANOTHER_YES: Final = " That cannot be changed while it works. To leave out another test, stop the task and write `agree {code} without NAME`."
 WHO_SEES: Final = ("Only you see this proposal. If you agree, everybody who may have programs written on {system} and may read what is named above sees the "
@@ -246,6 +251,9 @@ ADDED: Final = ("A second call of a model wrote these, from your words and from 
                 "one stops a right program.")
 NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the same case by itself. Programs made only to pass them "
                   "would pass, so read or try them yourself before you use them.")
+SHOWN_BY: Final = ("**What the outputs rest on:** whole lines of what you wrote and of what was read, which Rosetta found where the model pointed. Compare the "
+                   "outputs with them:")
+NO_SOURCE_FOUND: Final = "The model gave no source that Rosetta could find for: {names}."
 NOT_BY_ITSELF: Final = "No test starts these files by themselves, so they are tested only as far as a started one calls them: {names}."
 AGAINST: Final = ("**No program can pass all of these tests:** {pairs} get the same and expect different results. Say what is right, or leave the "
                   "wrong one out.")

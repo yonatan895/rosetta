@@ -389,9 +389,10 @@ def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_agai
     def passes(hour: float) -> float:
         rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if hears == "nothing" and rig.stand.started() and hour < 3 else None
         rig.stand.word = "cancelled" if hears.startswith("a word") and hour < 3 else ""
-        if silent and hour > (3 if hears == "nothing" else 1.5):
+        if hears.startswith("a word") or hears == "nothing" and hour >= 3:
             (tmp_path / "go-on").touch()
-        return 0.25 if rig.stand.started() else 0.0
+        ended = any((one / "code").exists() for one in rig.stand.folder.iterdir())  # only then the connector has a word for how
+        return 0.25 if rig.stand.started() and hour < 3.5 and (ended or not hears.startswith("a word")) else 0.0
     with_time(rig, passes)
     assert rig.play(new, agree) == ["proposes", "passed" if silent else "paused"]
     if not silent:
@@ -727,6 +728,19 @@ def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path)
             in said(rig.order("result")))
     rig.play(answer("Is that all?"))
     assert texts.UNCHANGED in said(rig.order("result"))
+
+
+def test_a_test_shows_the_whole_line_that_it_rests_on_and_a_source_that_stands_nowhere_is_told_once(tmp_path: Path) -> None:
+    tests = [{**PROPOSAL["tests"][0], "rests_on": ["keys are COUNTED", "made up by me"]}, PROPOSAL["tests"][1]]
+    whole = {**PROPOSAL, "tests": tests, "to_decide": [{"point": "The title", "proposed": "REPORT KEYS", "rests_on": ["reportand the name"]}]}
+    rig = Rig(tmp_path, Script(line(call("dataset_read", {"dataset": "SITE.DOC"})), line(call("propose", whole)), line(call("propose", whole)), line(text="Proposed.")),
+              **zos(lambda: "A TITLE\n  Keys  are counted by line, 7 OF THEM\nTHE END"))
+    assert rig.play(new) == ["proposes"]
+    _, refused, taken = tool_texts(rig)
+    assert refused.startswith("Not proposed: neither what you read nor the user's words hold \"made up by me\".") and taken.startswith(texts.PROPOSED)
+    page = said(rig.order("result"), "data")
+    assert (f"point 1: your words: {GOAL}\ntwo keys: SITE.DOC: Keys are counted by line, 7 OF THEM\n"
+            "The model gave no source that Rosetta could find for: all together.") in page and "made up" not in page
 
 
 def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_of_one_task(tmp_path: Path) -> None:

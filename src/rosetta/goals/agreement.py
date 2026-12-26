@@ -29,6 +29,7 @@ from rosetta.goals.texts import FIELDS, LISTS, TEST_LINES_MAX
 
 CODE_CHARS = 8
 NAME_CHARS = 40  # of a test
+PIECES_MAX = 2  # of what was read, for one test or point
 ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
 _ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *:(?!\d))")  # "2: no, 3: as you say", and no numbered list of wishes
 _NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,7}")
@@ -63,6 +64,7 @@ class Proposal:
     to_decide: tuple[str, ...] = ()  # each with what is proposed for it
     assumed: tuple[str, ...] = ()
     task: str = ""  # so that a code names one proposal of one task, also when another task proposes the same
+    rests: tuple[tuple[str, tuple[str, ...]], ...] = ()  # of a test of the model or a point to decide: the lines that show why it is right
     kept: str = field(default="", compare=False)  # its code as the user saw it: a release that adds a field here voids no yes
 
     @property
@@ -178,9 +180,14 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
             raise NotUsable(f'"{name}" must be a list of at most {LISTS[name][0]} {"objects" if kind is dict else "texts"}')
         return value
 
+    def pieces(one: Mapping[str, Any]) -> tuple[str, ...]:
+        value = one.get("rests_on") or []
+        return tuple(str(piece) for piece in ([value] if isinstance(value, str) else value)[:PIECES_MAX])
+
     goal, touch = short("goal", args.get("goal")), short("may_touch", args.get("may_touch"))
     to_decide = tuple(f"{short('point', one.get('point')).rstrip('.')} - proposed: {short('proposed', one.get('proposed'))}"
                       for one in entries("to_decide"))
+    rests = [(f"point {n}", pieces(one)) for n, one in enumerate(entries("to_decide"), 1) if pieces(one)]
     assumed, not_tested = (tuple(short(name, one) for one in entries(name, str)) for name in ("assumed", "not_tested"))
     files = tuple(File(str(one.get("name", "")).strip().upper(), str(one.get("language", "")).strip().lower(), short("does", one.get("does")))
                   for one in entries("files"))
@@ -201,6 +208,7 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
         check_test(case.test, number)
         if case.start != start or replace(case.test, name="") not in [replace(test, name="") for test in brought]:  # else every check runs it twice
             cases.append(replace(case, test=_named_apart(case.test, taken)))
+            rests += [(cases[-1].test.name, found)] if (found := pieces(one)) else []
     if len(cases) > (most := LISTS["tests"][0]):
         raise NotUsable(f"there may be {most} tests besides those of the user, and these are {len(cases)}")
     if (n := sum(len(case.test.input) + len(case.test.output) for case in cases)) > TEST_LINES_MAX:
@@ -211,7 +219,7 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
     if not enough and not any(case.start == start and any(case.test.output) for case in cases):
         raise NotUsable(f"at least one test must start {start}, the file that the user will start, and expect an output")
     return Proposal(system, goal, files, start, tuple(cases), touch, "\n".join(f"- {one}" for one in not_tested), tuple(sorted(limits.items())),
-                    to_decide, assumed)
+                    to_decide, assumed, rests=tuple(rests))
 
 
 def _test(one: Mapping[str, Any], number: int) -> AgreedTest:
