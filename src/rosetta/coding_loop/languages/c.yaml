@@ -83,11 +83,20 @@ tell: |
   @TIME@
   @PATH@
     fopen("//'DEMO.DATA'", "w") opens a data set by its name.
-  - It is compiled with IBM's XL C as C99, with int, long and pointers of 32 bits, and bound with Language Environment, whose C library is all
-    there is. Floating point is hexadecimal, without NaN and infinity.
+  - It is compiled with IBM's XL C as C99, with int, long and pointers of 32 bits, and bound with Language Environment. There are no headers but
+    those of its C library. Floating point is hexadecimal, without NaN and infinity.
   - A test fails when the program calls a function that nothing declares. Include its header.
   - Characters are EBCDIC. There are others between i and j and between r and s, so ask isalpha and islower.
-  - All of it is in this one source. A line has at most 80 characters, without tabs. Keep to 72, because usual jobs read no further.
+  @ALONE@
+  - All of it is in this one source.
+  - A line has at most 80 characters, without tabs. Keep to 72, because usual jobs read no further.
+
+beside: |
+  - system("PGM=NAME,PARM='argument'") starts the program of another file and gives back its return code, or -1 if it did not start. Where that
+    program is in C and the argument has a slash, write another slash before the argument.
+  - Instead of main, a file can have a function with the file's name, in capitals. The binder joins it to a program in C or COBOL that calls it:
+    C declares it first, as int SUMUP(char *text, int *total), and COBOL has CALL 'SUMUP' USING TEXT-1 TOTAL. C calls a program in COBOL in the
+    same way.
 
 use: >
   To compile it in a job of your own, give the compiler LANGLVL(EXTC99), LONGNAME, NOMARGINS and NOSEQUENCE. Its defaults know no comments with //

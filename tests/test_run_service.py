@@ -651,8 +651,8 @@ def test_the_model_is_told_how_each_file_runs_and_how_they_start_each_other(tmp_
         # The examples are programs that this connector takes.
         example = [line for line in spoken.beside.split("\n") if line.startswith("    ")]
         assert not example or spoken.fault([line.removeprefix(" " * (len(example[0]) - len(example[0].lstrip()))) for line in example]) is None
-    assert {one["name"] for one in told["languages"] if language(one["name"]).alone} == {"cobol", "hlasm"}
-    assert "REXX in the library of DD SYSEXEC, HLASM and COBOL in the library of DD STEPLIB, CLIST in the library of DD SYSPROC." in told["together"]
+    assert {one["name"] for one in told["languages"] if language(one["name"]).alone} == {"cobol", "hlasm", "c"}
+    assert "REXX in the library of DD SYSEXEC, HLASM and COBOL and C in the library of DD STEPLIB, CLIST in the library of DD SYSPROC." in told["together"]
     assert "No other file can start one in JCL or Java." in told["together"]
     service._offers = lambda name: name == "jcl"
     assert ([one["name"] for one in service.about(now())["languages"]], service.about(now())["together"]) == (["jcl"], "")
