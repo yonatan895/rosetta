@@ -912,8 +912,8 @@ def _check_hlasm(lines: list[str], check: Check, *, plain_tag: bool) -> bool:
 
 
 def _meant_label(statement: _Line) -> str:
-    """The label that stands alone in its line, has a colon, or stands where the operation belongs. For the last one only
-    the name of a register is certain, before EQU: any other word there may be a macro."""
+    """The label that stands alone in its line, has a colon, or stands where the operation belongs. Of the last ones only
+    the name of a register is one for certain, before EQU: any other word there may be a macro."""
     name, operation = statement.name, statement.operation
     if not name and _REGISTER_RE.fullmatch(operation) and statement.operand.upper() == "EQU":
         return operation
@@ -923,12 +923,21 @@ def _meant_label(statement: _Line) -> str:
 
 def _check_module(module: list[_Line], check: Check) -> None:
     known = _PLAIN | _WITH_SYMBOLS | _QUIET_MACROS | _MACHINE | {"YREGS"}
+    uses, unread = list[tuple[int, set[str]]](), False
+    for statement in module:
+        try:
+            uses.append((statement.number, _used(statement)))
+        except _Unread:
+            unread = True
+    used = set[str]().union(*(names for _, names in uses))
     defined: dict[str, int] = {}
     others: set[str] = set()  # sections, names of other modules, labels of operations not known here
     operations = set[str]()
     for statement in module:
         name, operation = statement.name, statement.operation
-        if label := _meant_label(statement):
+        label = _meant_label(statement)
+        # A word alone that nothing uses, or that is an operation, may be one in the wrong column.
+        if label and (label != name or label in used and label not in known | _FIELD_MACROS):
             check.add(statement.number, _LABEL.format(label))
             name, operation = label, operation if name and operation else "EQU"
         operations.add(operation)
@@ -950,17 +959,12 @@ def _check_module(module: list[_Line], check: Check) -> None:
         check.skipped[rule] = "it uses operations that the check does not know, such as macros or COPY"
     if hidden - _FIELD_MACROS:
         return
-    used = list[tuple[int, set[str]]]()
-    for statement in module:
-        try:
-            used.append((statement.number, _used(statement)))
-        except _Unread:
-            hidden.add(statement.operation)
-            check.skipped[rule] = "it has an operand that the check cannot read to its end"
+    if unread:
+        check.skipped[rule] = "it has an operand that the check cannot read to its end"
     told = defined.keys() | others
-    for number, names in used:
+    for number, names in uses:
         for symbol in sorted(names - told):
-            if not hidden or _REGISTER_RE.fullmatch(symbol):
+            if not (hidden or unread) or _REGISTER_RE.fullmatch(symbol):
                 check.add(number, _UNDEFINED.format(symbol))
         told |= names
 
