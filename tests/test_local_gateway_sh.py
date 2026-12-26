@@ -311,9 +311,10 @@ case "$*" in
     next_id container
     echo "$name $net_id $owner" > "containers/$id"
     case "$*" in *" -d "*) echo "$id"; exit 0 ;; esac
-    # The gateway ends by itself, and --rm removes it.
     cp "${mount%%:*}/config.yaml" served.yaml
-    rm "containers/$id"
+    # The gateway ends by itself, and --rm removes it. One that takes a wrong key runs until it is removed.
+    while [ -n "$FAKE_WRONG_KEY" ] && [ -e "containers/$id" ]; do sleep .02; done
+    rm -f "containers/$id"
     if [ -n "$FAKE_LOG_BYTES" ]; then
         head -c "$FAKE_LOG_BYTES" /dev/zero | tr '\0' X
         head -c "$FAKE_LOG_BYTES" /dev/zero | tr '\0' Y >&2
@@ -324,6 +325,7 @@ esac
 '''
 CURL = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_ROOT/curl-calls"
+until [ -z "$FAKE_WRONG_KEY" ] || [ -e "$FAKE_ROOT/served.yaml" ]; do sleep .02; done
 case "$*" in *sk-local-wrong*) printf "${FAKE_WRONG_KEY:-401}" ;; *"-w "*) printf 200 ;; esac
 """
 # The process number of the log's reader, to see that it has ended.
