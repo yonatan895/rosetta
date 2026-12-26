@@ -1,7 +1,7 @@
 # Packing diagnostic (record)
 
-Status: dated record for issue #811 phase 0, 2026-10-17. Tool: [`scripts/packing_diagnostic.py`](../../scripts/packing_diagnostic.py)
-(tests: `tests/test_packing_diagnostic.py`). Base: `main` `a3b3b20`. Owner of the packing rules it measures:
+Status: dated record for issue #811 phase 0, 2026-10-17. Tool: `scripts/packing_diagnostic.py`
+(tests: `tests/test_packing_diagnostic.py`; both are in the history only). Base: `main` `a3b3b20`. Owner of the packing rules it measures:
 [answer contract](../agent.md#answer-contract). This is a measurement, not an acceptance run: no LLM, no answers, estimator-only
 token counting. It holds counts, ranks and identifiers only (no manual or chunk text).
 

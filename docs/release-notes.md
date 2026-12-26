@@ -4581,3 +4581,11 @@ Nothing is removed from the extension surface.
 - Where the security product decides, a good name was told "too many names were refused" while others were still on their way. Now it waits for them. The limits are the same, and you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Unused programs for measurements and upkeep are gone (proposed 2026-12-26)
+
+- Gone are release acceptance, the triage of missed questions, the failure and packing reports, review sheets, the builder of the
+  question sets, two coverage measures, the rename script, and a search server that the chart never started.
+- You do nothing: no deploy, ingest or answer uses them.
+
+Nothing is removed from the extension surface.

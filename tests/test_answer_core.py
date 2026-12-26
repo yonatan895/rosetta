@@ -3616,7 +3616,6 @@ SERVING_ENTRY_MODULES = (
     "rosetta.gateways.gitlab",
     "rosetta.gateways.gitlab_probe",
     "rosetta.mcp.__main__",
-    "rosetta.mcp.knowledge",
     "rosetta.mcp.site_probe",
     "rosetta.eval.read_whole_probe",
     "rosetta.ops.__main__",
@@ -3633,15 +3632,11 @@ PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.tools.book_check",
     "rosetta.tools.approved_scripts",
     "rosetta.serve.__main__",
-    "rosetta.eval.acceptance",
     "rosetta.eval.answers",
     "rosetta.eval.chat",
-    "rosetta.eval.coverage",
     "rosetta.eval.gold_candidates",
-    "rosetta.eval.miss_triage",
     "rosetta.eval.page_image_arm",
     "rosetta.eval.reports",
-    "rosetta.eval.spot_check",
 )
 # Offline and batch tools that read no PDF, probed like serving entries. The scheduled evaluation is not a serving
 # entry for the static walk: it loads the docs Pipe by file path, which that walk cannot follow.
