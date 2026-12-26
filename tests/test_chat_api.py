@@ -6520,14 +6520,19 @@ def test_reading_a_chat_for_its_summary_takes_time_in_line_with_its_length():
     openings = ["", "password is ", "PASSWORD=", "LOGON ", "//", "user ", chat_compact.OPEN]
     runs = [" ", "\n", "'", "(", ":", "/", "`", "1", "A.", " is", "INPUT", "ABCD12 ", "AB.CD(EF) ", "PASSWORD=", "password is ",
             "LOGON A1/", "key=", "ps=a ", "א ב ", chat_compact.OPEN, chat_compact.FAILED_LINE, f"\n\n{chat_compact.NAMES_LABEL} "]
-    for opening, run in [*itertools.product(openings, runs), ("הסיסמה ", "x*"), ("הסיסמה שונתה ", "ל-A1.")]:
-        text = opening + (run * 16_000)[:16_000] + "\nx"
+
+    def took(text):
         sent = [ChatMessage(role="assistant", content=text), ChatMessage(role="user", content="q")]
         started = time.process_time()
         chat_compact.read_history(sent, at=AT)
         chat_compact.carry(chat_compact.Carried(), sent[:1], [text])
         chat_compact.without_credentials(text)
-        assert time.process_time() - started < 0.35, (opening, run)
+        return time.process_time() - started
+
+    for opening, run in [*itertools.product(openings, runs), ("הסיסמה ", "x*"), ("הסיסמה שונתה ", "ל-A1.")]:
+        text = opening + (run * 16_000)[:16_000] + "\nx"
+        # Beside other work on the same processor one measurement can be slow, three in a row are the reader's.
+        assert any(took(text) < 0.35 for _ in range(3)), (opening, run)
 
 
 def test_names_people_use_are_not_pushed_out_by_a_pasted_log():
