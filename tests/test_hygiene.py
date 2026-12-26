@@ -305,8 +305,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      'tool call may go out with no token (#1088 item 3)'): 1,
     ('scripts/run_local_stack.sh',
      "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."): 1,
-    ('src/rosetta/eval/miss_triage.py',
-     'no selected answer row carries final_hits: the report predates #1191 or was '): 1,
     ('src/rosetta/ingest/placement.py',
      '(snapshot-gated replica/rebuild migration, issue #360) — '): 1,
     ('src/rosetta/ingest/publish.py',
@@ -335,8 +333,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      '#1193'): 1,
     ('tests/test_map_values.py',
      "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "): 1,
-    ('tests/test_miss_triage.py',
-     'predates #1191'): 1,
 }
 
 

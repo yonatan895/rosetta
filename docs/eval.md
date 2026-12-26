@@ -831,37 +831,6 @@ that stands in two reports, exits 2. `also` lists further model failures, `gold_
 missing, and `pool_disagrees` marks rows where the two reports saw different search results. The report holds ids
 and classes only. In DIA-17 and DIA-23 either expected document is enough, but they count as a miss when one lacks.
 
-### Retrieval-miss triage
-
-`python -m rosetta.eval.miss_triage` finds out where a missed row lost its evidence, and whether the lost chunk names
-its own subject. It only reads.
-
-1. **`classify`**, in the agent's pod: needs `--golden`, the full answer report(s) of a `--stream` run (`--report`), the
-   taxonomy (`--taxonomy`), a pool from `capture_pool.py --depth 50` (`--pools`) and `--out`. It takes the failing
-   rows with a retrieval miss, first pass only.
-2. **`show CHUNK_ID`** or **`show DOC_ID@PAGE_LABEL`** prints the text that was embedded, to the console only. Read every
-   row of bucket A and write `reading.tsv`, one line each:
-   `id<TAB>yes|no|unidentifiable|wrong_gold<TAB>message|syntax|table|narrative|-<TAB>reason` (`yes`: the chunk does
-   not name its subject).
-3. **`export --triage --reading --out`** writes the only file that may leave: counts, row ids, verdicts and chunk types.
-
-| Bucket | The expected chunk | Look at |
-|---|---|---|
-| A | is in no leg of the search | recall: embedding, words, chunk text |
-| B | is in a leg, but not among the final hits; `beyond_prefetch` when it ranks below the served depth | ranking |
-| C | was among the final hits | the answer stage |
-| D | does not exist in the index, or the label is wrong | corpus or label |
-| E | the question was treated as an identifier | identifier search |
-| `unknown_*` | cannot be told: no `final_hits`, or no pool record | fix the input and run again |
-
-- **Which chunk is expected:** the row's `gold_chunk_ids`; otherwise every chunk of the expected documents that fits
-  the heading and page of the row and, where it has `gold_must_contain`, holds one of those strings. The last step
-  is a guess; `gold_basis` names the rules used.
-- A row with several missing documents takes the earliest bucket (A before B, C, D). `partial` marks a row that got
-  one of its documents: read it before you count it as a miss.
-- Exit 0 done, 1 some rows are `unknown_*`, 2 refused, with the reason. The tool sets no threshold: fix yours
-  before the run.
-
 ### Page-image A/B
 
 `python -m rosetta.eval.page_image_arm` answers one question before anybody builds page images into the product: do
