@@ -223,11 +223,11 @@ def everything(tmp_path_factory):
         "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "fb-secret",
         "GATEWAY_API_KEY_SECRET_KEY": "shared-key", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search,read_file,read_job_log",
         "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
-        "METRICS_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true",
+        "METRICS_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true", "RERANK_ENDPOINT_ORDER": "rerank_first",
         # Two more spellings of the one boolean parser (model_config.parse_strict_bool).
         "CONTEXTUAL_EMBED_ENABLED": "YES", "LLM_STREAM": "no",
         "CONTEXT_LLM_BASE_URL": "http://llm:8000/v1", "CONTEXT_LLM_MODEL": "m",
-    }, _fails("cluster-info", "get storageclass", "get scc", text=FORBIDDEN))
+    }, _fails("cluster-info", "get storageclass", "get scc", "get namespace", text=FORBIDDEN))
 
 
 def test_validate_clean_exits_zero(plain):
@@ -1798,7 +1798,8 @@ def test_validate_live_refuses_a_storageclass_that_is_not_shown_to_exist(tree, t
 def test_validate_live_namespace_admin_passes_cluster_probe(everything):
     """A namespace admin as measured on a cluster: kube-system and cluster-scoped reads are Forbidden, API
     discovery succeeds. What such a user cannot see is said, not refused, and not called absent."""
-    assert any("get storageclass" in call for call in everything.live.calls)
+    for read in ("get storageclass", "get namespace"):
+        assert any(read in call for call in everything.live.calls)
     assert "cannot connect" not in everything.live.err
     assert "may not read StorageClass 'standard' (Forbidden); existence is NOT verified" in everything.live.out
     assert "cluster type is NOT determined" in everything.live.out
