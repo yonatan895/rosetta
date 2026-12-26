@@ -681,6 +681,23 @@ def test_fail_closed_inputs(monkeypatch, mapper_env, key, val):
     assert "FAIL" in r.stderr
 
 
+@pytest.mark.parametrize("script", ["model_config.py", "map_values.py"])
+def test_every_fault_is_named_at_once(tmp_path, script):
+    """The operator corrects airgap.env once: all faults together give the lines that each gives alone, none twice."""
+    faults = [{"REQUEST_DEADLINE_S": "zq"}, {"RERANK_CANDIDATES": "0"}, {"FEEDBACK_ENABLED": "true"},
+              {"SPLUNK_GATEWAY_ENABLED": "true"}, {"ZOS_READ_ENABLED": "true"},
+              {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "zq"}, {"SITE_EVAL_START": "zq"}]
+    argv = ["--out", str(tmp_path / "values.yaml")] if script == "map_values.py" else []
+
+    def said(changed):
+        return run_main(script, *argv, env={**BASE_ENV, **changed}).stderr.splitlines()
+
+    alone = [said(fault) for fault in faults]
+    assert all(alone) and said({}) == []
+    together = said({name: value for fault in faults for name, value in fault.items()})
+    assert sorted(together) == sorted({line for lines in alone for line in lines})
+
+
 def test_without_ingest_job_mode(monkeypatch, mapper_env):
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     monkeypatch.delenv("QDRANT_SHARD_NUMBER")
@@ -4263,8 +4280,7 @@ def _deploy_misses(monkeypatch, tmp_path, table: dict[str, str]) -> list[str]:
         for tool, source in table.items():
             if source not in decisions:
                 misses.append(f"mapper: no deploy decision for source {source} ({tool})")
-                continue
-            refusals, closes = decisions[source]
+            refusals, closes = decisions.get(source, ((), True))  # an unknown source closes them
             for mapped, refusal in refusals:
                 try:
                     mapped(tool)

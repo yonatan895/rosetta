@@ -2019,6 +2019,10 @@ def test_openwebui_missing_secret_key_refuses_before_mutation(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
+def _route_after(tree, *env):
+    return _part(tree, "resolve_deploy_inputs\nKC=kubectl\nverify_openwebui_route ''", *env)
+
+
 def test_openwebui_route_not_converged_after_release_is_deleted_and_fails(tree):
     live = _write_json(tree, "owui-route.json", _owui_route(host="other.example"))
     r = _owui_deploy(tree, live=live)
@@ -2026,14 +2030,15 @@ def test_openwebui_route_not_converged_after_release_is_deleted_and_fails(tree):
     assert "Route rag-openwebui did not converge" in r.stderr
     log = _helm_log(tree)
     assert log.index("delete\nroute.route.openshift.io/rag-openwebui") > log.index("upgrade")
+    stays = _owui_deploy(tree, ("DELETE_FAIL", "1"), live=live, run=_route_after)
+    assert stays.returncode == 1 and "is not its contract AND could not be deleted: run 'kubectl -n ns delete" in stays.stderr
 
 
 def test_another_owners_route_that_does_not_fit_is_left_alone_after_the_release(tree):
     """The same Route as above, but not ours: it is not deleted. That test shows when a deploy asks this."""
     route = _owui_route(host="other.example")
     route["metadata"]["labels"] = {"app.kubernetes.io/managed-by": "other"}
-    r = _owui_deploy(tree, live=_write_json(tree, "owui-route.json", route), run=lambda tree, *env: _part(
-        tree, "resolve_deploy_inputs\nKC=kubectl\nverify_openwebui_route ''", *env))
+    r = _owui_deploy(tree, live=_write_json(tree, "owui-route.json", route), run=_route_after)
     assert r.returncode != 0 and "Route rag-openwebui ownership is not established" in r.stderr
     assert "delete" not in _helm_log(tree)
 
@@ -2055,6 +2060,10 @@ def test_openwebui_incompatible_owned_route_is_retired_before_the_release(tree):
     assert r.returncode == 0, r.stderr
     log = _helm_log(tree)
     assert log.index("delete\nroute.route.openshift.io/rag-openwebui") < log.index("upgrade")
+    tree[1].unlink()
+    stays = _owui_deploy(tree, ("ROUTES_FILE", routes), ("DELETE_FAIL", "1"))
+    assert stays.returncode == 1 and "upgrade" not in _helm_log(tree)
+    assert "cannot remove incompatible owned Route rag-openwebui before the release" in stays.stderr
 
 
 def test_openwebui_off_renders_and_runs_nothing_of_it(plain):
@@ -2298,6 +2307,8 @@ def test_a_gap_release_without_a_declared_stage_is_refused_before_any_cluster_ca
     assert _helm_log(tree) == "", "no client call before the stage is known"
     declared_in_the_shell = _part(tree, _STAGE, *_gap_env(tree))
     assert declared_in_the_shell.returncode == 0, declared_in_the_shell.stderr
+    one = "GAP_REHEARSAL_KUBE_CONTEXT" if declared else "GAP_REHEARSAL_INSTALLED_WORKSPACE"
+    _stage_refused(tree, _part(tree, _STAGE, *_gap_env(tree), (one, "")), "this checkout is a gap release (origin: gap)")
 
 
 @pytest.mark.parametrize("origin", [None, "GAP"], ids=["missing", "malformed"])
@@ -2346,6 +2357,8 @@ _LIVE_TARGETS = {
                                         "HELM_KUBECONTEXT names another context"),
     "kubeconfig-from-airgap-env": (_REH_ENV + "export KUBECONFIG='{kubeconfig}'\n", _LIVE_ENV, (),
                                    "GAP_REHEARSAL_KUBE_CONTEXT does not name the context"),
+    "kc-in-process-env": (_REH_ENV, _LIVE_ENV, (("KC", "oc"),),
+                          "this stage's KC differs from the rehearsal workspace's airgap.env"),
     "installed-is-not-a-workspace": (_REH_ENV, _LIVE_ENV, (("GAP_REHEARSAL_INSTALLED_WORKSPACE", "{root}/dist"),),
                                      "the installed workspace is not a release workspace"),
 }
@@ -2386,6 +2399,8 @@ def test_gap_promotion_deploys_only_the_bundle_the_identity_names(tree):
     base = (*_BOTH_ANCHORS, *_RELEASE_PATH)
     wrong = _run(tree, *base, ("GAP_PROMOTE_IDENTITY", "0" * 64))
     _refused_before_any_cluster_write(tree, wrong, "GAP_PROMOTE_IDENTITY is not this bundle's release identity")
+    short = _part(tree, _STAGE, *base, ("GAP_PROMOTE_IDENTITY", identity[:12]))
+    _stage_refused(tree, short, "GAP_PROMOTE_IDENTITY is not this bundle's release identity")
     both = _part(tree, _STAGE, *base, ("GAP_PROMOTE_IDENTITY", identity),
                  ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tree[0])), ("GAP_REHEARSAL_KUBE_CONTEXT", REH_CTX))
     _stage_refused(tree, both, "declares both a rehearsal and a promotion")
@@ -4227,8 +4242,13 @@ def test_gitlab_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
 
 
 def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
+    # What is compared with the release's images, and that it differs, is judged above; here, that each role is.
+    with (tree[0] / "scripts/airgap/image_identity.sh").open("a") as script:
+        script.write('verify_running_images() { echo "compared: $*"; }\n')
     r = _gitlab_deploy(tree, splunk=True)
     assert r.returncode == 0, r.stderr
+    assert re.findall("(?m)^compared: (.*)$", r.stdout) == [
+        "qdrant agent openobserve openwebui openwebui_proxy", "splunk_gateway", "gitlab_gateway"]
     assert "==> Splunk gateway on:" in r.stdout and "==> GitLab gateway on:" in r.stdout
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for _api, kind, name in SPLUNK_OBJECTS + GITLAB_OBJECTS:

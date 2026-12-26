@@ -4589,3 +4589,32 @@ Nothing is removed from the extension surface.
 - Where the security product decides, a good name was told "too many names were refused" while others were still on their way. Now it waits for them. The limits are the same, and you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Unused programs for measurements and upkeep are gone (proposed 2026-12-26)
+
+- Gone are release acceptance, the triage of missed questions, the failure and packing reports, review sheets, the builder of the
+  question sets, two coverage measures, the rename script, and a search server that the chart never started.
+- You do nothing: no deploy, ingest or answer uses them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Every fault of the settings is named at once (proposed 2026-12-26)
+
+- `airgap:validate` stopped at the first wrong value in `airgap.env`. Now it prints a `FAIL:` line for each. Some checks still come
+  alone: first what it needs before that, such as `NAMESPACE`; last `SITE_EVAL_ARMS` and what only the chart refuses.
+- You do nothing: no key, default or message has changed. Five small things differ:
+- A key that is wrong itself gets its own line only. What depends on it is checked when it is right.
+- Some numbers may have more zeros in front: `ZOS_FTP_MAX_SESSIONS=008` was refused and means 8 now.
+- `airgap:config -- check` refuses `EMBED_TIMEOUT_S=0600`, as the deploy always did, and no longer breaks off at an endless number.
+- A wrong value under the old name `TOOL_RESEARCH_SPLUNK_PACED_CHECK` beside the new one stops a deploy and an ingest too, as `airgap:validate` always did.
+- `dist/rosetta-release-values.yaml` holds the same values in another order.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An answer says when the catalog shows no such data set (proposed 2026-12-26)
+
+- Where the security product decides and `dataset_list` is in `ZOS_READ_ENABLED_TOOLS`, a read says so in place of "not found, or may not be read".
+  It counts as a refused name as before.
+- The two limits on refused names may be 0, which is none ([when](deploy.md#zos-no-lists)). You do nothing.
+
+Nothing is removed from the extension surface.

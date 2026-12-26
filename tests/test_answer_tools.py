@@ -5724,6 +5724,9 @@ async def test_where_the_security_product_decides_no_guess_is_sent_and_held_name
     guide = tool_guidance.Guidance(_guided(), _CATALOGUE, (_PROG00,))
     section = guide.corrections_section([_gone("A.PARMLIB(PROG00)", "not_readable"), _gone("B.PARMLIB(PROG00)", "names_held")])
     assert section.count("\n") == 2 and "SYSA" not in section
+    assert guide.corrections_section([_gone("A.PARMLIB(PROG00)", "not_cataloged"), _gone("B.C", "names_held")]).split("\n")[1] == (
+        "- A.PARMLIB(PROG00): the catalog shows the z/OS user no such data set: it does not exist, or the user may not see it. "
+        "It is not tried again for some minutes. Do not try other spellings of it.")
 
 
 @pytest.mark.parametrize("listing", [True, False], ids=["may-list", "read-only"])

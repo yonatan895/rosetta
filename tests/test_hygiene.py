@@ -261,8 +261,6 @@ CITATION_LINES = (
      "text that replace removes from the pinned proxy.nginx.conf, so it must equal those lines"),
     ("tests/test_helm_chart_contracts.py", r"# Pasted images \(|# The repository rating Action",
      "pins the _helpers.tpl lines that mirror the pinned proxy.nginx.conf"),
-    ("scripts/build_golden_corpus.py", r'^\s+"DOC-03": ',
-     "adjudication note written into the golden corpus; the builder rewrites the holdout pin"),
     ("tests/test_license_inventory.py", r"issuecomment-\d+",
      "asserts the approval references the licence inventory records"),
     ("tests/test_review_tooling.py", r"'owner'\), '#\d+'\)",
@@ -317,8 +315,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      'tool call may go out with no token (#1088 item 3)'): 1,
     ('scripts/run_local_stack.sh',
      "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."): 1,
-    ('src/rosetta/eval/miss_triage.py',
-     'no selected answer row carries final_hits: the report predates #1191 or was '): 1,
     ('src/rosetta/ingest/placement.py',
      '(snapshot-gated replica/rebuild migration, issue #360) — '): 1,
     ('src/rosetta/ingest/publish.py',
@@ -347,8 +343,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      '#1193'): 1,
     ('tests/test_map_values.py',
      "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "): 1,
-    ('tests/test_miss_triage.py',
-     'predates #1191'): 1,
 }
 
 

@@ -302,8 +302,10 @@ What bounds a turn (last changed 2026-12-24). The highest values are constants i
 
 **The limits file** (2026-12-24). One optional file, `limits.yaml`, sets limits that were constants, for the whole
 release. It takes only the limits of one table in code, each within its range. A limit that protects the z/OS account
-can only be lowered there. It never holds a secret, a permission, a model, prompt text or anything that has a key in
-`airgap.env`; the highest values above stay in code.
+cannot be raised there; the two on refused names may be switched off (proposed 2026-12-26,
+[ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)). The file never
+holds a secret, a permission, a model, prompt text or anything that has a key in `airgap.env`; the highest values above
+stay in code.
 
 ### D3. The sources' own reads, through their bridge or gateway
 

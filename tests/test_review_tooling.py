@@ -1,4 +1,4 @@
-"""Unit tests for review tooling: profiles, review results, candidate acceptance and CI evidence."""
+"""Unit tests for review tooling: profiles, candidate acceptance and CI evidence."""
 from __future__ import annotations
 
 import base64
@@ -42,12 +42,9 @@ from scripts.acceptance import (
     collect_acceptance,
     collect_native,
     main,
-    post_review_template,
     publish_acceptance,
     recheck_current,
     require_current_base,
-    review_template,
-    review_template_comment,
     verification_inputs,
 )
 from scripts.acceptance_evidence import (
@@ -60,19 +57,13 @@ from scripts.acceptance_evidence import (
 )
 from scripts.ci_evidence import junit_bytes, junit_counts
 from scripts.review_tooling import (
-    CandidateCurrentness,
-    CodeAssessment,
     LaneState,
-    MergeReadiness,
     ProfileName,
-    VerificationStatus,
     build_acceptance_summary,
     changed_paths,
     classify_paths,
     evaluate_lane,
-    extract_review_json,
     required_lanes,
-    validate_review_payload,
 )
 from scripts.unit_durations import durations
 from scripts.unit_evidence import (
@@ -306,128 +297,10 @@ class TestProfileClassification(unittest.TestCase):
             self.assertEqual(changed_paths("nonexistent-ref", cwd=root), [])
 
 
-def _review_payload(**overrides) -> dict:
-    payload = {
-        "schema_version": 1,
-        "head_sha": "1" * 40,
-        "base_sha": "2" * 40,
-        "execution_sha": "3" * 40,
-        "code_assessment": "acceptable",
-        "verification": "complete",
-        "candidate_currentness": "current",
-        "merge_readiness": "ready_for_maintainer",
-        "material_findings": [{"id": "FINDING-1", "disposition": "fixed-and-verified",
-                               "description": "Clean up temporary file descriptor"}],
-        "evidence": {"notes": "All unit tests and doctor checks pass."},
-    }
-    payload.update(overrides)
-    return payload
-
-
 def _review_manifest(profile: str, categories: list[str], dirty: bool = False) -> dict:
     return {"schema_version": 1, "head_sha": "1" * 40, "base_sha": "2" * 40,
             "execution_sha": "3" * 40, "profile": profile, "dirty": dirty,
             "matched_categories": categories}
-
-
-def _ready_review():
-    return validate_review_payload(
-        _review_payload(material_findings=[], evidence={"notes": "ok"}),
-        expected_head="1" * 40, expected_base="2" * 40, expected_execution="3" * 40)
-
-
-def _not_ready_review():
-    return validate_review_payload(
-        _review_payload(code_assessment="changes_required", verification="incomplete",
-                        merge_readiness="not_ready",
-                        material_findings=[{"id": "F1", "disposition": "unresolved", "description": "open"}],
-                        evidence={"notes": "blocked"}),
-        expected_head="1" * 40, expected_base="2" * 40, expected_execution="3" * 40)
-
-
-class TestReviewResultValidator(unittest.TestCase):
-    """Schema v1 review result validation and fail-closed handling."""
-
-    def _sample_valid_payload(self) -> dict:
-        return _review_payload()
-
-    def test_valid_payload_is_ready_in_every_accepted_embedding(self):
-        payload = self._sample_valid_payload()
-        result = validate_review_payload(
-            payload, expected_head="1" * 40, expected_base="2" * 40, expected_execution="3" * 40)
-        self.assertEqual(result.merge_readiness, MergeReadiness.READY_FOR_MAINTAINER.value)
-        self.assertEqual(result.code_assessment, CodeAssessment.ACCEPTABLE.value)
-        self.assertEqual(result.verification, VerificationStatus.COMPLETE.value)
-        self.assertEqual(result.candidate_currentness, CandidateCurrentness.CURRENT.value)
-        self.assertEqual(len(result.validation_errors), 0)
-        body = json.dumps(payload, indent=2)
-        for text in (f"# Review\n\n<!-- review-result:start -->\n{body}\n<!-- review-result:end -->\n\nEnd.",
-                     f"Here is the review record:\n\n```json\n{body}\n```\n"):
-            extracted = extract_review_json(text)
-            self.assertEqual(extracted["head_sha"], "1" * 40)
-            self.assertEqual(validate_review_payload(extracted).merge_readiness,
-                             MergeReadiness.READY_FOR_MAINTAINER.value)
-        # No findings, or only resolved ones, is a valid outcome.
-        for findings in ([], [{"id": "F1", "disposition": "fixed-and-verified"},
-                              {"id": "F2", "disposition": "disproven-with-evidence"},
-                              {"id": "F3", "disposition": "accepted-by-authorized-owner"}]):
-            self.assertEqual(validate_review_payload(_review_payload(material_findings=findings)).merge_readiness,
-                             MergeReadiness.READY_FOR_MAINTAINER.value)
-
-    def test_missing_malformed_or_forged_payloads_fail_closed(self):
-        missing = validate_review_payload(None)
-        self.assertEqual(missing.code_assessment, CodeAssessment.INCOMPLETE.value)
-        self.assertEqual(missing.verification, VerificationStatus.INCOMPLETE.value)
-        self.assertEqual(missing.candidate_currentness, CandidateCurrentness.UNVERIFIED.value)
-        self.assertEqual(missing.merge_readiness, MergeReadiness.NOT_READY.value)
-        self.assertTrue(missing.validation_errors)
-
-        parsed = extract_review_json("Not valid JSON: { broken ")
-        self.assertIsNone(parsed)
-        result = validate_review_payload(parsed, parse_error="Malformed JSON syntax")
-        self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
-        self.assertIn("Malformed JSON syntax", result.validation_errors)
-
-        for field in ("head_sha", "material_findings", "evidence"):
-            payload = self._sample_valid_payload()
-            del payload[field]
-            result = validate_review_payload(payload)
-            self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value, field)
-            self.assertTrue(any(field in err for err in result.validation_errors), field)
-        for bad in ("all good", ["claim one proven"]):
-            result = validate_review_payload(_review_payload(evidence=bad))
-            self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
-            self.assertTrue(any("evidence" in e for e in result.validation_errors))
-
-        result = validate_review_payload(_review_payload(code_assessment="looks_good", verification="passed"))
-        self.assertEqual(result.code_assessment, CodeAssessment.INCOMPLETE.value)
-        self.assertEqual(result.verification, VerificationStatus.INCOMPLETE.value)
-        self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
-
-        # Claiming ready_for_maintainer while the assessment is changes_required.
-        result = validate_review_payload(_review_payload(code_assessment="changes_required"))
-        self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
-        self.assertTrue(any("Overriding" in err for err in result.validation_errors))
-
-    def test_unresolved_or_author_declined_findings_block_readiness(self):
-        # Implementer declining is NOT acceptance per AGENTS.md / agent-workflow.md.
-        for disposition in ("unresolved", "declined-by-author"):
-            with self.subTest(disposition=disposition):
-                payload = self._sample_valid_payload()
-                payload["material_findings"].append(
-                    {"id": "FINDING-2", "disposition": disposition, "description": "open"})
-                self.assertEqual(validate_review_payload(payload).merge_readiness,
-                                 MergeReadiness.NOT_READY.value)
-
-    def test_obsolete_head_or_dirty_tree_is_not_current(self):
-        stale = {"head_sha": "9" * 40, "base_sha": "2" * 40, "execution_sha": "3" * 40}
-        result = validate_review_payload(self._sample_valid_payload(), manifest=stale)
-        self.assertEqual(result.candidate_currentness, CandidateCurrentness.STALE.value)
-        self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
-        dirty = {"head_sha": "1" * 40, "base_sha": "2" * 40, "execution_sha": "3" * 40, "dirty": True}
-        result = validate_review_payload(self._sample_valid_payload(), manifest=dirty)
-        self.assertEqual(result.candidate_currentness, CandidateCurrentness.UNVERIFIED.value)
-        self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
 
 
 class TestCandidateAcceptanceSummary(unittest.TestCase):
@@ -469,25 +342,22 @@ class TestCandidateAcceptanceSummary(unittest.TestCase):
                 statuses = {k: v for k, v in ok.items() if k != lane}
                 if status is not None:
                     statuses[lane] = status
-                summary = build_acceptance_summary(manifest, statuses, review=_ready_review())
+                summary = build_acceptance_summary(manifest, statuses)
                 self.assertFalse(summary.all_prerequisites_met)
                 self.assertEqual(summary.verification_status, "incomplete")
                 self.assertEqual(next(l for l in summary.lanes if l.name == lane).state, state)
-        passing = build_acceptance_summary(self._sample_manifest(profile="http"), http_ok,
-                                           review=_ready_review())
+        passing = build_acceptance_summary(self._sample_manifest(profile="http"), http_ok)
         self.assertTrue(passing.all_prerequisites_met)
         self.assertEqual(passing.verification_status, "passed")
         self.assertFalse(next(l for l in passing.lanes if l.name == "eval_retrieval").required)
         # A full-profile union still owes packaging even without a deploy category.
-        full = build_acceptance_summary(self._sample_manifest(profile="full"), http_ok,
-                                        review=_ready_review())
+        full = build_acceptance_summary(self._sample_manifest(profile="full"), http_ok)
         self.assertTrue(next(l for l in full.lanes if l.name == "packaging").required)
         self.assertFalse(full.all_prerequisites_met)
 
         tooling = self._sample_manifest(profile="offline")
         tooling["matched_categories"] = ["tooling"]
-        summary = build_acceptance_summary(tooling, {"context_check": "success", "reviewer": "success"},
-                                           review=_ready_review())
+        summary = build_acceptance_summary(tooling, {"context_check": "success", "reviewer": "success"})
         self.assertFalse(summary.all_prerequisites_met)
         for name in ("lint_and_types", "unit_tests"):
             self.assertEqual(next(l for l in summary.lanes if l.name == name).state, LaneState.SELECTED_MISSING)
@@ -498,11 +368,10 @@ class TestCandidateAcceptanceSummary(unittest.TestCase):
         manifest = self._sample_manifest(profile="offline")
         summary = build_acceptance_summary(
             manifest, {"context_check": "success", "lint_and_types": "success", "reviewer": "success",
-                       "simulation": "skipped", "gate_l1": "skipped"}, review=_ready_review())
+                       "simulation": "skipped", "gate_l1": "skipped"})
         self.assertTrue(summary.all_prerequisites_met)
         self.assertEqual(summary.verification_status, "passed")
-        summary = build_acceptance_summary(manifest, {"context_check": "success", "reviewer": "success"},
-                                           review=_ready_review())
+        summary = build_acceptance_summary(manifest, {"context_check": "success", "reviewer": "success"})
         self.assertTrue(summary.all_prerequisites_met)
         for name in ("lint_and_types", "unit_tests"):
             self.assertEqual(next(l for l in summary.lanes if l.name == name).state, LaneState.UNSELECTED)
@@ -542,140 +411,6 @@ class TestReviewToolingCLI(unittest.TestCase):
             self.assertEqual(manifest["required_lanes"], expected)
             self.assertEqual(json.loads(outputs["lanes"]), expected)
 
-    def test_cli_validate_review_exit_codes(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            def review(name, text):
-                path = pathlib.Path(tmpdir) / name
-                path.write_text(text if isinstance(text, str) else json.dumps(text))
-                return str(path)
-            valid = _review_payload(head_sha="a" * 40, base_sha="b" * 40, execution_sha="c" * 40,
-                                    material_findings=[], evidence={})
-            changes = {**valid, "code_assessment": "changes_required"}
-            findings = {**changes, "verification": "incomplete", "merge_readiness": "not_ready",
-                        "material_findings": [{"id": "F1", "disposition": "unresolved",
-                                               "description": "Open finding"}]}
-            # --check turns a not-ready candidate into a failing exit.
-            self.assertEqual(self._run("validate-review", "--review", review("v.json", valid),
-                                       "--check").returncode, 0)
-            self.assertEqual(self._run("validate-review", "--review", review("c.json", changes),
-                                       "--check").returncode, 1)
-            # --require-payload: a valid changes_required verdict is a successful review
-            # execution; a missing, unparseable or forged payload fails it.
-            self.assertEqual(self._run("validate-review", "--review", review("f.json", findings),
-                                       "--require-payload").returncode, 0)
-            for target in (str(pathlib.Path(tmpdir) / "absent.json"),
-                           review("m.md", "Review prose with no machine-readable block."),
-                           review("forged.json", changes)):
-                self.assertEqual(self._run("validate-review", "--review", target,
-                                           "--require-payload").returncode, 2, target)
-
-    def test_cli_summarize_acceptance_check_flag(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            manifest_file = pathlib.Path(tmpdir) / "manifest.json"
-            manifest_file.write_text(json.dumps({
-                "schema_version": 1, "head_sha": "1" * 40, "base_sha": "2" * 40, "execution_sha": "3" * 40,
-                "profile": "offline", "dirty": False, "matched_categories": ["prose"]}))
-            review_file = pathlib.Path(tmpdir) / "review.json"
-            review_file.write_text(json.dumps(_review_payload(material_findings=[], evidence={"notes": "ok"})))
-            # Technical obligations alone determine this command exit.
-            res = self._run("summarize-acceptance", "--manifest", str(manifest_file),
-                            "--review", str(review_file), "--lane", "context_check:success",
-                            "--lane", "lint_and_types:success", "--lane", "reviewer:success", "--check")
-            self.assertEqual(res.returncode, 0)
-            # Failed technical evidence exits 1 without a review schema.
-            res = self._run("summarize-acceptance", "--manifest", str(manifest_file),
-                            "--lane", "context_check:failure", "--check")
-            self.assertEqual(res.returncode, 1)
-
-
-class TestExecutionAttribution(unittest.TestCase):
-    """A commit existing is not proof it was executed (pinned worktree)."""
-
-    def _make_two_commit_repo(self):
-        tmp = tempfile.TemporaryDirectory()
-        repo = pathlib.Path(tmp.name)
-        def git(*args):
-            res = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
-            self.assertEqual(res.returncode, 0, msg=f"git {' '.join(args)} failed: {res.stderr}")
-            return res
-        git("init", "-q")
-        git("config", "user.email", "test@example.com")
-        git("config", "user.name", "Test")
-        (repo / "file.txt").write_text("base\n")
-        git("add", "file.txt")
-        git("commit", "-qm", "base")
-        base = git("rev-parse", "HEAD").stdout.strip()
-        (repo / "file.txt").write_text("candidate\n")
-        git("add", "file.txt")
-        git("commit", "-qm", "candidate")
-        head = git("rev-parse", "HEAD").stdout.strip()
-        return tmp, repo, base, head
-
-    def _payload(self, head, base, execution):
-        return _review_payload(head_sha=head, base_sha=base, execution_sha=execution,
-                               material_findings=[], evidence={"notes": "ok"})
-
-    def test_wrong_clean_checkout_is_unverified_in_process_and_through_the_cli(self):
-        tmp, repo, base, head = self._make_two_commit_repo()
-        try:
-            # Claim the newer candidate/execution while checked out at base.
-            subprocess.run(["git", "checkout", "-q", base], cwd=repo, check=True)
-            payload = self._payload(head, base, head)
-            result = validate_review_payload(payload, check_git=True, cwd=repo)
-            self.assertEqual(result.candidate_currentness, CandidateCurrentness.UNVERIFIED.value)
-            self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
-            self.assertTrue(any("matches neither" in e and "HEAD" in e for e in result.validation_errors))
-            review_file = repo / "review.json"
-            review_file.write_text(json.dumps(payload))
-            script = str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "review_tooling.py")
-            res = subprocess.run(
-                [sys.executable, script, "validate-review", "--review", str(review_file),
-                 "--check-git", "--require-payload"],
-                capture_output=True, text=True, check=False, cwd=repo,
-            )
-            self.assertEqual(res.returncode, 2)
-            normalized = json.loads(res.stdout) if res.stdout.strip() else {}
-            self.assertEqual(normalized.get("merge_readiness"), MergeReadiness.NOT_READY.value)
-            self.assertEqual(normalized.get("candidate_currentness"), CandidateCurrentness.UNVERIFIED.value)
-        finally:
-            tmp.cleanup()
-
-    def test_head_checkout_or_head_checkout_with_test_merge_execution_passes(self):
-        tmp, repo, base, head = self._make_two_commit_repo()
-        try:
-            subprocess.run(["git", "checkout", "-q", head], cwd=repo, check=True)
-            result = validate_review_payload(self._payload(head, base, head), check_git=True, cwd=repo)
-            self.assertEqual(result.merge_readiness, MergeReadiness.READY_FOR_MAINTAINER.value)
-            self.assertEqual(len(result.validation_errors), 0)
-            # The pinned reviewer CLI checks out the PR head before the model runs
-            # while tests execute on the test-merge commit; both are legitimate
-            # candidate identities, an unrelated clean checkout is not.
-            (repo / "merge.txt").write_text("test-merge\n")
-            subprocess.run(["git", "add", "merge.txt"], cwd=repo, check=True)
-            subprocess.run(["git", "commit", "-qm", "test-merge"], cwd=repo, check=True)
-            execution = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True
-            ).stdout.strip()
-            self.assertNotEqual(execution, head)
-            subprocess.run(["git", "checkout", "-q", head], cwd=repo, check=True)
-            result = validate_review_payload(self._payload(head, base, execution), check_git=True, cwd=repo)
-            self.assertEqual(result.merge_readiness, MergeReadiness.READY_FOR_MAINTAINER.value)
-            self.assertEqual(result.validation_errors, [])
-        finally:
-            tmp.cleanup()
-
-    def test_head_must_be_ancestor_of_execution(self):
-        tmp, repo, base, head = self._make_two_commit_repo()
-        try:
-            # Execution older than head: head cannot be contained in execution.
-            subprocess.run(["git", "checkout", "-q", base], cwd=repo, check=True)
-            result = validate_review_payload(self._payload(head, base, base), check_git=True, cwd=repo)
-            self.assertEqual(result.merge_readiness, MergeReadiness.NOT_READY.value)
-            self.assertTrue(any("ancestor" in e for e in result.validation_errors))
-        finally:
-            tmp.cleanup()
-
-
 class TestAcceptanceUnionAndReviewerAuthority(unittest.TestCase):
     """Unions of risk never reduce verification; job success is not approval."""
 
@@ -684,17 +419,16 @@ class TestAcceptanceUnionAndReviewerAuthority(unittest.TestCase):
 
     def test_human_review_neither_changes_nor_replaces_technical_verification(self):
         manifest = self._manifest("offline", ["prose"])
-        for review in (None, _not_ready_review(), _ready_review()):
-            for reviewer_status in ("success", "failure", "skipped"):
-                with self.subTest(review=review, status=reviewer_status):
-                    summary = build_acceptance_summary(
-                        manifest, {"context_check": "success", "reviewer": reviewer_status}, review=review)
-                    self.assertTrue(summary.all_prerequisites_met)
-                    self.assertEqual(summary.verification_status, "passed")
-                    self.assertNotIn("reviewer", {lane.name for lane in summary.lanes})
-                    self.assertEqual(summary.to_dict()["maintainer_authority"]["maintainer_decision"], "pending")
-                    self.assertNotIn("recommended_readiness", summary.to_dict())
-        summary = build_acceptance_summary(manifest, {"reviewer": "success"}, review=_ready_review())
+        for reviewer_status in ("success", "failure", "skipped"):
+            with self.subTest(status=reviewer_status):
+                summary = build_acceptance_summary(
+                    manifest, {"context_check": "success", "reviewer": reviewer_status})
+                self.assertTrue(summary.all_prerequisites_met)
+                self.assertEqual(summary.verification_status, "passed")
+                self.assertNotIn("reviewer", {lane.name for lane in summary.lanes})
+                self.assertEqual(summary.to_dict()["maintainer_authority"]["maintainer_decision"], "pending")
+                self.assertNotIn("recommended_readiness", summary.to_dict())
+        summary = build_acceptance_summary(manifest, {"reviewer": "success"})
         self.assertFalse(summary.all_prerequisites_met)
         context = next(lane for lane in summary.lanes if lane.name == "context_check")
         self.assertEqual(context.state, LaneState.SELECTED_MISSING)
@@ -2653,46 +2387,7 @@ class TestAcceptancePendingPublication(unittest.TestCase):
                 self.assert_failure_patch(writes)
 
 
-class ReviewTemplateTests(unittest.TestCase):
-    def test_template_binds_current_merge_without_approving_or_writing(self):
-        pr = {'number': 3, 'state': 'open', 'mergeable': True, 'draft': False,
-              'head': {'sha': 'a' * 40, 'repo': {'id': 84}},
-              'base': {'sha': 'b' * 40, 'ref': 'main', 'repo': {
-                  'id': 42, 'full_name': 'synthetic/repository', 'default_branch': 'main'}},
-              'merge_commit_sha': 'c' * 40}
-
-        class API:
-            repository = 'synthetic/repository'
-            prefix = 'repos/synthetic/repository/'
-
-            def __init__(self, move=False, wrong_parents=False, base_refs=None):
-                self.base_refs = iter(base_refs or ["b" * 40, "b" * 40])
-                self.reads = 0
-                self.move = move
-                self.wrong_parents = wrong_parents
-
-            def get(self, endpoint):
-                if endpoint.endswith('git/ref/heads/main'):
-                    return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': next(self.base_refs)}}
-                if endpoint.endswith('pulls/3'):
-                    self.reads += 1
-                    result = copy.deepcopy(pr)
-                    if self.move and self.reads == 2:
-                        result['head']['sha'] = 'd' * 40
-                    return result
-                assert endpoint.endswith('commits/' + 'c' * 40)
-                return {'sha': 'c' * 40, 'parents': [
-                    {'sha': ('d' if self.wrong_parents else 'b') * 40}, {'sha': 'a' * 40}]}
-
-        result = review_template(API(), 3)
-        self.assertEqual([result[k] for k in ('head_sha', 'base_sha', 'execution_sha')],
-                         ['a' * 40, 'b' * 40, 'c' * 40])
-        self.assertEqual(validate_review_payload(result).merge_readiness, 'not_ready')
-        for api in (API(move=True), API(wrong_parents=True),
-                    API(base_refs=["d" * 40]), API(base_refs=["b" * 40, "d" * 40])):
-            with self.subTest(api=api), self.assertRaises(ValueError):
-                review_template(api, 3)
-
+class TestApiBoundary(unittest.TestCase):
     def test_live_base_requires_exact_commit_ref_and_encodes_branch(self):
         branch = 'release/topic#雪'
         pr = {'base': {'ref': branch}}
@@ -2722,110 +2417,10 @@ class ReviewTemplateTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             require_current_base(API({}), pr, candidate)
 
-    def test_template_cli_refuses_publication_and_bulk_selection(self):
-        for extra in (['--pr', '3', '--publish'], ['--all-open']):
-            with self.subTest(extra=extra), patch('scripts.acceptance.GitHub') as api, \
-                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                main(['--repository', 'synthetic/repository', '--review-template', *extra])
-            self.assertEqual(error.exception.code, 2)
-            api.assert_not_called()
-
-    def test_failed_acceptance_still_exports_identity_template_and_check_link(self):
-        class API:
-            repository = 'synthetic/repository'
-            prefix = 'repos/synthetic/repository/'
-
-            def __init__(self):
-                self.writes = []
-
-            def get(self, endpoint):
-                return {'head': {'sha': 'a' * 40}}
-
-            def write(self, endpoint, payload, *, method):
-                self.writes.append((method, payload))
-                return {'id': 17}
-
-        template = {'head_sha': 'a' * 40, 'base_sha': 'b' * 40, 'execution_sha': 'c' * 40,
-                    'code_assessment': '<human input>'}
-        with tempfile.TemporaryDirectory() as directory:
-            api = API()
-            with patch('scripts.acceptance.review_template', return_value=template), \
-                 patch('scripts.acceptance.post_review_template') as post, \
-                 patch('scripts.acceptance.collect_acceptance', side_effect=ValueError('private diagnostic')):
-                result = publish_acceptance(api, 3, pathlib.Path.cwd(),
-                                            template_directory=pathlib.Path(directory), publisher_run_id=23,
-                                            post_templates=True)
-            post.assert_called_once_with(api, 3, template)
-            self.assertFalse(result['all_prerequisites_met'])
-            self.assertEqual(json.loads((pathlib.Path(directory) / ('pr-3-' + 'a' * 40 + '.json')).read_text()),
-                             template)
-            summary = api.writes[-1][1]['output']['summary']
-            self.assertIn('https://github.com/synthetic/repository/actions/runs/23', summary)
-            self.assertIn('review-templates', summary)
-            self.assertNotIn('private diagnostic', summary)
-            self.assertEqual(api.writes[-1][1]['conclusion'], 'failure')
-
-    def test_moved_template_is_not_exported_for_old_check_head(self):
-        class API:
-            prefix = 'repos/synthetic/repository/'
-
-            def __init__(self):
-                self.last = None
-
-            def get(self, endpoint):
-                return {'head': {'sha': 'a' * 40}}
-
-            def write(self, endpoint, payload, *, method):
-                self.last = payload
-                return {'id': 17}
-
-        with tempfile.TemporaryDirectory() as directory:
-            api = API()
-            with patch('scripts.acceptance.review_template', return_value={'head_sha': 'd' * 40}), \
-                 patch('scripts.acceptance.collect_acceptance', side_effect=ValueError):
-                publish_acceptance(api, 3, pathlib.Path.cwd(),
-                                   template_directory=pathlib.Path(directory), publisher_run_id=23)
-            self.assertEqual(list(pathlib.Path(directory).iterdir()), [])
-            self.assertIn('Review template unavailable', api.last['output']['summary'])
-
-
-
-
-
-    def test_template_comments_append_deduplicate_and_preserve_human_text(self):
-        template = {'head_sha': 'a' * 40, 'base_sha': 'b' * 40, 'execution_sha': 'c' * 40,
-                    'code_assessment': '<human input>'}
-
-        class API:
-            prefix = 'repos/synthetic/repository/'
-
-            def __init__(self):
-                self.comments = [{'id': 1, 'body': '<!-- generated-human-review-template --> Human finding'}]
-                self.writes = []
-
-            def get(self, endpoint):
-                return copy.deepcopy(self.comments)
-
-            def write(self, endpoint, payload, *, method):
-                self.writes.append((endpoint, method))
-                self.comments.append({'id': len(self.comments) + 1, **payload})
-                return self.comments[-1]
-
-        api = API()
-        original = copy.deepcopy(api.comments[0])
-        post_review_template(api, 3, template)
-        post_review_template(api, 3, template)
-        self.assertEqual(len(api.writes), 1)
-        self.assertEqual(api.comments[0], original)
-        self.assertEqual(api.comments[1]['body'], review_template_comment(template))
-        template['execution_sha'] = 'd' * 40
-        post_review_template(api, 3, template)
-        self.assertEqual(api.writes, [('repos/synthetic/repository/issues/3/comments', 'POST')] * 2)
-        self.assertEqual(api.comments[0], original)
-
     def test_comment_write_boundary_cannot_edit_reviews_or_other_repositories(self):
         api = GitHub('synthetic/repository')
-        for endpoint, method in [('repos/synthetic/repository/issues/3/comments', 'PATCH'),
+        for endpoint, method in [('repos/synthetic/repository/issues/3/comments', 'POST'),
+                                 ('repos/synthetic/repository/issues/3/comments', 'PATCH'),
                                  ('repos/synthetic/repository/issues/comments/17', 'PATCH'),
                                  ('repos/synthetic/repository/pulls/3/reviews', 'POST'),
                                  ('repos/other/repository/issues/3/comments', 'POST')]:

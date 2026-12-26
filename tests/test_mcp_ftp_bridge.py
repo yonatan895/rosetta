@@ -55,6 +55,7 @@ class FakeFTP:
     site_replies: dict[str, str | Exception] | None = None
     # MVS (non-JES) LIST argument -> listing lines, or the exception the LIST raises.
     mvs_lists: dict[str, list[str] | Exception] | None = None
+    no_file: str = "550 File not found"
 
     def __init__(self) -> None:
         self.commands: list[str] = []
@@ -101,7 +102,7 @@ class FakeFTP:
         self.commands.append(cmd)
         arg = cmd.split(" ", 1)[1]
         if arg not in self.files:
-            raise ftplib.error_perm("550 File not found")
+            raise ftplib.error_perm(self.no_file)
         conn = _FakeDataConn(self.files[arg])
         self.data_conns.append(conn)
         return conn
@@ -465,20 +466,23 @@ def test_site_probe_takes_a_library_member_and_refuses_the_bare_library() -> Non
 
 
 class _Host:
-    """One bridge process against a host that reads the names in `files` and answers 550 to any
+    """One bridge process against a host that reads the names in `files` and answers `none` to any
     other; `sent` holds every name-carrying command, across sessions."""
 
-    def __init__(self, *files: str) -> None:
+    def __init__(self, *files: str, lists: bool = False, none: str = "550 refused") -> None:
         self.now = 0.0
         self.sent: list[str] = []
         self.files = set(files)
+        self.none = none
         self.cfg = _config(dataset_allowlist=(),
-                           enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_lines"),
+                           enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_lines",
+                                          *(["dataset_list"] if lists else [])),
                            security_product_decides=("datasets", "jobs"))
         self.cfg.refused_names._clock = lambda: self.now
 
     def read(self, name: str, caller: str = "a" * 64, **search: object) -> str:
-        """`LIB(*)` lists the library's members, any other name is read, or looked through for `find`."""
+        """`LIB(*)` lists the library's members and `HLQ.**` the names, any other name is read, or looked
+        through for `find`."""
         library = name.partition("(")[0]
         held = {file.partition("(")[0] for file in self.files}
 
@@ -486,13 +490,15 @@ class _Host:
             fake = FakeFTP()
             kind = "PS" if library in self.files else "PO"
             entry = [DS_HEADER, f"CPDLB1 2026/11/11      1         2  FB      80  3120  {kind}  {library}"]
-            fake.mvs_lists = {f"'{library}'": entry if library in held else ftplib.error_perm("550 refused")}
+            fake.mvs_lists = {f"'{library}'": entry if library in held else ftplib.error_perm(self.none)}
+            fake.no_file = self.none
             fake.files = {f"'{file}'": b"TEXT" for file in self.files}
             fake.commands = self.sent
             return fake
 
         before = len(self.sent)
         asked = (("member_list", {"library": library}) if name.endswith("(*)")
+                 else ("dataset_list", {"pattern": name}) if name.endswith(".**")
                  else ("dataset_lines" if search else "dataset_read", {"dataset": name, **search}))
         reply = server.handle_request(_call(*asked, _meta={server.CALLER_META: caller}), self.cfg, connect)
         if _said(reply).startswith("names_held:"):
@@ -504,6 +510,8 @@ REFUSED = "not_readable: the target was not found, or the z/OS user may not read
 HELD = "names_held: too many names were refused; no new name is sent for up to 15 minutes"
 IS_LIBRARY = "is_library: the data set is a library; name one member of it"
 NOT_ON_SPOOL = "not_on_spool: JES lists no such job for the z/OS user"
+NOT_CATALOGED = ("not_cataloged: the catalog shows the z/OS user no such data set: it does not exist, or the user may "
+                 "not see it")
 
 
 def test_without_a_list_an_exact_name_is_the_security_products_to_decide() -> None:
@@ -543,6 +551,20 @@ def test_a_refused_name_is_not_sent_again_for_ten_minutes() -> None:
     host.now = 601.0
     host.files = {"PAY.SECRET.DATA"}  # the permission was corrected
     assert host.read("PAY.SECRET.DATA") == "read"
+
+
+def test_a_name_that_the_catalog_does_not_show_counts_as_refused_and_keeps_its_own_words() -> None:
+    none, names = "550 No data sets found.", ("PAY.NONE", "PAY.NONE(M)", "PAY.NONE(*)", "PAY.NONE.**")
+    host = _Host("PAY.LIB(M)", lists=True, none=none)
+    assert [host.read(name) for name in names] == [NOT_CATALOGED] * 4
+    sent = len(host.sent)
+    host.now = 599.0
+    assert [host.read(name, "b" * 64) for name in names] == [NOT_CATALOGED] * 4 and len(host.sent) == sent
+    assert host.read("PAY.LIB(M)") == HELD  # each was one refused name of the person
+    assert host.read("PAY.LIB(X)", "b" * 64) == REFUSED  # these words to a read are not the catalog's
+    # Where no names may be listed the answer does not tell what exists; and no other reply says it.
+    assert [_Host(none=none).read(name) for name in names[:3]] == [REFUSED] * 3
+    assert [_Host(lists=True, none="550 No data sets found for you").read(name) for name in names] == [REFUSED] * 4
 
 
 def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_limit() -> None:
@@ -588,13 +610,18 @@ def test_a_name_that_is_not_answered_yet_holds_no_good_one_up_and_lets_no_guess_
     assert set(waits) == {10.0}  # the longest that a reader waits
 
 
-def test_a_site_that_lowers_the_refused_names_is_held_sooner(monkeypatch) -> None:
-    """zos.max_refused_names and zos.max_refused_names_per_person of limits.yaml."""
-    monkeypatch.setattr(refused_names, "CALLER_MAX", 1)
-    monkeypatch.setattr(refused_names, "BRIDGE_MAX", 2)
+@pytest.mark.parametrize(("person", "everybody", "callers", "held"), [
+    (1, 2, "aabc", [1, 3]), (1, 0, "abcdea", [5]), (0, 0, "a" * 14, []),
+], ids=["lower", "none-for-all", "none"])
+def test_a_site_lowers_the_refused_names_or_sets_no_limit(monkeypatch, person: int, everybody: int, callers: str, held: list[int]) -> None:
+    """zos.max_refused_names_per_person and zos.max_refused_names of limits.yaml."""
+    monkeypatch.setattr(refused_names, "CALLER_MAX", person)
+    monkeypatch.setattr(refused_names, "BRIDGE_MAX", everybody)
     host = _Host()
-    asked = [host.read(f"GUESS.N{n}", person * 64) for n, person in enumerate("aabc")]
-    assert asked == [REFUSED, HELD, REFUSED, HELD]
+    asked = [host.read(f"GUESS.N{n}", caller * 64) for n, caller in enumerate(callers)]
+    assert asked == [HELD if n in held else REFUSED for n in range(len(callers))]
+    sent = len(host.sent)
+    assert host.read("GUESS.N0", "f" * 64) == REFUSED and len(host.sent) == sent  # still not sent again
 
 
 def test_without_a_list_a_call_that_does_not_say_who_asks_is_refused_and_logged(capsys) -> None:
@@ -1049,6 +1076,11 @@ def test_a_listed_job_that_has_lost_the_log_is_no_refused_name() -> None:
     texts = [_said(server.handle_request(_call("jes_spool_read", {"job_id": job, "ddname": "JESMSGLG"}, _meta=_BY_A),
                                          cfg, lambda _cfg: fake)) for job in jobs]
     assert texts == ["not_found: no such dataset, member, path, job, or spool file"] * 8 and not _sent(fake)
+
+
+def test_a_row_without_an_owner_is_no_job_and_only_batch_jobs_have_a_number_to_share() -> None:
+    assert ftp_backend._parse_job_line(_ONE_JOB.format(owner="")) is None
+    assert not zos_names.same_batch_job("STC00012", "TSU00034")
 
 
 @pytest.mark.parametrize(("args", "replies", "first"), [
@@ -1672,6 +1704,18 @@ def test_spool_read_through_the_receive_never_leaks_a_secret(data: st.DataObject
     text = _assert_framed_within(out, cap)
     assert out["structuredContent"]["window"] == "head_tail"
     assume(props.assert_no_secret_survives(text, _whole_screened(payload, encoding), secret))
+
+
+@pytest.mark.parametrize("ahead", [300, 2], ids=["in the part that is left out", "in the line that the tail cuts"])
+def test_a_key_without_an_end_is_not_shown_where_it_begins_ahead_of_the_tail(ahead: int) -> None:
+    # The property above meets these two places by luck only.
+    cap, total = 18432, 40_000
+    probe = bridge.FTPSession(_chunked(_spool_fake(b"x" * total), 997), _jes_config(max_bytes=cap)).read_spool("RETR JOB00123.2")
+    before = props.filler(total - sum(map(len, probe.tail)) - ahead, eol=b"\r\n")
+    log = before + b"KEY -----BEGIN RSA PRIVATE KEY-----\r\n" + b"QXJZQXJZ\r\n" * 260 + b"r\r\n" * total
+    out = _spool_out(_chunked(_spool_fake(log[:total]), 997), max_bytes=cap, encoding="latin-1")
+    text = _assert_framed_within(out, cap)
+    assert out["structuredContent"]["window"] == "head_tail" and "[REDACTED]" in text and "QXJZ" not in text
 
 
 def test_whole_text_screen_covers_these_secret_shapes() -> None:
@@ -2675,7 +2719,7 @@ def test_http_bearer_caller_auth_and_healthz() -> None:
     listed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     health = client.get("/healthz")  # reachable for kubelet probes without a token
     assert health.status_code == 200 and health.json()["status"] == "ok"
-    for bad in (None, "Bearer wrong-token", "Bearer ", "top-secret-token", "Basic dG9wLXNlY3JldC10b2tlbg=="):
+    for bad in (None, "Bearer wrong-token", "Bearer top-secret", "Bearer ", "top-secret-token", "Basic dG9wLXNlY3JldC10b2tlbg=="):
         refused = client.post("/mcp", json=listed, headers={} if bad is None else {"Authorization": bad})
         assert refused.status_code == 401
         assert refused.json() == {"code": "unauthorized", "message": "a valid bridge token is required"}
@@ -3136,11 +3180,12 @@ def _cli_receipt(capsys, tmp_path: Path) -> tuple[int, dict[str, dict]]:
 def test_site_probe_cli_receipt_is_text_free_and_0600(monkeypatch, capsys, tmp_path: Path) -> None:
     fake = ProbeFTP(stat="211-SBDATACONN (IBM-1047,UTF-8) MRKSTATQ\n211 end")
     fake.files[f"{PROBE_JOB}.2"] = fake.files[f"{PROBE_JOB}.1"]
+    cfgs: list[FTPConfig] = []
     _probe_env(monkeypatch)
     monkeypatch.setattr(mcp_main, "run_zos_probe",
-                        lambda cfg, targets, **_kw: site_probe.run_zos_probe(cfg, targets, factory=lambda: fake))
+                        lambda cfg, targets, **_kw: cfgs.append(cfg) or site_probe.run_zos_probe(cfg, targets, factory=lambda: fake))
     rc, checks = _cli_receipt(capsys, tmp_path)
-    assert rc == 1 and fake.logins == 1
+    assert rc == 1 and fake.logins == 1 and cfgs[0].jes_owner_prefixes == ("MRKOWN",)
     assert {name for name, check in checks.items() if check["status"] == "fail"} == {
         "zos.stat_sbdataconn", "zos.jes_spool_mapping", "zos.summary"}
 
@@ -3162,6 +3207,8 @@ def test_site_probe_cli_refuses_bad_targets_before_any_connection(monkeypatch, c
     err = capsys.readouterr().err
     assert calls == [] and not any(marker in err for marker in ("MRKDSQ", "PAY*", "MRKLIBQ", "MRK*"))
     assert "mcp bridge: --library and --prefix need --site-probe" in err
+    _probe_env(monkeypatch, PLAIN_ACCEPTED="false")
+    assert mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET]) == 2 and calls == []
 
 
 NODE_ADDRESS_TAIL = ("the source address the z/OS side normally sees when the bridge has no dedicated "
@@ -3909,6 +3956,10 @@ def test_without_a_list_every_cataloged_name_is_shown_and_a_list_without_an_answ
     assert [host.read(f"PAY.SECRET.D{n}") for n in range(3)] == [REFUSED] * 3
     assert ask("GUESS.**") == REFUSED
     assert ask("GUESS.*.LIB") == HELD == host.read("PAY.SECRET.DATA")
+    # What is opened to the security product is one kind of data, not the other.
+    assert not bridge._matches_jes_prefixes(host.cfg, "PAYROLL", "READER")
+    with pytest.raises(bridge._DeniedError):
+        bridge._check_dataset_policy(_config(**_OPEN_JOBS), "PAY.SECRET.DATA")
 
 
 @given(st.lists(st.one_of(st.text(max_size=90), st.sampled_from([

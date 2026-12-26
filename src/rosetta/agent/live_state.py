@@ -147,6 +147,13 @@ SYSTEM_PROMPT_SYSTEMS_EXTENSION = (
 # Ends the line of a call that found nothing on a named system (accepted 2026-12-25).
 THERE_ONLY = " This holds for system {system} only."
 
+# Of a name for which the catalog showed nothing: what the user, the model and the operator read (proposed 2026-12-26).
+NOT_CATALOGED_TEXT: Final = (
+    "the catalog shows the z/OS user no such data set: it does not exist, or the user may not see it")
+# The codes of a name that z/OS did not give. Neither says that it is not there, and the bridge counts both
+# as a refused name (mcp/refused_names.py).
+NAME_REFUSED: Final = frozenset({"not_readable", "not_cataloged"})
+
 # fetch_live code -> (ADR-0003 outcome, fixed client text); unlisted codes read
 # as `unavailable`/`upstream_error`, so upstream text never reaches a client.
 _OUTCOMES: dict[str, OutcomeText] = {
@@ -156,6 +163,8 @@ _OUTCOMES: dict[str, OutcomeText] = {
     # Only from a bridge with no list of names of its own (mcp/refused_names.py).
     "not_readable": ("not_found", ("the target was not found, or the z/OS user may not read it; "
                                    "the same name is not tried again for 10 minutes")),
+    # Only from such a bridge, and only where it may list names (proposed 2026-12-26).
+    "not_cataloged": ("not_found", f"{NOT_CATALOGED_TEXT}; the same name is not tried again for 10 minutes"),
     "names_held": ("denied", ("too many names were refused, so no new name is tried; "
                               "try again in 15 minutes")),
     # Only of a search inside a data set, before anything is sent (mcp/dataset_lines.py).

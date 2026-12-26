@@ -30,6 +30,7 @@ from typing import Any, Final, Literal
 from rosetta.agent.live_state import (
     LISTING_NOT_SHOWN_LINE,
     LIVE_CAP_MARKER,
+    NAME_REFUSED,
     TRUNCATION_SUFFIX,
     ZosListing,
     ZosObservation,
@@ -94,14 +95,14 @@ STOPS: Final[Mapping[Stop, str]] = MappingProxyType({
     "too_much": "the members hold more statements than one request follows",
     "error": "there was an error in this service",
 })
-_REFUSED_CODES: Final = frozenset({"denied", "invalid_request", "not_readable"})
+_REFUSED_CODES: Final = NAME_REFUSED | {"denied", "invalid_request"}
 _STOP_CODES: Final[Mapping[str, Stop]] = MappingProxyType({
     "logon_failed": "logon_refused", "names_held": "names_held", "unauthorized": "source_off",
     "tls_error": "source_off", "not_configured": "source_off", "dry_run": "source_off"})
 # What a member writes is shown in these characters only: it can open no frame, tag or list line.
 _NOT_SHOWN: Final = re.compile(r"[^A-Za-z0-9#$@&%._()*+=',/ -]")
 WRITTEN_MAX: Final = 80
-_NOT_GIVEN: Final = frozenset({"not_found", "not_readable"})  # the search goes on in the next library
+_NOT_GIVEN: Final = NAME_REFUSED | {"not_found"}  # the search goes on in the next library
 
 OFFER: Final = (
     'dataset_read also takes "with_members": true beside "dataset", once for a question and in a reply '
@@ -485,7 +486,7 @@ class _Walk:
             self.readable.add(library)
             self.misses.pop(library, None)
             return
-        if code == "not_readable" and library in self.readable:
+        if code in NAME_REFUSED and library in self.readable:
             self.misses[library] = self.misses.get(library, 0) + 1
             return
         # It stays counted when a list then shows that the name was only missing: the bridge keeps it.
@@ -600,7 +601,7 @@ class _Walk:
                     ended("not_reached", answer, target)
                     return None
                 observation = self.seen[target] = answer
-                if path and answer.code == "not_readable" and library not in self.readable:
+                if path and answer.code in NAME_REFUSED and library not in self.readable:
                     yield from self.list_of(self.list_wanted(library, one.member, True), one, level)
             if observation.has_content:
                 ended("read", "", target, *([PART] if observation.outcome == "truncated" else []))
@@ -632,7 +633,7 @@ class _Walk:
             library = one.target.partition("(")[0]
             if one.has_content:
                 self.misses.pop(library, None)
-            elif one.code == "not_readable":
+            elif one.code in NAME_REFUSED:
                 self.misses[library] = self.misses.get(library, 0) + 1
 
     def result(self, root: str, made: Sequence[ZosObservation]) -> Followed:

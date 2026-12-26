@@ -606,7 +606,8 @@ async def test_a_report_stands_under_the_lines_an_ordinary_answer_opens_with(giv
      "Stopped after 2 of 2 reads: the reads are used."),
     ([_FIRST], {"texts": {_NIGHT: _zos(_NIGHT, "", "unavailable", "logon_failed")}}, 1, "z/OS refused the logon"),
     ([_reply(reads=[_read("LAB1.A(X)"), _read("LAB2.A(X)"), _read("LAB3.A(X)")])],
-     {"texts": {f"LAB{n}.A(X)": _zos(f"LAB{n}.A(X)", "", "unavailable", "not_readable") for n in (1, 2, 3)}}, 2,
+     {"texts": {f"LAB{n}.A(X)": _zos(f"LAB{n}.A(X)", "", "not_found", code) for n, code in
+                enumerate(("not_readable", "not_cataloged", "not_readable"), start=1)}}, 2,
      "two requests were refused or found nothing"),
     ([_reply(reads=[_read("LAB1.A(X)"), _read("LAB1.A(Y)"), _read("LAB1.A(Z)")])],
      {"texts": {f"LAB1.A({m})": _zos(f"LAB1.A({m})", "", "unavailable", "busy") for m in "XYZ"}}, 2,

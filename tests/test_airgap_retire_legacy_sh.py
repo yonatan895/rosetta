@@ -179,6 +179,8 @@ def _two_generations(qdrant):
     pytest.param(("--rollback", "--confirm", "other", "--to", GEN_A), "E_RETIRE_CONFIRM: ", id="confirm-other"),
     pytest.param((*_BACK, GEN_A, "--qdrant-url", "http://qdrant:6333"), "E_RETIRE_ARGS: --qdrant-url must be a loopback",
                  id="non-loopback-url"),
+    pytest.param((*_BACK, GEN_A, "--qdrant-url", "http://127.0.0.1.example.invalid:6333"),
+                 "E_RETIRE_ARGS: --qdrant-url must be a loopback", id="begins-like-loopback"),
     pytest.param(("--rollback", *_BACK, GEN_A), "E_RETIRE_ARGS: give --rollback once", id="rollback-twice"),
     pytest.param((*_BACK, GEN_A, "--force"), "unknown argument", id="unknown-argument"),
     pytest.param((*_BACK, "bad name"), "E_RETIRE_ARGS: --to names a physical collection", id="no-collection-name"),
@@ -236,7 +238,8 @@ def test_a_rollback_without_a_generation_refuses_naming_the_last_release_that_ha
 @pytest.mark.parametrize(("seed", "env", "needle"), [
     (False, {"STS_ABSENT": "1"}, "E_RETIRE_NO_QDRANT"),
     (True, {"WRITER_KEY_B64": ""}, "E_RETIRE_NO_WRITER_KEY"),
-], ids=["no-qdrant-release", "no-writer-key"])
+    (True, {"LOCK_HELD": "airgap:ingest|ann|elsewhere|7|2026-01-02T03:04:05Z"}, "E_CHANGE_RUNNING: airgap:ingest holds namespace ns"),
+], ids=["no-qdrant-release", "no-writer-key", "another-change-runs"])
 def test_prerequisites_refuse_before_any_write(tree, qdrant, seed, env, needle):
     if seed:
         _two_generations(qdrant)
@@ -282,6 +285,10 @@ def test_going_back_re_points_the_alias_at_a_retained_generation_atomically(tree
     _git_release(tree)
     before = {name: dict(c["points"]) for name, c in qdrant.collections.items()}
     signed = {"SNEAKERNET_TRUSTED_PUB": str(release_anchor()), **_RELEASE}
+    qdrant.faults["aliases_get"] = 1
+    broken = _go_back(tree, qdrant, **signed)
+    assert broken.returncode == 1 and "Next:" not in broken.stdout
+    assert "rollback stopped on a Qdrant read or write failure; re-run the same command" in broken.stderr
     result = _go_back(tree, qdrant, **signed)
     assert result.returncode == 0, result.stderr
     assert "not release-verified" not in result.stderr
@@ -297,24 +304,55 @@ def test_going_back_re_points_the_alias_at_a_retained_generation_atomically(tree
     _assert_no_secret(tree, result)
 
 
-@pytest.mark.parametrize(("target", "message"), [
-    pytest.param(GEN_X, f"{GEN_X} is not a generation published under mainframe_manuals; nothing changed", id="absent"),
-    pytest.param(K, f"{K} is not a generation published under mainframe_manuals; nothing changed", id="not-published-under-the-alias"),
-    pytest.param(L, "mainframe_manuals is an alias, not a generation; nothing changed", id="the-alias-itself"),
-    pytest.param(GEN_A, f"the build aliases of {GEN_A} name another collection; nothing changed", id="build-aliases-name-another"),
+_BUILD_A = f"{L}__build_0a6e5c6e-0000-4000-8000-00000000000a"
+
+
+def _record(qdrant) -> dict:
+    """The publication record of generation A."""
+    return next(point["payload"] for point in qdrant.collections[GEN_A + "__completions"]["points"].values()
+                if point["payload"]["record_type"] == "publication-metadata")
+
+
+class _Stuck(dict):
+    """Aliases whose change is acknowledged and not made."""
+    pop = __setitem__ = lambda *_: None
+
+
+@pytest.mark.parametrize(("target", "change", "refusal"), [
+    pytest.param(GEN_X, None, "TARGET: {} is not a generation published under mainframe_manuals; nothing changed", id="absent"),
+    pytest.param(K, None, "TARGET: {} is not a generation published under mainframe_manuals; nothing changed",
+                 id="not-published-under-the-alias"),
+    pytest.param(L, None, "TARGET: {} is an alias, not a generation; nothing changed", id="the-alias-itself"),
+    pytest.param(GEN_A, lambda q: q.aliases.update({_BUILD_A: GEN_B}),
+                 "TARGET: the build aliases of {} name another collection; nothing changed", id="build-aliases-name-another"),
+    pytest.param(GEN_A, lambda q: q.aliases.update({_BUILD_A + "__completions": GEN_B + "__completions"}),
+                 "TARGET: the build aliases of {} name another collection; nothing changed", id="control-alias-names-another"),
+    pytest.param(GEN_A, lambda q: _record(q).update(logical_alias="other"),
+                 "TARGET: {} is not a generation published under mainframe_manuals; nothing changed", id="published-under-another"),
+    pytest.param(GEN_A, lambda q: _record(q).update(data_collection=GEN_B),
+                 "TARGET: {} is not a generation published under mainframe_manuals; nothing changed", id="record-of-another"),
+    pytest.param(GEN_A, lambda q: _record(q).pop("build_id"), "TARGET: {} has no build identity; nothing changed", id="no-build-id"),
+    pytest.param(GEN_A, lambda q: q.add_collection(q.aliases.pop(L) and L, _points(3)),
+                 "NO_ALIAS: mainframe_manuals is not an alias; nothing changed", id="no-alias-but-a-collection"),
+    pytest.param(GEN_A, lambda q: setattr(q, "aliases", _Stuck(q.aliases)),
+                 "NOT_CONVERGED: alias mainframe_manuals does not point at {}", id="acknowledged-but-not-moved"),
 ])
-def test_going_back_refuses_anything_but_a_generation_of_the_alias(layout, qdrant, monkeypatch, capsys, target, message):
+def test_going_back_refuses_anything_but_a_generation_of_the_alias(layout, qdrant, monkeypatch, capsys, target, change, refusal):
     """Asked of the in-pod program; the next test has a refusal of it through the whole script."""
     _two_generations(qdrant)
     qdrant.add_collection(K, _points(3))
     qdrant.add_collection(KC, [])
-    if target == GEN_A:
-        qdrant.aliases[layout.build_alias_names(L, "0a6e5c6e-0000-4000-8000-00000000000a")[0]] = GEN_B
+    if change:
+        change(qdrant)
+    aliases = dict(qdrant.aliases)
     monkeypatch.setenv("QDRANT_URL", qdrant.url)
+    asked = refusal.startswith("NOT_CONVERGED")
+    if L not in aliases:  # The layout of the first release, which no deploy goes on over.
+        assert layout.main(["check", "--collection", L], FakeQdrant.READ_KEY) == 0 and capsys.readouterr().out == "LAYOUT flat_legacy\n"
     assert layout.main(["rollback", "--collection", L, "--to", target], FakeQdrant.WRITE_KEY) == 4
-    assert capsys.readouterr().err == f"FAIL: E_REPOINT_TARGET: {message}\n"
-    assert qdrant.aliases[L] == GEN_B
-    assert "aliases_update" not in qdrant.ops
+    code = "E_ROLLBACK_" if asked else "E_REPOINT_"
+    assert capsys.readouterr().err == f"FAIL: {code}{refusal.format(target)}\n"
+    assert qdrant.aliases == aliases and ("aliases_update" in qdrant.ops) == asked
 
 
 def test_going_back_refuses_a_generation_that_was_never_published(tree, qdrant):
