@@ -15,7 +15,7 @@ import time
 import pytest
 
 from rosetta.coding_loop import run_service, service
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.coding_loop.run_service import RunService, _Answer
 from rosetta.coding_loop.runs import RunSession
@@ -639,6 +639,7 @@ def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tm
     monkeypatch.setattr(service.Programs, "start", lambda programs: monkeypatch.setattr(service, "started", programs, raising=False))
     for name in ("LLM_BASE_URL", "LLM_MODEL_REASONING", "LLM_API_KEY"):
         monkeypatch.setenv(name, "http://127.0.0.1:9/v1")
+    monkeypatch.setitem(KNOWN, "rexx", language("rexx"))  # the block puts its own record there, for the whole process
     client, plain = connector(zos, tmp_path, block(tmp_path, own=["rexx"]))[0], connector(zos, tmp_path)[0]
     asked, on = order(("REPORT", "rexx", "SUM")), {"system": "SYSA"}
     assert plain.post("/runs", json=asked).status_code == 404
