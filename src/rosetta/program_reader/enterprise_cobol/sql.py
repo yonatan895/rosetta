@@ -139,6 +139,9 @@ class Block:
         self.spans = [(off, off + self.length)]
         self.used = self.variables(off + 0x1C, (self.flags or 0) >> 12 & 15)
         self.given = self.variables(off + 0x20, (self.flags or 0) >> 8 & 15)
+        self.lists = [self.address(off + 0x1C), self.address(off + 0x20)]
+        if self.lists[1] and self.type not in (4, 231, 239, 746):
+            self.given, self.doubt = [(self.lists[1], None)], True  # DESCRIBE and PREPARE fill the list itself
 
     def address(self, off: Any) -> Any:
         return self.addr.get((self.area, off)) or self.k.address(self.area, off)
@@ -228,6 +231,11 @@ def fold(l: Lift, items: list[Item]) -> list[Item]:
             if b.sqlca:
                 l.call_fields(b.sqlca[1], b.sqlca[2], SQLCA)
         out.append(it)
+    blocks = [i for i in out if i.kind == "sql" and i.sql.ok]
+    filled = [i.sql.lists[1] for i in blocks if i.sql.type not in (4, 231, 239, 746) and i.sql.lists[1]]
+    for i in blocks:
+        if any(x in filled for x in i.sql.lists):
+            i.q = i.sql.doubt = True
     return out
 
 

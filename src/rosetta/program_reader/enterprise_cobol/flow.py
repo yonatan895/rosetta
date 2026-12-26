@@ -30,6 +30,11 @@ def stored(k: Ins) -> range:
     return range(d, d + (k.raw.length or k.l1 or 1)) if b == 13 and not x and d is not None else range(0)
 
 
+def led(a: Any, off: int) -> Expr:
+    """the address of a place in the module or in an area"""
+    return "p", a if a == "M" else ("A", a) if a else "TGT", off
+
+
 class Flow:
     def __init__(self, p: Program) -> None:
         self.p = p
@@ -77,7 +82,7 @@ class Flow:
         if area == "M":
             v = p.word(off) if off >= 0 and off + 4 <= len(self.t) else 0
             if off in p.m.relocs:
-                return ("ext", p.m.names[off]) if off in p.m.names else ("p", "M", v)
+                return ("ext", p.m.names[off]) if off in p.m.names else led(*p.lead(v & 0x7FFFFFFF))
             return ("n", v)
         if area == "TGT":
             if off == 0x5C:
@@ -85,8 +90,7 @@ class Flow:
             if off == 0x80:
                 return ("p", "CAA", 0)
             if off in p.cells:
-                a, v = p.cells[off]
-                return ("p", "M", v) if a == "M" else ("p", "TGT", v) if a == 0 else ("p", ("A", a), v)
+                return led(*p.cells[off])
             if off in p.linkage:
                 return ("p", ("L", p.linkage[off]), 0)
             return ("p", ("B", off), 0) if off >= p.blw - 4 else ("cell", area, off)
@@ -95,8 +99,7 @@ class Flow:
         if area == "PARM":
             return ("p", ("ARG", off // 4 + 1), 0)
         if isinstance(area, tuple) and area[0] == "A" and off in p.words.get(area[1], {}):
-            a, v = p.words[area[1]][off]
-            return ("p", "M", v) if a == "M" else ("p", ("A", a), v)
+            return led(*p.words[area[1]][off])
         return self.fixed.get(off, ("cell", area, off)) if area == "DSA" else ("cell", area, off)
 
     def ea(self, regs: list[Any], b: int, d: int, x: int = 0) -> Expr | None:

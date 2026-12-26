@@ -377,19 +377,23 @@ class View:
         out = [""]
         fields = [k for k in dict.fromkeys(row.fields) if k in self.data]
         if fields:
-            out.append(f"Fields of {row.at:04X}, the value they have at first, and what sets them:")
+            out.append(f"Fields of {row.at:04X}, the value they have at first, and what can set them:")
         for key in fields:
             out.append(" " + short(self.data[key]))
-            found = [(m, self.rows[m]) for m in self.setters(key) if m != n]
+            setters = self.setters(key, 0x8000) or self.setters(key, head.REACH)
+            found = [(m, self.rows[m]) for m in setters if m != n]
             for _, r in found[:SETTERS]:
                 out.append(short(f"    {r.at:04X} {r.text}"))
             if len(found) > SETTERS:
                 out.append(f"    and {len(found) - SETTERS} more, at " + listed([f"{r.at:04X}" for _, r in found[SETTERS:]], 30))
             if not found:
                 area = key[0]
-                sure = "no statement of this program sets it" if head.understood(self.s.items) else "no statement that is understood sets it"
-                who = "the program that calls this one sets it" if area[0] == "L" else sure
-                out.append(f"    {who}")
+                who = "no statement of this program sets it" if head.understood(self.l, self.s.items) else "no statement that is understood sets it"
+                if area[0] == "L":
+                    who = "the program that calls this one sets it"
+                    if int(area[1:]) not in getattr(self.p, "using", {}).values():
+                        who += ", or it stands where a pointer leads"
+                out.append(f"    {'only this statement sets it' if n in setters else who}")
         for r in reversed(self.rows[: n + 1]):
             if r.at is None and r.text.startswith("P-"):
                 way = self.led(int(r.text[2:-1], 16))
@@ -397,10 +401,10 @@ class View:
                 break
         return out
 
-    def setters(self, key: Expr) -> list[int]:
+    def setters(self, key: Expr, reach: int) -> list[int]:
         """the lines whose statements write any byte of a field, the nearest in front of the others"""
         area, off, n = key
-        items = {id(i) for i, a, o, size, idx in head.writes(self.l, self.s.items) if a == area and head.meets(o, size, idx, off, n or 1)}
+        items = {id(i) for i, a, o, size, idx in head.writes(self.l, self.s.items) if a == area and head.meets(o, size, idx, off, n or 1, reach)}
         return [m for m, r in enumerate(self.rows) if r.item is not None and id(r.item) in items]
 
 

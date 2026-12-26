@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import disasm
 from rosetta.program_reader.enterprise_cobol import values as v
+from rosetta.program_reader.enterprise_cobol.flow import led
 from rosetta.program_reader.enterprise_cobol.limit import TimeUp
 from rosetta.program_reader.enterprise_cobol.values import (
     binary,
@@ -214,6 +215,7 @@ def mul(a: Expr, b: Expr) -> Expr | None:
 class Lift:
     cuts: Any
     first_values: Any
+    changed_places: Any
 
     def __init__(self, flow: Flow) -> None:
         self.f, self.p, self.t = flow, flow.p, bytes(flow.t)
@@ -433,6 +435,8 @@ class Lift:
         if e is None:
             return None
         if e[0] == "p":
+            if e[1] == "M" and self.p.begin and self.p.lead(e[2] + d)[0] != "M":
+                return led(*self.p.lead(e[2] + d)) + (e[3],)
             return ("p", e[1], e[2] + d, e[3])
         if e[0] in ("slot", "ext", "cell"):
             return None
@@ -504,8 +508,8 @@ class Lift:
             c = [None] * n
         w = self.area(p)
         if w is None:
-            if p[3]:
-                self.unknown(k, "stores into work storage by an index")
+            if p[3] or p[1] == "M":
+                self.unknown(k, "stores into work storage by an index" if p[3] else "stores into its own code or constants")
                 return
             for i in range(n):
                 st.m[(p[1], p[2] + i)] = c[i]
@@ -568,6 +572,11 @@ class Lift:
         """a call has written into a field"""
         if e and e[0] == "f":
             self.forget(st, e[1], e[2], e[4], e[5])
+
+    def handed(self, st: State, args: list[Expr]) -> None:
+        """a program that is called can change all that stands where its arguments are"""
+        for area in {f[1] for e in args for f in refs(e)}:
+            self.forget(st, area, 0, 0, ())
 
     def again(self, k: Ins, a: Any, c: list[tuple[int, int]], prov: frozenset[Any]) -> bool:
         """a part of the bytes just stored is stored once more as it is: MOVE 0 to a field with decimals"""
