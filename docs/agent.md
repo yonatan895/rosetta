@@ -2148,6 +2148,25 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 - **The agent holds nothing.** Each order reads or writes the connector's store and is answered at once; the work goes on there, whatever happens to the chat. Nothing comes by itself: the user asks.
   If the agent is lost during an order, the docs Pipe [asks once more](#asking-once-more), because its step is `planning` and not `job`.
 
+<a id="runs"></a>
+### Runs that another service orders
+
+**Status:** built, proposed ([ADR-0028](adr/0028-coding-loop.md#amendment-proposed-2026-12-26-runs-that-another-service-orders)); there on every connector with [programs](#programs), behind its token. No person and no chat reaches it.
+**Decision owner:** `src/rosetta/coding_loop/run_service.py`. **Evidence:** [a break at every step, over each connection](../tests/test_run_service.py).
+
+| Route | What it does |
+|---|---|
+| `POST /runs` | runs an order: `system`, `id`, `mark`, `files` (each `name`, `language`, `text`), `start`, `argument`, `input`. 202 with the job's name, and its number once the system confirmed it |
+| `POST /runs/look` | the same order: `state` is `waiting`, `running`, `done` or `not_known`, the last two with `evidence`. With `wait_s`, 40 at most, it stays for the end |
+| `DELETE /runs/ID?system=…&number=…` | deletes what the run left. `gone` is true when nothing is left and no job of it can start its program |
+| `GET /runs?system=…` | the languages of now and how files start each other, in words for a model, and the limits |
+| `GET /runs/left?system=…` | the ids of which data sets are still there |
+
+- **One id is one run.** After a lost answer or a restart send the same order again: its program runs once. While the number is null only `POST /runs` sends a job that is not there. From the first `DELETE` on the id is over.
+- **`id` and `mark`** come from `new_run()` in `run_ids.py`. No model may see the mark, because the proof of a job's end is made of it.
+- **400 `cannot_run`:** these files cannot be run as they stand, in words for whoever wrote them. **409:** nothing will be known under this id, take a new one; `wrong_system` is a matter of the address.
+- **503:** nothing was learned, ask again; with `final` a person must act first. **`not_known`** is final too and never a finding on the program; `unknown` has the reason.
+
 <a id="task-buttons"></a>
 ### Buttons and one list for every kind of task
 
