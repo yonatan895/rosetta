@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
@@ -46,6 +47,9 @@ from rosetta.goals.refused import Statement, refused
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
+NO_ACCESS_RUNS = 3  # from this one on the model is told to ask its user, because refusals that add up can suspend the user of the jobs
+_NO_ACCESS_RE = re.compile(r"\bIEC150I 913-|\bICH408I\b|\bTSS7\d{3}E\b")  # of an open, and of two security products
+_DATA_SET_RE = re.compile(r"\b[A-Z][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7})+")
 HELD_RECORD_MIN, IN_A_LINE_MIN = 4, 8  # characters of a held-back test that hide a line, and of its output within a longer line
 SILENT_S = 60.0  # between two calls, at most, while the system gives no answer
 _TEXT: Mapping[str, Any] = {"type": "string"}
@@ -118,13 +122,16 @@ def _json(value: object) -> str:
 def proposal_of(rows: Sequence[Row]) -> Proposal | None:
     """The newest proposal, agreed to or not."""
     body = newest(rows, "proposal")
-    return proposal_from(body["text"]) if body else None
+    return replace(proposal_from(body["text"]), kept=body["code"]) if body else None
 
 
 def agreed(rows: Sequence[Row]) -> Proposal | None:
-    """The newest proposal, if the newest yes names exactly this one; without the tests that the yes leaves out."""
+    """The newest proposal, if the newest yes names exactly this one and no other was made since, because its user has then moved away from it;
+    without the tests that the yes leaves out."""
     found, yes = proposal_of(rows), newest(rows, "yes")
-    return found.without(yes["without"]) if found and yes and yes["code"] == found.code else None
+    if not found or not yes or any(code != yes["code"] for code in (found.code, *(body["code"] for body in of(since(list(rows), "yes"), "proposal")))):
+        return None
+    return found.without(yes["without"])
 
 
 def files(rows: Sequence[Row], proposal: Proposal) -> dict[str, str]:
@@ -162,6 +169,13 @@ def not_tested(evidence: Evidence, system: str = "") -> str:
     """Why a run tells nothing of the files: a fault of the place. "" when it does."""
     return {Ran.NOT_KNOWN: texts.NO_END, Ran.ELSEWHERE: texts.ELSEWHERE.format(system=system),
             Ran.NOT_STARTED: texts.NOT_STARTED}.get(evidence.ran, "")
+
+
+def no_access(runs: Iterable[Mapping[str, Any]]) -> tuple[int, list[str]]:
+    """In how many of these ended runs z/OS refused the programs an access, and to which data sets, as far as its messages name them."""
+    found = [(one.get("code"), [line for line in one.get("said") or () if _NO_ACCESS_RE.search(line)]) for one in (body["evidence"] for body in runs)]
+    return (sum(code == "S913" or bool(lines) for code, lines in found),
+            list(dict.fromkeys(name for _, lines in found for line in lines for name in _DATA_SET_RE.findall(line))))
 
 
 def never_ran(evidence: Evidence) -> bool:
@@ -293,7 +307,8 @@ class Goal:
                         raise Refused(refusal) from None
                     proposal = with_tests(one_new=False)  # and the page says that no test is new to the model
             use = {one.name: words for one in draft.files if (words := self.spoken.languages[one.language].use)}
-            self.log.add(self.task, ("proposal", {"call": call, "text": proposal.text, "own": len(draft.cases), "users": len(users), "use": use}))
+            self.log.add(self.task, ("proposal", {
+                "call": call, "code": proposal.code, "text": proposal.text, "own": len(draft.cases), "users": len(users), "use": use}))
             rows = self.rows()
         body = next(body for body in reversed(of(rows, "proposal")) if body["call"] == call)
         proposal = proposal_from(body["text"])
@@ -352,11 +367,16 @@ class Goal:
         return text if ok else text + await self._explained(found, _with_languages(proposal, stored), case.start)
 
     async def _explained(self, found: Evidence, files_: Mapping[str, tuple[str, str]], start: str) -> str:
-        """What the manuals say of files that were refused or of a run that broke off, if anything."""
+        """What the manuals say of files that were refused or of a run that broke off, if anything, and whether to ask the user for access."""
         if found.ran is Ran.ENDED and not found.return_code:
             return ""
         told = await self._explain(found.said, found.code or "", refused(found.said, files_, found.file or start, ours=never_ran(found)))
-        return f"\n{told}" if told else ""
+        rows = self.rows()
+        shown = {body["id"] for body in of(rows, "job") if body["shown"]}
+        n, names = no_access(body for body in of(rows, "ran") if body["id"] in shown)
+        ask = n >= NO_ACCESS_RUNS and no_access([{"evidence": {"said": found.said, "code": found.code}}])[0]
+        more = texts.ASK_FOR_ACCESS.format(system=self.place.system, n=n, names=", ".join(names) or "it names no data set") if ask else ""
+        return "".join(f"\n{one}" for one in (told, more) if one)
 
     def _wrote(self, proposal: Proposal, case: Case) -> str:
         spoken = self.spoken.languages.get(proposal.language_of(case.start))

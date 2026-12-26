@@ -25,6 +25,7 @@ from rosetta.model_args import chat_request_body
 log = logging.getLogger("goals")
 ANSWER_TOKENS = 32_000  # about 3,000 lines of a program, besides what the model needs to think
 WAITS_S = (5.0, 15.0, 60.0, 180.0, 600.0)  # the last one again and again
+ASK_ASIDE = 10  # tries, over about an hour: then the server is asked something small, to see whether it answers at all
 _LATER = {402, 408, 425, 429}
 CHECK = {"type": "function", "function": {
     "name": "echo", "description": "Gives the word back.",
@@ -117,8 +118,19 @@ class GoalModel:
             self.silent_since = self.silent_since or time.time()
             wait = WAITS_S[min(tries, len(WAITS_S) - 1)]
             tries += 1
+            if tries % ASK_ASIDE == 0 and await self._answers():
+                self.silent_since = None
+                raise Stop("model", texts.NOT_THIS_ONE.format(n=tries))
             log.warning(json_log("goals", "model_waits", why=why, wait_s=wait))
             await self._sleep(wait)
+
+    async def _answers(self) -> bool:
+        """Whether the server answers something small, so that its silence lies in one conversation."""
+        try:
+            await self.check()
+        except httpx2.HTTPError, EOFError, ValueError, NoTools:
+            return False
+        return True
 
     async def check(self) -> None:
         """One call of a tool and its result, there and back. `NoTools` when the gateway does not carry both."""

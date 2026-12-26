@@ -20,6 +20,7 @@ from rosetta.goals.goal import (
     files,
     held_failures,
     left_of,
+    no_access,
     passed,
     proposal_of,
     runs_of,
@@ -140,6 +141,9 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
     used_up = state in ENDED and any(took >= getattr(limits, name) for name, took in used.items())
     if used_up or agreed(rows) and state in (*ENDED, "paused"):
         out.say(texts.USED.format(calls=f"{used['calls']:,} of {limits.calls:,}", jobs=f"{used['jobs']:,} of {limits.jobs:,}"))
+    refused, names = no_access(of(rows, "ran"))
+    if refused:
+        out.say(texts.NO_ACCESS.format(system=system, n=refused, names=f": {', '.join(names)}" if names else ""))
     if state in ENDED:
         out.say(texts.KEPT_UNTIL.format(at=when(max(row.at for row in rows if row.kind in LAST) + limits.keep_days * DAY_S)))
     _ways(out, code, state, rows, owns, used_up)
@@ -247,7 +251,8 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     first += [texts.NEVER_STARTED.format(name=name) for name in _never_started(proposal, files(rows, proposal))]
     out.say(texts.NOT_TESTED, "\n".join(f"- {one}" for one in first))
     out.block("model", proposal.not_tested, texts.MODEL_SAYS_NOT_TESTED)
-    ended = next(row.at for row in reversed(rows) if row.kind == "verdict")
+    good = verdict(rows, proposal)
+    ended = next(row.at for row in reversed(rows) if row.kind == "verdict" and row.body == good)
     out.say(texts.TESTED.format(n=len(proposal.cases), system=proposal.system, at=when(ended), sum=tree(proposal, files(rows, proposal))[:12]))
     out.block("form", "\n".join(_outcomes(rows, proposal)))
     out.block("model", proposal.may_touch, texts.CHANGES)

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations
 from typing import Any
 
@@ -28,6 +28,7 @@ from rosetta.goals.place import Language
 from rosetta.goals.texts import FIELDS, LISTS, TEST_LINES_MAX
 
 CODE_CHARS = 8
+NAME_CHARS = 40  # of a test
 ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
 _ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *:(?!\d))")  # "2: no, 3: as you say", and no numbered list of wishes
 _NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,7}")
@@ -62,6 +63,7 @@ class Proposal:
     to_decide: tuple[str, ...] = ()  # each with what is proposed for it
     assumed: tuple[str, ...] = ()
     task: str = ""  # so that a code names one proposal of one task, also when another task proposes the same
+    kept: str = field(default="", compare=False)  # its code as the user saw it: a release that adds a field here voids no yes
 
     @property
     def points(self) -> list[str]:
@@ -75,12 +77,12 @@ class Proposal:
 
     @property
     def text(self) -> str:
-        return json.dumps(asdict(self), sort_keys=True, ensure_ascii=False)
+        return json.dumps({name: value for name, value in asdict(self).items() if name != "kept"}, sort_keys=True, ensure_ascii=False)
 
     @property
     def code(self) -> str:
         """What a user writes to agree."""
-        return checksum(self.text)[:CODE_CHARS]
+        return self.kept or checksum(self.text)[:CODE_CHARS]
 
     @property
     def shown(self) -> tuple[Case, ...]:
@@ -94,8 +96,10 @@ class Proposal:
         return next(one.language for one in self.files if one.name == name)
 
     def without(self, names: Collection[str]) -> Proposal:
-        """What counts after a yes that leaves tests out by their names."""
-        return replace(self, cases=tuple(case for case in self.cases if case.test.name not in names))
+        """What counts after a yes that leaves tests out by their names. It has a code of its own, so no check under another yes counts for it."""
+        left = tuple(case for case in self.cases if case.test.name not in names)
+        return self if left == self.cases else replace(self, cases=left, kept=checksum("\n".join((self.code, *(
+            case.test.name for case in left))))[:CODE_CHARS])
 
     def new_to_the_model(self, words: str) -> list[str]:
         """The held-back tests that hold something back: the model thought of no such case by itself, and reads none in these words."""
@@ -139,7 +143,8 @@ test_of = TypeAdapter(AgreedTest).validate_python
 def plain(name: str) -> str:
     """The name of a test in the signs that every page and order takes: another sign becomes a hyphen. Tests are shown as "test NAME", so that
     word before a name is no part of it. A number alone names a point of the proposal, and never a test."""
-    name = re.sub("^[Tt]est ", "", _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_"))[:40].strip(" -_")
+    name = re.sub("^[Tt]est ", "", _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_"))
+    name = (name if len(name) <= NAME_CHARS else name[:NAME_CHARS + 1].rpartition(" ")[0] or name[:NAME_CHARS]).strip(" -_")
     return f"case {name}" if name.isdigit() else name
 
 
@@ -164,7 +169,7 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
             raise NotUsable(f'"{name}" must be a text')
         if (n := len(value.split())) > (most := FIELDS[name][0]) * 3 // 2:  # a model counts badly, and a refusal costs it the whole call again
             long.append(f'"{name}" has {n} words and may have {most}')
-        return value.strip()
+        return " ".join(value.split())  # in one line of the page, which is marked as the model's
 
     def entries(name: str, kind: type = dict, besides: int = 0) -> Sequence[Any]:
         value = args.get(name) or []

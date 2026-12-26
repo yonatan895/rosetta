@@ -92,7 +92,7 @@ ADDED_SHOWN: Final = ("A second writer, who knows the user's words and what you 
                       "which are now a part of it:\n{tests}")
 ADDED_HELD: Final = "Tests of the second writer that are held back from you, and that the user sees: {n}."
 TELL: Final = ("Tell the user in at most three sentences, without a call, what you propose and what they should check before the yes, such as data that "
-               "looks wrong. The page shows all the rest. They answer in the next message.")
+               "looks wrong, but nothing that a read could have settled. The page shows all the rest. They answer in the next message.")
 NO_SECOND: Final = ("Not proposed: a second writer, who knows the user's words and what you read of the site, could write no test from them that can "
                     "be held back. Read what the site says of results and errors, or ask the user exactly what the input and the output are, and "
                     "for an example of both; expect different results in your own tests of {start}; then propose again. Where there is no other "
@@ -113,6 +113,8 @@ NOT_FINISHED: Final = "Not finished: {fault}."
 FAILED: Final = "Not finished. {faults}\nCorrect the files, try them, and hand in again."
 HELD_FAILED: Final = ("{what} failed. You are not told more. Read the goal again: what does it ask of empty, wrong, repeated or unusual "
                       "input, and of all files together, that your files do not handle?")
+ASK_FOR_ACCESS: Final = ("{system} refused your programs an access in {n} runs of this goal: {names}. Try no other name. Ask your user with ask_user what "
+                         "the programs may use, because refusals that add up can suspend the user of all test runs.")
 AGREEMENT: Final = "The proposal {code}; {yes}:"
 NO_END: Final = "no end of its job was found"
 ELSEWHERE: Final = "its job ran on another system than {system}, so nothing was tested"
@@ -236,8 +238,8 @@ IT_WILL_BE: Final = "**What will be built**, in the model's words:"
 THE_FILES: Final = "**The files**, in the model's words. You will start {start}:"
 FILE: Final = "**{name}** ({language}):"
 NOT_THERE: Final = "Not written yet."
-TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs are corrected until they give exactly that, right or wrong. Nothing "
-                    "runs on {system} before your yes.")
+TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs are corrected until they give exactly that, right or wrong. A return "
+                    "code that nobody named is 0. Nothing runs on {system} before your yes.")
 HELD_ARE: Final = "The model never sees these: {names}."
 KNOWN_ARE: Final = "These are held back too, but the model thought of the same case by itself, so they show little: {names}."
 ADDED: Final = ("A second call of a model wrote these, from your words and from what was read of the site: {names}. Check them first, because a wrong "
@@ -278,10 +280,12 @@ FILES_NOW: Final = "**The files as they are now.**"
 NOT_PASSED: Final = " They did not pass, so do not use them as they are:"
 FILES_THAT_PASSED: Final = "**The files that passed at {at}**, with the tests of then:"
 USED: Final = "Used: {calls} steps, {jobs} test runs."
+NO_ACCESS: Final = "In {n} of the test runs {system} refused the programs an access{names}."
 USED_UP: Final = "What this goal may use is used up. To go on, give it again, with what you know now."
 KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."
 
 LEFT: Final = ("Data of a test run could not be deleted: {names}. No other run starts until they are gone, because a held-back test could be read "
                "there. Delete them, or ask somebody who may.")
+NOT_THIS_ONE: Final = "The model server answers, but {n} times it gave no answer to what this task sent. Its operators must look into that."
 MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."
 NO_TOOLS: Final = "The model server answered without a call of a tool, so no task can begin. It is asked again every minute."

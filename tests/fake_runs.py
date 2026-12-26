@@ -41,6 +41,7 @@ class Stand:
         self.refused = 0
         self.lose = 0  # of how many more runs no end is found
         self.lacks = ""  # why no program starts now
+        self.word = ""  # for how a run ended, in place of the one that is known
         self.asked: list[tuple[str, str]] = []
         self.app = FastAPI()
         for method, path, answer in (("POST", "/runs", self.start), ("POST", "/runs/look", self.look), ("DELETE", "/runs/{run}", self.delete),
@@ -106,7 +107,7 @@ class Stand:
         code, said = int((home / "code").read_text()), (home / "said").read_text().splitlines()[:40]
         kind = "refused" if any("syntax error" in line for line in said) else "abnormal" if code > 128 else "ended"
         return answer | {"state": "done", "evidence": {
-            "ran": kind, "return_code": code if kind == "ended" and code in (0, 4, 8, 12, 16, 20) else -1 if kind == "ended" else None,
+            "ran": self.word or kind, "return_code": code if kind == "ended" and code in (0, 4, 8, 12, 16, 20) else -1 if kind == "ended" else None,
             "output": [] if kind == "refused" else (home / "out").read_text().splitlines(), "whole": True, "said": said,
             "code": f"S{code - 128:03X}" if kind == "abnormal" else None, "file": run["start"] if kind == "refused" else None,
             "unknown": None, "system": None, "steps": []}}

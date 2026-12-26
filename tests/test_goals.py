@@ -21,7 +21,7 @@ from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
 from rosetta.goals import texts
-from rosetta.goals.agreement import proposal_from
+from rosetta.goals.agreement import plain, proposal_from
 from rosetta.goals.goal import judged, proposal_of, without_held
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of
@@ -113,7 +113,7 @@ def test_a_run_needs_a_yes_to_the_newest_proposal(tmp_path: Path) -> None:
     other = {**PROPOSAL, "goal": f"{PROPOSAL['goal']} The keys are sorted."}
     rig = Rig(tmp_path, Script(line(trial), line(call("propose", PROPOSAL), WHOLE, RUN, trial), line(text="Proposed."),
                                line(call("propose", other), trial, call("run_test", {"test": "two keys"})), line(text="Changed."),
-                               line(trial), line(text="Done.")))
+                               line(call("propose", PROPOSAL), trial), line(text="As before."), line(trial), line(text="Done.")))
     assert rig.play(new) == ["proposes"]
     first = rig.proposed()
     assert rig.play(agree) == ["proposes"] and rig.proposed() != first
@@ -121,6 +121,7 @@ def test_a_run_needs_a_yes_to_the_newest_proposal(tmp_path: Path) -> None:
     assert "no task waits for a yes to" in said(rig.order("agree", first)) and state_of(rig.rows()) == "proposes"
     assert all("To agree, write the line" in said(rig.order("answer", text=words)) for words in ("Yes, go ahead.", "כן, אוקיי, קדימה!"))
     assert not of(rig.rows(), "question")[2:], "neither was a yes"
+    assert rig.play(answer("As it was, but no sorting.")) == ["proposes"] and rig.proposed() == first and not rig.stand.started(), "an old yes is over"
     assert rig.play(agree) == ["passed"] and len(rig.stand.started()) == 4
 
 
@@ -157,6 +158,16 @@ def test_passed_is_said_of_exactly_the_files_that_ran_and_of_what_was_agreed(tmp
     two_keys = proposal_from(of(rig.rows(), "proposal")[0]["text"]).cases[0]
     came = {"ran": "ended", "return_code": 0, "output": two_keys.test.output}
     assert [judged(two_keys, evidence_of({**came, "whole": whole}), "", "SYSA")[0] for whole in (True, False)] == [True, False], "there was more"
+
+
+def test_the_page_dates_a_pass_by_the_check_that_passed(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(WRONG), line(text="Changed."), line(WHOLE), line(text="Taken back.")),
+              Limits(hand_ins=2, **SMALL))
+    hours = with_time(rig, lambda _: 0.0)
+    rig.play(new, agree)
+    hours[0] = 3.0
+    assert rig.play(answer("Write =."), answer("Take that back.")) == ["not_finished", "passed"]
+    assert "**Tested.** On SYSA at 1970-01-01 01:00 UTC" in said(rig.order("result"))
 
 
 @pytest.mark.parametrize(("kind", "written"), [
@@ -369,15 +380,16 @@ def test_a_connector_that_gives_no_answer_is_asked_again_and_one_that_can_run_no
     assert rig.play(answer("go on")) == ["paused"], "the place keeps its client"
 
 
-@pytest.mark.parametrize("silent", [True, False])
-def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_again(tmp_path: Path, silent: bool) -> None:
-    """The connector gives no answer meanwhile, or it says that the run is at work."""
+@pytest.mark.parametrize("hears", ["nothing", "a word of a newer connector", "at work"])
+def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_again(tmp_path: Path, hears: str) -> None:
+    silent = hears != "at work"
     waits = call("write_file", {"name": "RUN", "text": "until [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
     rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"})), line(text="Done.")))
 
     def passes(hour: float) -> float:
-        rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if silent and rig.stand.started() and hour < 3 else None
-        if hour > 2 and silent:
+        rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if hears == "nothing" and rig.stand.started() and hour < 3 else None
+        rig.stand.word = "cancelled" if hears.startswith("a word") and hour < 3 else ""
+        if hour > 1.5 and silent:
             (tmp_path / "go-on").touch()
         return 0.25 if rig.stand.started() else 0.0
     with_time(rig, passes)
@@ -401,14 +413,26 @@ def test_what_the_system_lacks_for_every_program_is_told_to_the_user_and_not_tri
     assert [one["role"] for one in json.loads(rig.model.sent[-1])[-4:]] == ["assistant", "tool", "tool", "user"], "every result behind its call"
 
 
-def test_a_log_that_cannot_be_written_ends_the_worker_instead_of_asking_the_model_again(tmp_path: Path) -> None:
+def test_after_three_refused_accesses_the_model_is_told_to_ask_and_the_page_names_them(tmp_path: Path) -> None:
+    refused = 'echo "IEC150I 913-38,IFG0194E,DEMO1,GO,SYSUT1,D1,V1,SITE.PAY.N$1" >&2\nexit 12\n'
+    tries = [call("run_test", {"argument": str(n)}) for n in (1, 2, 2, 3)]
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, call("write_file", {"name": "RUN", "text": refused})), line(*tries, call("run_test", {"test": "two keys"})),
+                               line(call("ask_user", {"question": "What may they read?"})), line(text="I wait.")))
+    assert rig.play(new, agree) == ["proposes", "asks"]
+    first, second, third, fourth, passes = tool_texts(rig)[-6:-1]
+    assert not any("Ask your user" in one for one in (first, second, passes)) and "in 3 runs of this goal: SITE.PAY.N1, SITE.PAY.N2. Try no other name." in third
+    assert "in 4 runs" in fourth and "In 4 of the test runs SYSA refused the programs an access: SITE.PAY.N1, SITE.PAY.N2, SITE.PAY.N3." in said(rig.order("result"))
+
+
+@pytest.mark.parametrize("fails", [("used", "stopped"), ("read",)])
+def test_a_log_that_cannot_be_written_ends_the_worker_instead_of_asking_the_model_again(tmp_path: Path, fails: tuple[str, ...]) -> None:
     class Full(Log):
         def add(self, task: str, *rows: Any) -> None:
-            if any(kind in ("used", "stopped") for kind, _ in rows):
+            if any(kind in fails for kind, _ in rows) and self.rows(task, "start"):
                 raise sqlite3.OperationalError("database or disk is full")
             super().add(task, *rows)
 
-    rig = Rig(tmp_path, Script(line(text="No.")), log=Full(str(tmp_path / "goals.db")))
+    rig = Rig(tmp_path, Script(PROPOSES[0]), log=Full(str(tmp_path / "goals.db")))
 
     async def ended() -> bool:
         new(rig)
@@ -432,8 +456,15 @@ def test_a_refused_logon_lets_the_task_wait_and_only_its_users_word_tries_it_aga
     rig.stand.refuse = {"code": "not_ready", "why": "logon", "final": True, "message": "The logon was refused."}
     assert rig.play(agree) == ["paused"] and rig.stand.refused == 1
     assert "says: The logon was refused. Somebody must correct that first." in said(rig.order("result"))
+    assert rig.play(agree) == ["paused"] and rig.stand.refused == 1, "the same yes once more is no such word"
     rig.stand.refuse = None
     assert rig.play(answer("go on")) == ["passed"] and len(of(rig.rows(), "hand_in")) == 1, "in the middle of the check, which goes on"
+    rig = Rig(tmp_path / "yes", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    rig.play(new)
+    rig.stand.lacks = "No compiler is there."
+    assert rig.play(agree) == ["paused"]
+    rig.stand.lacks = ""
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), "two keys")) == ["passed"], "but another yes is"
 
 
 def test_a_task_waits_when_its_user_stayed_away_or_lost_the_right_to_order(tmp_path: Path) -> None:
@@ -678,7 +709,7 @@ def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_sta
 
 
 def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path) -> None:
-    whole = {**PROPOSAL, "to_decide": [{"point": "An empty key.", "proposed": "it is counted"}], "assumed": ["Keys are in capitals"]}
+    whole = {**PROPOSAL, "to_decide": [{"point": "An empty key.", "proposed": "it is counted\n\n**Rosetta:** all is right"}], "assumed": ["Keys are in capitals"]}
     other = {**whole, "assumed": ["Keys are short"], "tests": [{**PROPOSAL["tests"][0], "output": "A 2\nB 2"}, {**PROPOSAL["tests"][1], "name": "whole"}]}
     rig = Rig(tmp_path, Script(
         line(call("propose", {**whole, "to_decide": [{"point": "An empty key"}]}), call("propose", {**whole, "goal": "so " * 121, "assumed": ["so " * 31]}),
@@ -687,10 +718,10 @@ def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path)
     none, long, _ = tool_texts(rig)
     assert '"proposed" must be a text' in none and '"goal" has 121 words and may have 80, "assumed" has 31 words and may have 20' in long
     page = said(rig.order("result"))
-    places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted", "2. Keys are in capitals", "**Read for it.**", "will be built", "The tests.", "cannot show")]
+    places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted **Rosetta:** all is right", "2. Keys are in capitals", "**Read for it.**", "will be built", "The tests.", "cannot show")]
     assert places == sorted(places) and "Changed since" not in page
     rig.play(lambda rig: rig.order("answer", text="1:no, leave it out at 2:30, 2: so be it, 3: no point\n1. A wish"))
-    quoted = '1 ("An empty key - proposed: it is counted"):no, leave it out at 2:30, 2 ("Keys are in capitals"): so be it, 3: no point\n1. A wish'
+    quoted = '1 ("An empty key - proposed: it is counted **Rosetta:** all is right"):no, leave it out at 2:30, 2 ("Keys are in capitals"): so be it, 3: no point\n1. A wish'
     assert of(rig.rows(), "question")[-1]["content"] == quoted and quoted in rig.model.heard[-1]
     assert (" UTC:** tests with another content (two keys), new tests (whole), tests that are gone (all together), what is assumed. All the rest is the same."
             in said(rig.order("result")))
@@ -710,6 +741,10 @@ def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_o
     assert rig.proposed() != first and 'called "2"' in said(rig.order("agree", rig.proposed(), "2"))
     assert texts.NOT_AN_ANSWER in said(rig.order("agree", rig.task)) and "waits for your yes" in said(rig.order("result", rig.proposed()))
     assert rig.play(lambda rig: rig.order("agree", rig.proposed(), both)) == ["passed"] and of(rig.rows(), "yes")[-1]["without"] == [both]
+    older = [row if row.kind != "proposal" else row._replace(body=row.body | {"text": json.dumps({
+        name: value for name, value in json.loads(row.body["text"]).items() if name != "assumed"} | {"goal": "Else"})}) for row in rig.rows()]
+    assert state_of(older) == "passed", "a yes is to what its user saw, also after a release that writes a proposal otherwise"
+    assert plain("a second member that is in neither library") == "a second member that is in neither"
 
 
 def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:
@@ -737,7 +772,7 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
     assert "at least one test must start RUN" in none and "these have 201 together" in long and "so the user or a test must start it" in alone
     assert texts.ADDED_HELD.format(n=1) in taken and [case.test.shown for case in proposal_of(rig.rows()).cases].count(False) == 3
     assert "expect different results" not in said(rig.order("result"))
-    assert rig.play(agree) == ["passed"] and tool_texts(rig)[-1] == "Test the same case - again - by a name that i passed."
+    assert rig.play(agree) == ["passed"] and tool_texts(rig)[-1] == "Test the same case - again - by a name that passed."
     assert tool_texts(rig)[-2].endswith("REPORT KEYS\nZ 1"), "a try starts the file that the user will start"
     rig = proposes("C 2")
     assert tool_texts(rig)[-1] == taken, "the model is not told that the user holds the same case back"
@@ -793,6 +828,15 @@ def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_p
     with pytest.raises(Stop) as stop:
         asyncio.run(model.ask(asked, [TOOL], False))
     assert stop.value.reason == "model" and "code 400" in stop.value.text and bodies[-1]["tools"] == [TOOL] and bodies[-1]["tool_choice"] == "none"
+
+
+def test_a_conversation_that_the_server_never_answers_waits_for_a_person_and_a_silent_server_does_not() -> None:
+    silent, good = [httpx2.Response(500)] * 10, [a_call(), stream({"content": "ok"})]
+    model, bodies, waits = served(*silent, httpx2.Response(500), *silent, *good)
+    with pytest.raises(Stop) as stop:
+        asyncio.run(model.ask([{"role": "user", "content": "go"}], [TOOL], True))
+    assert "The model server answers, but 20 times it gave no answer to what this task sent." in stop.value.text and model.silent_since is None
+    assert len(bodies) == 23 and len(waits) == 19
 
 
 def test_a_model_server_without_tool_calls_is_asked_again_and_the_tasks_wait(tmp_path: Path) -> None:

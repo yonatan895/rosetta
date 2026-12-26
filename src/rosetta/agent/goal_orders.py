@@ -71,6 +71,10 @@ NO_ANSWER: Final = "The service that works on tasks gave no answer, so this may 
 TOO_LONG: Final = "Nothing was done: this has {n:,} characters. A goal with its tests, or an answer, may have {most:,}."
 TASKS_ON: Final = f"**The tasks on {{system}}**, of everybody, the newest first, at most {LISTED}:"
 NONE_ON: Final = "No task on {system} is kept that you may see."
+SHOWN_CHANGED: Final = (
+    "**Not shown as they are:** lines {lines}, counted from 1. They look like the marks that Rosetta sets around what it reads from a system. "
+    "Have them written in another way before you copy this."
+)
 _HEADS: Final = ("When (UTC)", "What", "What was asked for", "State", "To see it, write")
 _FORM: Final = program_orders.FORM
 
@@ -203,6 +207,8 @@ def answer(order: Order, reply: Mapping[str, Any] | None, at: str) -> tuple[str,
     for kind, lines in reply["parts"]:
         shown = [neutralize_observation_lines(_directed(line) if kind in ("say", "model") else line) for line in lines]
         parts.append("\n".join(f"> {line}".rstrip() for line in shown) if kind == "model" else program_orders.block(kind, shown))
+        if kind not in ("say", "model", "data") and (other := [str(n) for n, pair in enumerate(zip(lines, shown, strict=True), 1) if pair[0] != pair[1]]):
+            parts.append(SHOWN_CHANGED.format(lines=", ".join(other)))
     if reply["task"].get("live") and any(kind != "say" for kind, _ in reply["parts"]):
         parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=reply["task"]["system"], what="tasks", at=at))
     return "\n\n".join(parts), list(reply["orders"])

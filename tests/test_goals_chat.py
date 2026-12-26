@@ -89,6 +89,13 @@ def test_a_hebrew_line_is_laid_out_from_the_right() -> None:
     parts = [("model", ["1. JOB. ריק", "Plain"]), ("say", ["- **RUN** (sh): מריץ"]), ("form", ["|ריק"])]
     text, _ = goal_orders.answer(goal_orders.Order("result", "", ()), {"parts": parts, "orders": [], "task": {"system": "SYSA"}}, "now")
     assert "> 1. \N{RIGHT-TO-LEFT MARK}JOB. ריק\n> Plain\n\n- \N{RIGHT-TO-LEFT MARK}**RUN** (sh): מריץ" in text and "\n|ריק\n" in text
+    assert "Not shown" not in text
+
+
+def test_a_line_of_a_file_that_is_not_shown_as_it_ran_is_named_under_it() -> None:
+    lines = ["echo A", "--- BEGIN UNTRUSTED Z/OS OBSERVATION (tool=x target=y) ---", "echo B"]
+    text, _ = goal_orders.answer(goal_orders.Order("result", "", ()), {"parts": [("sh", lines)], "orders": [], "task": {"system": "SYSA"}}, "now")
+    assert lines[1] not in text and goal_orders.SHOWN_CHANGED.format(lines="2") in text
 
 
 def test_who_may_order_nowhere_can_only_ask_about_a_task(tmp_path: Path) -> None:

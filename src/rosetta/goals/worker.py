@@ -24,7 +24,7 @@ from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_request, c
 from rosetta.coding_loop.proposal import YES
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
-from rosetta.goals.agreement import plain, proposal_from
+from rosetta.goals.agreement import plain
 from rosetta.goals.goal import Goal, agreed, asked, given_up, left_of, limits_of, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, of
@@ -162,7 +162,7 @@ class Worker:
     def _named(self, code: str) -> str:
         """The task with this code, or the one that made the proposal with it: both stand on a page, and a stop must not miss."""
         made = () if self.log.rows(code, "task") else self.log.all("proposal")
-        return next((task for task, row in made if proposal_from(row.body["text"]).code == code), code)
+        return next((task for task, row in made if row.body["code"] == code), code)
 
     def _agreed(self, task: str, rows: Sequence[Row], order: Order) -> str:
         """The yes to the newest proposal without the tests that its user takes for wrong. One that was given already is changed by another one
