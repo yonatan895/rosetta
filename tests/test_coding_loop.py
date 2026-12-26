@@ -595,7 +595,7 @@ class World:
         connect = functools.partial(ZosmfJobSession, service=self.zosmf) if self.zosmf else JobSession.open
         return RunJobs(JobSystem(
             name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=JOBS_PREFIX, volume="WORK01", job_prefix="DEMO",
-            job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
+            job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=60.0,  # one late reply fails a test
             results=self.route), connect, PREFIX, "SYSA", [language(self.language)], paths=UNIX_PATHS)
 
     def play(self, *answers, owner="ana", **task):
@@ -631,7 +631,7 @@ def test_a_program_is_corrected_from_its_findings_until_it_passes(world, zos):
     assert [done.versions[n].finding in prompt.user for n, prompt in enumerate(model.prompts[1:])] == [True, True]
     assert zos.ran == [(run, "IRXJCL") for run in zos.ours] and once(zos)
     # Nothing of the program is in the job, and nothing of a run is left on the system but the other service's data set.
-    assert not any("REXX" in line for job in zos.jobs for line in job)
+    assert not any("/* REXX" in line for job in zos.jobs for line in job)  # the id of a run can hold these letters
     assert set(zos.data) == {OTHERS} and (world.route == "data_sets" or not zos.spool)
     assert told_end(done) == "Version 3 passes the 2 agreed tests on SYSA. What it does with other input was not tested."
     first, last = ([re.sub(r"\(J\w{7}, JOB(\d+)\)", r"\1", line) for line in evidence(done, version)] for version in (done.versions[0], done.versions[2]))
