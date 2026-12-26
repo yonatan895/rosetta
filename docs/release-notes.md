@@ -4557,3 +4557,11 @@ Nothing is removed from the extension surface.
 - You do nothing: the deploy installs the docs Pipe as always.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Hebrew sentences about passwords are read in their own order of words (proposed 2026-12-26)
+
+- The summary of a long chat, and the stored copy of questions, answers and rating comments, lose passwords that such sentences
+  announce. One that a sentence leaves open can stay. What was taken out before still is.
+- You do nothing. Records that are already stored stay as they are.
+
+Nothing is removed from the extension surface.

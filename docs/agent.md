@@ -158,9 +158,10 @@ The agent hands a record over once, beside the answer. A full queue or a failed 
 never delays or fails an answer; the record is then lost.
 
 <a id="saved-text-screening"></a>
-**Passwords** are taken out of the stored copy of a record and of a rating's comment (`feedback/screen.py`). One that nothing
-announces, such as a word alone on a line, is not found. A text that cannot be screened is not stored. Neither is a text over 16,000
-characters that takes more than 0.25 seconds, because the screen holds up every running turn.
+**Passwords** are taken out of the stored copy of a record and of a rating's comment (`feedback/screen.py`), those that English and
+Hebrew sentences announce by the rule of the [chat summary](#chat-auto-compact). One that nothing announces, such as a word alone on
+a line, is not found. A text that cannot be screened is not stored. Neither is a text over 16,000 characters that takes more than
+0.25 seconds, because the screen holds up every running turn.
 
 <a id="live-and-failed-turns"></a>
 **Live and failed turns.** A turn that read z/OS, Splunk or GitLab, the later turns of its chat, and a turn that ended in an error leave
@@ -1685,7 +1686,8 @@ that is covered by the summary.
 - Below the model's text, code adds the manual pages that earlier answers cited (40), the names of live reads (24) and up to
   2,000 characters of identifiers and data set names. [limits.yaml](deploy.md#limits-file) can raise the first and the last. At a site
   with [several z/OS systems](#several-zos-systems) it also adds the system that the user named last.
-- Passwords that a word on their line announces become `(credential removed)`. One that nothing announces can stay.
+- Passwords that a word on their line announces, or a Hebrew sentence in its own order of words, become `(credential removed)`. One
+  that nothing announces, or that a sentence leaves open, can stay.
 - The block is text from the client. It enters the prompt as data, at most a quarter of the threshold long, and never as an
   excerpt: a page that only the summary names cannot be cited.
 
