@@ -74,7 +74,9 @@ FIELDS: Final = {
 LISTS: Final = {
     "to_decide": (5, ("what nothing that you read settles and the user may want otherwise, the weightiest first. Where you have no answer to "
                       "propose, call ask_user before you propose")),
-    "assumed": (10, "what you take as true and read nowhere, one thing in each"), "files": (9, "the programs"),
+    "assumed": (10, ("what you take as true and read nowhere, one thing in each. Where it changes an output, a test shows how; where no test can, it "
+                     "belongs under to_decide")),
+    "files": (9, "the programs"),
     "tests": (10, ("at least one ordinary case and one edge case that start the file the user will start, and one for each part that can be tested "
                    "alone. Each output is the whole output, line by line, worked out from the input by hand")),
     "not_tested": (8, "what these tests cannot show, one thing in each: the size of real data, rights, other programs, special cases")}
