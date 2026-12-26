@@ -17,7 +17,13 @@ import time
 from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
-from rosetta.mcp.backend import DatasetRow, SourceNotFound, UpstreamError, ZosBackendError
+from rosetta.mcp.backend import (
+    DatasetRow,
+    LogonFailed,
+    SourceNotFound,
+    UpstreamError,
+    ZosBackendError,
+)
 from rosetta.mcp.bridge import FTPConfig, SessionCall, current_call_deadline
 from rosetta.mcp.directory import parse_dataset_entry
 from rosetta.mcp.ftp_backend import (
@@ -38,12 +44,15 @@ from rosetta.zos_jobs.connection import (
     NoCatalog,
     NoSession,
     NoSpace,
+    NotDone,
     NotOurs,
     NotSent,
     NotStored,
     ReplyLost,
+    Said,
     SpoolJob,
     log,
+    silent,
 )
 from rosetta.zos_jobs.system import NETWORK_CODE_PAGE, JobSystem
 from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
@@ -62,6 +71,14 @@ _NO_SPACE_RE = re.compile(r"^[45]52|\b[BDE]37\b|\b(?:no|out of|insufficient)\b.{
 
 # How a name that no catalog takes may be told.
 _NO_CATALOG_RE = re.compile(r"\bcatalog", re.IGNORECASE)
+# The words of the server's replies (IP and SNA Codes, "FTP reply codes"), the first that fits: the numbers before them do not tell these apart.
+_SAID = (
+    (Said.NOT_AUTHORIZED, re.compile(r"\bnot (?:authorized|allowed to)\b|\baccess to\b.{1,80}\bis denied\b|\b913-", re.IGNORECASE | re.DOTALL)),
+    (Said.NO_SPACE, _NO_SPACE_RE),
+    (Said.NOTHING, re.compile(r"\bno such\b|\b(?:no|not|nothing|cannot)\b.{0,40}\b(?:found|find|exist|available)\b|\bgreater than number of\b", re.IGNORECASE)),
+    # HEX=0210 is what dynamic allocation says of a data set that another job has.
+    (Said.IN_USE, re.compile(r"\bin use\b|\bbusy\b|\bused exclusively\b|\ballocated to another\b|\bHEX=0*210\b", re.IGNORECASE)))
+_GOES_AWAY = ("421", "425", "426")  # the connection, of the session or of the data
 
 
 # A reply that is not text ends a session as a broken connection does.
@@ -127,13 +144,19 @@ class JobSession:
                 slot.give_back()
             if isinstance(exc, ZosBackendError) or not isinstance(exc, _LINK_ERRORS):
                 raise
-            raise translate_ftp_error(exc) from exc
+            fault = translate_ftp_error(exc)
+            if isinstance(exc, ftplib.Error) and not isinstance(fault, LogonFailed) and not str(exc).startswith(_GOES_AWAY):
+                fault = NotDone("open", Said.REFUSED)
+            raise fault from exc
         session._slot = slot
         try:
             session._require("FILETYPE=SEQ", f"SBDATACONN=({system.code_page},{NETWORK_CODE_PAGE})")
             session._mode = "SEQ"
-        except BaseException:
+        except BaseException as exc:
+            said = session.said(exc)
             session.close()
+            if said and isinstance(exc, UpstreamError):
+                raise NotDone("open", said) from exc
             raise
         return session
 
@@ -247,9 +270,12 @@ class JobSession:
     def jobs_refused(self) -> bool:
         return any(verb != "SITE" and mode == "FILETYPE=JES" for verb, mode in self._ftp.refused)
 
-    @property
-    def unauthorized(self) -> bool:
-        return any(verb in ("STOR", "DELE") for verb, _ in self._ftp.refused)
+    def said(self, exc: BaseException | None = None) -> Said | None:
+        reply = str(self._ftp.said)
+        if silent(exc) or reply.startswith(_GOES_AWAY):
+            return None
+        failed = reply.startswith(("4", "5")) or exc is not None and not isinstance(exc, ReplyLost)
+        return next((said for said, words in _SAID if words.search(reply)), Said.REFUSED) if failed else None
 
     def back_to_data_sets(self) -> None:
         """After a submit. Not confirmed, the session reads nothing more, and `usable` says so."""
@@ -277,7 +303,9 @@ class JobSession:
         self._switch("SEQ")
         try:
             listing = self._reader.list_datasets(f"{path}.**")
-        except SourceNotFound:
+        except SourceNotFound as exc:
+            if self.said(exc) is not Said.NOTHING:  # a list that is refused is no empty one
+                raise UpstreamError("the list of data sets was refused") from exc
             return (), True
         if listing.stopped:
             self._mode = None
@@ -333,7 +361,13 @@ class JobSession:
         lines: list[str] = []
         with contextlib.suppress(ftplib.Error):
             site_reply(self._ftp, f"JESJOBNAME={name}")
-        said = " ".join(_list(self._ftp, "LIST", lines.append).split())
+        try:
+            said = _list(self._ftp, "LIST", lines.append)
+        except ftplib.error_perm:
+            if self.said() is not Said.NOTHING:
+                raise
+            said = self._ftp.said
+        said = " ".join(said.split())
         with contextlib.suppress(ftplib.Error):
             site_reply(self._ftp, f"JESJOBNAME={self._system.job_prefix}*")
         rows = [_parse_job_line(line) for line in lines if _names_a_job(line)]

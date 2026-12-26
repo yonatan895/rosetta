@@ -50,8 +50,10 @@ from rosetta.zos_jobs.connection import (
     LINK_ERRORS,
     RECORD_CHARS,
     SOURCE_LINES_MAX,
-    NoSpace,
+    NotDone,
     NotSent,
+    ReplyLost,
+    Said,
     SpoolJob,
     log,
 )
@@ -67,6 +69,7 @@ WAIT_S_MAX = 40.0  # that a look stays for the end of the run
 POLL_S = 2.0
 # A job that was sent is not sent again before this, because JES may not list it at once, or this system may not list it at all.
 LISTED_S, SEND_AGAIN_S = 30.0, 600.0
+NO_JOBS_S = 86_400.0  # that a list of jobs is not asked for once it was refused, where nothing rests on it
 _KNOWN_MAX = 1000
 _NAME_RE = re.compile("[A-Z][A-Z0-9]{0,7}")
 _ON_TEXT = {
@@ -106,9 +109,9 @@ class _Answer(Exception):
         self.body = {"code": code, "message": message, **more}
 
 
-def _not_done(code: str, why: str, *, final: bool = False) -> _Answer:
-    """`final`: a person has to act first."""
-    return _Answer(503, code, _MESSAGES[code], why=why, final=final)
+def _not_done(code: str, why: str, *, final: bool = False, what: str = "") -> _Answer:
+    """`final`: a person has to act first. `what` the system refused, by the name of the operation (`JobConnection`)."""
+    return _Answer(503, code, _MESSAGES[code], why=why, final=final, **({"what": what} if what else {}))
 
 
 def _not_this(code: str) -> _Answer:
@@ -143,7 +146,8 @@ class _Known:
 
     calls: threading.Lock = field(default_factory=threading.Lock)  # one at a time
     secret: str | None = None
-    sent: list[float] = field(default_factory=list)  # when
+    sent: int = 0  # how often its job was, and when that was last tried
+    tried: float = -SEND_AGAIN_S
     number: str | None = None
     deleted: bool = False
 
@@ -157,6 +161,7 @@ class RunService:
         self._on_spool = runs.system.results == "spool"
         self._known: dict[str, _Known] = {}
         self._adding = threading.Lock()
+        self._no_jobs, self._no_jobs_until = 0, 0.0  # how often the list of jobs was refused where nothing rests on it
 
     # What an order says
 
@@ -264,12 +269,18 @@ class RunService:
         with self._at(run_id, came + DELETE_S, "not_read") as (at, known):
             known.deleted = True
             run = Run(run_id, 1, 0, "", 0.0, number or known.number, None, quiet=True)
-            left, why = self._cleared(at, run)
-            if why in ("in_use", "not_known"):  # over z/OSMF an output goes a little later, and a job may just be ending
-                time.sleep(POLL_S)
+            try:
                 left, why = self._cleared(at, run)
-        log(f"system={self.system} run={run_id} deleted, left={len(left)} {why}".rstrip())
-        return {"gone": not left, "left": left} | ({"why": why} if left else {})
+                if why in ("in_use", "not_known"):  # over z/OSMF an output goes a little later, and a job may just be ending
+                    time.sleep(POLL_S)
+                    left, why = self._cleared(at, run)
+            except NotDone as exc:
+                left, why = [at.path(run_id)], exc.said
+            # Of several refusals the one that is not to be asked for again.
+            what = max(at.refused, key=lambda one: at.refused[one] is Said.NOT_AUTHORIZED, default="") if left else ""
+            why = at.refused.get(what, why)
+        log(f"system={self.system} run={run_id} deleted, left={len(left)} {why} {what}".rstrip())
+        return {"gone": not left, "left": left} | ({"why": why} if left else {}) | ({"what": what} if what else {})
 
     def about(self, came: float) -> dict[str, Any]:
         """What can be run here now, in words for the model that writes the programs."""
@@ -289,20 +300,21 @@ class RunService:
     @contextlib.contextmanager
     def _session(self, until: float, code: str) -> Iterator[RunSession]:
         try:
-            with self._runs.session(until - time.monotonic()) as at:
+            with self._runs.session(until - time.monotonic(), counted=True) as at:
                 try:
                     yield at
-                except (NotReady, NotSent) as exc:
-                    if at.unauthorized or isinstance(exc.__cause__, NoSpace):
-                        raise _not_done(code, "not_authorized" if at.unauthorized else "no_space") from exc
+                except (NotSent, *LINK_ERRORS) as exc:
+                    if refusal := at.not_done(exc):
+                        raise refusal from exc
                     raise
         except OtherRun:
             raise _not_this("other_run") from None
         except NotReady as exc:
             raise _not_done(code, exc.why, final=exc.final) from exc
-        except NotSent as exc:
-            raise _not_done(code, Why.NOT_SENT if exc.reply else Why.NO_CONNECTION) from exc
-        except LINK_ERRORS as exc:
+        except NotDone as exc:
+            log(f"system={self.system} runs: {code}: {exc.what}: {exc.said}")
+            raise _not_done(code, exc.said, what=exc.what) from exc
+        except (NotSent, *LINK_ERRORS) as exc:
             log(f"system={self.system} runs: {code}: error={type(exc).__name__}")
             raise _not_done(code, Why.NO_CONNECTION) from exc
 
@@ -331,13 +343,22 @@ class RunService:
         return {"id": run.id, "job": {"name": self._runs.system.job_name(run.id), "number": number}}
 
     def _jobs(self, at: RunSession, run: Run) -> Listed:
-        """`RunSession.jobs`. Where the results are data sets the system may show no job at all, and nothing rests on one."""
-        try:
-            return at.jobs(run)
-        except LINK_ERRORS:
-            if self._on_spool:
-                raise
-            return Listed([], [], [], whole=False)
+        """`RunSession.jobs`. Where the results are data sets the user of the jobs needs no right to see one, and nothing rests on it. So it is no
+        refusal of a run, and for a day it is not asked for again."""
+        if time.monotonic() >= self._no_jobs_until or self._on_spool:
+            try:
+                listed = at.jobs(run)
+                if listed.ended:  # all that is asked for was answered
+                    self._no_jobs = 0
+                return listed
+            except LINK_ERRORS as exc:
+                if self._on_spool:
+                    raise
+                if isinstance(exc, NotDone):
+                    self._no_jobs += TRIES if exc.said is Said.NOT_AUTHORIZED else 1
+                    if self._no_jobs >= TRIES:
+                        self._no_jobs, self._no_jobs_until = 0, time.monotonic() + NO_JOBS_S
+        return Listed([], [], [], whole=False)
 
     def _sent(self, at: RunSession, run: Run, trial: Trial, known: _Known, until: float) -> str | None:
         """The number of the run's job, which is sent if it is not there."""
@@ -347,20 +368,27 @@ class RunService:
         jobs = self._jobs(at, replace(run, number=known.number))
         if jobs.going or jobs.ended:
             return (jobs.going or jobs.ended)[0].number
-        waits = known.sent and time.monotonic() - known.sent[-1] < (LISTED_S if jobs.whole else SEND_AGAIN_S)
-        if waits or _began(kinds) or len(known.sent) == TRIES:
+        waits = time.monotonic() - known.tried < (LISTED_S if jobs.whole else SEND_AGAIN_S)
+        if waits or _began(kinds) or known.sent == TRIES:
             return known.number
         if fault := at.fault(trial):
             raise _was_not_run(trial.name, fault)
         if at.changed(run, kinds, trial):  # nothing is there, or what a transfer that broke left
             left, all_gone = at.clear(run, stored_only=True)  # another process can have sent the job by now
+            if refused := at.refused.get("delete"):
+                raise NotDone("delete", refused)
             if left or not all_gone:
                 raise NotReady(Why.NOT_WRITTEN)
             at.write(run, trial)
         if time.monotonic() > until:
             raise NotReady(Why.NO_CONNECTION)
-        known.number = at.submit(run, trial)
-        known.sent.append(time.monotonic())
+        try:
+            known.number = at.submit(run, trial)
+        except NotDone as exc:
+            if isinstance(exc.__cause__, ReplyLost):  # it went out before it was refused, so it may be there
+                known.tried = time.monotonic()
+            raise
+        known.sent, known.tried = known.sent + 1, time.monotonic()
         log(f"system={self.system} run={run.id} job={known.number} files={len(trial.files)} sent")
         return known.number
 
@@ -370,7 +398,7 @@ class RunService:
         if "WHERE" in kinds:
             at.same(run, at.data_set(run, "WHERE", 2))
         jobs, began = self._jobs(at, replace(run, number=known.number)), _began(kinds)
-        if not (jobs.going or jobs.ended) and jobs.whole and known.sent and time.monotonic() - known.sent[-1] > LISTED_S:
+        if not (jobs.going or jobs.ended) and jobs.whole and time.monotonic() - known.tried > LISTED_S:
             known.number = None  # it went without a trace, so the next order sends it again
         number, ended = (next((job.number for job in listed), known.number) for listed in ((*jobs.going, *jobs.ended), (*jobs.ended, *jobs.going)))
         found: list[tuple[str | None, Evidence]]
@@ -406,11 +434,9 @@ class RunService:
             left.append(name)
         if not left:
             return left, ""
-        if at.unauthorized:
-            return left, "not_authorized"
         if jobs.going or not whole or not (kept or refused):  # none was refused, as far as can be seen
             return left, "in_use"
-        return left, "not_deleted" if jobs.whole else "not_known"  # a job that is not listed can hold it
+        return left, "refused" if jobs.whole else "not_known"  # a job that is not listed can hold it
 
 
 def _called_first(files: Iterable[File]) -> tuple[File, ...]:

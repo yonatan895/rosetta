@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
+from typing import Any, cast
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
@@ -23,7 +24,7 @@ from rosetta.coding_loop.frame import ONE, OWN_STEPS, File, went_well
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks, files_of_the_job
 from rosetta.coding_loop.store import Run, Why
-from rosetta.mcp.backend import LogonFailed, SourceNotFound, UpstreamError
+from rosetta.mcp.backend import LogonFailed, SourceNotFound, Timeout, UpstreamError
 from rosetta.mcp.bridge import CallDeadline, _LogonBreakerOpen
 from rosetta.zos_jobs.connection import (
     LINK_ERRORS,
@@ -33,10 +34,12 @@ from rosetta.zos_jobs.connection import (
     JobConnection,
     NoSession,
     NoSpace,
+    NotDone,
     NotOurs,
     NotSent,
     NotStored,
     ReplyLost,
+    Said,
     SpoolJob,
 )
 from rosetta.zos_jobs.reports import Reason, Refused
@@ -145,10 +148,11 @@ class RunJobs:
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
 
     @contextlib.contextmanager
-    def session(self, within_s: float) -> Iterator[RunSession]:
-        """A session with the system for at most `within_s`. It logs on at its first use, and over z/OSMF again when its token has ended."""
+    def session(self, within_s: float, *, counted: bool = False) -> Iterator[RunSession]:
+        """A session with the system for at most `within_s`. It logs on at its first use, and over z/OSMF again when its token has ended. `counted`:
+        whoever asks counts what the system refuses, so that is `NotDone` and no failure of the line."""
         with CallDeadline(time.monotonic() + within_s).running():
-            session = RunSession(self)
+            session = RunSession(self, counted=counted)
             try:
                 yield session
             except Refused as exc:
@@ -159,11 +163,44 @@ class RunJobs:
                 session.close()
 
 
+class _Counted:
+    """A connection of which every operation, also one that is new, says what the system refused: it raises `NotDone`. A deletion comes back with
+    False and is only noted, because the next one is still worth a try; not after "not authorized", which is asked for once."""
+
+    def __init__(self, connection: JobConnection, refused: dict[str, Said]) -> None:
+        self._connection, self._refused, self.last = connection, refused, ""
+
+    def __getattr__(self, name: str) -> Any:
+        found = getattr(self._connection, name)
+        if name in ("said", "back_to_data_sets", "close") or not callable(found):
+            return found
+
+        def asked(*args: Any, **more: Any) -> Any:
+            fault, result, said = None, False, self._refused.get(name)
+            self.last = name
+            if said is not Said.NOT_AUTHORIZED:
+                try:
+                    result = found(*args, **more)
+                except (NotSent, NoSpace, ReplyLost, *LINK_ERRORS) as exc:
+                    fault = exc
+                said = self._connection.said(fault) if fault or result in (None, False) else None
+            if said in (Said.NOT_AUTHORIZED, Said.NO_SPACE, Said.REFUSED):
+                self._refused[name] = said
+                if fault or name not in ("delete", "delete_output"):
+                    raise NotDone(name, said) from fault
+            if fault:
+                raise fault
+            return result
+        return asked
+
+
 class RunSession:
-    def __init__(self, jobs: RunJobs) -> None:
+    def __init__(self, jobs: RunJobs, *, counted: bool = False) -> None:
         self._jobs = jobs
         self._system = jobs.system
+        self._counted = counted
         self._open: JobConnection | None = None
+        self.refused: dict[str, Said] = {}  # by the name of the operation, when this is counted
 
     def close(self) -> None:
         if self._open is not None:
@@ -181,7 +218,16 @@ class RunSession:
                 raise NotReady(Why.LOGON, final=True) from exc
             except NoSession as exc:  # like a system that is not reached: it is tried again
                 raise UpstreamError(_NO_SESSION) from exc
+            if self._counted:
+                self._open = cast(JobConnection, _Counted(self._open, self.refused))
         return self._open
+
+    def not_done(self, exc: Exception) -> NotDone | None:
+        """What the system answered to the last request, when an answer and no broken line is behind this error of a counted session."""
+        if isinstance(exc, NotDone) or not isinstance(self._open, _Counted):
+            return None
+        said = self._open.said(exc)
+        return NotDone(self._open.last, said if said is Said.IN_USE else Said.REFUSED) if said else None
 
     def path(self, run_id: str) -> str:
         return f"{self._jobs.prefix}.{run_id}"
@@ -352,7 +398,9 @@ class RunSession:
         the rest of the finding stands."""
         try:
             return self.job_file(job, file, keep)
-        except LINK_ERRORS:
+        except LINK_ERRORS as exc:
+            if isinstance(exc, NotDone) and exc.said is Said.NOT_AUTHORIZED:
+                raise
             self._at().under(self._jobs.prefix)  # an error here is the connection's: then all of it is looked at again
             return ["(this file could not be read)"]
 
@@ -361,10 +409,6 @@ class RunSession:
         with contextlib.suppress(DeletionAsked):  # nothing here waits for it
             return self._at().delete_output(job)
         return True
-
-    @property
-    def unauthorized(self) -> bool:
-        return self._open is not None and self._open.unauthorized
 
 
 def _all(read: Callable[[Callable[[str], bool]], End]) -> tuple[list[str], bool]:
@@ -376,7 +420,7 @@ def _all(read: Callable[[Callable[[str], bool]], End]) -> tuple[list[str], bool]
 
     end = read(on_line)
     if end is End.NOT_READ:
-        raise UpstreamError("an output of the run was not read to its end")
+        raise Timeout("an output of the run was not read to its end")
     return lines, end is End.WHOLE
 
 
@@ -389,7 +433,7 @@ def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> li
 
     end = read(on_line)
     if end is End.NOT_READ:
-        raise UpstreamError("an output of the run was not read to its end")
+        raise Timeout("an output of the run was not read to its end")
     if end is End.CUT and (keep is None or len(lines) < keep):
         raise TooLong("an output of the run is too long")
     return lines

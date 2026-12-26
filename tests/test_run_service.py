@@ -502,9 +502,10 @@ def test_an_output_that_is_still_there_is_not_gone(site):
     left = [] if site.way == "data_sets" else [f"{job['name']} {job['number']}"]
     if site.z:
         site.z.purge_looks = 6
-    for reply, why in (("", "in_use"),) if site.z else (("550 not authorized", "not_authorized"), ("550 not now", "not_deleted")):
+    for reply, why in (("", {"why": "in_use"}),) if site.z else (("550 not authorized", {"why": "not_authorized", "what": "delete_output"}),
+                                                                 ("550 not now", {"why": "refused", "what": "delete_output"})):
         site.zos.replies[f"DELE {job['number']}"] = reply
-        assert service.delete(asked["id"], job["number"], now()) == ({"gone": False, "left": left, "why": why} if left else {"gone": True, "left": []})
+        assert service.delete(asked["id"], job["number"], now()) == ({"gone": False, "left": left} | why if left else {"gone": True, "left": []})
     if site.z:  # there it goes a little later
         assert any(service.delete(asked["id"], None, now())["gone"] for _ in range(5)) and site.names == set()
         asked, site.z.purge_looks = order(("REPORT", "rexx", "SUM")), 1
@@ -534,8 +535,8 @@ def test_a_refused_logon_ends_every_call_until_a_person_acts(ftp):
 
 @pytest.mark.parametrize(("verb", "reply", "why"), [
     ("STOR", "550 STOR fails: X. User not authorized.", "not_authorized"), ("STOR", "452 X: no space available on the volume", "no_space"),
-    ("STOR", "550 not now", "not_written"), (STOR_JOB, "550 not now", "not_sent"),
-    ("DELE", "550 DELE fails: X. User not authorized.", "not_authorized"), ("DELE", "550 not now", "not_deleted")])
+    ("STOR", "550 not now", "refused"), (STOR_JOB, "550 not now", "refused"),
+    ("DELE", "550 DELE fails: X. User not authorized.", "not_authorized"), ("DELE", "550 not now", "refused")])
 def test_what_the_system_refuses_is_said_with_its_reason_and_sent_once_in_a_call(ftp, verb, reply, why):
     """The worker counts these answers, so none of them may stand for several tries."""
     asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
@@ -556,11 +557,11 @@ def test_what_the_system_refuses_is_said_with_its_reason_and_sent_once_in_a_call
 
 
 @pytest.mark.parametrize("hides", ["file", "row"])
-def test_an_output_that_the_system_does_not_show_is_a_finding_of_its_own(ftp, monkeypatch, hides):
+def test_an_output_that_the_system_does_not_have_is_a_finding_of_its_own(ftp, monkeypatch, hides):
     asked, service, listed = order(("REPORT", "rexx", "SUM")), ftp.service(), SpooledJob.listed
     number = service.start(asked, now())["job"]["number"]
     if hides == "file":
-        ftp.zos.replies[f"RETR {number}.2"] = "550 not authorized"
+        ftp.zos.replies[f"RETR {number}.2"] = "550 No spool files available for the job"
     else:  # then nothing shows whose job it is
         monkeypatch.setattr(SpooledJob, "listed", lambda job, number: [row.replace("JESJCL", "JES?CL") for row in listed(job, number)])
     seen = service.look(asked, now())

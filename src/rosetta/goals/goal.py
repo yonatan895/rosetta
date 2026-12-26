@@ -42,8 +42,8 @@ from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, newest, of, since
 from rosetta.goals.loop import Refused, Stop, Tool, args_of, calls_of, fit
 from rosetta.goals.place import (
+    COUNTED,
     NOT_KNOWN,
-    REFUSED,
     CannotRun,
     Kept,
     NotReady,
@@ -538,7 +538,7 @@ class Goal:
         """What a job of the run still holds. `NotReady` for what z/OS refused to delete."""
         kept = await self.place.delete(run_id, number)
         if kept and kept.refused(over):
-            raise NotReady(kept.why if kept.why in REFUSED else "not_deleted", left=kept.names)
+            raise NotReady(kept.why, left=kept.names, what=kept.what)
         return kept
 
     async def _until[T](self, kind: str, run_id: str, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool]) -> T:
@@ -548,22 +548,22 @@ class Goal:
         def may_send() -> None:
             told = [body for body in of(since(self.rows(), *TURN), kind) if body["id"] == run_id]
             if told and (len(told) >= REFUSALS or told[-1]["why"] == "not_authorized"):
-                raise self._stop(kind, told[-1]["left"], told[-1]["why"], len(told))
+                raise self._stop(kind, told[-1]["left"], told[-1]["why"], told[-1]["what"], len(told))
 
         async def once() -> T:
             may_send()
             try:
                 return await ask()
             except NotReady as fault:
-                if fault.why in REFUSED:
-                    self.log.add(self.task, (kind, {"id": run_id, "why": fault.why, "left": list(fault.left)}))
+                if fault.why in COUNTED:
+                    self.log.add(self.task, (kind, {"id": run_id, "why": fault.why, "what": fault.what, "left": list(fault.left)}))
                     may_send()
                 raise
-        return await asked(self.place, once, ended, self.limits, self.log.clock, self._sleep, self._may, slower=kind == "kept")
+        return await asked(self.log, self.task, self.place.system, once, ended, self.limits, self._sleep, self._may, run_id, slower=kind == "kept")
 
-    def _stop(self, kind: str, names: Sequence[str], why: str, n: int = 0) -> Stop:
+    def _stop(self, kind: str, names: Sequence[str], why: str, what: str = "", n: int = 0) -> Stop:
         """The task waits for its user, because a run was `refused` or its data were `kept`."""
-        why = texts.WHY_NOT[why].format(system=self.place.system)
+        why = texts.why_not(self.place.system, why, what)
         if kind == "kept":
             return Stop("left", texts.LEFT.format(names=", ".join(names), why=why))
         return Stop("refused", texts.RUN_REFUSED.format(why=why, times="once" if n == 1 else f"{n} times"))
@@ -635,27 +635,46 @@ class Goal:
         return "\n".join(parts + (["What was read:", *reads] if reads else []))
 
 
-async def asked[T](place: Place, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool], limits: Limits, clock: Callable[[], float],
-                   sleep: Callable[[float], Awaitable[None]], may: Callable[[], None], slower: bool = False) -> T:
-    """The connector's answer, asked again until it has `ended` or the time is over: the last one then. The time begins anew after a call that
-    got no answer, since nothing is known then; `Stop` when none came for that long, or when the worker `may` not act for its user any more. The
-    pauses grow while no answer comes, and with `slower` also while it has not ended."""
-    until, wait = clock() + limits.run_minutes * 60, limits.look_s
+def silence(rows: Sequence[Row]) -> tuple[float, str, str] | None:
+    """Since when nothing was learned from the system of a task, as the end of its rows says, and of which run and why. Looks of its user do not end it."""
+    quiet: list[Row] = []
+    for row in reversed(rows):
+        if row.kind == "silent" and row.body["why"]:
+            quiet.append(row)
+        elif row.kind != "order":
+            break
+    return (quiet[-1].at, quiet[0].body["id"], quiet[0].body["why"]) if quiet else None
+
+
+async def asked[T](log: Log, task: str, system: str, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool], limits: Limits,
+                   sleep: Callable[[float], Awaitable[None]], may: Callable[[], None], run_id: str = "", slower: bool = False) -> T:
+    """The connector's answer, asked again until it has `ended` or the time is over: the last one then. The time counts from the newest row, so a
+    restart does not begin it anew; and that no answer comes, and why, is a row, and so is the end of that, since nothing was known until then.
+    `Stop` when none came for that long, or when the worker `may` not act for its user any more. The pauses grow while no answer comes, and with
+    `slower` also while it has not ended."""
+    within, wait = limits.run_minutes * 60, limits.look_s
     while True:
         may()
         try:
             last = await ask()
         except NotReady as fault:
-            place.silent_why = why = texts.WHY_NOT[fault.why].format(system=place.system)
+            why = texts.why_not(system, fault.why, fault.what)
             if fault.final:
                 raise Stop("connector", texts.CONNECTOR.format(why=why)) from None
-            place.silent_since = None if fault.why in REFUSED else place.silent_since or clock()
-            if place.silent_since and clock() - place.silent_since > limits.run_minutes * 60:  # it would keep its place at work from goals on other systems
-                raise Stop("silent", texts.GONE_SILENT.format(system=place.system, minutes=f"{limits.run_minutes:g}", why=why)) from None
-            until, wait = clock() + limits.run_minutes * 60, min(2 * wait, SILENT_S)
+            if fault.why not in COUNTED:
+                quiet = silence(log.rows(task))
+                if quiet is None or quiet[2] != fault.why:
+                    log.add(task, ("silent", {"id": run_id, "why": fault.why}))
+                if quiet and log.clock() - quiet[0] > within:  # it would keep its place at work from goals on other systems
+                    raise Stop("silent", texts.GONE_SILENT.format(system=system, minutes=f"{limits.run_minutes:g}", why=why)) from None
+            wait = min(2 * wait, SILENT_S)
         else:
-            place.silent_since, wait = None, min(2 * wait, SILENT_S) if slower else limits.look_s
-            if ended(last) or clock() > until:
+            rows = log.rows(task)
+            if (quiet := silence(rows)) and quiet[1] == run_id:
+                log.add(task, ("silent", {"id": run_id, "why": ""}))
+                rows = log.rows(task)
+            wait = min(2 * wait, SILENT_S) if slower else limits.look_s
+            if ended(last) or log.clock() > next(row.at for row in reversed(rows) if row.kind != "order") + within:
                 return last
         await sleep(wait)
 
