@@ -3,30 +3,97 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import replace
+from typing import NamedTuple
 
+from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close
+from rosetta.agent.read_parts import split_lines
+from rosetta.agent.source_result import SourceResult
 from rosetta.goals import texts
+from rosetta.goals.agreement import Rests
 from rosetta.goals.log import Row, of
+from rosetta.goals.loop import CUT_LINE
 
-PIECE_MIN, PIECE_MOST, LINE_CHARS = 4, 200, 300  # signs of a piece, those of them that are looked for, and of a line as the page shows it
+FIRST = "first"  # stands for the id of a call where code looked something up before the model's first
+PIECE_MIN, PIECE_MOST = 4, 200  # signs of a piece, and those of them that are looked for
+LINE_CHARS, BESIDE_CHARS = 300, 120  # of a line as the page shows it, and on each side of the piece where the line is longer
+_ENDS = (CUT_LINE, data_close(EXCERPTS_DATA), texts.ALSO_FOUND.partition("{")[0])  # nothing below belongs to the passage above
 
 
-def line_with(rows: Sequence[Row], users: str, piece: str) -> str:
-    """The whole line that holds a piece, with its source: the words of the user first, then the site, then the manuals. Blanks, line ends and
-    capitals do not count, so a piece that was copied badly is found too. "" when it stands nowhere, so no source can be made up."""
-    signs = "".join(piece.split())[:PIECE_MOST]
-    if len(signs) < PIECE_MIN:
-        return ""
-    looked_for = re.compile(r"\s*".join(map(re.escape, signs)), re.IGNORECASE)
+class Source(NamedTuple):
+    """A text in which a piece may stand."""
+
+    name: str  # for the user
+    text: str
+    packed: str  # the same without blanks, line ends and capitals
+    manual: bool
+
+
+def _source(name: str, lines: Iterable[str], manual: bool = False) -> Source:
+    text = "\n".join(lines)
+    return Source(name, text, _packed(text), manual)
+
+
+def _packed(text: str) -> str:
+    return "".join(text.split()).casefold()
+
+
+def not_its_own(seen: SourceResult, text: str) -> list[str]:
+    """The lines of a read, as the model gets it, that its source did not write: the frame, a count, a note of a connector. They can repeat what
+    the model asked for."""
+    own, start = set[str](), 0
+    for number, line in enumerate(split_lines(seen.body), 1):
+        if seen.own_line(number, line, start):
+            own.add(line)
+        start += len(line) + 1
+    return [line for line in dict.fromkeys(text.split("\n")) if line not in own]
+
+
+def read_texts(rows: Sequence[Row], users: str) -> Iterator[Source]:
+    """The words of the user, then what was read of the site and then of the manuals, the newest first. Nothing that Rosetta wrote is in it."""
     came = {body["tool_call_id"]: body["content"] for body in of(rows, "message") if body["role"] == "tool"}
-    read = sorted((body for body in of(rows, "read") if body["got"]), key=lambda body: body["source"] == "manuals")
-    places = [(texts.YOUR_WORDS, users), *(  # the first two lines of a live read are its frame
-        (body["what"], came.get(body["call"], "").split("\n", 2)[-1]) if body["source"] != "manuals" else (texts.IN_MANUALS, came.get(body["call"], ""))
-        for body in read), (texts.FIRST_READ, str(of(rows, "question")[0]["content"]))]
-    for name, text in places:
-        if found := looked_for.search(text):
-            begin, end = text.rfind("\n", 0, found.start()) + 1, text.find("\n", found.end())
-            line = text[begin:end if end > 0 else None]
-            cut = max(0, found.start() - begin - LINE_CHARS // 3) if len(line) > LINE_CHARS else 0
-            return f"{name}: {' '.join(line[cut:cut + LINE_CHARS].split())}"
-    return ""
+    came[FIRST] = of(rows, "question")[0]["content"]
+    came[""] = "\n".join(body["content"] for body in of(rows, "message") if body["role"] != "assistant")  # looked up for a run, whose words it stands under
+    reads = [(body, came.get(body["call"], "").split("\n")) for body in reversed(of(rows, "read")) if body["got"]]
+    yield _source(texts.YOUR_WORDS, [users])
+    for body, lines in reads:
+        if body["source"] != "manuals":
+            ours = set(body["ours"])
+            yield _source(f"{body['what']} ({texts.source_name(body['source'])})",
+                          (line for line in lines if line not in ours and not line.startswith(CUT_LINE)))
+    for body, lines in reads:
+        if body["source"] == "manuals":
+            passages, at = dict[str, list[str]](), ""
+            for line in lines:
+                at = line if line in body["passages"] else "" if line.startswith(_ENDS) else at
+                if at and line != at:
+                    passages.setdefault(at, []).append(line)
+            yield from (_source(name, text, manual=True) for name, text in passages.items())
+
+
+def with_source(places: Sequence[Source], one: Rests) -> Rests:
+    """With the whole lines that hold the words which the model named, and where they stand; as it is when they stand nowhere, so no source can be
+    made up. Blanks, line ends and capitals do not count, so a piece that was copied badly is found too, but never inside another word."""
+    signs, key = "".join(one.text.split())[:PIECE_MOST], _packed(one.text)[:PIECE_MOST]
+    begins, ends = (r"(?<!\w)" if re.match(r"\w", signs) else ""), (r"(?!\w)" if re.search(r"\w$", signs) and len(signs) < PIECE_MOST else "")
+    looked_for = re.compile(begins + r"\s*".join(map(re.escape, signs)) + ends, re.IGNORECASE)
+    for place in places if len(signs) >= PIECE_MIN else ():
+        if key in place.packed and (at := looked_for.search(place.text)):
+            return replace(one, text=_lines(place, at.start(), at.end()), source=place.name)
+    return replace(one, text=_short(" ".join(one.text.split())))
+
+
+def _lines(place: Source, first: int, last: int) -> str:
+    """The whole lines around these signs. Of a manual also the line before and the one after: it breaks its sentences, and says "not" in the other."""
+    text = place.text
+    begin, end = text.rfind("\n", 0, first) + 1, len(text) if (at := text.find("\n", last)) < 0 else at
+    left, right = (begin, end) if end - begin <= LINE_CHARS else (max(begin, first - BESIDE_CHARS), min(end, last + BESIDE_CHARS))
+    whole = "..." * (left > begin) + text[left:right] + "..." * (right < end)
+    before, after = (next((line for line in lines if line.strip()), "") if place.manual else "" for lines in (
+        reversed(text[:begin].split("\n")), text[end:].split("\n")))
+    return "\n".join(" ".join(line.split()) for line in ("..." * (len(before) > LINE_CHARS) + before[-LINE_CHARS:], whole, _short(after)) if line)
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= LINE_CHARS else text[:LINE_CHARS] + "..."

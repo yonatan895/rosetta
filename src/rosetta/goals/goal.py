@@ -16,7 +16,13 @@ from functools import partial
 from typing import Any
 
 from rosetta.agent.script_repair import repaired
-from rosetta.coding_loop.agreement import AgreedTest, NotUsable, check_test, checksum
+from rosetta.coding_loop.agreement import (
+    AgreedTest,
+    NotUsable,
+    check_test,
+    checksum,
+    given_in,
+)
 from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
@@ -45,7 +51,7 @@ from rosetta.goals.place import (
     evidence_of,
 )
 from rosetta.goals.refused import Statement, refused
-from rosetta.goals.rests import line_with
+from rosetta.goals.rests import read_texts, with_source
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
@@ -327,11 +333,11 @@ class Goal:
                                 task=f"{self.task}.{len(of(rows, 'wish'))}")
             except NotUsable as fault:
                 raise Refused(f"Not proposed: {fault}.") from None
-            found = [(name, [(piece, line_with(rows, said, piece)) for piece in pieces]) for name, pieces in draft.rests]
-            missing, refusal = [f'"{piece}"' for _, pairs in found for piece, line in pairs if not line], texts.NO_SOURCE.partition("{")[0]
+            places = list(read_texts(rows, said))
+            draft = replace(draft, rests=tuple(with_source(places, one) for one in draft.rests))
+            missing, refusal = [f'"{one.text}"' for one in draft.rests if not one.source], texts.NO_SOURCE.partition("{")[0]
             if missing and not any(str(body["content"]).startswith(refusal) for body in of(since(rows, "question"), "message")):
                 raise Refused(texts.NO_SOURCE.format(pieces=", ".join(missing)))
-            draft = replace(draft, rests=tuple((name, lines) for name, pairs in found if (lines := tuple(line for _, line in pairs if line))))
 
             def with_tests(added: Sequence[AgreedTest] = (), one_new: bool = True) -> Proposal:
                 return draft.with_tests("\n".join((said, draft.goal, *draft.points)), users, added, one_new)
@@ -350,8 +356,10 @@ class Goal:
                         raise Refused(refusal) from None
                     proposal = with_tests(one_new=False)  # and the page says that no test is new to the model
             use = {one.name: words for one in draft.files if (words := self.spoken.languages[one.language].use)}
+            # The second writer reads the site as well, and may take an example from it that the model has read.
+            read = [case.test.name for case in proposal.held if any(given_in(place.text, case.test) for place in places if not place.manual)]
             self.log.add(self.task, ("proposal", {
-                "call": call, "code": proposal.code, "text": proposal.text, "own": len(draft.cases), "users": len(users), "use": use}))
+                "call": call, "code": proposal.code, "text": proposal.text, "own": len(draft.cases), "users": len(users), "use": use, "read": read}))
             rows = self.rows()
         body = next(body for body in reversed(of(rows, "proposal")) if body["call"] == call)
         proposal = proposal_from(body["text"])

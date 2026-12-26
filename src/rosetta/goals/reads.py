@@ -37,6 +37,7 @@ from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, of, since
 from rosetta.goals.loop import Refused, Stop, Tool
 from rosetta.goals.refused import Statement
+from rosetta.goals.rests import FIRST, not_its_own
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import SOURCES as SOURCE_TOOLS
 from rosetta.zos_systems import ARGUMENT, TurnSystems, every
@@ -49,7 +50,8 @@ FIRST_QUERY_CHARS = 500  # of the goal, in the search before the first turn
 _ARGUMENT_RE = re.compile(r'"(\w+)": (["\[<{])')
 _KINDS = {'"': "string", "[": "array", "<": "integer", "{": "object"}
 
-Search = Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]]
+type Hits = Sequence[Mapping[str, Any]]
+type Search = Callable[[str], Awaitable[Hits]]
 
 
 def manuals(client: httpx2.AsyncClient, url: str) -> Search:
@@ -119,22 +121,22 @@ class Sources:
             return await self.search(query)
 
 
-async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, list[str]]:
+async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, Hits]:
     """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them, with
-    the books that this is from."""
+    the passages that this shows."""
     tools, passages = sources.offered(groups), ""
-    books: list[str] = []
+    shown: Hits = ()
     if not tools:
-        return "", books
+        return "", shown
     guide = Guidance(sources.settings, tools, (goal,), turn=sources.systems(groups))
     if "manuals_search" in tools:
         with contextlib.suppress(Refused):
-            passages, books = await searched(sources, goal[:FIRST_QUERY_CHARS])
-    return "\n\n".join(filter(None, [guide.map_section(()), guide.names_section(()), passages])), books
+            passages, shown = await searched(sources, goal[:FIRST_QUERY_CHARS])
+    return "\n\n".join(filter(None, [guide.map_section(()), guide.names_section(()), passages])), shown
 
 
-async def searched(sources: Sources, query: str) -> tuple[str, list[str]]:
-    """The best passages of the manuals for a query and the headings of others, for the model; and the books of the passages."""
+async def searched(sources: Sources, query: str) -> tuple[str, Hits]:
+    """The best passages of the manuals for a query and the headings of others, for the model; and these passages."""
     if not (hits := await sources.hits(query)):
         raise Refused(texts.NOT_SEARCHED if hits is None else texts.NOTHING_FOUND)
     shown, more = hits[:PASSAGES], hits[PASSAGES:]
@@ -143,7 +145,7 @@ async def searched(sources: Sources, query: str) -> tuple[str, list[str]]:
         headings.setdefault(_book(hit), []).append(str(hit["heading"]))
     others = "\n".join(f"- {book}: {'; '.join(dict.fromkeys(names))}" for book, names in headings.items())
     text = "\n\n".join(map(_passage, shown)) + (f"\n\n{texts.ALSO_FOUND.format(n=len(more))}\n{others}" if more else "")
-    return f"{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}", list(dict.fromkeys(map(_book, shown)))
+    return f"{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}", shown
 
 
 class Reads:
@@ -173,9 +175,9 @@ class Reads:
         return " ".join(filter(None, [texts.LOOK_FIRST if tools else "", turn.section() if turn and zos else ""]))
 
     async def first_look(self, goal: str) -> str:
-        text, books = await first_look(self.sources, self._groups(), goal)
-        if books:
-            self._found(goal[:FIRST_QUERY_CHARS], books)
+        text, shown = await first_look(self.sources, self._groups(), goal)
+        if shown:
+            self._found(texts.GOAL_WORDS, shown, FIRST)
         return text
 
     async def explained(self, said: Sequence[str], code: str, statements: Sequence[Statement]) -> str:
@@ -193,33 +195,36 @@ class Reads:
                 fresh = [query for query in dict.fromkeys(queries) if query and query not in asked]
                 asked.update(fresh)
                 ranked = [_best(await self.sources.hits(query) or (), name, most) for query in fresh]
-                shown: dict[str, str] = {}
-                for passage, book in filter(None, chain.from_iterable(zip_longest(*ranked))):  # the best of both searches first
-                    if passage not in shown and len(passage) <= room:
-                        shown[passage] = book
+                shown: dict[str, Mapping[str, Any]] = {}
+                for hit in filter(None, chain.from_iterable(zip_longest(*ranked))):  # the best of both searches first
+                    if (passage := _passage(hit)) not in shown and len(passage) <= room:
+                        shown[passage] = hit
                         room -= len(passage)
                 if shown:
                     for query in fresh:
-                        self._found(query, list(dict.fromkeys(shown.values())))
+                        self._found(query, list(shown.values()), "")
                     found.append(f"{texts.EXPLAINED.format(what=queries[0])}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
         return "\n".join(found)
 
-    def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None) -> None:
-        """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing."""
+    def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None, **told: Sequence[str]) -> None:
+        """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing; `told` tells the
+        words of its source from ours."""
         what = what.removeprefix(f"{source.partition(' ')[2]}:")  # the source names its system already
-        self.log.add(self.task, ("read", {"call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now()}))
+        self.log.add(self.task, ("read", {
+            "call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now(), **told}))
 
-    def _found(self, query: str, books: Sequence[str], call: str = "c0") -> None:
-        """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself)."""
-        audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]), degraded=None)
-        self._down(call, "manuals_search", "manuals", query, books)
+    def _found(self, query: str, hits: Hits, call: str) -> None:
+        """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself). `call` is no call of the
+        model where code looked it up."""
+        audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]) if call[1:].isdigit() else 0, degraded=None)
+        self._down(call, "manuals_search", "manuals", query, list(dict.fromkeys(map(_book, hits))), passages=list(map(_place, hits)))
 
     async def _search(self, args: dict[str, Any], call: str) -> str:
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(args) != 1:
             raise Refused(TOOLS["manuals_search"].usage)
-        text, books = await searched(self.sources, query)
-        self._found(query, books, call)
+        text, shown = await searched(self.sources, query)
+        self._found(query, shown, call)
         return text
 
     async def _read(self, name: str, args: dict[str, Any], call: str) -> str:
@@ -246,13 +251,15 @@ class Reads:
             seen = await read_live(
                 sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
-        self._down(call, name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at)
+        held = {name for name, shown in runs.items() if not shown}
+        text = without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, lambda line: not held.isdisjoint(_words(line))) if seen.has_content else ""
+        self._down(call, name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at,
+                   ours=not_its_own(seen, text) if text else [])
         if seen.code == "logon_failed":
             raise Stop("logon", texts.LOGON.format(system=system or "z/OS"))
-        if not seen.has_content:
+        if not text:
             raise Refused(f"Nothing was read: {seen.failure}.")
-        held = {name for name, shown in runs.items() if not shown}
-        return without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, lambda line: not held.isdisjoint(_words(line)))
+        return text
 
     def _owner(self) -> str:
         return str(self.log.rows(self.task, "task")[0].body["owner"])
@@ -271,19 +278,24 @@ def _arguments(about: str, more: Sequence[str]) -> dict[str, Any]:
     return {"type": "object", "properties": found | {name: {"type": "string"} for name in more}}
 
 
-def _best(hits: Sequence[Mapping[str, Any]], name: str, most: int) -> list[tuple[str, str]]:
-    """The first passages of a search, each with its book, those that hold the name before all others. Where one is enough it must hold it."""
+def _best(hits: Hits, name: str, most: int) -> Hits:
+    """The first passages of a search, those that hold the name before all others. Where one is enough it must hold it."""
     holds = re.compile(rf"(?<![\w@#$-])S?{re.escape(name)}(?![\w@#$-])", re.IGNORECASE)  # an abend code is written with an S or without
-    ranked = sorted(((_passage(hit), _book(hit)) for hit in hits), key=lambda one: holds.search(one[0]) is None)[:most]
-    return ranked if most > 1 else [one for one in ranked if holds.search(one[0])]
+    ranked = sorted(hits, key=lambda hit: holds.search(_passage(hit)) is None)[:most]
+    return ranked if most > 1 else [hit for hit in ranked if holds.search(_passage(hit))]
 
 
 def _book(hit: Mapping[str, Any]) -> str:
     return " ".join(filter(None, [str(hit["title"]), str(hit.get("version") or "")]))
 
 
+def _place(hit: Mapping[str, Any]) -> str:
+    """Book and page as an answer cites them, with the release, because the same message says another thing in another one."""
+    return texts.PLACE.format(cite=hit["cite"], release=release) if (release := hit.get("version")) else str(hit["cite"])
+
+
 def _passage(hit: Mapping[str, Any]) -> str:
-    return f"{hit['cite']}\n{hit['heading']}\n{hit['text']}"
+    return f"{_place(hit)}\n{hit['heading']}\n{hit['text']}"
 
 
 def _framed(text: str) -> str:

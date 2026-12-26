@@ -52,6 +52,15 @@ class Case:
 
 
 @dataclass(frozen=True, slots=True)
+class Rests:
+    """What the model named as the source of a test or a point."""
+
+    name: str  # of the test, or "point N"
+    text: str  # the lines that hold the words which it copied, or these words where they stand nowhere
+    source: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Proposal:
     system: str
     goal: str
@@ -64,7 +73,7 @@ class Proposal:
     to_decide: tuple[str, ...] = ()  # each with what is proposed for it
     assumed: tuple[str, ...] = ()
     task: str = ""  # so that a code names one proposal of one task, also when another task proposes the same
-    rests: tuple[tuple[str, tuple[str, ...]], ...] = ()  # of a test of the model or a point to decide: the lines that show why it is right
+    rests: tuple[Rests, ...] = ()
     kept: str = field(default="", compare=False)  # its code as the user saw it: a release that adds a field here voids no yes
 
     @property
@@ -180,14 +189,14 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
             raise NotUsable(f'"{name}" must be a list of at most {LISTS[name][0]} {"objects" if kind is dict else "texts"}')
         return value
 
-    def pieces(one: Mapping[str, Any]) -> tuple[str, ...]:
+    def pieces(name: str, one: Mapping[str, Any]) -> list[Rests]:
         value = one.get("rests_on") or []
-        return tuple(str(piece) for piece in (value if isinstance(value, list) else [value])[:PIECES_MAX])
+        return [Rests(name, str(piece)) for piece in (value if isinstance(value, list) else [value])[:PIECES_MAX] if str(piece).strip()]
 
     goal, touch = short("goal", args.get("goal")), short("may_touch", args.get("may_touch"))
     to_decide = tuple(f"{short('point', one.get('point')).rstrip('.')} - proposed: {short('proposed', one.get('proposed'))}"
                       for one in entries("to_decide"))
-    rests = [(f"point {n}", pieces(one)) for n, one in enumerate(entries("to_decide"), 1) if pieces(one)]
+    rests = [piece for n, one in enumerate(entries("to_decide"), 1) for piece in pieces(f"point {n}", one)]
     assumed, not_tested = (tuple(short(name, one) for one in entries(name, str)) for name in ("assumed", "not_tested"))
     files = tuple(File(str(one.get("name", "")).strip().upper(), str(one.get("language", "")).strip().lower(), short("does", one.get("does")))
                   for one in entries("files"))
@@ -208,7 +217,7 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
         check_test(case.test, number)
         if case.start != start or replace(case.test, name="") not in [replace(test, name="") for test in brought]:  # else every check runs it twice
             cases.append(replace(case, test=_named_apart(case.test, taken)))
-            rests += [(cases[-1].test.name, found)] if (found := pieces(one)) else []
+            rests += pieces(cases[-1].test.name, one)
     if len(cases) > (most := LISTS["tests"][0]):
         raise NotUsable(f"there may be {most} tests besides those of the user, and these are {len(cases)}")
     if (n := sum(len(case.test.input) + len(case.test.output) for case in cases)) > TEST_LINES_MAX:

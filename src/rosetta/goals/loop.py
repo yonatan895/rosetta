@@ -24,6 +24,7 @@ log_ = logging.getLogger("goals")
 CHARS_A_TOKEN = 2.5  # of listings and programs, which take more tokens than prose
 # Until a turn is ended: replies in a row that brought nothing, answers that the very same was asked for again, and proposals.
 IDLE_MOST, AGAIN_MOST, PROPOSALS_MOST = 3, 3, 3
+CUT_LINE = "[... lines "  # begins the line that stands for those which a result leaves out
 _IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN))
 Message = dict[str, Any]
 
@@ -154,7 +155,7 @@ def fit(text: str, most: int) -> str:
         return text
     head, tail = text[: most * 2 // 3].rpartition("\n")[0], text[-(most // 3):].partition("\n")[2]
     first, last = head.count("\n") + 2, text.count("\n") + 1 - tail.count("\n")
-    return f"{head}\n[... lines {first} to {last - 1} are not shown; ask for them by number or by a text they hold ...]\n{tail}"
+    return f"{head}\n{CUT_LINE}{first} to {last - 1} are not shown; ask for them by number or by a text they hold ...]\n{tail}"
 
 
 def _idle(turn: Sequence[Message]) -> int:

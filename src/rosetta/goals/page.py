@@ -134,7 +134,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
     elif state == "asks":
         out.block("model", out.task["question"])
     elif state == "proposes" and proposal:
-        _proposal(out, rows, proposal, told)
+        _proposal(out, rows, proposal, told, owns)
     elif state == "passed" and proposal:
         _result(out, rows, proposal, told)
     if state == "not_finished" and (why := _why_ended(now, limits)):
@@ -207,7 +207,7 @@ def _own_ways(out: Page, code: str, state: str, rows: Sequence[Row], used_up: Co
     return lines
 
 
-def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> None:
+def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str, owns: bool) -> None:
     points, first = proposal.points, len(proposal.to_decide)
     before = rows[: len(rows) - len(since(list(rows), "question"))]
     if last := agreed(before) or proposal_of(before):
@@ -228,19 +228,34 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
     out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=", ".join(new)) if new else ""),
             *([texts.ADDED.format(names=added)] if added else []), *([texts.KNOWN_ARE.format(names=known)] if known else []), *([] if new else [texts.NOT_NEW]))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
-    lines = [f"{name}: {one}" for name, found in proposal.rests for one in found]
-    if none := [case.test.name for case in proposal.cases[:asked["own"]] if case.test.name not in dict(proposal.rests)]:
-        lines.append(texts.NO_SOURCE_FOUND.format(names=", ".join(none)))
-    out.block("data", "\n".join(lines), texts.SHOWN_BY)
+    out.block("data", "\n".join(_rests(proposal, owns)), texts.SHOWN_BY)
+    brought = {case.test.name for case in proposal.cases[asked["own"]:asked["own"] + asked["users"]]}
+    named = [name for name in (*(f"point {n}" for n in range(1, len(points) + 1)), *(case.test.name for case in proposal.cases)) if name not in brought]
+    if none := [name for name in named if not any(one.source for one in proposal.rests if one.name == name)]:
+        out.say(texts.NO_SOURCE_FOUND.format(names=", ".join(none)))
     if alone := _never_started(proposal, {}):
         out.say(texts.NOT_BY_ITSELF.format(names=", ".join(alone)))
     if pairs := proposal.against():
         out.say(texts.AGAINST.format(pairs=", ".join(f"{one} and {other}" for one, other in pairs)))
     out.block("model", proposal.may_touch, texts.MAY_CHANGE)
+    out.say(texts.THEY_CAN.format(system=proposal.system))
     out.block("model", proposal.not_tested, texts.NOT_SHOWN)
     used, most = _used(rows), dict(proposal.limits)
     out.say(texts.LIMITS.format(calls=f"{most['calls']:,}", jobs=f"{most['jobs']:,}", used=f"{used['calls']:,}", runs=f"{used['jobs']:,}"),
             texts.WHO_SEES.format(system=proposal.system))
+
+
+def _rests(proposal: Proposal, owns: bool) -> list[str]:
+    """The lines that a test or a point rests on, under their source. What the user of a task typed is shown to no other one."""
+    lines: list[str] = []
+    for one in proposal.rests:
+        if one.source and (owns or one.source != texts.YOUR_WORDS):
+            lines += [f"{one.name}, {one.source}:", *(f"  {text}" for text in one.text.split("\n"))]
+        elif owns:
+            lines.append(f"{one.name}: {texts.FOUND_NOWHERE.format(text=one.text)}")
+        elif one.source:
+            lines.append(f"{one.name}: {texts.HIDDEN_SOURCE}")
+    return lines
 
 
 def _changed(old: Proposal, new: Proposal, at: float) -> str:
@@ -257,7 +272,8 @@ def _changed(old: Proposal, new: Proposal, at: float) -> str:
 
 def _new(rows: Sequence[Row], proposal: Proposal) -> list[str]:
     """The held-back tests of which the model knows nothing."""
-    return proposal.new_to_the_model("\n".join((users_words(rows), proposal.goal, *proposal.points)))
+    read = (newest(rows, "proposal") or {}).get("read", ())
+    return [name for name in proposal.new_to_the_model("\n".join((users_words(rows), proposal.goal, *proposal.points))) if name not in read]
 
 
 def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> None:

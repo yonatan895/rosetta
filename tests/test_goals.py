@@ -21,16 +21,18 @@ from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
 from rosetta.goals import texts
-from rosetta.goals.agreement import plain, proposal_from
+from rosetta.goals.agreement import Rests, plain, proposal_from
 from rosetta.goals.goal import judged, proposal_of, without_held
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of
 from rosetta.goals.loop import Reply, Stop
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
+from rosetta.goals.page import page as page_of
 from rosetta.goals.page import state_of
 from rosetta.goals.place import evidence_of
 from rosetta.goals.reads import first_look
 from rosetta.goals.refused import Statement, refused
+from rosetta.goals.rests import read_texts, with_source
 from tests.helpers_goals import (
     GOAL,
     OTHER,
@@ -522,6 +524,7 @@ def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
     assert len(rig.rows()) == before and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["state"] == "proposes"
     rig.order("agree", code, "all together")
     assert "Agreed at " in seen(OTHER, "ops") and ", without these tests: all together.\n" in seen(OTHER, "ops")
+    assert f"manuals: {texts.GOAL_WORDS}\n" in seen(OTHER, "ops") and "the name that SITE.NAMES gives" not in seen(OTHER, "ops"), "what its user typed"
     assert rig.order("result", owner=OTHER)["orders"] == [] and "stop the task and write" not in seen(OTHER, "ops")
     assert f"stop the task and write `agree {code} without NAME`" in seen(OWNER, "ops")
     assert [texts.AT_WORK in said(rig.order("agree", code, names)) for names in ("All together", "two keys", "")] == [False, True, True]
@@ -667,8 +670,8 @@ def test_the_first_look_brings_the_names_and_the_passages_that_fit_the_goal(tmp_
     rig.play(lambda rig: rig.order("new", text=goal, system="SYSA"))
     first = json.loads(rig.model.sent[0])[1]["content"]
     assert first.startswith(f"The user's goal for SYSA:\n{goal}") and "SITE.PROCLIB" in first and "Passage 1 on reports." in first
-    assert [body["what"] for body in of(rig.rows(), "read")] == [goal]
-    assert asyncio.run(first_look(rig.sources, (), goal)) == ("", []), "a user without a group reads nothing"
+    assert [body["what"] for body in of(rig.rows(), "read")] == [texts.GOAL_WORDS]
+    assert asyncio.run(first_look(rig.sources, (), goal)) == ("", ()), "a user without a group reads nothing"
 
 
 def test_a_run_that_broke_off_brings_once_what_the_manuals_say_of_its_message_and_its_statement(tmp_path: Path) -> None:
@@ -681,6 +684,7 @@ def test_a_run_that_broke_off_brings_once_what_the_manuals_say_of_its_message_an
     assert "ended abnormally" in first and "IEC141I means that a record is missing." in first and "What the manuals say of kill -ABRT $$:" in first
     assert [first.count(f"Passage {n} on") for n in (9, 1, 4, 5)] == [3, 1, 1, 0], "of the code, the statement and its name; then the first ones"
     assert "ended abnormally" in again and "manuals" not in again and "IEC999I" in unknown and "IEC998I" not in unknown
+    assert with_source(list(read_texts(rig.rows(), "")), Rests("a test", "a record is missing")).source == "MSGS, p. 1"
 
 
 def test_a_finding_names_the_statements_that_were_refused_and_a_programs_own_words_do_not() -> None:
@@ -779,17 +783,37 @@ def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path)
     assert texts.UNCHANGED in said(rig.order("result"))
 
 
-def test_a_test_shows_the_whole_line_that_it_rests_on_and_a_source_that_stands_nowhere_is_told_once(tmp_path: Path) -> None:
+def test_a_test_shows_where_the_line_that_it_rests_on_stands_and_what_stands_nowhere_is_told_once(tmp_path: Path) -> None:
     tests = [{**PROPOSAL["tests"][0], "rests_on": ["keys are COUNTED", "made up by me"]}, PROPOSAL["tests"][1]]
-    whole = {**PROPOSAL, "tests": tests, "to_decide": [{"point": "The title", "proposed": "REPORT KEYS", "rests_on": ["reportand the name"]}]}
-    rig = Rig(tmp_path, Script(line(call("dataset_read", {"dataset": "SITE.DOC"})), line(call("propose", whole)), line(call("propose", whole)), line(text="Proposed.")),
-              **zos(lambda: "A TITLE\n  Keys  are counted by line, 7 OF THEM\nTHE END"))
+    whole = {**PROPOSAL, "tests": tests, "assumed": ["There is one report."], "to_decide": [
+        {"point": "The title", "proposed": "REPORT KEYS", "rests_on": ["reportand the name"]}]}
+    read = call("dataset_read", {"dataset": "SITE.DOC"})
+    rig = Rig(tmp_path, Script(line(read), line(call("propose", whole)), line(call("propose", whole)), line(text="Proposed.")),
+              **zos(lambda: f"A TITLE\n  Keys  are counted by line, 7 OF THEM\nFor {SECRET} 1 and {SECRET} 2 it says REPORT KEYS and {SECRET} 2."))
     assert rig.play(new) == ["proposes"]
     _, refused, taken = tool_texts(rig)
     assert refused.startswith("Not proposed: neither what you read nor the user's words hold \"made up by me\".") and taken.startswith(texts.PROPOSED)
-    page = said(rig.order("result"), "data")
-    assert (f"point 1: your words: {GOAL}\ntwo keys: SITE.DOC: Keys are counted by line, 7 OF THEM\n"
-            "The model gave no source that Rosetta could find for: all together.") in page and "made up" not in page
+    shown = said(rig.order("result"))
+    assert (f"{texts.SHOWN_BY}\npoint 1, your words:\n  {GOAL}\ntwo keys, SITE.DOC (z/OS SYSA):\n  Keys are counted by line, 7 OF THEM\ntwo keys: "
+            f"{texts.FOUND_NOWHERE.format(text='made up by me')}\n{texts.NO_SOURCE_FOUND.format(names='point 2, all together, blank lines')}") in shown
+    assert texts.KNOWN_ARE.format(names="blank lines") in shown and texts.NOT_NEW in shown, "the second writer took it from what both read"
+    other = "\n".join(text for _, lines in page_of(rig.task, rig.rows(), True, False, Limits()).parts for text in lines)
+    assert f"point 1: {texts.HIDDEN_SOURCE}\ntwo keys, SITE.DOC" in other and GOAL not in other and "made up" not in other
+
+
+def test_a_source_is_what_was_read_and_none_of_our_own_words(tmp_path: Path) -> None:
+    texts_ = iter(("AN OLD TITLE\nTHE SAME LINE 1", f"A TITLE\n{'left ' * 60}IN THE MIDDLE{' right' * 60}\nTHE SAME LINE 2"))
+    reads = [call("dataset_read", {"dataset": name}) for name in ("SITE.OLD", "SITE.DOC", "NO SUCH NAME")]
+    rig = Rig(tmp_path, Script(line(reads[0]), line(reads[1]), line(reads[2]), line(text="Read.")), **zos(lambda: next(texts_)))
+    rig.play(new)
+    places = list(read_texts(rig.rows(), "The words of the user"))
+    cut = f"...{('left ' * 60)[-120:]}IN THE MIDDLE{(' right' * 60)[:120]}..."
+    for piece, *expected in (
+        ("words of\nTHE user", "The words of the user", texts.YOUR_WORDS), ("the same line", "THE SAME LINE 2", "SITE.DOC (z/OS SYSA)"),
+        ("in the middle", cut, "SITE.DOC (z/OS SYSA)"), ("OLD TITLE", "AN OLD TITLE", "SITE.OLD (z/OS SYSA)"),
+        ("passage 2 on", "Heading 2\nPassage 2 on reports.", "BOOK2, p. 2, release 1"), ("Heading 2", "Heading 2\nPassage 2 on reports.", "BOOK2, p. 2, release 1"),
+        *((nowhere, nowhere, "") for nowhere in ("NO SUCH NAME", "THE SAME LIN", "LD TITLE", "acquired_at", "Heading 9", "The user's goal", "best passages", "THE"))):
+        assert [(one := with_source(places, Rests("a test", piece))).text, one.source] == expected
 
 
 def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_of_one_task(tmp_path: Path) -> None:

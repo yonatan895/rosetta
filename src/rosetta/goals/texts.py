@@ -90,7 +90,8 @@ PIECES: Final = ("at most 2 pieces of text, copied as you read them or as the us
                  "codes. The user is shown the whole lines")
 NO_SOURCE: Final = ("Not proposed: neither what you read nor the user's words hold {pieces}. Copy each piece of rests_on as it stands there, or read it first. "
                     "If you propose the same again it is taken, and the user is told that no source was found.")
-YOUR_WORDS, IN_MANUALS, FIRST_READ = "your words", "the manuals", "the first look"  # stand before a line that a test rests on
+YOUR_WORDS: Final = "your words"  # the name of this source, as others are named by their book or data set
+GOAL_WORDS: Final = "the words of the goal"  # what was looked up first; the words themselves are for their user alone
 PROPOSED: Final = "The proposal is shown to the user, with all tests. Its points are numbered through, first to_decide, then assumed."
 COPIES: Final = "Left out of your tests, because the user brought the same: {n}."
 ADDED_SHOWN: Final = ("A second writer, who knows the user's words and what you read of the site, but nothing that you wrote, added these tests, "
@@ -144,6 +145,7 @@ NOT_STARTED: Final = "its job ended before the program started"
 
 MANUALS: Final = ("Searches the manuals. Write the query in the words that the manual itself would use: a message, a macro, a statement, a field. "
                   "It brings the best passages whole and the headings of others; search again with a heading to get its passage.")
+PLACE: Final = "{cite}, release {release}"  # above a passage of a manual
 ALSO_FOUND: Final = "Also found, {n} more passages, by their headings:"
 BEST_ONLY: Final = "(These are the {n} best passages, not all that the manuals say.)"
 NOTHING_FOUND: Final = "The manuals hold nothing that fits this query. That does not show that it does not exist."
@@ -265,18 +267,21 @@ NOT_THERE: Final = "Not written yet."
 TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs are corrected until they give exactly that, right or wrong. A return "
                     "code that nobody named is 0. Nothing runs on {system} before your yes.")
 HELD_ARE: Final = "The model never sees these: {names}."
-KNOWN_ARE: Final = "These are held back too, but the model thought of the same case by itself, so they show little: {names}."
+KNOWN_ARE: Final = "These are held back too, but the model thought of the same case by itself or has read it, so they show little: {names}."
 ADDED: Final = ("A second call of a model wrote these, from your words and from what was read of the site: {names}. Check them first, because a wrong "
                 "one stops a right program.")
-NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the same case by itself. Programs made only to pass them "
+NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the case by itself or read it. Programs made only to pass them "
                   "would pass, so read or try them yourself before you use them.")
-SHOWN_BY: Final = ("**What the outputs rest on:** whole lines of what you wrote and of what was read, which Rosetta found where the model pointed. Compare the "
-                   "outputs with them:")
-NO_SOURCE_FOUND: Final = "The model gave no source that Rosetta could find for: {names}."
+SHOWN_BY: Final = "**What it rests on.** Lines with the words that the model named. Nobody checked that they mean this case, release or system."
+FOUND_NOWHERE: Final = 'the model named "{text}", which stands nowhere in what was read'
+HIDDEN_SOURCE: Final = "from a source that you may not read"
+NO_SOURCE_FOUND: Final = "**No source** was found for: {names}. Nothing that was read shows that they are right."
 NOT_BY_ITSELF: Final = "No test starts these files by themselves, so they are tested only as far as a started one calls them: {names}."
 AGAINST: Final = ("**No program can pass all of these tests:** {pairs} get the same and expect different results. Say what is right, or leave the "
                   "wrong one out.")
 MAY_CHANGE: Final = "**What the programs may change**, in the model's words. Nothing checks this but you:"
+THEY_CAN: Final = ("They are written after your yes and run before you see them, also with other input than in the tests. On {system} they can do whatever "
+                   "the user of these jobs may do, by mistake too.")
 NOT_SHOWN: Final = "**What these tests cannot show**, in the model's words:"
 LIMITS: Final = ("It may take {calls} steps, each a read, a file or a test run, and make {jobs} test runs. Used so far: {used} steps and {runs} test "
                  "runs.")
