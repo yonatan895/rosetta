@@ -727,9 +727,9 @@ def test_emitter_round_trip_byte_exact():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     tricky = "a|b /c &d \"q\" 's'\ttab\nnewline snowman"
-    lines = mod.emit_yaml({"k": tricky, "n": 6, "b": True, "l": [tricky], "e": ""})
-    read = yaml.safe_load("\n".join(lines))
-    assert read == {"k": tricky, "n": 6, "b": True, "l": [tricky], "e": ""}
+    keys = {"*": 7, "/": 7, "*>": "any", "no": "x", "7": "x", "a: b # c": {"*": ["x"]}}
+    sent = {"k": tricky, "count": 6, "b": True, "l": [tricky], "e": "", "keys": keys}
+    assert yaml.safe_load("\n".join(mod.emit_yaml(sent))) == sent
 
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")

@@ -188,6 +188,9 @@ def refuse_retired_condense_value(values: dict) -> None:
             "condensation: remove it")
 
 
+_YAML_WORDS = frozenset({"y", "n", "yes", "no", "on", "off", "true", "false", "null"})  # not text for a YAML 1.1 reader
+
+
 def emit_yaml(node, indent: int = 0) -> list[str]:
     """Deterministic restricted YAML: mappings (insertion-ordered), lists,
     strings (JSON double-quoted), integers, booleans. Empty mappings render
@@ -201,12 +204,12 @@ def emit_yaml(node, indent: int = 0) -> list[str]:
             if isinstance(val, key_forms.JsonObject):
                 # Operator JSON: arbitrary keys and strings, so one JSON flow
                 # mapping, never block keys built from its text.
-                lines.append(f"{pad}{key}: {val.flow()}")
+                lines.append(f"{pad}{emit_key(key)}: {val.flow()}")
             elif isinstance(val, (dict, list)):
-                lines.append(f"{pad}{key}:")
+                lines.append(f"{pad}{emit_key(key)}:")
                 lines.extend(emit_yaml(val, indent + 1))
             else:
-                lines.append(f"{pad}{key}: {emit_scalar(val)}")
+                lines.append(f"{pad}{emit_key(key)}: {emit_scalar(val)}")
         return lines
     if isinstance(node, list):
         if not node:
@@ -220,6 +223,12 @@ def emit_yaml(node, indent: int = 0) -> list[str]:
                 lines.append(f"{pad}- {emit_scalar(item)}")
         return lines
     return [pad + emit_scalar(node)]
+
+
+def emit_key(key: str) -> str:
+    """A key as it stands where YAML reads it as that text, else quoted: the comment signs of a language are keys too."""
+    plain = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_./-]*", key) and key.lower() not in _YAML_WORDS
+    return key if plain else key_forms.yaml_json_string(key)
 
 
 def emit_scalar(val) -> str:
