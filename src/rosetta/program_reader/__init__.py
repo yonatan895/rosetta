@@ -7,5 +7,6 @@ load_module     the records of a load module, and what they say of its sections,
 instructions    one machine instruction from its bytes, by the table in instruction_table
 flow            which bytes are instructions, and what the registers hold there
 cobol           what a program of IBM's COBOL compilers before version 5 says of itself
+enterprise_cobol  such a program told as COBOL, from COBOL/370 to Enterprise COBOL 4
 text            the overview, a part and a place, in words
 """

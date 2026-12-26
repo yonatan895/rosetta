@@ -17,7 +17,15 @@ from rosetta.mcp import bridge, program_text, server
 from rosetta.mcp.backend import DatasetAttributes
 from rosetta.program_reader.load_module import read as read_module
 from rosetta.program_reader.text import Text
-from tests.load_modules import MAIN, STATEMENTS, cobol_program, ebcdic, failing_program, load_module
+from tests.load_modules import (
+    MAIN,
+    STATEMENTS,
+    cobol_program,
+    ebcdic,
+    enterprise_cobol,
+    failing_program,
+    load_module,
+)
 from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
 
@@ -86,6 +94,56 @@ routine L002C, return address in R14, called at 0022; it comes back behind the c
 Fields: name, length, what stands there at first:
  D0038 4: 0; set at 002C
  D0040 16: X'000F0000' C'REPORT DONE'"""
+
+
+def test_a_part_of_a_cobol_program_is_told_as_cobol_with_the_fields_it_names() -> None:
+    text, result, _ = _call(enterprise_cobol(), show="part", section="QTSTCOBL")
+    assert result["structuredContent"] == {"truncated": False}
+    assert text[text.index("P-0222:"):text.index("\n--- END")] == """\
+P-0222:
+0222 MOVE 'REPORT01' TO W+020(X8)
+0228 IF L1+000(X1) = 'Y'
+0230   ADD L1+001(P3) TO W+010(P4)
+     END-IF
+0236 PERFORM P-0268
+0248 CALL 'QTSTSUB' USING W+010(X*)
+0264 GOBACK
+
+P-0268:  performed at 0236
+0268 MOVE 'DONE  ' TO W+028(X6)
+END P-0268
+
+Fields in these lines, with the value they have at first; constant = no statement of this program changes it:
+ W+010(P4)
+ W+010(X*)
+ W+020(X8)
+ W+028(X6)
+ L1+000(X1)
+ L1+001(P3)"""
+
+
+@pytest.mark.parametrize(("programs", "asked", "said"), [
+    (1, {}, ("COBOL program QTSTCOBL, Enterprise COBOL for z/OS 4.1.0, compiled 2020-12-31 23:59.", "counted 7 statements; the text has 7 lines, 0 of them with ?",
+             "Calls: 'QTSTSUB' at 0248", "P-0222, 6 lines: PERFORM P-0268; CALL 'QTSTSUB'; GOBACK", "P-0268, 1 line, performed at 0236:")),
+    (1, {"show": "place", "offset": "236"}, (
+        ">> 0230 AP ", "It reads W+010(P4), L1+001(P3); statement marked >>.", "-> 0236 MVC ", "\n>>  0230   ADD L1+001(P3) TO W+010(P4)\n", "\n->  0236 PERFORM P-0268\n",
+        " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    the program that calls this one sets it\n")),
+    (1, {"show": "part", "offset": "230"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
+    (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
+    (2, {"show": "place", "offset": "636"}, ("\n>>  0630   ADD L1+001(P3) TO W+010(P4)\n",)),
+    (2, {"show": "part"}, ("Lines from 0 to before 400 of 800; ask for the part from offset 400 for the next ones.", "\n0268 MOVE 'DONE  '")),
+    (2, {"show": "part", "offset": "400"}, ("\n0622 MOVE 'REPORT01' TO W+020(X8)\n",)),
+], ids=["overview", "place", "part-inside-an-if", "two-in-a-section", "place-in-the-second", "part-ends-with-the-first", "part-of-the-second"])
+def test_a_cobol_program_is_told_by_its_paragraphs_and_fields(programs: int, asked: dict[str, str], said: tuple[str, ...]) -> None:
+    text, _, _ = _call(enterprise_cobol(programs), **asked)
+    assert [one for one in said if one not in text] == [], text
+
+
+@pytest.mark.parametrize("asked", [{}, {"show": "part", "offset": "230"}, {"show": "place", "offset": "236"}], ids=["overview", "part", "place"])
+def test_a_cobol_program_that_contradicts_itself_is_told_as_instructions(asked: dict[str, str]) -> None:
+    text, result, _ = _call(enterprise_cobol(statements=0x300), **asked)
+    assert not result["isError"] and "the reader for COBOL does not understand this program: it is told as instructions." in text
+    assert "P-0" not in text and ("QTSTSUB" if not asked else "0230") in text
 
 
 @pytest.mark.parametrize(("asked", "mask", "said"), [

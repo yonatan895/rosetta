@@ -4733,6 +4733,7 @@ Nothing is removed from the extension surface.
 
 - New key `ZOS_READ_PROGRAM_READER`, or `program_reader` in the systems file, off by default: the model can look into a compiled program and find the place that
   failed. Read first [who can then read what](deploy.md#program-reader).
+- A program by a COBOL compiler before version 5 is told as COBOL, with offsets for the names, which are not in it.
 - You do nothing.
 
 Nothing is removed from the extension surface.
