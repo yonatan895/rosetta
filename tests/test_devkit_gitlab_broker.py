@@ -162,7 +162,8 @@ def _world():
         _remote(tmp)
         with _running(tmp) as state:
             client = _client(state, "clone", str(tmp / "work"), cwd=tmp)
-            assert client.returncode == 0, client.stderr
+            left = os.listdir(state["config"].state / "incoming") + os.listdir(state["config"].state / "quarantine")
+            assert client.returncode == 0 and left == [], (client.stderr, left)
         return kit.read_tree(tmp)
 
 
