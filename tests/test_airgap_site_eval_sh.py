@@ -445,10 +445,10 @@ def test_a_sweep_of_the_stored_questions_is_one_job_of_the_nights_pod_with_the_s
 def test_a_sweep_of_a_night_that_is_not_this_releases_creates_nothing(tree):
     night = _cronjob()
     night["spec"]["jobTemplate"] = {"spec": {"template": {"spec": {"containers": [{"name": "evaluate", "env": []}]}}}}
-    _state(tree, cronjob=[night])
+    _state(tree, cronjob=night)
     result = _sweep(tree, "--generated")
     assert result.returncode == 1 and "is not this release's; nothing was created" in result.stderr
-    assert "jobs" not in json.loads((tree / "state.json").read_text())
+    assert not (tree / "cluster/created.json").exists()
 
 
 def test_the_sweeps_job_loads_its_settings_where_serving_integrations_are_on(tree, tmp_path, monkeypatch, capsys):
