@@ -15,6 +15,7 @@ import random
 import re
 import signal
 import sqlite3
+import time
 import types
 from dataclasses import replace
 from pathlib import Path
@@ -1413,7 +1414,7 @@ def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
 
 
 @pytest.mark.parametrize("text, starts", [
-    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("/* x */ address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
+    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("/* 1\nADDRESS TSO */", "IRXJCL"), ("/* x */ address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
     ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = mvsvar('SYSNAME')", "IRXJCL")])
 def test_the_text_of_a_rexx_program_decides_what_starts_it(text, starts):
     rexx = language("rexx")
@@ -1461,6 +1462,15 @@ def test_a_clist_that_tso_would_read_otherwise_than_it_stands_is_refused_before_
     for wrong, word in ((["PROFILE NOMS"], "NOMSGID"), (["PROF + /* QUIET */", "  NOMSG"], "NOMSGID"), (["WRITE IKJ56500I COMMAND &C NOT FOUND"], "WRITE"),
                         (["IF &RC > 0 THEN +", "  writenr &str( ikj56526i STMT 4)"], "WRITE")):
         assert word in (told := fault(["PROC 0", *wrong])) and told.startswith("The program was not run. Line 2: "), wrong
+
+
+def test_the_check_of_a_clist_takes_time_only_in_step_with_its_length():
+    """Nothing else runs in the connector meanwhile. A search that began again at each such word took 40 seconds for this one statement."""
+    statement = ["PROF " * 14 + "+"] * 3400
+    started = time.process_time()
+    assert language("clist").fault(["PROC 0", *statement, "MSGID"]) is None
+    assert "NOMSGID" in language("clist").fault(["PROC 0", *statement, "NOMSGID"])
+    assert time.process_time() - started < 5
 
 
 @program("SHOWS A MESSAGE")
@@ -2088,6 +2098,8 @@ def test_a_job_that_comes_late_starts_nothing_and_one_that_comes_twice_starts_th
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
     """What a language needs stands in its record, so that a correction of the loop or of the frame is right for all."""
     assert KNOWN.keys() >= LANGUAGES.keys()
+    assert [spoken.name for spoken in KNOWN.values() if tuple(spoken.repair(spoken.copies)) != spoken.copies] == []
+    assert tuple(KNOWN["rexx"].repair(["say 1 /* not //* 2 */"])) == ("say 1 /* not // * 2 */",)
     loop = Path(loops.__file__).parent
     named = re.compile(rf"(?<![\w.])(?:{'|'.join(LANGUAGES)})\b", re.IGNORECASE)
     for path in (*sorted(loop.glob("*.py")), loop.parent / "agent" / "program_orders.py"):

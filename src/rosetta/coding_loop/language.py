@@ -79,6 +79,9 @@ class Language:
     how: str  # what the model that writes a program is told of how it runs
     wrote: str  # begins what a program wrote besides OUT, after the lines of `ended`
     copies: tuple[str, ...]  # a program that writes its input as it is, for the self-test
+    # The lines of an answer with their form put right, as far as that is certain. This is the program from then on: it is stored, run and
+    # shown. What stays wrong is for `fault` to say.
+    repair: Callable[[Sequence[str]], Sequence[str]] = lambda lines: lines
     # Asked when a program ended, with its return code, or None after an abnormal end: what the job left that says where and why. It stands in
     # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
     ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()

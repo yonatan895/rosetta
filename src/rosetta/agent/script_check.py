@@ -110,6 +110,10 @@ _JCL_OPERATIONS: Final = _words(
     "SCHEDULE EXPORT JOBGROUP GJOB JOBSET SJOB ENDSET AFTER BEFORE CONCURRENT ENDGROUP")
 _JCL_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$]{0,7})?")
 _NO_COMMA: Final = "this line holds operands, and the statement before it does not end with a comma."
+_RUNS_PAST: Final = "the statement runs past column 71; what follows is not read."
+_BEHIND_16: Final = (
+    "the statement before ends with a comma, and this line starts after column 16: either the comma is one too many, or "
+    "this line holds the next operand and has to start in columns 4 to 16.")
 _JCL_PLAIN_RE = re.compile(r"[A-Z0-9@#$._-]+")
 _THEN_RE = re.compile(r"\bTHEN\b", re.IGNORECASE)
 _DLM_RE = re.compile(r"DLM=(?:'((?:[^']|'')+)'|([^,\s']+))")
@@ -177,6 +181,8 @@ class _Jcl:
         self.proc: int | None = None
         self.control = False  # between CNTL and ENDCNTL
         self.known = False
+        self.parts: dict[int, list[int]] = {}  # the lines of each statement, by its first one
+        self.comments: set[int] = set()  # and those of comments
 
     def close(self) -> None:
         """The statement read so far is complete."""
@@ -221,7 +227,7 @@ class _Jcl:
             marked = len(text) == _LAST + 1 and head == _LAST and (
                 text[_LAST - 1] == "," or open_at_71 and text[_LAST] != "'")
             if not marked:
-                self.check.add(number, "the statement runs past column 71; what follows is not read.")
+                self.check.add(number, _RUNS_PAST)
                 statement.quoted = quoted
                 statement.operand += text[start:end]
                 # What the system reads of it is not what was meant: no second finding on it.
@@ -278,14 +284,14 @@ class _Jcl:
             else:
                 start = 15
         elif start > 15:
-            self.check.add(number, "the statement before ends with a comma, and this line starts after column 16: "
-                                   "either the comma is one too many, or this line holds the next operand and has "
-                                   "to start in columns 4 to 16.")
+            self.check.add(number, _BEHIND_16)
         self._take(statement, text, start, number)
         return True
 
     def read(self, number: int, text: str) -> None:
         if self.continued(number, text):
+            if self.statement is not None:
+                self.parts[self.statement.line].append(number)
             return
         torn = self.statement is not None and self.statement.quoted
         self.close()
@@ -306,6 +312,7 @@ class _Jcl:
         self.known = True
         self._name(number, name.upper())
         statement = self.statement = _Statement(number, word)
+        self.parts[number] = [number]
         after = text[rest_start + len(operation):]
         start = len(text) - len(after.lstrip()) if after.strip() else len(text)
         self._take(statement, text, start, number)
@@ -374,6 +381,10 @@ class _Jcl:
 
 
 def _check_jcl(lines: list[str], check: Check) -> bool:
+    return _read_jcl(lines, check).known
+
+
+def _read_jcl(lines: list[str], check: Check) -> _Jcl:
     job = _Jcl(check)
     data: str | None = None
     for number, line in enumerate(_dedented(lines), 1):
@@ -391,6 +402,7 @@ def _check_jcl(lines: list[str], check: Check) -> bool:
             continue
         if text.startswith(("//*", "/*")) or not text:
             job.elided = job.elided or text.startswith("//*") and _OMISSION_RE.match(text) is not None
+            job.comments |= {number} if text.startswith("//*") else set()
             continue
         if not text.startswith("//"):
             if job.known and re.match(r" +//(?:[^\s*]\S*)? +\S", text):
@@ -405,7 +417,7 @@ def _check_jcl(lines: list[str], check: Check) -> bool:
     job.end()
     if job.elided:
         check.skipped["duplicate DD names"] = _ELIDED
-    return job.known
+    return job
 
 
 # ---- REXX -------------------------------------------------------------------------------------
@@ -416,48 +428,57 @@ _REXX_TOKEN_RE = re.compile(
 _REXX_COMMENT_RE = re.compile(r"/\*|\*/")
 
 
-def _rexx_tokens(code: str, check: Check) -> Iterator[tuple[int, str, str]]:
-    """(line, kind, text) of every token but blanks and comments; adds the faults of quotes and
-    comments, and ends at one that leaves the rest unreadable."""
-    at, line = 0, 1
+def _rexx_parts(code: str) -> Iterator[tuple[str, int, int]]:
+    """Every piece of an exec with its place: a comment and a string whole, the first one that does not end as
+    "open" or "quote", and nothing behind that."""
+    at = 0
     while at < len(code):
         token = _REXX_TOKEN_RE.match(code, at)
         assert token is not None
-        kind, text = token.lastgroup or "other", token[0]
-        at = token.end()
+        kind, start, at = token.lastgroup or "other", at, token.end()
         if kind == "open":
-            depth, started, opening = 1, line, token.start()
+            depth = 1
             while depth:
                 mark = _REXX_COMMENT_RE.search(code, at)
                 if mark is None:
-                    check.add(started, "the comment opened here is not closed.")
-                    yield started, "broken", ""
+                    yield kind, start, len(code)
                     return
                 depth += 1 if mark[0] == "/*" else -1
-                line += code.count("\n", at, mark.end())
                 at = mark.end()
-            if _omits(code, opening, at):
-                yield line, "omission", ""
-            continue
-        if kind == "close":
-            check.add(line, "this */ closes no comment.")
+            kind = "comment"
         elif kind == "quote":
             while True:
-                end = code.find(text, at)
+                end = code.find(token[0], at)
                 stop = code.find("\n", at)
                 if end < 0 or 0 <= stop < end:
-                    check.add(line, "a string opened in this line is not closed in it.")
-                    yield line, "broken", ""
+                    yield kind, start, len(code)
                     return
                 at = end + 1
-                if code[at:at + 1] != text:
+                if code[at:at + 1] != token[0]:
                     break
                 at += 1
-            yield line, "string", ""
+            kind = "string"
+        yield kind, start, at
+
+
+def _rexx_tokens(code: str, check: Check) -> Iterator[tuple[int, str, str]]:
+    """(line, kind, text) of every token but blanks and comments; adds the faults of quotes and
+    comments, and ends at one that leaves the rest unreadable."""
+    line = 1
+    for kind, start, end in _rexx_parts(code):
+        if kind in ("open", "quote"):
+            check.add(line, "the comment opened here is not closed." if kind == "open"
+                      else "a string opened in this line is not closed in it.")
+            yield line, "broken", ""
+        elif kind == "comment":
+            line += code.count("\n", start, end)
+            if _omits(code, start, end):
+                yield line, "omission", ""
+        elif kind == "close":
+            check.add(line, "this */ closes no comment.")
         elif kind != "blank":
-            yield line, kind, text
-        if kind == "newline":
-            line += 1
+            yield line, kind, "" if kind == "string" else code[start:end]
+            line += kind == "newline"
 
 
 def _rexx_joined(tokens: Iterator[tuple[int, str, str]]) -> Iterator[tuple[int, str, str]]:
@@ -540,6 +561,7 @@ def _check_rexx(code: str, check: Check) -> bool:
 
 _SECTIONS: Final = _words(
     "CSECT DSECT RSECT START COM LOCTR")
+_UNDEFINED: Final = "`{}` is not defined in the module."
 _NO_LABEL: Final = _words(
     "AMODE RMODE XATTR CATTR ALIAS TITLE PUNCH USING PRINT PUSH POP")
 # Assembler instructions whose operand names no symbol of the module, or none that can be read here.
@@ -553,6 +575,12 @@ _WITH_SYMBOLS: Final = _words(
 _QUIET_MACROS: Final = _words(
     "SAVE RETURN WTO ABEND OPEN CLOSE GET PUT PUTX CHECK DCB GETMAIN FREEMAIN STORAGE LINK LOAD DELETE "
     "XCTL WAIT POST CALL SNAP STIMER TPUT TGET ENQ DEQ ESTAE ESTAEX SETRP TIME")
+# Others that define names of fields and constants, but none of a register.
+_FIELD_MACROS: Final = _words(
+    "IHAPSA IKJTCB CVT IHAASCB IHAASXB IHASDWA IHADCB DCBD IEFTIOT1 IEFJFCBN IEFUCBOB IEZJSCB IKJCPPL IHARB "
+    "IEANTASM SYSSTATE ACB RPL EXLST GENCB MODCB SHOWCB TESTCB POINT READ WRITE NOTE BLDL FIND STOW RDJFCB "
+    "WTOR STIMERM TTIMER EXTRACT ISGENQ DSPSERV ALESERV CONVTOD STCKCONV")
+_REGISTER_RE = re.compile(r"R(?:1[0-5]|[0-9])")
 _MACHINE: Final = _words(
     "A AH AHI AFI AG AGF AGFR AGHI AGR AGSI AL ALC ALCR ALFI ALG ALGR ALR AP AR ASI AY BAKR BAL BALR BAS "
     "BASR BASSM BC BCR BCT BCTG BCTR BCTGR BRAS BRASL BRC BRCL BRCT BRCTG BRXH BRXLE BSM BXH BXLE C CDS "
@@ -572,6 +600,7 @@ _MACHINE: Final = _words(
 _HLASM_MARKS: Final = _SECTIONS - {"START", "COM"} | _words(
     "USING DC DS LTORG DCB BALR BASR BAL BASSM STM LM BR LA LARL LHI MVC MVI CLI TM SVC MACRO")
 _SYMBOL_RE = re.compile(r"[A-Z@#$_][A-Z0-9@#$_]{0,62}")
+_KEYWORD_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$.]*=", re.IGNORECASE)
 # These take no operand: what follows on the line is a remark.
 _NO_OPERAND: Final = _words("PR LTORG EJECT CSECT DSECT RSECT COM LOCTR ANOP MEND MEXIT")
 _RETURN_OPERANDS: Final = {"BR": ("14", "R14"), "BSM": ("0,14", "R0,R14", "0,R14"), "BCR": ("15,14", "15,R14")}
@@ -648,6 +677,10 @@ class _HlasmReader:
         self.current = _Line(number, name.upper(), operation.upper(), "")
         self.out.append(self.current)
         self.elided = self.elided or _ELLIPSIS_RE.search(name + operation) is not None
+        if self.out[1:] and (key := _KEYWORD_RE.match(operation)):
+            self.check.add(number, f"`{key[0]}` stands where the operation belongs. If this line continues the "
+                                   "statement before, the line before has to end its operand with a comma and to have "
+                                   "a mark in column 72, and this line has to start in column 16.")
         self.comma = self.runs = self.quoted = False
         after = text[at:]
         if after.strip() and operation.upper() not in _NO_OPERAND:
@@ -665,12 +698,12 @@ class _HlasmReader:
             start = len(text) - len(text.lstrip())
             current = self.current
             if marked and comment:
-                # A comment goes on whatever follows; only a statement is lost by it.
-                if not text or text.startswith(("*", ".*")) or start >= 15:
+                if not text or start >= 15:  # the comment goes on, as it was meant
                     marked, marked_at = mark, number
                     continue
+                # Another comment is not lost by it, but the message for it is an error too.
                 self.check.add(marked_at, "column 72 of this comment is not blank, so the next line is "
-                                          "read as part of the comment.")
+                                          "read as part of the comment (message ASMA144E).")
             elif current is not None and (marked or (self.comma and start == 15 and text)):
                 goes_on = self.comma or self.runs
                 if not marked:
@@ -878,8 +911,10 @@ def _check_module(module: list[_Line], check: Check) -> None:
         else:
             defined[name] = statement.number
     rule = "undefined labels"
-    if any(statement.operation not in known for statement in module):
+    hidden = {statement.operation for statement in module} - known
+    if hidden:
         check.skipped[rule] = "it uses operations that the check does not know, such as macros or COPY"
+    if hidden - _FIELD_MACROS:
         return
     try:
         used = [(statement.number, _used(statement)) for statement in module]
@@ -889,7 +924,8 @@ def _check_module(module: list[_Line], check: Check) -> None:
     told = defined.keys() | others
     for number, names in used:
         for symbol in sorted(names - told):
-            check.add(number, f"`{symbol}` is not defined in the module.")
+            if not hidden or _REGISTER_RE.fullmatch(symbol):
+                check.add(number, _UNDEFINED.format(symbol))
         told |= names
 
 

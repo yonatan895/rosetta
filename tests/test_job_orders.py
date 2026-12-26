@@ -202,6 +202,29 @@ def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(t
     assert [(one.source, one.target, one.age_s is not None) for one in held.readings] == [("zos", f"SYSA:{name}", True)]
 
 
+def test_a_job_offers_its_result_until_its_end_is_seen_and_never_what_it_printed(tools, site):  # noqa: F811
+    ends, ran = site.system.run, []
+    site.system.run = lambda *job: ran.append(job)
+    text, final = _shown(_post_as(tools, ["builders"], _chat_payload(f"assemble this on SYSA\n{TICKS}\n{SOURCE}{TICKS}"))[0], True)
+    (system, name, work), = ran
+    assert f"no sign yet that it ended. Ask: result of {name}." in text and docs_pipe._offered(final) == [f"result of {name} on SYSA"]
+    ends(system, name, work)
+    volume, printed = system.data[f"{work}.{name}.LIST"]
+    system.data[f"{work}.{name}.LIST"] = volume, [line.replace("SAVEARX", "result of J1AA0001.") for line in printed]
+    text, final = _shown(_post_as(tools, ["builders"], _chat_payload(f"result of {name} on SYSA"))[0], True)
+    assert "symbol - result of J1AA0001." in text and docs_pipe._offered(final) == []
+
+
+@pytest.mark.parametrize("sentences, orders", [
+    ("- result: `result of task 3f9a1c2b`\n- stop: `stop task 3f9a1c2b`\n- a reply: `answer task 3f9a1c2b`", ["result of task 3f9a1c2b", "stop task 3f9a1c2b"]),
+    ("Write `agree 3f9a1c2b`, not `agree 3f9a1c2b` twice, and never `stop program on SYS@`.", ["agree 3f9a1c2b"]),
+    ("Name one, for example: `agree 0123456789ab on SYS@`. Then `stop program 0123456789ab on SYS@`.", ["stop program 0123456789ab on SYS@"]),
+    ("The test is wrong: `agree 3f9a1c2b without blank lines`. Ask again: result of J1AA0001.", ["result of J1AA0001"]),  # the first says more
+])
+def test_an_order_is_offered_once_whole_with_its_code_and_never_as_an_example(sentences, orders):
+    assert job_orders.offered(sentences) == orders
+
+
 @pytest.mark.parametrize("groups, says, secret", [
     (["readers"], job_orders.NOT_OPEN, None), (None, job_orders.NOT_OPEN, None),
     (["others"], "SYSA is not a system on which you may run jobs", None), (["builders"], job_orders.NOT_OPEN, "another-secret_" + "5" * 30),
@@ -211,14 +234,15 @@ def test_only_the_jobs_permission_of_that_system_orders_reads_or_deletes(tools, 
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", secret or app_mod.settings.zowe_mcp_pipe_secret)
     somewhere = groups == ["others"]
     for message, reads in (("disassemble M of A.LOAD on SYSA", says), ("result of J1AA0001 on SYSA", says if somewhere else None),
-                           ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None)):
+                           ("delete J1AA0001 on SYSA\nThanks", "looks like an order" if somewhere else None),
+                           *([] if somewhere else [("my tasks", says)])):
         with caplog.at_level("INFO"):
             response, prompts = _post_as(tools, groups, _chat_payload(message))
         assert (reads in _shown(response, True)[0] and prompts == []) if reads else prompts
     assert site.sent == [] and site.system.logons == 0
     refused = [json.loads(r.getMessage()) for r in caplog.records if '"zos_jobs"' in r.getMessage()]
     assert [(one["outcome"], one["reason"]) for one in refused] == [
-        ("refused", "not_from_the_pipe" if secret else "no_groups" if groups is None else "not_in_group")] * (not somewhere)
+        ("refused", "not_from_the_pipe" if secret else "no_groups" if groups is None else "not_in_group")] * (0 if somewhere else 2)
 
 
 @pytest.mark.parametrize("message", NO_ORDERS)

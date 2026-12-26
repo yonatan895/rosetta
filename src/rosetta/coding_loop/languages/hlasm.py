@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from rosetta.agent.script_check import check_script
+from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.language import IN_OUT, ONCE, PATH, TIME, Language, Left
 from rosetta.mcp.backend import UpstreamError
 from rosetta.zos_jobs.binder import binder_errors
@@ -195,7 +196,7 @@ LANGUAGE = Language(
 - It is assembled with the system's macro libraries and bound with the load modules that it calls. Both must end with 0 or 4.
 - Its CSECT has the name of the file. CALL NAME calls another load module, which the binder joins to it, and LINK EP=NAME one that is found
   when it runs. R1 points to a list of addresses, and R15 has the return code afterwards.""",
-    wrote="What is known of its end, and what it wrote to SYSPRINT", ended=_ended,
+    wrote="What is known of its end, and what it wrote to SYSPRINT", ended=_ended, repair=lambda lines: repaired("hlasm", lines).lines,
     copies=(
         "* HLASM",
         "COPYIN   CSECT",

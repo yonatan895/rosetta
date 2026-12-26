@@ -304,11 +304,23 @@ NOT_REACHED: Final = "The connector of {system} could not be reached or did not 
 NO_TIME: Final = "Too little time of this request was left, so nothing was sent. Try again."
 DRY_RUN: Final = "This service is set to a dry run for z/OS, so nothing was sent."
 READ_MARK: Final = "{marker} {system}:{what}: read from z/OS, acquired_at {at}, outcome: complete."
+# An order for a yes, a result or a stop, as a sentence names it: with the code of its task, and whole. One that goes on says something else,
+# and one that stands as an example is no offer.
+_OFFERED: Final = re.compile(
+    rf"(?<!example: `)\b(agree [0-9a-f]{{8,12}}|(?:result of|stop) (?:task|program) [0-9a-f]{{8,12}}|result of {ID})( on {ZOS_SYSTEM})?(?=[`.])")
 
 
-def final_fields() -> dict[str, Any]:
-    """The final frame's fields: an answer without evidence that is never recorded or rated. `job` lets the docs Pipe say so."""
-    return {**state_of_play.final_fields(), "job": True}
+def offered(sentences: str, system: str = "") -> list[str]:
+    """The orders for a yes, a result or a stop that these sentences tell a user to write, each once and with its system. The docs Pipe
+    shows them as buttons too, so only a service's own sentences are read here, and nothing that a person, a model or a system wrote."""
+    on = f" on {system}" if system else ""
+    return list(dict.fromkeys(f"{order}{named or on}" for order, named in _OFFERED.findall(sentences)))
+
+
+def final_fields(orders: Sequence[str] = ()) -> dict[str, Any]:
+    """The final frame's fields: an answer without evidence that is never recorded or rated. `job` lets the docs Pipe say so, and
+    `orders` are the whole lines that fit next (`offered`)."""
+    return {**state_of_play.final_fields(), "job": True} | ({"orders": list(orders)} if orders else {})
 
 
 def answer(call: Call, reply: Mapping[str, Any], at: str) -> str:

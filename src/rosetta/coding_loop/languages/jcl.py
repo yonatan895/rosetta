@@ -11,6 +11,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 from rosetta.agent.script_check import check_script
+from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.agreement import OUTPUT_CHARS
 from rosetta.coding_loop.frame import Frame
 from rosetta.coding_loop.language import Language, Left
@@ -43,6 +44,27 @@ _NAME = f"a step needs a name of 1 to 8 characters, and none of these: {', '.joi
 _TWICE = "line {line} has a step with this name already."
 _NO_STEP = "a step has to begin before this line, with an EXEC statement. In place of JOBLIB write STEPLIB in each step."
 _NOTHING = "there is no EXEC statement, so nothing would run."
+_JOB = "//PROGRAM  JOB"  # stands before a program where it is judged by rules for a whole job
+_VALUE_RE = re.compile(r"'[^']*'|\([^()]*\)")
+_KEY_RE = re.compile(r"(?:^|,)([^=,]+)=")
+_OF_THE_JOB = {"CLASS", "MSGCLASS", "MSGLEVEL", "NOTIFY"}
+_ITS_SYSTEM_RE = re.compile(r"//\*MAIN +SYSTEM=(?:\([^()]*\)|[^(),\s]+) *")
+
+
+def _repair(lines: Sequence[str]) -> Sequence[str]:
+    """Without what the job around the program has already or would trip over, when nothing in it speaks of a step: a JOB statement at the
+    beginning, with a //*MAIN that only names a system, a line with // alone at the end, and empty lines between statements."""
+    lines = repaired("jcl", [_JOB, *lines]).lines[1:]
+    program = statements(lines)
+    out = {one.line for one in program if one.operation == STRAY and not one.text}
+    program = [one for one in program if one.line not in out]
+    if program and program[-1].operation == NULL:
+        out.add(program.pop().line)
+    if program[1:] and program[0].operation == "JOB" and _OF_THE_JOB.issuperset(_KEY_RE.findall(_VALUE_RE.sub("", program[0].operand))):
+        if program[2:] and _ITS_SYSTEM_RE.fullmatch(program[1].text):
+            out.add(program.pop(1).line)
+        out |= {number for number in range(program[0].line, program[1].line) if not lines[number - 1].startswith("//*")}
+    return [line for number, line in enumerate(lines, 1) if number not in out]
 
 
 def _fault(lines: Sequence[str]) -> str | None:
@@ -88,7 +110,7 @@ def _faults(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
     if not any(one.operation == "EXEC" and not one.procedure for one in program):
         yield 1, _NOTHING
     # Behind a JOB statement a PROC is judged with its end too.
-    check = check_script("jcl", "\n".join(["//PROGRAM  JOB", *lines]))
+    check = check_script("jcl", "\n".join([_JOB, *lines]))
     yield from ((found.line - 1, found.text) for found in (check.findings if check else ()))
 
 
@@ -154,7 +176,7 @@ def _ended(left: Left, code: int | None) -> list[str]:
 LANGUAGE = Language(
     name="jcl", title="JCL", tag="jcl",
     steps=Path(__file__).with_suffix(".jcl").read_text(encoding="utf-8"), makes={},
-    start=lambda lines: "", call=lambda start, argument: ("", argument), fault=_fault, refused=_refused, ended=_ended,
+    start=lambda lines: "", call=lambda start, argument: ("", argument), fault=_fault, refused=_refused, ended=_ended, repair=_repair,
     how=f"""\
 - The program is one step or more. Its steps run once for each test, between others of a job that has its JOB statement already.
 - The names of a run differ each time, so write symbols for them: &IN, &OUT, &PATH and, for the test's argument, PARM='&ARG'. In
