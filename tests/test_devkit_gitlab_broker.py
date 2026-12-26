@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import datetime
 import email.utils
+import functools
 import hashlib
 import http.server
 import importlib.machinery
@@ -29,12 +30,15 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import zipfile
 import zlib
 from pathlib import Path
 
 import pytest
 from scripts.devkit import agents_vm as vm
+
+from tests import helpers_devkit_kit as kit
 
 REPO = Path(__file__).resolve().parents[1]
 CLIENT = REPO / "images/devkit/bin/mfr-gitlab"
@@ -141,16 +145,36 @@ class Stub(http.server.ThreadingHTTPServer):
 
 
 @pytest.fixture
-def env(tmp_path):
-    """A remote with main, a running broker, a stub API and a worker clone made by the client."""
-    short = Path(tempfile.mkdtemp(prefix="gl-"))
+def env(tmp_path, monkeypatch):
+    """A remote with main, a running broker, a stub API and a worker clone made by the client: as _world made
+    them once, with a broker and a stub of this test's own. No answer waits for the disk."""
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
+    kit.write_tree(tmp_path, _world())
+    with _running(tmp_path) as state:
+        state["work"] = tmp_path / "work"
+        yield state
+
+
+@functools.cache
+def _world():
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        _remote(tmp)
+        with _running(tmp) as state:
+            client = _client(state, "clone", str(tmp / "work"), cwd=tmp)
+            assert client.returncode == 0, client.stderr
+        return kit.read_tree(tmp)
+
+
+def _remote(tmp_path):
     remote = tmp_path / "remote.git"
-    git("init", "--quiet", "--bare", "--initial-branch", "main", str(remote))
+    git("init", "--quiet", "--bare", "--initial-branch", "main", "--template=", str(remote))
     # No tidying of its own after a push: the next request reads this repository meanwhile.
     for key, value in (("receive.advertisePushOptions", "true"), ("receive.autogc", "false"), ("maintenance.auto", "false")):
         git("config", key, value, cwd=remote)
     options_log = tmp_path / "push-options.log"
     hook = remote / "hooks/pre-receive"
+    hook.parent.mkdir()
     hook.write_text(HOOK.replace("@OPTIONS_LOG@", str(options_log)).replace("@REJECT@", str(tmp_path / "reject")))
     hook.chmod(0o755)
     seed = tmp_path / "seed"
@@ -160,24 +184,26 @@ def env(tmp_path):
     git("commit", "--quiet", "-m", "seed", cwd=seed)
     git("push", "--quiet", str(remote), "main", cwd=seed)
     options_log.write_text("")
+    (tmp_path / "credentials").write_text(f"https://bot:{TOKEN}@gitlab.example.invalid\n")
+
+
+@contextlib.contextmanager
+def _running(tmp_path):
+    """A broker of the remote under tmp_path and a stub API, each serving on a thread."""
+    short, remote = Path(tempfile.mkdtemp(prefix="gl-")), tmp_path / "remote.git"
     stub = Stub()
-    threading.Thread(target=stub.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    credentials = tmp_path / "credentials"
-    credentials.write_text(f"https://bot:{TOKEN}@gitlab.example.invalid\n")
+    threading.Thread(target=stub.serve_forever, kwargs={"poll_interval": 0.002}, daemon=True).start()
     config = gb.Config(repo_url=f"file://{remote}", api=f"http://127.0.0.1:{stub.server_address[1]}/api/v4",
                        project="group/project", target="main", token=TOKEN, socket_path=short / "gitlab.sock",
-                       state=tmp_path / "broker", bundle_max=1 << 20, credentials_file=str(credentials),
+                       state=tmp_path / "broker", bundle_max=1 << 20, credentials_file=str(tmp_path / "credentials"),
                        protocol="file")
-    state = {"short": short, "remote": remote, "options": options_log, "stub": stub, "config": config,
-             "tmp": tmp_path, "responses": []}
+    state = {"short": short, "remote": remote, "options": tmp_path / "push-options.log", "stub": stub,
+             "config": config, "tmp": tmp_path, "responses": []}
     _serve(state, config)
-    work = tmp_path / "work"
-    client = _client(state, "clone", str(work), cwd=tmp_path)
-    assert client.returncode == 0, client.stderr
-    state["work"] = work
     yield state
     state["server"].shutdown()
     state["server"].server_close()
+    state["broker"].audit.flush(everything=True)
     stub.released.set()
     stub.shutdown()
     stub.server_close()
@@ -187,7 +213,7 @@ def env(tmp_path):
 def _serve(state, config):
     broker = gb.Broker(config)
     server = broker.server()
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.002}, daemon=True).start()
     state["server"], state["broker"] = server, broker
 
 
@@ -201,10 +227,9 @@ def _restart(state):
 def _client(state, *args, cwd=None):
     # mfr-notes is pinned to a missing binary unless a test names one: in a kit container the caller's
     # environment and PATH reach a live advisor, and its count would replace "unknown".
-    done = subprocess.run([sys.executable, "-I", str(CLIENT), *args], cwd=cwd or state.get("work"),
+    done = kit.in_process(CLIENT, *args, cwd=cwd or state.get("work"),
                           env={**os.environ, **GIT_ENV, "MFR_GL_SOCKET": str(state["short"] / "gitlab.sock"),
-                               "MFR_NOTES_BIN": str(state["tmp"] / "no-mfr-notes"), **state.get("client_env", {})},
-                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=120)
+                               "MFR_NOTES_BIN": str(state["tmp"] / "no-mfr-notes"), **state.get("client_env", {})})
     state["responses"].append(done.stdout + done.stderr)
     return done
 
@@ -396,7 +421,9 @@ def test_the_broker_refuses_every_branch_outside_agents(env, branch):
 
 def test_the_client_refuses_main_before_calling_the_broker(env):
     git("checkout", "--quiet", "main", cwd=env["work"])
-    done = _client(env, "push")
+    done = subprocess.run([sys.executable, "-I", str(CLIENT), "push"], cwd=env["work"], capture_output=True, text=True,
+                          env={**os.environ, "MFR_GL_SOCKET": str(env["short"] / "gitlab.sock")}, check=False,
+                          stdin=subprocess.DEVNULL, timeout=60)  # the program itself, as a worker runs it
     assert (done.returncode, done.stderr) == (2, "mfr-gitlab: GL001 refused: the branch must be agents/<name>\n")
 
 
@@ -642,11 +669,8 @@ def test_gc_runs_after_an_answer_once_packs_pile_up_and_never_automatically(env,
     for index in range(3):
         _commit(env, name=f"g{index}")
         assert _client(env, "push").returncode == 0
-    for _ in range(100):  # gc runs in the handler thread after the answer
-        if _count_objects(env)["packs"] <= 1 and _count_objects(env)["count"] == 0:
-            break
-        time.sleep(0.1)
-    assert _count_objects(env)["packs"] <= 1 and _count_objects(env)["count"] == 0
+    # gc runs in the handler thread after the answer.
+    _until(lambda: _count_objects(env)["packs"] <= 1 and _count_objects(env)["count"] == 0)
     assert git("--git-dir", mirror, "rev-parse", "refs/remotes/origin/agents/t1") == git("rev-parse", "HEAD",
                                                                                           cwd=env["work"])
 
@@ -1043,11 +1067,19 @@ def test_the_client_waits_for_room_in_a_full_listen_queue_instead_of_answering_g
         listener.listen(1)
         monkeypatch.setenv("MFR_GL_SOCKET", str(path))
         monkeypatch.setenv("MFR_GL_WORKER", "w-1")
-        results = []
+        results, tried = [], set()
+
+        class Connecting(socket.socket):
+            def connect(self, address):
+                tried.add(threading.get_ident())
+                return super().connect(address)
+
+        monkeypatch.setattr(gl.socket, "socket", Connecting)
         clients = [threading.Thread(target=lambda: results.append(_call_code("mr-list"))) for _ in range(8)]
         for thread in clients:
             thread.start()
-        time.sleep(0.5)  # every client has tried to connect; at most two fit the queue
+        _until(lambda: len(tried) == 8)
+        time.sleep(0.05)  # every client is in its connect; at most two fit the queue
         listener.settimeout(5)
         for _ in range(8):
             try:
@@ -1080,10 +1112,17 @@ def test_a_full_listen_queue_that_never_drains_answers_gl020_after_the_connect_w
                 queued[-1].connect(str(path))
         monkeypatch.setenv("MFR_GL_SOCKET", str(path))
         monkeypatch.setenv("MFR_GL_WORKER", "w-1")
-        monkeypatch.setattr(gl, "CONNECT_TIMEOUT_S", 1)
+        windows = []
+
+        def pack(form, seconds, microseconds):  # a fiftieth of the window the client asks for
+            windows.append((form, seconds, microseconds))
+            return struct.pack(form, 0, seconds * 20_000)
+
+        monkeypatch.setattr(gl, "struct", types.SimpleNamespace(pack=pack))
         started = time.monotonic()
         assert _call_code("mr-list") == "GL020"
-        assert 0.8 < time.monotonic() - started < 5
+        assert 0.15 < time.monotonic() - started < 5
+        assert windows == [("@ll", gl.CONNECT_TIMEOUT_S, 0)]
     finally:
         for connection in queued:
             connection.close()
@@ -1169,7 +1208,7 @@ def test_a_429_is_answered_once_with_the_fixed_failure_and_never_retried(env):
     answers = _threads(4, lambda i: _raw(env, _req("issue-show", iid=1)))
     assert answers == [{"ok": False, "code": "GL011", "message": gb.MESSAGES["GL011"]}] * 4
     assert len(env["stub"].seen) - before == 4
-    time.sleep(0.2)
+    time.sleep(0.05)
     assert len(env["stub"].seen) - before == 4
 
 
@@ -1320,45 +1359,53 @@ def test_the_socket_queues_a_burst_of_connections_before_the_broker_accepts_them
 
 
 def test_an_api_response_that_drips_is_cut_at_the_request_deadline(env, monkeypatch):
-    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.5)
-    # Each byte comes well within HTTP_TIMEOUT_S; the whole body would take 2.7 s.
-    env["stub"].drips["/projects/group%2Fproject/issues/1"] = (0.1, b'{"iid": 1, "title": "slow"}')
+    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.2)
+    # Each byte comes well within HTTP_TIMEOUT_S; the whole body, a good answer, would take 5 s.
+    env["stub"].drips["/projects/group%2Fproject/issues/1"] = (0.02, json.dumps({"iid": 1, "title": "s" * 230}).encode())
     started = time.monotonic()
     answer = _raw(env, _req("issue-show", iid=1))
     held = time.monotonic() - started
     assert answer == _answer("GL011")
-    assert 0.4 < held < 1.5, held
+    assert 0.15 < held < 4, held
 
 
 def test_a_job_log_gets_the_longer_deadline_of_traces(env, monkeypatch):
-    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.2)
+    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.05)
     monkeypatch.setattr(gb, "HTTP_LONG_DEADLINE_S", 10)
-    env["stub"].drips["/projects/group%2Fproject/jobs/7/trace"] = (0.05, b"one\ntwo\n")
+    env["stub"].drips["/projects/group%2Fproject/jobs/7/trace"] = (0.02, b"one\ntwo\n")
     answer = _raw(env, _req("job-log", job=7, tail=5))
     assert answer == {"ok": True, "data": {"job": 7, "untrusted": True, "lines": ["one", "two"]}}
 
 
-def test_after_a_429_api_reads_are_refused_here_until_retry_after_without_spending_budget(env):
+def _seconds_later(monkeypatch, seconds):
+    """The broker's clock from now on: this many seconds ahead."""
+    monkeypatch.setattr(gb, "time", types.SimpleNamespace(**{
+        **vars(time), "monotonic": lambda: time.monotonic() + seconds}))
+
+
+def test_after_a_429_api_reads_are_refused_here_until_retry_after_without_spending_budget(env, monkeypatch):
     issue = "/projects/group%2Fproject/issues/1"
-    env["stub"].route(issue, b'{"message": "slow down"}', status=429, headers={"Retry-After": "1"})
+    env["stub"].route(issue, b'{"message": "slow down"}', status=429, headers={"Retry-After": "100"})
     assert _raw(env, _req("issue-show", iid=1)) == _answer("GL011")
     env["stub"].route(issue, {"iid": 1, "title": "t"})
     seen, reads = len(env["stub"].seen), len(env["broker"].budget.reads)
     held = _threads(4, lambda i: _raw(env, _req("issue-show", iid=1)))
     assert held == [_answer("GL021")] * 4
     assert (len(env["stub"].seen), len(env["broker"].budget.reads)) == (seen, reads)
-    time.sleep(1.1)
+    _seconds_later(monkeypatch, 90)
+    assert _raw(env, _req("issue-show", iid=1)) == _answer("GL021")
+    _seconds_later(monkeypatch, 101)
     assert _raw(env, _req("issue-show", iid=1))["ok"] is True
 
 
 def test_a_long_retry_after_is_capped(env, monkeypatch):
-    monkeypatch.setattr(gb, "RETRY_AFTER_MAX_S", 0.3)
     issue = "/projects/group%2Fproject/issues/1"
     env["stub"].route(issue, b"{}", status=429, headers={"Retry-After": "86400"})
     assert _raw(env, _req("issue-show", iid=1)) == _answer("GL011")
     env["stub"].route(issue, {"iid": 1, "title": "t"})
+    _seconds_later(monkeypatch, 290)
     assert _raw(env, _req("issue-show", iid=1)) == _answer("GL021")
-    time.sleep(0.4)
+    _seconds_later(monkeypatch, 301)
     assert _raw(env, _req("issue-show", iid=1))["ok"] is True
 
 

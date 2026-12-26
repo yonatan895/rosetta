@@ -658,6 +658,39 @@ def test_rpm_license_tags_with_grouping_are_kept_whole_not_reassociated():
     assert li.normalize_rpm_tag(tag) == ("NOASSERTION", "normalized-rpm-license-tag", [tag])
 
 
+def _kit_record(kit, cid):
+    return next(e for e in kit["components"] if e["id"] == cid)
+
+
+@pytest.mark.parametrize("change, problems, blockers, state", [
+    # A component the kit ships without a record, whatever is approved.
+    (lambda kit: kit["components"].remove(_kit_record(kit, "rpm:git-core")),
+     [f"devkit: rpm git-core-0:2.52.1-1.el9_9.x86_64: kit package has no license record; {li.KIT_FIX}"], [], "current"),
+    (lambda kit: kit["python"].remove(next(e for e in kit["python"] if e["name"] == "ruff")),
+     [f"devkit: python:ruff: locked dev package has no kit license record; {li.KIT_FIX}"], [], "current"),
+    (lambda kit: kit["components"].remove(_kit_record(kit, "kit-tool:oc")),
+     [f"devkit: tool scripts/tools/oc-pin.txt: kit tool has no license record; {li.KIT_FIX}"], [], "current"),
+    # A withdrawn decision. Exclusion is no way out: the image installs the exact RPM list either way.
+    (lambda kit: _kit_record(kit, "rpm:git-core").update(status="pending-owner-decision", approval_ref=None),
+     [], ["devkit: rpm:git-core: GPL-2.0-only (strong-copyleft) awaits owner decision"], "current"),
+    (lambda kit: _kit_record(kit, "rpm:git-core").update(status="excluded", approval_ref=None),
+     [], ["devkit: rpm:git-core: excluded, but the kit still ships it; remove it from its pin or record an owner approval"],
+     "current"),
+    # A re-derived RPM header declares more than the approved record did.
+    (lambda kit: _kit_record(kit, "rpm:openssl").update(license_declared="Apache-2.0 AND MIT",
+                                                        license_spdx="Apache-2.0 AND MIT"),
+     [], [("devkit approval: kit dependency or license records changed since the approved digest; "
+           "re-review and record the new kit scope digest (docs/licensing.md#dev-kit)")], "stale"),
+], ids=["rpm", "wheel", "tool", "pending", "excluded", "stale"])
+def test_the_kit_gate_names_each_unrecorded_component_and_each_open_decision(change, problems, blockers, state):
+    """The pack stops at either: tests/test_devkit_pack_install.py."""
+    inventory = real_inventory()
+    change(inventory["devkit"])
+    if state == "current":
+        inventory["devkit"]["approval"]["approved_digest"] = li.kit_scope_digest(inventory)
+    assert kit_problems(inventory) == (problems, blockers, state)
+
+
 # The licence texts committed beside the agent tool pins, which the kit records bind.
 AGENT_LICENCE_TEXTS = tuple(f"images/devkit/agents/{name}" for name in (
     "herdr-core-LICENSE", "opencode-LICENSE", "rg-LICENSE", "rg-UNLICENSE", "fd-LICENSE", "fd-LICENSE-APACHE",

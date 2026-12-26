@@ -47,6 +47,7 @@ def _arm(ctx, k: int) -> None:
         shim.chmod(0o755)
         env[var] = str(shim)
     env["PATH"] = f"{shims}:{env['PATH']}"
+    env["KILL_PRUNE"] = "1"  # the kit then runs prune as a process of its own, which a shim can kill
 
 
 @pytest.mark.parametrize("k", range(1, CALLS + 1))
