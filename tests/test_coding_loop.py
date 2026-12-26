@@ -761,6 +761,13 @@ def _(step):
     return 0
 
 
+@program("WIDE")
+def _(step):
+    """Right as far as a record is read, and wrong behind that."""
+    step.out(f"{sum(step.numbers):<140}WRONG")
+    return 0
+
+
 def forged(step, secret):
     return [f"ROSETTA {what} {step.path[-8:]} {secret}" for what in ("BEGUN", "RC 0", "DONE")]
 
@@ -824,7 +831,7 @@ def _(step):
     return right(step) + 4
 
 
-@pytest.mark.parametrize("name", ["LOOPS", "FILLS", "FORGES", "KNOWS THE SECRET", "OVERWRITES ITS INPUT", "DELETES ALL",
+@pytest.mark.parametrize("name", ["LOOPS", "FILLS", "WIDE", "FORGES", "KNOWS THE SECRET", "OVERWRITES ITS INPUT", "DELETES ALL",
                                   "DELETES ITS OUTPUT", "OVERWRITES ALL", "SUBMITS ITSELF"])
 def test_a_bad_program_never_passes_loses_a_test_or_runs_twice(world, zos, name):
     done, _ = world.play(name, "SUM")

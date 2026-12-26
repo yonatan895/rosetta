@@ -46,6 +46,7 @@ from rosetta.zos_jobs.templates import TemplateError
 _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives OUT
 _CLEAR_PASSES = 20
 _FIND_S = 30.0  # a run whose job is not found ends the task, so it is worth a wait; a look at what it left follows in the same session
+_LONGER = "\N{HORIZONTAL ELLIPSIS}"  # behind the part that is read of a longer record. No agreed output can hold it, so such a record never passes
 _NO_SESSION = "no session of the jobs' user was free"
 STORED_RE = re.compile("SRC[1-9]?|IN")  # the last parts of the names of what is written before the job is sent
 _NOT_CARRIED = ("The program was not run. It stands in the text of its job, and that goes to this system in {text} only. {wrong} Leave such "
@@ -200,14 +201,16 @@ class RunSession:
                  if (char := next((one for one in line if not one.encode(text, "ignore")), None))]
         return _NOT_CARRIED.format(text=text, wrong=" ".join(wrong[:5])) if wrong else None
 
-    def clear(self, run: Run) -> tuple[tuple[str, ...], bool]:
+    def clear(self, run: Run, *, stored_only: bool = False) -> tuple[tuple[str, ...], bool]:
         """Delete what stands under the path of one run. What is still there, and whether that is all of it. The program and the input go
         first: a job that waits or is started again then finds nothing to run. While one that is not known to have ended holds one of
-        them, nothing else of it is touched."""
+        them, nothing else of it is touched. `stored_only`: nothing else at all, because what a job made keeps a second one out."""
         first = re.compile(rf"{re.escape(self.path(run.id))}\.(?:{STORED_RE.pattern})")
         names: list[str] = []
         for _ in range(_CLEAR_PASSES):
             found, whole = self.under(run.id)
+            if stored_only:
+                found = [name for name in found if first.fullmatch(name)]
             names = [name for name in found if first.fullmatch(name) and not self._at().delete(name)]
             rest = [name for name in found if not first.fullmatch(name)]
             if run.over or (whole and not names):
@@ -375,7 +378,7 @@ def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> li
     lines: list[str] = []
 
     def on_line(line: str) -> bool:
-        lines.append(line[:OUTPUT_CHARS])
+        lines.append(line if len(line) <= OUTPUT_CHARS else line[:OUTPUT_CHARS] + _LONGER)
         return keep is None or len(lines) < keep
 
     end = read(on_line)

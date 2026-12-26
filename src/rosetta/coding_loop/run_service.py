@@ -347,7 +347,7 @@ class RunService:
         if fault := at.fault(trial):
             raise _was_not_run(trial.name, fault)
         if at.changed(run, kinds, trial):  # nothing is there, or what a transfer that broke left
-            left, all_gone = at.clear(run)
+            left, all_gone = at.clear(run, stored_only=True)  # another process can have sent the job by now
             if left or not all_gone:
                 raise NotReady(Why.NOT_WRITTEN)
             at.write(run, trial)

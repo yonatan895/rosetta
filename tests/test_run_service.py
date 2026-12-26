@@ -18,6 +18,7 @@ from rosetta.coding_loop import run_service, service
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.coding_loop.run_service import RunService, _Answer
+from rosetta.coding_loop.runs import RunSession
 from rosetta.mcp.backend import UpstreamError
 from rosetta.zos_jobs.form import LANGUAGES
 from rosetta.zos_jobs.session import JobSession
@@ -334,6 +335,19 @@ def test_a_second_job_of_a_run_starts_nothing_and_says_nothing(ftp):
         assert seen["job"]["number"] in ((first, second) if ftp.way == "data_sets" else (first,))
     assert len(ftp.zos.ran) == 1 and first != second
     assert ftp.service().delete(asked["id"], None, now())["gone"] and ftp.names == set()
+
+
+def test_a_process_that_was_overtaken_leaves_what_keeps_a_second_job_out(site, monkeypatch):
+    """It has seen that nothing of the run is there. Before it writes the files, a new one gets the same order and its job runs to the end."""
+    asked, service, changed = order(("REPORT", "rexx", "SUM")), site.service(), RunSession.changed
+
+    def late(session, *args):
+        monkeypatch.setattr(RunSession, "changed", changed)
+        site.service().start(asked, now())
+        return changed(session, *args)
+    monkeypatch.setattr(RunSession, "changed", late)
+    service.start(asked, now())
+    assert (Worker(site, asked).works()["output"], len(site.zos.ran), site.names) == (("6",), 1, set())
 
 
 def test_a_job_that_did_not_start_the_program_hides_no_other_job_of_the_run(ftp):
