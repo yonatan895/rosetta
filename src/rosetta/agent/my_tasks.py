@@ -15,6 +15,7 @@ from typing import Any, Final
 
 from rosetta.agent import job_orders, program_orders
 from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
+from rosetta.coding_loop.texts import LISTED
 from rosetta.zos_names import ZOS_SYSTEM
 
 JOBS_MOST: Final = 5  # of each system
@@ -22,7 +23,7 @@ OFFERED_MOST: Final = 5
 _FORM: Final = re.compile(rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL (?:OF )?)?MY TASKS(?: ON (?P<system>{ZOS_SYSTEM}))?")
 
 # proposed 2026-12-26, as every text below
-YOURS: Final = "**Your tasks**, the newest first:"
+YOURS: Final = f"**Your tasks**, the newest first, at most {LISTED} programs of each system:"
 JOBS: Final = f"**The newest jobs of the last day**, of everybody who may order there, at most {JOBS_MOST} of each system:"
 _HEADS: Final = ("When (UTC)", "What", "What you asked for", "State", "To see it, write")
 NONE: Final = "You have no task that is still kept."

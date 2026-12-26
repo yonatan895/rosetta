@@ -2142,9 +2142,10 @@ follow-ups, five at most and a stop last, because Tab writes the first into the 
 message, and it is checked like a typed one. A saved chat keeps them with the answer.
 
 <a id="my-tasks"></a>
-**`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first, each with its
-state and the order that shows it (`agent/my_tasks.py`). Under a heading of their own stand the newest jobs of the last day, of everybody
-and at most five of each system, because no service knows who sent a job. A system that gave no answer is named.
+**`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
+programs of each system, each with its state and the order that shows it (`agent/my_tasks.py`). Under a heading of their own stand the
+newest jobs of the last day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no
+answer is named.
 
 **Another kind of task** gives its lines as `my_tasks.Mine`, and with each answer the orders that fit. They are `agree`, `result of task` and
 `stop task` with a code of 8 digits.
