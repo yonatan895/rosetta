@@ -57,7 +57,6 @@ from rosetta.goals.page import (
     line,
     page,
     seen,
-    sources,
     state_of,
     when,
 )
@@ -65,6 +64,7 @@ from rosetta.goals.place import REFUSED, NotReady, Place
 from rosetta.goals.reads import Reads, Sources
 from rosetta.goals.second import second_tests
 from rosetta.logs import error_type, json_log
+from rosetta.zos_names import bare
 
 log = logging.getLogger("goals")
 AGAIN_S = 600.0
@@ -80,7 +80,7 @@ class Order(BaseModel):
     action: Literal["new", "agree", "answer", "result", "stop", "delete", "mine", "list"]
     owner: str = Field(pattern=r"^[0-9a-f]{64}$")
     groups: tuple[str, ...] = Field(default=(), max_length=1000)
-    system: str = Field(default="", max_length=8)
+    system: str = Field(default="", max_length=28)  # as its user names it: with the entry behind it who has it with several accounts
     code: str = Field(default="", pattern=r"^(?:[0-9a-f]{8})?$")  # of a proposal to agree to, else of a task
     text: str = Field(default="", max_length=texts.TEXT_CHARS_MAX)  # the goal, an answer, or the names of held-back tests to leave out
 
@@ -98,15 +98,47 @@ class Worker:
         self._changed, self._left = asyncio.Event(), asyncio.Event()
         self._not_ready = ""  # why nothing can begin, and since when
 
-    def _systems(self, groups: Collection[str]) -> tuple[str, ...]:
-        """The systems on which a user in these groups may have programs written."""
+    def _systems(self, groups: Collection[str]) -> Mapping[str, str]:
+        """The systems on which a user in these groups may have programs written, as this user names them, each with its name in the systems file."""
         config = self.sources.settings.several_systems()
-        return tuple(one for one in config.job_systems(groups) if one in config.programs) if config else ()
+        return {name: place for name, place in config.job_systems(groups).items() if place in config.programs} if config else {}
+
+    def _where(self, rows: Sequence[Row]) -> tuple[str, ...]:
+        """The system of a task by its name in the systems file now, with the account with which it began; none where that is there no more, and
+        several where a row of an earlier release does not say which it was."""
+        config = self.sources.settings.several_systems()
+        return config.known(rows[0].body["system"]) if config else ()
+
+    def _kept(self, system: str) -> str:
+        """The same for a row, from the name in the systems file."""
+        config = self.sources.settings.several_systems()
+        return config.kept(system) if config else system
+
+    def _may(self, rows: Sequence[Row], groups: Collection[str]) -> bool:
+        """Whether a user in these groups may have programs written on the system of a task, and with the account of the task."""
+        return bool(there := self._where(rows)) and set(there) <= set(self._systems(groups).values())
+
+    def _gone(self, rows: Sequence[Row], groups: Collection[str], text: str = "") -> str:
+        """What to say when they may not: `text`, unless they may with another account."""
+        system = bare(rows[0].body["system"])
+        return (texts.ACCOUNT_GONE if system in map(bare, self._systems(groups)) else text).format(system=system)
+
+    def _lost(self, rows: Sequence[Row], groups: Collection[str]) -> str:
+        """The same of what a task has read: where they have a system, but not with the account with which it was read there; "" for none."""
+        may = self.sources.permitted(groups)
+        lost = next((bare(one) for one in (body["source"] for body in of(rows, "read")) if bare(one) in map(bare, may) and not self.sources.known(one) <= may), "")
+        return lost and texts.ACCOUNT_GONE.format(system=lost.partition(" ")[2])
 
     def _sees(self, rows: Sequence[Row], order: Order) -> bool:
         """Its owner, and after their first yes also everybody else, as long as they may order on the system and read what it has read."""
-        return ((rows[0].body["owner"] == order.owner or bool(of(rows, "yes"))) and rows[0].body["system"] in self._systems(order.groups)
-                and set(sources(rows)) <= self.sources.permitted(order.groups))
+        return ((rows[0].body["owner"] == order.owner or bool(of(rows, "yes"))) and self._may(rows, order.groups)
+                and frozenset().union(*(self.sources.known(body["source"]) for body in of(rows, "read"))) <= self.sources.permitted(order.groups))
+
+    def _named_for(self, rows: Sequence[Row], order: Order) -> Sequence[Row]:
+        """The rows of a task for a page: its system stands in them as the reader names it."""
+        there = self._where(rows)
+        name = next((name for name, place in self._systems(order.groups).items() if there == (place,)), bare(rows[0].body["system"]))
+        return [rows[0]._replace(body={**rows[0].body, "system": name}), *rows[1:]]
 
     # The orders
 
@@ -123,9 +155,11 @@ class Worker:
 
     def _page(self, task: str, order: Order, said: str = "") -> Page:
         rows = self.log.rows(task)
-        found = page(task, rows, self._sees(rows, order), rows[0].body["owner"] == order.owner, limits_of(rows, self.limits), self._waits(task, rows))
+        owns = rows[0].body["owner"] == order.owner
+        found = page(task, self._named_for(rows, order), self._sees(rows, order), owns, limits_of(rows, self.limits), self._waits(task, rows))
+        said = said or ("" if not owns else self._lost(rows, order.groups) if self._may(rows, order.groups) else self._gone(rows, order.groups))
         if not said and found.task["state"] == "works":
-            at, quiet, system = self.model.silent_since, silence(rows), rows[0].body["system"]
+            at, quiet, system = self.model.silent_since, silence(rows), bare(rows[0].body["system"])
             said = self._not_ready or (texts.MODEL_SILENT.format(at=when(at)) if at else texts.CONNECTOR_SILENT.format(
                 system=system, at=when(quiet[0]), minutes=f"{self.limits.run_minutes:g}", why=texts.why_not(system, quiet[2])) if quiet else "")
         if said:
@@ -134,11 +168,14 @@ class Worker:
 
     def _list(self, order: Order) -> list[dict[str, Any]]:
         """The user's own tasks, or all of a system on which this user may order; the newest first."""
-        may = self._systems(order.groups)
+        place = self._systems(order.groups).get(order.system)
+
+        def there(task: str) -> bool:
+            return place in self._where(rows := self.log.rows(task, "task")) and self._may(rows, order.groups)
         tasks = sorted(((header.at, task) for task, header in self.log.all("task") if (
-            header.body["owner"] == order.owner if order.action == "mine" else order.system == header.body["system"] in may)), reverse=True)
+            header.body["owner"] == order.owner if order.action == "mine" else there(task))), reverse=True)
         small = [(task, self.log.rows(task, *SMALL)) for _, task in tasks[:texts.LISTED]]
-        return [line(task, rows, self._sees(rows, order), self._waits(task, rows)) for task, rows in small]
+        return [line(task, self._named_for(rows, order), self._sees(rows, order), self._waits(task, rows)) for task, rows in small]
 
     def _own(self, owner: str) -> list[str]:
         return [task for task, header in self.log.all("task") if header.body["owner"] == owner]
@@ -151,10 +188,11 @@ class Worker:
             goal, tests = _apart(order.text, check_goal)
         except NotUsable as fault:
             return _said(texts.NOT_TAKEN.format(fault=fault))
-        header = {"owner": order.owner, "system": order.system, "goal": goal, "tests": [asdict(test) for test in tests]}
+        header = {"owner": order.owner, "system": self._kept(may[order.system]), "goal": goal, "tests": [asdict(test) for test in tests]}
         for task in self._own(order.owner):
             rows = self.log.rows(task, *SMALL)
-            if rows[0].body == json.loads(json.dumps(header)) and (state_of(rows) not in ENDED or not seen(rows)):
+            same = self._where(rows) == (may[order.system],) and rows[0].body | {"system": header["system"]} == json.loads(json.dumps(header))
+            if same and (state_of(rows) not in ENDED or not seen(rows)):
                 self.log.add(task, order.row())
                 return self._page(task, order, texts.GIVEN_BEFORE.format(at=when(rows[0].at)) if state_of(rows) in ENDED else "")
         used = {task for task, _ in self.log.all("task")}
@@ -164,10 +202,10 @@ class Worker:
 
     def _agree(self, order: Order) -> Page:
         rows = self.log.rows(task := self._named(order.code))
-        owns, may = (rows[0].body["owner"] == order.owner, rows[0].body["system"] in self._systems(order.groups)) if rows else (False, False)
+        owns, may = (rows[0].body["owner"] == order.owner, self._may(rows, order.groups)) if rows else (False, False)
         if owns and may:
             return self._page(task, order, texts.NOT_AN_ANSWER if order.code == task else self._agreed(task, rows, order))
-        return _said(texts.NO_MORE.format(system=rows[0].body["system"]) if owns else texts.NOT_YOURS if may else texts.NO_PROPOSAL.format(code=order.code))
+        return _said(self._gone(rows, order.groups, texts.NO_MORE) if owns else texts.NOT_YOURS if may else texts.NO_PROPOSAL.format(code=order.code))
 
     def _named(self, code: str) -> str:
         """The task with this code, or the one that made the proposal with it: both stand on a page, and a stop must not miss."""
@@ -248,7 +286,7 @@ class Worker:
         system."""
         rows = self.log.rows(task := self._named(order.code))
         owns = bool(rows) and rows[0].body["owner"] == order.owner
-        if not owns and not (rows and order.action in ("result", "stop") and rows[0].body["system"] in self._systems(order.groups)):
+        if not owns and not (rows and order.action in ("result", "stop") and self._may(rows, order.groups)):
             return _said(texts.NO_TASK.format(code=order.code, days=self.limits.keep_days))
         state = state_of(rows)
         if order.action == "answer":
@@ -260,7 +298,7 @@ class Worker:
             self._left.set()
             return _said(texts.DELETED.format(code=task))
         if order.action == "stop" and state not in ENDED:
-            text = texts.STOPPED if owns else texts.STOPPED_BY_OTHER.format(system=rows[0].body["system"])
+            text = texts.STOPPED if owns else texts.STOPPED_BY_OTHER.format(system=bare(rows[0].body["system"]))
             self.log.add(task, *([order.row()] if owns else []), *given_up(rows), *broken_off(rows), ("stopped", {"reason": "user", "text": text}))
             working = self._at_work.get(task)
             if not (working and working.cancel()):  # else its end wakes who deletes, because until then its run counts as waited for
@@ -338,7 +376,8 @@ class Worker:
     async def _turn(self, task: str) -> None:
         await self.sources.complete()
         rows = self.log.rows(task)
-        system, limits = rows[0].body["system"], limits_of(rows, self.limits)
+        there, limits = self._where(rows), limits_of(rows, self.limits)
+        system = there[0] if len(there) == 1 else ""
         may = partial(self._may_go_on, task, system)
 
         async def ask(messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
@@ -352,23 +391,28 @@ class Worker:
             self.log.add(task, reply.used)
             return reply
 
+        may()
         place = self._place_of(system)
         reads = Reads(self.sources, self.log, task, system, limits)
-        spoken = await asked(self.log, task, system, place.spoken, lambda _: True, limits, self._sleep, may)
+        spoken = await asked(self.log, task, place.system, place.spoken, lambda _: True, limits, self._sleep, may)
         if not spoken.languages:
-            raise Stop("connector", texts.LACKS.format(system=system, said="Its connector names none."))
+            raise Stop("connector", texts.LACKS.format(system=place.system, said="Its connector names none."))
         goal = Goal(self.log, task, place, spoken, partial(second_tests, ask_second), reads.explained, limits, self._sleep, may)
         if not of(rows, "start"):
             self.log.add(task, *goal.begin(reads.about(), await reads.first_look(rows[0].body["goal"])))
         await go(self.log, task, ask, {**reads.tools(), **goal.tools()}, limits, goal.gate, goal.state)
 
     def _may_go_on(self, task: str, system: str) -> None:
-        """`Stop` when the user's last order is too old to act for them, or their groups may no longer order on this system."""
-        last = self.log.rows(task, "order")[-1]
+        """`Stop` when the user's last order is too old to act for them, or their groups may no longer order on this system, by its name in the
+        systems file, or have another account now where the task has read."""
+        rows = self.log.rows(task, "task", "order", "read")
+        last = next(row for row in reversed(rows) if row.kind == "order")
         if self.log.clock() - last.at > self.limits.rights_hours * 3600:
             raise Stop("rights", texts.RIGHTS_OLD.format(hours=f"{self.limits.rights_hours:g}"))
-        if system not in self._systems(last.body["groups"]):
-            raise Stop("rights", texts.RIGHTS_GONE.format(system=system))
+        if system not in self._systems(last.body["groups"]).values():
+            raise Stop("rights", self._gone(rows, last.body["groups"], texts.RIGHTS_GONE))
+        if lost := self._lost(rows, last.body["groups"]):
+            raise Stop("rights", lost)
 
     async def end(self, others: Sequence[asyncio.Task[None]]) -> None:
         """The process ends: every task stops where it is, and its rows say how it goes on."""
@@ -394,28 +438,29 @@ class Worker:
         config, left, wait = self.sources.settings.several_systems(), 0, DAY_S
         for system in config.programs if config else ():
             place, known, again = self._place_of(system), self._ended(system), 0.0
-            tried = [row.at + DAY_S - self.log.clock() for row in self.log.rows(system, "kept")]  # the list itself, when it was refused
+            name = self._kept(system)
+            tried = [row.at + DAY_S - self.log.clock() for row in self.log.rows(name, "kept")]  # the list itself, when it was refused
             if tried and tried[-1] > 0:
                 left, wait = left + 1, min(wait, tried[-1])
                 continue
             try:
                 there, whole = await place.left()
                 if tried:
-                    self.log.drop([system])
+                    self.log.drop([name])
                 for run in dict.fromkeys([*known, *there]):
-                    if run not in self._awaited() and (again := await self._cleared(place, run, known.get(run))):
+                    if run not in self._awaited() and (again := await self._cleared(system, place, run, known.get(run))):
                         left, wait = left + 1, min(wait, again)
                 again = 0.0 if whole else AGAIN_S
             except NotReady as fault:
                 again = AGAIN_S
                 if fault.why in REFUSED:
-                    self.log.add(system, ("kept", {"id": system, "why": fault.why, "what": fault.what, "left": []}))
+                    self.log.add(name, ("kept", {"id": name, "why": fault.why, "what": fault.what, "left": []}))
                     again = DAY_S
             if again:
                 left, wait = left + 1, min(wait, again)
         return left, wait
 
-    async def _cleared(self, place: Place, run: str, known: _Ended | None) -> float:
+    async def _cleared(self, system: str, place: Place, run: str, known: _Ended | None) -> float:
         """Delete what a run left, and write down when it is gone. Else after how long it is tried again: what z/OS refused to delete, or still held
         after a day, only once a day, because refusals add up."""
         now = self.log.clock()
@@ -427,7 +472,7 @@ class Worker:
         has_task = bool(self.log.rows(one.task, "task"))  # else it was dropped, perhaps just now, and the rows of the run stand under its own id
         if kept:
             if known is None:
-                self.log.add(run, ("left", {"system": place.system, "number": None}))
+                self.log.add(run, ("left", {"system": self._kept(system), "number": None}))
             if now < one.at + DAY_S and not kept.refused(one.over):
                 return AGAIN_S
             self.log.add(one.task if has_task else run, ("kept", {"id": run, "why": kept.why, "what": kept.what, "left": list(kept.names)}))
@@ -445,9 +490,9 @@ class Worker:
 
     def _ended(self, system: str) -> dict[str, _Ended]:
         """The runs on this system whose data may be there still although nobody waits for them."""
-        found = {run: _Ended("", row.body["number"], False, row.at) for run, row in self.log.all("left") if row.body["system"] == system}
-        for task, header in self.log.all("task"):
-            if header.body["system"] == system and task not in self._at_work:
+        found = {run: _Ended("", row.body["number"], False, row.at) for run, row in self.log.all("left") if self._where([row]) == (system,)}
+        for task, _ in self.log.all("task"):
+            if task not in self._at_work and self._where(self.log.rows(task, "task")) == (system,):
                 rows = self.log.rows(task, "job", "ran", "cleared")
                 at = {body["id"]: at for kind, body, at in rows if kind == "ran"}
                 found |= {run: _Ended(task, *one, at[run]) for run, one in left_of(rows).items() if run in at}

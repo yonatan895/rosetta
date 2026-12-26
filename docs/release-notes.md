@@ -4688,3 +4688,51 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 A deploy after a failed one starts hanging pods again (proposed 2026-12-26)
+
+- After a deploy that failed on a wrong image, Secret or setting, the next one could fail too, with the cause gone: Kubernetes tries such a
+  pod again only after up to 5 minutes. Now the deploy deletes [these pods](deploy.md#deploy-again), and new ones start at once.
+- You do nothing if your login may delete pods, as a namespace admin may.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A line end behind a z/OS password is found before any logon (proposed 2026-12-26)
+
+- With a line end in `ftp-user` or `ftp-password` the z/OS bridge started, reported a refused logon at the first question and stopped all
+  reads. Now validate and deploy refuse such a Secret (`E_ZOS_LINE_END`), and the bridge does not start with it. The message names the key
+  ([what to do](deploy.md#zos-logon-stop)).
+- Where z/OS reads work today you do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Dumps and output of a job's programs can be read (proposed 2026-12-26)
+
+- New key `ZOS_READ_SPOOL_DDS`, or `spool_dds` in the systems file, off by default. Read first [who can then read them](deploy.md#job-output).
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A model can write C programs too, off by default (proposed 2026-12-26)
+
+- With `c` in `languages` a user writes "new c program on SYST". `listing of program CODE` then shows the source and the instructions that IBM's compiler made of it.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+- The chat no longer checks a C block that begins with a `//` comment as JCL.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Several teams can use one z/OS system, each with its own z/OS account
+
+- A system may stand in several entries of `systems.yaml` ([set-up](deploy.md#systems-file-teams)). The user's groups choose the account; who has several is asked, and writes `SYST as pay`.
+- Changed: `airgap:validate` refuses two entries that reach one system and write under one path, or one inside the other. Before, equal paths gave a NOTE.
+- With one entry for each system you do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Load modules can be read as text (proposed 2026-12-26)
+
+- New key `ZOS_READ_PROGRAM_READER`, or `program_reader` in the systems file, off by default: the model can look into a compiled program and find the place that
+  failed. Read first [who can then read what](deploy.md#program-reader).
+- You do nothing.
+
+Nothing is removed from the extension surface.

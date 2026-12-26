@@ -624,6 +624,10 @@ def test_the_advisor_never_follows_a_link_or_blocks_on_a_fifo_under_work(world, 
     ledger = adv.Ledger(cfg, "w-1")
     ledger.read()
     assert adv.open_repo(cfg, ledger)[0] is None
+    # Nor is the clean worktree of another worker.
+    world.record("start", cwd=str(shutil.copytree(world.wt, world.wt.with_name("w-2"))))
+    ledger.read()
+    assert adv.open_repo(cfg, ledger)[0] is None
 
 
 CANARY_KEYS = ("filter.evil.clean", "filter.evil.smudge", "filter.evil.process", "core.fsmonitor", "core.pager",
@@ -1223,11 +1227,17 @@ def test_the_gate_record_validates_a_model_type_only_for_the_model_and_prompt_it
     if gate is not None:
         gate_file.write_text(gate if isinstance(gate, str) else json.dumps(gate))
     _ModelStub.answers = [_answer(_c1(head))]
-    assert world.once(**env, MFR_ADVISOR_GATE_FILE=str(gate_file)).returncode == 0
+    fake, hc_log = world.tmp / "fake-hc", world.tmp / "hc.log"
+    fake.write_text(FAKE_HC.replace("{log}", str(hc_log)))
+    fake.chmod(0o755)
+    env |= {"MFR_HC_BIN": str(fake), "MFR_ADVISOR_SEND": "controller", "MFR_ADVISOR_CONTROLLER": "ctl"}
+    assert _with_core_socket(world, lambda: world.once(**env, MFR_ADVISOR_GATE_FILE=str(gate_file))).returncode == 0
     assert json.loads((world.notes / "advisor.json").read_text())["gate"] == status
     [note] = world.notes_list()
     assert note["validated"] is (status == "met")
     assert note["text"].splitlines()[0].endswith("validated" if status == "met" else "UNVALIDATED")
+    # What no gate vouches for is not typed to the controller: it waits until a person lists it.
+    assert ("send " in hc_log.read_text()) is (status == "met")
 
 
 def test_the_model_stage_keeps_to_thirty_calls_an_hour(world, relay):

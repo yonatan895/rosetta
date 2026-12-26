@@ -20,7 +20,7 @@ from rosetta.agent.prompt_frames import (
     observation_end,
 )
 from rosetta.agent.user_message import conservative_tokens
-from rosetta.zos_names import on_system
+from rosetta.zos_names import bare, on_system
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +28,8 @@ class SourceRead:
     """What a tool is asked for once its check let the arguments pass; only a check makes one, and nothing
     takes it apart again. `key` is the request as one text, by which a repeated one is known, `sent` the
     arguments its source gets, in this order, and `shown` what a log, a ledger or a prompt may call it, ""
-    where that is nothing. `system` is the z/OS system it goes to, at a site with several."""
+    where that is nothing. `system` is the z/OS system it goes to, at a site with several, by its name in the
+    systems file (rosetta/zos_systems.py) once a connector gets it."""
 
     tool: str
     key: str
@@ -37,8 +38,9 @@ class SourceRead:
     system: str = field(default="", compare=False)
 
     def on(self, system: str) -> SourceRead:
-        """This request of a z/OS tool on a system, which its key and its name then carry."""
-        return replace(self, key=on_system(system, self.key), shown=on_system(system, self.shown), system=system)
+        """This request of a z/OS tool on a system, which its key and its name then carry, without an account."""
+        name = bare(system)
+        return replace(self, key=on_system(name, self.key), shown=on_system(name, self.shown), system=system)
 
 
 type Outcome = Literal[

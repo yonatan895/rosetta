@@ -255,6 +255,9 @@ def test_load_refuses_a_signed_manifest_the_release_reader_refuses(load_tree, pa
 def test_load_signed_missing_task_member_refuses_before_push(load_tree):
     listed = load_tree / "dist" / "SHA256SUMS"
     _make_artifacts(listed.parent)
+    (listed.parent / "task-LICENSE").write_text("Signed, and not the licence of the pinned tool.\n")
+    _edit_manifest_and_resign(listed.parent)
+    _refused_before_any_push(load_tree, "Task license checksum mismatch")
     listed.write_text("".join(line for line in listed.read_text().splitlines(True) if TASK_ASSET not in line))
     sign_sums(listed.parent)
     _refused_before_any_push(load_tree, f"Task member missing from SHA256SUMS: {TASK_ASSET}")
@@ -603,6 +606,12 @@ def test_the_ci_service_images_reach_the_ci_path_and_the_settings_name_their_dig
     assert done.returncode == 0 and copies == [], done.stderr
     assert "CI_QDRANT_IMAGE: leave it unset" in done.stdout
     assert f"CI_OPENOBSERVE_IMAGE={REGISTRY}/openobserve/openobserve@{digests['openobserve']}" in done.stdout
+    # The CI registry says that it took the image, and has nothing.
+    kept = _stored(load_tree, REF["qdrant"].replace(REGISTRY, "quay.internal/ci-tools"))
+    kept.unlink()
+    kept.symlink_to("/dev/null")
+    done, copies = run("quay.internal/ci-tools")
+    assert done.returncode != 0 and len(copies) == 1 and "CI_QDRANT_IMAGE" not in done.stdout
     # An image that is not the bundle's is neither copied nor named.
     _stored(load_tree, REF["qdrant"]).write_bytes(_manifest(_config_of("other"), b"layer"))
     done, copies = run("quay.internal/ci-tools")

@@ -1,6 +1,6 @@
 # ADR-0012: Read-only z/OS dataset reads (and opt-in JES reads) over FTP for the Docs chat (pilot)
 
-- **Status:** accepted 2026-12-09, last amended 2026-12-25. Reads are off until a site turns them on by the steps of D8.
+- **Status:** accepted 2026-12-09, last amended 2026-12-26. Reads are off until a site turns them on by the steps of D8.
   On 2026-12-19 the maintainer confirmed how the build reads D3 (d) and (e), D6 and G2.
   A part marked (proposed) is built and waits for the maintainer. This shorter wording changes no decision (proposed).
 - **Owners:** what the agent does with a read: [agent.md](../agent.md#source-observations). Settings and the site's
@@ -26,15 +26,16 @@ read-only z/OS user, for signed-in people who may read the same with their own u
 
 ### D1. A closed set of read-only operations, and who names the target
 
-What can be read, and where the name comes from (last changed 2026-12-24).
+What can be read, and where the name comes from (last changed 2026-12-26).
 
 | Operation | What it returns | |
 |---|---|---|
 | `dataset_read` | one data set or member | the default, and the only one until a site adds others |
-| `job_status`, `jes_spool_read` | the state of a job; one of its two system logs | opt-in, after the site's steps in D4 |
+| `job_status`, `jes_spool_read` | the state of a job; one of its two system logs, or a file that the site opens (D3) | opt-in, after the site's steps in D4 |
 | `member_list` | the members of one library | opt-in (proposed) |
 | `dataset_list` | the data set names that fit a pattern | opt-in |
 | `dataset_lines` | the lines of a long data set that hold a text, or those from a line on | opt-in |
+| `zos_program_text` | what one load module holds, as text ([ADR-0030](0030-program-reader.md)) | opt-in, by a key of its own (2026-12-26) |
 
 - `uss_read` is not approved and is refused even when it is named. Any other operation is a new decision record.
 - In an ordinary turn code takes the target from the user's own question and plans `dataset_read` only. The model never
@@ -45,7 +46,7 @@ What can be read, and where the name comes from (last changed 2026-12-24).
 
 ### D2. Exact names that the site permits
 
-Which names reach z/OS (last changed 2026-12-25).
+Which names reach z/OS (last changed 2026-12-26).
 
 1. **Lists.** The operator lists exact data sets and members (`ZOS_READ_DATASET_ALLOWLIST`) and exact libraries
    (`ZOS_READ_LIBRARY_ALLOWLIST`, 2026-12-09). A library entry admits any one member by its exact name. No entry is a
@@ -114,9 +115,9 @@ typing errors would stop everybody); a separate switch (one more key that can co
 #### Jobs and their logs
 
 - `job_status` takes one exact job id, or a job name with its owner. No pattern such as `PAY*`.
-- `jes_spool_read` reads `JESMSGLG` or `JESYSMSG` of one job. `JESJCL`, `SYSPRINT` and `SYSOUT` are excluded: they may
-  hold more than the premise of D3 covers, and they are long. A caller may give the file's name instead of the number
-  that JES gave it (proposed).
+- `jes_spool_read` reads `JESMSGLG` or `JESYSMSG` of one job, by its name or the number that JES gave it (proposed).
+- Another file only under a DD name that the site lists (2026-12-26, D3). Of several with one name none is read before
+  it is chosen from their list with the steps: the first can be the dump of a step that did not fail.
 - A job is checked against the site's prefixes of job names and owners, by what JES itself lists, before its log is
   read; or the security product decides, as above.
 - What a list left out is counted and said, and the result is then a part (2026-12-23). A completion that the bridge
@@ -124,7 +125,7 @@ typing errors would stop everybody); a separate switch (one more key that can co
 - z/OS answers a job filter that its security product refuses as if it were set, and keeps the old one. So no job is
   called absent unless the filters were confirmed (2026-12-25).
 
-*Refused:* leaving jobs out and relying on Splunk alone.
+*Refused:* leaving jobs out and relying on Splunk alone; `*` for every DD name (nobody would see what it opens).
 
 #### The members of a library, and a look at the entry (proposed)
 
@@ -204,22 +205,25 @@ showed the job with all of its files, and nothing more was sent. A missing and a
 
 ### D3. One read-only z/OS user, for people who may read the same themselves
 
-Who is behind a read (last changed 2026-12-25). The bridge logs on with one dedicated z/OS user, kept in a Secret.
+Who is behind a read (last changed 2026-12-26). The bridge logs on with one dedicated z/OS user, kept in a Secret.
 
 **E3, the named exception to ADR-0011, for this pilot only.** Everybody who can cause a read here may already read, with
 their own user ID, all that this z/OS user can. So nobody gets what they could not read directly, which is ADR-0011 D1's
 rule. The repository cannot check this. Before a wider group reads, or something is permitted that one of them may not
 read, a new decision is needed.
 
+**Dumps and output of production jobs** (2026-12-26) can hold customers' data. The maintainer accepted reading
+`CEEDUMP`, `SYSUDUMP` and `SYSOUT`, off by default; other DD names are the site's choice. E3 binds here too: what
+somebody in the groups may not read needs a connector of its own, with its own z/OS user and a small group (D4).
+
 - **(a) Review.** The site checks the premise again, and records it, whenever the groups, the people in them, the lists,
   the job prefixes or the z/OS user's permissions change. A person who leaves the team is also demoted or deleted in Open WebUI.
 - **(b) Groups.** Only members of `ZOS_TOOL_GROUPS` cause a read, and every admin role must be in that key (proposed,
-  ADR-0017 G11). With a systems file the groups stand in each entry instead, and E3 must hold for each z/OS user. It
-  replaces the rule that every role that may sign in must be approved for z/OS.
+  ADR-0017 G11). With a systems file the groups stand in each entry instead, and E3 must hold for each z/OS user.
 - **(c) No other way to the agent.** Reads are refused while the agent's network rule is off or admits other namespaces.
   No Route reaches the agent ([ADR-0018](0018-retire-operator-console.md)). While reads are on, the platform's
   monitoring does not reach the agent, because the port with the metrics also serves the chat (2026-11-28); inside the
-  namespace they stay available. A port of their own could let it back; there is none yet.
+  namespace they stay available.
 - Open WebUI admins are bound by the premise and by the site's rule not to share chats that hold a read.
 - **(d) Audit tag.** All people share one z/OS user and one address, so z/OS's own records cannot tell them apart. The
   docs Pipe therefore sends a keyed hash of the Open WebUI user ID. The agent logs it with the request, tool, name,
@@ -231,11 +235,11 @@ read, a new decision is needed.
   (ADR-0017 D4).
 
 *Refused:* the user's verified token in place of the tag (it would change [ADR-0010](0010-team-tools-on-open-webui.md));
-the request's ID alone; admitting the console or other namespaces during the pilot.
+the request's ID alone; admitting other namespaces during the pilot.
 
 ### D4. z/OS itself enforces read-only, and the bridge is one small workload with one address
 
-Where the control lies, and how the bridge is reached (last changed 2026-12-25).
+Where the control lies, and how the bridge is reached (last changed 2026-12-26).
 
 - **z/OS decides.** The site gives the user read access to the listed data sets and nothing wider, or, where the security
   product decides alone, to what the groups may read; and no right to submit a job or to write over FTP. It records that before the pilot. The bridge's fixed set of commands and its lists
@@ -283,8 +287,8 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
 2. **Only the security product's profile of that user decides what is read,** never a list of this product, so that the
    two cannot conflict. A hint of the site changes what the model is told and refuses nothing. The product still decides
    which groups may use a connector.
-3. An entry may name several systems when they share a catalog and a security database. A system stands in one entry
-   only.
+3. An entry may name several systems when they share a catalog and a security database, and several entries may name one
+   system (item 8).
 4. The connector's tools only read. Jobs on a test system take a second way that the tools cannot reach, and their user
    needs more rights than reading (ADR-0027).
 5. Every name carries its system, from the check of a request to the audit line (`SYSA:SYS1.PARMLIB(IEASYS00)`). "Not
@@ -292,14 +296,25 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
 6. A call names its system, and a connector refuses a call for another one before any logon.
 7. A refused logon stops its own connector only. Deploy asks the running connectors first, and refuses to start a pod
    with a password that was refused and not changed since ([the check](../deploy.md#zos-logon-stop)).
+8. **Several accounts on one system** (2026-12-26). Teams that share a system each have a z/OS user there, with its own rights
+   and work path. The user's groups choose the entry. Who may use one gets that one and does not learn that there are others.
+   Who may use several, as a member of two teams or an admin, is asked: neither code nor the model guesses.
+9. An account has the name of its entry, `SYST as pay`, and only who has several sees it. `SYSTEM:NAME` does not carry it: a
+   data set is the same one for every account.
+10. What one account has read is not used again for another. A task goes on with the account with which it began, or not at all.
+    A chat lists its reads without the account, so they count only while one entry has the system, whichever account made them
+    (proposed 2026-12-26).
+11. The work paths of two entries for one system lie apart, neither in the other, because a z/OS user may change and delete all
+    that stands under its path. Validation refuses the file where a name or an address shows that both reach one system.
 
 The product cannot prove that an entry's host is the system that it names; the operator does, with the site check. All
 connectors share one label, so one `EgressIP` on it is one address for all their users.
 
 *Refused:* one bridge with several passwords (a fault or a leak would open all systems); a system that the model names
 freely (a wrong guess reads the wrong one and looks right); a name without its system where only one is meant (the
-chat's next question may mean another); a list of names in the entry (item 2); keeping the count of refused logons on a
-volume (one more thing to lose, and a corrected password would need a second step).
+chat's next question may mean another); an account that the model chooses (nobody would see with whose rights it acts); a
+title for an account (the site has named its entry); a list of names in the entry (item 2); keeping the count of refused
+logons on a volume (one more thing to lose, and a corrected password would need a second step).
 
 ### D5. The transport is pinned, and nothing falls back
 
@@ -341,10 +356,11 @@ product decides alone); a second copy of the policy (two would drift apart).
 
 ### D6. What was read goes to the model and the user's chat, and nowhere else (Option 7A)
 
-What happens to a text of z/OS (last changed 2026-12-23).
+What happens to a text of z/OS (last changed 2026-12-26).
 
 - **Bounds.** Text only, with a limit of 256 KiB by default; an answer says when it was reached. Of a long job log the
-  start and the end are kept.
+  start and the end are kept. A load module is transferred as bytes, and only the text made of it leaves the bridge
+  (2026-12-26, [ADR-0030](0030-program-reader.md)).
 - **Screened** before it reaches the prompt: control characters, and text shaped like a password or a private key, also
   where a log was cut.
 - **Framed** as data that nobody vouches for, with a mark of its own. It never supports a citation of a manual. Every
@@ -446,7 +462,7 @@ What holds, what it rests on, and who can change that.
 | G4. What was read stays out of logs, telemetry, Qdrant, the feedback store and the export for the coding agents' machine | D6, as far as product code writes them. With `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store holds answers that may quote a read | a release; a person may commit a draft that quotes an answer |
 | G5. The bridge has one source address and uses passive mode | the `EgressIP`, the network rule, the firewall. With node addresses (proposed): the permitted nodes | cluster admins, namespace admins, the site's network and security teams |
 | With several systems: an answer never reads on another system than the one it names | D4, items 5 and 6 | the operator, with an entry whose host is not the system it names |
-| With several systems: one that a user's groups do not permit is shown neither by name nor by content | the [choice of the systems](../agent.md#several-zos-systems) from the user's groups | the operator, with a hint, which all groups of its entry see |
+| With several systems: a system or an account that a user's groups do not permit is neither used nor shown, and one of several accounts is used only once the user has named it | the [choice of the systems](../agent.md#several-zos-systems) from the user's groups | the operator, with a hint, which all groups of its entry see |
 
 ## What this record changes in others
 

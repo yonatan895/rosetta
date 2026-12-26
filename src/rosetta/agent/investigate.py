@@ -91,7 +91,7 @@ from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TOOL
 from rosetta.agent.splunk_tool import SplunkOffer
 from rosetta.agent.tool_guidance import Guidance
-from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
+from rosetta.agent.tools import DATASET_TOOLS, Observation, tools_for
 from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import Settings
 from rosetta.logs import error_type
@@ -192,6 +192,8 @@ async def run_investigation(
     a report the ledger is answered from as a tool-research turn's is."""
     if any(screen_query(text, settings=deps.settings) == "trap" for text in searched):
         return ToolLedger(() if step0 is None else (step0,), "trap_query", 0), None
+    if systems is not None:
+        start.state.leave_out(systems.several_accounts)  # as earlier reads: the log does not say the account
     one = _Round(start, emit, searched, hits, catalogue, read, search, deps, deadline_left, on_step,
                  splunk_offers, gitlab_schemas, in_flight, said, systems)
     report: Report | None = None
@@ -228,7 +230,7 @@ class _Round:
         self._read_source, self._search_manuals = read, search
         self.deadline_left, self.in_flight = deadline_left, in_flight
         self.splunk_offers, self.gitlab_schemas = splunk_offers, gitlab_schemas
-        self.systems = systems
+        self.systems, self.tools = systems, tools_for(self.settings, systems)
         self.steps = StepNotes(on_step)
         # The site's switch bounds the round; a source's own limit bounds its part of it. The z/OS
         # one is this stage's: TOOL_RESEARCH_MAX_ZOS_CALLS is the size of an ordinary question.
@@ -441,7 +443,7 @@ class _Round:
                 [*self.searched, *(one.plain for one in made)], naming, dataset_named, system)
             if unplaced:
                 return "invalid_arguments"
-        checked = validated_read(action, self.catalogue, self.splunk_offers, self.gitlab_schemas)
+        checked = validated_read(action, self.catalogue, self.splunk_offers, self.gitlab_schemas, self.tools)
         if isinstance(checked, str):
             meant = as_search(action, self.splunk_offers)
             if meant.tool == SPLUNK_TOOL and checked == "invalid_arguments":
@@ -629,7 +631,7 @@ class _Round:
         if tool == SPLUNK_EXPLORE and (explore := explore_offered(self.splunk_offers)) is not None:
             return explore.short_line() if short else explore.line()
         if tool != SPLUNK_TOOL:
-            return TOOLS[tool].line
+            return self.tools[tool].line
         # The usual form of the templates, or the shortest that still names every one of them.
         forms = self.site_lines.forms(self.searched, self._observations())
         at = max(at for at, form in enumerate(forms) if len(form.offers) == len(forms[0].offers)) if short else 0

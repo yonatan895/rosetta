@@ -9,30 +9,38 @@ place of a chain of conditions."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows, gitlab_request
 from rosetta.agent.live_state import (
+    JOB_LOG_DDS,
     ZosDatasetList,
     ZosJobLog,
     ZosJobStatus,
     ZosLines,
     ZosListing,
     ZosObservation,
+    ZosProgram,
     dataset_request,
     job_request,
     library_request,
     lines_request,
+    output_request,
     pattern_request,
+    program_request,
     spool_request,
 )
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreObservation, explore_request
 from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_request
+from rosetta.config import Settings
+from rosetta.tool_names import PROGRAM_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
+from rosetta.zos_names import spool_dds
+from rosetta.zos_systems import TurnSystems
 
 # A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
 type Observation = ZosObservation | SplunkObservation | GitLabObservation
@@ -139,6 +147,23 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'jes_spool_read takes "job_id" (JOB and 5 to 7 digits, or J and 7 digits) and "ddname", '
         "which is JESMSGLG or JESYSMSG."
     )),
+    # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's key for the program reader is on (ADR-0030).
+    PROGRAM_TOOL: ToolRecord(program_request, ZosProgram, names="library", unsent=_BEFORE_LOGON | {"programs_not_read"}, line=(
+        "- zos_program_text: reads one compiled program, a load module of a z/OS load library, and says in text what it holds. "
+        "Nothing of it runs, and the text is not its source. Arguments: "
+        '{"library": "<exact upper-case load library, for example HLQ.NAME.LOAD>", "member": "<program name>"}, optionally '
+        '"show": "<overview, place or part>", "section": "<a section of the program>", "offset": "<hexadecimal digits>" and '
+        '"bytes_at_psw": "<hexadecimal digits>". overview, also when show is omitted: its sections with compiler and date, the '
+        "files, the programs it calls and the texts in it. place, with an offset: the instructions around it, which one failed "
+        "and where its fields were set. part: the lines from an offset on. An offset counts from the start of the section named, "
+        "as in a message that gives a compile unit offset, and without a section from the start of the program. With bytes_at_psw, "
+        "the bytes that a dump shows at the PSW, place says whether this is the program that ran. Use it for a program that failed "
+        "when a message or a dump gives an offset, or when its source is not at hand; its library stands in the job's STEPLIB or JOBLIB."
+    ), usage=(
+        'zos_program_text takes "library", one exact load library without a member, and "member"; optionally "show", which is '
+        'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
+        'hexadecimal digits, for place. place needs an offset.'
+    )),
     "splunk_search": ToolRecord(template_request, SplunkObservation, unsent=_UNCHECKED, usage=(
         'splunk_search takes "template" and "parameters". Give exactly the parameters the '
         "template lists above, each inside what the template accepts: names exact and in upper "
@@ -224,3 +249,36 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
 })
 # The tools that take the name of a data set, a library or a pattern of names.
 DATASET_TOOLS: Final = tuple(name for name, tool in TOOLS.items() if tool.names)
+
+
+def tools_for(settings: Settings, systems: TurnSystems | None) -> Mapping[str, ToolRecord]:
+    """The tools of one turn: `TOOLS`, and where the site lists DD names of job output, of any of the turn's
+    systems at a site with several, a jes_spool_read that takes and names them. Where programs may be read on some of
+    these systems only, zos_program_text names those (both PROPOSED BYTES, PENDING THE MAINTAINER)."""
+    tools = TOOLS
+    if systems is not None:
+        dds = systems.spool_dds
+        if systems.programs and set(systems.programs) != set(systems.systems):
+            reader = TOOLS[PROGRAM_TOOL]
+            tools = MappingProxyType({**TOOLS, PROGRAM_TOOL: replace(
+                reader, line=f"{reader.line} Programs can be read on {' and '.join(systems.programs)} only.")})
+    else:
+        dds = spool_dds(settings.zowe_mcp_spool_dds) if settings.zowe_mcp_enabled else ()
+    if not dds:
+        return tools
+    logs = TOOLS["jes_spool_read"]
+    return MappingProxyType({**tools, "jes_spool_read": replace(logs, check=partial(output_request, dds), unsent=logs.unsent | {
+        NOT_IN_CODE_PAGE}, line=(
+        "- jes_spool_read: reads one spool file of one z/OS batch job by its exact job id: JESMSGLG (the job log: start, "
+        "end, completion and abend messages), JESYSMSG (the system messages: allocations and step completion codes) or "
+        f"output of its programs under the DD name {' or '.join(dds)}. "
+        'Arguments: {"job_id": "<exact upper-case job id>"} alone lists the files with their step and size; with "ddname": '
+        '"<one of these names>" one file is read: a long one comes as its first and last lines, with the line numbers of the '
+        'headings of a dump. Optionally "spool_id": <number> from the list, when several files have that name, and '
+        '"from_line": <number> or "find": ["<plain text>"], 1 to 3 texts of 2 to 64 characters, for other lines of the file. '
+        "Use it for a job id named in the query, an excerpt or an observation. No other spool file, wildcards or job names."
+    ), usage=(
+        'jes_spool_read takes "job_id" (JOB and 5 to 7 digits, or J and 7 digits), alone or with "ddname", which is '
+        f"{', '.join((*JOB_LOG_DDS, *dds[:-1]))} or {dds[-1]}. Beside \"ddname\" it also takes \"spool_id\", a whole number "
+        'without quotes, "find", a list of 1 to 3 plain texts of 2 to 64 characters each, and "from_line", a whole number from 1.'
+    ))})

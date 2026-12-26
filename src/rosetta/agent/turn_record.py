@@ -38,9 +38,9 @@ from typing import Any, Final
 from opentelemetry import trace
 
 from rosetta import call_parts
-from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES
 from rosetta.logs import error_type, json_log
 from rosetta.ports import RERANK_FAILED, WORD_SEARCH_ONLY
+from rosetta.tool_names import ALL_SOURCES
 from rosetta.tracing import bind_module_tracer, start_span
 
 LOGGER_NAME: Final = "rosetta.turn_calls"
@@ -57,7 +57,7 @@ MODEL_KINDS: Final = frozenset({
 # The tool and retrieval calls: the first retrieval, a model-written or research search of the
 # manuals, the source tools of ADR-0017's table, and the optional retrieval stages.
 TOOL_NAMES: Final = frozenset({
-    *TOOL_RESEARCH_TOOL_SOURCES, "retrieval", "identifier_lookups", "neighbour_expansion",
+    *ALL_SOURCES, "retrieval", "identifier_lookups", "neighbour_expansion",
     "near_passages", "document_front", "read_whole", "not_filed", "script_places",
 })
 OUTCOMES: Final = frozenset({
@@ -824,7 +824,7 @@ def by_source(lines: Iterable[Mapping[str, Any]]) -> list[tuple[str, int, int, i
     parts: dict[str, dict[str, int]] = {}
     for line in lines:
         for call in line.get("calls") or ():
-            source = TOOL_RESEARCH_TOOL_SOURCES.get(str(call.get("tool"))) if isinstance(call, Mapping) else None
+            source = ALL_SOURCES.get(str(call.get("tool"))) if isinstance(call, Mapping) else None
             if source is None or source == "manuals":
                 continue
             legs = call.get("legs")

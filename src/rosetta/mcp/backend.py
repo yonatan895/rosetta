@@ -187,7 +187,9 @@ class SpoolFileInfo:
 
     spool_id: int
     ddname: str
-    byte_count: int | None = None
+    byte_count: int | None = None  # as z/OS lists it: over FTP it may count records
+    step: str = ""  # that wrote it, and which step of its procedure; "" for none
+    procstep: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,9 +205,10 @@ class JobDetail:
 
 @dataclass(frozen=True, slots=True)
 class SpoolReadResult:
-    """Outcome of a streamed spool read."""
+    """Outcome of a streamed spool read. `ended` is None when the answer did not prove where it ends."""
 
     complete: bool
+    ended: StreamEnd | None = None
 
 
 # How a streamed data set ended: sent to its end, stopped by the receiver, or past its deadline.
@@ -281,9 +284,11 @@ class ZosBackend(Protocol):
         deadline: float,
         timeout_s: float = 15.0,
         clock: Callable[[], float] = time.monotonic,
+        binary: bool = False,
     ) -> StreamEnd:
         """Send a data set's text from its start into ``on_chunk`` until it ends, ``on_chunk`` returns
-        False or ``deadline`` passes. After the last two the session is over."""
+        False or ``deadline`` passes. After the last two the session is over. ``binary``: its bytes as they
+        are, for the program reader alone (ADR-0030)."""
         ...
 
     def close(self) -> None:

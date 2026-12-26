@@ -120,6 +120,10 @@ def asked(message, *before, systems=("SYST",)):
     ("programs on SYSX", ["SYST"], None),  # what a library there holds, perhaps
     (f"remove program {CODE}", ["SYST"], {"action": "program-delete", "id": CODE}),
     ("result of that program", ["SYST"], {"action": "program-result"}),
+    (f"show me the listing of program {CODE} on SYST, page 2", ["SYST", "SYSU"], {"action": "program-listing", "id": CODE, "page": 2}),
+    ("listing of my program page 3 on SYSU", ["SYST", "SYSU"], {"action": "program-listing", "page": 3}),
+    (f"listing of program {CODE} page 3", ["SYST", "SYSU"], f"for example: `listing of program {CODE} page 3 on SYST`."),
+    (f"listing of program {CODE} on SYST page 2 on SYSU", ["SYST", "SYSU"], None),  # which of the two is not guessed
     (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"stop program {CODE} on SYST now, it loops!", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"stop program {CODE}, please, it loops", ["SYST"], {"action": "program-stop", "id": CODE}),
@@ -273,6 +277,7 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
         "A: return code 0, 1 line in OUT, as agreed (job)", "B, held back: return code 0, 1 line in OUT, as agreed (job)"]
     assert docs_pipe._status_text(chat.final) == "Answered by the job service of z/OS, without the manuals" and chat.prompts == []
     assert "yours  passes its tests    rexx  Add the numbers in IN." in chat.says("status of my programs")
+    assert chat.says("listing of my program") == f"No listing of program {CODE} is kept."
     # The gateway is asked with the key of the programs, and never told of the test that is held back.
     assert {(path, key, body["model"], body["stream"]) for path, key, body in gateway.calls} == {
         ("/v1/chat/completions", f"Bearer {KEY}", "writer", True)}
@@ -286,6 +291,22 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
 
 FORM = MINE.partition("tests:\n")[2]
 EXAMPLE = f"{REQUEST} For example, 40 and 2 give 42."
+
+
+@pytest.mark.parametrize("chat", [{"languages": ["rexx", "c"], "described": {name: DESCRIBED[name] for name in ("rexx", "c")}}], indirect=True)
+def test_what_the_compiler_listed_of_a_program_is_read_in_pages(chat, gateway):
+    gateway.programs = ["SUM\n" + "\n".join(f"/* {n} */" for n in range(3, 252))]
+    offered = program_orders._OFFERED.search(chat.says(f"new C program on SYSA\n{REQUEST}\ntests:\n{FORM}"))
+    chat.says(offered[1])
+    code = offered[1].split()[1]
+    assert f"`listing of program {code} on SYSA`" in chat.until("passes the 2 agreed tests")
+    pages = [chat.says(f"listing of program {code}{page}").split("\n\n") for page in ("", " page 2", " page 3")]
+    assert [page[-2 if len(page) > 1 else 0] for page in pages] == [
+        f"The listing of version 1 of program {code} on SYSA, page 1 of 2. For the next page write: `listing of program {code} page 2 on SYSA`.",
+        f"The listing of version 1 of program {code} on SYSA, page 2 of 2.", f"The listing of program {code} on SYSA has only 2 pages."]
+    assert [page[-1].split("\n")[1:-1] for page in pages[:2]] == [
+        ["  1 | /* REXX */", "  2 | SUM", *(f"  {n} | /* {n} */" for n in range(3, 201))], [f"  {n} | /* {n} */" for n in range(201, 252)]]
+    assert pages[0][0].startswith("[z/OS observation] SYSA:programs: read from z/OS, acquired_at ")
 
 
 @pytest.mark.parametrize("text, says", [
@@ -436,6 +457,59 @@ def test_a_program_is_its_owners_until_the_yes_and_everybodys_after_it(chat, gat
     assert "B, held back: return code 0" in chat.until("passes the 2 agreed tests", f"result of program {code}")
 
 
+def test_a_member_of_two_teams_says_with_which_account_a_program_is_written_and_runs(tools, gateway, monkeypatch, tmp_path):  # noqa: F811
+    """Both connectors speak for SYSA. That of the second team is told apart by its address."""
+    site, both = Site(monkeypatch, tmp_path, system=Mainframe(), block=block(tmp_path), programs=True, second="SYSA"), ("builders", "others")
+    chat = Chat(tools, site, monkeypatch)
+    assert chat.says(MINE, groups=both) == job_orders.ACCOUNT.format(system="SYSA", systems="SYSA as a, SYSA as b") and site.sent == []
+    named = MINE.replace("on SYSA", "on SYSA as b", 1)
+    shown = chat.says(named, groups=both)
+    assert f"```text\n{named}\n```" in shown and f"To agree, write: `agree {CODE} on SYSA as b`\n" in shown
+    assert chat.buttons == [f"agree {CODE} on SYSA"], "a button takes no account, and the chat has it"
+    assert chat.says("yes", groups=both) == program_orders.SAY_THE_CODE.format(line=f"agree {CODE} on SYSA as b")
+    del chat.said["a"][-2:]
+    assert f"`stop program {CODE} on SYSA as b`" in chat.says(chat.buttons[0] if chat.buttons else f"agree {CODE} on SYSA", groups=both)
+    assert chat.buttons == GOES_ON and [host for host, _ in site.sent] == ["sysb"] * 2
+    listed = chat.says("my tasks on SYSA", groups=both)
+    assert all(f"| REXX program on {one} |" in listed and f"`result of program {CODE} on {one}`" in listed for one in ("SYSA as a", "SYSA as b"))
+    assert {*chat.buttons} == {f"result of program {CODE} on SYSA"}
+    assert "SYSA as " not in chat.says(f"result of program {CODE} on SYSA") and [host for host, _ in site.sent][-1] == "sysa"
+    site.system.close()
+
+
+def test_a_program_and_a_job_stay_with_the_connector_that_began_them_when_the_systems_file_changes(tools, gateway, monkeypatch, tmp_path):  # noqa: F811
+    """One entry has SYSA for both teams. In the middle of the work the second team gets an entry of its own; later the file is as before."""
+    monkeypatch.setattr(loop, "POLL_S", 0.02)
+    site = Site(monkeypatch, tmp_path, system=Mainframe(), block=block(tmp_path), programs=True, second="SYSA")
+    site.others, _ = connector(site.system, tmp_path, block(tmp_path, "others.sqlite3", prefix="OTHER.WORK") | {"prefix": "OTHER.JOBS"})
+    chat, entries, held, waiting = Chat(tools, site, monkeypatch), site.config["connectors"], threading.Event(), threading.Event()
+    gateway.before = lambda: (waiting.set(), held.wait(20))
+    theirs = partial(chat.says, user="b", groups=("others",))
+
+    def now(**teams):
+        site.config["connectors"] = [one | {"jobs": one["jobs"] | {"groups": teams[one["id"]]}} for one in entries if one["id"] in teams]
+        monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(site.config))
+        monkeypatch.setattr(app_mod, "zowe_mcp", site.client(httpx2.Client(transport=httpx2.MockTransport(site.answer))))
+        site.sent.clear()
+    now(a=["builders", "others"])
+    with monkeypatch.context() as patch:
+        patch.setattr(site.system, "execute", lambda *_: None)  # the job does not end
+        theirs("disassemble M of A.LOAD on SYSA")
+        job, = chat.buttons
+    theirs(MINE)
+    theirs(f"agree {CODE}")
+    assert waiting.wait(20) and job in theirs("my tasks") and f"result of program {CODE}" in theirs("my tasks")
+    now(a=["builders"], b=["others"])
+    held.set()
+    none = texts.NOT_FOUND.format(system="SYSA", code=CODE, days=30)
+    assert [theirs(f"{order} program {CODE}") for order in ("result of", "delete")] == [none] * 2 and "Nothing is kept on SYSA under this id." in theirs(job)
+    assert my_tasks.NONE in theirs("my tasks") and {host for host, _ in site.sent} == {"sysb"}
+    chat.until("passes the 2 agreed tests", f"result of program {CODE}")  # it went on where it began, for who may use that account
+    now(a=["builders", "others"])
+    assert "passes the 2 agreed tests" in theirs(f"result of program {CODE}") and job in theirs("my tasks")
+    site.system.close()
+
+
 def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_knows_whose_they_are(chat):
     """The connector of SYSB gives no answer: this site has the system of one only."""
     chat.site.system.execute = lambda *_: None  # the job does not end
@@ -475,7 +549,7 @@ def test_the_list_asks_all_systems_at_once_and_waits_20_seconds_for_a_silent_one
     assert goal_orders.ANSWER_S == 20
     monkeypatch.setattr(goal_orders, "ANSWER_S", 0.05)
     monkeypatch.setattr(goal_orders, "client", lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(late)))
-    owner = SimpleNamespace(remaining=lambda: None, request=SimpleNamespace(scope={}, state=SimpleNamespace(request_id="r")))
+    owner = SimpleNamespace(remaining=lambda: None, job_systems={}, request=SimpleNamespace(scope={}, state=SimpleNamespace(request_id="r")))
     text, orders = asyncio.run(app_mod._my_tasks(owner, (*calls, goal_orders.Order("mine", "0" * 64, ()))))
     assert text.split("\n\n") == [my_tasks.NO_GOALS, *(job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls)] and orders == []
     assert waits == [20.0] * 3

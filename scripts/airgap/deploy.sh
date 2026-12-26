@@ -155,10 +155,75 @@ wait_old_agent_pods() {
     unset _oa_end _oa_pods _oa_most
 }
 
+# After a failed start Kubernetes tries a pod again only after a while, up to 5 minutes, and most waits below end before that:
+# a deploy after a failed one would fail as well. When such a pod is deleted, its workload makes a new one at once. Deleted are
+# only pods that a workload of this Helm release made (none of Qdrant, of a Job or of another release) and whose container does
+# not run; the server refuses it for a pod that has changed since it was read. A z/OS connector only when it cannot have logged
+# on (no image yet, or it refused its settings: exit code 2), because a new pod forgets how many logons were refused.
+restart_backed_off_pods() {
+    _bp_pods=$($KC -n "$NAMESPACE" get deployments,statefulsets,replicasets,pods --request-timeout=30s -o json 2>/dev/null |
+        python3 -I -c '
+import json, sys
+items = json.load(sys.stdin)["items"]
+made_by = lambda item, uids: any(owner["uid"] in uids for owner in item["metadata"].get("ownerReferences", []))
+ours = {item["metadata"]["uid"] for item in items if item["kind"] in ("Deployment", "StatefulSet")
+        and item["metadata"].get("annotations", {}).get("meta.helm.sh/release-name") == "mainframe-rag"}
+ours |= {item["metadata"]["uid"] for item in items if item["kind"] == "ReplicaSet" and made_by(item, ours)}
+for pod in items:
+    meta, status = pod["metadata"], pod.get("status", {})
+    # An evicted pod stays as Failed; its successor is there already.
+    if pod["kind"] != "Pod" or not made_by(pod, ours) or "deletionTimestamp" in meta or status.get("phase") == "Failed":
+        continue
+    containers = status.get("initContainerStatuses", []) + status.get("containerStatuses", [])
+    # Until the next start the state can be the end of the last one, and not CrashLoopBackOff. An init container that is done
+    # is ready.
+    failed = [state.get("reason", name) for c in containers if not c["ready"] for name, state in c.get("state", {}).items()
+              if name == "terminated" or name == "waiting" and state.get("reason") not in ("ContainerCreating", "PodInitializing")]
+    codes = {c[when]["terminated"]["exitCode"] for c in containers for when in ("state", "lastState") if "terminated" in c.get(when, {})}
+    if failed and not (meta["labels"].get("app") == "rag-mcp-ftp" and codes - {2}):
+        print(meta["name"], meta["resourceVersion"], failed[0])
+' 2>/dev/null) || {
+        echo "==> Notice: the pods could not be listed, so none that waits after a failed start was started again"
+        return 0
+    }
+    while read -r _bp_pod _bp_version _bp_why; do
+        [ -n "$_bp_pod" ] || continue
+        printf '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"resourceVersion":"%s"}}\n' "$_bp_version" > dist/pod-delete-options.json
+        if $KC delete --raw "/api/v1/namespaces/$NAMESPACE/pods/$_bp_pod" -f dist/pod-delete-options.json --request-timeout=30s >/dev/null 2>&1; then
+            echo "==> Pod $_bp_pod waited after a failed start ($_bp_why): deleted, so that a new one starts now and not after up to 5 minutes"
+        else
+            echo "==> Notice: pod $_bp_pod waits after a failed start ($_bp_why) and was not deleted: it has changed meanwhile, or this login may not delete pods. Kubernetes starts it again after up to 5 minutes"
+        fi
+    done <<EOF
+$_bp_pods
+EOF
+    unset _bp_pods _bp_pod _bp_version _bp_why
+}
+
+# Kubernetes says "exceeded its progress deadline" of the deploy before this one until a pod of this one counts as progress.
+rollout_given_up() {
+    [ "$($KC -n "$NAMESPACE" get "$1" --request-timeout=30s \
+        -o 'jsonpath={.status.conditions[?(@.type=="Progressing")].reason}' 2>/dev/null)" = ProgressDeadlineExceeded ]
+}
+
+# rollout_ready WORKLOAD SECONDS. kubectl rollout status ends at once on that old verdict, so it is waited out.
+rollout_ready() {
+    _rr_end=$(($(date +%s) + $2))
+    _rr_left=$2
+    while [ "$_rr_left" -gt 0 ]; do
+        if rollout_given_up "$1"; then sleep 5
+        elif $KC -n "$NAMESPACE" rollout status "$1" --timeout="${_rr_left}s"; then return 0
+        elif ! rollout_given_up "$1"; then return 1
+        fi
+        _rr_left=$((_rr_end - $(date +%s)))
+    done
+    return 1
+}
+
 wait_rollout() {
     target=$1
     timeout_s=$(at_least_rollout_wait "$2")
-    until $KC -n "$NAMESPACE" rollout status "$target" --timeout="${timeout_s}s"; do
+    until rollout_ready "$target" "$timeout_s"; do
         [ "$target" != "deploy/rag-agent" ] || ! agent_rollout_goes_on || continue
         echo "::error::Rollout failed for $target" >&2
         echo "==> Diagnostic: Pod statuses in $NAMESPACE" >&2
@@ -178,6 +243,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     [ "$OTEL_BUNDLED" != "1" ] || echo "[dryrun] the OpenObserve dashboard would be loaded from the agent pod"
 else
     wait_rollout "statefulset/$QDRANT_RELEASE" 600
+    restart_backed_off_pods
     wait_rollout "deploy/rag-agent" 300
     wait_old_agent_pods
     # Asked again from the new pod when the preflight could not settle it (a first install, or
@@ -233,20 +299,20 @@ fi
 # passes (startup probe 300 s) and may restart on a first enable until the site config is right.
 if release_runs splunk_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     _wait=$(at_least_rollout_wait 330)
-    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout="${_wait}s"; then
+    if ! rollout_ready deploy/rag-splunk-gateway "$_wait"; then
         echo "==> Diagnostic: Splunk gateway start-up (the splunk_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-splunk-gateway --tail=20 2>/dev/null || true
-        die "Splunk gateway rag-splunk-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#splunk-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set SPLUNK_GATEWAY_ENABLED=false"
+        die "Splunk gateway rag-splunk-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#splunk-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set SPLUNK_GATEWAY_ENABLED=false and take its tools out of TOOL_RESEARCH_TOOLS"
     fi
     verify_running_images splunk_gateway
 fi
 # The GitLab gateway likewise: it serves only once its start-up token scope check passes.
 if release_runs gitlab_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     _wait=$(at_least_rollout_wait 330)
-    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-gitlab-gateway --timeout="${_wait}s"; then
+    if ! rollout_ready deploy/rag-gitlab-gateway "$_wait"; then
         echo "==> Diagnostic: GitLab gateway start-up (the gitlab_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-gitlab-gateway --tail=20 2>/dev/null || true
-        die "GitLab gateway rag-gitlab-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#gitlab-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set GITLAB_GATEWAY_ENABLED=false"
+        die "GitLab gateway rag-gitlab-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#gitlab-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set GITLAB_GATEWAY_ENABLED=false and take its tools out of TOOL_RESEARCH_TOOLS"
     fi
     verify_running_images gitlab_gateway
 fi
@@ -257,7 +323,7 @@ if release_runs zos_bridge. && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     _wait=$(at_least_rollout_wait 180)
     _not_ready=""
     while read -r _zc_name _zc_user _zc_token; do
-        $KC -n "$NAMESPACE" rollout status "deploy/$_zc_name" --timeout="${_wait}s" </dev/null && continue
+        rollout_ready "deploy/$_zc_name" "$_wait" </dev/null && continue
         _not_ready="$_not_ready $_zc_name"
         echo "==> Diagnostic: $_zc_name start-up (the 'mcp bridge:' line names the setting)" >&2
         $KC -n "$NAMESPACE" logs "deploy/$_zc_name" --tail=20 2>/dev/null </dev/null || true
@@ -271,10 +337,10 @@ EOF
 fi
 if release_runs zos_bridge && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     _wait=$(at_least_rollout_wait 180)
-    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout="${_wait}s"; then
+    if ! rollout_ready deploy/rag-mcp-ftp "$_wait"; then
         echo "==> Diagnostic: z/OS bridge start-up (the 'mcp bridge:' line names the setting)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-mcp-ftp --tail=20 2>/dev/null || true
-        die "z/OS bridge rag-mcp-ftp is not Ready within ${_wait}s; the rest of the release is deployed. Fix the bridge configuration (docs/deploy.md#zos-read-deploy) and re-run airgap:deploy, or set ZOS_READ_ENABLED=false"
+        die "z/OS bridge rag-mcp-ftp is not Ready within ${_wait}s; the rest of the release is deployed. Fix the bridge configuration (docs/deploy.md#zos-read-deploy) and re-run airgap:deploy, or set ZOS_READ_ENABLED=false and take its tools out of TOOL_RESEARCH_TOOLS"
     fi
     verify_running_images zos_bridge
 fi

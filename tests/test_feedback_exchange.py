@@ -251,6 +251,9 @@ def test_live_and_failed_turns_leave_the_store_only_when_asked_for(tmp_path, cap
     assert capsys.readouterr().err == ("feedback-exchange: left out 2 live or failed records and 1 ratings "
                                        "(--with-live-and-failed includes them)\n")
     assert [json.loads(line).get("request_id") for line in _lines(part)[1:-1]] == ["000000000001"] * 2
+    rated = tmp_path / "rated.jsonl"  # choosing by rating does not ask for them
+    assert exchange.main([*argv, str(rated), "--rated", "bad"], clock=lambda: NOW) == 0
+    assert _lines(rated)[1:-1] == _lines(part)[1:-1] and "left out 1 live" in capsys.readouterr().err
     assert exchange.main([*argv, str(whole), "--with-live-and-failed"], clock=lambda: NOW) == 0
     assert capsys.readouterr().err == ""
     restored = tmp_path / "d.sqlite3"
@@ -607,7 +610,8 @@ def test_export_to_a_redirected_stdout_file_must_be_private_and_outside_git(sour
     wide = _export_to_stdout_file(source, tmp_path / "wide.jsonl", 0o644)
     assert wide.returncode == 2 and b"output_not_private" in wide.stderr
     assert (tmp_path / "wide.jsonl").stat().st_size == 0
-    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / ".git").write_text("gitdir: elsewhere\n")  # a linked work tree has a file there
     ingit = _export_to_stdout_file(source, tmp_path / "repo" / "x.jsonl", 0o600)
     assert ingit.returncode == 2 and b"output_in_git_worktree" in ingit.stderr
     assert (tmp_path / "repo" / "x.jsonl").stat().st_size == 0

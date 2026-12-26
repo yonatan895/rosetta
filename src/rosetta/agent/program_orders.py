@@ -25,9 +25,10 @@ from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.prompt import Prompt, for_tests
 from rosetta.ports import ChatMessage
 from rosetta.zos_jobs.form import LANGUAGES
-from rosetta.zos_names import ZOS_SYSTEM
+from rosetta.zos_names import ZOS_ACCOUNT, ZOS_SYSTEM, bare
 
-Action = Literal["program-propose", "program-agree", "program-mine", "program-list", "program-result", "program-stop", "program-delete"]
+Action = Literal["program-propose", "program-agree", "program-mine", "program-list", "program-result", "program-listing", "program-stop",
+                 "program-delete"]
 type Systems = Mapping[str, Sequence[str]]  # on which a user may have programs written, and in which languages there
 
 # How often a model may write the tests of one proposal, and what each time may cost besides its thinking.
@@ -43,6 +44,7 @@ _FORMS: Final[Mapping[Action, str]] = {
     "program-mine": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?MY PROGRAMS{_ON}",
     "program-list": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?(?:THE )?PROGRAMS ON (?P<system>{ZOS_SYSTEM})",
     "program-result": rf"(?:RESULTS?|STATUS) (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}",
+    "program-listing": rf"LISTING (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}(?:,? PAGE (?P<page>[1-9][0-9]{{0,4}}))?{_ON.replace('system', 'after')}",
     # Words behind the code change nothing: who stops something is in a hurry.
     "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}(?(code)(?:\W.*)?)",
     # The code is written out, as the id of a job is.
@@ -54,12 +56,13 @@ _CODES: Final = re.compile(rf"(?<!\w)(?:[0-9A-F]{{8}}|[0-9A-F]{{{CODE_CHARS}}})(
 # How each is written out in an answer.
 _WORDS: Final[Mapping[Action, str]] = {
     "program-agree": "agree", "program-mine": "status of my programs", "program-list": "programs",
-    "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
+    "program-result": "result of program", "program-listing": "listing of program", "program-stop": "stop program",
+    "program-delete": "delete program"}
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
 # What a user quotes or copies. The sign within a Hebrew abbreviation begins no quotation, and an apostrophe is none.
 _QUOTED: Final = re.compile(r"(?<!`)(`+)(?!`)[^`]+\1(?!`)|(?<!\w)([\"\N{HEBREW PUNCTUATION GERSHAYIM}])(?:(?!\2).)+\2(?!\w)|“[^“”]*”")
-_OFFERED: Final = re.compile(rf"(?:write|says to what): `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
+_OFFERED: Final = re.compile(rf"(?:write|says to what): `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_ACCOUNT})`")
 
 # proposed 2026-12-24, as every text below
 WHICH: Final = "On which system? Nothing was done. Write it again and name one, for example: `{example}`. You may use: {systems}."
@@ -108,12 +111,13 @@ class Order:
     code: str = ""
     language: str = ""  # of a proposal, as is the text
     text: str = ""
+    page: int = 1  # of a listing
 
     def written(self, system: str) -> str:
         """The whole line, as its user has to write it."""
         if self.action == "program-propose":
             return proposal.order(self.language, system)
-        return " ".join(filter(None, (_WORDS[self.action], self.code, f"on {system}" if system else "")))
+        return " ".join(filter(None, (_WORDS[self.action], self.code, f"page {self.page}" if self.page > 1 else "", f"on {system}" if system else "")))
 
 
 @dataclass(frozen=True)
@@ -130,7 +134,7 @@ class Draft:
 
     def with_tests(self, answer: str) -> job_orders.Call:
         """The proposal with the tests of the model's answer. One of `NOT_USABLE` says what is wrong with them."""
-        agreement = Agreement.propose(self.system, self.language, self.request, proposal.read_tests(block_of(answer, "all tests")), Limits())
+        agreement = Agreement.propose(bare(self.system), self.language, self.request, proposal.read_tests(block_of(answer, "all tests")), Limits())
         return job_orders.Call(self.system, {
             "action": "program-propose", "owner": self.owner, "language": self.language, "text": "\n".join(proposal.write(agreement)[1:])}, DRAFTED)
 
@@ -163,64 +167,75 @@ def order(message: str, before: Sequence[ChatMessage], systems: Systems, owner: 
     """What the newest message orders for the user with the tag `owner`, who may have programs written on `systems`; what to answer
     where it lacks something; None when it is a question like any other."""
     found = read(message, before, systems)
-    return prepare(found, systems, owner) if isinstance(found, Order) else found
+    return prepare(found, systems, owner, before) if isinstance(found, Order) else found
 
 
 def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order | str | None:
     """The order of the newest message; what to write in its place where it almost is one; None for every other message."""
     lines = message.replace("\r\n", "\n").split("\n")
     first = next((at for at, line in enumerate(lines) if job_orders.said([line]) and not line.lstrip().startswith(("```", "~~~"))), 0)
-    if found := _NEW.fullmatch("".join(job_orders.said([lines[first]]))):
-        named, system, rest = (found["language"] or "").lower(), (found["system"] or "").upper(), found["rest"].strip(_AROUND)
-        alone = not rest or system in systems or system and found["rest"].startswith(":")  # more than that begins another sentence
+    if found := job_orders.taking(_NEW, systems).fullmatch("".join(job_orders.said([lines[first]]))):
+        named, rest = (found["language"] or "").lower(), found["rest"].strip(_AROUND)
+        system, which = job_orders.place((found["system"] or "").upper(), systems)
+        here = system in systems or bool(which)
+        alone = not rest or here or system and found["rest"].startswith(":")  # more than that begins another sentence
         # A question orders nothing. What stands behind a colon or below is its user's own text, whatever signs it holds.
         question = one_mark(found["rest"]).rstrip().endswith("?") and not found["rest"].startswith(":") and not job_orders.said(lines[first + 1:])
         # A word that is no language can belong to one too, as in "new batch program".
-        if alone and not question and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
+        if alone and not question and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or here and not rest):
             return Order("program-propose", system, language=named, text="\n".join([rest, *lines[first + 1:]]))
     blocks, tests = job_orders.code_blocks(message), proposal.holds_tests(message)
     if (blocks is None or blocks[0]) and not tests:
         return None
-    question = asks(message, lambda line: _read_line(job_orders.plain(line)))
+    question = asks(message, lambda line: _read_line(job_orders.plain(line), systems))
     said = [job_orders.plain(one_mark(line)) for line in job_orders.said(blocks[1] if blocks else message.split("\n"))]
-    orders = [one for line in said if (one := _read_line(line, question)) is not None]
+    orders = [one for line in said if (one := _read_line(line, systems, question)) is not None]
     only = len(said) == 1 and not tests
     # A question changes nothing, and of two orders none is left out unsaid.
-    if only and orders and _read_line(said[0]) and (orders[0].action in _LOOKS or not question and len(_CODES.findall(said[0])) < 2):
+    if only and orders and _read_line(said[0], systems) and (orders[0].action in _LOOKS or not question and len(_CODES.findall(said[0])) < 2):
         return orders[0]
     if only and proposal.YES.fullmatch(said[0]):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
         offered = _OFFERED.search(last)
         return SAY_THE_CODE.format(line=offered[1]) if offered else None
     # The code is what no other message has. A stop needs none, so a message that asks and begins with one gets the line too.
-    begun = _read_line(opening(said[0], question)) if said and question and systems else None
-    named = next((one for one in orders if one.code), begun if begun and begun.action == "program-stop" else None)
+    begun = _read_line(opening(said[0], question), systems) if said and question and systems else None
+    stops = (orders or [begun])[:1] if begun and begun.action == "program-stop" else []  # as the whole line names it: an account may hold a hyphen
+    named = next(iter([*(one for one in orders if one.code), *stops]), None)
     return "\n\n".join([NOT_ALONE.format(example=named.written(named.system)), *([TESTS_LEFT] if tests else [])]) if named else None
 
 
-def _read_line(line: str, begins: bool = False) -> Order | None:
+def _read_line(line: str, systems: Systems, begins: bool = False) -> Order | None:
     """The order that a line is, or with `begins` also the one that it begins with."""
     for action, form in _ORDERS:
+        form = job_orders.taking(form, systems)
         if (found := form.match(line) if begins else form.fullmatch(line)) and not re.match(r"\w", line[found.end():]):
-            named = found.groupdict()
-            return Order(action, named["system"] or "", (named.get("code") or "").lower())
+            named = {name: value for name, value in found.groupdict().items() if value}
+            if named.keys() >= {"system", "after"}:
+                return None  # which of the two is not guessed
+            system, _ = job_orders.place(named.get("system") or named.get("after", ""), systems)
+            return Order(action, system, named.get("code", "").lower(), page=int(named.get("page", 1)))
     return None
 
 
-def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Draft | str | None:
+def prepare(found: Order, systems: Systems, owner: str, before: Sequence[ChatMessage] = ()) -> job_orders.Call | Draft | str | None:
     """None for the short words of an order from one who may give none: they can mean something else."""
-    if found.action == "program-list" and found.system not in systems:
+    named, which = job_orders.place(found.system, systems, found.code, before)
+    if which:
+        return which
+    if found.action == "program-list" and named not in systems:
         return None  # a person may also ask so for the programs of a library
     if not systems:
         return NOT_OPEN if found.system or found.code else None
     first = next(iter(systems))
-    system = found.system or (first if len(systems) == 1 else "")
+    system = named or (first if len(systems) == 1 else "")
     if not system:
         return WHICH.format(example=replace(found, language=found.language or systems[first][0]).written(first), systems=", ".join(systems))
     if system not in systems:
         return NOT_THERE.format(system=system, systems=", ".join(systems))
     if found.action != "program-propose":
-        return job_orders.Call(system, {"action": found.action, "owner": owner} | ({"id": found.code} if found.code else {}))
+        return job_orders.Call(system, {"action": found.action, "owner": owner} | ({"id": found.code} if found.code else {})
+                               | ({"page": found.page} if found.page > 1 else {}))
     if found.language not in (spoken := systems[system]):
         return WHICH_LANGUAGE.format(system=system, languages=", ".join(spoken), example=replace(found, language=spoken[0]).written(system))
     try:
@@ -252,10 +267,13 @@ def answer(call: job_orders.Call, reply: Mapping[str, Any]) -> str:
         return NO_ANSWER.format(system=call.system)
     parts = []
     if at := reply.get("at"):
-        parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what="programs", at=at))
+        parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=bare(call.system), what="programs", at=at))
     if call.ordered and any(kind == "form" for kind, _ in given):
         parts.append(call.ordered)
-    parts += [block(kind, [neutralize_observation_lines(line) for line in lines]) for kind, lines in given]
+    for kind, lines in given:
+        # Ours are all sentences, and of a form the first line, with which its user sends it again.
+        ours = len(lines) if kind == "say" else int(kind == "form")
+        parts.append(block(kind, [neutralize_observation_lines(job_orders.told(line, call.system) if n < ours else line) for n, line in enumerate(lines)]))
     return "\n\n".join(parts)
 
 

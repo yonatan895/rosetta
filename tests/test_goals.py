@@ -10,7 +10,7 @@ import random
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict
 from itertools import pairwise
 from pathlib import Path
@@ -34,11 +34,12 @@ from rosetta.goals.loop import Reply, Stop
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import page as page_of
 from rosetta.goals.page import state_of
-from rosetta.goals.place import Language, Seen, Spoken, evidence_of
+from rosetta.goals.place import Language, Place, Seen, Spoken, evidence_of
 from rosetta.goals.reads import first_look
 from rosetta.goals.refused import Statement, refused
 from rosetta.goals.rests import read_texts, with_source
 from rosetta.goals.worker import AGAIN_S, DAY_S
+from rosetta.zos_names import bare
 from tests.helpers_goals import (
     GOAL,
     OTHER,
@@ -791,6 +792,152 @@ def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
     assert "SYSA: stopped.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
     assert not any(SECRET in one.read_bytes().decode(errors="ignore") for one in tmp_path.glob("goals.db*"))
     assert rig.log.all("task") == []
+
+
+def two_teams(rig: Rig, only: Collection[str] = ("pay", "billing", "audit"), groups: Sequence[str] = ()) -> list[str]:
+    """From now on teams have SYSA, each with a z/OS account of its own, or `only` these entries, for `groups` instead of each for its team. The names
+    by which the worker asks for a connector."""
+    asked: list[str] = []
+    rig.settings.zos_tool_groups = "payers,billers,auditors"
+    rig.settings.zos_systems = json.dumps({"default": "", "connectors": [
+        {"id": one, "url": f"http://{one}", "systems": systems, "groups": (may := [*groups] or [team]), "hints": []}
+        | ({"jobs": {"system": "SYSA", "groups": may, "programs": ["awk", "sh"]}} if "SYSA" in systems else {})
+        for one, team, systems in (("pay", "payers", ["SYSA"]), ("billing", "billers", ["SYSA", "SYSB"]), ("audit", "auditors", ["SYSB"]), ("payroll", "payers", ["SYSA"]))
+        if one in only]})
+
+    def place(name: str) -> Place:
+        asked.append(name)
+        return Place(rig.client, "http://connector", "t", bare(name))
+    rig.worker._place_of = place
+    return asked
+
+
+BOTH = ("payers", "billers", "auditors")
+
+
+def test_a_task_keeps_the_account_that_it_was_given_with_and_stops_without_it(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    asked = two_teams(rig)
+    assert "You may give goals for: SYSA as pay, SYSA as billing." in said(rig.order("new", text=GOAL, system="SYSA", groups=BOTH))
+    assert rig.play(lambda rig: rig.order("new", text=GOAL, system="SYSA as billing", groups=BOTH)) == ["proposes"]
+
+    def seen(owner: str, *groups: str) -> tuple[str, list[str]]:
+        return said(rig.order("result", owner=owner, groups=groups)), [
+            one["system"] for one in rig.order("list", owner=owner, groups=groups, system="SYSA")["tasks"]]
+    assert f"Task {rig.task} on SYSA as billing: waits for your yes" in seen(OWNER, *BOTH)[0]
+    assert [one["system"] for one in rig.order("list", groups=BOTH, system="SYSA as billing")["tasks"]] == ["SYSA as billing"]
+    assert rig.order("list", groups=BOTH, system="SYSA as pay")["tasks"] == []
+    # Who has one account learns of no other one: neither that there is such a task, nor what stands behind the system.
+    assert "there is no task" in seen(OTHER, "payers")[0] and seen(OTHER, "payers")[1] == []
+    assert seen(OTHER, "billers")[1] == ["SYSA"] and "on SYSA: waits for" in seen(OTHER, "billers")[0] and "SYSA as" not in seen(OWNER, "billers")[0]
+    rig.order("agree", rig.proposed(), groups=BOTH)
+    assert texts.ACCOUNT_GONE.format(system="SYSA") in said(rig.order("agree", rig.proposed(), groups=("payers",))), "its user has another account there"
+    assert texts.ACCOUNT_GONE.format(system="SYSA") in seen(OWNER, "payers")[0], "not that they may have no programs written there"
+    assert rig.play(lambda rig: None) == ["paused"] and rig.rows()[-1].body["text"] == texts.ACCOUNT_GONE.format(system="SYSA")
+    assert not rig.stand.started()
+    assert rig.play(lambda rig: rig.order("answer", text="go on", groups=("billers",))) == ["passed"]
+    assert set(asked) == {"SYSA as billing"} and "SYSA as" not in "".join(rig.model.sent + rig.model.heard), "no model hears of an account"
+    # The other team leaves the system: its one entry is found by the system alone, in rows that name the account too.
+    two_teams(rig, ["billing"])
+    rig.log.add("J1AT0009", ("left", {"system": "SYSA as billing", "number": None}))
+    two_teams(rig, ["pay"], BOTH)
+    asyncio.run(rig.worker._delete_left())
+    assert seen(OTHER, "billers")[1] == [] and ("/runs/{run}", "J1AT0009") not in rig.stand.asked, "the one entry that is left has the other account"
+    two_teams(rig, ["billing"])
+    asyncio.run(rig.worker._delete_left())
+    assert f"Task {rig.task} on SYSA: passed" in seen(OWNER, "billers")[0] and ("/runs/{run}", "J1AT0009") in rig.stand.asked
+
+
+@pytest.mark.parametrize("now", [("pay", "billing"), ("payroll",)], ids=["another entry has its user's team", "its entry has another name"])
+def test_a_task_that_began_with_the_only_account_of_its_system_goes_on_with_that_one_or_not_at_all(tmp_path: Path, now: Sequence[str]) -> None:
+    """One entry has SYSA, for two teams. A biller gives a goal and agrees, and the worker ends in the middle of a run. Then the systems file changes."""
+    waits = call("write_file", {"name": "RUN", "text": "touch ../../at-work\nuntil [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(line(call("dataset_read", {"dataset": "SITE.NAMES"})), *PROPOSES, line(WHOLE, waits),
+                               line(call("run_test", {"test": "all together"})), line(text="Done.")), **zos(lambda: "KEYS"))
+    two_teams(rig, ["pay"], BOTH)
+    assert rig.play(lambda rig: rig.order("new", text=GOAL, system="SYSA", groups=("billers",))) == ["proposes"]
+
+    async def until_a_run_is_at_work() -> None:
+        async with asyncio.timeout(20), rig.working():
+            rig.order("agree", rig.proposed(), groups=("billers",))
+            while not (tmp_path / "at-work").exists():
+                await asyncio.sleep(0.005)
+    asyncio.run(until_a_run_is_at_work())
+    run, = rig.stand.started()
+    (tmp_path / "go-on").touch()
+    rig.log.close()
+    rig = Rig(tmp_path, rig.model, **zos(lambda: "KEYS"))
+    asked = two_teams(rig, now, () if "billing" in now else BOTH)
+
+    def goes_on(rig: Rig) -> object:
+        return rig.order("answer", text="go on", groups=("billers",))
+    assert rig.play(lambda rig: None, goes_on) == ["paused", "paused"] and asked == rig.stand.asked == [], "no connector is asked for anything"
+    gone, page = texts.ACCOUNT_GONE.format(system="SYSA"), said(rig.order("result", groups=("billers",)))
+    assert [body["text"] for body in of(rig.rows(), "stopped")] == [gone, gone] and page.startswith(gone) and "SITE.NAMES" not in page, "nor does its user see what was read"
+    assert "there is no task" in said(rig.order("result", owner=OTHER, groups=("billers",)))
+    assert [rig.order("list", owner=OTHER, groups=("billers",), system="SYSA")["tasks"], rig.order("mine", groups=("billers",))["tasks"][0]["about"]] == [[], ""]
+    if "pay" in now:
+        assert rig.order("result", owner=OTHER, groups=("payers",))["task"]["sources"] == ["manuals", "zos SYSA"], "who may use the account of the task"
+    asked = two_teams(rig, ["pay"], BOTH)
+    assert rig.play(goes_on) == ["passed"] and set(asked) == {"SYSA"}, "the account is there again"
+    assert rig.stand.started().count(run) == 1 and "SITE.NAMES" in (page := said(rig.order("result", groups=("billers",))))
+    assert "SYSA as" not in page + "".join(rig.model.sent), "with one account nobody hears of it"
+
+
+def test_a_task_of_an_earlier_release_goes_on_only_while_its_system_has_one_account(tmp_path: Path) -> None:
+    """Its rows name the system alone."""
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")), **zos(lambda: "KEYS"))
+    rig.log.add("0a1b2c3d", ("task", {"owner": OWNER, "system": "SYSA", "goal": GOAL, "tests": []}), ("order", {"what": "new", "groups": ["billers"]}),
+                ("read", {"call": "", "tool": "dataset_read", "source": "zos SYSA", "what": "SITE.NAMES", "came": ["complete"], "got": True, "at": "2026-12-01T10:00:00Z",
+                          "ours": [], "held": []}))
+    rig.log.add("J1AT0009", ("left", {"system": "SYSA", "number": None}))
+    asked = two_teams(rig, ["billing"])
+    assert rig.play(lambda rig: rig.order("new", text=GOAL, system="SYSA", groups=("billers",))) == ["proposes"]
+    assert rig.task == "0a1b2c3d" and set(asked) == {"SYSA"} and "SITE.NAMES" in said(rig.order("result", groups=("billers",))), "the same goal is the same task"
+    rig.order("agree", rig.proposed(), groups=("billers",))
+    asked = two_teams(rig)
+    assert rig.play(lambda rig: None) == ["paused"] and asked == [] and rig.rows()[-1].body["text"] == texts.ACCOUNT_GONE.format(system="SYSA")
+    for team in ("payers", "billers"):
+        assert "there is no task" in said(rig.order("result", owner=OTHER, groups=(team,))), "it can be the other one's"
+    assert "waits for you" in said(rig.order("result", owner=OTHER, groups=BOTH)), "who may use every account that it can be"
+    assert rig.play(lambda rig: rig.order("answer", text="go on", groups=BOTH)) == ["paused"] and asked == []
+    asyncio.run(rig.worker._delete_left())
+    assert ("/runs/{run}", "J1AT0009") not in rig.stand.asked, "nor does either of them delete what a run left"
+    two_teams(rig, ["billing"])
+    asyncio.run(rig.worker._delete_left())
+    assert ("/runs/{run}", "J1AT0009") in rig.stand.asked and rig.play(lambda rig: rig.order("answer", text="go on", groups=("billers",))) == ["passed"]
+
+
+def test_a_run_that_no_task_knows_is_kept_in_mind_for_the_account_that_found_it_until_it_is_gone(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES))
+    two_teams(rig, ["billing", "pay"])
+    (run := rig.stand.folder / "J1AT0008").mkdir()
+    (run / "run.json").touch()
+    rig.stand.keeps = lambda _: "in_use"
+    asyncio.run(rig.worker._delete_left())
+    assert {row.body["system"] for _, row in rig.log.all("left")} == {"SYSA as pay", "SYSA as billing"}, "this stand is that of both"
+    rig.stand.keeps = {}.get
+    assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and not rig.log.all("left")
+
+
+def test_a_goal_reads_with_the_account_of_its_task_and_elsewhere_with_the_one_that_its_user_names(tmp_path: Path) -> None:
+    names = [line(call("dataset_read", {"dataset": "SITE.NAMES", "system": system})) for system in ("SYSA", "SYSB", "SYSB")]
+    rig = Rig(tmp_path, Script(*names[:2], line(call("ask_user", {"question": "Which account?"})), line(text="I wait."), names[2],
+                               line(call("stop_here", {"why": "No."})), line(text="I stop.")), **zos(lambda: "KEYS"))
+    two_teams(rig)
+    zowe, used = rig.sources.clients.zowe, []
+    call_tool = zowe.call_tool  # type: ignore[union-attr]
+    zowe.call_tool = lambda *given, system="", **more: used.append(system) or call_tool(*given, **more)  # type: ignore[union-attr,method-assign]
+    assert rig.play(lambda rig: rig.order("new", text=f"{GOAL} Not as on SYSA as billing.", system="SYSA as pay", groups=BOTH)) == ["asks"]
+    first, second = tool_texts(rig)[:2]
+    assert "KEYS" in first and second == texts.WHICH_ACCOUNT.format(system="SYSB", systems="SYSB as billing, SYSB as audit") and used == ["SYSA as pay"]
+    rig.play(lambda rig: rig.order("answer", text="1: SYSB as audit", groups=BOTH))
+    assert "KEYS" in tool_texts(rig)[3] and used == ["SYSA as pay", "SYSB as audit"]
+    assert [body["source"] for body in of(rig.rows(), "read") if body["source"] != "manuals"] == ["zos SYSA as pay", "zos SYSB as audit"]
+    assert "z/OS SYSA" in (text := said(rig.order("result", groups=("payers",)))) and " as audit" not in text, "who may read one of them alone"
+    asks, now = len(rig.model.sent), ("payers", "billers")
+    assert rig.play(lambda rig: rig.order("answer", text="go on", groups=now)) == ["paused"] and len(rig.model.sent) == asks, "its user has SYSB with another account"
+    assert rig.rows()[-1].body["text"] == texts.ACCOUNT_GONE.format(system="SYSB") in (text := said(rig.order("result", groups=now))) and "Only its state is shown to you." in text
 
 
 def test_the_same_goal_again_is_the_same_task(tmp_path: Path) -> None:

@@ -29,6 +29,10 @@ from rosetta.mcp import bridge
 from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
+from rosetta.mcp.job_output import job_output
+from rosetta.mcp.program_text import program_text
+from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
+from rosetta.tool_names import PROGRAM_TOOL
 
 if TYPE_CHECKING:
     from rosetta.mcp.zosmf_backend import ZosmfService
@@ -71,7 +75,7 @@ def _str_arg(args: dict, name: str, required: bool = False, default: str = "") -
     return value
 
 
-def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
+def _extract_tool_args(name: str, args: dict, config: FTPConfig) -> dict[str, Any]:
     """Type-validate arguments before policy check or FTP connect."""
     if name == "dataset_read":
         dataset = _str_arg(args, "dataset", required=True)
@@ -101,6 +105,9 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
         ddname = _str_arg(args, "ddname")
         if job_id is None or spool_id is None or ddname is None:
             raise ValueError("job_id and spool_id (required) must be strings")
+        if config.spool_dds:
+            return {"job_id": job_id, "spool_id": spool_id or None, "ddname": ddname or None,
+                    "find": args.get("find"), "from_line": args.get("from_line")}
         if not ddname and not spool_id:   # a read by spool id, as before the DD name
             raise ValueError("job_id and spool_id (required) must be strings")
         if ddname and spool_id:
@@ -122,6 +129,10 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
         if dataset is None or set(args) - {"dataset", "find", "from_line"}:
             raise ValueError("dataset (required) is a string, beside it find and from_line; nothing else")
         return {"dataset": dataset, "find": args.get("find"), "from_line": args.get("from_line")}
+    if name == PROGRAM_TOOL:
+        if not _str_arg(args, "library", required=True) or not _str_arg(args, "member", required=True):
+            raise ValueError("library and member (required) are strings")
+        return dict(args)
     raise KeyError(name)
 
 
@@ -181,7 +192,7 @@ def _run_tool(
     if caller is None and config.security_product_decides:
         print("mcp bridge: a call that named no caller was refused", file=sys.stderr, flush=True)
         raise ValueError("no caller named")
-    parsed_args = _extract_tool_args(name, args)
+    parsed_args = _extract_tool_args(name, args, config)
 
     policy_error = bridge.validate_tool_policy(name, parsed_args, config)
     if policy_error is not None:
@@ -311,6 +322,8 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
             job_id=parsed_args["job_id"],
             config=config,
         )
+    if name == "jes_spool_read" and config.spool_dds:
+        return job_output(backend, config, **parsed_args)
     if name == "jes_spool_read":
         return bridge.jes_spool_read(
             backend, parsed_args["job_id"], parsed_args["spool_id"],
@@ -323,6 +336,8 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
     if name == zos_lines.TOOL:
         return dataset_lines(
             backend, config, parsed_args["dataset"], parsed_args["find"], parsed_args["from_line"])
+    if name == PROGRAM_TOOL:
+        return program_text(backend, config, parsed_args)
     raise KeyError(name)
 
 
@@ -436,7 +451,37 @@ TOOL_SCHEMAS: dict[str, dict] = {
             "additionalProperties": False,
         },
     },
+    PROGRAM_TOOL: {
+        "description": "Read one load module of a load library and return a text about it: what the program holds, "
+        "the instructions around one offset, or the lines of one section. Nothing of the program runs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "library": {"type": "string", "description": "Exact load library name, no member"},
+                "member": {"type": "string", "description": "Program name"},
+                "show": {"type": "string", "enum": list(PROGRAM_SHOWS), "description": "overview when omitted"},
+                "section": {"type": "string", "description": "A section of the program, for place and part"},
+                "offset": {"type": "string", "description": "Hexadecimal, in the section named, else in the program"},
+                "bytes_at_psw": {"type": "string", "description": "For place: the bytes a dump shows at the PSW, hexadecimal"},
+            },
+            "required": ["library", "member"],
+            "additionalProperties": False,
+        },
+    },
 }
+
+
+def _schema(name: str, config: FTPConfig) -> dict:
+    """What tools/list states of a tool: jes_spool_read takes more where the site lists DD names."""
+    if name != "jes_spool_read" or not config.spool_dds:
+        return TOOL_SCHEMAS[name]
+    text, lines = {"type": "string"}, TOOL_SCHEMAS[zos_lines.TOOL]["inputSchema"]["properties"]
+    return {
+        "description": "List the spool files of one job under the DD names " + ", ".join(("JESMSGLG, JESYSMSG", *config.spool_dds))
+        + ", or read one of them: its first and last lines, or those that hold a text or stand from a line on.",
+        "inputSchema": {"type": "object", "required": ["job_id"], "properties": {
+            "job_id": text, "ddname": text, "spool_id": text, "find": lines["find"], "from_line": lines["from_line"]}},
+    }
 
 
 def _caller(params: dict) -> str | None:
@@ -510,7 +555,7 @@ def handle_request(
             msg_id,
             {
                 "tools": [
-                    {"name": name, **TOOL_SCHEMAS[name]}
+                    {"name": name, **_schema(name, config)}
                     for name in config.enabled_tools
                     if name in TOOL_SCHEMAS
                 ]

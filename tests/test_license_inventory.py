@@ -225,6 +225,12 @@ def _claim_network_copyleft(inventory):
     return "click"
 
 
+def _claim_gpl(inventory):
+    entry = next(e for e in inventory["python"] if e["name"] == "click")
+    entry.update({"license_spdx": "GPL-3.0-only", "class": "strong-copyleft"})
+    return "click"
+
+
 def _drop_approval(inventory):
     next(e for e in inventory["python"] if e["name"] == "pymupdf")["approval_ref"] = None
     return "pymupdf"
@@ -249,11 +255,12 @@ def _declare_without_text(inventory):
     (_bump("sha256"), "recorded sha256 differs from the lock"),
     (_elect_agpl, "network-copyleft"),
     (_claim_network_copyleft, "declared metadata"),
+    (_claim_gpl, "declared metadata"),
     (_drop_approval, "approval_ref"),
     (_drop_obligation, "obligation"),
     (_declare_without_text, "no license text"),
 ], ids=["unrecorded-dependency", "ghost-dependency", "version-bump", "wheel-bump",
-        "hash-bump", "class-mismatch", "class-claim-needs-decision", "missing-approval-ref",
+        "hash-bump", "class-mismatch", "class-claim-needs-decision", "gpl-needs-decision", "missing-approval-ref",
         "missing-obligation", "declared-without-text"])
 def test_record_drift_is_flagged(mutate, needle):
     """An unrecorded, ghosted, bumped or hand-classed dependency is flagged; an

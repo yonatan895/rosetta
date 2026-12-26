@@ -147,10 +147,10 @@ class MockZosBackend:
         raw = self._to_bytes(self._spools[key])
         for pos in range(0, len(raw), self._chunk_size):
             if deadline is not None and clock() >= deadline:
-                return SpoolReadResult(complete=False)
+                return SpoolReadResult(complete=False, ended="deadline")
             if not on_chunk(raw[pos : pos + self._chunk_size]):
-                return SpoolReadResult(complete=False)
-        return SpoolReadResult(complete=True)
+                return SpoolReadResult(complete=False, ended="stopped")
+        return SpoolReadResult(complete=True, ended="complete")
 
     def stream_dataset(
         self,
@@ -161,9 +161,10 @@ class MockZosBackend:
         deadline: float,
         timeout_s: float = 15.0,
         clock: Callable[[], float] = time.monotonic,
+        binary: bool = False,
     ) -> StreamEnd:
         del timeout_s
-        self.calls.append(("stream_dataset", dataset, member))
+        self.calls.append(("stream_dataset", dataset, member, *(["binary"] if binary else [])))
         self._maybe_raise("stream_dataset")
         key = f"{dataset}({member})" if member else dataset
         if key not in self._datasets:

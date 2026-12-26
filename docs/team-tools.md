@@ -52,7 +52,7 @@ and the log names nobody: only the chats kept in Open WebUI show who asked. [dep
 ## What every gateway does
 
 **Answers.** The model reads an answer as data in a frame that says so. Passwords, tokens, private keys and values after names such as
-`password` are replaced by `[REDACTED]`. This is a list of patterns and no guarantee: what protects a secret is that the gateway's own account may not read it.
+`password` are replaced by `[REDACTED]`, also where a value goes on behind a line that ends in `-`, `+` or `\`. This is a list of patterns and no guarantee: what protects a secret is that the gateway's own account may not read it.
 
 **Limits** are the `limits` section of the file. A key left out has the default:
 

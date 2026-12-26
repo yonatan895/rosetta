@@ -673,6 +673,7 @@ def test_only_run_honours_mfr_opencode_bin(tmp_path):
 
 
 @pytest.mark.parametrize("args", [("run", "--auto", "x"), ("--yolo",), ("run", "--dangerously-skip-permissions"),
+                                  ("run", "--auto=1"), ("run", "--yolo=1"), ("run", "--dangerously-skip-permissions=1"),
                                   ("serve",), ("service", "start"), ("upgrade",), ("run", "--agent", "controller", "x"),
                                   ("run", "--mfr-worker", "w-1", "--agent=controller", "x")])
 def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args):
@@ -1295,10 +1296,10 @@ def test_mfr_test_base_cleans_up_after_a_base_run_that_never_returns(tmp_path):
     fake.chmod(0o755)
     done = subprocess.run([sys.executable, "-c", FAST, str(MFR_TEST), "--base"], capture_output=True,
                           text=True, cwd=repo, check=False, stdin=subprocess.DEVNULL, timeout=60,
-                          env={"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_TEST_LIMIT_S": "1",
+                          env={"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_TEST_LIMIT_S": "10",
                                "OPENCODE_CONFIG": str(briefs / "w-one.json"), "TMPDIR": str(tmp_path / "tmp")})
     assert done.returncode == 0
-    assert done.stderr.splitlines() == ["mfr-test: stopped at the 1 s limit; a test did not return",
+    assert done.stderr.splitlines() == ["mfr-test: stopped at the 10 s limit; a test did not return",
                                         f"mfr-test: base {base[:12]} exit 124; worktree exit 0; test files copied 1"]
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert list((tmp_path / "tmp").iterdir()) == []

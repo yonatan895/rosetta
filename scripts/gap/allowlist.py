@@ -83,8 +83,9 @@ LAYER_DIRS: frozenset[str] = frozenset({"/src", "/scripts"})
 
 # Refused inside /src/**: vendored assets are licence-tracked (licenses/inventory.json) and their
 # licence records are copied from the base, so a changed asset would ship without its licence check.
-# No vendored asset ships under /src today.
-SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = ()
+SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = (
+    ("/src/rosetta/program_reader/instruction_table.py", "holds LLVM's table of instructions, bound in the license records"),
+)
 
 # Explicit exclusions inside /scripts/** that MUST be refused:
 # each feeds an earlier Containerfile step or a copied bundle member.

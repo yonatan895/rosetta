@@ -106,6 +106,7 @@ def test_accepted_types_report_header_dimensions(data, kind, size):
     "data:image/png;base64,@@not-base64@@",
     "data:image/svg+xml;base64," + base64.b64encode(b"<svg/>").decode(),
     _url(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8, "png"),  # no IHDR
+    _url(b"MZ".ljust(12) + _png()[12:], "png"),  # another file with the header of an image inside
 ])
 def test_unaccepted_images_get_the_fixed_type_refusal(url):
     with pytest.raises(img.UnsupportedImage) as caught:
@@ -663,6 +664,7 @@ def test_a_failed_or_empty_read_is_labelled_by_type_only():
         fields = turn.log_fields()
         assert (turn.reads, fields["image_read_error"], fields["image_read_failed"]) == ([None], label, True)
         assert TRANSCRIPT_MARKER not in json.dumps(fields)
+        assert image.sha256 not in json.dumps(fields) + repr(turn)  # a hash finds a known picture again
 
 
 def test_read_images_runs_distinct_hashes_concurrently_and_preserves_dedup_mapping():

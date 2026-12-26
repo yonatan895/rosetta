@@ -48,11 +48,14 @@ from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
 from rosetta.agent.live_state import (
     ZosDatasetList,
+    ZosJobFiles,
+    ZosJobLines,
     ZosJobLog,
     ZosJobStatus,
     ZosLines,
     ZosListing,
     ZosObservation,
+    ZosProgram,
     ZosRows,
 )
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
@@ -451,7 +454,8 @@ def test_a_read_line_no_writer_makes_is_passed_over():
     ) if log.read_log(head + line + "\n" + log.LOG_CLOSE).read_before}
     zos, splunk, gitlab = markers
     assert taken == {
-        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read")),
+        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read",
+                                              "zos_program_text")),
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")),
         *((tool, gitlab, "after") for tool in ("read_file", "read_job_log", "search_code", "list_repository_tree",
                                                "list_pipelines", "list_pipeline_jobs"))}
@@ -641,6 +645,18 @@ async def test_job_logs_that_are_gone_and_libraries_without_a_member_are_no_refu
 
 
 @pytest.mark.anyio
+async def test_a_round_reads_a_dump_that_the_site_lists_and_quotes_its_own_line_number():
+    ask = {"tool": "jes_spool_read", "args": {"job_id": "JOB04711", "ddname": "CEEDUMP", "spool_id": 7}}
+    dump = ZosJobLines(target="JOB04711.7(CEEDUMP)", outcome="truncated", code="row_cap", acquired_at=_AT, last=9999,
+                       body="12: Traceback\n--\n9987: S0C7 AT +1A2")
+    ran = await _investigate(_reply(causes=_CAUSES, reads=[ask]), _reply(notes=[_note(1, 3, "A", "for")]),
+                             _ANSWER | {"claims": [{"text": "It ended with S0C7.", "notes": [1]}]}, texts={dump.target: dump},
+                             catalogue=("jes_spool_read",), message="investigate Why did JOB04711 fail?", zowe_mcp_spool_dds="CEEDUMP")
+    assert ran.reads == [dump.target] and "name CEEDUMP." in ran.prompts[0] and ran.report is not None
+    assert "S0C7 AT +1A2` (JOB04711.7(CEEDUMP), line 9987, read" in ran.report.text
+
+
+@pytest.mark.anyio
 async def test_a_search_refused_for_its_text_takes_no_zos_read_of_the_round(monkeypatch):
     monkeypatch.setattr(investigate, "ZOS_READS_MAX", 1)
     search = {"tool": "dataset_lines", "args": {"dataset": _NIGHT, "find": ["REGION"]}}
@@ -739,7 +755,8 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     ZosObservation: {"target": _NIGHT}, ZosListing: {"target": "LAB1.JCL(*)"},
     ZosDatasetList: {"target": "LAB1.**.JCL"},
     ZosJobStatus: {"target": "JOB00042"}, ZosJobLog: {"target": "JOB00042.JESMSGLG"},
-    ZosLines: {"target": _NIGHT},
+    ZosJobFiles: {"target": "JOB00042"}, ZosJobLines: {"target": "JOB00042(CEEDUMP)"},
+    ZosLines: {"target": _NIGHT}, ZosProgram: {"target": "LAB1.LOAD(NIGHT01)"},
     SplunkObservation: {"target": "failed-steps days=1", "days": 1},
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},

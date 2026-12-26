@@ -30,7 +30,8 @@ rules=$STATE/${0##*/}.rules how=$2
 shift 2
 : >> "$rules"; : >> "$STATE/counters"
 case $how in
--I) new=$(awk -v chain="$1" -v at="$2" -v rule="$1 $(shift 2; echo "$*")" '
+-I) [ ! -e "$STATE/locked" ] || exit 4
+    new=$(awk -v chain="$1" -v at="$2" -v rule="$1 $(shift 2; echo "$*")" '
         $1 == chain && ++n == at { print rule; put = 1 } { print } END { if (!put) print rule }' "$rules")
     printf '%s\n' "$new" > "$rules" ;;
 -C) grep -Fqx -- "$*" "$rules" ;;
@@ -146,6 +147,12 @@ def test_install_fails_closed_without_docker_user_chain(stubs):
     result = stubs('install', '--block-source', '172.18.0.0/16', NO_DOCKER_USER='1')
     assert result.returncode == 1
     assert 'DOCKER-USER' in result.stderr
+
+
+def test_install_does_not_report_a_rule_that_could_not_be_set(stubs):
+    (stubs.state / 'locked').touch()
+    result = stubs('install')
+    assert result.returncode == 1 and 'installed' not in result.stdout
 
 
 def test_run_refuses_to_start_ungated(stubs):

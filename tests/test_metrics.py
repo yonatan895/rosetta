@@ -188,6 +188,8 @@ def test_verification_label_is_bounded(monkeypatch, state):
     attrs = dict(_points(reader, "rag.requests.total")[0].attributes)
     assert attrs.get("verification_state") == (None if state.startswith("SECRET") else state)
     assert "SECRET" not in str(attrs)
+    metrics_mod.record_feedback_rating("SECRET", ["SECRET"], endpoint="chat", verification_state=state)
+    assert "SECRET" not in str([p.attributes for p in _points(reader, "rag.feedback.ratings")])
 
 
 @pytest.fixture

@@ -326,12 +326,12 @@ def test_verify_review_reruns_blocking_evidence_test_against_candidate_head(work
     assert committed_only.returncode == 0, committed_only.stdout + committed_only.stderr
     _git(cand_tree, "checkout", "--", "src/app.py")
 
-    # An evidence test reached through a link is not read.
+    # An evidence test reached through a linked directory is not read.
     outside = ctx["tmp"] / "outside_test.py"
     outside.write_text("assert False\n")
-    (rev_tree / "tests/review_evidence/test_link.py").symlink_to(outside)
+    (rev_tree / "tests/review_evidence/link").symlink_to(outside.parent)
     (rev_tree / ".scratch/verdict.json").write_text(json.dumps({
-        "verdict": "block", "finding": "x", "evidence_test": "tests/review_evidence/test_link.py"}))
+        "verdict": "block", "finding": "x", "evidence_test": "tests/review_evidence/link/outside_test.py"}))
     linked = _workers(ctx, "verify-review", "--repo", str(repo), "w-rev", "w-cand")
     assert linked.returncode == 0 and "blocking=no reason=missing-evidence-test" in linked.stdout, linked.stdout
 

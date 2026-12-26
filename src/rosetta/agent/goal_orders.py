@@ -24,7 +24,7 @@ from rosetta.config import Settings
 from rosetta.goals.agreement import CODE_CHARS
 from rosetta.goals.texts import GOES_ON, LISTED, STATES, TEXT_CHARS_MAX
 from rosetta.ports import ChatMessage
-from rosetta.zos_names import ZOS_SYSTEM
+from rosetta.zos_names import AS, ZOS_ACCOUNT, ZOS_SYSTEM, bare
 
 Action = Literal["new", "agree", "answer", "result", "stop", "delete", "mine", "list"]
 
@@ -55,9 +55,9 @@ _ANSWER: Final = re.compile(rf"{_LEAD}answer (?:to )?{_TASK} {_CODE}(?![\w#$@])(
 _AROUND: Final = " .:,-`*\"'"
 # The head of a page of a task and the lines with orders at its end; and a program of the older loop that waits for a yes, or is at work.
 _OF_TASK, _OF_PROGRAM = (rf"[0-9a-f]{{{chars}}}" for chars in (CODE_CHARS, PROGRAM_CHARS))
-_HEAD: Final = re.compile(rf"\*\*Task (?P<code>{_OF_TASK}) on \S+: (?P<state>{'|'.join(map(re.escape, STATES.values()))})\b.*")
+_HEAD: Final = re.compile(rf"\*\*Task (?P<code>{_OF_TASK}) on \S+(?:{AS}\S+)?: (?P<state>{'|'.join(map(re.escape, STATES.values()))})\b.*")
 _OFFER: Final = re.compile(rf"- .*`(?:agree|(?:answer|result of|stop) task) {_OF_TASK}\b.*")
-_PROGRAM: Final = re.compile(rf"`(?P<line>(?P<order>agree|stop program) (?P<code>{_OF_PROGRAM}) on (?P<system>{ZOS_SYSTEM}))`")
+_PROGRAM: Final = re.compile(rf"`(?P<line>(?P<order>agree|stop program) (?P<code>{_OF_PROGRAM}) on (?P<system>{ZOS_ACCOUNT}))`")
 _WAITS: Final = tuple(STATES[one] for one in ("asks", "proposes", "paused", "not_finished"))
 _AT_WORK: Final = (STATES["works"], STATES["waits"])
 _NAMES_ONE: Final = re.compile(rf"(?<!\w)(?:{_OF_TASK}|{_OF_PROGRAM})(?!\w)")
@@ -142,10 +142,14 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
         return None
     first = lines.index(next(line for line in lines if job_orders.said([line])))
     below = "\n".join(lines[first + 1:]).strip("\n")
-    if found := _NEW.fullmatch(said[0]):
-        system, rest = (found["system"] or "").upper(), found["rest"].strip(_AROUND)
+    if found := job_orders.taking(_NEW, systems).fullmatch(said[0]):
+        rest = found["rest"].strip(_AROUND)
+        system, which = job_orders.place((found["system"] or "").upper(), systems)
         # More on that line begins another sentence, unless a colon stands before it.
-        if not rest or found["rest"].startswith(":"):
+        whole = not rest or found["rest"].startswith(":")
+        if which and (whole or "?" not in program_orders.one_mark(message)):
+            return which
+        if whole:
             if not systems:
                 return give("new") if system else None
             if system not in systems:
@@ -155,24 +159,25 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
                 return give("new", system, text=text)
         if system in systems and "?" not in program_orders.one_mark(message):
             return "\n\n".join([NO_GOAL.format(system=system), _FORM])
-    question = program_orders.asks(message, _is_order)
-    if (found := _ANSWER.fullmatch(said[0])) and not program_orders.one_mark(found["rest"]).lstrip().startswith("?"):
+    question = program_orders.asks(message, lambda line: _is_order(line, systems))
+    if (found := job_orders.taking(_ANSWER, systems).fullmatch(said[0])) and not program_orders.one_mark(found["rest"]).lstrip().startswith("?"):
         text, code = f"{found['rest'].lstrip(' :,-')}\n{below}".strip(), found["code"].lower()
         if question and _GOES_ON.fullmatch(program_orders.opening(text.partition("\n")[0], question)):
             return "\n\n".join([NOT_ALONE.format(example=f"answer task {code}: {GOES_ON}"), *_tests_left(message, code)])
         return give("answer", code=found["code"], text=text)
     said = [program_orders.one_mark(line) for line in said]
-    orders = [one for line in said if (one := _read_line(line)) is not None]
-    if orders and (orders[0][0] in _LOOKS or not question) and (len(said) == 1 or orders[0][0] == "stop" and _read_line(said[0])):
+    orders = [one for line in said if (one := _read_line(line, systems)) is not None]
+    if orders and (orders[0][0] in _LOOKS or not question) and (len(said) == 1 or orders[0][0] == "stop" and _read_line(said[0], systems)):
         action, named = orders[0]
-        if action == "list" and named["system"] not in systems:
-            return None  # a person may also ask so for the started tasks of a system
-        given = give(action, named.get("system") or "", named.get("code") or "", named.get("text") or "")
+        system, which = job_orders.place(named.get("system") or "", systems)
+        if action == "list" and system not in systems:
+            return which or None  # a person may also ask so for the started tasks of a system
+        given = give(action, system, named.get("code") or "", named.get("text") or "")
         others = [code for code in _NAMES_ONE.findall(message.lower()) if code != (named.get("code") or "").lower()] if action == "stop" else []
         left = [LEFT.format(order=f"stop {'task' if len(others[0]) == CODE_CHARS else 'program'} {others[0]}")] if others else []
         return replace(given, left="\n\n".join([*left, *_tests_left(message, given.code)])) if isinstance(given, Order) else given
     for line in said:
-        if (one := _read_line(line, question)) and (code := (one[1].get("code") or "").lower()):
+        if (one := _read_line(line, systems, question)) and (code := (one[1].get("code") or "").lower()):
             alone = line.partition("?")[0].strip(_AROUND) if one[1].get("text") else _ALONE[one[0]].format(code=code)
             of_task = next((shown.task for shown in _shown(before) if code in shown.codes), "" if one[0] == "agree" else code)
             return "\n\n".join([NOT_ALONE.format(example=alone), *_tests_left(message, of_task)])
@@ -224,8 +229,8 @@ def _tests_left(message: str, code: str) -> list[str]:
     return [TESTS_LEFT.format(code=code or "CODE")] if proposal.holds_tests(message) else []
 
 
-def _is_order(line: str) -> bool:
-    return _read_line(line) is not None or _ANSWER.fullmatch(line) is not None or _BARE_STOP.fullmatch(program_orders.opening(line)) is not None
+def _is_order(line: str, systems: Collection[str] = ()) -> bool:
+    return bool(_read_line(line, systems) or job_orders.taking(_ANSWER, systems).fullmatch(line) or _BARE_STOP.fullmatch(program_orders.opening(line)))
 
 
 def _lines_of(found: Sequence[_Shown]) -> str:
@@ -264,12 +269,12 @@ def _shown(before: Sequence[ChatMessage]) -> list[_Shown]:
     return list(found.values())
 
 
-def _read_line(line: str, begins: bool = False) -> tuple[Action, Mapping[str, str | None]] | None:
+def _read_line(line: str, systems: Collection[str], begins: bool = False) -> tuple[Action, Mapping[str, str | None]] | None:
     """The order that a line is, or with `begins` also the one that it begins with."""
     if found := _AGREE.fullmatch(line) or (_AGREE_BEGINS.match(line) if begins else None):
         return "agree", found.groupdict()
-    plain = job_orders.plain(line)
-    return next(((action, found.groupdict()) for action, form in _ORDERS if (found := form.match(plain) if begins else form.fullmatch(plain))
+    plain, forms = job_orders.plain(line), [(action, job_orders.taking(form, systems)) for action, form in _ORDERS]
+    return next(((action, found.groupdict()) for action, form in forms if (found := form.match(plain) if begins else form.fullmatch(plain))
                  and not re.match(r"\w", plain[found.end():])), None)
 
 
@@ -322,5 +327,5 @@ def answer(order: Order, reply: Mapping[str, Any] | None, at: str) -> tuple[str,
         if kind not in ("say", "model", "data") and (other := [str(n) for n, pair in enumerate(zip(lines, shown, strict=True), 1) if pair[0] != pair[1]]):
             parts.append(SHOWN_CHANGED.format(lines=", ".join(other)))
     if reply["task"].get("live") and any(kind != "say" for kind, _ in reply["parts"]):
-        parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=reply["task"]["system"], what="tasks", at=at))
+        parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=bare(reply["task"]["system"]), what="tasks", at=at))
     return "\n\n".join(parts), list(reply["orders"])

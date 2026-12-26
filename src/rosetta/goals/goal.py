@@ -56,6 +56,7 @@ from rosetta.goals.place import (
 from rosetta.goals.refused import Statement, refused
 from rosetta.goals.rests import Source, read_texts, with_source
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
+from rosetta.zos_names import bare
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
 NAMES_SHOWN = 10
@@ -631,7 +632,7 @@ class Goal:
                 parts.append(f"{one.name} ({one.language}): {one.does}.{text}")
             if (found := verdict(rows, proposal)) and (faults := faults_of(found)):
                 parts += ["The last check found:", *faults]
-        reads = [f"- {body['at']} {body['source']}, {body['tool']} {body['what']}: {'; '.join(body['came'])}" for body in of(rows, "read")]
+        reads = [f"- {body['at']} {bare(body['source'])}, {body['tool']} {body['what']}: {'; '.join(body['came'])}" for body in of(rows, "read")]
         return "\n".join(parts + (["What was read:", *reads] if reads else []))
 
 

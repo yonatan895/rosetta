@@ -223,7 +223,8 @@ _ZOS_READS = {tool: TOOLS[tool].check(args, (), {}) for tool, args in {
     "dataset_read": {"dataset": "QQ1.A.PARMLIB(PROG00)"}, "member_list": {"library": "QQ1.A.PARMLIB"},
     "dataset_list": {"pattern": "QQ1.*.PARM*"}, "job_status": {"job_id": "JOB00123"},
     "jes_spool_read": {"job_id": "JOB00123", "ddname": "JESMSGLG"},
-    "dataset_lines": {"dataset": "QQ1.A.PARMLIB(PROG00)", "find": ["AB"]}}.items()}
+    "dataset_lines": {"dataset": "QQ1.A.PARMLIB(PROG00)", "find": ["AB"]},
+    "zos_program_text": {"library": "QQ1.A.LOAD", "member": "PROG00"}}.items()}
 
 
 def _held_of(tool: str, result: dict[str, Any]) -> live_state.ZosObservation:
@@ -255,7 +256,7 @@ def _not_whole_everywhere(seen: live_state.ZosObservation) -> None:
 def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_zos_result() -> None:
     """A word that the bridge sends and one reader does not know ends the user's turn or passes a part
     for the whole. The words are the bridge's own types, outside which mypy lets it send none."""
-    assert set(_ZOS_READS) == set(tool_names.ZOS_TOOLS)
+    assert set(_ZOS_READS) == {*tool_names.ZOS_TOOLS, tool_names.PROGRAM_TOOL}
     rows = (backend.DatasetRow("QQ1.A.PARMLIB", backend.UNKNOWN_ENTRY),)
     config = bridge.FTPConfig(host="mf.example.com", user="READER", password="s", library_allowlist=("QQ1.A.PARMLIB",))
     for shown in (0, 1):
@@ -292,7 +293,7 @@ def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_
             _not_whole_everywhere(seen)
     # z/OS answered these: a dashboard counts them as empty, every other word as a failure or a refusal.
     answered = {"not_found", "not_readable", "not_cataloged", "not_on_spool", "is_library"}
-    for word in get_args(bridge.ErrorCode.__value__):
+    for word in (word for words in get_args(bridge.ErrorCode.__value__) for word in get_args(words)):
         for tool in _ZOS_READS:
             seen = _held_of(tool, bridge._tool_error(word, "fixed words"))
             assert not seen.has_content and seen.code == zowe_mcp._BRIDGE_ERROR_MAP[word][0]

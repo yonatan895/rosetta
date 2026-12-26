@@ -350,8 +350,9 @@ def test_a_deleted_paragraph_mark_on_a_storys_last_paragraph_keeps_its_text(tmp_
 
 
 def test_hidden_text_symbols_and_placeholders_are_dropped_and_counted(tmp_path: Path) -> None:
-    doc = extracted(tmp_path, p(r("Visible ") + r("HIDDENWORD ", "<w:vanish/>") + _SYMBOL + r("text")) + p(_PLACEHOLDER))
-    assert texts(doc) == ["Visible text"]
+    doc = extracted(tmp_path, p(r("Visible ") + r("HIDDENWORD ", "<w:vanish/>") + r("again ", '<w:vanish w:val="off"/>')
+                               + _SYMBOL + r("text")) + p(_PLACEHOLDER))
+    assert texts(doc) == ["Visible again text"]
     dropped = doc["counts"]["dropped"]
     assert (dropped["hidden_runs"], dropped["symbol_characters"], dropped["placeholder_text"]) == (1, 1, 1)
 
@@ -1094,10 +1095,11 @@ def test_an_unexpected_failure_has_its_own_exit_code_and_a_fixed_message(tmp_pat
 
 def test_a_literal_credential_is_refused_by_line_unless_reviewed(tmp_path: Path, capsys) -> None:
     """Secrets: refused before the corpus, the report names the location only."""
-    docx = package(tmp_path / "c.docx", ps("Log on as operator", "user=oper1 PASSWORD=Example123", "password=&PW is a symbol"))
+    docx = package(tmp_path / "c.docx", ps("Log on as operator", "user=oper1 PASSWORD=Example123", "password=&PW is a symbol")
+                   + table([[ps("oper2"), ps("PASSWORD=Example456")]]))
     argv = ["extract", str(docx), "--out", str(tmp_path / "c.lines.json")]
     err = _refused(capsys, argv)
-    assert "possible literal credentials at c.docx line 2;" in err and "Example123" not in err
+    assert "possible literal credentials at c.docx line 2, c.docx line 4;" in err and "Example" not in err
     assert cli([*argv, "--allow-secret-like"]) == 0
 
 

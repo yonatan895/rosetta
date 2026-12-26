@@ -1432,7 +1432,8 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `dataset_list` | the names of the data sets that fit a pattern | `pattern`: the first qualifier written out, then `*`, `%` or `**` |
 | `dataset_lines` | the lines of one data set that hold a text, or its lines from a number on | `dataset` with `find` (1 to 3 texts of 2 to 64 characters), `from_line`, or both |
 | `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name and owner | `job_id`, or `job_name` and `owner` |
-| `jes_spool_read` (proposed) | one log of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
+| `jes_spool_read` (proposed) | one log, or [another file](#job-output), of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
+| `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`), `section`, `offset`, `bytes_at_psw` |
 | `splunk_search` | the rows of one search that the site or the release wrote | `template` and its `parameters` |
 | `splunk_explore` | one general search over the site's Splunk catalogue | a request made of checked parts |
 | `read_file` | one file of a GitLab project | `project`, `file_path`, optionally `ref` |
@@ -2074,7 +2075,7 @@ Each live source (z/OS, Splunk, GitLab) is open only to members of the Open WebU
 <a id="several-zos-systems"></a>
 ### Several z/OS systems
 
-A site can run one connector (a z/OS bridge) for each z/OS service user, each for one or more systems. This section says which system a turn reads. It applies only with a [systems file](deploy.md#systems-file); `src/rosetta/zos_systems.py` decides.
+A site can run one connector (a z/OS bridge) for each z/OS service user, each for one or more systems. This section says which system a turn reads, and with which user. It applies only with a [systems file](deploy.md#systems-file); `src/rosetta/zos_systems.py` decides.
 
 **Which system.** Code chooses once a turn, among the systems that [the user's groups](#tool-groups) permit. The first of these that applies:
 
@@ -2088,7 +2089,11 @@ Only the user's own messages count, never an answer, an excerpt or a read text. 
 
 **Never another system in its place.** When the named system is not open to the user, has no connector or looks mistyped, z/OS is not read: the facts of one system would pass for those of another. An answer that needed the read then begins by asking which of the user's systems is meant. A reply that is only a system's name goes on with the question before it.
 
-**`SYSTEM:NAME`.** Prompts, the list of reads, citations, `observations` and summaries write every name so, and a user can too. The audit line also has `system`. "Not found" holds for that system only, and the answer says this.
+**Several accounts on one system** (2026-12-26). Two teams can each have a connector for `SYST`. A user who may use one of them writes and reads `SYST` and learns of no other. Who may use both is asked, and answers `pay` or `SYST as pay`, with the name of the entry in the systems file. That account holds until the user names another; closing lines and lists show it, and the model never chooses it.
+
+**What one account has read is not used for another** (proposed 2026-12-26). A [task](#goals) says from the start with which account it works, also while one entry has the system. A chat names its reads `SYST:NAME`, without the account, so they count only while one entry has `SYST`. After a return to one entry, or under a new name of it, they count again, whichever account made them: names, times and outcomes in the user's own chat, never contents for somebody else.
+
+**`SYSTEM:NAME`.** Prompts, the list of reads, citations, `observations` and summaries write every name so, and a user can too, always without the account. The audit line also has `system`, and `connector` where several have it. "Not found" holds for that system only, and the answer says this.
 
 **Several systems in one turn.** The model picks among them with the argument `system`; any other is refused. What a read leads to (members, libraries, lists, jobs) stays on its system. An ordinary answer makes one read, so it reads only when one system is meant, and else asks.
 
@@ -2112,7 +2117,8 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 
 - **Only a person starts a job.** Code reads the order from the newest message, which must be the order alone beside its code block. No model, read text or earlier message can start one. A message that holds an order and more, or that starts like one and names a permitted system, is answered with how to write one, and nothing is sent. Any other message is an ordinary question.
 - **The source is sent as it stands.** When it is not certain where a code block begins and ends, nothing is sent.
-- **No default system.** Without one the answer asks which. For an id it is the system of the chat's last job when that has this id, else the only one open to the user.
+- **No default system.** Without one the answer asks which. For an id it is the system of the chat's last job when that has this id, else the only one open to the user. Who has [several accounts](#several-zos-systems) there
+  gets no job, program or task without one: `assemble this on SYST as pay`. An id or a code that the chat shows brings its account along.
 - **Who.** The user needs a group of the `jobs` block; the groups that permit z/OS reads do not count. This is checked at every order and every reading. Others who order an assembly or a disassembly, or ask for [their tasks](#my-tasks), read "Jobs on z/OS are not open to you."; what else they write is an ordinary question. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
 - **Never sent twice.** Neither the agent nor the Pipe repeats an order. When its outcome is not known, the answer says so and how to look. "Regenerate", or two models side by side, are two orders. At a site with jobs the Pipe also does not ask a question with a word like "assemble" again after a lost connection.
 - **Time.** An answer waits up to 45 s for the job and then gives the id to ask with.
@@ -2128,10 +2134,11 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 | A user writes | What happens |
 |---|---|
-| `new rexx program on SYST`, or `clist`, `hlasm`, `cobol`, `jcl`, `java` or [the site's own language](deploy.md#site-languages) in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `new rexx program on SYST`, or `clist`, `hlasm`, `cobol`, `jcl`, `java`, `c` or [the site's own language](deploy.md#site-languages) in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
 | `agree CODE on SYST` | the work begins |
 | `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
-| `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run; for JCL also how to run it in a job of your own |
+| `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run; for JCL and C also how to use it in a job of your own |
+| `listing of program CODE`, also with `page 2` (proposed 2026-12-26) | for C, what the compiler listed of that program: the source and the instructions made of it, 200 lines at a time |
 | `stop program`, `delete program CODE` | no further job is sent; all that is kept of one that has ended goes |
 
 - **Only the line with the code starts anything.** The code is the beginning of the checksum of all that was shown. A bare "yes" is answered with the line to write. No model has a tool for any of this.
@@ -2139,6 +2146,8 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
   describes itself is closed until its self-test has passed with that description, and the answer says so.
 - **Java** is Java 8. A program reads the test's input from `System.in` and writes to `System.out`; its exit status is the return code. The compiler's errors are a finding like any other. If the user of the
   jobs has no access to z/OS UNIX, or the directory or the SDK is missing, the task stops after one job and says which. That is no fault of the program: [an operator sets it up](deploy.md#zos-programs).
+- **C** (proposed 2026-12-26) is C99 for 31-bit addressing with the library of Language Environment. A test also fails when the compiler warns
+  of a function that nothing declares. The listing is kept for each version. If it could not be read, the result does not name it, and nothing else changes.
 - **The model's tests** come from one call of the kind `program_tests`, and from one more if code finds a fault in the first ones. The answer says that a model wrote them.
 - **As for [jobs](#zos-jobs):** the same groups, checked at every order; only the newest message of a streaming question from the docs Pipe; the answer is the service's own text and holds
   the mark of a z/OS reading once it shows what was read there. **Other than for jobs:** a proposal is its owner's until the yes, a test that is held back is shown to nobody from then until the end, an order may leave out the only
@@ -2223,6 +2232,8 @@ more than 133 characters fails its test, where its end was cut off before and no
   that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
   next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+- **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
+  the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
 - **What it says of tests:** Rosetta never tells the writing model of a test that is held back; its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
@@ -2313,16 +2324,19 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 | `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
 | `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |
 | `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name and owner |
-| `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of its `JESMSGLG` or `JESYSMSG` |
+| `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of one of its files |
+| `zos_program_text` (proposed) | one `LIST` of the library's entry, then one binary `RETR` of the member |
 
 - **One exact name.** A read refuses a quote, a wildcard or a relative generation before any command, and never reads a library without a member.
 - **Permitted names** are the site's lists, or [what the security product lets the z/OS user read](deploy.md#zos-no-lists).
 - **No recall.** With `ZOS_READ_DATASET_ATTRIBUTES=true` (proposed), and always where the security product decides, the bridge looks at the data set's entry first. It reads nothing that is not proven to be on disk (`not_online`), has an undefined record format (`not_text`) or is a library named without a member (`is_library`). Without that look a read can recall a migrated data set.
 - **Size.** A read keeps the start of the text. A job log over the limit keeps a start, a quarter of the limit, and its end, with a mark where the middle is missing. One too long to receive whole (16 MiB or 8 s) keeps only its start ([limits](deploy.md#limits-file)).
+- <a id="job-output"></a>**Output of programs** (proposed), where the site [lists DD names](deploy.md#job-output). Without `ddname` the answer lists these files with number, step, procedure step and size, and counts the others. Several files of one name bring that list and none is read: each can be another step's. A file comes as its first 150 and last 50 lines, with the places of a dump's headings; `from_line` or `find` bring others, within the same limits.
+- <a id="program-reader"></a>**Programs** (proposed, [ADR-0030](adr/0030-program-reader.md)), where the site [switched it on](deploy.md#program-reader). `overview` shows the sections with compiler and date, what is called, files and messages; `place` the instructions around an offset and where their fields were set; `part` the lines from an offset on, for an assembler program as statements. An offset counts in the section named, else in the program. A line with `?` only looks like an instruction. A program object, a member that did not arrive whole or one that is too large is refused with its own code.
 - **Errors** have a fixed message and a code, never text of z/OS.
 - **Start-up.** The agent asks the bridge for its list of tools. The log line `zowe_mcp_unreachable` means that there was no list, an empty one, or one with a tool that this release does not know. The agent starts all the same.
 
-Deploy owns the [sessions](deploy.md#zos-session-cap), the [times](deploy.md#zos-call-deadline), the [stop after a refused logon](deploy.md#zos-logon-stop) and the [name forms](deploy.md#zos-name-forms).
+Deploy owns the [sessions](deploy.md#zos-session-cap), the [times](deploy.md#zos-call-deadline) and the [stop after a refused logon](deploy.md#zos-logon-stop).
 
 <a id="zos-job-list"></a>
 ### What a job list says
@@ -2335,7 +2349,7 @@ Deploy owns the [sessions](deploy.md#zos-session-cap), the [times](deploy.md#zos
 
 ### Secrets taken out of z/OS text
 
-Before text leaves the bridge, control characters are removed and secrets become `[REDACTED]`: PEM private keys, password, passphrase and key operands (`PASSWORD(...)`, `PHRASE(...)`, `PW=`, their `NEW` forms, `READPW(...)` and its kind, `KEYMASKED`, `KEYENCRYPTED`, `SESSKEY`), assignments to a password, secret, token or API key, a password word followed by a value, `Bearer` and `Basic` values, and TSO `LOGON user/password`. Logon secrets without such a word are recognised by where they stand (`mcp/logon_screen.py`, which the GitLab gateway uses too):
+Before text leaves the bridge, control characters are removed and secrets become `[REDACTED]`: PEM private keys, password, passphrase and key operands (`PASSWORD(...)`, `PHRASE(...)`, `PW=`, their `NEW` forms, `READPW(...)` and its kind, `KEYMASKED`, `KEYENCRYPTED`, `SESSKEY`), assignments to a password, secret, token or API key, a password word followed by a value, `Bearer` and `Basic` values, and TSO `LOGON user/password`. Statements are read over lines that end in `-`, `+` or `\`. Logon secrets without such a word are recognised by where they stand (`mcp/logon_screen.py`, which the GitLab gateway uses too):
 
 - the input of a step that runs the FTP client, and lines followed by FTP subcommands;
 - NETRC entries, Connect:Direct node ids, Teradata `LOGON` and SQL `CONNECT`;

@@ -49,16 +49,17 @@ def test_the_example_is_a_file_that_is_taken(tmp_path):
      "connectors.test.user_secret is the Secret of connectors.prod.user_secret: each z/OS user and each token has a Secret"),
     ("token_secret: zos-token-test", "token_secret: zos-token-prod", "is the Secret of connectors.prod.token_secret"),
     ("token_secret: zos-token-test", "token_secret: zos-user-prod", "is the Secret of connectors.prod.user_secret"),
-    ("systems: [SYST]", "systems: [SYSB]", "names a system that is named already: one connector speaks for a system"),
+    ("systems: [SYST]", "systems: [SYST, SYST]", "connectors.test.systems names a system twice"),
     ("    groups: [zos-test, docs-admins]\n", "", "connectors.test must set groups"),
+    ("groups: [zos-test, docs-admins]", "groups: ['zos-test, docs-admins']", "must be one group name, without a comma"),
     ("default_system: SYSA", "default_system: SYSX", "default_system names a system that no connector speaks for"),
     ("    user_secret: zos-user-test", "    allowed_names: [A.B]\n    user_secret: zos-user-test",
      "takes no list of names: the security product's profile of the z/OS user alone decides what is read"),
     ("shared with SYST,", "</SITE_HINTS_DATA>", "must be one line without < > or a backquote"),
     ("shared with SYST,", "x" * 160, "connectors.prod.hints says"),
-    ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
+    ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: /work/settings/zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
      "a field that connectors.test.ftp does not take"),
-], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "default", "a-list", "hint-form",
+], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "one-group", "default", "a-list", "hint-form",
         "hint-length", "a-password"])
 def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_its_values(tmp_path, old, new, says):
     assert old in EXAMPLE
@@ -69,7 +70,8 @@ def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_
 
 
 def test_the_file_and_the_single_system_keys_are_refused_together(tmp_path):
-    for key in systems_file.REPLACED:
+    lists = {"ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_JES_OWNER_PREFIXES"}
+    for key in lists | set(systems_file.REPLACED):
         with pytest.raises(ValueError, match="either in that file or with the single-system keys, not both") as refused:
             _selected(tmp_path, **{key: "some-value"})
         assert str(refused.value).startswith(f"{key} is set while ZOS_SYSTEMS_FILE selects systems.yaml")
@@ -174,6 +176,7 @@ _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\
     (_GO, _GO + "      //LOG DD DISP=SHR,DSN=@WORK@.@ID@.SAID\n", "//SYSPRINT", "would take the place of the messages that refused looks for in SAID: write DISP=MOD"),
     (_GO, _GO + "      //ASKED DD *\n      @ARGUMENT@\n", "@ARGUMENT@", "@ARGUMENT@ cannot begin a line, because one that looks like JCL would end the data."),
     ("    refused:", "    run_time: LOG\n    refused:", "run_time", "must be the last part of a data set @WORK@.@ID@.NAME that is written behind @GO@"),
+    ("    refused:", "    listing: SAID\n    refused:", "listing", "must be the last part of a data set @WORK@.@ID@.NAME that is written before @GO@"),
     (LANGUAGE[LANGUAGE.index("    faulty:"):], "", "title", "languages.site4 faulty and refused belong together"),
     ("      COPIES\n", f"      COPIES{'X' * 70}\n", "COPIESX", "copies: a rule of your own in wrong refuses this line: what stands behind column 72 is not read."),
 ])
@@ -208,11 +211,54 @@ def test_a_goals_block_that_could_not_work_is_refused(tmp_path, text, says):
         _selected(tmp_path, text)
 
 
-def test_systems_may_share_the_model_key_of_their_programs(tmp_path):
-    file = yaml.safe_load(PROGRAMS)
-    file["connectors"]["more"] = file["connectors"]["test"] | {"systems": ["SYSU"], "user_secret": "zos-user-more", "token_secret": "zos-token-more"}
-    held = json.loads(_selected(tmp_path, json.dumps(file))["AIRGAP_SYSTEMS"])["connectors"]
-    assert [one["jobs"]["programs"]["key_secret"] for one in held if "jobs" in one] == ["zos-programs-key"] * 2
+# A second team on the test system: a copy of its entry, with a z/OS user, groups and paths of its own.
+_TEST = GOALS[GOALS.index("  test:\n"):GOALS.index("\n# A worker that reaches")] + "\n"
+_PAY = _TEST.replace("test:", "pay:").replace("-test", "-pay").replace("DEMO.", "PAY.")
+TWO_TEAMS = GOALS.replace(_TEST, _TEST + _PAY)
+
+
+def test_two_teams_may_each_have_an_entry_for_one_system_and_the_operator_is_told_who_is_asked(tmp_path):
+    held = _selected(tmp_path, TWO_TEAMS)
+    connectors = systems_file.connectors(held)
+    assert [(one["id"], one["systems"]) for one in connectors] == [("prod", ["SYSA", "SYSB"]), ("test", ["SYST"]), ("pay", ["SYST"])]
+    assert [one["jobs"]["programs"]["key_secret"] for one in connectors if "jobs" in one] == ["zos-programs-key"] * 2  # it may be shared
+    notes = [line.strip() for line in systems_file.describe(held) if " NOTE: " in line]
+    assert notes == [("NOTE: SYST is in the entries test, pay, each with a z/OS account of its own. A user in the groups of more than one of them is asked "
+                      "which to use, and writes it as in SYST as test")]
+    # On another system the same path can be right, which only the operator knows.
+    noted = systems_file.describe(_selected(tmp_path, _pay_with(("PAY.", "DEMO."), *_NAME, _OWN_NAME, *_ADDRESS)))
+    assert [line for line in noted if " NOTE: jobs of " in line] == [
+        ("  NOTE: jobs of SYST, SYSU are all written under DEMO.WORK. If two of these systems share disks or a catalog, each "
+         "lists, counts and deletes the jobs of the other: give each a prefix of its own")]
+
+
+_NAME, _OWN_NAME = [("systems: [SYST]", "systems: [SYSU]")], ("sysname: SYST ", "sysname: SYSU ")
+_ADDRESS = [("host: syst.", "host: sysu."), ("192.0.2.35", "192.0.2.36")]
+
+
+def _pay_with(*changes: tuple[str, str]) -> str:
+    pay = _PAY
+    for old, new in changes:
+        assert old in pay
+        pay = pay.replace(old, new)
+    return TWO_TEAMS.replace(_PAY, pay)
+
+
+@pytest.mark.parametrize(("changes", "says"), [
+    ([("PAY.WORK", "DEMO.WORK")], "pay.jobs.prefix and connectors.test.jobs.prefix"),
+    ([("PAY.WORK", "DEMO.WORK.PAY")], "pay.jobs.prefix and connectors.test.jobs.prefix"),
+    ([("PAY.RUNS", "DEMO.WORK.R")], "pay.jobs.programs.prefix and connectors.test.jobs.prefix"),
+    ([("PAY.WORK", "DEMO.RUNS"), *_ADDRESS], "pay.jobs.prefix and connectors.test.jobs.programs.prefix"),
+    ([("PAY.WORK", "DEMO.WORK"), *_NAME, _OWN_NAME], "pay.jobs.prefix and connectors.test.jobs.prefix"),
+    ([("PAY.WORK", "DEMO.WORK"), *_NAME, *_ADDRESS], "pay.jobs.prefix and connectors.test.jobs.prefix"),
+], ids=["one-path", "inside", "of-programs", "by-its-name", "by-its-address", "by-its-own-name"])
+def test_two_accounts_that_write_under_one_path_of_a_system_are_refused(tmp_path, changes, says):
+    with pytest.raises(ValueError) as refused:
+        _selected(tmp_path, _pay_with(*changes))
+    line = TWO_TEAMS[:TWO_TEAMS.index("  pay:")].count("\n") + 1
+    assert str(refused.value).startswith(f"systems.yaml line {line}: connectors.{says} are the same path, or one lies inside the other, and both ")
+    # An entry that does not run touches nothing.
+    _selected(tmp_path, _pay_with(*changes, ("    # enabled: false", "    enabled: false")))
 
 
 def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_log(tmp_path):
@@ -225,7 +271,7 @@ def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_lo
 
 
 def _values(tmp_path: Path, text: str = EXAMPLE, **over: str) -> dict[str, Any]:
-    text = text.replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    text = text.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
     env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
     env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins", **over} | _selected(tmp_path, text)
     out = tmp_path / "values.yaml"
@@ -257,7 +303,7 @@ def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
         assert not env.get("MCP_DATASET_ALLOWLIST") and not env.get("MCP_JES_JOBNAME_PREFIXES")
         # Every Secret the pod names is its own.
         named = {one["secretKeyRef"]["name"] for one in env.values() if isinstance(one, dict) and "secretKeyRef" in one}
-        assert named == {f"zos-user-{name}", f"zos-token-{name}"}
+        assert named == {f"zos-user-{name}", f"zos-token-{name}"} and env["MCP_FTP_SECRET_NAME"] == f"zos-user-{name}"
         # Its label is on its pod, its Service and its rule, and on no other connector's.
         labels = bridge["spec"]["template"]["metadata"]["labels"]
         assert labels["app"] == "rag-mcp-ftp" and labels["zos-connector"] == name  # refuse_stopped_logons finds it so
@@ -271,7 +317,7 @@ def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
     agent = _env(found["Deployment", "rag-agent"])
     assert "ZOWE_MCP_BASE_URL" not in agent and "ZOWE_MCP_AUTH_TOKEN" not in agent
     systems = zos_systems.load(agent["ZOS_SYSTEMS"].replace("$$", "$"))
-    assert systems.default == "SYSA" and systems.permitted(["zos-test"]) == ("SYST",)
+    assert systems.default == "SYSA" and tuple(systems.permitted(["zos-test"])) == ("SYST",)
     for one in systems.connectors:
         assert ("Service", one.url.removeprefix("http://").removesuffix(":8081")) in found
         assert agent[one.token_variable]["secretKeyRef"]["name"] == f"zos-token-{one.id}"
@@ -285,6 +331,29 @@ def test_a_connector_left_out_leaves_the_others_as_they_were(tmp_path):
     assert prod and all(one[key] == value for key, value in prod.items())
     assert not any("mcp-ftp-test" in name for _, name in one)
     assert "SYST" not in _env(one["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("shared with SYST", "")
+
+
+def test_the_output_of_programs_is_opened_for_one_connector_and_the_deploy_names_who_reads_it(tmp_path):
+    text = EXAMPLE.replace("    # spool_dds: ", "    spool_dds: ")
+    without, found = _objects(_values(tmp_path)), _objects(_values(tmp_path, text))
+    assert {key for key in found if found[key] != without.get(key)} == {("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
+    assert _env(found["Deployment", "rag-mcp-ftp-test"])["MCP_SPOOL_DDS"] == "CEEDUMP,SYSUDUMP,SYSOUT"
+    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
+    assert [one.spool_dds for one in systems.connectors] == [(), ("CEEDUMP", "SYSUDUMP", "SYSOUT")]
+    assert ("    output of programs, which can hold customer data: everybody in the groups zos-test,docs-admins can read CEEDUMP,SYSUDUMP,"
+            "SYSOUT of each job that the z/OS user may read, once ZOS_READ_ENABLED_TOOLS names jes_spool_read") in systems_file.describe(
+                _selected(tmp_path, text))
+
+
+def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_them(tmp_path):
+    text = EXAMPLE.replace("    # program_reader: ", "    program_reader: ")
+    without, found = _objects(_values(tmp_path)), _objects(_values(tmp_path, text))
+    assert {key for key in found if found[key] != without.get(key)} == {("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
+    assert _env(found["Deployment", "rag-mcp-ftp-test"])["MCP_PROGRAM_READER"] == "true"
+    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
+    assert [one.program_reader for one in systems.connectors] == [False, True]
+    assert ("    programs: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the load modules that the "
+            "z/OS user may read") in systems_file.describe(_selected(tmp_path, text))
 
 
 def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_it_was(tmp_path):
@@ -303,18 +372,13 @@ def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_
     assert (settings["system"], settings["prefix"], settings["max_kept"]) == ("SYST", "DEMO.$WORK", 20)
     systems = zos_systems.load(changed["Deployment", "rag-agent"]["ZOS_SYSTEMS"].replace("$$", "$"))
     # Reading is no permission for jobs, and jobs none for reading.
-    assert systems.job_systems(["zos-test", "docs-admins"]) == () and systems.job_systems(["zos-test-jobs"]) == ("SYST",)
-    assert systems.permitted(["zos-test-jobs"]) == ()
+    assert not systems.job_systems(["zos-test", "docs-admins"]) and tuple(systems.job_systems(["zos-test-jobs"])) == ("SYST",)
+    assert not systems.permitted(["zos-test-jobs"])
     webui = json.dumps(found["Deployment", "rag-openwebui"])
     assert json.dumps({"name": "RAG_ZOS_JOBS", "value": "true"}) in webui and "RAG_ZOS_JOBS" not in json.dumps(without["Deployment", "rag-openwebui"])
     shown = "\n".join(systems_file.describe(_selected(tmp_path, jobs)))
     assert "    jobs on SYST: ON for groups zos-test-jobs, who see each other's jobs; written under DEMO.$WORK, job names DEMO*" in shown
-    two = _selected(tmp_path, jobs)
-    held = json.loads(two[systems_file.RESOLVED_ENV])
-    held["connectors"][0]["jobs"] = held["connectors"][1]["jobs"] | {"system": "SYSA"}
-    noted = systems_file.describe(two | {systems_file.RESOLVED_ENV: json.dumps(held)})[-1]
-    assert noted.startswith("  NOTE: jobs of SYSA, SYST are all written under DEMO.$WORK. If two of these") and "NOTE" not in shown
-    assert "jobs on SYSA" not in shown and "jobs on" not in "\n".join(systems_file.describe(_selected(tmp_path)))
+    assert "NOTE" not in shown and "jobs on SYSA" not in shown and "jobs on" not in "\n".join(systems_file.describe(_selected(tmp_path)))
     values["zosRead"]["connectors"][1]["jobs"]["system"] = "SYSA"
     done = _helm_render(values)
     assert done.returncode != 0 and "jobs.system must be one of the systems of its entry" in done.stderr
@@ -380,18 +444,19 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
 def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_it_alone(tmp_path, monkeypatch):
     over = {**_GATEWAY, "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,member_list", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
             "ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"}
-    without, found = (_objects(_values(tmp_path, text, **over)) for text in (PROGRAMS, GOALS))
+    without, found = (_objects(_values(tmp_path, text, **over)) for text in (TWO_TEAMS.partition("\ngoals:")[0], TWO_TEAMS))
     new = {("PersistentVolumeClaim", "rag-goals-data"), ("Deployment", "rag-goals"), ("Service", "rag-goals"), ("NetworkPolicy", "rag-goals")}
-    bridges = {("NetworkPolicy", "rag-mcp-ftp-prod"), ("NetworkPolicy", "rag-mcp-ftp-test")}
+    bridges = {("NetworkPolicy", f"rag-mcp-ftp-{name}") for name in ("prod", "test", "pay")}
     assert set(found) - set(without) == new and {key for key in without if found[key] != without[key]} == {("Deployment", "rag-agent"), *bridges}
     # Who may reach it, and that it may reach the connectors beside the agent.
     agent, worker = ({"podSelector": {"matchLabels": {"app": name}}} for name in ("rag-agent", "rag-goals"))
     assert found["NetworkPolicy", "rag-goals"]["spec"]["ingress"] == [{"from": [agent], "ports": [{"protocol": "TCP", "port": 8080}]}]
-    assert [found[key]["spec"]["ingress"][0]["from"] for key in sorted(bridges)] == [[agent, worker]] * 2
+    assert [found[key]["spec"]["ingress"][0]["from"] for key in sorted(bridges)] == [[agent, worker]] * 3
     # Of the secrets it has the bearers of the sources and its own; of the docs Pipe's, the agent's key and the z/OS users none.
     pod, env = found["Deployment", "rag-goals"], _env(found["Deployment", "rag-goals"])
     assert {name: one["secretKeyRef"]["name"] for name, one in env.items() if isinstance(one, dict)} == {
-        "ZOWE_MCP_AUTH_TOKEN_PROD": "zos-token-prod", "ZOWE_MCP_AUTH_TOKEN_TEST": "zos-token-test", "GOALS_TOKEN": "rosetta-goals", "LLM_API_KEY": "rosetta-goals"}
+        "ZOWE_MCP_AUTH_TOKEN_PROD": "zos-token-prod", "ZOWE_MCP_AUTH_TOKEN_TEST": "zos-token-test", "ZOWE_MCP_AUTH_TOKEN_PAY": "zos-token-pay",
+        "GOALS_TOKEN": "rosetta-goals", "LLM_API_KEY": "rosetta-goals"}
     asked = _env(found["Deployment", "rag-agent"])
     assert asked["GOALS_TOKEN"] == env["GOALS_TOKEN"] and asked["GOALS_URL"] == "http://rag-goals:8080" and "GOALS_URL" not in env
     assert pod["spec"]["replicas"] == 1 and pod["spec"]["strategy"] == {"type": "Recreate"}
@@ -402,12 +467,19 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
     # The process starts with this environment, and offers what the agent's live tools offer.
     given = {name.lower(): value.replace("$$", "$") for name, value in env.items() if isinstance(value, str) and name.lower() in Settings.model_fields}
     settings = Settings(_env_file=None, **given, llm_api_key="k", goals_token="t" * 32, goals_store_path=str(tmp_path / "goals.db"))
-    for name in ("ZOWE_MCP_AUTH_TOKEN_PROD", "ZOWE_MCP_AUTH_TOKEN_TEST"):
-        monkeypatch.setenv(name, "t" * 32)
+    for name in ("PROD", "TEST", "PAY"):
+        monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{name}", name * 9)
     apps = service.create_app(lambda: service.working(settings), settings.goals_token)
     with TestClient(apps) as client:
         assert client.get("/healthz").json() == {"status": "ok"}
         assert apps.state.worker.sources.settings.tool_research_tool_names() == ("dataset_read", "member_list")
+        # Of two teams on one system each has its programs run by its own connector, which knows the system by the name alone.
+        systems = zos_systems.load(asked["ZOS_SYSTEMS"].replace("$$", "$"))
+        for team in ("test", "pay"):
+            [(shown, name)] = systems.job_systems([f"zos-{team}-jobs"]).items()
+            place = apps.state.worker._place_of(name)
+            assert (shown, place.system, place._url) == ("SYST", "SYST", f"http://rag-mcp-ftp-{team}:8081")
+            assert place._headers == {"Authorization": f"Bearer {team.upper() * 9}"}
     assert ("  goals: ON: the worker rag-goals reads with the rights of the user who gave a goal, writes programs and tests them on every system above with "
             "programs, for the same groups; token and model key from Secret rosetta-goals") in systems_file.describe(
         _selected(tmp_path, GOALS) | {"ZOS_READ_ENABLED": "true"})
@@ -428,7 +500,7 @@ def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says
 
 def test_the_paths_that_java_needs_reach_the_service_and_are_shown_to_the_operator(tmp_path):
     paths = {"java_sdk": "/usr/lpp/java/J8.0_64", "java_directory": "/u/" + "x" * 57}
-    names = ["rexx", "clist", "cobol", "hlasm", "java"]
+    names = ["rexx", "clist", "cobol", "hlasm", "java", "c"]
     text = PROGRAMS.replace("languages: [rexx] ", f"languages: [{', '.join(names)}] ").replace("tasks_a_day: 10", "\n        ".join(f"{name}: {path}" for name, path in paths.items()))
     held = json.loads(_env(_objects(_values(tmp_path, text, **_GATEWAY))["Deployment", "rag-mcp-ftp-test"])["MCP_JOBS"].replace("$$", "$"))["programs"]
     assert held["languages"] == names and held.items() >= paths.items()
@@ -462,22 +534,22 @@ def test_an_entry_that_would_not_reach_its_model_or_shares_a_secret_with_another
         _values(tmp_path, text, **_GATEWAY | over)
 
 
-@pytest.mark.parametrize("path", [("secretName",), ("bridgeToken", "secretName"), ("systems",)], ids="-".join)
-def test_the_chart_itself_refuses_two_connectors_with_one_secret_or_system(tmp_path, path):
+@pytest.mark.parametrize("path", [("secretName",), ("bridgeToken", "secretName")], ids="-".join)
+def test_the_chart_itself_refuses_two_connectors_with_one_secret(tmp_path, path):
     values = _values(tmp_path)
     first, second = values["zosRead"]["connectors"]
     for key in path[:-1]:
         first, second = first[key], second[key]
     second[path[-1]] = first[path[-1]]
     done = _helm_render(values)
-    assert done.returncode != 0 and "a name, a system or a Secret stands twice" in done.stderr
+    assert done.returncode != 0 and "a name or a Secret stands twice" in done.stderr
 
 
 _ZOSMF = """    connection: zosmf
     zosmf:
       host: syst.example.invalid
       host_ip: 192.0.2.35
-      ca_file: zos-ca.pem
+      ca_file: /work/settings/zos-ca.pem
       code_page: IBM-1047
 """
 
@@ -536,7 +608,7 @@ def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, 
     ("connection: zosmf", "connection: https", "connectors.test.connection must be one of ftp, zosmf"),
     ("      host: syst.example.invalid\n", "", "connectors.test must set zosmf.host"),
     ("      code_page: IBM-1047\n", "      verify: false\n", "a field that connectors.test.zosmf does not take"),
-    ("      ca_file: zos-ca.pem\n", "", "connectors.test: ZOS_READ_ENABLED=true but required inputs are missing: zosmf.ca_file"),
+    ("      ca_file: /work/settings/zos-ca.pem\n", "", "connectors.test: ZOS_READ_ENABLED=true but required inputs are missing: zosmf.ca_file"),
     ("      host_ip: 192.0.2.35\n", "", "required inputs are missing: zosmf.host_ip"),
     ("code_page: IBM-1047", "code_page: cp1047", "zosmf.code_page must be written as IBM-1047 is"),
     # Named by no connection, and its shape is still checked.
@@ -544,7 +616,7 @@ def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, 
 ], ids=["connection", "host", "no-switch", "authority", "address", "code-page", "unused-block"])
 def test_a_zosmf_entry_that_would_not_reach_one_verified_server_is_refused(tmp_path, old, new, says):
     assert old in _ZOSMF
-    text = _over_zosmf(block=_ZOSMF.replace(old, new)).replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    text = _over_zosmf(block=_ZOSMF.replace(old, new)).replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
     env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
     try:
         env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins"} | _selected(tmp_path, text)
@@ -583,7 +655,8 @@ _SINGLE = "NAMESPACE=ns\nZOS_READ_SECRET={}\n"
 
 
 def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00Z", pods: object = _pods(), text: str = EXAMPLE,
-               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true", missing: str = "no-key-is"):
+               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true", missing: str = "no-key-is",
+               user_and_password: str = "dQ== c2FtZQ=="):
     """The real check over a scripted kubectl, which keeps the one ConfigMap it is given. The Secrets zos-user-test
     and zos-user-copy hold one password."""
     make_bin_tree(tmp_path, ["common.sh", "preflight.sh", "systems_file.py", "models_file.py", "logon_stops.py"])
@@ -605,7 +678,7 @@ case "$*" in
   *"delete configmap rag-zos-logon-stops"*) rm -f {tmp_path}/kept.json ;;
   *" apply "*) cat > {tmp_path}/kept.json ;;
   *zos-token-*) printf %s {"YWFh" * 12} ;;
-  *zos-user-test*|*zos-user-copy*) printf %s 'dQ== c2FtZQ== ' ;;
+  *zos-user-test*|*zos-user-copy*) printf %s '{user_and_password} ' ;;
   *) printf %s 'dQ== b3RoZXI= ' ;;
 esac
 """, encoding="utf-8")
@@ -688,6 +761,15 @@ def test_a_deploy_knows_from_the_operator_file_whether_a_worker_for_goals_runs(t
     for more, secret in (("", "rosetta-goals"), *((f"ZOS_READ_DRY_RUN={on}\n", "") for on in ("true", "1", "yes"))):
         done = _preflight(tmp_path, "", check='export ZOS_READ_ENABLED\necho "Secret: $(goals_secret)."', text=GOALS, env=_FILE + more)
         assert f"Secret: {secret}." in done.stdout, done.stderr
+
+
+@pytest.mark.parametrize(("env", "user_and_password", "key"), [
+    (_FILE, "dQ== c2FtZQo=", "ftp-password"), (_SINGLE.format("zos-user-test"), "dQ0= c2FtZQ==", "ftp-user")], ids=["file", "single-keys"])
+def test_a_z_os_user_or_password_with_a_line_end_is_refused_before_a_bridge_starts_with_it(tmp_path, env, user_and_password, key):
+    done = _preflight(tmp_path, "False", check="require_zos_read_secrets", env=env, user_and_password=user_and_password)
+    assert done.returncode != 0 and "went-on" not in done.stdout
+    assert f"E_ZOS_LINE_END: Secret zos-user-test key {key} holds a line end" in done.stderr
+    assert not any(value in done.stdout + done.stderr for value in ("same", *user_and_password.split()))
 
 
 def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):

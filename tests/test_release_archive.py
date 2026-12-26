@@ -231,10 +231,12 @@ class FakeRegistry:
                 status = fake.faults.get("status")
                 if status:
                     return self._send(status)
-                location = f"{fake.storage_url}/blobs/{match[1]}?sig=signed-query"
-                return self._send(307, headers={"Location": location})
+                storage = fake.faults.get("storage", fake.storage_url)
+                return self._send(307, headers={"Location": f"{storage}/blobs/{match[1]}?sig=signed-query"})
 
             def _storage(self):
+                if self.path.startswith("/moved/"):
+                    return self._send(307, headers={"Location": self.path.removeprefix("/moved")})
                 hexd = self.path.split("/blobs/", 1)[1].split("?", 1)[0]
                 data = fake.blob(hexd)
                 if hexd == fake.faults.get("tamper"):
@@ -411,6 +413,7 @@ def test_push_refuses_unsigned_bundle_before_any_registry_call(env, signing):
     ("sums", "SHA256SUMS signature verification failed"),
     ("extra", "SHA256SUMS must list exactly the bundle members"),
     ("manifest_sha", "MANIFEST sha does not match the release SHA"),
+    ("link", "bundle must contain only regular files"),
 ])
 def test_push_refuses_tampered_bundle(env, signing, tamper, message):
     sha = sha_of(2)
@@ -423,6 +426,9 @@ def test_push_refuses_tampered_bundle(env, signing, tamper, message):
             sums.write(f"{'0' * 64}  extra.bin\n")
     elif tamper == "extra":
         (bundle / "unsigned-extra.tar").write_bytes(b"rides along")
+    elif tamper == "link":  # to the signed bytes, which lie elsewhere on the host
+        member = bundle / f"app-agent-{sha}.tar"
+        member.symlink_to(member.rename(env["tmp"] / "elsewhere.tar"))
     else:
         (bundle / "MANIFEST.txt").write_text(f"sha: {sha_of(99)}\ndate: 2026-10-06T20:47:05Z\n")
         write_sums(bundle)
@@ -467,13 +473,14 @@ def test_push_refuses_public_package_before_pushing(env, signing):
     assert [row[0] for row in record_rows(env)] == [first]
 
 
-def test_push_stops_and_does_not_record_when_package_turns_public(env, signing):
+@pytest.mark.parametrize("visibility", ["public", "internal"])
+def test_push_stops_and_does_not_record_when_package_turns_public(env, signing, visibility):
     sha = sha_of(7)
     result = push(env, signing, make_bundle(env["tmp"], signing, sha), sha,
-                  extra={"FAKE_VISIBILITY_AFTER_PUSH": "public"})
+                  extra={"FAKE_VISIBILITY_AFTER_PUSH": visibility})
     assert result.returncode == 2
     assert "package visibility before push: absent" in result.stdout
-    assert "is public after push, not private" in result.stderr
+    assert f"is {visibility} after push, not private" in result.stderr
     assert not env["record"].exists()
 
 
@@ -629,6 +636,7 @@ def test_pull_resumes_a_partial_left_by_an_earlier_run(env, signing):
     out.mkdir()
     shutil.copyfile(bundle / "MANIFEST.txt", out / "MANIFEST.txt")  # a completed member
     (out / "SHA256SUMS").write_text("truncated")                  # a damaged member
+    (out / "PACKING_RECORD.txt").write_bytes(bytes((bundle / "PACKING_RECORD.txt").stat().st_size))  # and one of the right size
     partial = env["tmp"] / ".pulled.partial"
     partial.mkdir()
     (partial / f"{agent}.partial").write_bytes((bundle / f"app-agent-{sha}.tar").read_bytes()[:12_345])
@@ -676,6 +684,7 @@ def test_pull_refuses_a_corrupted_resumed_byte(env, signing):
 def test_blob_redirect_never_forwards_authorization_and_token_is_never_printed(env, signing):
     sha = sha_of(20)
     assert push(env, signing, make_bundle(env["tmp"], signing, sha), sha).returncode == 0
+    env["registry"].faults["storage"] = env["registry"].storage_url + "/moved"  # which redirects once more, to itself
     result = pull(env, signing, record_rows(env)[0][1], env["tmp"] / "pulled")
     assert result.returncode == 0, result.stderr
     requests = env["registry"].requests
@@ -688,6 +697,14 @@ def test_blob_redirect_never_forwards_authorization_and_token_is_never_printed(e
     assert storage and all(r["auth"] is None for r in storage)
     for secret in (TOKEN, "gho_fake"):
         assert secret not in result.stdout + result.stderr
+
+
+def test_a_blob_redirect_to_plain_http_is_refused(env, signing):
+    sha = sha_of(24)
+    assert push(env, signing, make_bundle(env["tmp"], signing, sha), sha).returncode == 0
+    env["registry"].faults["storage"] = "http://storage.example.invalid"
+    result = pull(env, signing, record_rows(env)[0][1], env["tmp"] / "pulled")
+    assert result.returncode == 2 and "registry and token URLs must use HTTPS" in result.stderr
 
 
 @pytest.mark.parametrize("realm", ["storage", "https://token.example.invalid/token",

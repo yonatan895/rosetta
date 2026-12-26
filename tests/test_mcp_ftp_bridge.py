@@ -669,7 +669,9 @@ def test_enabled_tools_default_dataset_read_only_and_refuses_uss_read() -> None:
     listed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     for cfg, tools in ((default, ("dataset_read",)), (_jes_config(), ("dataset_read", "job_status", "jes_spool_read"))):
         reply = server.handle_request(listed, cfg, lambda _c: FakeFTP())
-        assert tuple(tool["name"] for tool in reply["result"]["tools"]) == cfg.enabled_tools == tools
+        assert reply["result"]["tools"] == [{"name": name, **server.TOOL_SCHEMAS[name]} for name in tools] and cfg.enabled_tools == tools
+    more = server.handle_request(listed, _jes_config(spool_dds=("CEEDUMP",)), lambda _c: FakeFTP())["result"]["tools"][-1]
+    assert "JESYSMSG, CEEDUMP" in more["description"] and more["inputSchema"]["required"] == ["job_id"]
     for disabled in ("job_status", "jes_spool_read", "uss_read", "job_submit"):
         assert _refusal(default, disabled, {}) == "invalid_params:"
     for forbidden in (("uss_read",), ("dataset_read", "uss_read"), ("job_submit",), ()):
@@ -1128,7 +1130,7 @@ def test_jes_tools_fail_closed_without_the_interface_level_2_header() -> None:
 
 def test_d6_screening_redaction_delimiting_and_code_page() -> None:
     raw = (
-        "LINE1\x00\x07\u202e\u2066\u200bOK\tTAB\r\n"
+        "LINE1\x00\x07\u202e\u2066\u200bOK\tTAB\r\nA\u2028B\u2029C\n"
         "//JOB1 JOB USER=OPS,PASSWORD=SuperSecret1\n"
         "PASSWD=(OLD123,NEW456)\n"
         "SECRET: topsecret-val\n"
@@ -1141,7 +1143,7 @@ def test_d6_screening_redaction_delimiting_and_code_page() -> None:
     text = _read(raw, encoding="utf-8")  # only there do bidi and format characters exist
     assert "\x00" not in text and "\x07" not in text
     assert "\u202e" not in text and "\u2066" not in text and "\u200b" not in text
-    assert "LINE1OK\tTAB\n" in text
+    assert "LINE1OK\tTAB\nA\nB\nC\n" in text
     for secret in ("SuperSecret1", "OLD123", "NEW456", "topsecret-val", "hunter2", "abcdefgh12345678", "MIIEowIBAAKCAQEA"):
         assert secret not in text, secret
     for kept in ("PASSWORD=[REDACTED]", "PASSWD=[REDACTED]", "SECRET: [REDACTED]", "password [REDACTED]", "Bearer [REDACTED]",
@@ -1186,6 +1188,7 @@ def test_default_encoding_is_latin1_and_decodes_not_sign() -> None:
     ("ALU IBMUSER NOPASSWORD NOPHRASE", [], ["ALU IBMUSER NOPASSWORD NOPHRASE"]),
     # The end of a record, or the byte cap, cut the closing quote or parenthesis off.
     ("//J JOB PASSWORD='correct horse", ["horse"], []), ("PASSWD=(OLD123,NEW4", ["NEW4"], []), ('password "two words', ["words"], []),
+    ("password 'cut here\nCREDENTIAL=CREDVAL1", ["here", "CREDVAL1"], []),
 ])
 def test_d6_redacts_zos_password_operand_forms(line: str, secrets: list[str], kept: list[str]) -> None:
     # Quoted or not, any case, without eating the neighbouring operands.
@@ -1214,7 +1217,7 @@ _FTP_STEP = "//T EXEC PGM=FTP,PARM='ftp.example.test (EXIT'\n//INPUT DD *\n"
     ("machine h login BOB password is,QXJZ1 account QXJZ2\nmachine i", ["machine h login BOB password", "machine i"]),
     ("SUBMIT PROC=P SNODEID=(BOB,QXJZ1,'QXJZ)2') X=Y", ["PROC=P SNODEID=(BOB,", ") X=Y"]),
     (".LOGON production1/BOB, QXJZ1;\nSELECT 1;", ["production1/BOB", "SELECT 1;"]),
-    ("CONNECT TO D USER BOB USING 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
+    ("CONNECT TO D USER BOB USING 'QXJZ''QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
     ("CONNECT TO D USER BOB USING".ljust(72) + "00010000\n 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
     ("machine h login BOB account".ljust(72) + "00010000\n = (QXJZ1 QXJZ2)\nmachine i", ["machine h login BOB account", "\nmachine i"]),
     ("get https://BOB:QX@JZ1@h.example.test/x", ["https://BOB:[REDACTED]@h.example.test/x"]),
@@ -1239,7 +1242,8 @@ def test_d6_redacts_logon_secrets_without_a_keyword(text: str, kept: list[str]) 
         "LOOP     EQU   *\n         GET   INDCB,AREA\n         MVC   OUT(80),AREA\n         PUT   OUTDCB,OUT\n         B     LOOP",
         " EXEC SQL CONNECT TO :LOC USER :UID USING :PWD END-EXEC.\n THE USER GUIDE USING THE PANELS",
         "Values of the nightly copy\nUSER = BOB\nPROMPT = X\nUSER NAME FIELD\nof the first panel\nPUT X INTO IT",
-        "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\nldapsearch -w ? -b o=x",
+        "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\ncurl -w X h | ldapsearch -w ? -b o=x",
+        "THE BASIC -\n RULES OF A USER -\n GUIDE\nUSE TOKEN +\n AND USERID -\n AS KEYS",
     ],
 )
 def test_d6_leaves_ordinary_text_alone(text: str) -> None:
@@ -1261,10 +1265,24 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
     assert bridge.TRUNCATION_SUFFIX in shown and "QXJ" not in shown and text.split("\n")[0].split(" PHRASE")[0][:11] in shown
 
 
-@pytest.mark.parametrize(("text", "expected"), props.VALUES_OVER_CARDS)
+@pytest.mark.parametrize(("text", "expected"), [
+    *props.VALUES_OVER_CARDS, *props.VALUES_OVER_LINES, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD ~\n (~)"),
+    # The bridge's own rules.
+    ("TOKEN=(QXJZ1 -\n QXJZ2) X", "TOKEN=~\n ~ X"), ("PW= +\n (QXJZ1 -\n QXJZ2) X", "PW= ~\n (~\n ~) X"),
+    ("PASSWORD - 00000100\n  QXJZ1\nPASSWORD-\n QXJZ1", "PASSWORD - 00000100\n  ~\nPASSWORD-\n ~"), ("password-\nprotected",) * 2,
+    ("LOGON +\n BOB/QXJZ1/+\nQXJZ2", "LOGON +\n BOB/~\n~"), (".LOGON -\n BOB, -\n QXJZ1", ".LOGON -\n BOB, -\n ~"),
+    ("SIGNON USERID=( +\n BOB +\n , +\n QXJZ1)", "SIGNON USERID=( +\n BOB +\n ,~\n ~)"),
+    ("CONNECT TO D USER BOB -\n USING -\n 'QXJZ1 -\n QXJZ2'", "CONNECT TO D USER BOB -\n USING -\n ~\n ~"),
+    ("QUOTE +\n PASS +\n QXJZ1\nsshpass -p \\\n QXJZ1 ssh h\nldapadd -w \\\n QXJZ1 -v", "QUOTE +\n PASS +\n ~\nsshpass -p \\\n ~ ssh h\nldapadd -w \\\n ~ -v"),
+    ("curl -u \\\n \"BOB:QXJZ1 \\\n QXJZ2\" -U 'BOB:QXJZ1 \\\n QXJZ2' h", "curl -u \\\n \"BOB:~\n ~\" -U 'BOB:~\n ~' h"),
+    # Next lines that hold no value.
+    *((f"PASSWORD {mark}\n{line}", f"PASSWORD ~\n{line}") for mark, line in (
+        ("-", " USER(BOB)"), ("+", " &VALUE"), ("\\", "  --user bob"), ("-", "//X DD *"), ("+", "IKJ56455I BOB LOGON"),
+        ("-", "ask the help desk for it"), ("-", "'HOST A-B.C':'X'"), ("-", " =C'X'"), ("+", " R1,AREA"), ("+", " 'A-B.C'  =  X"), ("-", "\n NAME(X)"))),
+    ("ALU BOB PASSWORD\n PASSWORD(QXJZ1 -\n QXJZ2)", "ALU BOB PASSWORD\n ~\n ~)")])
 def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
     shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
-    assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
+    assert shown == [line.rstrip("0123456789 ") for line in expected.replace("~", "[REDACTED]").split("\n")]
     for end in range(len(text)):  # the byte cap may cut anywhere
         assert not re.search("QX|JZ", bridge.screen_zos_text(text[:end], cut=True)[:-1]), end
     assert "QX" not in bridge._screen_part(b"//SYSIN DD *\nUSR\nQXJZ\n", "ascii", final=False)
@@ -1309,7 +1327,7 @@ def test_d6_redacts_a_private_key_whose_begin_is_not_in_the_text() -> None:
         "//T EXEC PGM=FTP\n//INPUT DD DSN=A.B\n//  DD *\nQXJZQXJZ\nTYPE E\nMODE S\nSTRUCT F\n/*",
         "CONNECT TO DB1\n  USER BOB USING\n  'QXJZQXJZ';",
         " SIGNON USERID=( -\n  BOB, -\n  QXJZQXJZ, -\n  QXJZQXJZ) CASE=YES",
-        "machine h.example.test\n  login BOB\n  account QXJZ,QXJZ\n  password QXJZ;QXJZ\n",
+        "machine h.example.test\n  login BOB\n  account QXJZ,QXJZ\n  password QXJZ;QXJZ\nmachine i login BOB account\n QXJZ,QXJZ",
         "ftp h.example.test <<EOF\nBOB\nQXJZQXJZ\nput a b\nEOF\necho one\necho two\necho three",
     ],
 )
@@ -1419,6 +1437,11 @@ def test_spool_secret_straddling_cut_never_leaks() -> None:
     filler = _lines("TAIL", after // 40) + b"X" * (after % 40 - 1) + b"\n"
     text, _ = _window(_lines("HEAD", 200) + b"PASSWORD=\nSECRETVAL1\n" + filler)
     assert "SECRETVAL1" not in text and _GAP in text and "[REDACTED]" in text
+
+    logon = b"//SYSIN DD *\nUSR\nSECRETVAL2\n"  # the command that would show it as a logon lies in the gap
+    log = _pad(_window_budget(_SMALL_CAP)[1] - len(logon)) + logon + _lines("TAIL", 300)
+    text, _ = _window(_chunked(_spool_fake(log), 997))
+    assert "SECRETVAL2" not in text and "//SYSIN DD *" in text and _GAP in text
 
 
 # --- A value whose key sits before the tail's first kept line.
@@ -3312,20 +3335,30 @@ def _assert_probe_error_receipt(receipt: Receipt, error_class: str) -> dict[str,
     return records
 
 
-@pytest.mark.parametrize(("name", "value"), [
-    ("USER", "MRKUSRQ\n"), ("USER", "MRKUS\rRQ"), ("PASSWORD", "MRKPWDQ9\n"), ("PASSWORD", "MRKPW\rDQ9")])
-def test_site_probe_cli_refuses_cr_or_lf_in_credentials_before_any_connection(
-    monkeypatch, capsys, tmp_path: Path, name: str, value: str
+@pytest.mark.parametrize(("argv", "name", "value", "where"), [
+    ("--site-probe --receipt", "USER", "MRKUS\rRQ", "key ftp-user of Secret zos-read"),
+    ("--site-probe --receipt", "PASSWORD", "MRKPWDQ9\n", "key ftp-password of Secret zos-read"),
+    ("--transport http --port", "PASSWORD", "MRKPWDQ9\n", "key ftp-password of Secret zos-read"),
+    ("--transport stdio --port", "PASSWORD", "MRKPW\rDQ9", "MCP_FTP_PASSWORD"),  # started by hand
+], ids=["probe-user", "probe-password", "bridge", "by-hand"])
+def test_a_line_end_in_the_user_or_password_ends_the_start_before_anything_is_sent(
+    monkeypatch, capsys, tmp_path: Path, argv: str, name: str, value: str, where: str
 ) -> None:
-    # A Secret with a trailing newline, say: exit 2 with a fixed message.
-    out_file = tmp_path / "receipt.jsonl"
+    # ftplib refuses to send it, and that would count as a refused logon.
+    out_file, started = tmp_path / "7", list[str]()
+    for entry in ("create_app", "serve_http", "serve_stdio"):  # the application starts the worker of the programs
+        monkeypatch.setattr(mcp_main, entry, lambda *_a, **_k: started.append("started"))
     with _MiniFTPSServer() as srv:
         _probe_env(monkeypatch, HOST="127.0.0.1", PORT=str(srv.port), **{name: value})
-        assert mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET, "--receipt", str(out_file)]) == 2
-        assert srv.connections == 0
+        monkeypatch.setenv("MCP_BRIDGE_AUTH_TOKEN", "tok")
+        if "Secret" in where:
+            monkeypatch.setenv("MCP_FTP_SECRET_NAME", "zos-read")
+        assert mcp_main.main([*argv.split(), str(out_file) if "receipt" in argv else out_file.name]) == 2
+        assert srv.connections == 0 and started == []
     printed = capsys.readouterr()
     assert printed.out == "" and not out_file.exists()
-    assert printed.err == "mcp bridge site probe: MCP_FTP_USER and MCP_FTP_PASSWORD must not contain CR or LF\n"
+    assert printed.err == (f"mcp bridge{' site probe' if 'probe' in argv else ''}: invalid configuration ({where} holds a line end, "
+                           "CR or LF: write it again without one. Nothing was sent to z/OS)\n")
 
 
 @pytest.mark.parametrize(("replies", "logon", "error"), [

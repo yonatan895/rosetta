@@ -2,6 +2,8 @@
 
 Config is environment-only; in particular there is NO password flag —
 MCP_FTP_PASSWORD must arrive via a mounted secret or the environment.
+A line end in it or in MCP_FTP_USER ends every start but `--probe` with exit code 2, before a logon;
+`MCP_FTP_SECRET_NAME` (the chart sets it) is the Secret that the message names.
 `--probe` runs a one-time logon-free connectivity probe (ADR-0012 D5 point 5)
 without credentials to verify whether the target supports verified FTPS.
 `--site-probe` runs the read-only D8 site probe (one logon; `site_probe.py`)
@@ -21,6 +23,8 @@ the bridge stops when the agent has stopped waiting, answering `timeout`. Unset 
 hand): no total deadline, since such a bridge cannot know its caller's wait. The probes have none.
 `MCP_SYSTEMS` names the z/OS systems this bridge speaks for, at a site with several: a call for another
 one, or for none, is refused before a session. Unset: one unnamed system, and a call names none.
+`MCP_SPOOL_DDS` names the DD names of job output that jes_spool_read reads beside the two job logs. Unset: the logs only.
+`MCP_PROGRAM_READER=true` registers zos_program_text, which gives load modules as text (ADR-0030). Unset: not registered.
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
 `MCP_JOBS` (HTTP transport): the jobs block of one system as JSON, which adds `POST /jobs` (ADR-0027,
@@ -73,7 +77,7 @@ from rosetta.mcp.site_probe import name_form_lines, run_zos_probe, validate_targ
 from rosetta.mcp.zosmf_backend import ZosmfService
 from rosetta.mcp.zosmf_probe import parse_migrated, run_zosmf_probe
 from rosetta.probe_receipt import write_receipt
-from rosetta.zos_names import ZOS_SYSTEM
+from rosetta.zos_names import ZOS_SYSTEM, spool_dds
 
 # z/OSMF serves the data set requests of a user in TSO address spaces, of which z/OS admits few.
 ZOSMF_SESSIONS = 4
@@ -90,7 +94,19 @@ def _systems(raw: str) -> tuple[str, ...]:
     return names
 
 
+def _refuse_line_ends() -> None:
+    """In the user or the password. ftplib would not send one, which the count takes for a refused logon; z/OSMF would
+    get it, and z/OS would refuse the user."""
+    for name, key in (("MCP_FTP_USER", "ftp-user"), ("MCP_FTP_PASSWORD", "ftp-password")):
+        if set(os.environ.get(name, "")) & {"\r", "\n"}:
+            secret = os.environ.get("MCP_FTP_SECRET_NAME")
+            where = f"key {key} of Secret {secret}" if secret else name
+            raise ValueError(f"{where} holds a line end, CR or LF: write it again without one. Nothing was sent to z/OS")
+
+
 def _config_from_env() -> FTPConfig:
+    _refuse_line_ends()
+
     def _float(name: str, default: float) -> float:
         raw = os.environ.get(name)
         if raw is None or not raw.strip():
@@ -146,6 +162,8 @@ def _config_from_env() -> FTPConfig:
         enabled_tools=enabled_tools,
         jes_jobname_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_JOBNAME_PREFIXES", "")),
         jes_owner_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_OWNER_PREFIXES", "")),
+        spool_dds=spool_dds(os.environ.get("MCP_SPOOL_DDS", "")),
+        program_reader=_env_bool("MCP_PROGRAM_READER"),
         security_product_decides=parse_open_kinds(os.environ.get("MCP_SECURITY_PRODUCT_DECIDES", "")),
         systems=_systems(os.environ.get("MCP_SYSTEMS", "")),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
@@ -219,14 +237,6 @@ def _site_probe(args: argparse.Namespace) -> int:
         return 2
     if not config.host or not config.user or not config.password:
         print(f"mcp bridge site probe: {_must_be_set(config)}", file=sys.stderr)
-        return 2
-    if any(ch in value for value in (config.user, config.password) for ch in "\r\n"):
-        # ftplib would send USER and then fail (exit 3); refuse before any
-        # socket instead, and never echo the value.
-        print(
-            "mcp bridge site probe: MCP_FTP_USER and MCP_FTP_PASSWORD must not contain CR or LF",
-            file=sys.stderr,
-        )
         return 2
     _print_node_address("mcp bridge site probe")
     breaker = _logon_breaker(config.backend)

@@ -431,6 +431,7 @@ def test_vault_probe_passes_and_its_receipt_is_text_free(
     [
         ({"key_type": "rsa-2048"}, "vault.key_type", "fail", "not_rsa_3072"),
         ({"exportable": True}, "vault.key_type", "fail", "exportable"),
+        ({"exportable": None}, "vault.key_type", "fail", "exportable"),  # Vault does not say
         ({"pss": True}, "vault.sign_pkcs1v15_sha256", "fail", "verify_failed"),
         ({"sign_status": 403}, "vault.sign_pkcs1v15_sha256", "fail", "forbidden"),
         ({"read_status": 404}, "vault.key_read", "fail", "not_found"),
@@ -452,7 +453,8 @@ def test_vault_probe_fail_and_inconclusive_paths(
     assert "MRKERRBODYQ" not in json.dumps(checks)
 
 
-def test_vault_probe_unreachable_and_bad_config(capsys):
+def test_vault_probe_unreachable_and_bad_config(capsys, monkeypatch):
+    monkeypatch.setenv("VAULT_TOKEN", _PROBE_TOKEN)
     checks = _vault_probe("http://127.0.0.1:9")  # discard port: connection refused
     assert checks["vault.key_read"]["reason"] == "unreachable"
     assert checks["vault.sign_pkcs1v15_sha256"]["reason"] == "unreachable"
@@ -460,7 +462,8 @@ def test_vault_probe_unreachable_and_bad_config(capsys):
                             "--key-name", _PROBE_KEY]) == 2
     assert sign_vault.main(["vault-probe", "--vault-addr", "https://127.0.0.1:9",
                             "--key-name", "bad/name"]) == 2
-    assert "MRKTOKENQ" not in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "must use https://" in said and "invalid Vault transit key name" in said and "MRKTOKENQ" not in said
 
 
 def test_vault_probe_receipt_rules_equal_the_package_copy():

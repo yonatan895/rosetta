@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import secrets
+import subprocess
 import time
 
 import httpx2
@@ -40,6 +41,7 @@ from rosetta.logs import JsonFormatter, error_type
 from rosetta.ports import ChatResult, TokenUsage
 from tests.fakes import ServingGateFake
 from tests.helpers_agent_local import agent_client, agent_hit, chat_frames
+from tests.helpers_airgap import REPO, system_path, write_stub
 from tests.helpers_groups import permit_live_sources
 from tests.test_metrics import _points
 
@@ -1024,6 +1026,21 @@ def test_attachment_privacy_negative_control(client, metric_reader, caplog, monk
             client, metric_reader, caplog, monkeypatch,
             "/v1/answer", False, "answer", "sync_retrieval",
         )
+
+
+def test_the_cluster_lane_fails_when_the_collectors_log_holds_a_question(tmp_path):
+    write_stub(tmp_path / "kubectl", """#!/bin/sh
+case "$*" in
+  *pod-security*) printf restricted ;;
+  *readyReplicas*) printf 1 ;;
+  *status.phase}*) printf Running ;;
+  *' python3 - '*) printf '%s\\n' "$@" | grep '^canary-' > "$ASKED" ;;
+  *'logs deploy/otelcol '*) cat "$ASKED" ;;
+esac
+""")
+    lane = subprocess.run(["sh", str(REPO / "scripts/ci/observability_lane.sh"), "ns"], capture_output=True, text=True,
+                          env={"PATH": system_path(tmp_path), "ASKED": str(tmp_path / "asked")}, check=False)
+    assert lane.returncode == 1 and "canary_scan_logs: hits=2\n" in lane.stdout, lane.stderr
 
 
 def _settings_of_a_pod_with_no_variable(monkeypatch):

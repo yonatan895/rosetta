@@ -134,6 +134,7 @@ def test_fence_renders_an_skuid_allow_list_then_drop_and_the_slice_second_layer(
 @pytest.mark.parametrize("override, message", [
     ({"MFR_VM_GITLAB": "gitlab.site.example"}, "MFR_VM_GITLAB holds a value that is not an IP address or CIDR"),
     ({"MFR_VM_LITELLM": "0.0.0.0/0"}, "MFR_VM_LITELLM holds a range broader than /16"),
+    ({"MFR_VM_LITELLM": "2001:db8::/32"}, "MFR_VM_LITELLM holds a range broader than /16"),
     ({"MFR_VM_BLOCKED": "qdrant=198.51.100.3:6333 agent=203.0.113.7:8000 openshift-api=203.0.113.8:6443 "
                         "internet=203.0.113.9:443 host-loopback=127.0.0.1:22 host-address=192.0.2.99:22"},
      "blocked target qdrant lies inside an allowed address: its negative control could never fail"),
@@ -155,8 +156,9 @@ def test_fence_refuses_unsafe_or_unprovable_site_inputs(tmp_path, capsys, overri
     assert not out.exists()
 
 
-def test_site_env_inside_a_git_work_tree_is_refused(tmp_path, capsys):
-    (tmp_path / ".git").mkdir()
+@pytest.mark.parametrize("linked", [False, True])  # a linked work tree holds a file of that name
+def test_site_env_inside_a_git_work_tree_is_refused(tmp_path, capsys, linked):
+    (tmp_path / ".git").write_text("gitdir: x\n") if linked else (tmp_path / ".git").mkdir()
     (tmp_path / "private").mkdir()
     path = tmp_path / "private/site.env"
     path.write_text(SITE_ENV)
@@ -250,6 +252,8 @@ def test_install_fence_checks_before_loading_and_removes_for_the_negative_contro
                            "systemctl daemon-reload"]
     # The next ordinary operation after removal: the fence installs again.
     assert _fence(ctx) == 0 and ctx["loaded"].exists() and nft_file.read_bytes() == installed[0]
+    (ctx["bin"] / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+    assert _fence(ctx) == 2  # the slice's layer is not in force: no word of success
 
 
 def test_install_fence_without_nft_refuses_cleanly_and_changes_nothing(fence_host, capsys):
@@ -274,8 +278,9 @@ def test_install_fence_without_nft_refuses_cleanly_and_changes_nothing(fence_hos
 @pytest.mark.parametrize("listing", [
     _nft_listing(1500, op="!=", verdict="accept"),  # socket-less packets reach the drop
     _nft_listing(1501),                              # another uid
+    _nft_listing(1500).replace('{"rule"', '{"rule": {"chain": "output", "expr": [{"accept": null}]}}, {"rule"', 1),
     "not json",
-], ids=["skuid-not-equal-accept", "another-uid", "unreadable"])
+], ids=["skuid-not-equal-accept", "another-uid", "a-rule-before-it", "unreadable"])
 def test_install_fence_refuses_a_live_table_that_does_not_dispatch_only_the_agents_uid(fence_host, capsys, listing):
     ctx = fence_host
     ctx["listing"].write_text(listing)
@@ -384,8 +389,9 @@ def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch, seccom
     monkeypatch.setattr(vm, "require_agents_user", lambda *_: "agents")
     monkeypatch.setattr(vm, "preflight", lambda *_a, **_k: None)
     seen = []
-    monkeypatch.setattr(vm, "run_probe", lambda argv: seen.append(argv) or {})
-    vm.proof(site, False, "both")
+    tight = _results(*vm.probe_spec(site, "container")[1:])
+    monkeypatch.setattr(vm, "run_probe", lambda argv: seen.append(argv) or (tight if len(seen) == 3 else {}))
+    assert vm.proof(site, False, "both")[0] == 1  # the last place is tight, the two before it are not
     host, container, controller = seen
     assert host[0] == sys.executable
     assert "--user=1000770000:0" in container and "--user=2000:2000" not in container
@@ -731,6 +737,21 @@ def test_start_refuses_another_user_before_any_probe(start_host, capsys, tmp_pat
     assert vm.main(["start", "--site-env", str(other)]) == 2
     assert "run start as the agents user" in capsys.readouterr().err
     assert not start_host["log"].exists()
+
+
+@pytest.mark.parametrize(("case", "says"), [
+    ("no-answer", "the egress fence is not in force"), ("cluster-login", "this account holds OpenShift credentials"),
+    ("other-image", "MFR_VM_KIT_IMAGE is not loaded at MFR_VM_KIT_DIGEST")])
+def test_start_refuses_an_unproven_fence_account_or_image(start_host, capsys, tmp_path, monkeypatch, case, says):
+    site = start_host["site"]
+    if case == "no-answer":
+        monkeypatch.setattr(vm, "run_probe", lambda argv: {})
+    elif case == "cluster-login":
+        (tmp_path / "home/.kube").mkdir(parents=True)
+    else:
+        site.write_text(site.read_text().replace("sha256:ab", "sha256:cd"))
+    assert vm.main(["start", "--site-env", str(site)]) == 2 and says in capsys.readouterr().err
+    assert not start_host["log"].exists() or "podman run" not in start_host["log"].read_text()
 
 
 def test_a_uid_without_a_passwd_entry_is_never_the_agents_user(start_host, capsys, tmp_path, monkeypatch):

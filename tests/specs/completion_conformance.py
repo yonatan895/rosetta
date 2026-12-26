@@ -239,6 +239,8 @@ class Conformance:
     events: int = 0
     moved: bool = False  # the current run has taken a model step
     closed: bool = True  # before start() and after the recording block: wrappers only learn
+    # The run's threads write and fail beside each other: each judgement replaces the candidates whole.
+    lock: Any = field(default_factory=threading.RLock, repr=False)
 
     def start(self) -> None:
         """Begin at the model's initial state: revision 0 published, recorded."""
@@ -326,20 +328,21 @@ class Conformance:
         """A wrapper is about to fail the run at model pc (or "other": another document)."""
         if self.closed:
             return
-        if self.pending:
-            self._fail(f"fault at {pc} inside a multi-write step")
-        chosen: dict[State, tuple[str, ...]] = {}
-        for s, path in self._silent().items():
-            for step in model.run_steps(self.cfg, s):
-                other = step.label == "fault: another document fails"
-                if step.kind == ENV and step.label.startswith("fault:") and (
-                        other if pc == "other" else (not other and s.run is not None and s.run.pc == pc)) \
-                        and self._check(s, step) is None:
-                    chosen.setdefault(step.target, (*path, step.label))
-        if not chosen:
-            self._fail(f"fault at {pc}: the model has no such fault here")
-        self.candidates, self.moved = chosen, True
-        self.trace.append(f"{self.actor} fault at {pc}")
+        with self.lock:
+            if self.pending:
+                self._fail(f"fault at {pc} inside a multi-write step")
+            chosen: dict[State, tuple[str, ...]] = {}
+            for s, path in self._silent().items():
+                for step in model.run_steps(self.cfg, s):
+                    other = step.label == "fault: another document fails"
+                    if step.kind == ENV and step.label.startswith("fault:") and (
+                            other if pc == "other" else (not other and s.run is not None and s.run.pc == pc)) \
+                            and self._check(s, step) is None:
+                        chosen.setdefault(step.target, (*path, step.label))
+            if not chosen:
+                self._fail(f"fault at {pc}: the model has no such fault here")
+            self.candidates, self.moved = chosen, True
+            self.trace.append(f"{self.actor} fault at {pc}")
 
     def begin(self) -> None:
         self.moved = False
@@ -385,7 +388,6 @@ class Conformance:
 class Recorder:
     def __init__(self, conformance: Conformance) -> None:
         self.c = conformance
-        self.lock = threading.RLock()
 
     def _after(self, what: str, fn: Callable[..., Any]) -> Callable[..., Any]:
         def wrapped(*args: Any, **kwargs: Any) -> Any:
@@ -393,7 +395,7 @@ class Recorder:
                 return fn(*args, **kwargs)
             finally:
                 if not self.c.closed:
-                    with self.lock:
+                    with self.c.lock:
                         self.c.event(what)
         return wrapped
 

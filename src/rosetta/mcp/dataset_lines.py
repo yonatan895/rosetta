@@ -14,11 +14,12 @@ import codecs
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any, Final, Literal
 
 from rosetta.mcp import bridge
-from rosetta.mcp.backend import CutWord, DirectoryBackend, Timeout, ZosBackend
+from rosetta.mcp.backend import CutWord, DirectoryBackend, StreamEnd, Timeout, ZosBackend
 from rosetta.mcp.logon_screen import REDACTED
 from rosetta.zos_lines import (
     NOT_IN_CODE_PAGE,
@@ -131,6 +132,13 @@ class LineScan:
     @property
     def _ended(self) -> bool:
         return self.stop == "long_line" or (self.full and self._texts is None)
+
+    def read_on(self, numbers: list[int], end: str) -> list[str]:
+        """What a read without a text to look for says before its lines."""
+        if self.full or numbers[-1] < self.last:
+            return [SHOWN_LINE.format(first=numbers[0], last=numbers[-1], end=MORE_FOLLOWS),
+                    GO_ON_LINE.format(line=numbers[-1] + 1)]
+        return [SHOWN_LINE.format(first=numbers[0], last=numbers[-1], end=end)]
 
     def _take(self, decoded: str) -> None:
         self._new.append(decoded)
@@ -293,9 +301,10 @@ def _matches_shown(scan: LineScan) -> int:
     return sum(1 for _, matches in scan.rows.values() if matches)
 
 
-def render(scan: LineScan, wanted: LinesWanted, target: str, limit: int) -> dict[str, Any]:
+def render(scan: LineScan, wanted: LinesWanted, target: str, limit: int, *, tool: str = TOOL, notes: Sequence[str] = ()) -> dict[str, Any]:
     """The result: fixed lines on what was looked through, first, since a planner may see no more than
-    the start; then the lines, each with its number."""
+    the start; then the lines, each with its number. For another `tool` the same words speak of a file, and
+    `notes` stand first, behind the model's own texts."""
     numbers = sorted(scan.rows)
     shown_last = numbers[-1] if numbers else 0
     end = AT_END if scan.stop is None else STOPPED[scan.stop].format(limit=limit, long=BLOCK_CHARS)
@@ -308,13 +317,10 @@ def render(scan: LineScan, wanted: LinesWanted, target: str, limit: int) -> dict
             head.append(GO_ON_LINE.format(line=max(n for n in numbers if scan.rows[n][1]) + 1))
     else:
         left = 0
-        if not numbers:
-            head = [_none_there(scan, wanted, end)]
-        elif scan.full or shown_last < scan.last:
-            head = [SHOWN_LINE.format(first=numbers[0], last=shown_last, end=MORE_FOLLOWS),
-                    GO_ON_LINE.format(line=shown_last + 1)]
-        else:
-            head = [SHOWN_LINE.format(first=numbers[0], last=shown_last, end=end)]
+        head = scan.read_on(numbers, end) if numbers else [_none_there(scan, wanted, end)]
+    if tool != TOOL:
+        texts = len(wanted.find) > 0
+        head = [*head[:texts], *notes, *(line.replace("data set", "file") for line in head[texts:])]
     rows: list[str] = []
     before = None
     for number in numbers:
@@ -325,11 +331,11 @@ def render(scan: LineScan, wanted: LinesWanted, target: str, limit: int) -> dict
         before = number
     truncation: CutWord | None = (
         "time_cap" if scan.stop == "time_cap" else "byte_cap" if scan.stop is not None
-        else "row_cap" if scan.full or scan.cut_lines or wanted.from_line > 1
+        else "row_cap" if scan.full or scan.cut_lines or wanted.from_line > 1 or (not wanted.find and len(numbers) < scan.last)
         else "not_judged" if scan.unsure else None)
     body = "\n".join([*head, *rows])
     return {
-        "content": [{"type": "text", "text": bridge.frame_untrusted_observation(body, tool=TOOL, target=target)}],
+        "content": [{"type": "text", "text": bridge.frame_untrusted_observation(body, tool=tool, target=target)}],
         "structuredContent": {
             "first": wanted.from_line, "last": scan.last if wanted.find or not numbers else shown_last,
             "end": scan.stop is None and not (scan.full and not wanted.find),
@@ -338,6 +344,22 @@ def render(scan: LineScan, wanted: LinesWanted, target: str, limit: int) -> dict
         },
         "isError": False,
     }
+
+
+def room_for_lines(config: bridge.FTPConfig) -> int:
+    """The bytes of a result that its lines may take."""
+    body_room, _, _ = bridge._spool_budget(config.max_bytes)
+    return body_room - min(HEAD_RESERVE_BYTES, body_room // 2)
+
+
+def take(scan: LineScan, stream: Callable[..., StreamEnd], config: bridge.FTPConfig, now: Callable[[], float]) -> None:
+    """One transfer into `scan`, of at most the time of a job log's; a stopped one ends the session."""
+    ended = stream(scan.feed, deadline=now() + config.spool_stream_max_s, timeout_s=config.timeout_s, clock=now)
+    if ended == "deadline":
+        scan.stop = "time_cap"
+    scan.finish(complete=ended == "complete")
+    if scan.stop == "time_cap" and not scan.last:
+        raise Timeout("the text did not start in time")
 
 
 def dataset_lines(
@@ -358,17 +380,8 @@ def dataset_lines(
         _, refused = bridge.entry_for_read(config, directory if directory is not None else backend, dsn, member)
         if refused is not None:
             return refused
-        body_room, _, _ = bridge._spool_budget(config.max_bytes)
-        scan = LineScan(wanted, config.encoding, ceiling=config.spool_stream_max_bytes,
-                        room=body_room - min(HEAD_RESERVE_BYTES, body_room // 2))
-        now = clock or getattr(backend, "clock", None) or time.monotonic
-        ended = backend.stream_dataset(
-            dsn, member, scan.feed, deadline=now() + config.spool_stream_max_s, timeout_s=config.timeout_s, clock=now)
-        if ended == "deadline":
-            scan.stop = "time_cap"
-        scan.finish(complete=ended == "complete")
-        if scan.stop == "time_cap" and not scan.last:
-            raise Timeout("the data set did not start in time")
+        scan = LineScan(wanted, config.encoding, ceiling=config.spool_stream_max_bytes, room=room_for_lines(config))
+        take(scan, partial(backend.stream_dataset, dsn, member), config, clock or getattr(backend, "clock", None) or time.monotonic)
         return render(scan, wanted, bridge.canonical_dataset_name(dsn, member), config.spool_stream_max_bytes)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
         return bridge._failure(exc)

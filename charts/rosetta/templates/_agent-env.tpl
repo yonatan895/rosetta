@@ -164,6 +164,12 @@
 {{- end }}
 {{- $_ := set $entry "jobs" $jobs }}
 {{- end }}
+{{- with .spoolDds }}
+{{- $_ := set $entry "spool_dds" . }}
+{{- end }}
+{{- if .programReader }}
+{{- $_ := set $entry "program_reader" true }}
+{{- end }}
 {{- $systems = append $systems $entry }}
 - name: ZOWE_MCP_AUTH_TOKEN_{{ .id | upper | replace "-" "_" }}
   valueFrom:
@@ -181,6 +187,14 @@
     secretKeyRef:
       key: bridge-token
       name: {{ .Values.zosRead.bridgeToken.secretName }}
+{{- with .Values.zosRead.spoolDds }}
+- name: ZOWE_MCP_SPOOL_DDS
+  value: {{ join "," . | replace "$" "$$" | quote }}
+{{- end }}
+{{- if .Values.zosRead.programReader }}
+- name: ZOWE_MCP_PROGRAM_READER
+  value: "true"
+{{- end }}
 {{- end }}
 # A read is planned only for a request whose X-Zos-Pipe-Secret
 # header equals this value (the docs Pipe's).

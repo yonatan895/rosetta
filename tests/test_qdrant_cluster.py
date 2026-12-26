@@ -136,6 +136,16 @@ def test_wait_collection_placement_counts_only_active_copies_on_distinct_peers(m
         ("u1", "u2", "u3"), "c", shard_number=1, replication_factor=3, timeout_s=5)
 
 
+def test_the_cluster_without_a_key_is_published_on_loopback_only(monkeypatch):
+    commands = []
+    monkeypatch.setattr(cluster, "_run", commands.append)
+    for name in ("qdrant_image", "require_docker", "wait_cluster_ready"):
+        monkeypatch.setattr(cluster, name, lambda *_, **__: "sha256:pinned")
+    cluster.start_cluster(None, base_port=9, peers=2)
+    ports = [command[command.index("-p") + 1] for command in commands if "-p" in command]
+    assert ports == ["127.0.0.1:9:6333", "127.0.0.1:19:6333"]
+
+
 def test_main_up_reports_cluster_failure_with_exit_one(monkeypatch, capsys):
     def boom(*_args, **_kwargs):
         raise cluster.QdrantClusterError("docker is required")

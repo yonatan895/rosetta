@@ -103,6 +103,7 @@ _EXPECTED: Final = {
     "job": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "jobname" in document else None),
     "info": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "zosmf_version" in document else None),
     **dict.fromkeys(("data set", "job log"), _Expected(_PLAIN)),
+    "program": _Expected(re.compile("application/octet-stream")),
 }
 
 
@@ -458,11 +459,12 @@ class ZosmfSession:
 
     def _text_of(self, what: str, path: str, accept: Callable[[bytes], bool], limit_s: float, headers: dict[str, str],
                  *, part_shown: bool = True) -> StreamEnd | None:
-        """Send a text into `accept` as UTF-8. "complete" only when the answer itself proves its end, by its
+        """Send a text into `accept` as UTF-8, a program as its bytes. "complete" only when the answer itself proves its end, by its
         length or its last chunk; None for one that ended and has neither, or that is only a part.
         `http.client` raises on an answer cut before its end. A character that the code page lacks arrives as SUB: it is marked as unreadable."""
-        received = False
-        with self._ask(what, path, limit_s=limit_s, headers={"Content-Type": "text/plain; charset=UTF-8", **headers}) as (reply, conn, part):
+        received, binary = False, what == "program"
+        kind = {} if binary else {"Content-Type": "text/plain; charset=UTF-8"}
+        with self._ask(what, path, limit_s=limit_s, headers={**kind, **headers}) as (reply, conn, part):
             if part:
                 if not part_shown:  # lines of a part have no numbers
                     raise self._unusable(what, status=reply.status)
@@ -471,7 +473,7 @@ class ZosmfSession:
             try:
                 while chunk := reply.read1(_CHUNK):
                     received = True
-                    if not accept(chunk.replace(b"\x1a", b"\xef\xbf\xbd")):
+                    if not accept(chunk if binary else chunk.replace(b"\x1a", b"\xef\xbf\xbd")):
                         return "stopped"
             except (OSError, http.client.HTTPException):
                 if conn.over and received:
@@ -508,10 +510,12 @@ class ZosmfSession:
 
     def stream_dataset(
         self, dataset: str, member: str | None, on_chunk: Callable[[bytes], bool], *, deadline: float,
-        timeout_s: float = 15.0, clock: Callable[[], float] = time.monotonic,
+        timeout_s: float = 15.0, clock: Callable[[], float] = time.monotonic, binary: bool = False,
     ) -> StreamEnd:
         path, headers = self._data_set(dataset, member)
-        ended = self._text_of("data set", path, on_chunk, deadline - clock(), headers, part_shown=False)
+        if binary:
+            headers["X-IBM-Data-Type"] = "binary"
+        ended = self._text_of("program" if binary else "data set", path, on_chunk, deadline - clock(), headers, part_shown=False)
         if ended is None:  # its reader would take it for the end of the data set
             raise UpstreamError("the answer does not say where it ends")
         return ended
@@ -580,7 +584,9 @@ class ZosmfSession:
         job = self._record(rows[0])
         self._names[job.job_id] = (job.name, job.job_id)
         files, cut = self._files_of(_job_path(job.name, job.job_id))
-        found = tuple(SpoolFileInfo(row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None) for row in files)
+        found = tuple(SpoolFileInfo(
+            row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None,
+            *(step if _JOB_WORD.fullmatch(step := _text(row, name)) else "" for name in ("stepname", "procstep"))) for row in files)
         return JobDetail(job, found, server_limit=cut)
 
     def _files_of(self, job_path: str) -> tuple[list[dict[str, Any]], bool]:
@@ -602,7 +608,7 @@ class ZosmfSession:
         query = f"?{urllib.parse.urlencode({'mode': 'text', 'fileEncoding': self._config.code_page})}" if self._config.code_page else ""
         ended = self._text_of("job log", f"{_job_path(*self._names[job_id])}/files/{int(spool_id)}/records{query}", on_chunk,
                               timeout_s if deadline is None else deadline - clock(), {})
-        return SpoolReadResult(complete=ended == "complete")
+        return SpoolReadResult(complete=ended == "complete", ended=ended)
 
     # ---- the rest
 

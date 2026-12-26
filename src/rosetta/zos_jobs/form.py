@@ -33,7 +33,7 @@ KEPT_MAX = 200
 # Our languages of the programs that a model writes (ADR-0028), each with the `results` by which the end of such a program can be proven.
 # `rosetta/coding_loop/languages/` has a module or a file for each. One that a site describes itself can be proven by both.
 LANGUAGES = {"rexx": ("data_sets", "spool"), "hlasm": ("data_sets", "spool"), "jcl": ("spool",), "clist": ("data_sets", "spool"),
-             "cobol": ("data_sets", "spool"), "java": ("data_sets", "spool")}
+             "cobol": ("data_sets", "spool"), "java": ("data_sets", "spool"), "c": ("data_sets", "spool")}
 # The settings that one of them needs besides, with its name. Each is a path in z/OS UNIX, short enough for a line of a job.
 PATHS = {"java_sdk": "java", "java_directory": "java"}
 UNIX_PATH = r"/[A-Za-z0-9._/-]{1,59}"

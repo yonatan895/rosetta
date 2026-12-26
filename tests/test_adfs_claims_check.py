@@ -117,7 +117,7 @@ def test_validate_claims_each_check():
     now = 1000.0
     good = {"iss": "I", "aud": ["x", "C"], "nonce": "N", "exp": 2000}
     assert chk.validate_claims(good, issuer="I", client_id="C", nonce="N", now=now) == []
-    for key, val in (("iss", "Z"), ("aud", "Z"), ("nonce", "Z"), ("exp", 999), ("exp", "9")):
+    for key, val in (("iss", "Z"), ("iss", None), ("aud", "Z"), ("aud", "xC"), ("nonce", "Z"), ("exp", 999), ("exp", "9")):
         bad = good | {key: val}
         got = chk.validate_claims(bad, issuer="I", client_id="C", nonce="N", now=now)
         assert len(got) == 1 and got[0].startswith(key)

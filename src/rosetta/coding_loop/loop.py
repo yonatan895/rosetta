@@ -31,6 +31,7 @@ POLL_S = 2.0
 _PAUSE_MAX_S = 60.0
 TRIES = 3  # to reach the system before a run is sent, and to look for its end once the time is over
 _LOOK_S = 60.0  # what a look or a cleaning may take when the task has no time left
+_CUT = "(The rest is longer than the 2 MB that this service reads.)"  # proposed 2026-12-26
 _NOT_RUN: dict[Ran, Why] = {Ran.NOT_SENT: Why.NOT_SENT, Ran.ELSEWHERE: Why.ELSEWHERE, Ran.NOT_STARTED: Why.NOT_STARTED}
 
 
@@ -258,7 +259,7 @@ class Loop:
         self._work.evidence(run.id, evidence)
         log(f"coding task={task.id} run={run.id} job={run.number} ran={evidence.ran} unknown={evidence.unknown}"
             + (f" system={evidence.system}" if evidence.system else ""))
-        self._tidy(replace(run, evidence=evidence, over=evidence.ran is not Ran.NOT_KNOWN))
+        self._tidy(task, replace(run, evidence=evidence, over=evidence.ran is not Ran.NOT_KNOWN))
 
     def _over(self, task: Task) -> Unknown | None:
         """Why a run is not waited for any longer."""
@@ -278,14 +279,28 @@ class Loop:
                 return Evidence(Ran.NOT_KNOWN, unknown=over)
             self._sleep(POLL_S)
 
-    def _tidy(self, run: Run) -> None:
+    def _tidy(self, task: Task, run: Run) -> None:
         """Best effort, so that nothing stands on the system longer than needed: it is tried again before the task's next run, and
         after its end."""
         try:
             with self._runs.session(_LOOK_S) as at:
+                self._keep(at, task, run)
                 self._clean(at, run)
         except (NotReady, *LINK_ERRORS) as exc:
             log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
+
+    def _keep(self, at: RunSession, task: Task, run: Run) -> None:
+        """Keep the listing of the version for its users. Nothing depends on it, so one that cannot be read is only logged."""
+        kind = language(task.agreement.language).listing
+        if not (kind and run.over) or self._work.kept(task.id, run.version):
+            return
+        try:
+            lines, whole = at.all_of(run, kind) if kind in at.kinds(run) else ([], True)
+        except LINK_ERRORS as exc:
+            log(f"coding run={run.id} its listing was not read: error={type(exc).__name__}")
+            return
+        if lines:
+            self._work.keep(task.id, run.version, lines if whole else [*lines, _CUT])
 
 
 def _trial(task: Task, version: Version, place: int) -> Trial:

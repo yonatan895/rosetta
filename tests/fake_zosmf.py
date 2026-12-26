@@ -23,6 +23,8 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from tests.load_modules import failing_program
+
 USER, PASSWORD = "READER", "s3cret-Pw"
 CSRF = "X-CSRF-ZOSMF-HEADER"
 LOGON = "/zosmf/services/authenticate"
@@ -116,7 +118,8 @@ def world() -> tuple[dict[str, DataSet], list[Job]]:
             "$GAMMA": Member(fixed(["GAMMA TEXT"]), ("2025/01/31", "23:59")),
         }),
         DataSet("PROD.EMPTY.LIB", dsorg="PO"),
-        DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])])}),
+        DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])]), "QTSTPGM": Member([failing_program()])}),
+        DataSet("PROD.LOAD.OBJECTS", dsorg="PO-E", recfm="U", lrecl=0, members={"QTSTPGM": Member([b"IEWPLMH"])}),
         DataSet("PROD.MIGRATED", place="migrated", records=fixed(["RECALL ME NOT"])),
         DataSet("PROD.TAPE", place="tape", volume="T00001", unit="3490", records=fixed(["ON TAPE"])),
         DataSet("PROD.VSAM", dsorg="VS", place="vsam"),
@@ -126,7 +129,9 @@ def world() -> tuple[dict[str, DataSet], list[Job]]:
     jobs = [
         Job("PAYROLL", "JOB00123", USER, "OUTPUT", "CC 0000", "RC=0000", [
             SpoolFile(2, "JESMSGLG", message_log), SpoolFile(3, "JESJCL", log("JCL", 3)), SpoolFile(4, "JESYSMSG", log("SYS", 900))]),
-        Job("PAYFAIL", "JOB00124", USER, "OUTPUT", "ABEND S0C4", "ABEND=0C4"),
+        Job("PAYFAIL", "JOB00124", USER, "OUTPUT", "ABEND S0C4", "ABEND=0C4", [
+            SpoolFile(3, "JESYSMSG", log("SYS", 3)), SpoolFile(5, "CEEDUMP", variable(["1", " CEE3DMP", " Traceback:"]) + log("DMP", 300), "RUN GO"),
+            SpoolFile(6, "SYSPRINT", log("PRT", 3), "RUN GO"), SpoolFile(7, "CEEDUMP", log("DMP", 3), "LAST")]),
         Job("PAYUSER", "JOB00125", USER, "OUTPUT", "ABENDU0099", "ABEND=U0099"),
         Job("PAYJCL", "JOB00126", USER, "OUTPUT", "JCL ERROR", "(JCL error)"),
         Job("PAYSTOP", "JOB00127", USER, "OUTPUT", "CANCELED", "CANCELED"),
@@ -417,6 +422,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if not member and ds.dsorg == "PO":
             return self._fault(500, 6, 8, 0x201, "fopen() failed")  # GUESS
         options = self.headers.get("X-IBM-Data-Type", "text").split(";")[1:]
+        if self.headers.get("X-IBM-Data-Type") == "binary":
+            return self._send(200, b"".join(ds.members[member].records if member else ds.records), "application/octet-stream")  # BOOK
         page = next((o.partition("=")[2] for o in options if o.startswith("fileEncoding=")), "IBM-1047")
         if self.command == "PUT":
             return self._store(ds, page)

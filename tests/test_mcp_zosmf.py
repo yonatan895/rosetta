@@ -42,7 +42,7 @@ def _server_side(files: dict[str, Path], name: str = "good") -> ssl.SSLContext:
 
 
 def _config(**given: Any) -> FTPConfig:
-    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS,
+    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS, "program_reader": True,
                         "security_product_decides": ("datasets", "jobs"), **given})
 
 
@@ -138,7 +138,8 @@ class _Ftp(FakeFTP):
                 *(f"{j.name:<8} {j.number} {j.owner:<8} {j.status:<6} A        {j.listed}".rstrip() for j in jobs)]
         if wanted and jobs[0].files:
             rows += ["--------", "         ID  STEPNAME PROCSTEP C DDNAME   BYTE-COUNT",
-                     *(f"         {f.id:03d} JES2              A {f.ddname:<8} {sum(map(len, f.records))}" for f in jobs[0].files),
+                     *(f"         {f.id:03d} {step:<8} {within:<8} A {f.ddname:<8} {sum(map(len, f.records))}"
+                       for f in jobs[0].files for step, _, within in [f.step.partition(" ")]),
                      f"{len(jobs[0].files)} spool files"]
         return rows
 
@@ -159,6 +160,8 @@ class _Ftp(FakeFTP):
             if not files:
                 raise ftplib.error_perm("550 spool file not found")
             records = files[0].records
+        if [c for c in self.commands if c.startswith("TYPE ")][-1] == "TYPE I":
+            return _FakeDataConn(b"".join(records))
         lines = [from_ebcdic(r).rstrip(" ") if strip else from_ebcdic(r) for r in records]
         return _FakeDataConn("".join(line + "\r\n" for line in lines).encode("latin-1"))
 
@@ -201,6 +204,11 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "read a tape data set": ({"dataset": "PROD.TAPE"}, (OFFLINE,)),
     "read a VSAM cluster": ({"dataset": "PROD.VSAM"}, (OFFLINE,)),
     "read a load module": ({"dataset": "PROD.LOAD", "member": "PGM1"}, ("not_text: ",)),
+    "program, the place that failed": ({"library": "PROD.LOAD", "member": "QTSTPGM", "show": "place", "offset": "12"}, (
+        "Offset 12 of the program is QTSTMAIN+12.", ">>  000C AP    D001C(4),D0020(3)")),
+    "program that is none": ({"library": "PROD.LOAD", "member": "PGM1"}, ("not_a_program: ",)),
+    "program not there": ({"library": "PROD.LOAD", "member": "NOPE"}, (GONE,)),
+    "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("program_object: ",)),
     "read past the byte limit": ({"dataset": "PROD.BIG"}, ("RECORD 00001", "truncated")),
     "lines that hold a text": ({"dataset": "PROD.BIG", "find": ["record 02999"]}, ("2999: RECORD 02999 SOME TEXT", "end of the data set")),
     "lines from a line on": ({"dataset": "PROD.BIG", "from_line": 2990}, ("RECORD 03000", "end of the data set")),
@@ -221,6 +229,12 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "log by a number not there": ({"job_id": "JOB00123", "spool_id": "99"}, ("not_found: ",)),
     "log of a job not there": ({"job_id": "JOB09999", "ddname": "JESMSGLG"}, ()),
     "log not permitted": ({"job_id": "JOB00300", "ddname": "JESMSGLG"}, (GONE,)),
+    "output, several files of one name": ({"job_id": "JOB00124", "ddname": "CEEDUMP"}, ("2 files CEEDUMP, so none was read", "Other files of this job: 1.",
+        "spool_id 5: CEEDUMP, step RUN, procedure step GO, size 7820\nspool_id 7: CEEDUMP, step LAST, size 78\n")),
+    "output, one file": ({"job_id": "JOB00124", "ddname": "CEEDUMP", "spool_id": "5"}, (
+        "spool_id 5: CEEDUMP, step RUN, procedure step GO, size 7820, one of 2 files CEEDUMP of this job.",
+        "CEE3DMP 2; Traceback 3.", "2:  CEE3DMP", "303:  DMP LINE 00300", "the end of the file")),
+    "output of a job that runs": ({"job_id": "JOB00129", "ddname": "CEEDUMP"}, ("still running", "z/OS lists no file CEEDUMP")),
 }
 # Every case that reads differently, with words that only its FTP and only its z/OSMF answer has. Written by
 # hand: a new difference fails, and so does one that went.
@@ -241,7 +255,7 @@ def _tool_for(arguments: dict[str, Any]) -> str:
     if "dataset" in arguments:
         return "dataset_lines" if {"find", "from_line"} & set(arguments) else "dataset_read"
     if "library" in arguments:
-        return "member_list"
+        return "zos_program_text" if "member" in arguments else "member_list"
     if "pattern" in arguments:
         return "dataset_list"
     return "jes_spool_read" if {"ddname", "spool_id"} & set(arguments) else "job_status"
@@ -250,10 +264,11 @@ def _tool_for(arguments: dict[str, Any]) -> str:
 @pytest.mark.parametrize("case", CASES)
 def test_both_connections_answer_a_case_alike_or_differ_as_written_down(up, case: str) -> None:
     arguments, words = CASES[case]
-    ftp = _call(_config(transport_mode="plain", plain_ftp_accepted=True), lambda _config: _Ftp(), _tool_for(arguments), **arguments)
+    listed = {"spool_dds": ("CEEDUMP",)} if case.startswith("output") else {}
+    ftp = _call(_config(transport_mode="plain", plain_ftp_accepted=True, **listed), lambda _config: _Ftp(), _tool_for(arguments), **arguments)
     answers = []
     for style in ("book", "seen"):
-        z, service = up(style)
+        z, service = up(style, config=listed)
         answers.append(_ask(service, _tool_for(arguments), **arguments))
         assert z.recalled == []
     for answer in (ftp, *answers):
@@ -570,14 +585,15 @@ def test_nothing_is_recalled_where_no_entry_is_looked_at_first(up) -> None:
     ("trickle", "timeout: z/OS operation timed out", "time was over", "the end was not read"),
 ])
 def test_a_text_whose_end_is_not_proven_is_never_shown_as_whole(up, fault: str, read: str, lines: str, spool: str) -> None:
-    _, service = up(faults={fault}, config={"timeout_s": 0.6, "spool_stream_max_s": 0.6})
+    _, service = up(faults={fault}, config={"timeout_s": 0.6, "spool_stream_max_s": 0.6, "spool_dds": ("CEEDUMP",)})
     started = time.monotonic()
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(4) as pool:
         said = [pool.submit(_ask, service, name, **arguments) for name, arguments in (
             ("dataset_read", {"dataset": "PROD.TEXT.FIXED"}),
             ("dataset_lines", {"dataset": "PROD.TEXT.FIXED", "find": ["NOWHERE"]}),
+            ("jes_spool_read", {"job_id": "JOB00124", "ddname": "CEEDUMP", "spool_id": "5"}),
             ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}))]
-    assert [due in _words(one.result()) for due, one in zip((read, lines, spool), said, strict=True)] == [True] * 3
+    assert [due in _words(one.result()) for due, one in zip((read, lines, lines, spool), said, strict=True)] == [True] * 4
     assert time.monotonic() - started < 4  # a text that comes byte by byte takes five seconds
 
 
@@ -648,7 +664,9 @@ def test_the_process_serves_four_calls_at_once_and_speaks_of_z_os(up, monkeypatc
 
     (tmp_path / "ca.pem").write_text("no certificate", encoding="utf-8")
     for name, value, line in (("MCP_ZOSMF_CA_FILE", str(tmp_path / "ca.pem"), "MCP_ZOSMF_CA_FILE cannot be read as PEM certificates"),
-                              ("MCP_ZOSMF_HOST", "", "MCP_ZOSMF_HOST, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set")):
+                              ("MCP_ZOSMF_HOST", "", "MCP_ZOSMF_HOST, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set"),
+                              # HTTP would carry it, so z/OS would refuse the user.
+                              ("MCP_FTP_PASSWORD", f"{PASSWORD}\n", "(MCP_FTP_PASSWORD holds a line end, CR or LF: ")):
         monkeypatch.setenv(name, value)
         assert mcp_main.main(["--transport", "http"]) == 2 and line in capsys.readouterr().err
 

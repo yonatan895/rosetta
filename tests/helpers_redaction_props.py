@@ -192,6 +192,18 @@ VALUES_OVER_CARDS: tuple[tuple[str, str], ...] = (
 )
 
 
+# Values that go on over line ends, as every screen leaves them (~), and next lines without one.
+VALUES_OVER_LINES = tuple(tuple(part.replace("~", "[REDACTED]") for part in pair) for pair in (
+    ("SET TOKEN = +\n QXJZ1-\nQXJZ2 X", "SET TOKEN = +\n ~\n~ X"),
+    ("my.token=\\\n  QXJZ1+ 00000100\n  QXJZ2", "my.token=\\\n  ~\n  ~"),
+    ("TOKEN='QXJZ1 -\n QXJZ2' X\nTOKEN=\"QXJZ1 \\\n QXJZ2\"", "TOKEN=~\n ~ X\nTOKEN=~\n ~"),
+    ("Bearer\\\n  abcdefgh\\\n  ijkl X", "Bearer\\\n  ~\n  ~ X"),
+    ("Basic -\nabcdefghijkl+\n my.id:X\nBasic -\n applications:X", "Basic -\n~\n my.id:X\nBasic -\n applications:X"),
+    ("TOKEN=QXJZ1-\n RESUME TOKEN=QXJZ2+\n USER(BOB)", "TOKEN=~\n RESUME TOKEN=~\n USER(BOB)"),
+    ("TOKEN: ----\nX\nTOKEN=~\\\n  run", "TOKEN: ~\nX\nTOKEN=~\n  run"),
+))
+
+
 def rule_order_forms() -> list[str]:
     """Texts where one key stands beside another, so that a rule can take away what a later
     rule finds its secret by. Each secret is one of the words of `SECRET_WORD`."""

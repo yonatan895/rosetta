@@ -378,7 +378,9 @@ ZOS_READ_JES_JOBNAME_PREFIXES
 ZOS_READ_JES_OWNER_PREFIXES
 ZOS_READ_LIBRARY_ALLOWLIST
 ZOS_READ_PIPE_SECRET
+ZOS_READ_PROGRAM_READER
 ZOS_READ_SECRET
+ZOS_READ_SPOOL_DDS
 ZOS_SYSTEMS_FILE
 ZOS_TOOL_GROUPS
 ZOWE_MCP_TIMEOUT_S
@@ -1829,6 +1831,12 @@ describe_zos_read() {
                     printf '%s' ". Jobs: only the prefixes in ZOS_READ_JES_JOBNAME_PREFIXES and ZOS_READ_JES_OWNER_PREFIXES"
                 fi ;;
         esac
+        case "${ZOS_READ_SPOOL_DDS:+,$(printf '%s' "${ZOS_READ_ENABLED_TOOLS:-}" | tr '\n' ',' | tr -d ' \t\r'),}" in
+            *,jes_spool_read,*)
+                printf '%s' ". OUTPUT OF PROGRAMS, which can hold customer data: everybody in the groups ${ZOS_TOOL_GROUPS:-?} can read $ZOS_READ_SPOOL_DDS of these jobs" ;;
+        esac
+        [ "$(bool_flag ZOS_READ_PROGRAM_READER false)" != "true" ] ||
+            printf '%s' ". PROGRAMS: everybody in the groups ${ZOS_TOOL_GROUPS:-?} can read as text, with the constants in them, the load modules that this connection may read"
         # While z/OS reads are on, the platform scrape of the agent is off (ADR-0012 D3(c)).
         [ "${METRICS_ENABLED:-false}" != "true" ] ||
             printf '%s' ". Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port; /metrics stays on for in-namespace scrapes (the bundled collector)"
@@ -1877,6 +1885,19 @@ zos_secret_shape_ok() {
         python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"[A-Za-z0-9_-]{32,}", sys.stdin.buffer.read()) is None)'
 }
 
+# No line end in the user or the password of Secret $1. The values go to the check on a pipe only.
+require_zos_user_form() {
+    [ -n "$1" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _zf_key=$($KC -n "$NAMESPACE" get secret "$1" -o "jsonpath={.data['ftp-user']} {.data['ftp-password']}" 2>/dev/null | python3 -I -c '
+import base64, sys
+for key, value in zip(("ftp-user", "ftp-password"), sys.stdin.read().split()):
+    if set(base64.b64decode(value)) & set(b"\r\n"):
+        sys.exit(print(key))
+' 2>/dev/null) || _zf_key=""
+    [ -z "$_zf_key" ] ||
+        die "E_ZOS_LINE_END: Secret $1 key $_zf_key holds a line end, CR or LF, and the bridge does not start with it: write it again without one (docs/deploy.md#zos-logon-stop); the value is not shown"
+}
+
 # "WORKLOAD USER_SECRET TOKEN_SECRET" for each connector of the systems file; nothing without one.
 zos_connectors() {
     [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --connectors
@@ -1894,6 +1915,7 @@ require_zos_connector_secrets() {
     _zc_all=$(zos_connectors) || exit 1
     while read -r _zc_name _zc_user _zc_token; do
         require_secret_keys "$_zc_user" ftp-user ftp-password
+        require_zos_user_form "$_zc_user"
         require_secret_keys "$_zc_token" bridge-token
         [ "${AIRGAP_DRYRUN:-0}" = "1" ] || zos_secret_shape_ok "$_zc_token" bridge-token ||
             die "E_ZOS_BRIDGE_TOKEN: Secret $_zc_token key bridge-token must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
@@ -1941,6 +1963,7 @@ require_zos_read_secrets() {
     [ "${ZOS_READ_ENABLED:-false}" = "true" ] || return 0
     [ -z "${AIRGAP_SYSTEMS:-}" ] || require_zos_connector_secrets
     require_secret_keys "${ZOS_READ_SECRET:-}" ftp-user ftp-password
+    require_zos_user_form "${ZOS_READ_SECRET:-}"
     require_secret_keys "${ZOS_BRIDGE_TOKEN_SECRET:-}" bridge-token
     # The docs Pipe's secret, whenever reads are on: the agent plans a read
     # only for a request that carries it.

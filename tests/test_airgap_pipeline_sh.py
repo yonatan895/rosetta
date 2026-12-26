@@ -55,6 +55,8 @@ OPENWEBUI = {
 COMPLETE = "PIPELINE DRY-RUN COMPLETE: rendering passed; live acceptance NOT RUN"
 PROBE = "probe -n mainframe-rag exec deploy/rag-agent -- python3 /app/scripts/probe_gateway.py --max-tokens "
 
+STAGES = ("validate", "load", "deploy", "ingest", "smoke")
+
 STUB_PIPE_TOOL = "#!/bin/sh\nexit 0\n"
 
 
@@ -103,13 +105,14 @@ def _stub_stages(pipe_tree, **bodies):
                    f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n{body}')
 
 
-def _run_stub_stages(pipe_tree, *args, deploy="", ingest="", probe="", **env):
-    """A live run over stub stages: its result, and the stages and the gateway probe in their order."""
-    _stub_stages(pipe_tree, validate="", load="", deploy=deploy, ingest=ingest, smoke="")
+def _run_stub_stages(pipe_tree, *args, probe="", **given):
+    """A live run over stub stages: its result, and the stages and the gateway probe in their order. `given` holds
+    settings, and by the name of a stage what it does."""
+    _stub_stages(pipe_tree, **{stage: given.pop(stage, "") for stage in STAGES})
     write_client_stub(pipe_tree / "bin" / "custom-kc",
                       '#!/bin/sh\ncase "$*" in "get namespace "*|*" get job ingest "*) exit 0 ;; esac\n'
                       f'echo "probe $*" >> "$STAGE_LOG"\n{probe}')
-    r = _run_pipeline(pipe_tree, *args, extra_env={"AIRGAP_DRYRUN": "0", "KC": "custom-kc", "CORPUS_PVC": "corpus", **env})
+    r = _run_pipeline(pipe_tree, *args, extra_env={"AIRGAP_DRYRUN": "0", "KC": "custom-kc", "CORPUS_PVC": "corpus", **given})
     return r, (pipe_tree / "stages.log").read_text().splitlines()
 
 
@@ -156,6 +159,30 @@ def test_pipeline_without_corpus_pvc_awaits_ingest(pipe_tree):
     assert "STAGE 2/5: IMAGE LOADING (SKIPPED via --skip-load)" in r.stdout
     assert "STAGE 4/5: CORPUS INGESTION (SKIPPED — CORPUS_PVC not set)" in r.stdout
     assert stages == ["validate", "deploy", PROBE + "16", "smoke"]
+
+
+@pytest.mark.parametrize("failing", ["load", "deploy", "ingest", "smoke"])
+def test_a_failed_stage_ends_the_pipeline_with_its_exit_code(pipe_tree, failing):
+    """No stage follows it. The record of an earlier run makes no rules change of a failed deploy."""
+    (pipe_tree / "dist").mkdir()
+    (pipe_tree / "dist" / "stored-rules-changed").write_text("stale-record\n")
+    r, stages = _run_stub_stages(pipe_tree, INGEST_REINGEST="true", INGEST_TIMEOUT="86400", **{failing: "exit 7\n"})
+    order = ["validate", "load", "deploy", PROBE + "16", "ingest", "smoke"]
+    assert (r.returncode, stages) == (7, order[:order.index(failing) + 1]), r.stderr
+    assert "PIPELINE STAGES COMPLETE" not in r.stdout
+
+
+def test_the_pipeline_deploys_nothing_while_another_change_runs(pipe_tree):
+    r, stages = _run_stub_stages(pipe_tree, LOCK_HELD="airgap:ingest|ann|elsewhere|7|2026-01-02T03:04:05Z")
+    assert (r.returncode, stages) == (1, ["validate", "load"])
+    assert "E_CHANGE_RUNNING: airgap:ingest holds namespace mainframe-rag" in r.stderr
+
+
+def test_the_dry_run_option_makes_every_stage_a_dry_run(pipe_tree):
+    """Over an environment that says live. The gateway is not probed."""
+    r, stages = _run_stub_stages(pipe_tree, "--dry-run", **dict.fromkeys(STAGES, '[ "$AIRGAP_DRYRUN" = 1 ]\n'))
+    assert (r.returncode, stages) == (0, list(STAGES)), r.stderr
+    assert COMPLETE in r.stdout
 
 
 # --- Upgrade across an extraction-rules change: build first, then deploy -------------------
@@ -225,14 +252,6 @@ def test_a_held_build_ends_the_pipeline_before_the_switch_with_nothing_deployed(
             in r.stdout)
     assert "remove INGEST_HOLD_BEFORE_SWITCH from airgap.env (keep INGEST_REINGEST=true)" in r.stdout
     assert "Remove INGEST_REINGEST from airgap.env now" not in r.stdout
-
-
-def test_any_other_deploy_failure_stops_the_pipeline_without_an_ingest(pipe_tree):
-    (pipe_tree / "dist").mkdir()
-    (pipe_tree / "dist" / "stored-rules-changed").write_text("stale-record\n")  # an earlier run's
-    r, stages = _run_stub_stages(pipe_tree, deploy="exit 7\n", INGEST_REINGEST="true", INGEST_TIMEOUT="86400")
-    assert r.returncode == 7
-    assert stages == ["validate", "load", "deploy"]
 
 
 # --- refusals of the real stages ----------------------------------------------------------------

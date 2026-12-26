@@ -12,13 +12,14 @@ import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Final, Literal
 
 from rosetta.agent import state_of_play
 from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.agent.prompt_frames import neutralize_observation_lines
 from rosetta.ports import ChatMessage
-from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, ZOS_SYSTEM
+from rosetta.zos_names import AS, MVS_MEMBER, MVS_QUALIFIER, ZOS_SYSTEM, bare
 
 Action = Literal["assemble", "disassemble", "result", "part", "jobs", "delete"]
 
@@ -92,6 +93,8 @@ UNSURE_CODE: Final = (
     "and one after it, with nothing else on the last one."
 )
 ANSWER, MESSAGE = "the last answer", "your message"
+# proposed 2026-12-26
+ACCOUNT: Final = "{system} is open to you with more than one z/OS account, so nothing was done. Write it again with one of: {systems}."
 
 
 @dataclass(frozen=True)
@@ -107,7 +110,7 @@ class Order:
 
 @dataclass(frozen=True)
 class Call:
-    """What goes to the connector of a system, and what the answer says was ordered."""
+    """What goes to the connector of a system, by the name that its user has for it, and what the answer says was ordered."""
 
     system: str
     request: Mapping[str, Any]
@@ -138,12 +141,47 @@ def fenced(lines: Sequence[str], language: str = "text") -> str:
     return "\n".join([f"{fence}{language}", *lines, fence])
 
 
-def _read_line(line: str) -> tuple[Action, dict[str, str]] | None:
+def taking(form: re.Pattern[str], systems: Collection[str]) -> re.Pattern[str]:
+    """The form of an order for one who may order on `systems`: where a system stands in it, their `SYST as pay` may too. For everybody
+    else it is the form itself."""
+    names = tuple(name for name in systems if AS in name)
+    return _taking(form, names) if names else form
+
+
+@lru_cache(maxsize=256)
+def _taking(form: re.Pattern[str], names: tuple[str, ...]) -> re.Pattern[str]:
+    own = "|".join(" +".join(map(re.escape, name.split())) for name in names)
+    return re.compile(form.pattern.replace(ZOS_SYSTEM, rf"(?:(?i:{own})(?![\w-])|{ZOS_SYSTEM})"), form.flags)
+
+
+def place(system: str, systems: Collection[str], code: str = "", before: Sequence[ChatMessage] = ()) -> tuple[str, str]:
+    """The system of an order as its user names it, and what to answer instead when they have it with several accounts and none is
+    said: not in the order, and not where the chat spoke last of the same id or code. A system that is not theirs stays as it is."""
+    said = " ".join(system.upper().split())
+    there = [name for name in systems if said in (name.upper(), bare(name))]
+    if len(there) > 1 and code:
+        there = next((named for one in reversed(before) if (named := _accounts(one.content.upper(), code.upper(), there))), there)
+    if len(there) == 1:
+        return there[0], ""
+    return system, ACCOUNT.format(system=system, systems=", ".join(there)) if there else ""
+
+
+def _accounts(text: str, code: str, names: Sequence[str]) -> list[str]:
+    """With which of these accounts a message speaks of an id or a code: those behind it, or all in the message where none is."""
+    if code not in text:
+        return []
+    for lead in (re.escape(f"{code} ON "), r"(?<![\w#$@])"):
+        if found := [name for name in names if re.search(rf"{lead}{re.escape(name.upper())}(?![\w-])", text)]:
+            return found
+    return []
+
+
+def _read_line(line: str, systems: Collection[str]) -> tuple[Action, dict[str, str]] | None:
     if len(line) > ORDER_CHARS:
         return None
     text = plain(line)
     for action, form in _ORDERS:
-        if found := form.fullmatch(text):
+        if found := taking(form, systems).fullmatch(text):
             named = [(name.removesuffix("_after"), value) for name, value in found.groupdict().items() if value]
             # A system or a section that is named twice is not guessed.
             return (action, dict(named)) if len(dict(named)) == len(named) else None
@@ -201,11 +239,11 @@ def read(message: str, systems: Collection[str]) -> Order | str | None:
     lines = said(outside)
     if not lines:
         return None
-    first, last = _read_line(lines[0]), _read_line(lines[-1])
+    first, last = _read_line(lines[0], systems), _read_line(lines[-1], systems)
     if found and len(lines) == 1 and first:
         return Order(*first, tuple(blocks))
     named_here = [name for name in systems
-                  if any(re.search(rf"\bON (?:THE )?(?:SYSTEM )?{re.escape(name)}(?![\w#$@])", line.upper()) for line in lines)]
+                  if any(re.search(rf"\bON (?:THE )?(?:SYSTEM )?{re.escape(bare(name))}(?![\w#$@])", line.upper()) for line in lines)]
     orders = any(one and (one[0] in ("assemble", "disassemble") or (systems and "id" in one[1])) for one in (first, last))
     nearly = _NEARLY.match(lines[0].upper()) and named_here
     if not (orders or nearly):
@@ -221,7 +259,7 @@ def last_job(answers: Sequence[str]) -> tuple[str, str] | None:
     return None
 
 
-def _source(order: Order, answers: Sequence[str]) -> tuple[str, str] | str:
+def _source(order: Order, answers: Sequence[str], on: str) -> tuple[str, str] | str:
     """The source to assemble and where it stands, or why there is none."""
     blocks, where = list(order.blocks), MESSAGE
     if not blocks:
@@ -239,7 +277,7 @@ def _source(order: Order, answers: Sequence[str]) -> tuple[str, str] | str:
     if block > len(blocks):
         return NO_BLOCK.format(where=shown, count=len(blocks), block=block)
     if not block and len(blocks) > 1:
-        return SEVERAL.format(where=shown, count=len(blocks), system=order.system)
+        return SEVERAL.format(where=shown, count=len(blocks), system=on)
     return blocks[block - 1 if block else 0], where
 
 
@@ -249,8 +287,9 @@ def prepare(order: Order, before: Sequence[ChatMessage], systems: Sequence[str])
     answers = [one.content for one in before if one.role == "assistant"]
     named, job, on = order.named, order.named.get("id", ""), order.system
     if order.action == "jobs":
+        on, which = place(on, systems)
         # A person may also ask so for the jobs of JES, which the reads answer.
-        return Call(on, {"action": "jobs"}) if on in systems else None
+        return which or (Call(on, {"action": "jobs"}) if on in systems else None)
     known = last_job(answers)
     if named.get("that"):
         if known is None:
@@ -263,11 +302,14 @@ def prepare(order: Order, before: Sequence[ChatMessage], systems: Sequence[str])
         on = on or (systems[0] if len(systems) == 1 else "")
     if not on:
         return (WHICH_KEEPS if job else WHICH).format(id=job, systems=", ".join(systems))
+    on, which = place(on, systems, job, before)
+    if which:
+        return which
     if on not in systems:
         return NOT_THERE.format(system=on, systems=", ".join(systems))
     match order.action:
         case "assemble":
-            found = _source(order, answers)
+            found = _source(order, answers, on)
             if isinstance(found, str):
                 return found
             source, where = found
@@ -317,6 +359,17 @@ def offered(sentences: str, system: str = "") -> list[str]:
     return list(dict.fromkeys(f"{order}{named or on}" for order, named in _OFFERED.findall(sentences)))
 
 
+def told(text: str, system: str) -> str:
+    """A connector's own sentences, which name its system alone, for the user of `system`: with its account, where they have several.
+    Each order in them then says it too, so that the next one can be found by its id or code (`place`)."""
+    name = bare(system)
+    if name == system:
+        return text
+    whole = _OFFERED.sub(lambda order: order[0] if order[2] else f"{order[1]} on {name}", text)
+    # Not inside a name of something on the system, such as a data set.
+    return re.sub(rf"(?<![\w#$@.]){re.escape(name)}(?![\w#$@(]|[.:][\w#$@])", lambda _: system, whole)
+
+
 def final_fields(orders: Sequence[str] = (), goal: bool = False) -> dict[str, Any]:
     """The final frame's fields: an answer without evidence that is never recorded or rated. `job` lets the docs Pipe say so, `goal` that
     the worker of the goals gave it, and `orders` are the whole lines that fit next (`offered`)."""
@@ -327,11 +380,11 @@ def answer(call: Call, reply: Mapping[str, Any], at: str) -> str:
     """The whole answer: that it is a read of z/OS, what was ordered, the service's own sentences, and what the system holds as data."""
     job, lines = reply.get("id") or "", [neutralize_observation_lines(line) for line in reply["lines"]]
     read_there = lines or reply.get("submitted", "no") != "no"
-    parts = [READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what=job or "jobs", at=at)] if read_there else []
+    parts = [READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=bare(call.system), what=job or "jobs", at=at)] if read_there else []
     if call.ordered:
         sent = SENT_AS.format(id=job) if job and reply.get("submitted") != "no" else NOT_SENT
         parts.append(ORDERED.format(ordered=call.ordered, system=call.system, sent=sent))
-    parts.append(reply["text"])
+    parts.append(told(reply["text"], call.system))
     if lines:
         parts += [DATA.format(system=call.system), fenced(lines)]
     return "\n\n".join(parts)

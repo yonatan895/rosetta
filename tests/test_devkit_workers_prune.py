@@ -1311,6 +1311,39 @@ def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
 
 
+# git as prune calls it while somebody works on: their $CHANGE comes once, just before the call that names $AT.
+OVERTAKEN_GIT = """#!/bin/sh
+case " $* " in *" $AT "*) [ -e "$0.overtaken" ] || { : > "$0.overtaken"; eval "$CHANGE"; } ;; esac
+exec "$REAL_GIT" "$@"
+"""
+NEW_FILE = ': > "$TREE/new"; '
+NEW_COMMIT = NEW_FILE + ('"$REAL_GIT" -C "$TREE" add new; '
+                         '"$REAL_GIT" -C "$TREE" -c user.name=W -c user.email=w@example.invalid commit -q -m late')
+OTHER_TIP = '"$REAL_GIT" -C "$REPO" update-ref refs/heads/agents/w-done refs/heads/agents/w-ahead'
+ASKING_GITLAB = "refs/remotes/origin/agents/w-done"  # named by the fetch of the GitLab stand-in
+
+
+@pytest.mark.parametrize(("at", "change", "verdict", "tip", "sessions"), [
+    pytest.param(ASKING_GITLAB, NEW_COMMIT, "pruned=no reason=head-moved", "late", {"ses_done0"}, id="commit-after-the-verdict"),
+    pytest.param(ASKING_GITLAB, NEW_FILE, "pruned=no reason=uncommitted-changes", "done", {"ses_done0"},
+                 id="file-after-the-verdict"),
+    pytest.param("worktree remove", NEW_FILE, "pruned=no reason=git-refused", "done", set(), id="file-as-the-tree-goes"),
+    pytest.param("update-ref -d refs/heads/agents/w-done", OTHER_TIP, "pruned=yes proof=branch", "more", set(),
+                 id="commit-as-the-branch-goes"),
+])
+def test_prune_removes_nothing_that_is_newer_than_its_verdict(pruning, at, change, verdict, tip, sessions):
+    ctx = pruning
+    tree, shim = ctx["worktrees"] / "w-done", ctx["tmp"] / "git"
+    shim.write_text(OVERTAKEN_GIT)
+    shim.chmod(0o755)
+    ctx["env"].update(REAL_GIT=shutil.which("git"), AT=at, CHANGE=change, TREE=str(tree), REPO=str(ctx["repo"]))
+    said = [line for line in _prune(ctx).stdout.splitlines() if line.startswith("worker=w-done ")]
+    assert len(said) == 1 and said[0].startswith(f"worker=w-done {verdict}"), said
+    assert (tree / "new").is_file() is ("pruned=no" in verdict)
+    assert _git(ctx["repo"], "log", "-1", "--format=%s", "agents/w-done").strip() == tip
+    assert sessions <= set(_session_ids(ctx))
+
+
 def test_a_dry_run_leaves_a_stopped_removal_as_it_was(pruning):
     ctx = pruning
     ctx["env"]["OC_FAIL"] = "1"
@@ -1394,6 +1427,10 @@ def test_a_prune_killed_after_the_worktree_went_finishes_on_the_next_run(pruning
     assert not (ctx["worktrees"] / name).exists()
     assert _git(ctx["repo"], "rev-parse", "--verify", f"refs/heads/agents/{name}") == head
     del ctx["env"]["KILL_PRUNE"]
+    # While the branch is at another commit the worker stays. (A dry run says it and leaves the record alone.)
+    _git(ctx["repo"], "update-ref", f"refs/heads/agents/{name}", "refs/heads/agents/w-dirty")
+    assert f"worker={name} pruned=no reason=head-moved" in _prune(ctx, "--dry-run").stdout.splitlines()
+    _git(ctx["repo"], "update-ref", f"refs/heads/agents/{name}", head)
     resumed = _prune(ctx)  # an ordinary prune, --force not given again
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     assert any(line.startswith(f"worker={name} pruned=yes proof={proof} ") for line in resumed.stdout.splitlines())
@@ -1617,6 +1654,8 @@ def test_a_dry_run_names_what_prune_would_remove_and_removes_nothing(pruning):
         "worker=w-ahead pruned=no reason=not-on-gitlab", "worker=w-dirty pruned=no reason=uncommitted-changes",
         "worker=w-done pruned=would proof=branch", "worker=w-idle pruned=would proof=base",
         "worker=w-young pruned=no reason=younger-than-7d", "pruned=0 kept=3 failed=0 sessions=0 compact=off"]
+    # The controller's profile denies the word --force; a shorter one is no way around it.
+    assert _prune(ctx, "--forc", "w-dirty").returncode == 2
     assert sorted(p.name for p in ctx["worktrees"].iterdir()) == before
     assert not (ctx["state"] / "archive").exists() and len(_session_ids(ctx)) == 6
 

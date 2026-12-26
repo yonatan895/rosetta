@@ -2,6 +2,7 @@
 OAuth/Route, OpenObserve, collector, ServiceMonitor and explicit ingest profiles.
 Operator-to-render round trips live in test_map_values and the airgap suites.
 """
+import functools
 import hashlib
 import itertools
 import json
@@ -176,12 +177,12 @@ def test_operator_names_and_addresses_reach_the_agent():
 def test_operator_numbers_stay_whole_and_only_ingest_learns_the_peers():
     """A tag of digits stays text. Reranking without an address renders it empty: HttpReranker then falls back to
     the embedding URL (retrieve/rerank.py), so the chart must not refuse it. Without admission the queue wait may
-    be taken away with a null."""
+    be taken away with a null, and so may a container's CPU limit."""
     sha, peers, retired = "0" * 40, " http://peer-0:6333,\n\thttp://peer-1:6333 ", "SA22-0000-00@ibm|zos|2.5|abc"
     new = run_new_template({
         "images": {"agent": {"tag": sha}, "ingest": {"tag": sha}},
         "models": {"embedding": {"dimension": 8192}, "rerank": {"enabled": True, "baseUrl": ""}},
-        "requestMaxConcurrent": 0, "requestQueueWaitSeconds": None,
+        "requestMaxConcurrent": 0, "requestQueueWaitSeconds": None, "resources": {"agent": {"limits": {"cpu": None}}},
         "ingest": {"enabled": True, "corpusPVC": "corpus", "workers": 64, "peerUrls": peers,
                    "retireDocs": [retired], "authorizeFromCatalog": True},
     })
@@ -191,6 +192,7 @@ def test_operator_numbers_stay_whole_and_only_ingest_learns_the_peers():
     assert (agent["DENSE_DIM"]["value"], ingest["INGEST_WORKERS"]["value"]) == ("8192", "64")
     assert (agent["RERANK_ENABLED"]["value"], agent["RERANK_BASE_URL"]["value"]) == ("true", "")
     assert agent["REQUEST_MAX_CONCURRENT"]["value"] == "0" and "REQUEST_QUEUE_WAIT_S" not in agent
+    assert container_map(new["Deployment", "rag-agent"])["agent"]["resources"]["limits"] == {"memory": "2Gi"}
     assert ingest["QDRANT_PEER_URLS"]["value"] == peers and "QDRANT_PEER_URLS" not in agent
     assert container_map(job)["ingest"]["args"][-3:] == ["--retire-doc", retired, "--authorize-from-catalog"]
 
@@ -2985,6 +2987,7 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_CALL_TIMEOUT_S": "15",
         # On the /tmp volume, which outlives the container and not the pod.
         "MCP_FTP_LOGON_STATE_FILE": "/tmp/ftp-logon-count",
+        "MCP_FTP_SECRET_NAME": "zos-read",
     }
     # Credentials are references only: the READ-only ID and the caller bearer.
     assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {
@@ -3106,7 +3109,7 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     assert "SECURITY_PRODUCT" not in yaml.safe_dump(list(_zos(zos_chart).values()))
     tools = ["dataset_read", "member_list", "job_status", "jes_spool_read"]
     docs = _zos(zos_chart, {"datasetAllowlist": [], "securityProductDecides": ["datasets", "jobs"],
-                            "enabledTools": tools})
+                            "enabledTools": tools, "spoolDds": ["CEEDUMP"], "programReader": True})
     for name, entry in env_map(docs["Deployment", "rag-mcp-ftp"], "bridge").items():
         if "value" in entry:
             monkeypatch.setenv(name, entry["value"])
@@ -3114,7 +3117,7 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
     config = bridge_main._config_from_env()
     assert config.security_product_decides == ("datasets", "jobs")
-    assert (config.dataset_allowlist, config.enabled_tools) == ((), tuple(tools))
+    assert (config.dataset_allowlist, config.enabled_tools, config.spool_dds) == ((), (*tools, "zos_program_text"), ("CEEDUMP",))
     told = env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_SECURITY_PRODUCT_DECIDES"]["value"]
     settings = Settings(_env_file=None, zowe_mcp_security_product_decides=told)
     assert settings.zos_names_unlisted("datasets") and settings.zos_names_unlisted("jobs")
@@ -3217,8 +3220,9 @@ def test_zos_ftps_mode_mounts_the_site_ca_and_never_marks_plain_accepted(zos_cha
 
 def test_zos_opt_in_jes_tools_carry_their_prefixes(zos_chart):
     docs = _zos(zos_chart, {"enabledTools": ["dataset_read", "job_status", "jes_spool_read"],
-                             "jesJobnamePrefixes": ["TEAM", "$OPS"], "jesOwnerPrefixes": ["OPSUSR"]})
+                             "jesJobnamePrefixes": ["TEAM", "$OPS"], "jesOwnerPrefixes": ["OPSUSR"], "spoolDds": ["CEEDUMP", "$OUT"]})
     env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_SPOOL_DDS"]["value"] == env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_SPOOL_DDS"]["value"] == "CEEDUMP,$$OUT"
     assert env["MCP_ENABLED_TOOLS"]["value"] == "dataset_read,job_status,jes_spool_read"
     assert env["MCP_JES_JOBNAME_PREFIXES"]["value"] == "TEAM,$$OPS"
     assert env["MCP_JES_OWNER_PREFIXES"]["value"] == "OPSUSR"
@@ -3657,12 +3661,12 @@ def test_tool_research_keeps_the_monitoring_namespace_out_of_the_agent(zos_chart
 def test_tool_research_chart_catalogue_is_the_agents():
     """The chart's refusal names the catalogue; it is the agent's closed tool table, so a tool
     the agent gains fails here until the chart accepts it. Its source is what the guards ask for."""
-    from rosetta.agent.answer_tools import SOURCE_TOOLS
     from rosetta.config import TOOL_RESEARCH_TOOL_NAMES
+    from rosetta.tool_names import SOURCES
 
     helpers = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
     (table,) = re.findall(r'define "rosetta.toolNames" -\}\}(.+)\{\{- end -\}\}\n', helpers)
-    assert list(json.loads(table)["source"].items()) == list(SOURCE_TOOLS.items())
+    assert list(json.loads(table)["source"].items()) == list(SOURCES.items())
     assert TOOLS_CATALOGUE.startswith(
         f"toolResearch.tools must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
     # The listing rule names no tool: a listed z/OS tool the bridge does not register is
@@ -3723,9 +3727,9 @@ def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monit
     """The chart's source guards, its paced-check rule and the monitoring path follow every tool
     of the agent's table (eight renders: a refusal each and one monitored render per gateway
     tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
-    from rosetta.agent.answer_tools import SOURCE_TOOLS
+    from rosetta.tool_names import SOURCES
 
-    assert _render_misses(owui_chart, dict(SOURCE_TOOLS)) == []
+    assert _render_misses(owui_chart, dict(SOURCES)) == []
     open_path = run_new_template(merge_values(_tools_alone_values(), _METRICS_ON), chart=owui_chart)
     assert ("ServiceMonitor", "rag-agent") in open_path
     assert _render_misses(owui_chart, {"read_memo": "memo"}) == ["chart: no render decision for source memo (read_memo)"]
@@ -4444,7 +4448,7 @@ WRONG_VALUES = {
          "metrics.enabled": ["false"], "metrics.collector.enabled": ["false"], "qdrantRelease": [""]},
     "images": {"agent.repository": [""], "agent.tag": ["HEAD"], "agent.digest": ["sha256:abc"], "ingest.tag": ["latest"], "openobserve.digest": ["v1.1.2"],
                "openobserve.tag": [""], "otelcol.tag": [""]},
-    "ingest": {"workers": [0, "x"], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote'], ["SA22*"], ["a__DOC__"]],
+    "ingest": {"workers": [0, "x"], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote'], ["SA22*"], ["a__DOC__"], [""]],
                "collectionPolicy.shardNumber": [0, "x"], "collectionPolicy.replicationFactor": ["x"], "collectionPolicy.writeConsistencyFactor": ["x"], "workSize": ["10"],
                **dict.fromkeys(("enabled", "reingest", "contextualEnabled", "authorizeFromCatalog"), ("false",)),
                "embedTimeoutSeconds": [9, 601, "60"], "qdrantIngestTimeoutSeconds": [29, 601, 30.5, "x"],
@@ -4474,15 +4478,15 @@ WRONG_VALUES = {
     "zosRead": {
         "datasetAllowlist": [["sys1.parmlib"], ["SYS1.*"], ["SYS1.GDG(-1)"], ["'SYS1.PARMLIB'"], ["SYS1.PARMLIB,SYS1.PROCLIB"]],
         "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB", ["SYS1.*"]], "enabledTools": [["write_dataset"], ["dataset_read", "uss_read"]], "datasetAttributes": ["true"],
-        "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
+        "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "spoolDds": [["*"]], "programReader": ["true"], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
         "enabled": ["false"], "ftp.plainAccepted": ["false"], "ftp.encoding": ["a b"], "defaultSystem": ["sysa"],
         "ftp.passivePorts.first": [-1, "x"], "ftp.passivePorts.last": [65536],
         "ftp.port": [0, "x"], "ftp.host": ["ftp://192.0.2.44"], "ftp.maxSessions": [33, "x"], "ftp.memberForm": ["'{dsn}{member}'"], "ftp.datasetForm": ["AUTO"], "secretName": ["Bad_Name"], "securityProductDecides": [["libraries"], ["all"]],
         "auditKey.secretName": ["Bad_Name"], "bridgeToken.secretName": ["Bad_Name"], "pipeSecret.secretName": ["Bad_Name"],
         "auditKey.key": ["bad key"], "nodeNames": [["worker_a!"], ["a" * 64], "worker-a"]},
     "zosRead.connectors.0": {
-        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], []], "connection": ["https"], "zosmf.codePage": ["037"],
-        "hints.0.name": ["<", "a" * 45], "hints.0.says": ["<", "a" * 161], "jobs.system": ["sysa"], "jobs.groups": [["a,b"], []],
+        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], [], [""]], "connection": ["https"], "spoolDds": [["*"]], "programReader": ["true"], "zosmf.codePage": ["037"],
+        "hints.0.name": ["<", "a" * 45], "hints.0.says": ["<", "a" * 161], "jobs.system": ["sysa"], "jobs.groups": [["a,b"], [], [""]],
         "jobs.prefix": ["ONE"], "jobs.volume": ["VOLUME1"], "jobs.job_prefix": ["LONGER"], "jobs.job_card": ["", "a" * 4097],
         "jobs.code_page": ["IBM-1140"], "jobs.results": ["tape"], "jobs.macro_libraries": [["A" * 45]], "jobs.step_libraries": [["A" * 45]]},
     "toolResearch": {
@@ -4525,7 +4529,9 @@ NEEDED_KEYS = """
     ingest.collectionPolicy.writeConsistencyFactor ingest.enabled ingest.workers images.ingest.repository replicaCount metrics.enabled
     tracing.enabled route.timeoutSeconds pullSecret.name resources.agent models.embedding.baseUrl models.embedding.model
     models.embedding.dimension models.rerank.enabled models.rerank.model models.rerank.endpointOrder models.reasoning.baseUrl
-"""
+    networkPolicy requestDeadlineSeconds requestMaxConcurrent openobserve.retentionDays feedback.retentionDays resources.feedback resources.goals
+    resources.openwebui teamTools.splunk.resources teamTools.gitlab.resources zosRead.resources ingest.resources
+""", "networkPolicy.enabled resources.agent.limits zosRead.resources.limits.memory"  # below them
 
 
 def _everything() -> dict:
@@ -4570,7 +4576,8 @@ def test_the_schema_refuses_every_wrong_unknown_or_missing_value_by_name():
     rows["storage"] = [{"className": wrong} for wrong in rows.pop("storage.className")]  # the rule stands one place higher
     rounds = [({path: wrong[turn] for path, wrong in rows.items() if turn < len(wrong)}, "") for turn in range(max(map(len, rows.values())))]
     unknown = [*UNKNOWN_KEYS, *(f"{block}.extra" for block in MISSPELT_IN.split())]
-    for turn, (wrong, kind) in enumerate([*rounds, (dict.fromkeys(unknown, 1), "+"), (dict.fromkeys(NEEDED_KEYS.split()), "-")]):
+    for turn, (wrong, kind) in enumerate([*rounds, (dict.fromkeys(unknown, 1), "+"),
+                                          *((dict.fromkeys(keys.split()), "-") for keys in NEEDED_KEYS)]):
         values = _every_entry()
         right = {} if kind else {path: right[turn % len(right)] for path, right in RIGHT_VALUES.items()}
         for path, value in {**right, **wrong}.items():
@@ -4945,13 +4952,24 @@ SHIPPED_EMPTY = {
     "teamTools": "model.egress.cidrs splunk.secretName splunk.config splunk.caBundle splunk.splunkEgress.cidrs splunk.idpEgress.cidrs "
                  "gitlab.secretName gitlab.config gitlab.caBundle gitlab.gitlabEgress.cidrs gitlab.idpEgress.cidrs",
     "zosRead": "secretName bridgeToken.secretName pipeSecret.secretName auditKey.secretName securityProductDecides datasetAllowlist libraryAllowlist "
-               "jesJobnamePrefixes jesOwnerPrefixes ftp.host ftp.hostIp ftp.transportMode ftp.caBundle ftp.datasetForm ftp.memberForm connectors "
+               "jesJobnamePrefixes jesOwnerPrefixes spoolDds ftp.host ftp.hostIp ftp.transportMode ftp.caBundle ftp.datasetForm ftp.memberForm connectors "
                "defaultSystem nodeNames",
     "toolResearch": "tools pipeSecret.secretName auditKey.secretName splunk.secretName splunk.smf gitlab.secretName",
     "groupStatement": "secretName",
     "goals": "secretName",
     "ingest": "corpusPVC peerUrls retireDocs generations.args contextLlmBaseUrl contextLlmModel",
     "pullSecret": "name",
+}
+
+
+# What a site that says nothing gets: a protection that is on, a part that is off until it is set up, the ports of a sign-in
+# service, a model or a source, where another number stops every call at the network policy.
+SHIPPED = {
+    "networkPolicy.enabled": True, "tracing.enabled": True, "metrics.enabled": False, "models.rerank.enabled": False,
+    "ingest.contextualEnabled": False, "openobserve.credentialsSecretName": "openobserve-credentials",
+    "teamTools.splunk.splunkEgress.port": 8089, **dict.fromkeys((
+        "openwebui.idpEgress.port", "teamTools.model.egress.port", "teamTools.splunk.idpEgress.port",
+        "teamTools.gitlab.gitlabEgress.port", "teamTools.gitlab.idpEgress.port"), 443),
 }
 
 
@@ -4963,6 +4981,7 @@ def test_the_chart_ships_empty_what_only_a_site_can_know():
 
     shipped = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
     assert empty(shipped) == {f"{part}.{name}" for part, names in SHIPPED_EMPTY.items() for name in names.split()}
+    assert {path: functools.reduce(dict.get, path.split("."), shipped) for path in SHIPPED} == SHIPPED
 
 
 @pytest.mark.parametrize(("build", "gone", "start"), TAKEN_AWAY, ids=[gone[0] for _, gone, _ in TAKEN_AWAY])

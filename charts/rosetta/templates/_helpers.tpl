@@ -255,7 +255,6 @@ true
 {{- if not ($oidc.emailClaim | default "" | trim) }}{{ $shape = append $shape "openwebui.oidc.emailClaim" }}{{ end -}}
 {{- if not ($oidc.usernameClaim | default "" | trim) }}{{ $shape = append $shape "openwebui.oidc.usernameClaim" }}{{ end -}}
 {{- if not ($oidc.scopes | default "" | trim) }}{{ $shape = append $shape "openwebui.oidc.scopes" }}{{ end -}}
-{{- if not $egress.port }}{{ $shape = append $shape "openwebui.idpEgress.port" }}{{ end -}}
 {{- if $shape -}}
 {{- fail (printf "Open WebUI settings must not be empty or null: %s (a null port would open the IdP egress rule to every TCP port)." (join ", " $shape)) -}}
 {{- end -}}
@@ -752,10 +751,9 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- fail "zosRead.connectors: each entry must name its systems and the groups that may use it" -}}
 {{- end -}}
 {{- $names := list (printf "connector %s" $z.id) (printf "Secret %s" $z.secretName) (printf "Secret %s" ($z.bridgeToken | default dict).secretName) -}}
-{{- range $z.systems }}{{ $names = append $names (printf "system %s" .) }}{{ end -}}
 {{- range $names -}}
 {{- if has . $seen -}}
-{{- fail "zosRead.connectors: a name, a system or a Secret stands twice: each z/OS user and each token has a Secret of its own, and one connector speaks for a system" -}}
+{{- fail "zosRead.connectors: a name or a Secret stands twice: each z/OS user and each token has a Secret of its own" -}}
 {{- end -}}
 {{- $seen = append $seen . -}}
 {{- end -}}

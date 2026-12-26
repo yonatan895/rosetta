@@ -353,9 +353,9 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
     from rosetta.agent.zowe_mcp import ALLOWLIST
     from rosetta.mcp.server import TOOL_SCHEMAS
 
-    assert sorted(ALLOWLIST) == sorted(TOOL_SCHEMAS) == sorted(_SEVEN)
-    # Each name reads, states or lists (the member listing and the lines of a data set, ADR-0012 D2 as proposed).
-    assert all(re.fullmatch(r"[a-z_]+_(read|status|list|lines)", name) for name in ALLOWLIST)
+    assert sorted(ALLOWLIST) == sorted(TOOL_SCHEMAS) == sorted([*_SEVEN, "zos_program_text"])
+    # Each name reads, states or lists (the member listing, the lines of a data set and the text of a program).
+    assert all(re.fullmatch(r"[a-z_]+_(read|status|list|lines|text)", name) for name in ALLOWLIST)
     forbidden = re.compile(r"submit|write|put|delete|cancel|purge|hold|release|console|tso|command|issue|exec|spl|search")
     assert not [name for name in ALLOWLIST if forbidden.search(name)]
 

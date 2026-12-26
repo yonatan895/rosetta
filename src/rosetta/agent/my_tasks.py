@@ -18,7 +18,7 @@ from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.coding_loop.texts import LISTED
 from rosetta.goals.texts import LISTED as GOALS_LISTED
 from rosetta.retrieve.hebrew import has_hebrew
-from rosetta.zos_names import ZOS_SYSTEM
+from rosetta.zos_names import ZOS_SYSTEM, bare
 
 JOBS_MOST: Final = 5  # of each system
 OFFERED_MOST: Final = 5
@@ -52,12 +52,13 @@ def order(message: str, systems: Sequence[str], programs: Collection[str], owner
     `programs` of them programs are written. Nothing for a user who may order nowhere, and None for every other message."""
     lines = job_orders.said(message.splitlines())
     words = job_orders.plain(lines[0]) if len(lines) == 1 else ""
-    found = _FORM.fullmatch("MY TASKS" if hebrew and _HEBREW.fullmatch(words) else words)
+    found = job_orders.taking(_FORM, systems).fullmatch("MY TASKS" if hebrew and _HEBREW.fullmatch(words) else words)
     if found is None:
         return None
-    if systems and found["system"] and found["system"] not in systems:
+    there = [one for one in systems if found["system"] in (None, one.upper(), bare(one))]
+    if systems and not there:
         return job_orders.NOT_THERE.format(system=found["system"], systems=", ".join(systems))
-    return tuple(job_orders.Call(one, request) for one in systems if found["system"] in (None, one) for request in (
+    return tuple(job_orders.Call(one, request) for one in there for request in (
         *([{"action": "program-mine", "owner": owner}] if one in programs else []), {"action": "jobs"}))
 
 
@@ -76,28 +77,29 @@ def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], g
                 for row in reply.get("rows") or ()]
         if call.about_program:
             mine += rows
-            unread += [program_orders.sentences(reply)] if reply.get("rows") is None else []
+            unread += [job_orders.told(program_orders.sentences(reply), call.system)] if reply.get("rows") is None else []
             continue
         jobs += rows[:JOBS_MOST]
         if rows:
-            marks.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what="jobs", at=at))
+            marks.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=bare(call.system), what="jobs", at=at))
         if len(rows) > JOBS_MOST:
             notes.append(REST.format(system=call.system))
         elif reply.get("rows") is None:
-            notes.append(reply["text"])
+            notes.append(job_orders.told(reply["text"], call.system))
         elif not rows:
-            no_job[call.system] = reply["text"]
+            no_job[call.system] = job_orders.told(reply["text"], call.system)
     notes += [text for system, text in no_job.items() if all(one.system != system for one in mine)]
     mine.sort(key=lambda one: one.at, reverse=True)
     jobs.sort(key=lambda one: one.at, reverse=True)
-    parts = ["\n".join(marks)] if marks else []
+    parts = ["\n".join(dict.fromkeys(marks))] if marks else []
     if mine:
         parts += [YOURS, table(mine)]
     elif not unread:
         parts.append(NONE)
     if jobs:
         parts += [JOBS, table(jobs)]
-    return "\n\n".join([*parts, *notes, *dict.fromkeys(unread)]), [one.order for one in mine[:OFFERED_MOST]]
+    # A button of the docs Pipe takes a system alone, and `job_orders.place` finds the account in this list.
+    return "\n\n".join([*parts, *notes, *dict.fromkeys(unread)]), [bare(one.order) for one in mine[:OFFERED_MOST]]
 
 
 def table(rows: Sequence[Mine], heads: Sequence[str] = _HEADS) -> str:

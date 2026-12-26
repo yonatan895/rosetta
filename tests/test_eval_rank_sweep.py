@@ -5,6 +5,7 @@ The store is the in-memory Qdrant client; the embedder and reranker are determin
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import io
 import json
@@ -355,6 +356,12 @@ def test_the_stored_generated_questions_of_the_serving_generation_are_swept_on_t
     assert {p: p.read_bytes() for p in (tmp_path / "gold").iterdir()} == before
     sent = site.requests
     assert rs.main(["--root", str(tmp_path), *OPTIONS]) == rs.EXIT_OK and site.requests == sent
+    # The state file is one sweep's at a time.
+    kept = state.read_bytes()
+    with state.open() as another:
+        fcntl.flock(another, fcntl.LOCK_EX)
+        assert rs.main(["--root", str(tmp_path), *OPTIONS]) == rs.EXIT_REFUSED
+    assert "another sweep holds the state file" in capsys.readouterr().err and state.read_bytes() == kept
 
 
 def test_a_generation_change_during_the_sweep_reports_nothing(site, monkeypatch, capsys):

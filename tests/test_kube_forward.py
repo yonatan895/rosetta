@@ -211,6 +211,8 @@ def test_relay_never_closes_a_connection_awaiting_its_response(forward):
     start, root = forward
     proc, port = start("stale_keepalive", None, "--idle-close", "0.3")
     _wait(lambda: _ready(port))
+    with pytest.raises(ConnectionRefusedError):  # nobody but this host's programs: no other address answers
+        socket.create_connection(("127.0.0.2", port), timeout=5)
     # Each response takes 1.0 s, beyond --idle-close: the in-flight response wins.
     response = _reuse_after_idle(port, 0.1, "/slow")
     assert response.status_code == 200 and response.text == "ok"

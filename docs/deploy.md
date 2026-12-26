@@ -98,7 +98,8 @@ and `qdrant_keys.sh` are not held back. The login needs get, create, patch and d
 ### Has somebody changed something: `sh scripts/airgap/drift.sh`
 
 It compares the cluster with the last deploy, that deploy with your settings, and the index with this release. It
-repairs nothing.
+repairs nothing. Like `apply.sh` it refuses a key that the shell exports: after `export NAMESPACE=...` run
+`env -u NAMESPACE sh scripts/airgap/drift.sh`.
 
 | Exit code | Last line | Meaning |
 |---|---|---|
@@ -357,6 +358,13 @@ such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env`
 | z/OS bridge | 180 for each connector |
 
 `deploy.rollout_wait_s` in [limits.yaml](#limits-file) makes every shorter wait longer.
+
+<a id="deploy-again"></a>
+**A deploy after a failed one (proposed 2026-12-26).** After a failed image pull or start Kubernetes tries a pod again
+only after up to 5 minutes, longer than most of these waits. Once Qdrant is ready, the deploy deletes and names each
+such pod of this release; a new one starts at once. It never deletes a pod that answers, of Qdrant or of another
+release, nor a z/OS connector that may have sent its password: a new pod would send it again. Correct the cause and
+restart it yourself.
 
 ### Objects in the namespace
 
@@ -1144,11 +1152,11 @@ agent pods.
 <a id="openobserve-going-back"></a>
 **Going back from v1.2.0** to a release with v1.1.2. v1.2.0 changed the volume so that v1.1.2 does not start on it, and that release's deploy would then stop after the agent, before Open WebUI. Before it, give OpenObserve a volume that v1.1.2 can read:
 - *Without the traces and metrics of before:* `oc scale deploy/openobserve --replicas=0`, wait until its pod is gone, `oc delete pvc openobserve-data`, then `airgap:deploy` from the earlier release, which creates an empty volume.
-- *With them:* restore a [copy](#openobserve-copy) from before the upgrade, then deploy.
+- *With them:* [restore](#openobserve-restore) a [copy](#openobserve-copy) from before the upgrade, then deploy.
 
 <a id="openobserve-copy"></a>
-**Copy the volume before the upgrade to v1.2.0,** only to keep this way back. Run it on the bastion in the running release's workspace, right before the new `airgap:deploy`. OpenObserve is down meanwhile: the agent answers, but traces and metrics of that time are lost. The copy is as large as the used part of
-the volume. **There is one only if the last line is `COPY OK`.**
+**Copy the volume before the upgrade to v1.2.0,** only to keep this way back. Run it on the bastion in a new, empty folder for each copy, right before the new `airgap:deploy`. OpenObserve is down meanwhile: the agent answers, but traces and metrics of that time are lost. The copy is as large as the used
+part of the volume and up to 2 GB more, because journal files go in at full length. **There is one only if the last line is `COPY OK`.**
 
 ```sh
 ( set -eu; umask 077
@@ -1240,7 +1248,8 @@ echo "COPY OK: $(tail -n 1 openobserve-data.list), $(wc -c < openobserve-data.ta
 After `STOP`: `oc -n "$NAMESPACE" delete pod openobserve-copy --ignore-not-found`, and run the block again or start OpenObserve with `oc -n "$NAMESPACE" scale deploy/openobserve --replicas=1`. The new deploy starts it as well. The copy holds OpenObserve's accounts: delete it and `openobserve-data.list` when no way
 back is planned.
 
-**Restore,** in the same folder, before the earlier release's `airgap:deploy`. Deploy only after `RESTORE OK`; after `STOP` delete the pod as above and repeat *(both blocks tried in containers, not in a cluster)*:
+<a id="openobserve-restore"></a>
+**Restore,** in the same folder, before the earlier release's `airgap:deploy`. Deploy only after `RESTORE OK`; after `STOP` delete the pod as above and repeat *(both blocks ran on a cluster on 2026-12-26)*:
 
 ```sh
 ( set -eu; umask 077
@@ -1863,8 +1872,8 @@ change the Secret, then restart the agent and that gateway.
 
 <a id="tool-research-job-tools"></a>
 **The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job and its
-`JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines. They never read `JESJCL`, `SYSPRINT`,
-`SYSOUT` or other spool files, never list jobs by a pattern and never change a job.
+`JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines. They never list jobs by a pattern and never
+change a job.
 
 To turn them on, name them in `ZOS_READ_ENABLED_TOOLS` with the jobs that may be read
 (`ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` or both), run the [site probe](#zos-read-deploy)
@@ -1880,6 +1889,20 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
 
 `job_id_form` and `completion_form` say how the server writes a job's row. One list holds at most
 `JESENTRYLIMIT` entries, 200 unless the z/OS team changed it ([what a list leaves out](agent.md#zos-job-list)).
+
+<a id="job-output"></a>
+**Dumps and output of programs** (proposed). `ZOS_READ_SPOOL_DDS=CEEDUMP,SYSUDUMP,SYSOUT`, or `spool_dds` in the
+[systems file](#systems-file), opens these files of a job. **They can hold customers' data, which goes to the model
+and into chats.** Everybody in a connector's groups can read what its one z/OS user may read. For fewer people, write
+[a second entry for the system](#systems-file-teams) with its own z/OS user, a small group and the DD names. Who is in the
+groups of both entries is asked which one is meant, and writes `SYST as dumps`.
+`airgap:validate` shows who can read what.
+
+<a id="program-reader"></a>
+**Load modules as text** (proposed, [ADR-0030](adr/0030-program-reader.md)). `ZOS_READ_PROGRAM_READER=true`, or `program_reader: true` in the
+[systems file](#systems-file), lets the model read what a program calls, says and does at an offset. **Everybody in the groups can then read the programs
+that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research).
+Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. Program objects (PDSE) cannot be read.
 
 <a id="dataset-list"></a>
 **Finding a library by a pattern** (`dataset_list`). The model may ask for the names that fit a pattern such as
@@ -2296,8 +2319,9 @@ may be wider: the others are answered from the manuals.
 
 **Take access away at once.** For one person see "Cut access at once" under [group names](#user-group-names).
 For everybody run `oc scale deploy/rag-mcp-ftp --replicas=0` (or `rag-splunk-gateway`, `rag-gitlab-gateway`;
-with a systems file `rag-mcp-ftp-<entry>` for each), then set the source's `*_ENABLED=false` and deploy, because
-the next deploy would start it again.
+with a systems file `rag-mcp-ftp-<entry>` for each). Then take the source's tools out of `TOOL_RESEARCH_TOOLS`, set
+its `*_ENABLED=false` and deploy: with a tool still in the list the deploy is refused, and without this deploy the
+next one would start the source again.
 
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)
@@ -2372,7 +2396,7 @@ The gateway accepts connections from the agent and, with a Team model, from Open
    - the other account sees neither, and no Docs model has `toolIds`.
 
    Another result means a wrong grant or group name. As an admin, look in `/api/models` that the Team model has `info.meta.capabilities.builtin_tools` `false`. A member can also tick the tool in a chat with a Docs model; nobody has tried what that chat then does, so try it before members do. A change of the connection or the tool server in the admin UI lasts only until the pod restarts.
-10. **Go back.** `SPLUNK_GATEWAY_ENABLED=false` and `airgap:deploy`: the gateway goes, and Open WebUI loses its model connection and tool. The Team model stays in the database but cannot answer; an admin may delete it. The documents are unaffected. With the GitLab gateway still on, the
+10. **Go back.** Take `splunk_search` and `splunk_explore` out of `TOOL_RESEARCH_TOOLS`, set `SPLUNK_GATEWAY_ENABLED=false` and run `airgap:deploy`: the gateway goes, and Open WebUI loses its model connection and tool. The Team model stays in the database but cannot answer; an admin may delete it. The documents are unaffected. With the GitLab gateway still on, the
     model's id [changes](#team-models-both-gateways).
 11. **Before members use it:** the probe passes and its receipt is kept; the confirmations and the quota of step 1 are on record; `https://<OPENWEBUI_HOST>/api/v1/tasks/config` answers 403; and the data owner agrees that Splunk answers stay in the chats of those who asked.
 
@@ -2450,7 +2474,7 @@ a GitLab tool.
    - `gitlab.job_trace_stream`: raise `max_job_log_read_bytes` or `max_job_log_read_s`, or check the egress.
    - `gitlab.issue_notes_filter` `filter_refused`: `list_issue_notes` works here only with `include_system`. Report it.
 9. **Team model (admin UI).** As Splunk's step 9, with the name "Team – GitLab" and the tool `server:mcp:gitlab` only.
-10. **Go back.** `GITLAB_GATEWAY_ENABLED=false` and `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
+10. **Go back.** Take `read_file`, `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs` out of `TOOL_RESEARCH_TOOLS`, set `GITLAB_GATEWAY_ENABLED=false` and run `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
 11. **Before members use it:** Splunk's step 11, with the confirmation of step 1 here.
 
 <a id="team-models-both-gateways"></a>
@@ -2488,8 +2512,10 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_FTP_TRANSPORT_MODE` | required | `ftps` (certificate checked, all encrypted) or `plain`, which sends password and text in the clear and needs `ZOS_FTP_PLAIN_ACCEPTED=true`, the security owner's written acceptance. No fallback between them |
 | `ZOS_FTP_CA_FILE` | with `ftps` | PEM file of the authority that signed the server's certificate |
 | `ZOS_FTP_ENCODING` | `latin-1` | The code page in which the server sends text; take it from the site probe |
-| `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), and `job_status`, `jes_spool_read` once the site has recorded the guards for job output that ADR-0012 D4 asks for |
+| `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), and [`job_status`, `jes_spool_read`](#tool-research-job-tools) after the steps of ADR-0012 D4 |
 | `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` | empty: nothing | [Which names may be read](#zos-no-lists) |
+| `ZOS_READ_SPOOL_DDS` | empty: nothing | [Dumps and output of programs](#job-output) to read |
+| `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
@@ -2569,11 +2595,16 @@ documentation answer. The pod's log has one of these lines:
 
 *What to do.* Do not restart the pod to try again: every new pod sends the password once more. Ask the security team whether a
 logon was refused, why, and whether the user is suspended. Then:
-1. correct the Secret if the password was wrong or expired;
-2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which reads the Secret again;
+1. correct the Secret if the password was wrong or expired:
+   `read -rs P; printf %s "$P" | oc -n "$NAMESPACE" set data secret/<ZOS_READ_SECRET> --from-file=ftp-password=/dev/stdin; unset P`;
+2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which reads the Secret again, then wait for the new pod:
+   `oc -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=120s`;
 3. run the site probe once: its one logon tests the password.
 
 Do the same after every password change. Change the password in the Secret and on z/OS at the same time, before it expires.
+
+*A line end behind the user or the password* (proposed 2026-12-26) is found before any logon. Validate and deploy refuse it
+(`E_ZOS_LINE_END`), and a bridge that reads one does not start: its log names the Secret and the key. Correct it as in step 1.
 
 *How many refused passwords one mistake can send.* Ask the security team how many refused passwords suspend this user, and stay below. Each bridge
 pod sends at most one, or two when a logon ended without an answer. Every restart, every deploy that changes the pod and every move to
@@ -2584,7 +2615,7 @@ its token, counts as a new pod; 503 `not_reset` means that nothing changed, for 
 not changed since, and a new pod would send that password again. If the password was right and the security team has let the user on again, restart that
 deployment as in step 2; for a connector that is gone, the message gives the command that deletes its record. A bridge that was set up without a [systems file](#systems-file) gives a notice only, and the deploy goes on.
 
-A pod that the cluster moves is not checked. So while one more refusal could suspend the user, set `ZOS_READ_ENABLED=false` until the password is right. A second release that uses the same z/OS user counts for itself: the refusals add up.
+A pod that the cluster moves is not checked. So while one more refusal could suspend the user, [switch z/OS reads off](#zos-read-off) until the password is right. A second release that uses the same z/OS user counts for itself: the refusals add up.
 
 <a id="zos-no-lists"></a>
 ### Which names may be read
@@ -2658,7 +2689,7 @@ The systems file gives each z/OS user a bridge of its own, called a connector, w
 or stopped stops no other.
 
 1. Copy `docs/systems.example.yaml` to `systems.yaml` beside `airgap.env` and write one entry for each z/OS user. Systems that share their catalog and their security
-   database may share an entry; no system stands in two entries.
+   database may share an entry, and [two teams on one system](#systems-file-teams) have an entry each.
 2. Create the two Secrets of each entry, for its z/OS user and for its token, as in step 3 above. No two connectors may hold the same password or token.
    The docs Pipe's Secret and the audit key stay one for all.
 3. In `airgap.env` set `ZOS_SYSTEMS_FILE=systems.yaml` and remove the keys it replaces: `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_TOOL_GROUPS`, the four name lists
@@ -2670,9 +2701,11 @@ or stopped stops no other.
 | `systems` | 1 to 16 names of 1 to 8 capitals, digits, `#`, `$` or `@`, as users write them |
 | `groups` | 1 to 8 Open WebUI groups that may use the connector, every admin role among them; at most 8 different groups in the file |
 | `user_secret`, `token_secret` | The names of its two Secrets |
-| `ftp` | `host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form` and `max_sessions`, as the `ZOS_FTP_*` keys |
+| `ftp` | `host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form` and `max_sessions`, as the `ZOS_FTP_*` keys. `ca_file` is a full path: a relative one starts at the workspace |
 | `connection`, `zosmf` | `ftp`, the default, or [`zosmf`](#zosmf) |
 | `hints` | Up to 12 names (44 characters) with what the site says of them (160 characters). The model prefers them, and everybody in the groups can read them. They refuse nothing |
+| `spool_dds` | [Dumps and output of programs](#job-output) to read |
+| `program_reader` | `true`: [load modules as text](#program-reader) |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
 | `jobs` | [Jobs on a test system](#zos-jobs), and with `programs` in it [programs written](#zos-programs) there |
 
@@ -2680,6 +2713,10 @@ or stopped stops no other.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
   that one of their groups may use, and each name in an answer carries its system. A question that names no system is [decided or asked](agent.md#several-zos-systems).
 - **Long chats:** the summary of a long chat keeps the system that the user named last.
+- <a id="systems-file-teams"></a>**Two teams on one system** (2026-12-26): both entries name it, each with its own z/OS user, Secrets, groups and [path for jobs](#zos-jobs). The members of one team write `SYST`
+  and learn of no other account. Who is in the groups of both, as every admin is, is asked and writes `SYST as pay` with the name of the entry, so name an entry as the team is called.
+  Keep that name (proposed 2026-12-26): under a new one its tasks wait and its programs are not found, only its jobs, by their path. Never give an old name to another team, which would get those tasks and programs.
+  `airgap:validate` lists such systems. An earlier release refuses the file.
 - **`goals`,** beside `default_system`, turns on [the worker that reaches goals](#goals).
 - **One address for all connectors** uses the label `app: rag-mcp-ftp`; for an address of its own, use the label `zos-connector: NAME` as well.
 
@@ -2714,13 +2751,14 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 | `system` | the entry's only system | With several systems, the one that `ftp.host` or `zosmf.host` reaches |
 | `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which the connection must be able to read. Choose it [over z/OSMF](#zosmf-jobs) |
 | `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets an assembly takes up to 56 tracks of the work volume for a day, a disassembly 97 |
-| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where assembler, disassembler and COBOL compiler are, if not in the link list |
+| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where assembler, disassembler and the compilers of COBOL and C are, if not in the link list |
 | `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
 - **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
 - **Sessions.** An order holds one session of the connector for up to 45 seconds. Where `ftp.max_sessions` is set, add one for each order that may wait at the same time.
 - **Readers too.** With results in data sets, the reading groups of the entry can read what lies under the path; if they must not, give jobs an entry with a z/OS user of its own.
-- **One path for each system** where systems share disks or a catalog: else each sees and deletes the jobs of the other, and `airgap:validate` prints a NOTE.
+- **One path for each z/OS user.** Two entries that reach one system, as their `systems`, `sysname` or addresses show, are refused with one path, or with one inside the other: each user
+  may delete what stands under its own. For systems that only share disks or a catalog `airgap:validate` prints a NOTE when the path is the same.
 - **A refused logon** stops jobs and reads of the entry together. In a dry run no order reaches z/OS.
 - **Log:** the agent's `"action":"job_order"` with outcome, system, id and audit tag; the connector's `zos jobs: …` with system, id, job number and state. Never source or output.
 - **To turn it off,** delete the jobs in the chat, then set `enabled: false` or remove the block, and deploy. Afterwards nobody deletes their data sets.
@@ -2748,7 +2786,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl`, `java` and [your own](#site-languages). `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl`, `java`, `c` and [your own](#site-languages). `hlasm`, `cobol` and `c` use the libraries of the jobs, `jcl` needs `results: spool`. A release adds none by itself |
 | `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
@@ -2760,6 +2798,9 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 - **`cobol`** (proposed 2026-12-25) needs Enterprise COBOL and Language Environment. What is not in the link list must be in `step_libraries`, `SCEERUN` and `SCEERUN2` included, else the
   self-test says that its job ended without the copy, and the job's log has code S806. From release 5 on the compiler needs a region of 200 MB, so let the job class allow it.
   The binder looks in `CEE.SCEELKEX` and `CEE.SCEELKED`. If yours have other names, give `cobol` `steps` with them, as follows.
+- **`c`** (proposed 2026-12-26) needs IBM's XL C and Language Environment. `CBC.SCCNCMP`, `CEE.SCEERUN` and `CEE.SCEERUN2` must be in `step_libraries` as far as they are not in the link
+  list. The compiler's options, the headers (`CEE.SCEEH.+`) and the binder's libraries stand in the `steps` of [its file](../src/rosetta/coding_loop/languages/c.yaml).
+  If yours differ, give `c` `steps` of its own, as follows. With another `code_page` than `IBM-1047` they need the option `LOCALE` too, else the compiler refuses square brackets.
 - <a id="site-languages"></a>**A language of your own** (proposed 2026-12-26) stands in the systems file under `languages`, as
   `docs/systems.example.yaml` shows. [COBOL's file](../src/rosetta/coding_loop/languages/cobol.yaml) explains each field. Of one of ours write only what is to
   differ: it replaces our field in later releases too. Nobody gets a program in it before the self-test has passed with exactly these fields,
@@ -2773,8 +2814,8 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   with stand-ins; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
 - **Over [z/OSMF](#zosmf-jobs) too,** and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
-- **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
-  and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
+- **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program,
+  listing and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
 - **A new audit key** (`ZOS_READ_AUDIT_SECRET`) makes earlier programs nobody's own: their users, known by a tag made with it, then reach them by their code only.
 - **What a program leaves behind** under its own path is deleted. What cannot be deleted is named to its user and in the log; after 24 hours look at the job. What it makes elsewhere is not known here.
 - **Log lines** of the connector, `zos jobs: coding task=…` and `zos jobs: system=… programs: …`, hold ids, counts and states: no request, program, input or output.
@@ -2835,7 +2876,7 @@ documents and tested only with a stand-in, never with a real z/OSMF, so start wi
     zosmf:
       host: syst.example.invalid
       host_ip: 192.0.2.35
-      ca_file: zos-ca.pem
+      ca_file: /work/settings/zos-ca.pem   # the full path; a relative one starts at the workspace
     ftp: {...}                 # may stay for the way back; it renders nothing
 ```
 
@@ -3055,7 +3096,8 @@ To go back, remove the limit and deploy; to end all, remove `LIMITS_FILE` too an
 
 Python on the bastion needs PyYAML. An editor can check the file with `scripts/airgap/limits.schema.json`. A wrong
 name or value is refused before any change. Where the table says "not measured", raise the limit in steps. What
-protects the z/OS account cannot be raised.
+protects the z/OS account cannot be raised. Only `zos.max_refused_names` and `zos.max_refused_names_per_person` can be
+switched off, with 0 ([when](#zos-no-lists)).
 
 <!-- limits.yaml: generated by operator_keys.py --write, do not edit -->
 

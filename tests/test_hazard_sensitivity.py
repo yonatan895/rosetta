@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import time
@@ -106,6 +107,7 @@ def test_pytest_rewritten_assertion_format_counts(tmp_path, error):
 @pytest.mark.parametrize('tail', [
     'tests/test_behavior.py:20: in test_other\n    assert received == expected\nE AssertionError',
     'tests/test_behavior.py:20: in test_original\n    assert unrelated\nE AssertionError',
+    'tests/test_behavior.py:20: in test_original\n    assert received == expected_later\nE AssertionError',
     'tests/test_behavior.py:20: in test_original\n    assert received == expected\nE ImportError: AssertionError',
 ])
 def test_expected_assertion_in_earlier_frame_is_not_a_kill(tmp_path, tail):
@@ -280,3 +282,19 @@ while True:
     result = run_test(root, Path(sys.executable), HAZARD, tmp_path / 'next',
                       baseline=True, tools_root=root)
     assert result['status'] == 'baseline_pass' and result['process_group_drained']
+
+
+def test_a_run_with_a_hazard_that_nothing_killed_does_not_pass(tmp_path, monkeypatch):
+    """The exit code of the CI job is this verdict: a pair that timed out or could not be applied is no proof."""
+    root = tmp_path / 'candidate'
+    hazard = {**HAZARD, 'contract': 'c', 'target': 't', 'target_role': 'production', 'before': 'b', 'after': 'a', 'occurrences': 1}
+    for name, text in {CATALOGUE: json.dumps({'schema_version': 1, 'hazards': [{**hazard, 'id': 'one'}, {**hazard, 'id': 'two'}]}),
+                       'scripts/check_hazard_sensitivity.py': Path(runner.__file__).read_text(),
+                       'scripts/agent_doctor.py': ''}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'x']):
+        subprocess.run(['git', *args], cwd=root, check=True)
+    monkeypatch.setattr(runner, 'run_pairs', lambda *_, **__: [
+        ({'status': 'baseline_pass'}, {'status': status}) for status in ('killed_by_behavior', 'invalid')])
+    assert runner.run(root, tmp_path / 'out', Path(sys.executable))['passed'] is False

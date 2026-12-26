@@ -7,7 +7,7 @@
 default_system: SYSA
 
 connectors:
-  prod:                               # names the objects: rag-mcp-ftp-prod
+  prod:                               # names the objects: rag-mcp-ftp-prod. Who has two accounts on a system writes it: SYSA as prod
     systems: [SYSA, SYSB]             # one entry serves systems that share their catalog
     groups: [zos-staff, docs-admins]  # Open WebUI groups that may use it
     user_secret: zos-user-prod        # Secret with the keys ftp-user and ftp-password
@@ -17,11 +17,11 @@ connectors:
       host_ip: 192.0.2.34             # the one address its network rule admits
       passive_ports: 50000-50100
       transport: ftps                 # or plain, with plain_accepted: true
-      ca_file: zos-ca.pem
+      ca_file: /work/settings/zos-ca.pem # the full path; a relative one starts at the workspace
     hints:                            # for the model, and seen by everybody in these groups; refuses no read
       - {name: OPS.SHARED.PROCLIB, says: "shared with SYST, prefer the libraries of SYSA"}
   test:
-    systems: [SYST]
+    systems: [SYST]                   # another team's entry may name it too, with a z/OS user, Secrets, groups and a path of its own
     groups: [zos-test, docs-admins]
     user_secret: zos-user-test
     token_secret: zos-token-test
@@ -30,8 +30,10 @@ connectors:
       host_ip: 192.0.2.35
       passive_ports: 50000-50100
       transport: ftps
-      ca_file: zos-ca.pem
+      ca_file: /work/settings/zos-ca.pem
     # enabled: false                  # leaves this one out of the next deploy
+    # spool_dds: [CEEDUMP, SYSUDUMP, SYSOUT] # these groups may read these files of a job too (docs/deploy.md#job-output)
+    # program_reader: true            # these groups may read load modules as text (docs/deploy.md#program-reader)
     # Assemble and disassemble on this system (docs/deploy.md#zos-jobs). Without this block it runs no job.
     # jobs:
     #   enabled: true
@@ -48,7 +50,7 @@ connectors:
     #   volume_hints: {SHR001: shared with SYSA}
     #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
     #   #   enabled: true               # job_card then needs FAILURE=CANCEL on //*MAIN
-    #   #   languages: [rexx]           # in which they may be written: rexx, clist, hlasm, cobol, java, and with results: spool also jcl
+    #   #   languages: [rexx]           # in which they may be written: rexx, clist, hlasm, cobol, java, c, and with results: spool also jcl
     #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
     #   #   sysname: SYST               # the system's own name, as D SYMBOLS shows it in &SYSNAME.: on another one a job starts no program
     #   #   gateway_ip: 192.0.2.40      # the address behind the host name in LLM_BASE_URL, or a list such as [192.0.2.40, 192.0.2.41]
@@ -58,7 +60,7 @@ connectors:
     #   #   # java_sdk: /usr/lpp/java/J8.0_64 # with java: the SDK, and a directory in which the user of the jobs may make others
     #   #   # java_directory: /u/rosetta
     # connection: zosmf               # reads and jobs over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
-    # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}
+    # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: /work/settings/zos-ca.pem}
 
 # A worker that reaches a user's goal by itself (docs/deploy.md#goals): it reads, writes programs and has them tested on
 # the systems above whose programs block is on. Without this block there is none.

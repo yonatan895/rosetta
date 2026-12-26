@@ -26,13 +26,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Final, Literal
 
-from rosetta import zos_lines
+from rosetta import zos_lines, zos_names
 from rosetta.agent.prompt_frames import (
     ZOS,
     neutralize_observation_lines,
     observation_begin,
     observation_end,
 )
+from rosetta.mcp import logon_screen
 from rosetta.mcp.backend import (
     DEFAULT_ZOS_BACKEND,
     LOGON_MAY_COUNT,
@@ -46,6 +47,7 @@ from rosetta.mcp.backend import (
     DirectoryBackend,
     FileNotListed,
     JesUnavailable,
+    JobDetail,
     JobFiltersNotSet,
     JobNotListed,
     JobRecord,
@@ -64,9 +66,18 @@ from rosetta.mcp.backend import (
 )
 from rosetta.mcp.directory import LISTING_MAX_LINES
 from rosetta.mcp.logon_screen import (
-    PASSWORD_WORDS,
+    JOIN,
+    KEY_WORDS,
+    NEXT_WORD,
+    OVER_LINES,
+    QUOTED,
+    TO_TOKEN,
+    TO_VALUE,
+    TOKEN,
     VALUE_CARDS,
-    open_at_line_end,
+    VALUE_WORDS,
+    hidden_to,
+    mask,
     redact_logons,
     redact_operands,
 )
@@ -79,6 +90,8 @@ from rosetta.mcp.name_forms import (
     check_form,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
+from rosetta.program_reader import asked as program_request
+from rosetta.tool_names import PROGRAM_TOOL
 from rosetta.zos_names import (
     batch_job_number,
     dataset_pattern,
@@ -87,10 +100,11 @@ from rosetta.zos_names import (
     same_batch_job,
 )
 
-# Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list, dataset_list
-# and dataset_lines as the amendments of ADR-0003 and ADR-0012 add them. Any other tool is a new decision record.
+# Closed tool vocabulary (ADR-0003 decision 2): the four reads, member_list, dataset_list and dataset_lines
+# as the amendments of ADR-0003 and ADR-0012 add them, and the program reader (ADR-0030). Any other tool is a
+# new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"
+    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL
 )
 
 # ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
@@ -101,7 +115,8 @@ DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
 # pilot subset, which deployment configuration repeats, until a release offers it there.
 LISTING_TOOLS: tuple[str, ...] = ("member_list", "dataset_list", zos_lines.TOOL)
 
-# ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool.
+# ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool, and what a site lists beside them
+# (`FTPConfig.spool_dds`, read by mcp/job_output.py).
 ALLOWED_JES_DDS: frozenset[str] = frozenset({"JESMSGLG", "JESYSMSG"})
 
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
@@ -130,11 +145,13 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 
 # Stable tool-error codes (client-visible; never exception or upstream text). `_tool_error` sends no
 # other word, so the agent's table of them is held against this type.
+# Of a member that the program reader does not read (mcp/program_text.py).
+ProgramErrorCode = Literal["program_object", "not_a_program", "program_not_whole", "program_too_large"]
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
     "not_in_code_page", "is_library", "not_on_spool", "not_cataloged",
-]
+] | ProgramErrorCode
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
 LOGON_FAILED: Final = "logon_failed"
@@ -246,41 +263,28 @@ _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 # One BEGIN or END line of those patterns, for tracking a key across a read.
 _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
-# Key words of the key-value form (shared with `_KEY_WORD_END_RE`).
-_KV_KEY_WORDS = (
-    rf"{PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
-    r"auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
-)
-_KV_SECRET_RE = re.compile(
-    rf"(?i)\b({_KV_KEY_WORDS})"
-    r"(\s*[=:]\s*)"
-    # Closing ) or quote optional: the byte cap or a record end can cut it off.
-    r"(?:\([^)\n]*\)?|'[^'\n]*'?|\"[^\"\n]*\"?|[^\s,;]+)"
-)
+_GAP = rf"(?:\s++|{TO_VALUE})"
+_VALUE = rf"(?:{QUOTED}|(?:{JOIN}|[^\s,;])++)"
+_KV_SECRET_RE = re.compile(rf"(?i)\b({VALUE_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})")
 _SPACE_PASSWORD_RE = re.compile(
-    r"(?i)\b(password|passwd|passphrase)(\s+)"
+    rf"(?i)\b(password|passwd|passphrase)(\s*+{NEXT_WORD}(?!\s*[^\s,;]+,)\s*+|\s++)"
     r"(?!(?:is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|"
     r"changed|required|invalid|failed|error|length|rules?|policy)\b)"
-    r"(?:'[^'\n]*'?|\"[^\"\n]*\"?|[^\s,;]+)"
+    rf"{_VALUE}"
 )
-_AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}")
+_AUTH_SCHEME_RE = re.compile(rf"(?i)\b(Bearer|Basic)({TO_TOKEN})(?=[A-Za-z0-9._~+/=-]{{8}}){TOKEN}++")
 # Spool text imitating the bridge's own window markers.
 _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
-# Every key a single-line pattern can carry across a line end to its value, matched where
-# the text before a candidate tail start ends; all are far shorter than _KEY_SEARCH_CHARS.
-_KEY_WORD_END_RE = re.compile(rf"(?i)(?:{_KV_KEY_WORDS}|logon|bearer|basic)\Z")
-_KEY_SEARCH_CHARS = 64
-# The word run at a tail ring's start, which may be the end of a key cut by the
-# receive (U+FFFD: a multibyte character split there).
-_LEAD_RUN_RE = re.compile(r"[\w#$@\ufffd-]*")
-
-# Lines from a tail ring's start that a comma or a continuation mark leaves open, or that a JCL
-# card continues in column 16, as it does a quoted value. The ring may start behind the mark, in
-# the blanks or in the number of the card.
-_OPEN_LIST_RE = re.compile(
-    r"[ \t]{0,80}(?:\d{1,8}[ \t]{0,8})?\n?"
-    r"(?:(?:[^\n]{0,1000}[-+,][ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n|[^\n]{0,1000}\n(?=// {13}\S)))"
-    rf"{{1,{VALUE_CARDS}}}"
+# A key up to where its value may start, and the rules that can run on from it over a line end.
+_TO_VALUE = r"(?:[\s=:(+\\-]++|\d{8}(?=\s))*+"
+_KEY_RE = re.compile(rf"(?i)(?:{VALUE_WORDS}|{KEY_WORDS}){_TO_VALUE}")
+_OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES)
+# The cut start of a tail ring, whose keyword may be lost: a line of two words at most, and the lines
+# that a continuation mark or a comma leaves open or that a JCL card continues in column 16, as it
+# does a quoted value.
+_CUT_START_RE = re.compile(
+    rf"(?:[ \t]*+(?:\S++[ \t]*+){{0,2}}\n)?(?:[^\n]*\\{logon_screen.CARD_END})*+"
+    rf"(?:[^\n]*[-+,]{logon_screen.CARD_END}|[^\n]*\n(?=// {{13}}\S)){{0,{VALUE_CARDS}}}{_TO_VALUE}"
 )
 
 
@@ -473,6 +477,10 @@ class FTPConfig:
     enabled_tools: tuple[str, ...] = DEFAULT_ENABLED_TOOLS
     jes_jobname_prefixes: tuple[str, ...] = ()
     jes_owner_prefixes: tuple[str, ...] = ()
+    # The DD names of job output that may be read beside the two logs (MCP_SPOOL_DDS); empty: none.
+    spool_dds: tuple[str, ...] = ()
+    # Load modules may be read as text (MCP_PROGRAM_READER): this alone enables zos_program_text.
+    program_reader: bool = False
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
@@ -535,7 +543,9 @@ class FTPConfig:
             codecs.lookup(self.encoding)
         except LookupError as exc:
             raise ValueError(f"unknown encoding: {self.encoding}") from exc
-        object.__setattr__(self, "enabled_tools", parse_enabled_tools(self.enabled_tools))
+        object.__setattr__(self, "enabled_tools", (
+            *parse_enabled_tools([name for name in self.enabled_tools if name != PROGRAM_TOOL]),
+            *([PROGRAM_TOOL] if self.program_reader else [])))
         object.__setattr__(
             self, "dataset_allowlist", parse_dataset_allowlist(self.dataset_allowlist)
         )
@@ -548,6 +558,7 @@ class FTPConfig:
         object.__setattr__(
             self, "jes_owner_prefixes", parse_jes_prefixes(self.jes_owner_prefixes)
         )
+        object.__setattr__(self, "spool_dds", zos_names.spool_dds(self.spool_dds))
         object.__setattr__(
             self, "security_product_decides", parse_open_kinds(self.security_product_decides)
         )
@@ -999,9 +1010,8 @@ def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) 
     cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
     cleaned = redact_operands(cleaned, leading=leading, cut=cut)
-    cleaned = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
-    cleaned = _SPACE_PASSWORD_RE.sub(r"\1\2[REDACTED]", cleaned)
-    cleaned = _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)
+    for rule in (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE):
+        cleaned = rule.sub(mask, cleaned)
     return redact_logons(cleaned, leading=leading, cut=cut)
 
 
@@ -1175,44 +1185,22 @@ def _keep_last_lines(text: str, budget: int) -> str:
     return "".join(reversed(kept))
 
 
-def _may_carry_a_key(text: str, end: int, lead_run: int) -> bool:
-    """Whether the text ending at `end` is a key plus at most one of `=:(-+` and whitespace,
-    so a redaction match could span the next line start; `lead_run` may be a cut key too."""
-    if open_at_line_end(text, end):
-        return True
-    if end > 0 and text[end - 1] in "=:(-+":
-        end -= 1
-        while end > 0 and text[end - 1].isspace():
-            end -= 1
-    if end <= lead_run:
-        return True
-    return _KEY_WORD_END_RE.search(text, max(0, end - _KEY_SEARCH_CHARS), end) is not None
-
-
 def _tail_start(text: str) -> int:
     """The first line start after the ring's first line end that no redaction match can span
     (`len(text)` if none), so screening from there pairs keys and values as whole-file does."""
-    lead = _LEAD_RUN_RE.match(text)
-    lead_run = lead.end() if lead else 0
-    end = 0
-    unsafe: bool | None = None
-    line_start = 0
-    # The first line is cut: an operand list it leaves open, or a last word or two on it, may
-    # have lost the keyword that makes the next line a secret.
-    open_list = _OPEN_LIST_RE.match(text)
-    listed = open_list.end() if open_list else 0
-    first_end = text.find("\n") + 1
-    if len(text[:first_end].split(None, 2)) <= 2:
-        listed = max(listed, first_end)
-    while (line_end := text.find("\n", line_start)) >= 0:
-        content = len(text[line_start:line_end].rstrip())
-        if content:
-            end, unsafe = line_start + content, None
-        line_start = line_end + 1
-        if unsafe is None:
-            unsafe = _may_carry_a_key(text, end, lead_run)
-        if not unsafe and line_start > listed:
-            return line_start
+    cut = _CUT_START_RE.match(text)
+    reach, pos = cut.end() if cut else 0, 0
+    hidden = dict.fromkeys(_OVER_LINES, 0)
+    while start := text.find("\n", reach) + 1:
+        while key := _KEY_RE.search(text, pos, start):
+            pos = key.start() + 1
+            for rule, done in hidden.items():
+                if done < pos:
+                    hidden[rule] = hidden_to(rule, text, key.start())
+            opened = _KEY_RE.match(text, key.start())
+            reach = max(reach, opened.end() if opened else 0, *hidden.values())
+        if reach < start:
+            return start
     return len(text)
 
 
@@ -1486,13 +1474,13 @@ def ftp_waits(call_timeout_s: float | None) -> tuple[float, float]:
     return FTP_TIMEOUT_DEFAULT_S * share, SPOOL_STREAM_DEFAULT_S * share
 
 
-def _validate_spool_ddname(value: str) -> str:
-    """One of the two DD names a spool read may name instead of its id (ADR-0012 D2): any other
-    name is denied before any command, as a forbidden DD found by id is."""
+def _validate_spool_ddname(value: str, config: FTPConfig) -> str:
+    """One of the DD names a spool read may name (ADR-0012 D2): any other name is denied before any
+    command, as a forbidden DD found by id is."""
     if not isinstance(value, str) or _has_disallowed_chars(value):
         raise _InvalidParamsError("ddname contains invalid characters")
     upper = value.strip(" ").upper()
-    if upper not in ALLOWED_JES_DDS:
+    if upper not in ALLOWED_JES_DDS and upper not in config.spool_dds:
         raise _DeniedError("ddname is not JESMSGLG or JESYSMSG")
     return upper
 
@@ -1501,12 +1489,12 @@ def _check_jes_spool_policy(
     config: FTPConfig, job_id: str, spool_id: str | None, ddname: str | None = None
 ) -> tuple[str, str | None, str | None]:
     """(job id, spool id, DD name) of a permitted spool read: the job id and exactly one of the
-    spool id and the DD name, each in its own grammar."""
+    spool id and the DD name, each in its own grammar; both or neither where a site lists DD names."""
     clean_id = _validate_job_id(job_id)
-    if bool(spool_id) == bool(ddname):
+    if bool(spool_id) == bool(ddname) and not config.spool_dds:
         raise _InvalidParamsError("jes_spool_read takes exactly one of spool_id and ddname")
     clean_sid = _validate_spool_id(spool_id) if spool_id else None
-    clean_dd = _validate_spool_ddname(ddname) if ddname else None
+    clean_dd = _validate_spool_ddname(ddname, config) if ddname else None
     if JOBS in config.security_product_decides:
         return clean_id, clean_sid, clean_dd
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
@@ -1535,6 +1523,9 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
                 args.get("spool_id", ""),
                 args.get("ddname") or None,
             )
+            asked = args.get("find") is not None or args.get("from_line") is not None
+            if asked and (not args.get("ddname") or zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None):
+                raise _InvalidParamsError("no lines of a file are asked for")
         elif name == "member_list":
             _check_member_list_policy(config, args.get("library", ""), args.get("prefix"))
         elif name == "dataset_list":
@@ -1543,10 +1534,14 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             if zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None:
                 raise _InvalidParamsError("no lines are asked for")
             _check_dataset_policy(config, args.get("dataset", ""))
-            if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
-                return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
+        elif name == PROGRAM_TOOL:
+            if program_request.asked(args) is None:
+                raise _InvalidParamsError("no text of a program is asked for")
+            _check_dataset_policy(config, args["library"], args["member"])
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
+        if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
+            return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
     except Exception as exc:  # noqa: BLE001
         code, message = _classify_error(exc)
         return _tool_error(code, message)
@@ -1560,6 +1555,9 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
     if DATASETS in config.security_product_decides:
         if name in ("dataset_read", zos_lines.TOOL):
             dsn, member = parse_dataset_target(args["dataset"], args.get("member"))
+            return AskedName(canonical_dataset_name(dsn, member), dsn)
+        if name == PROGRAM_TOOL:
+            dsn, member = parse_dataset_target(args["library"], args["member"])
             return AskedName(canonical_dataset_name(dsn, member), dsn)
         if name == "member_list":
             library, _ = parse_dataset_target(args["library"])
@@ -2065,6 +2063,16 @@ def job_status(
         return _failure(exc)
 
 
+def job_to_read(backend: ZosBackend, cfg: FTPConfig, jid: str) -> JobDetail:
+    """The job with this id and its files, as z/OS lists them, when its name and owner may be read."""
+    detail = backend.describe_job(jid)
+    if not same_batch_job(detail.job.job_id.upper(), jid):
+        raise SourceNotFound("another job was listed")
+    if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
+        raise _DeniedError("the job's name or owner is on no list")
+    return detail
+
+
 def jes_spool_read(
     backend: ZosBackend,
     job_id: str,
@@ -2073,6 +2081,7 @@ def jes_spool_read(
     ddname: str | None = None,
     config: FTPConfig | None = None,
     clock: Callable[[], float] | None = None,
+    detail: JobDetail | None = None,
 ) -> dict[str, Any]:
     """Read one ``JESMSGLG``/``JESYSMSG`` spool file through ``ZosBackend``; checks jobname/owner
     prefixes and the DDNAME from ``backend.describe_job`` before any spool read. Named by its
@@ -2088,12 +2097,7 @@ def jes_spool_read(
         return _tool_error(code, message)
 
     try:
-        detail = backend.describe_job(jid)
-        listed_id = detail.job.job_id.upper()
-        if not same_batch_job(listed_id, jid):
-            raise SourceNotFound("another job was listed")
-        if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
-            return _tool_error(DENIED, "requested z/OS target is not permitted")
+        detail = detail or job_to_read(backend, cfg, jid)
         if not detail.spool_files and not detail.server_limit:
             # Cannot verify DDNAME (e.g. JESINTERFACELEVEL=1): fail closed, no spool read.
             return _tool_error(DENIED, "requested z/OS target is not permitted")
@@ -2126,7 +2130,7 @@ def jes_spool_read(
             keys=_OpenKey(cfg.encoding),
         )
         stream_res = backend.stream_spool(
-            listed_id,  # the server's own spelling
+            detail.job.job_id.upper(),  # the server's own spelling
             sid,
             capture.accept,
             deadline=active_clock() + cfg.spool_stream_max_s,
