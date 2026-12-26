@@ -128,7 +128,8 @@ NOT_HANDED_IN: Final = ("Nothing was handed in: {fault}. A reply without a call 
                         "Write one only when all files are written, tried and corrected. Until then make the next call, and where you cannot go on, "
                         "call ask_user or stop_here.")
 NOT_CHANGED: Final = "no file has changed since the last check, whose findings stand above"
-HUNG: Final = "a test run of exactly these files did not end by itself and had to be ended, so correct them first"
+HUNG: Final = ("the last test run of exactly these files did not end by itself. Correct them first; or, when they were not at fault, call run_test to "
+              "see whether they end now")
 FAILED: Final = "Not finished. {faults}\nCorrect the files, try them, and hand in again."
 HELD_FAILED: Final = ("{what} failed. You are not told more. Read the goal again: what does it ask of empty, wrong, repeated or unusual "
                       "input, and of all files together, that your files do not handle?")

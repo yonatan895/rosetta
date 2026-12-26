@@ -411,14 +411,17 @@ def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_agai
     assert len(rig.stand.started()) == 4 and tool_texts(rig)[-1] == "Test all together passed." and "o on" not in rig.model.sent[-1].partition("agreed to")[2]
 
 
-@pytest.mark.parametrize("first", [(line(call("run_test", {"test": "two keys"})), line(text="I will correct COUNT.")), (line(text="Done."),)])
-def test_files_that_had_to_be_ended_do_not_start_again_before_one_of_them_changed(tmp_path: Path, first: Sequence[dict[str, Any]]) -> None:
+@pytest.mark.parametrize(("first", "words"), [((line(call("run_test", {"test": "two keys"})), line(text="I will correct COUNT.")), "go on"),
+                                              ((line(text="Done."),), "go on"), ((line(text="Done."), line(text="I will correct COUNT.")), "COUNT hangs.")])
+def test_files_that_had_to_be_ended_do_not_start_again_before_one_of_them_changed(tmp_path: Path, first: Sequence[dict[str, Any]], words: str) -> None:
     hangs = call("write_file", {"name": "COUNT", "text": 'BEGIN { while ((getline x < "../../ended") < 0) system("sleep 0.01"); system("kill -9 $PPID") }\n'})
     rig = Rig(tmp_path, Script(*PROPOSES, line(hangs, RUN), *first, line(WHOLE), line(text="Done now.")))
     with_time(rig, lambda _: 0.25 if rig.stand.started() and not (tmp_path / "ended").exists() else 0.0)
     assert rig.play(new, agree) == ["proposes", "paused"] and "what you write here is read only then" in said(rig.order("result"))
+    if words != "go on":
+        rig.order("stop")
     (tmp_path / "ended").touch()  # as by an operator who cancels the job
-    assert rig.play(answer("go on")) == ["passed"] and len(rig.stand.started()) == 1 + 3
+    assert rig.play(answer(words)) == ["passed"] and len(rig.stand.started()) == 1 + 3
     assert any(texts.HUNG in one or "code S009" in one for one in (str(body["content"]) for body in of(rig.rows(), "message") if body["role"] == "user"))
 
 

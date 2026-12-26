@@ -99,7 +99,13 @@ def limits_of(rows: Sequence[Row], limits: Limits) -> Limits:
 def given_up(rows: Sequence[Row]) -> list[tuple[str, Any]]:
     """The rows for runs that nobody waits for any more. What comes of them is not known, so whoever goes on makes new ones."""
     ended = {body["id"] for body in of(rows, "ran")}
-    return [("ran", {"id": body["id"], "evidence": NOT_KNOWN, "sent": True, "job": {}}) for body in of(rows, "job") if body["id"] not in ended]
+    return [("ran", {"id": body["id"], "evidence": NOT_KNOWN, "sent": True, "job": {}, "late": _late(rows)}) for body in of(rows, "job")
+            if body["id"] not in ended]
+
+
+def _late(rows: Sequence[Row]) -> bool:
+    """Whether the newest run went on for longer than one may, so that its task had to wait for its user."""
+    return any(body["reason"] == "run" for body in of(since(list(rows), "job"), "stopped"))
 
 
 def left_of(rows: Sequence[Row]) -> dict[str, str | None]:
@@ -456,10 +462,11 @@ class Goal:
         return {"system": self.place.system, "files": sent, "start": case.start, "argument": case.test.argument, "input": list(case.test.input)}
 
     def _hangs(self, stored: Mapping[str, str]) -> bool:
-        """Whether a run of files that are still the same had to be ended by somebody since the user's last words, so that it would only hang again."""
+        """Whether the last run of files that are still the same had to be ended by somebody, so that they would only hang again."""
         rows = self.rows()
-        ended = {body["id"] for body in of(since(rows, "question"), "ran") if body.get("late") and body["evidence"]["ran"] != Ran.ENDED}
-        return any(body["id"] in ended and all(stored.get(one["name"]) == one["text"] for one in body["files"]) for body in of(rows, "sent"))
+        ran = {body["id"]: body for body in of(rows, "ran")}
+        same = [ran[body["id"]] for body in of(rows, "sent") if body["id"] in ran and all(stored.get(one["name"]) == one["text"] for one in body["files"])]
+        return bool(same) and bool(same[-1].get("late")) and same[-1]["evidence"]["ran"] != Ran.ENDED
 
     async def _run(self, work: str, case: Case, proposal: Proposal, stored: Mapping[str, str], keep: int = 0) -> Evidence:
         """What one start of exactly these files gives, in data sets of its own. `work` names what it is for: after a restart, or when an
@@ -508,8 +515,7 @@ class Goal:
             evidence, taken = {"ran": Ran.REFUSED, "said": [fault.text], "file": fault.file or None}, False
         except OtherRun:
             pass
-        late = any(body["reason"] == "run" for body in of(since(self.rows(), "job"), "stopped"))  # it went on for longer than a run may
-        self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "sent": taken, "job": where, "late": late}))
+        self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "sent": taken, "job": where, "late": _late(self.rows())}))
         await self._clear(self.rows())
         if evidence["ran"] == Ran.NOT_STARTED and evidence.get("said"):  # no other run changes that
             raise Stop("system", texts.LACKS.format(system=self.place.system, said=" ".join(evidence["said"])))
