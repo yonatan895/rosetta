@@ -221,9 +221,8 @@ class Worker:
         elif order.action == "stop" and state not in ENDED:
             text = texts.STOPPED if owns else texts.STOPPED_BY_OTHER.format(system=rows[0].body["system"])
             self.log.add(task, *([order.row()] if owns else []), *given_up(rows), *broken_off(rows), ("stopped", {"reason": "user", "text": text}))
-            if working := self._at_work.get(task):
-                working.cancel()
-            else:
+            working = self._at_work.get(task)
+            if not (working and working.cancel()):  # else its end wakes who deletes, because until then its run counts as waited for
                 self._left.set()
         elif owns and state != "stopped":
             self.log.add(task, order.row())  # the user's groups as they are now
@@ -276,7 +275,7 @@ class Worker:
         del self._at_work[task]
         self._places.pop(task, None)
         self._changed.set()
-        if work.cancelled():  # only now nobody waits for its runs
+        if work.cancelled():
             self._left.set()
 
     async def _work(self, task: str) -> None:
