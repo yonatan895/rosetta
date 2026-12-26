@@ -118,6 +118,8 @@ def asked(message, *before, systems=("SYST",)):
     (f"remove program {CODE}", ["SYST"], {"action": "program-delete", "id": CODE}),
     ("result of that program", ["SYST"], {"action": "program-result"}),
     (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
+    (f"stop program {CODE} on SYST now, it loops!", ["SYST"], {"action": "program-stop", "id": CODE}),
+    (f"stop program {CODE}, please, it loops", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"```text\n{MINE}\n```", ["SYSA"], {"action": "program-propose", "language": "rexx", "text": f"\n{MINE.partition(chr(10))[2]}\n```"}),
     (f"agree {CODE}", ["SYST", "SYSU"], f"name one, for example: `agree {CODE} on SYST`. You may use: SYST, SYSU."),
     ("New REXX program on SYSX: add the numbers", ["SYST"], "SYSX is not a system on which you may have programs written. You may on: SYST."),
@@ -245,7 +247,8 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
     assert chat.buttons == [f"agree {CODE} on SYSA"]
     # A model that may read all of this starts nothing, and neither does a word that names no code.
-    assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
+    for yes in ("yes, please!", "כן, קדימה"):
+        assert chat.says(yes) == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
     assert system.jobs == [] and gateway.calls == [] and chat.buttons == [f"agree {CODE} on SYSA"]
     assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and chat.buttons == []  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")

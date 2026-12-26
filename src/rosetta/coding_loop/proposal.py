@@ -20,6 +20,10 @@ from rosetta.coding_loop.agreement import (
     NotUsable,
 )
 
+# A yes in words alone, in English or Hebrew. It agrees to nothing, because it does not say to what: the answer is the line that does.
+YES = re.compile(
+    r"\W*(?:(?:yes|yep|sure|fine|correct|approved|(?:i )?agreed?|ok|okay|go(?: ahead)?|start(?: it)?|do it|looks good|please|"
+    r"כן|מאשרת?|מסכים|מסכימה|בסדר|אוקיי?|קדימה|בבקשה)\b\W*)+", re.IGNORECASE)
 _TESTS = "tests:"
 _TESTS_RE = re.compile(TESTS_BEGIN, re.IGNORECASE)
 # Two usable tests, for a person and for a model that writes some.

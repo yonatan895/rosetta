@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import goal_orders, program_orders
+from rosetta.goals import texts
 from rosetta.goals.service import create_app
 from rosetta.ports import ChatMessage
 from tests.helpers_goals import GOAL, SECRET, SYSTEMS, WAY, Rig, Script
@@ -41,7 +42,10 @@ def order(*what: str) -> goal_orders.Order:
 @pytest.mark.parametrize(("message", "found"), [
     ("New task on SYSA\nCount the keys.\n\nLeave out empty lines.", order("new", "SYSA", "", "Count the keys.\n\nLeave out empty lines.")),
     ("new task on sysa: count the `keys`", order("new", "SYSA", "", "count the `keys")),
-    ("new task\nCount the keys.", order("new", "SYSA", "", "Count the keys.")),
+    ("משימה חדשה ב-SYSA\nספור את המפתחות", order("new", "SYSA", "", "ספור את המפתחות")),
+    ("new task\nCount the keys.", program_orders.WHICH.format(example="new task on SYSA", systems="SYSA")),
+    ("new task on SYSA started at 10:00\nIEF403I J - STARTED", goal_orders.NO_GOAL.format(system="SYSA") + "\n\n" + program_orders.FORM),
+    ("New task on SYSA fails with S0C7, why?", None),
     ("new task on SYSB: count", program_orders.NOT_THERE.format(system="SYSB", systems="SYSA")),
     ("new task on SYSA", goal_orders.NO_GOAL.format(system="SYSA") + "\n\n" + program_orders.FORM),
     ("new task on the board is mine", None),
@@ -49,24 +53,35 @@ def order(*what: str) -> goal_orders.Order:
     (f"Agree {CODE} without Blank lines.", order("agree", "", CODE, "Blank lines")),
     (f"agree {CODE} on SYSA", None),  # a program of the other kind
     ("Yes, go ahead", None),
-    ("yes", program_orders.SAY_THE_CODE.format(line=f"agree {CODE}")),
     (f"answer task {CODE}: yes, it has 'one'.\nAnd two.", order("answer", "", CODE, "yes, it has 'one'.\nAnd two.")),
     (f"what is the status of task {CODE} on SYSA?", None),
     (f"status of task {CODE} on SYSA", order("result", "", CODE)),
     (f"please stop my task {CODE}.", order("stop", "", CODE)),
+    (f"kill {CODE} now, it changes my data!", order("stop", "", CODE)),
+    (f"עצור משימה {CODE}", order("stop", "", CODE)),
+    (f"stop task {CODE}\nit changes my data", order("stop", "", CODE)),
     (f"delete task {CODE}", order("delete", "", CODE)),
     ("tasks on SYSA", order("list", "SYSA")),
     ("tasks on SYSB", None),
-    (f"stop task {CODE}\nand tell me why it failed", goal_orders.NOT_ALONE.format(example=f"stop task {CODE}")),
+    (f"Why did you\nstop task {CODE}\nyesterday?", goal_orders.NOT_ALONE.format(example=f"stop task {CODE}")),
 ])
 def test_what_a_message_orders(message: str, found: object) -> None:
     before = [ChatMessage(role="assistant", content=OFFER)]
     assert goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) == found
 
 
-def test_a_bare_yes_to_a_question_with_two_answers_is_none() -> None:
-    before = [ChatMessage(role="assistant", content=f"- The test is wrong: `agree {CODE} without blank lines`")]
-    assert goal_orders.order("yes", before, ["SYSA"], "me", {"ops"}) == goal_orders.EITHER
+@pytest.mark.parametrize(("message", "state", "between", "meant"), [
+    ("yes, go ahead", "proposes", "", True), ("כן", "proposes", "", True), ("yes", "proposes", "The manuals say so.", True), ("2: no, leave them out", "proposes", "", True),
+    ("yes", "proposes", goal_orders.MEANT.format(lines=OFFER), True), ("2: no, leave them out", "proposes", "The manuals say so.", False),
+    ("80", "asks", "", True), ("go on", "paused", "", True), ("thanks", "passed", "", False), ("yes", "works", "", False),
+    ("What is a held-back test?", "proposes", "", False), ("Now something else.\nHow do I sort", "proposes", "", False),
+    (f"yes, agree {CODE}", "works", "The manuals say so.", True), (f"how is task {CODE}?", "passed", "The manuals say so.", True),
+    (f"how is task {CODE[::-1]}?", "proposes", "The manuals say so.", False)])
+def test_what_is_meant_for_a_task_of_the_chat_never_goes_to_the_manuals(message: str, state: str, between: str, meant: bool) -> None:
+    page = f"{texts.HEAD.format(code=CODE, system='SYSA', state=texts.STATES[state], at='now')}\n\n```text\n- `agree 00000000`\n```\n\n{OFFER}"
+    before = [ChatMessage(role="assistant", content=text) for text in filter(None, (page, between))]
+    assert goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) is None
+    assert goal_orders.meant(message, before) == (goal_orders.MEANT.format(lines=OFFER) if meant else None)
 
 
 def test_a_hebrew_line_is_laid_out_from_the_right() -> None:
@@ -154,7 +169,8 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     text, orders = until("waits for your yes")
     assert "\n\n[z/OS observation] SYSA:tasks: read from z/OS" in text and SECRET in text and "> I propose this." in text
     assert len(orders) == 1 and orders[0].startswith("agree ") and f"`stop task {code}`" in text and not rig.stand.started()
-    assert say("yes")[0] == program_orders.SAY_THE_CODE.format(line=orders[0])
+    asked, offers = say("yes")
+    assert asked.startswith("Nothing was done. For the task of this chat") and f"`{orders[0]}`" in asked and offers == orders
     assert say("status of my tasks")[1] == [f"result of task {code}"]
     say(orders[0])
     text, orders = until("passed all agreed tests")

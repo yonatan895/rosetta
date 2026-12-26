@@ -4656,6 +4656,8 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
         allowed, refusal = permitted, job_orders.NOT_OPEN
         found = job_orders.read(newest.content, permitted)
         order = job_orders.prepare(found, before, permitted) if isinstance(found, job_orders.Order) else found
+    if order is None and settings.goals_url and tag:
+        return goal_orders.meant(newest.content, before)
     if order is None or allowed or isinstance(order, goal_orders.Order):
         return order
     log.info(json_log(owner.request.state.request_id, "tool_permission", outcome="refused", source="zos_jobs",
@@ -4688,7 +4690,8 @@ async def _job_stream(
         yield format_openai_progress(chat_id, llm_model, step, "planning", "done")
         step += 1
     if isinstance(order, str):
-        text, orders = order, job_orders.offered(order)
+        # A stop alone would be what Open WebUI writes into the empty field, where an answer is asked for.
+        text, orders = order, [one for one in job_orders.offered(order) if not one.startswith("stop task")]
         log.info(json_log(request_id, "job_order", outcome="answered"))
     else:
         kind = "read" if isinstance(order, tuple) else "planning" if isinstance(order, goal_orders.Order) or order.about_program else "job"

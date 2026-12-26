@@ -567,6 +567,7 @@ def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_o
     assert all(f"\ntest {name}\n" in page for name in ("case 2", both, "ריק")) and f"`agree {first} without NAME, NAME`" in page
     rig.play(lambda rig: rig.order("stop"), lambda rig: rig.order("new", text=goal, system="SYSA"))
     assert rig.proposed() != first and 'called "2"' in said(rig.order("agree", rig.proposed(), "2"))
+    assert texts.NOT_AN_ANSWER in said(rig.order("agree", rig.task)) and "waits for your yes" in said(rig.order("result", rig.proposed()))
     assert rig.play(lambda rig: rig.order("agree", rig.proposed(), both)) == ["passed"] and of(rig.rows(), "yes")[-1]["without"] == [both]
 
 

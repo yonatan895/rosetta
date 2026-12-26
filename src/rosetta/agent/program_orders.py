@@ -41,7 +41,8 @@ _FORMS: Final[Mapping[Action, str]] = {
     "program-mine": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?MY PROGRAMS{_ON}",
     "program-list": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?(?:THE )?PROGRAMS ON (?P<system>{ZOS_SYSTEM})",
     "program-result": rf"(?:RESULTS?|STATUS) (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}",
-    "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}",
+    # Words behind the code change nothing: who stops something is in a hurry.
+    "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}(?(code)(?:\W[^?]*)?)",
     # The code is written out, as the id of a job is.
     "program-delete": rf"(?:DELETE|REMOVE) {_MY}PROGRAM {_CODE}{_ON}",
 }
@@ -52,8 +53,7 @@ _WORDS: Final[Mapping[Action, str]] = {
     "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
-YES: Final = re.compile(r"(?:YES|I AGREE|AGREED?|OK|OKAY|GO(?: AHEAD)?|START(?: IT)?|DO IT)")
-_OFFERED: Final = re.compile(rf"write: `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
+_OFFERED: Final = re.compile(rf"(?:write|says to what): `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
 
 # proposed 2026-12-24, as every text below
 WHICH: Final = "On which system? Nothing was done. Write it again and name one, for example: `{example}`. You may use: {systems}."
@@ -149,7 +149,7 @@ def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order
     orders = [one for line in said if (one := _read_line(line)) is not None]
     if len(said) == 1 and orders:
         return orders[0]
-    if len(said) == 1 and YES.fullmatch(said[0]):
+    if len(said) == 1 and proposal.YES.fullmatch(said[0]):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
         offered = _OFFERED.search(last)
         return SAY_THE_CODE.format(line=offered[1]) if offered else None

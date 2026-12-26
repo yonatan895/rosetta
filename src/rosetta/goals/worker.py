@@ -10,7 +10,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import re
 import secrets
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, replace
@@ -20,9 +19,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_request, check_test
+from rosetta.coding_loop.proposal import YES
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
-from rosetta.goals.agreement import Proposal, plain
+from rosetta.goals.agreement import Proposal, plain, proposal_from
 from rosetta.goals.goal import Goal, agreed, asked, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, newest, of
@@ -38,8 +38,6 @@ log = logging.getLogger("goals")
 TEXT_CHARS_MAX = 100_000  # a goal with its tests
 AGAIN_S, DAY_S = 600.0, 86_400.0
 CHECK_AGAIN_S = 60.0
-_YES = re.compile(r"\W*(?:(?:yes|i agree|agreed?|ok|okay|go ahead|start(?: it)?|do it|please|כן|מאשרת?|מסכים|מסכימה|בסדר|אוקיי?|קדימה|בבקשה)\b\W*)+",
-                  re.IGNORECASE)
 
 
 class Order(BaseModel):
@@ -141,7 +139,14 @@ class Worker:
             proposal = proposal_of(rows := self.log.rows(task, *SMALL))
             if proposal and proposal.code == order.code and rows[0].body["system"] in self._systems(order.groups):
                 return self._page(task, order, self._agreed(task, self.log.rows(task), proposal, order))
+        if order.code in self._own(order.owner):
+            return self._page(order.code, order, texts.NOT_AN_ANSWER)
         return _said(texts.NO_PROPOSAL.format(code=order.code))
+
+    def _named(self, code: str) -> str:
+        """The task with this code, or the one that made the proposal with it: both stand on a page, and a stop must not miss."""
+        made = () if self.log.rows(code, "task") else self.log.all("proposal")
+        return next((task for task, row in made if proposal_from(row.body["text"]).code == code), code)
 
     def _agreed(self, task: str, rows: Sequence[Row], proposal: Proposal, order: Order) -> str:
         """The yes to a proposal without the tests that its user takes for wrong, or to the rest of it once a held-back test failed twice;
@@ -169,10 +174,10 @@ class Worker:
     def _about(self, order: Order) -> Page:
         """An answer, a stop or a deletion by the owner, whatever groups they have now, or a look at the result by whoever may order on the
         system."""
-        task, rows = order.code, self.log.rows(order.code)
+        rows = self.log.rows(task := self._named(order.code))
         owns = bool(rows) and rows[0].body["owner"] == order.owner
         if not owns and not (rows and order.action == "result" and rows[0].body["system"] in self._systems(order.groups)):
-            return _said(texts.NO_TASK.format(code=task))
+            return _said(texts.NO_TASK.format(code=order.code))
         state, proposal = state_of(rows), proposal_of(rows)
         if order.action == "answer" and proposal and state != "asks":  # a question has numbers of its own
             order = order.model_copy(update={"text": proposal.quoted(order.text)})
@@ -181,7 +186,7 @@ class Worker:
             return self._page(task, order, texts.AT_WORK)
         if order.action == "answer" and state == "stopped":
             return self._page(task, order, texts.HAS_ENDED)
-        if order.action == "answer" and (not words or state == "proposes" and _YES.fullmatch(words)):
+        if order.action == "answer" and (not words or state == "proposes" and YES.fullmatch(words)):
             return self._page(task, order, texts.NOT_AN_ANSWER)
         if order.action == "delete":
             self.log.drop([task])
