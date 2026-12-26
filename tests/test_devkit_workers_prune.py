@@ -1306,6 +1306,13 @@ def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     assert (ctx["worktrees"] / "w-done").is_dir() and "ses_done0" in _session_ids(ctx)
     # Decided afresh next time: the new commit is not on GitLab.
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
+    # Now it is, and the worker commits once more while GitLab is asked: its sessions stay with it.
+    tree, gitlab = ctx["worktrees"] / "w-done", ctx["tmp"] / "mfr-gitlab"
+    _git(tree, "push", "-q", str(ctx["bare"]), "agents/w-done")
+    commit = f"git -C {tree} -c user.name=W -c user.email=w@example.invalid commit -q --allow-empty -m on"
+    gitlab.write_text(gitlab.read_text().replace("  fetch)\n", f"  fetch)\n    [ $3 != agents/w-done ] || {commit}\n", 1))
+    assert "worker=w-done pruned=no reason=head-moved" in _prune(ctx).stdout.splitlines()
+    assert "ses_done0" in _session_ids(ctx)
 
 
 def test_a_dry_run_leaves_a_stopped_removal_as_it_was(pruning):
@@ -1614,6 +1621,8 @@ def test_a_dry_run_names_what_prune_would_remove_and_removes_nothing(pruning):
         "worker=w-ahead pruned=no reason=not-on-gitlab", "worker=w-dirty pruned=no reason=uncommitted-changes",
         "worker=w-done pruned=would proof=branch", "worker=w-idle pruned=would proof=base",
         "worker=w-young pruned=no reason=younger-than-7d", "pruned=0 kept=3 failed=0 sessions=0 compact=off"]
+    # The controller's profile denies the word --force; a shorter one is no way around it.
+    assert _prune(ctx, "--forc", "w-dirty").returncode == 2
     assert sorted(p.name for p in ctx["worktrees"].iterdir()) == before
     assert not (ctx["state"] / "archive").exists() and len(_session_ids(ctx)) == 6
 
