@@ -30,8 +30,9 @@
    registers 13 and 14 still hold, on every way that is known, what the caller gave.
    - Lengths of stores and condition codes that LLVM leaves out or gives differently are laid
    over its table from the Principles of Operation; a test holds the whole table against what the statements say.
-7. **Values behind a key word** such as `PASSWORD=` are replaced in the program before a line is made of it, since a line can end between the two. A password that
-   stands alone cannot be recognised and is shown.
+7. **Values behind a key word** such as `PASSWORD=` are hidden in the one copy of the program from which everything shown is made, since a line can end between the two;
+   the text says which bytes. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no instruction runs through a
+   key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.
 
 *Refused:* a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
 enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).
