@@ -728,6 +728,7 @@ def test_a_job_that_goes_on_after_its_run_is_waited_for_an_hour_with_few_deletio
 
     async def sleep(seconds: float) -> None:
         clock[0] += seconds
+        await rig.worker._delete_left()  # which leaves the runs of a task at work alone
         await asyncio.sleep(0.001)
     rig.log.clock, rig.worker._sleep, rig.stand.keeps = lambda: clock[0], sleep, lambda _: "in_use"
     assert rig.play(agree) == ["paused"] and "because a job of that run may still be at work: J" in said(rig.order("result"))
@@ -823,29 +824,36 @@ def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_pat
 
 
 def test_what_is_not_deleted_is_tried_again_once_a_day_and_while_its_job_goes_on_every_few_minutes_of_the_first(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, Script(*PROPOSES))
-    hours = with_time(rig, lambda _: 0.0)
+    rig, clock, day = Rig(tmp_path, Script(*PROPOSES)), [0.0], 24 * 60
+    rig.log.clock = lambda: clock[0]
     rig.play(new)
-    rig.log.add(rig.task, ("job", {"id": "J1AT0001", "work": "c9", "shown": True, "test": "two keys"}))
+    rig.log.add(rig.task, *(("job", {"id": run, "work": "c9", "shown": True, "test": "two keys"}) for run in ("J1AT0001", "J1AT0002")))
     rig.order("stop")
-    why = {"J1AT0001": "in_use", "J1AT0002": "in_use", "J1AT0003": "not_deleted", "J1AT0004": "not_authorized"}  # no task knows the last three
-    for run in why:
+    rig.log.add(rig.task, ("kept", {"id": "J1AT0002", "why": "not_deleted", "left": []}))  # its task tried it an hour before the first look
+    why = {"J1AT0001": "in_use", "J1AT0002": "not_deleted", "J1AT0003": "in_use", "J1AT0004": "not_deleted", "J1AT0005": "not_authorized"}
+    for run in why:  # of the last three no task knows anything
         (rig.stand.folder / run).mkdir()
         (rig.stand.folder / run / "run.json").touch()
-    rig.stand.keeps, tries = why.get, [Counter[str]() for _ in range(3)]
-    while (day := int((hours[0] - 1) // 24)) < 3:
+    rig.stand.keeps, clock[0], minutes = why.get, 3600.0, {run: list[int]() for run in why}
+    while clock[0] < 73 * 3600:
         rig.stand.asked.clear()
         left, wait = asyncio.run(rig.worker._delete_left())
-        tries[day].update(why[run] for _, run in rig.stand.asked)
-        assert left == 4
-        hours[0] += wait / 3600
-    assert tries == [{"in_use": 2 * 144, "not_deleted": 1, "not_authorized": 1}] + [{"in_use": 2, "not_deleted": 1, "not_authorized": 1}] * 2
+        for _, run in rig.stand.asked:
+            minutes[run].append(int(clock[0] // 60))
+        assert left == 5
+        clock[0] += wait
+    assert minutes == {"J1AT0001": [*range(60, day, 10), day, 2 * day, 3 * day], "J1AT0002": [day, 2 * day, 3 * day],
+                       "J1AT0003": [*range(60, 60 + day, 10), 60 + day, 60 + 2 * day], **dict.fromkeys(("J1AT0004", "J1AT0005"), [60, 60 + day, 60 + 2 * day])}
     assert "or once a day where SYSA refuses it" in said(rig.order("result"))
     rig.stand.keeps, rig.stand.whole = {}.get, False
+    clock[0] += DAY_S
     assert asyncio.run(rig.worker._delete_left()) == (1, AGAIN_S), "all are gone, but the list does not show that these were all"
     rig.stand.whole = True
     assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and "are deleted" in said(rig.order("result"))
     assert {task for task, _ in rig.log.all("left", "kept")} == {rig.task}, "what no task knew is forgotten once it is gone"
+    rig.log.add(rig.task, ("job", {"id": "J1AT0006"}), ("ran", {"id": "J1AT0006", "evidence": {"ran": "ended"}, "job": {}}))
+    rig.stand.keeps = lambda _: "not_deleted" if rig.order("delete") else ""  # the user deletes the task while z/OS answers
+    assert asyncio.run(rig.worker._delete_left()) == (1, DAY_S) and {task for task, _ in rig.log.all("left", "kept")} == {"J1AT0006"}
 
 
 def test_what_the_run_of_a_stopped_task_left_is_deleted_at_once_and_not_a_day_later(tmp_path: Path) -> None:

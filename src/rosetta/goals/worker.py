@@ -403,7 +403,7 @@ class Worker:
             except NotReady:
                 whole = False
             if not whole:
-                left, wait = left + 1, AGAIN_S
+                left, wait = left + 1, min(wait, AGAIN_S)
         return left, wait
 
     async def _cleared(self, place: Place, run: str, known: _Ended | None) -> float:
@@ -411,19 +411,21 @@ class Worker:
         after a day, only once a day, because refusals add up."""
         now = self.log.clock()
         one = known or _Ended("", None, False, now)
-        rows_of = one.task or run
-        if any(now - row.at < DAY_S for row in self.log.rows(rows_of, "kept") if row.body["id"] == run):
-            return DAY_S
-        if kept := await place.delete(run, one.number):
+        tried = [row.at for row in self.log.rows(one.task or run, "kept") if row.body["id"] == run]
+        if tried and now < tried[-1] + DAY_S:
+            return tried[-1] + DAY_S - now
+        kept = await place.delete(run, one.number)
+        has_task = bool(self.log.rows(one.task, "task"))  # else it was dropped, perhaps just now, and the rows of the run stand under its own id
+        if kept:
             if known is None:
                 self.log.add(run, ("left", {"system": place.system, "number": None}))
-            if now - one.at <= DAY_S and not kept.refused(one.over):
+            if now < one.at + DAY_S and not kept.refused(one.over):
                 return AGAIN_S
-            self.log.add(rows_of, ("kept", {"id": run, "why": kept.why, "left": list(kept.names)}))
+            self.log.add(one.task if has_task else run, ("kept", {"id": run, "why": kept.why, "left": list(kept.names)}))
             return DAY_S
-        if self.log.rows(one.task, "task"):
+        if has_task:
             self.log.add(one.task, ("cleared", {"id": run}))
-        elif known:  # its task was dropped, and now nothing of it is left to be deleted
+        elif known:
             self.log.drop([run])
         return 0.0
 

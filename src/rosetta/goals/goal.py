@@ -639,7 +639,7 @@ async def asked[T](place: Place, ask: Callable[[], Awaitable[T]], ended: Callabl
                    sleep: Callable[[float], Awaitable[None]], may: Callable[[], None], slower: bool = False) -> T:
     """The connector's answer, asked again until it has `ended` or the time is over: the last one then. The time begins anew after a call that
     got no answer, since nothing is known then; `Stop` when none came for that long, or when the worker `may` not act for its user any more. The
-    pauses grow while there is none, and while it does not end if it is to be asked `slower` and slower."""
+    pauses grow while no answer comes, and with `slower` also while it has not ended."""
     until, wait = clock() + limits.run_minutes * 60, limits.look_s
     while True:
         may()
