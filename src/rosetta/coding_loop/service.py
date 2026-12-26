@@ -138,8 +138,7 @@ class Programs:
         return _proposal(agreement)
 
     def _agree(self, store: TaskStore, owner: str, code: str) -> Answer:
-        waits = store.find(owner, code)
-        if waits and waits.state == "proposed" and (closed := self._closed(store, waits.agreement.language)):
+        if (waits := store.waits(owner, code)) and (closed := self._closed(store, waits.agreement.language)):
             return closed
         yes = store.agree(owner, code)
         if yes is Yes.RUN_GOES_ON:
@@ -261,7 +260,7 @@ class Programs:
                 run = replace(run, number=at.submit(run, trial))
                 seen = self._seen(at, run, trial, until)
                 log(f"system={self.system} programs: self-test run={run.id} job={run.number} ran={seen.ran}")
-                good = seen.ran is ends and (ends is Ran.REFUSED or (seen.return_code, seen.output) == (0, trial.input))
+                good = seen.ran is ends and seen.unknown is None and (ends is Ran.REFUSED or (seen.return_code, seen.output) == (0, trial.input))
                 left, _ = at.clear(replace(run, over=seen.ran is not Ran.NOT_KNOWN))
                 if good:
                     at.drop(run)

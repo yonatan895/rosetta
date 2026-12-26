@@ -36,6 +36,7 @@ from rosetta.mcp.bridge import LogonBreaker
 from rosetta.mcp.server import create_app
 from rosetta.ports import ChatMessage, TokenUsage
 from tests import test_chat_api as chat_api
+from tests.fake_zosmf import from_ebcdic
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
@@ -556,7 +557,10 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
         "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
-        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH"))])
+        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH")),
+    pytest.param("COPIES", from_ebcdic(b"IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH"), "ok, on SYSA", (
+        "failed: its job J00T0000, JOB00003, ended, and the data set SAID, in which the system says what it refuses, has lines in another code page"),
+        id="in another code page")])
 def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
     """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
     system, clist = Mainframe(), language("clist")
@@ -583,9 +587,14 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
         told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
         assert told["ok"] is good and told["text"].endswith(seen)
     agree = program_orders._OFFERED.search(chat.says(form))[1]
-    with monkeypatch.context() as anew:  # described in other words, so what waits for a yes waits for the self-test again
-        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
-        assert chat.says(agree) == closed
+    # After any change in its description it is closed again, also for what waits for a yes.
+    for field, value in SITE4.items():
+        other = value | {"pgm": "SITE5"} if isinstance(value, dict) else value * 2 if isinstance(value, list) else value + ("X\n" if "\n" in value else "X")
+        with monkeypatch.context() as anew:
+            anew.setitem(KNOWN, "site4", KNOWN["site4"])
+            changed = {"site4": SITE4 | {field: other.replace("X", "//* X") if field == "steps" else other}}
+            connector(chat.site.system, tmp_path, block(tmp_path, "other.sqlite3", languages=["site4"], described=changed, own=["site4"]))
+            assert chat.says(agree) == texts.NOT_TRIED.format(title=KNOWN["site4"].title, system="SYSA"), field
     # When there is no time for all, one that waits for it does not come behind one that is open.
     runs = SimpleNamespace(system=SimpleNamespace(name="SYSA"), languages={
         "site4": KNOWN["site4"], "site5": replace(KNOWN["site4"], name="site5", title="Site/5")})
@@ -596,6 +605,10 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
     done = chat.until("passes the 2 agreed tests")
     assert "Version 2 passes" in done and "\n```site4\n" in done
     assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    chat.says(form)  # the same again, beside the task that has ended
+    with monkeypatch.context() as anew:
+        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
+        assert chat.says(agree) == closed
     # When the file no longer has it, what was written can still be read.
     del KNOWN["site4"]
     assert "\n```site4\n" in chat.says("result of my program") and texts.PROGRAM.format(n=2) in chat.says("result of my program")

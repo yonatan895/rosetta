@@ -248,8 +248,24 @@ class RunSession:
 
     def data_set(self, run: Run, kind: str, keep: int) -> list[str]:
         """The first `keep` lines. An error, also "not found" for a name that was just listed, says nothing of the run."""
+        return _first(lambda on_line: self._each_line(run, kind, on_line), keep)
+
+    def all_of(self, run: Run, kind: str) -> tuple[list[str], bool]:
+        """Every line with all its columns, and whether these are all lines: of a longer data set only the first 2 MB are read."""
+        lines: list[str] = []
+
+        def on_line(line: str) -> bool:
+            lines.append(line)
+            return True
+
+        end = self._each_line(run, kind, on_line)
+        if end is End.NOT_READ:
+            raise UpstreamError("a data set of the run was not read to its end")
+        return lines, end is End.WHOLE
+
+    def _each_line(self, run: Run, kind: str, on_line: Callable[[str], bool]) -> End:
         try:
-            return _first(lambda on_line: self._at().each_line(f"{self.path(run.id)}.{kind}", on_line, _READ_MAX_BYTES), keep)
+            return self._at().each_line(f"{self.path(run.id)}.{kind}", on_line, _READ_MAX_BYTES)
         except SourceNotFound as exc:
             raise UpstreamError("a data set of the run could not be read") from exc
 
