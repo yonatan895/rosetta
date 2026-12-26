@@ -26,7 +26,7 @@ JAR = "/usr/lpp/pay/pay.jar"
 TOOL = "zos_java_text"
 NAME = "com.example.pay.PayRun"
 CLASSES = jar({f"{RUN}.class": failing_class(), "com/example/pay/Util.class": b"", "lib/other.jar": b"", "pay.properties": b"", "lib/": b"",
-               f"META-INF/versions/11/{RUN}.class": b""}, "Manifest-Version: 1.0\r\nMain-Class: com.example.pay.\r\n PayRun\r\n\r\nName: x\r\n")
+               f"META-INF/versions/11/{RUN}.class": b""}, "Manifest-Version: 1.0\r\nMain-Class: com.example.pay.\r\n PayRun\r\n\r\n" + "Name: x\r\n" * 9000)
 
 
 def _config(**over: Any) -> bridge.FTPConfig:
@@ -71,7 +71,7 @@ def _call(data: bytes | None = None, config: bridge.FTPConfig | None = None, cal
 def test_a_class_is_told_as_text(asked: dict[str, Any], said: tuple[str, ...]) -> None:
     text, result, backend = _call(failing_class(), **asked)
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}
-    assert [one for one in said if one not in text] == [], text
+    assert [one for one in said if one not in text] == [] and text.count("Instructions of line ") <= 1, text
     assert text.startswith(bridge.OBS_BEGIN_PREFIX) and backend.calls == [("stream_file", PATH), ("close",)]
 
 
@@ -142,7 +142,7 @@ _AT_CODE = _GOOD.index(b"\x1b\x3d\x2a")
     (_GOOD[:-1], "java_damaged"),
     (_GOOD + b"\x00", "java_damaged"),
     (_GOOD[:_AT_CODE] + b"\xcb" + _GOOD[_AT_CODE + 1 :], "java_damaged"),
-    (_GOOD.replace(struct.pack(">ii", 1, 3), struct.pack(">ii", 1, 2**31 - 1)), "java_damaged"),
+    (_GOOD.replace(struct.pack(">ii", 1, 3), struct.pack(">ii", 1, -5)), "java_damaged"),
     (_GOOD.replace(b"\x01\x00\x05rates", b"\x01\x00\x05\xffates"), "java_damaged"),
     (_GOOD.replace(b"\x01\x00\x0fLineNumberTable", b"\x01\x00\x0fLineNumberTabla"), "java_damaged"),
     (_GOOD + bytes(4 << 20), "java_too_large"),
@@ -151,7 +151,7 @@ _AT_CODE = _GOOD.index(b"\x1b\x3d\x2a")
     (_entry_with(6, b"\x01\x00"), "java_damaged"),
     (_entry_with(8, b"\x0c\x00"), "java_damaged"),
     (_entry_with(14, b"\x00\x00\x00\x00"), "java_damaged"),
-], ids=["text", "empty", "a-byte-short", "a-byte-more", "no-such-instruction", "switch-past-the-end", "no-characters", "table-twice", "too-large", "jar-cut",
+], ids=["text", "empty", "a-byte-short", "a-byte-more", "no-such-instruction", "switch-of-less-than-none", "no-characters", "table-twice", "too-large", "jar-cut",
         "unpacks-to-too-much", "encrypted", "packed-another-way", "wrong-sum"])
 def test_a_file_that_is_no_whole_class_is_refused(data: bytes, code: str) -> None:
     text, result, _ = _call(data, **({"class": NAME} if data.startswith(b"PK") else {}))

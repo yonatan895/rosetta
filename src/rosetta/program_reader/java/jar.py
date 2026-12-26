@@ -31,8 +31,9 @@ class Jar:
     jars: int = 0
     others: int = 0
 
-    def unpacked(self, entry: zipfile.ZipInfo, most: int) -> bytes:
-        """The bytes of one entry, which are checked against its sum. What it says of its size is not relied on."""
+    def unpacked(self, entry: zipfile.ZipInfo, most: int, begin: bool = False) -> bytes:
+        """The bytes of one entry, checked against its sum, or only its begin when that is enough. What it says of its size
+        is not relied on."""
         if entry.flag_bits & 1 or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise damaged()
         try:
@@ -40,19 +41,19 @@ class Jar:
                 data = file.read(most + 1)
         except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError, ValueError, struct.error, zlib.error):
             raise damaged() from None
-        if len(data) > most:
+        if len(data) > most and not begin:
             raise Refused("java_too_large")
-        return data
+        return data[:most]
 
     def class_bytes(self, name: str) -> bytes:
         return self.unpacked(self.classes[name][-1], CLASS_MAX_BYTES)
 
     def manifest(self) -> dict[str, str]:
-        """The main part of the manifest. A line that begins with a blank goes on with the one before."""
+        """The main part of the manifest, which comes first: a signed jar has a part for each class behind it. A line that begins with a blank goes on with the one before."""
         entry = self.archive.NameToInfo.get("META-INF/MANIFEST.MF")
         if entry is None:
             return {}
-        said = self.unpacked(entry, MANIFEST_MAX_BYTES).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        said = self.unpacked(entry, MANIFEST_MAX_BYTES, begin=True).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
         rows = (line.partition(":") for line in said.partition("\n\n")[0].replace("\n ", "").split("\n"))
         return {name.strip().lower(): value.strip() for name, _, value in rows}
 

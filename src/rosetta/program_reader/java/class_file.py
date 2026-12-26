@@ -287,6 +287,6 @@ def _switch(code: Bytes, at: int, form: str) -> tuple[Any, ...]:
     other = at + code.number(4, signed=True)
     low = code.number(4, signed=True) if form == "t" else 0
     count = code.number(4, signed=True) - low + 1 if form == "t" else code.number(4, signed=True)
-    if count < 0 or count * (4 if form == "t" else 8) > len(code.data) - code.at:
+    if count < 0:
         raise damaged()
     return [(low + number if form == "t" else code.number(4, signed=True), at + code.number(4, signed=True)) for number in range(count)], other
