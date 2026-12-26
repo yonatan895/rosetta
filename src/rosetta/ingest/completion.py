@@ -616,9 +616,11 @@ def carry_marker(
     return marker
 
 
-def delete_carried_completions(client: QdrantPoints, settings: StagingSettings) -> int:
-    """Remove carried markers bound to this staging; returns the count. A forced build must
-    re-embed what an earlier unforced attempt carried."""
+def delete_carried_completions(
+    client: QdrantPoints, settings: StagingSettings, revisions: frozenset[str] | None = None
+) -> int:
+    """Remove carried markers bound to this staging, all or those of `revisions`; returns the count.
+    A forced build must re-embed what an earlier unforced attempt carried."""
     name = completion_collection_name(settings)
     if not client.collection_exists(name):
         return 0
@@ -626,7 +628,7 @@ def delete_carried_completions(client: QdrantPoints, settings: StagingSettings) 
         client,
         name,
         scroll_filter=None,
-        with_payload=["doc_id", "target_collection", "carried_from"],
+        with_payload=["doc_id", "source_rev", "target_collection", "carried_from"],
         page_size=settings.ingest_scan_page_size,
     )
     ids: list[int | str | uuid.UUID] = [
@@ -635,6 +637,7 @@ def delete_carried_completions(client: QdrantPoints, settings: StagingSettings) 
         if (p.payload or {}).get("doc_id")
         and (p.payload or {}).get("target_collection") == settings.qdrant_collection
         and (p.payload or {}).get("carried_from")
+        and (revisions is None or (p.payload or {}).get("source_rev") in revisions)
     ]
     if ids:
         client.delete(name, points_selector=models.PointIdsList(points=ids), wait=True)

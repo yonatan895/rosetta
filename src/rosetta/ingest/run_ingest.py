@@ -3632,13 +3632,13 @@ def _build_and_cut_over(
     def mark_server_copy(started: bool) -> None:
         record.write(server_copy=started)
 
-    def revoke_carries() -> None:
-        """Every carried document is embedded by the next plan: its marker replaced the one the copy
-        brought, so none is left to carry it by."""
-        dropped = delete_carried_completions(client, staging_settings)
+    def revoke_carries(revisions: frozenset[str] | None = None) -> None:
+        """Every carried document, or those of `revisions`, is embedded by the next plan: its marker
+        replaced the one the copy brought, so none is left to carry it by."""
+        dropped = delete_carried_completions(client, staging_settings, revisions)
         if dropped:
             log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
-        if record.state.unproven_carry:
+        if record.state.unproven_carry and revisions is None:  # else the others still wait for their proof
             record.write(unproven_carry=False)
 
     # Every bulk copy into this staging (the staging copy, its points-API fallbacks, the
@@ -3775,8 +3775,8 @@ def _build_and_cut_over(
                     readers=seal_readers(staging_settings), schema=staging_settings.ingest_seal_schema,
                     carried=_carried(client, live, staging_settings, res.access),
                 )
-            except NotProven:
-                revoke_carries()
+            except NotProven as refused:
+                revoke_carries(refused.revisions)
                 raise NotProven(CARRY_NOT_PROVEN) from None
         if record.state.unproven_carry:
             record.write(unproven_carry=False)
