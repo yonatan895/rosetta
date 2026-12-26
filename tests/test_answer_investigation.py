@@ -48,6 +48,8 @@ from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
 from rosetta.agent.live_state import (
     ZosDatasetList,
+    ZosJobFiles,
+    ZosJobLines,
     ZosJobLog,
     ZosJobStatus,
     ZosLines,
@@ -641,6 +643,18 @@ async def test_job_logs_that_are_gone_and_libraries_without_a_member_are_no_refu
 
 
 @pytest.mark.anyio
+async def test_a_round_reads_a_dump_that_the_site_lists_and_quotes_its_own_line_number():
+    ask = {"tool": "jes_spool_read", "args": {"job_id": "JOB04711", "ddname": "CEEDUMP", "spool_id": 7}}
+    dump = ZosJobLines(target="JOB04711.7(CEEDUMP)", outcome="truncated", code="row_cap", acquired_at=_AT, last=9999,
+                       body="12: Traceback\n--\n9987: S0C7 AT +1A2")
+    ran = await _investigate(_reply(causes=_CAUSES, reads=[ask]), _reply(notes=[_note(1, 3, "A", "for")]),
+                             _ANSWER | {"claims": [{"text": "It ended with S0C7.", "notes": [1]}]}, texts={dump.target: dump},
+                             catalogue=("jes_spool_read",), message="investigate Why did JOB04711 fail?", zowe_mcp_spool_dds="CEEDUMP")
+    assert ran.reads == [dump.target] and "name CEEDUMP." in ran.prompts[0] and ran.report is not None
+    assert "S0C7 AT +1A2` (JOB04711.7(CEEDUMP), line 9987, read" in ran.report.text
+
+
+@pytest.mark.anyio
 async def test_a_search_refused_for_its_text_takes_no_zos_read_of_the_round(monkeypatch):
     monkeypatch.setattr(investigate, "ZOS_READS_MAX", 1)
     search = {"tool": "dataset_lines", "args": {"dataset": _NIGHT, "find": ["REGION"]}}
@@ -739,6 +753,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     ZosObservation: {"target": _NIGHT}, ZosListing: {"target": "LAB1.JCL(*)"},
     ZosDatasetList: {"target": "LAB1.**.JCL"},
     ZosJobStatus: {"target": "JOB00042"}, ZosJobLog: {"target": "JOB00042.JESMSGLG"},
+    ZosJobFiles: {"target": "JOB00042"}, ZosJobLines: {"target": "JOB00042(CEEDUMP)"},
     ZosLines: {"target": _NIGHT},
     SplunkObservation: {"target": "failed-steps days=1", "days": 1},
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},

@@ -811,7 +811,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
                            "groups": own_values[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
                            **({"jobs": jobs} if jobs else {}),
                            **{key: one.pop(key) for key in list(one)
-                              if key in ("secretName", "bridgeToken", "ftp", "connection", "zosmf")}})
+                              if key in ("secretName", "bridgeToken", "spoolDds", "ftp", "connection", "zosmf")}})
         shared = one
     return {**(shared or {}), "defaultSystem": held["default"], "connectors": connectors}
 

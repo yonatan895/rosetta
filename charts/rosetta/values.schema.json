@@ -881,6 +881,13 @@
           "uniqueItems": true,
           "items": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@]{0,7}$" }
         },
+        "spoolDds": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "DD names of job output that jes_spool_read may read beside the two job logs (ADR-0012 D2 as amended).",
+          "items": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@]{0,7}$" }
+        },
         "ftp": {
           "type": "object",
           "additionalProperties": false,
@@ -935,6 +942,7 @@
               "id": { "type": "string", "pattern": "^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$" },
               "systems": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" } },
               "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^,]+$" } },
+              "spoolDds": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@]{0,7}$" } },
               "hints": {
                 "type": "array",
                 "maxItems": 12,

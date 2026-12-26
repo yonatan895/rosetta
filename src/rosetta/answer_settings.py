@@ -64,7 +64,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "tool_research_site_map", "tool_research_follow_enabled", "tool_research_notes_enabled",
     "investigation_reads",
     "tool_research_max_splunk_calls", "tool_research_max_splunk_templates", "tool_research_max_gitlab_calls",
-    "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides",
+    "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds",
     # Whose turns may use a live source: they decide what such a turn read.
     "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups", "zos_systems",
     # Prompt, packing and the model call.

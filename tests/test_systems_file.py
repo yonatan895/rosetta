@@ -266,6 +266,18 @@ def test_a_connector_left_out_leaves_the_others_as_they_were(tmp_path):
     assert "SYST" not in _env(one["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("shared with SYST", "")
 
 
+def test_the_output_of_programs_is_opened_for_one_connector_and_the_deploy_names_who_reads_it(tmp_path):
+    text = EXAMPLE.replace("    # spool_dds: ", "    spool_dds: ")
+    without, found = _objects(_values(tmp_path)), _objects(_values(tmp_path, text))
+    assert {key for key in found if found[key] != without.get(key)} == {("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
+    assert _env(found["Deployment", "rag-mcp-ftp-test"])["MCP_SPOOL_DDS"] == "CEEDUMP,SYSUDUMP,SYSOUT"
+    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
+    assert [one.spool_dds for one in systems.connectors] == [(), ("CEEDUMP", "SYSUDUMP", "SYSOUT")]
+    assert ("    output of programs, which can hold customer data: everybody in the groups zos-test,docs-admins can read CEEDUMP,SYSUDUMP,"
+            "SYSOUT of each job that the z/OS user may read, once ZOS_READ_ENABLED_TOOLS names jes_spool_read") in systems_file.describe(
+                _selected(tmp_path, text))
+
+
 def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_it_was(tmp_path):
     without, off = _objects(_values(tmp_path)), _objects(_values(tmp_path, JOBS.replace("enabled: true", "enabled: false")))
     assert without == off

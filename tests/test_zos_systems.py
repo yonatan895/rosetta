@@ -26,6 +26,7 @@ from rosetta.agent.earlier_reads import EarlierRead, earlier_reads, zos_targets
 from rosetta.agent.investigate import run_investigation, start_of
 from rosetta.agent.live_state import ZoweMCPError
 from rosetta.agent.replay_part import chat_origin
+from rosetta.agent.tools import tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, build_zowe_mcp
 from rosetta.feedback import replay
 from rosetta.feedback.store import FeedbackStore, Rating
@@ -111,6 +112,14 @@ def _turn(*said, groups=("admins",), site=_SITE, config=_CONFIG):
 def test_code_chooses_the_system_from_the_users_words_and_groups(said, groups, systems, why):
     turn = _turn(*said, groups=groups)
     assert (turn.systems, turn.why) == (systems, why)
+
+
+def test_a_turn_may_ask_for_the_job_output_that_is_listed_for_its_own_systems():
+    config = zos_systems.load(json.dumps(_SYSTEMS | {"connectors": [
+        one | {"spool_dds": [dd]} for one, dd in zip(_SYSTEMS["connectors"], ("CEEDUMP", "SYSOUT"), strict=True)]}))
+    for said, dds in (("SYSA", ["CEEDUMP"]), ("SYSA and SYST", ["CEEDUMP", "SYSOUT"]), ("SYSX", [])):
+        check = tools_for(_settings(), _turn(said, config=config))["jes_spool_read"].check
+        assert [dd for dd in ("CEEDUMP", "SYSOUT") if check({"job_id": "JOB04711", "ddname": dd}, (), {})] == dds
 
 
 def test_without_a_default_the_question_names_only_the_users_own_systems():

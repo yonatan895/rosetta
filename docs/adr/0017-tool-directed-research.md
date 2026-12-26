@@ -322,7 +322,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `member_list` (proposed) | an exact library, and optionally the first characters of the members | the same |
 | `dataset_list` | a pattern of names with a named first qualifier | the same |
 | `dataset_lines` | one exact name, with a text to find, a line number or both | the same |
-| `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name with its owner; for a log, one of two files | the bridge: its job lists or the security product (ADR-0012 D7) |
+| `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
 | `splunk_search` | the name of a template and its typed parameters | the gateway writes the search ([ADR-0015](0015-splunk-gateway-over-splunk-mcp.md)) |
 | `splunk_explore` | a request of checked parts | the gateway writes the search (S46) |
 | `read_file`, `read_job_log` | an exact project with a path or a job number | the gateway: its project list, read-only ([ADR-0014](0014-gitlab-team-token-gateway.md)) |

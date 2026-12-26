@@ -76,7 +76,7 @@ from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import SplunkOffer, template_named
 from rosetta.agent.tool_guidance import Guidance, SiteNote
 from rosetta.agent.tool_lines import ToolLines
-from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation, ToolRecord, tools_for
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -631,17 +631,17 @@ def as_search(action: Action, splunk_offers: Sequence[SplunkOffer]) -> Action:
 
 def validated_read(
     action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SplunkOffer] = (),
-    gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+    gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None, tools: Mapping[str, ToolRecord] = TOOLS,
 ) -> SourceRead | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
     """The read of a tool action that may be made, else the fixed refusal. The tool must be in this
-    request's catalogue and in the source table, and its own check must admit the arguments
-    (`tools.TOOLS`). Whether a name was named before, the query screens and the repeats are the
+    request's catalogue and in the source table, and its own check in the turn's `tools` must admit
+    the arguments. Whether a name was named before, the query screens and the repeats are the
     loop's. A template named as the tool is checked as its search (`as_search`)."""
     action = as_search(action, splunk_offers)
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
-    read = TOOLS[tool].check(args, splunk_offers, gitlab_schemas or {})
+    read = tools[tool].check(args, splunk_offers, gitlab_schemas or {})
     if read is not None:
         return read
     # A path with a space is refused by its own fixed sentence: a user will meet that limit.
@@ -743,7 +743,7 @@ def job_named(read: SourceRead, held: Sequence[str]) -> bool:
     return all(
         any(re.search(rf"(?<![{_NAME_EDGE}]){re.escape(name)}(?![{_NAME_EDGE}])", text,
                       re.IGNORECASE | re.ASCII) for text in held)
-        for key, name in read.sent.items() if key != "ddname"
+        for key, name in read.sent.items() if key in ("job_id", "job_name", "owner")
     )
 
 
@@ -1200,6 +1200,7 @@ async def run_tool_research(
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
+    tools = tools_for(settings, systems)
     observations: list[Observation] = [] if step0 is None else [step0]
     searches: list[ManualsSearch] = []
     held = list(hits)
@@ -1538,7 +1539,8 @@ async def run_tool_research(
             corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
         return build_plan_messages(
             searched=searched, catalogue=listed, observations=observations, hits=held, searches=searches,
-            tool_lines=lines, earlier=shown, reads_per_step=per_step, no_call=no_call,
+            tool_lines={**{tool: tools[tool].line for tool in listed}, **lines}, earlier=shown,
+            reads_per_step=per_step, no_call=no_call,
             site_names=site_section, corrections=corrections, site_map=map_section,
             view=view, observation_chars=observation_chars, max_excerpts=max_excerpts, excerpt_chars=excerpt_chars,
         )
@@ -1685,7 +1687,7 @@ async def run_tool_research(
                     asked_for, no_library = guide.placed(
                         asked_for, {*asked, *(one.read for one in admitted)}, observations,
                         written, [*written, *holding], dataset_named, system)
-                checked = validated_read(asked_for, catalogue, splunk_offers, gitlab_schemas)
+                checked = validated_read(asked_for, catalogue, splunk_offers, gitlab_schemas, tools)
                 refusal: ToolStopReason | None
                 unnamed = False
                 if no_system and systems is not None and not systems.systems:

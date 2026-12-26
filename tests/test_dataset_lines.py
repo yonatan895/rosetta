@@ -7,6 +7,7 @@ import json
 import random
 import re
 from itertools import count
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,9 +15,10 @@ import pytest
 from rosetta.agent import answer_tools, live_state, state_of_play, tool_guidance
 from rosetta.agent.earlier_reads import parse_line
 from rosetta.agent.read_parts import source_place
+from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, dataset_lines, ftp_backend, server
-from rosetta.mcp.backend import DatasetAttributes
+from rosetta.mcp.backend import DatasetAttributes, JobDetail, JobRecord, SpoolFileInfo
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.ports import ChatMessage
 from tests.mock_zos_backend import MockZosBackend
@@ -426,3 +428,115 @@ def test_a_chat_that_holds_such_a_line_is_not_condensed(args: dict, monkeypatch:
             ChatMessage(role="assistant", content=f"Live reads for this answer:\n1. {line}\n\nThe answer.")]
     with pytest.raises(state_of_play.ObservationChat):
         state_of_play.plan(chat, strip_zos=True, room_tokens=10**6)
+
+
+# --- a job's output under the DD names that a site lists (mcp/job_output.py), in the same lines ----
+
+
+def _output(files: dict, *, status: str = "OUTPUT", cut: bool = False, clock: Any = None, over: dict | None = None, **asked: Any) -> tuple[dict, list]:
+    """(the answer to a call for one job, the files it opened) of a bridge whose site lists CEEDUMP and SYSUDUMP."""
+    job = "JOB04711"
+    backend = MockZosBackend(chunk_size=5000, spools={(job, str(n)): text for n, (_, text) in files.items()}, job_details={job: JobDetail(
+        JobRecord("QTSTJOB", job, "QTUSER", status), tuple(SpoolFileInfo(n, dd, 99, f"STEP{n}") for n, (dd, _) in files.items()), cut)})
+    backend.clock = clock  # type: ignore[attr-defined]
+    cfg = _config(**{"enabled_tools": ("jes_spool_read",), "jes_jobname_prefixes": ("QTST",), "spool_dds": ("CEEDUMP", "SYSUDUMP")} | (over or {}))
+    reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "jes_spool_read", "arguments": {"job_id": job, **asked}}}, cfg, lambda _cfg: backend)
+    assert reply is not None
+    return reply.get("result") or {"content": [{"text": reply["error"]["message"]}]}, [one[2] for one in backend.calls if one[0] == "stream_spool"]
+
+
+@pytest.mark.parametrize(("over", "asked", "says"), [
+    ({}, {"ddname": "SYSOUT"}, "denied: "), ({}, {"ddname": "CEEDUMP", "spool_id": "5"}, "not_found: "), ({}, {"spool_id": "5"}, "denied: "),
+    ({}, {"spool_id": "5", "find": ["A1"]}, "invalid_params: "), ({"spool_dds": ()}, {"ddname": "CEEDUMP"}, "denied: "),
+    ({"spool_dds": ()}, {}, "invalid tool call: "),
+], ids=str)
+def test_a_file_whose_dd_name_is_not_listed_is_never_opened(over: dict, asked: dict, says: str) -> None:
+    answer, opened = _output({5: ("SYSOUT", "A\n"), 7: ("CEEDUMP", "B\n")}, over=over, **asked)
+    assert answer["content"][0]["text"].startswith(says) and opened == []
+
+
+@pytest.mark.parametrize(("job", "says"), [
+    ({}, "The job has 2 files JESMSGLG, so none was read."), ({"status": "HELD"}, "The job has not run yet"), ({"cut": True}, "The job may have more files")])
+def test_a_second_log_a_job_that_waits_and_a_list_that_was_cut_bring_the_list_and_no_file(job: dict, says: str) -> None:
+    listed, opened = _output({2: ("JESMSGLG", "A\n"), 8: ("JESMSGLG", "B\n")}, ddname="JESMSGLG", **job)
+    assert listed["content"][0]["text"].split("\n")[1].startswith(says) and opened == []
+
+
+def _dump(lines: int) -> str:
+    """A dump of 133 characters a line, over several blocks: headings at lines 3, 12, 4000 and 9000, a password near both ends."""
+    text = {3: "1CEE3DMP V9: invented", 12: " Traceback:", 4000: "0Storage for Active Routines:", 9000: "0Storage for active routines:",
+            5000: " NO Traceback: HERE", **dict.fromkeys((9, lines - 9), " USER QTST PASSWORD(QTSECRET)")}
+    return "".join(text.get(n, f" {n:08X}  00000000 40404040").ljust(133) + "\r\n" for n in range(1, lines + 1))
+
+
+def test_a_long_dump_comes_as_its_first_and_last_lines_with_the_lines_of_its_headings() -> None:
+    result, _ = _output({7: ("CEEDUMP", _dump(10_000))}, ddname="CEEDUMP")
+    head, rows = _parts(result)
+    assert head == [
+        "This file is spool_id 7: CEEDUMP, step STEP7, size 99.",
+        "Lines looked through: 1 to 10000, which is the end of the file.",
+        'Lines shown: 1 to 150 and 9951 to 10000. For other lines ask again with "from_line", or with "find" for a text.',
+        "Headings of a dump, each with the line where it first stands: CEE3DMP 3; Traceback 12; Storage for Active Routines 4000 (2 times, last 9000).",
+    ]
+    assert list(rows) == [*range(1, 151), *range(9951, 10_001)] and rows[12] == (":", " Traceback:".ljust(133))
+    assert rows[9][1].split() == rows[9991][1].split() == ["USER", "QTST", "PASSWORD(" + "[REDACTED])"] and result["structuredContent"]["truncated"]
+    small = _output({7: ("CEEDUMP", _dump(10_000))}, over={"max_bytes": 4096}, ddname="CEEDUMP")[0]
+    assert {1, 10_000} <= set(_parts(small)[1]) and len(small["content"][0]["text"].encode()) <= 4096
+
+
+@pytest.mark.parametrize(("over", "clock", "said"), [
+    ({"spool_stream_max_bytes": 900_000}, None, "at its limit of 900000 bytes for one file. It cannot reach the lines after that"),
+    ({}, (n / 100 for n in count()), "because its time was over"),
+], ids=["bytes", "time"])
+def test_a_dump_whose_end_was_not_reached_says_so_and_claims_no_last_lines(over: dict, clock: Any, said: str) -> None:
+    result, _ = _output({7: ("CEEDUMP", _dump(50_000))}, over=over, clock=clock and clock.__next__, ddname="CEEDUMP")
+    head, rows = _parts(result)
+    assert said in head[1] and list(rows) == [*range(1, 151)] and not result["structuredContent"]["end"]
+
+
+# --- the agent's side of a job's output ---------------------------------------------------------
+
+_LISTED = {"zowe_mcp_spool_dds": "ceedump, SYSUDUMP"}
+
+
+@pytest.mark.parametrize("start", [lambda: _config(spool_dds=("CEE*",)), lambda: _settings(zowe_mcp_spool_dds="CEE*")], ids=["bridge", "agent"])
+def test_a_wildcard_in_the_list_refuses_the_start_of_either_process(start: Any) -> None:
+    with pytest.raises(ValueError, match="DD names of job output"):
+        start()
+
+
+@pytest.mark.parametrize("args", [
+    {"ddname": "SYSPRINT"}, {"spool_id": 7}, {"ddname": "CEEDUMP", "spool_id": True}, {"ddname": "CEEDUMP", "find": "QTFIND"},
+    {"job_id": "JOB0*"}, {"ddname": "CEEDUMP", "owner": "QTST"},
+], ids=str)
+def test_a_request_for_another_file_or_in_another_form_is_never_sent(args: dict) -> None:
+    assert tools_for(_settings(**_LISTED), None)["jes_spool_read"].check({"job_id": "JOB04711", **args}, (), {}) is None
+
+
+@pytest.mark.anyio
+async def test_a_planner_goes_from_a_jobs_files_to_the_lines_of_a_dump_and_the_ledger_names_each_part(caplog: Any, capsys: Any, monkeypatch: Any) -> None:
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(live_state, "_utc_now", lambda: _AT)
+    files = {3: ("JESMSGLG", "IEF450I\r\n"), 7: ("CEEDUMP", _dump(10_000)), 8: ("CEEDUMP", " SECOND\r\n"), 9: ("SYSPRINT", "NO\r\n")}
+    settings = _settings(tool_research_tools="jes_spool_read", tool_research_guidance_enabled=True, tool_research_max_zos_calls=4, **_LISTED)
+    client = SimpleNamespace(call_tool=lambda _name, args, *_, **__: _output(files, **args)[0])
+
+    async def read(asked: Any, step: int, _timeout: float) -> live_state.ZosObservation:
+        return live_state.read_named(settings, client, "r", TOOLS[asked.tool].kind, asked, "tag", step=step)  # type: ignore[arg-type, type-var]
+
+    model = ScriptedModel(*(json.dumps({"tool": "jes_spool_read", "args": {"job_id": "JOB04711", **args}}) for args in (
+        {"ddname": "SYSPRINT"}, {}, {"ddname": "CEEDUMP"}, {"ddname": "CEEDUMP", "spool_id": 7},
+        {"ddname": "CEEDUMP", "spool_id": 7, "find": ["QTFIND"], "from_line": 9})), '{"done": true}')
+    ledger = await _run(model, read, catalogue=("jes_spool_read",), searched=("Why did JOB04711 fail?",), settings=settings)  # type: ignore[arg-type]
+    record, prompts = tools_for(settings, None)["jes_spool_read"], _prompts(model)
+    assert record.line in prompts[0] and "JESMSGLG, JESYSMSG, CEEDUMP or SYSUDUMP" in record.usage and record.usage in prompts[1]
+    assert "spool_id 8: CEEDUMP, step STEP8" in prompts[2] and "Traceback 12; Storage" in prompts[4]
+    mark, at = "[z/OS observation] JOB04711", f"z/OS, acquired_at {_AT}, outcome:"
+    said = [f"{mark}: job files listed from {at} complete.", f"{mark}(CEEDUMP): job files listed from {at} complete.",
+            f"{mark}.7(CEEDUMP): lines read from {at} truncated (lines: 1 to 150 and 9951 to 10000). Only part of the file was read.",
+            (f"{mark}.7(CEEDUMP): lines searched in {at} truncated (lines looked through: 9 to 10000, lines found: 0, shown: 0). Only part "
+             "was looked through or shown.")]
+    assert [obs.ledger_line() for obs in ledger.observations] == said
+    assert "(lines: 1 to 149). Only part" in ledger.observations[2].ledger_line(51 * 140)  # the end did not reach the prompt
+    assert not any(map(parse_line, said)) and not {"QTFIND", "00000000", "SECOND"} & set(re.findall(r"\w+", caplog.text + str(capsys.readouterr())))

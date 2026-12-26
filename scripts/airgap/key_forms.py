@@ -244,6 +244,11 @@ def job_prefixes(key: str, raw: str) -> list[str]:
     return list(dict.fromkeys(prefix.upper() for prefix in prefixes))
 
 
+def _dd_names(key: str, raw: str) -> list[str] | None:
+    """None without any, so that nothing is written of them."""
+    return _upper_names(raw, _MEMBER, f"{key} must hold DD names of 1 to 8 characters, comma-separated (no wildcard)") or None
+
+
 def _or_security_product(read: Callable[[str, str], list[str]]) -> Callable[[str, str], list[str]]:
     return lambda key, raw: [] if raw.strip() == SECURITY_PRODUCT else read(key, raw)
 
@@ -523,7 +528,7 @@ READERS: Mapping[str, Callable[[str, str], Any]] = {
     "file": _file, "certificates": _certificate_file,
     "data key": _shaped(r"[-._a-zA-Z0-9]+", "be a Secret data key (letters, digits, '-', '_', '.')", 253),
     "data sets": _or_security_product(data_sets), "libraries": libraries, "job names": _or_security_product(job_prefixes),
-    "job owners": job_prefixes, "bridge tools": _bridge_tools, "nodes": _nodes, "IPv4": _ipv4, "port range": _port_range,
+    "job owners": job_prefixes, "DD names": _dd_names, "bridge tools": _bridge_tools, "nodes": _nodes, "IPv4": _ipv4, "port range": _port_range,
     "SMF names": _smf_names, "tools": lambda _key, raw: list(dict.fromkeys(items(raw))), "codec": _codec, "sessions": lambda key, raw: _whole_number(key, raw) or None,
     "z/OS host": _shaped(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?", "be a host name or an IPv4 address (no scheme, port or path)", 253),
     "transport": _shaped("ftps|plain", "be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)"),

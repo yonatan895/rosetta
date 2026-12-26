@@ -26,7 +26,7 @@ from rosetta.agent.live_state import (
     member_prefix,
 )
 from rosetta.agent.source_result import SourceRead, age_text
-from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation, ToolRecord, tools_for
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
@@ -372,6 +372,7 @@ def close_names(target: str, names: Sequence[SiteName], tried: Collection[str]) 
 def refusal_text(
     tool: str | None, args: Mapping[str, Any] | None, reason: str, *, unnamed: bool = False,
     listing: bool = False, searching: bool = False, splunk_offers: Sequence[SplunkOffer] = (),
+    tools: Mapping[str, ToolRecord] = TOOLS,
 ) -> str:
     """The fixed text of a request the agent refused before any call: what was wrong and what the
     tool takes. It repeats nothing the model wrote."""
@@ -397,7 +398,7 @@ def refusal_text(
         if exact_dataset_name(name):
             return REFUSAL_TEXTS[tool]  # a member or another argument beside a library
         return REFUSAL_TEXTS["spelling" if exact_dataset_name(name.strip("' ").upper()) else "grammar"]
-    return REFUSAL_TEXTS[tool]
+    return tools[tool].usage
 
 
 def _library(target: str) -> str:
@@ -464,7 +465,7 @@ class Guidance:
         self._one_place = LINES_TOOL in catalogue
         self._given: set[str] = set()
         self._listing, self._searching = "member_list" in catalogue, "dataset_list" in catalogue
-        self._searched, self._offers = tuple(searched), splunk_offers
+        self._searched, self._offers, self._tools = tuple(searched), splunk_offers, tools_for(settings, turn)
         self._together = reads_per_step > 1
         self._corrections = 0
         self._refused: list[tuple[int, str | None, str]] = []  # (step, tool, text)
@@ -495,14 +496,15 @@ class Guidance:
     def unsent(self, observation: Observation) -> bool:
         """Whether a request its source refused before anything was sent is one of the turn's
         corrections, and so takes no place under its source's own ceiling."""
-        return observation.code in TOOLS[observation.tool].unsent and self.correct()
+        return observation.code in self._tools[observation.tool].unsent and self.correct()
 
     def refused(self, step: int, tool: str | None, args: Mapping[str, Any] | None, reason: str,
                 *, unnamed: bool = False, key: str = "") -> None:
         """Note one request the agent refused before any call; `key` names its text when the site
         map refused it (`placed`)."""
         text = REFUSAL_TEXTS[key] if key else refusal_text(
-            tool, args, reason, unnamed=unnamed, listing=self._listing, searching=self._searching, splunk_offers=self._offers)
+            tool, args, reason, unnamed=unnamed, listing=self._listing, searching=self._searching, splunk_offers=self._offers,
+            tools=self._tools)
         self._refused.append((step, tool, text))
         if tool in DATASET_TOOLS and reason == "invalid_arguments":
             name = (args or {}).get(TOOLS[tool].names)

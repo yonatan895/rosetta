@@ -1167,7 +1167,7 @@ class FTPSession:
             if not any(_is_level2_header(line) for line in lines) and (lines or not _nothing_matched(reply)):
                 raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
             job_info: JobRecord | None = None
-            spool_dds: dict[int, tuple[str, int | None]] = {}
+            files: dict[int, _SpoolRow] = {}
             for line in lines:
                 parsed_job = _parse_job_line(line)
                 if parsed_job is not None and same_batch_job(parsed_job["job_id"], job_id):
@@ -1175,7 +1175,7 @@ class FTPSession:
                     continue
                 file = _parse_spool_table_line(line)
                 if file is not None:
-                    spool_dds[file.spool_id] = (file.ddname, file.size)
+                    files[file.spool_id] = file
             unread_files, limited = _files_left_out(lines, reply)
             if job_info is None:
                 unread = limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines)
@@ -1183,8 +1183,7 @@ class FTPSession:
                 filters.require(missing)
                 raise missing
             spool_files = tuple(
-                SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
-                for sid, (dd, bc) in spool_dds.items()
+                SpoolFileInfo(one.spool_id, one.ddname, one.size, one.step, one.within) for one in files.values()
             )
             return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited or unread_files > 0)
         except ZosBackendError:
@@ -1216,10 +1215,10 @@ class FTPSession:
             )
             if outcome == "complete":
                 self.ftp.voidresp()
-                return SpoolReadResult(complete=True)
+                return SpoolReadResult(complete=True, ended=outcome)
             with contextlib.suppress(Exception):  # the session ends here
                 self.ftp.close()
-            return SpoolReadResult(complete=False)
+            return SpoolReadResult(complete=False, ended=outcome)
         except ZosBackendError:
             raise
         except Exception as exc:

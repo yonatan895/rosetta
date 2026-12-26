@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Final, Literal
 
-from rosetta import zos_lines
+from rosetta import zos_lines, zos_names
 from rosetta.agent.prompt_frames import (
     ZOS,
     neutralize_observation_lines,
@@ -46,6 +46,7 @@ from rosetta.mcp.backend import (
     DirectoryBackend,
     FileNotListed,
     JesUnavailable,
+    JobDetail,
     JobFiltersNotSet,
     JobNotListed,
     JobRecord,
@@ -101,7 +102,8 @@ DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
 # pilot subset, which deployment configuration repeats, until a release offers it there.
 LISTING_TOOLS: tuple[str, ...] = ("member_list", "dataset_list", zos_lines.TOOL)
 
-# ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool.
+# ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool, and what a site lists beside them
+# (`FTPConfig.spool_dds`, read by mcp/job_output.py).
 ALLOWED_JES_DDS: frozenset[str] = frozenset({"JESMSGLG", "JESYSMSG"})
 
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
@@ -473,6 +475,8 @@ class FTPConfig:
     enabled_tools: tuple[str, ...] = DEFAULT_ENABLED_TOOLS
     jes_jobname_prefixes: tuple[str, ...] = ()
     jes_owner_prefixes: tuple[str, ...] = ()
+    # The DD names of job output that may be read beside the two logs (MCP_SPOOL_DDS); empty: none.
+    spool_dds: tuple[str, ...] = ()
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
@@ -548,6 +552,7 @@ class FTPConfig:
         object.__setattr__(
             self, "jes_owner_prefixes", parse_jes_prefixes(self.jes_owner_prefixes)
         )
+        object.__setattr__(self, "spool_dds", zos_names.spool_dds(self.spool_dds))
         object.__setattr__(
             self, "security_product_decides", parse_open_kinds(self.security_product_decides)
         )
@@ -1486,13 +1491,13 @@ def ftp_waits(call_timeout_s: float | None) -> tuple[float, float]:
     return FTP_TIMEOUT_DEFAULT_S * share, SPOOL_STREAM_DEFAULT_S * share
 
 
-def _validate_spool_ddname(value: str) -> str:
-    """One of the two DD names a spool read may name instead of its id (ADR-0012 D2): any other
-    name is denied before any command, as a forbidden DD found by id is."""
+def _validate_spool_ddname(value: str, config: FTPConfig) -> str:
+    """One of the DD names a spool read may name (ADR-0012 D2): any other name is denied before any
+    command, as a forbidden DD found by id is."""
     if not isinstance(value, str) or _has_disallowed_chars(value):
         raise _InvalidParamsError("ddname contains invalid characters")
     upper = value.strip(" ").upper()
-    if upper not in ALLOWED_JES_DDS:
+    if upper not in ALLOWED_JES_DDS and upper not in config.spool_dds:
         raise _DeniedError("ddname is not JESMSGLG or JESYSMSG")
     return upper
 
@@ -1501,12 +1506,12 @@ def _check_jes_spool_policy(
     config: FTPConfig, job_id: str, spool_id: str | None, ddname: str | None = None
 ) -> tuple[str, str | None, str | None]:
     """(job id, spool id, DD name) of a permitted spool read: the job id and exactly one of the
-    spool id and the DD name, each in its own grammar."""
+    spool id and the DD name, each in its own grammar; both or neither where a site lists DD names."""
     clean_id = _validate_job_id(job_id)
-    if bool(spool_id) == bool(ddname):
+    if bool(spool_id) == bool(ddname) and not config.spool_dds:
         raise _InvalidParamsError("jes_spool_read takes exactly one of spool_id and ddname")
     clean_sid = _validate_spool_id(spool_id) if spool_id else None
-    clean_dd = _validate_spool_ddname(ddname) if ddname else None
+    clean_dd = _validate_spool_ddname(ddname, config) if ddname else None
     if JOBS in config.security_product_decides:
         return clean_id, clean_sid, clean_dd
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
@@ -1535,6 +1540,9 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
                 args.get("spool_id", ""),
                 args.get("ddname") or None,
             )
+            asked = args.get("find") is not None or args.get("from_line") is not None
+            if asked and (not args.get("ddname") or zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None):
+                raise _InvalidParamsError("no lines of a file are asked for")
         elif name == "member_list":
             _check_member_list_policy(config, args.get("library", ""), args.get("prefix"))
         elif name == "dataset_list":
@@ -1543,10 +1551,10 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             if zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None:
                 raise _InvalidParamsError("no lines are asked for")
             _check_dataset_policy(config, args.get("dataset", ""))
-            if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
-                return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
+        if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
+            return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
     except Exception as exc:  # noqa: BLE001
         code, message = _classify_error(exc)
         return _tool_error(code, message)
@@ -2065,6 +2073,16 @@ def job_status(
         return _failure(exc)
 
 
+def job_to_read(backend: ZosBackend, cfg: FTPConfig, jid: str) -> JobDetail:
+    """The job with this id and its files, as z/OS lists them, when its name and owner may be read."""
+    detail = backend.describe_job(jid)
+    if not same_batch_job(detail.job.job_id.upper(), jid):
+        raise SourceNotFound("another job was listed")
+    if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
+        raise _DeniedError("the job's name or owner is on no list")
+    return detail
+
+
 def jes_spool_read(
     backend: ZosBackend,
     job_id: str,
@@ -2073,6 +2091,7 @@ def jes_spool_read(
     ddname: str | None = None,
     config: FTPConfig | None = None,
     clock: Callable[[], float] | None = None,
+    detail: JobDetail | None = None,
 ) -> dict[str, Any]:
     """Read one ``JESMSGLG``/``JESYSMSG`` spool file through ``ZosBackend``; checks jobname/owner
     prefixes and the DDNAME from ``backend.describe_job`` before any spool read. Named by its
@@ -2088,12 +2107,7 @@ def jes_spool_read(
         return _tool_error(code, message)
 
     try:
-        detail = backend.describe_job(jid)
-        listed_id = detail.job.job_id.upper()
-        if not same_batch_job(listed_id, jid):
-            raise SourceNotFound("another job was listed")
-        if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
-            return _tool_error(DENIED, "requested z/OS target is not permitted")
+        detail = detail or job_to_read(backend, cfg, jid)
         if not detail.spool_files and not detail.server_limit:
             # Cannot verify DDNAME (e.g. JESINTERFACELEVEL=1): fail closed, no spool read.
             return _tool_error(DENIED, "requested z/OS target is not permitted")
@@ -2126,7 +2140,7 @@ def jes_spool_read(
             keys=_OpenKey(cfg.encoding),
         )
         stream_res = backend.stream_spool(
-            listed_id,  # the server's own spelling
+            detail.job.job_id.upper(),  # the server's own spelling
             sid,
             capture.accept,
             deadline=active_clock() + cfg.spool_stream_max_s,
