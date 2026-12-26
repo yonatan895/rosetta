@@ -72,7 +72,8 @@
 
    Each proof owes five things: the job's end was seen, the job is this run's, the agreed system had it, program and
    input are unchanged, and the output was read to its end or to the agreed limit. After an abnormal end the output may
-   be missing, because nothing passes then. One test puts all of them to it, with every language.
+   be missing, because nothing passes then. One test puts all of them to it, with every language. Each proof owes a
+   sixth (proposed 2026-12-26): where the system can refuse a part of a program and go on, all that it said was read, or no test passes.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
    test runs in steps of its own only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
@@ -81,11 +82,12 @@
    left that says where and why a program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and
    the texts name no language, so what is corrected there is right for all.
 
-   A record comes from a module (HLASM, JCL and Java need code of their own) or from a file (REXX, CLIST, COBOL; proposed 2026-12-26). A
-   site describes a language of its own, or what differs in one of ours, in its systems file, which is trusted as before. It cannot reach
-   the proofs, the held-back test, the limits or the steps around the program. A mistake is refused with its line. Nothing is agreed to,
-   written or run in the site's language before its self-test has passed with exactly that description, whose checksum the store keeps. No
-   step may call a procedure, and at most seven make a program ready. Each language takes the argument of a test.
+   A record comes from a module (HLASM, JCL and Java need code) or a file (REXX, CLIST, COBOL; proposed 2026-12-26). A
+   site describes a language of its own, or what differs in one of ours, in its systems file, trusted as before. The description has no part
+   in the proofs, the held-back test, the limits or the steps around the program. Nothing is agreed to, written or run in that language before
+   its self-test has passed with the description, whose checksum the store keeps. What the site describes replaces ours in later releases
+   too, and changes of our code close nothing. At most seven steps make a program ready, none calls a procedure, and each language takes a
+   test's argument.
 
    The record also says how the form of an answer is put right before it becomes a version (proposed 2026-12-26), as far as it can be read
    in one way: [columns, marks, labels and long lines](../agent.md#script-check). It costs no model call, and the repaired text is the
