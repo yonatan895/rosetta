@@ -120,7 +120,7 @@ def program(p: Program) -> list[str]:
     if p.optimized:
         out.append(
             "? OPTIMIZE lets the compiler put performed paragraphs in line and move, merge or leave out statements: their order and paragraphs can differ "
-            "from the source. This reader has learned it from one program only: check the statements that matter"
+            "from the source. This reader has learned it from one program by compiler 2.2 only: check the statements that matter"
         )
     if new:
         out.append("? TRIED on one program at most with {}: check the statements that matter".format(", ".join(new)))
