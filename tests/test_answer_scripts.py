@@ -96,7 +96,7 @@ MODULE = "M        CSECT\n         USING M,15\n"
     # The string goes on over column 71, and the operand after it.
     ("hlasm", MODULE + "T        DC    C'".ljust(71, "A") + "X\n               B, C',A(GONE)\n         END", [(3, "GONE")]),
     ("hlasm", MODULE + "         LR    R1,15\n         END", [(3, "R1")]),
-    ("hlasm", MODULE + "         LR    R1,15\n         DCBD  DSORG=PS\n         END", [(3, "R1")]),  # it defines names, and none of a register
+    ("hlasm", MODULE + "         LR    R1,15\n         DCBD  DSORG=PS\n         LA    2,DCBLRECL\n         END", [(3, "R1")]),  # it defines names, and none of a register
     ("hlasm", MODULE + "A        DS    CL3\n         MVC   A(L'A),=C'B C'\n         B     GONE\n         END", [(5, "GONE")]),
     ("hlasm", MODULE + "         BR    14\nA        DS    F", [(4, "no END")]),
     # A label with a colon, alone in its line, or in another column: it is one, and nobody misses it.
@@ -127,6 +127,7 @@ def test_a_certain_fault_is_found_in_its_line(tag, code, found):
     ("rexx", "do i = 1 to 3\nsay 'x", "DO, SELECT and END", "is open"),
     ("hlasm", MODULE + "         SITEMAC EQU\n         B     THERE\n         END", "undefined labels", "macros"),
     ("hlasm", MODULE + "         R1    THERE\n         B     THERE\n         END", "undefined labels", "macros"),
+    ("hlasm", MODULE + "SITEMAC\n         B     THERE\n         END", "undefined labels", "macros"),
     ("hlasm", MODULE + "A        DC    QX'1'\n         B     THERE\n         END", "undefined labels", "cannot read"),
     ("hlasm", "A        DS    F\nA        DS    F", "duplicate labels", "a part of a module"),
     ("hlasm", MODULE + "         ...\n         B     THERE\n         END", "undefined labels", "left out"),
@@ -192,8 +193,8 @@ LINE = f"{WORDS} {WORDS}"
     ("hlasm", f"*   {WORDS} {WORDS}\n         BR    14", f"*   {WORDS} THE ADDRESS\n*   {WORDS[12:]}\n         BR    14"),
     ("hlasm", MODULE + "         LR    R1,R15\n         WTO   TEXT=(R3)\nR3       EQU   3\n         END",
      MODULE + "         LR    R1,R15\n         WTO   TEXT=(R3)\nR3       EQU   3\nR1       EQU   1\nR15      EQU   15\n         END"),
-    ("hlasm", MODULE + "ON:\n* WHY\n         LTR   R1,R2\nOUT:     BZ    ON\nA_LONG_LABEL\n         B     OUT\n  R1     EQU   1\n         END",
-     MODULE + "ON       DS    0H\n* WHY\n         LTR   R1,R2\nOUT      BZ    ON\nA_LONG_LABEL DS    0H\n         B     OUT\n"
+    ("hlasm", MODULE + "ON:\n* WHY\n         LTR   R1,R2\nOUT:     BZ    A_LONG_LABEL\nA_LONG_LABEL\n         B     ON\n  R1     EQU   1\n         END",
+     MODULE + "ON       DS    0H\n* WHY\n         LTR   R1,R2\nOUT      BZ    A_LONG_LABEL\nA_LONG_LABEL DS    0H\n         B     ON\n"
      "R1       EQU   1\nR2       EQU   2\n         END"),
     # A number in columns 73 to 80 stays there, and a new line has none.
     ("hlasm", at(40, ("         LA    2,AREA", WORDS), at(73, ("         BR    14", "00000200"))),
@@ -266,13 +267,17 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
     # Something may define the register, and one does so in its own way.
     ("hlasm", MODULE + "         LR    R1,R15\n         SITEREGS\n         END"),
     ("hlasm", MODULE + "         LR    R1,R15\nR1       EQU   2\n         END"),
-    # A label before data, one that is there twice, one whose line goes on, one without room for an operation, and one in a part.
+    # A label before data, one of data, one that is there twice, one whose line goes on, one without room for an operation, and one in a part.
     ("hlasm", "ON\n         LTR   1,1\n         BZ    ON"),
-    ("hlasm", MODULE + "AREA\n         DC    F'0'\n         L     1,AREA\n         END"),
+    ("hlasm", MODULE + "AREA\n         DC    F'0'\n         B     AREA\n         END"),
+    ("hlasm", MODULE + "AREA\n         ST    1,AREA\n         END"),
     ("hlasm", MODULE + "ON\n         LTR   1,1\nON       BZ    ON\n         END"),
     ("hlasm", MODULE + "         LR    R1,R2\n R1      EQU   1\n R1      EQU   1\n         END"),
     ("hlasm", MODULE + at(72, ("ON", "X"), "               WHY", "         B     ON", "         END")),
-    ("hlasm", MODULE + "O" * 63 + "\n         BR    14\n         END"),
+    ("hlasm", MODULE + "O" * 63 + "\n  B " + "O" * 63 + "\n         END"),
+    # An operation, a macro or a member for COPY in column 1, and a word that is an operation and a name.
+    ("hlasm", MODULE + "".join(f"{word}\n         LTR   1,1\n" for word in ("PR", "LTORG", "END", "SITEMAC", "COPYMEM")) + "         END"),
+    ("hlasm", MODULE + "TIME\n         LTR   1,1\n         B     TIME\n         END"),
     # A comment without its end, or with one that was meant to stand in it.
     ("rexx", "/* what follows\nsay 1\n/* and more */\nsay 2"),
     ("rexx", f"say left(name_of_the_area, 20) 'it is {WORDS}"),
@@ -300,6 +305,9 @@ def test_what_was_changed_is_told_with_its_lines_in_the_new_text(times, where):
     module = [*MODULE.split("\n")[:-1], *["         LR    R1,15", "*" * 72] * times, "         END"]
     line = 2 * times + 3
     assert repaired("hlasm", module).changed[1] == f"an EQU was added for each register name that had none (line {line})"
+    # What is certain is put right, and the finding stands at the comment that is not.
+    told = repaired("rexx", ["/* all but //* */", "say 1", "/* it says", "   /* or not */"])
+    assert (told.lines[0], [finding.line for finding in told.findings]) == ("/* all but // * */", [3])
 
 
 def hlasm_said(code):
