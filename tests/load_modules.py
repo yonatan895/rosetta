@@ -65,13 +65,15 @@ def cobol_program(cells_end: int = 0x140, storage: int = 0x100) -> bytes:
 
 # Addresses inside a program of Enterprise COBOL 4 as this file makes it: where they stand in it, and to which offset of it they lead.
 _COBOL_4 = {0x40: 0x290, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x290: 0x2A0, 0x294: 0x2C8, 0x298: 0x300, 0x3E8: 0x100}
+_COBOL_4_NORENT = {0x40: 0x300, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x3E8: 0x100, 0x428: 0x470}
 
 
-def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False, code: str = "", constants: str = "") -> bytes:
+def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False, code: str = "", constants: str = "", still: int = 0) -> bytes:
     """A program with the frame of Enterprise COBOL 4: MOVE 'REPORT01'; IF 'Y' ADD an amount of the caller; PERFORM a
     paragraph; CALL QTSTSUB; GOBACK. `programs`: so many of them in one section. `statements`: where the head says that
     they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE.
-    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words."""
+    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words.
+    `still`: NORENT with so many bytes of WORKING-STORAGE at 480, 'NOT RUN ' 70 before its end and the address of that at 130 and 134."""
     body = bytearray(0x400)
     for at, piece in {
         0x00: bytes.fromhex("47F0F02800C3C5C5 00000200"), 0x14: b"\x98\xce", 0x28: bytes.fromhex("90ECD00C 4110F038 98EFF04C"),
@@ -93,10 +95,16 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
         new = bytes.fromhex(code) + body[0x28E:0x2A0]
         body[0x222:0x2A0] = new.ljust(0x7E, b"\0")
         body[0x12E:0x12E + len(bytes.fromhex(constants))] = bytes.fromhex(constants)
+    places = _COBOL_4
+    if still:
+        item = 0x410 + still
+        body[0x86], body[0x290:], body[0x348:0x34C] = 0, bytes(0x1F0 + still), ebcdic("3TGT")
+        body[item:item + 8] = ebcdic("NOT RUN ")
+        places = {**_COBOL_4_NORENT, 0x130: item, 0x134: 0x80000000 + item, **{0x42C + at // 1024: 0x480 + at for at in range(0, still, 4096)}}
     whole = b""
     for n in range(programs):
-        for at, to in _COBOL_4.items():
+        for at, to in places.items():
             body[at:at + 4] = ((statements if at == 0x4C else to) + n * len(body)).to_bytes(4, "big")
         whole += body
     return load_module({"QTSTCOBL": whole}, {n * len(body) + 0x108: "QTSTSUB" for n in range(programs)},
-                       tuple(n * len(body) + at for n in range(programs) for at in _COBOL_4))
+                       tuple(n * len(body) + at for n in range(programs) for at in places))

@@ -275,11 +275,18 @@ def fields(x: Any) -> list[Expr]:
     return out
 
 
+REACH = 1 << 31  # of a write whose length is not known: all that stands behind its beginning
+
+
 def writes(l: Lift, items: list[Item]) -> Iterator[tuple[Item | None, str, int, int, tuple[Any, ...]]]:
     """(statement, area, offset, length, subscripts) for all that a statement writes or gives away; no statement: what the runtime sets"""
     for i in items:
         if i.kind == "store":
             yield i, i.area, i.off, len(i.cells), i.idx
+            for p in {c[0][1] for c in i.cells if c and isinstance(c[0], tuple) and c[0][0] in ("w", "W") and c[0][1] and c[0][1][0] == "p"}:
+                w = l.area(p)  # whose address stands somewhere can change under another name
+                if w:
+                    yield i, w[0], w[1], 0, ()
         elif i.kind == "long":
             yield i, i.area, i.off, i.n[1] if i.n[0] == "n" else 0, i.idx
         elif i.kind == "cics":
@@ -294,6 +301,12 @@ def writes(l: Lift, items: list[Item]) -> Iterator[tuple[Item | None, str, int, 
                 yield i, f[1], f[2], f[4], f[5]
             if i.kind == "io" and i.verb in ("READ", "RETURN") and i.file is not None:
                 yield i, "F:" + i.file.dd, 0, 0, ()
+            for file in [f for f, _ in i.files] if i.kind in ("open", "close") else [i.file] if i.kind == "io" else []:
+                w = file is not None and file.status and spot(l, *file.status)
+                if w:
+                    yield i, w[0], w[1], 2, ()
+            if i.kind == "sql" and i.sql.ok and i.sql.sqlca:
+                yield i, i.sql.sqlca[1], i.sql.sqlca[2], 136, ()
     for file in l.p.files:
         w = file.status and spot(l, *file.status)
         if w:
@@ -305,19 +318,25 @@ def writes(l: Lift, items: list[Item]) -> Iterator[tuple[Item | None, str, int, 
             yield None, f[1], f[2], f[4], f[5]
 
 
-def meets(o: int, size: int, idx: tuple[Any, ...], off: int, n: int) -> bool:
-    """can a write of size bytes at o, with subscripts, touch the n bytes at off?"""
+def meets(o: int, size: int, idx: tuple[Any, ...], off: int, n: int, reach: int) -> bool:
+    """can a write of size bytes at o, with subscripts, touch the n bytes at off? reach: how far a write of unknown length is taken to go"""
     steps = [x[1] for x in idx if x[0][0] != "len"]
-    size = size if size and len(steps) == len(idx) else 0x8000
+    size = size if size and len(steps) == len(idx) else reach
     step = min((abs(s) for s in steps if s), default=0)
     if not step:
         return off + n > o and off < o + size
-    return off + n > o and off < o + 0x8000 and ((off - o) % step < size or (o - off) % step < n)
+    return off + n > o and off < o + reach and ((off - o) % step < size or (o - off) % step < n)
 
 
-def understood(items: list[Item]) -> bool:
-    """False if something in the program is not understood: it may write anywhere"""
-    return not any(i.kind == "?" or i.kind == "call" and i.q for i in items)
+def understood(l: Lift, items: list[Item]) -> bool:
+    """False if something may write anywhere: what is not understood, a program inside this one, a field that a file names for a use not known here"""
+    p = l.p
+    return not (
+        any(i.kind == "?" or i.kind in ("call", "cics", "sql") and i.q for i in items)
+        or "nested program" in p.other
+        or "VSAM relative" in p.uses
+        or any(f.more for f in p.files)
+    )
 
 
 class Written:
@@ -327,7 +346,7 @@ class Written:
         self.whole: dict[str, list[Any]]
         self.rows: dict[str, set[tuple[Any, ...]]]
         self.whole, self.rows = {}, {}  # area -> [(start, end)]; area -> {(offset, length, distance between entries)}
-        self.sure = understood(items)
+        self.sure = understood(l, items)
         for _, area, off, n, idx in writes(l, items):
             self.add(area, off, n, idx)
         for area, q in self.whole.items():
@@ -341,7 +360,7 @@ class Written:
 
     def add(self, area: str, off: Any, n: int, idx: tuple[Any, ...]) -> None:
         steps = [x[1] for x in idx if x[0][0] != "len"]
-        n = n if n and len(steps) == len(idx) else 0x8000  # where the length is not known
+        n = n if n and len(steps) == len(idx) else REACH
         step = min((abs(s) for s in steps if s), default=0)
         if step:
             self.rows.setdefault(area, set()).add((off, n, step))
@@ -353,7 +372,7 @@ class Written:
         i = bisect.bisect_left(q, [off + n])
         if not self.sure or i and q[i - 1][1] > off:
             return False
-        return not any(off + n > o and off < o + 0x8000 and ((off - o) % step < size or (o - off) % step < n) for o, size, step in self.rows.get(area, ()))
+        return not any(off + n > o and ((off - o) % step < size or (o - off) % step < n) for o, size, step in self.rows.get(area, ()))
 
 
 def pressed(l: Lift, items: list[Item], known: Known) -> dict[Expr, str]:

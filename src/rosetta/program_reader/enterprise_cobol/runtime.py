@@ -147,7 +147,7 @@ def words(l: Lift, st: State, p: Any, prov: set[int], most: int = 60) -> list[Ex
         w = v.read_binary(c)
         prov |= q
         out.append(w)
-        if isinstance(h, tuple) and h[0] == "W" or isinstance(h, int) and h >= 8:
+        if isinstance(h, tuple) and h[0] == "W" or isinstance(h, int) and h >= 8 or p[1] == "M" and l.t[p[2]] & 0x80:
             return out
         p = ("p", p[1], p[2] + 4, p[3])
     raise Bad("parameter list without end")
@@ -271,6 +271,7 @@ def slot(l: Lift, k: Ins, st: State, n: int, t: bytes, b: int | None, prov: set[
         if w[2][0] == "p":
             args = [argument(l, st, x, prov) for x in words(l, st, w[2], prov)]
         item("call", to=name, args=args)
+        l.handed(st, args)
         st.r[15] = ("fn", "RETURN-CODE", ())
     elif n == 0x8C:  # WRITE ... ADVANCING
         got = [q[0] for q in st.m if q[1] == 0xF8 and isinstance(q[0], tuple) and q[0][1] in l.p.control]
@@ -448,8 +449,13 @@ def outside(l: Lift, k: Ins, st: State, target: Expr, prov: set[int], item: Call
     if name is None:
         odd(f"at {target[2]:X} of the module")
         return
-    args: Any = [argument(l, st, x, prov) for x in words(l, st, st.r[1], prov)] if st.r[1] and st.r[1][0] == "p" and st.r[1][1] != "M" else []
+    given = st.r[1]
+    if given is None:
+        raise Bad("parameters")
+    listed = given[0] == "p" and (given[1] != "M" or given[2] in l.p.m.relocs)
+    args: Any = [argument(l, st, x, prov) for x in words(l, st, given, prov)] if listed else []
     item("call", to=("s", name.encode("cp037")), args=args)
+    l.handed(st, args)
     st.r[15] = ("fn", "RETURN-CODE", ())
 
 

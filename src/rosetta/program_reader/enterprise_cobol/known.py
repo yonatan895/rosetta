@@ -66,20 +66,36 @@ def first(l: Lift) -> Cells:
     return got
 
 
+def changed(l: Lift) -> Cells:
+    """None where a statement of the program puts something"""
+    got: Cells | None = getattr(l, "changed_places", None)
+    if got is None:
+        got = l.changed_places = Cells()
+        for i in l.items:
+            if l.begin <= i.at < l.end and i.kind in ("store", "long") and not i.idx:
+                got.put(i.area, i.off, [None] * (len(i.cells) if i.kind == "store" else min(i.n[1], 1 << 20) if i.n[0] == "n" else 0))
+    return got
+
+
 class Known:
-    def __init__(self, l: Lift, before: Any = ()) -> None:
-        self.l, self.first, self.new = l, first(l), Cells()
-        for i in before:
-            self.new.add(i)
+    """before: the stores right in front of a statement. For a statement a first value counts only where no other statement puts something."""
+
+    def __init__(self, l: Lift, before: list[Item] | None = None) -> None:
+        self.l, self.places = l, [first(l)] if before is None else [Cells(), changed(l), first(l)]
+        for i in before or ():
+            self.places[0].add(i)
 
     def cell(self, area: str, off: int) -> Any:
-        c = self.new.get(area, off)
-        c = self.first.get(area, off) if c is UNSET else c
-        return None if c is UNSET else c
+        c = next((c for p in self.places if (c := p.get(area, off)) is not UNSET), None)
+        return c
 
     def bytes(self, area: str, off: int, n: int) -> bytes | None:
         out = [self.cell(area, off + j) for j in range(n)]
-        if any(c is None or not isinstance(c[0], int) or not isinstance(c[1], int) for c in out) or self.first.image is not None and not any(map(any, out)):
+        if (
+            any(c is None or not isinstance(c[0], int) or not isinstance(c[1], int) for c in out)
+            or self.places[-1].image is not None
+            and not any(map(any, out))
+        ):
             return None  # without RENT a field without VALUE is zeros
         return bytes(c[0] << 4 | c[1] for c in out)
 

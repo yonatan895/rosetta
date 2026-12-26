@@ -128,7 +128,7 @@ Fields in these lines, with the value they have at first; constant = no statemen
              "Calls: 'QTSTSUB' at 0248", "P-0222, 6 lines: PERFORM P-0268; CALL 'QTSTSUB'; GOBACK", "P-0268, 1 line, performed at 0236:")),
     (1, {"show": "place", "offset": "236"}, (
         ">> 0230 AP ", "It reads W+010(P4), L1+001(P3); statement marked >>.", "-> 0236 MVC ", "\n>>  0230   ADD L1+001(P3) TO W+010(P4)\n", "\n->  0236 PERFORM P-0268\n",
-        " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    the program that calls this one sets it\n")),
+        " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    the program that calls this one sets it, or it stands where a pointer leads\n")),
     (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
     (2, {"show": "place", "offset": "636"}, ("\n>>  0630   ADD L1+001(P3) TO W+010(P4)\n",)),
@@ -162,10 +162,38 @@ def test_what_optimize_can_change_is_said_in_every_part_of_a_cobol_program(show:
      "COMPUTE W+018(P8) = W+010(P4) ** W+014(P4)\n"),
     # The same with a routine that this reader does not know.
     ("F8F3D1808010 F8F3D1908014 5830905C 58F031A4 4110A00E 05EF F8778018D188", "0000000040", "MOVE ? TO W+018(X8) ?\n"),
-], ids=["floating-sign", "power", "unknown-routine"])
+    # An item is loaded, given to a CALL that can change it, and then stored.
+    ("58208010 41308010 5030D1C0 9680D1C0 4110D1C0 58F0C008 05EF 50208020", "", "MOVE W+010(B4) TO W+020(B4) ?\n"),
+], ids=["floating-sign", "power", "unknown-routine", "read-before-a-call"])
 def test_a_statement_of_a_cobol_program_is_told_by_the_pattern_of_its_instructions(code: str, constants: str, said: str) -> None:
     text, _, _ = _call(enterprise_cobol(code=code, constants=constants), show="part")
     assert said in text, text
+
+
+def test_an_item_that_stands_in_the_module_is_named_and_not_told_by_its_first_value() -> None:
+    # MOVE; DISPLAY, IF and CALL, which find the address of the item among the constants; MOVE of the item.
+    code = "D2078010A000 5830905C 58F0302C 4110A018 05EF 5860A010 D5036000A008 4770B054 4110A014 58F0C008 05EF D20780186000"
+    text, _, _ = _call(enterprise_cobol(still=0x80, code=code, constants="0000 0000000000000000 01 080000000000000808000030 0000 FF"), show="part")
+    assert """
+0222 MOVE 'REPORT01' TO W+010(X8)
+0228 DISPLAY W+010(X8)
+0236 IF W+010(X4) = 'DONE'
+0244   CALL 'QTSTSUB' USING W+010(X*)
+024E   MOVE W+010(X8) TO W+018(X8)
+     END-IF
+""" in text and "\n W+010(X8) VALUE 'NOT RUN '\n" in text and text.count("NOT RUN") == 1, text
+
+
+@pytest.mark.parametrize(("still", "code", "line"), [
+    (0x80, "D20780188010", " W+010(X8) VALUE 'NOT RUN ' constant\n"),
+    # LA and ST of its address.
+    (0x80, "41208010 50208020 D20780188010", " W+010(X8) VALUE 'NOT RUN '\n"),
+    # MOVE to an entry, by number, of a table that begins 36 K in front of the item.
+    (0x9080, "48308028 4C30A00E 41508028 1A53 D20750008018 58609150 D20780186010", " W+9010(X8) VALUE 'NOT RUN '\n"),
+], ids=["nothing-writes-it", "a-pointer-leads-to-it", "a-table-in-front-is-filled"])
+def test_a_first_value_is_constant_only_if_no_statement_can_change_it(still: int, code: str, line: str) -> None:
+    text, _, _ = _call(enterprise_cobol(still=still, code=code, constants="0008"), show="part")
+    assert line in text, text
 
 
 @pytest.mark.parametrize(("show", "line"), [("part", "\n0222 instructions 0222 MVC "), ("place", "\n>>->0222 instructions 0222 MVC ")], ids=["part", "place"])

@@ -95,6 +95,7 @@ class File:
     keys: Any
     kind: Any
     longest: Any
+    more: bool  # it names a field whose use is not known here: a relative key, a second status
     name: Any
     number: Any
     recfm: Any
@@ -139,6 +140,7 @@ class Program:
         self.other: list[str]
         self.options, self.uses, self.verbs, self.other, self.n_data, self.n_proc = [], [], [], [], 0, 0
         self.still: dict[int, tuple[int, int]] = {}  # without RENT: from where to where an area can stand in the module
+        self.begin: list[int] = []  # and where each of them begins
         self.fault: Any = None  # why the program could not be opened
         self.limit = Limit()
 
@@ -148,6 +150,13 @@ class Program:
 
     def word(self, o: int) -> int:
         return u32(self.t, o)
+
+    def lead(self, w: int) -> tuple[Any, int]:
+        """(area, offset) of a place in the module: without RENT the TGT and the areas behind it stand there and change; 'M' is all that stays as it is"""
+        if not self.begin or not self.init <= w < self.still[1][1]:
+            return "M", w
+        i = bisect.bisect_right(self.begin, w)
+        return i, w - (self.begin[i - 1] if i else self.init)
 
     def halfword(self, o: int) -> int:
         return u16(self.t, o)
@@ -268,6 +277,7 @@ def file(p: Program, o: int) -> File:
     if o + 0x3C in p.m.relocs:
         c, off, _kind = locator(p, p.word(o + 0x3C))
         f.status = (c, off)
+    f.more = any(o + d in p.m.relocs for d in range(0x40, 0xA0, 4) if d != 0x50)
     return f
 
 
@@ -282,18 +292,13 @@ def still(p: Program) -> None:
             last = min(last, w)
             if words.get(o - 4, 0) + 4096 != w:  # else the next 4 K of the same area
                 starts.add(w)
-    begin = sorted(starts)
-
-    def place(w: int) -> tuple[Any, int]:
-        i = bisect.bisect_right(begin, w)
-        return (i, w - begin[i - 1]) if i else (0, w - tgt) if w >= tgt else ("M", w)
-
-    p.words = {i: {} for i in range(len(begin) + 1)}
+    p.begin = sorted(starts)
+    p.still = {i + 1: (o, end) for i, o in enumerate(p.begin)}
+    p.words = {i: {} for i in range(len(p.begin) + 1)}
     for o, w in words.items():
-        area, off = place(o)
-        p.words[area][off] = place(w)
+        area, off = p.lead(o)
+        p.words[area][off] = p.lead(w)
     p.cells, p.word_of_length = p.words[0], last - tgt
-    p.still = {i + 1: (o, end) for i, o in enumerate(begin)}
 
 
 def storage(p: Program) -> None:
