@@ -84,7 +84,7 @@ comment: {"*": 7, "/": 7, "*>": any}
 # What is certainly wrong with a program, found before a job: the last column that is read (`beyond`), or a form of text that must not stand
 # in a statement (`has`), at the beginning of a line (`begins`) or in that of the first (`first_line`). `tell` is for the model. In a form, ? is one
 # character, * any text, [ESU] or [0-8] one of these, {A,B} one of these texts, without a *.
-# `form: rexx`, `hlasm` or `c` adds what Rosetta finds itself in such a text.
+# `form: rexx`, `hlasm` or `c` adds what Rosetta finds itself in such a text, or puts right.
 wrong:
   - first_line: "//"
     tell: this is JCL. Give the source alone.

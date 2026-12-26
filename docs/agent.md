@@ -672,6 +672,12 @@ run, and no model is called.
   `script_review_required` do not change. When the check itself fails, the answer has no section and the log has
   `script check failed (<type>)`.
 
+**The repair of the form** (`agent/script_repair.py`) puts HLASM, REXX and JCL right without a model: lines in; lines out, in words
+what was changed, and what the check still finds. It starts only at a finding of the check or at a line of more than 80 characters,
+so every other text stays as it is, and it changes only what can be read in one way. It moves an operand, a remark, a mark in
+column 72 or a comment, divides a line, and adds an `EQU` for a register name. What the text says stays the same. Everything else
+stays a finding. The [coding loop](adr/0028-coding-loop.md) uses it. In an answer of the chat no script is changed.
+
 ## 6. Lifespan, pools, timeouts
 
 This section says who owns the agent's connections, and what ends a model call that takes too long.

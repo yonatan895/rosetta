@@ -14,6 +14,7 @@ from textwrap import indent
 from typing import Any
 
 from rosetta.agent.script_check import check_script
+from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.language import IN_OUT, ONCE, PATH, TIME, Language, Left
 from rosetta.mcp.backend import UpstreamError
 from rosetta.zos_jobs import language_form as form
@@ -50,7 +51,8 @@ def described(name: str, held: Held) -> Language:
         refused=functools.partial(_refused, held), refused_part=functools.partial(_refused_part, held), ended=functools.partial(_ended, held),
         how=re.sub("^@([A-Z]+)@$", lambda found: ours[found[1]], "\n".join(form.lines(held["tell"])), flags=re.MULTILINE),
         wrote=f"What is known of its end, and what it wrote with {word}" if "run_time" in held else f"It wrote with {word}, or the system wrote for it",
-        copies=copies, errs=form.lines(held["faulty"]) if "faulty" in held else ())
+        copies=copies, errs=form.lines(held["faulty"]) if "faulty" in held else (),
+        repair=lambda program: repaired(held.get("form", ""), program).lines)
 
 
 def _start(held: Held, program: Sequence[str]) -> str:

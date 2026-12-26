@@ -172,14 +172,15 @@ class Loop:
         except Exception as exc:  # noqa: BLE001 - whatever the function fails with, no answer came
             log(f"coding task={task.id} call={call} error={what_failed(exc)}")
             return self._work.call_failed(task.id, call, NO_ANSWER)
+        spoken = language(task.agreement.language)
         try:
-            program = records(block_of(answer))
+            program = records("\n".join(spoken.repair(block_of(answer).split("\n"))))
         except NoProgram as fault:
             return self._work.call_failed(task.id, call, str(fault))
         text = "\n".join(program)
         if any(version.program == text for version in task.versions):
             return self._work.end(task.id, End.STOPPED, Why.SAME_PROGRAM)
-        return self._work.add_version(task.id, call, text, language(task.agreement.language).start(program))
+        return self._work.add_version(task.id, call, text, spoken.start(program))
 
     # A run
 
