@@ -1609,6 +1609,7 @@ def test_openwebui_allow_list_proxy_image_is_rendered_with_its_verified_digest(m
     ({"OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,*"},
      "OPENWEBUI_OIDC_ADMIN_ROLES must not contain * or signed-in"),
     ({"OPENWEBUI_OIDC_GROUP_CLAIM": "group claim"}, "OPENWEBUI_OIDC_GROUP_CLAIM must be"),
+    ({"OPENWEBUI_OIDC_ROLES_CLAIM": "role claim"}, "OPENWEBUI_OIDC_ROLES_CLAIM must be"),
     ({"OPENWEBUI_OIDC_EMAIL_CLAIM": "e mail"}, "OPENWEBUI_OIDC_EMAIL_CLAIM must be"),
     ({"OPENWEBUI_OIDC_USERNAME_CLAIM": "a,b"}, "OPENWEBUI_OIDC_USERNAME_CLAIM must be"),
     ({"OPENWEBUI_OIDC_SCOPES": "email profile"}, "OPENWEBUI_OIDC_SCOPES must be"),
