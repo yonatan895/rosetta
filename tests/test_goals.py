@@ -389,7 +389,7 @@ def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_agai
     def passes(hour: float) -> float:
         rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if hears == "nothing" and rig.stand.started() and hour < 3 else None
         rig.stand.word = "cancelled" if hears.startswith("a word") and hour < 3 else ""
-        if hour > 1.5 and silent:
+        if silent and hour > (3 if hears == "nothing" else 1.5):
             (tmp_path / "go-on").touch()
         return 0.25 if rig.stand.started() else 0.0
     with_time(rig, passes)
@@ -745,6 +745,10 @@ def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_o
         name: value for name, value in json.loads(row.body["text"]).items() if name != "assumed"} | {"goal": "Else"})}) for row in rig.rows()]
     assert state_of(older) == "passed", "a yes is to what its user saw, also after a release that writes a proposal otherwise"
     assert plain("a second member that is in neither library") == "a second member that is in neither"
+    proposal = proposal_of(rig.rows())
+    assert proposal and len({proposal.without(names).code for names in ((), (both,), ("ריק",))}) == 3, "nor does a check under one yes count for another"
+    two = "```\ntests:\ntest Empty\ninput: none\noutput:\n|A\n\ntest empty\ninput:\n|1\noutput:\n|A\n```"
+    assert "two tests have the same name" in said(rig.order("new", text=f"{GOAL}\n{two}", system="SYSA"))
 
 
 def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:
@@ -777,7 +781,7 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
     rig = proposes("C 2")
     assert tool_texts(rig)[-1] == taken, "the model is not told that the user holds the same case back"
     page = rig.order("result")
-    assert "the same case - again - by a name that i and mine get the same" in said(page) and not any("agree" in one for one in page["orders"])
+    assert "the same case - again - by a name that and mine get the same" in said(page) and not any("agree" in one for one in page["orders"])
     assert "Nothing was agreed" in said(agree(rig)) and state_of(rig.rows()) == "proposes"
     assert "Nothing was agreed" not in said(rig.order("agree", rig.proposed(), text="mine")) and state_of(rig.rows()) == "works"
 

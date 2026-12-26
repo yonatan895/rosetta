@@ -24,6 +24,7 @@ from rosetta.goals.goal import (
     passed,
     proposal_of,
     runs_of,
+    some,
     tests_text,
     tree,
     users_words,
@@ -143,7 +144,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         out.say(texts.USED.format(calls=f"{used['calls']:,} of {limits.calls:,}", jobs=f"{used['jobs']:,} of {limits.jobs:,}"))
     refused, names = no_access(of(rows, "ran"))
     if refused:
-        out.say(texts.NO_ACCESS.format(system=system, n=refused, names=f": {', '.join(names)}" if names else ""))
+        out.say(texts.NO_ACCESS.format(system=system, n=refused, names=f": {some(names)}" if names else ""))
     if state in ENDED:
         out.say(texts.KEPT_UNTIL.format(at=when(max(row.at for row in rows if row.kind in LAST) + limits.keep_days * DAY_S)))
     _ways(out, code, state, rows, owns, used_up)

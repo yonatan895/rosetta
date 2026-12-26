@@ -47,6 +47,7 @@ from rosetta.goals.refused import Statement, refused
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
+NAMES_SHOWN = 10
 NO_ACCESS_RUNS = 3  # from this one on the model is told to ask its user, because refusals that add up can suspend the user of the jobs
 _NO_ACCESS_RE = re.compile(r"\bIEC150I 913-|\bICH408I\b|\bTSS7\d{3}E\b")  # of an open, and of two security products
 _DATA_SET_RE = re.compile(r"\b[A-Z][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7})+")
@@ -176,6 +177,11 @@ def no_access(runs: Iterable[Mapping[str, Any]]) -> tuple[int, list[str]]:
     found = [(one.get("code"), [line for line in one.get("said") or () if _NO_ACCESS_RE.search(line)]) for one in (body["evidence"] for body in runs)]
     return (sum(code == "S913" or bool(lines) for code, lines in found),
             list(dict.fromkeys(name for _, lines in found for line in lines for name in _DATA_SET_RE.findall(line))))
+
+
+def some(names: Sequence[str]) -> str:
+    """The newest of many names, and how many others there are."""
+    return ", ".join(names[-NAMES_SHOWN:]) + (f" and {len(names) - NAMES_SHOWN} others" if len(names) > NAMES_SHOWN else "")
 
 
 def never_ran(evidence: Evidence) -> bool:
@@ -375,7 +381,7 @@ class Goal:
         shown = {body["id"] for body in of(rows, "job") if body["shown"]}
         n, names = no_access(body for body in of(rows, "ran") if body["id"] in shown)
         ask = n >= NO_ACCESS_RUNS and no_access([{"evidence": {"said": found.said, "code": found.code}}])[0]
-        more = texts.ASK_FOR_ACCESS.format(system=self.place.system, n=n, names=", ".join(names) or "it names no data set") if ask else ""
+        more = texts.ASK_FOR_ACCESS.format(system=self.place.system, n=n, names=some(names) or "it names no data set") if ask else ""
         return "".join(f"\n{one}" for one in (told, more) if one)
 
     def _wrote(self, proposal: Proposal, case: Case) -> str:
