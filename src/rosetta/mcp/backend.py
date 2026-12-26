@@ -291,6 +291,19 @@ class ZosBackend(Protocol):
         are, for the program reader alone (ADR-0030)."""
         ...
 
+    def stream_file(
+        self,
+        path: str,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        """The bytes of one z/OS UNIX file as they are, sent as ``stream_dataset`` sends them, for the reader
+        of Java classes alone (ADR-0031)."""
+        ...
+
     def close(self) -> None:
         """End the session. When it returns, the transport's connection is closed, whatever the
         server answered (or did not); a second call does nothing. Never raises."""

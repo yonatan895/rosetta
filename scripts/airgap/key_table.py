@@ -1198,6 +1198,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         acts_with="ZOS_READ_ENABLED TOOL_RESEARCH_ENABLED", lifecycle="interlock",
     ),
     OperatorKey(
+        "ZOS_READ_JAVA_READER", _SEC_ZOS, "bool", False,
+        "The model may read one Java class of a z/OS UNIX file as text: its fields and methods, what it calls, its instructions and the line of a stack trace. The z/OS security product decides which; constants in a class are shown.",
+        _EX_MAP - {"task_bridge"}, helm_path="zosRead.javaReader",
+        acts_with="ZOS_READ_ENABLED TOOL_RESEARCH_ENABLED", lifecycle="interlock",
+    ),
+    OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
         "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.host",

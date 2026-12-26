@@ -18,6 +18,7 @@ from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows, gitlab_requ
 from rosetta.agent.live_state import (
     JOB_LOG_DDS,
     ZosDatasetList,
+    ZosJava,
     ZosJobLog,
     ZosJobStatus,
     ZosLines,
@@ -25,6 +26,7 @@ from rosetta.agent.live_state import (
     ZosObservation,
     ZosProgram,
     dataset_request,
+    java_request,
     job_request,
     library_request,
     lines_request,
@@ -37,7 +39,7 @@ from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreObservation, explore_request
 from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_request
 from rosetta.config import Settings
-from rosetta.tool_names import PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import spool_dds
 from rosetta.zos_systems import TurnSystems
@@ -164,6 +166,20 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
         'hexadecimal digits, for place. place needs an offset.'
     )),
+    # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's key for Java classes is on (ADR-0031).
+    JAVA_TOOL: ToolRecord(java_request, ZosJava, unsent=_BEFORE_LOGON | {"java_not_read"}, line=(
+        "- zos_java_text: reads one compiled Java class from a z/OS UNIX file, a .class file or one class of a .jar, and says in "
+        "text what it holds. Nothing of it runs, and the text is not its source. Arguments: "
+        '{"path": "<exact absolute path, upper and lower case as on the system>"}, optionally "class": "<full class name, for example '
+        'com.example.pay.PayRun>", which a jar needs, "method": "<method name>", "line": <line number> and "offset": <number>. '
+        "path alone: what the class holds, or which classes are in the jar. line: the instructions of that source line and what "
+        "they call; for a line of a stack trace such as at com.example.pay.PayRun.post(PayRun.java:212) give class, method and line. "
+        "method without line: its instructions. offset: where a long text goes on. Use it for a Java program that failed or whose "
+        "source is not at hand; its path stands in the job's CLASSPATH or in the script that starts it."
+    ), usage=(
+        'zos_java_text takes "path", one absolute path of a .class or .jar file without a wildcard; optionally "class", its full '
+        'name, "method", and either "line" or "offset", a whole number.'
+    )),
     "splunk_search": ToolRecord(template_request, SplunkObservation, unsent=_UNCHECKED, usage=(
         'splunk_search takes "template" and "parameters". Give exactly the parameters the '
         "template lists above, each inside what the template accepts: names exact and in upper "
@@ -253,15 +269,15 @@ DATASET_TOOLS: Final = tuple(name for name, tool in TOOLS.items() if tool.names)
 
 def tools_for(settings: Settings, systems: TurnSystems | None) -> Mapping[str, ToolRecord]:
     """The tools of one turn: `TOOLS`, and where the site lists DD names of job output, of any of the turn's
-    systems at a site with several, a jes_spool_read that takes and names them. Where programs may be read on some of
-    these systems only, zos_program_text names those (both PROPOSED BYTES, PENDING THE MAINTAINER)."""
+    systems at a site with several, a jes_spool_read that takes and names them. Where programs or Java classes
+    may be read on some of these systems only, their tool names those (all PROPOSED BYTES, PENDING THE MAINTAINER)."""
     tools = TOOLS
     if systems is not None:
         dds = systems.spool_dds
-        if systems.programs and set(systems.programs) != set(systems.systems):
-            reader = TOOLS[PROGRAM_TOOL]
-            tools = MappingProxyType({**TOOLS, PROGRAM_TOOL: replace(
-                reader, line=f"{reader.line} Programs can be read on {' and '.join(systems.programs)} only.")})
+        for name, what, there in ((PROGRAM_TOOL, "Programs", systems.programs), (JAVA_TOOL, "Java classes", systems.java)):
+            if there and set(there) != set(systems.systems):
+                tools = MappingProxyType({**tools, name: replace(
+                    TOOLS[name], line=f"{TOOLS[name].line} {what} can be read on {' and '.join(there)} only.")})
     else:
         dds = spool_dds(settings.zowe_mcp_spool_dds) if settings.zowe_mcp_enabled else ()
     if not dds:

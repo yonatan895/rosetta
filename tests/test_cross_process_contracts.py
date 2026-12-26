@@ -224,7 +224,8 @@ _ZOS_READS = {tool: TOOLS[tool].check(args, (), {}) for tool, args in {
     "dataset_list": {"pattern": "QQ1.*.PARM*"}, "job_status": {"job_id": "JOB00123"},
     "jes_spool_read": {"job_id": "JOB00123", "ddname": "JESMSGLG"},
     "dataset_lines": {"dataset": "QQ1.A.PARMLIB(PROG00)", "find": ["AB"]},
-    "zos_program_text": {"library": "QQ1.A.LOAD", "member": "PROG00"}}.items()}
+    "zos_program_text": {"library": "QQ1.A.LOAD", "member": "PROG00"},
+    "zos_java_text": {"path": "/u/qq1/a.jar"}}.items()}
 
 
 def _held_of(tool: str, result: dict[str, Any]) -> live_state.ZosObservation:
@@ -256,7 +257,7 @@ def _not_whole_everywhere(seen: live_state.ZosObservation) -> None:
 def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_zos_result() -> None:
     """A word that the bridge sends and one reader does not know ends the user's turn or passes a part
     for the whole. The words are the bridge's own types, outside which mypy lets it send none."""
-    assert set(_ZOS_READS) == {*tool_names.ZOS_TOOLS, tool_names.PROGRAM_TOOL}
+    assert set(_ZOS_READS) == {*tool_names.ZOS_TOOLS, tool_names.PROGRAM_TOOL, tool_names.JAVA_TOOL}
     rows = (backend.DatasetRow("QQ1.A.PARMLIB", backend.UNKNOWN_ENTRY),)
     config = bridge.FTPConfig(host="mf.example.com", user="READER", password="s", library_allowlist=("QQ1.A.PARMLIB",))
     for shown in (0, 1):

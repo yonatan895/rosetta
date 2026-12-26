@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any, Final, get_args
 
@@ -40,25 +40,26 @@ def refused(code: bridge.ProgramErrorCode) -> dict[str, Any]:
     return bridge._tool_error(code, MESSAGES[code])
 
 
-def read_apart(data: bytes, order: Mapping[str, Any], within_s: float) -> dict[str, Any]:
+def read_apart(data: bytes, order: Mapping[str, Any], within_s: float, *, child: Path | None = None,
+               codes: Collection[str] = get_args(bridge.ProgramErrorCode), too_large: str = "program_too_large") -> dict[str, Any]:
     """What the reading process says of these bytes: {"text", "whole"}, or {"code"}. It has no environment, and it is
     ended when its time is over."""
     line = json.dumps({**order, "seconds": within_s * BEGIN_SHARE}).encode() + b"\n"
     try:
-        done = subprocess.run([sys.executable, "-I", str(_CHILD)], input=line + data, capture_output=True, env={},
+        done = subprocess.run([sys.executable, "-I", str(child or _CHILD)], input=line + data, capture_output=True, env={},
                               timeout=within_s, check=False)
     except subprocess.TimeoutExpired:
-        return {"code": "program_too_large"}
+        return {"code": too_large}
     try:
         answer = json.loads(done.stdout)
     except ValueError:
         answer = None
     if done.returncode == 0 and isinstance(answer, dict) and (
-            isinstance(answer.get("text"), str) or answer.get("code") in get_args(bridge.ProgramErrorCode)):
+            isinstance(answer.get("text"), str) or answer.get("code") in codes):
         return answer
     # Its limits ended it, or a fault of its own: only the number, since what it wrote can hold text of the program.
     print(f"mcp bridge: the program reader ended with code {done.returncode} and no answer", file=sys.stderr, flush=True)
-    return {"code": "program_too_large"}
+    return {"code": too_large}
 
 
 def program_text(

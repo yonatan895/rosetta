@@ -20,7 +20,7 @@ from opentelemetry import propagate
 from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type, json_log
-from rosetta.tool_names import PROGRAM_TOOL, ZOS_TOOLS
+from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL, ZOS_TOOLS
 from rosetta.zos_names import bare
 from rosetta.zos_systems import ZosSystems
 
@@ -30,12 +30,12 @@ if TYPE_CHECKING:
 log = logging.getLogger("agent")
 
 # Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the z/OS tools of tool
-# research, the program reader (ADR-0030) and the read of a USS file. A bridge that registers any subset of it starts the agent
+# research, the readers of programs (ADR-0030) and Java classes (ADR-0031) and the read of a USS file. A bridge that registers any subset of it starts the agent
 # cleanly; a tool outside it is reported at start-up and never called. Which tool is called is the
 # caller's rule: the ordinary read plans the reads only, and the two lists and the search inside a data
 # set are called only by tool research when the operator lists them. Adding a tool needs a new decision
 # record (ADR-0003).
-ALLOWLIST = (*ZOS_TOOLS, PROGRAM_TOOL, "uss_read")
+ALLOWLIST = (*ZOS_TOOLS, PROGRAM_TOOL, JAVA_TOOL, "uss_read")
 
 _MCP_PATH = "/mcp"
 # The job orders of a user (ADR-0027): a path of its own and no tool, so no planner and no catalogue ever names it.
@@ -64,6 +64,9 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_a_program": ("not_a_program", "z/OS member is not a load module"),
     "program_not_whole": ("program_not_whole", "z/OS program did not arrive whole"),
     "program_too_large": ("program_too_large", "z/OS program is too large to be read"),
+    "not_java": ("not_java", "z/OS UNIX file is no Java class"),
+    "java_damaged": ("java_damaged", "z/OS UNIX file did not arrive whole"),
+    "java_too_large": ("java_too_large", "z/OS UNIX file is too large to be read"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),
@@ -233,8 +236,8 @@ class SystemsZoweMCP:
     def list_tools(self) -> list[str]:
         """The tools that every connector which answers registers, asked once for the life of the
         process and of all at the same time. One that gives no answer is logged by its id and left out:
-        it is read again as soon as it answers a call. None that answers raises the last fault. The program
-        reader is a connector's own: it is listed when the site switched it on for any of them."""
+        it is read again as soon as it answers a call. None that answers raises the last fault. The readers of
+        programs and Java classes are a connector's own: listed when the site switched them on for any of them."""
         if self._listed is not None:
             return self._listed
         fault: ZoweMCPError | None = None
@@ -249,9 +252,8 @@ class SystemsZoweMCP:
                 log.warning(json_log("lifespan", "zos_connector_unreachable", connector=name, error=exc.code))
         if not found:
             raise fault or ZoweMCPError("upstream_error", "live state request failed")
-        self._listed = [tool for tool in found[0] if tool != PROGRAM_TOOL and all(tool in tools for tools in found)]
-        if self._systems.programs_read:
-            self._listed.append(PROGRAM_TOOL)
+        self._listed = [tool for tool in found[0] if tool not in (PROGRAM_TOOL, JAVA_TOOL) and all(tool in tools for tools in found)]
+        self._listed += [tool for tool, there in ((PROGRAM_TOOL, self._systems.programs_read), (JAVA_TOOL, self._systems.java_read)) if there]
         return self._listed
 
     def call_tool(
@@ -263,6 +265,8 @@ class SystemsZoweMCP:
             raise ZoweMCPError("invalid_request", "no z/OS connector speaks for this system")
         if name == PROGRAM_TOOL and not connector.program_reader:
             raise ZoweMCPError("programs_not_read", "z/OS connector reads no programs")
+        if name == JAVA_TOOL and not connector.java_reader:
+            raise ZoweMCPError("java_not_read", "z/OS connector reads no Java classes")
         outcome = "upstream_error"
         try:
             result = self._clients[connector.id].call_tool(name, arguments, timeout_s, caller=caller, system=bare(system or ""))

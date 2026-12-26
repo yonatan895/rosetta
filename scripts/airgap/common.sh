@@ -374,6 +374,7 @@ ZOS_READ_DATASET_ATTRIBUTES
 ZOS_READ_DRY_RUN
 ZOS_READ_ENABLED
 ZOS_READ_ENABLED_TOOLS
+ZOS_READ_JAVA_READER
 ZOS_READ_JES_JOBNAME_PREFIXES
 ZOS_READ_JES_OWNER_PREFIXES
 ZOS_READ_LIBRARY_ALLOWLIST
@@ -1837,6 +1838,8 @@ describe_zos_read() {
         esac
         [ "$(bool_flag ZOS_READ_PROGRAM_READER false)" != "true" ] ||
             printf '%s' ". PROGRAMS: everybody in the groups ${ZOS_TOOL_GROUPS:-?} can read as text, with the constants in them, the load modules that this connection may read"
+        [ "$(bool_flag ZOS_READ_JAVA_READER false)" != "true" ] ||
+            printf '%s' ". JAVA CLASSES: everybody in the groups ${ZOS_TOOL_GROUPS:-?} can read as text, with the constants in them, the Java classes and jars in z/OS UNIX that the z/OS user may read"
         # While z/OS reads are on, the platform scrape of the agent is off (ADR-0012 D3(c)).
         [ "${METRICS_ENABLED:-false}" != "true" ] ||
             printf '%s' ". Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port; /metrics stays on for in-namespace scrapes (the bundled collector)"

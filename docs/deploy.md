@@ -1904,6 +1904,12 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research).
 Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. Program objects (PDSE) cannot be read.
 
+<a id="java-reader"></a>
+**Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
+[systems file](#systems-file), lets the model read a `.class` file, or a class in a `.jar`, in z/OS UNIX. **Everybody in the groups can then read
+the classes that the z/OS user may read, with their constants;** a password that nothing marks as one is shown. No list limits the paths, also where data
+sets have lists. Needs [tool research](#owui-tool-research). Files over 16 MiB are refused. Try one class first.
+
 <a id="dataset-list"></a>
 **Finding a library by a pattern** (`dataset_list`). The model may ask for the names that fit a pattern such as
 `PAY1.**.PARMLIB`, whose first qualifier is written out.
@@ -2516,6 +2522,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` | empty: nothing | [Which names may be read](#zos-no-lists) |
 | `ZOS_READ_SPOOL_DDS` | empty: nothing | [Dumps and output of programs](#job-output) to read |
 | `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
+| `ZOS_READ_JAVA_READER` | `false` | `true`: [Java classes as text](#java-reader) |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
@@ -2706,6 +2713,7 @@ or stopped stops no other.
 | `hints` | Up to 12 names (44 characters) with what the site says of them (160 characters). The model prefers them, and everybody in the groups can read them. They refuse nothing |
 | `spool_dds` | [Dumps and output of programs](#job-output) to read |
 | `program_reader` | `true`: [load modules as text](#program-reader) |
+| `java_reader` | `true`: [Java classes as text](#java-reader) |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
 | `jobs` | [Jobs on a test system](#zos-jobs), with `programs` in it [programs written](#zos-programs) and with `dumps` [dumps read](#zos-dumps) there |
 

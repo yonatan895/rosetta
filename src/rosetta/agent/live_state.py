@@ -41,8 +41,9 @@ from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.program_reader.asked import asked
+from rosetta.program_reader.java.asked import asked as java_asked
 from rosetta.retrieve.screen import screen_query
-from rosetta.tool_names import PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
 from rosetta.tracing import bind_module_tracer
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import lines_wanted
@@ -186,6 +187,11 @@ _OUTCOMES: dict[str, OutcomeText] = {
     "program_not_whole": ("unavailable", "the program did not arrive whole, so nothing of it is shown"),
     "program_too_large": ("unavailable", "the program is too large or takes too long to be read"),
     "programs_not_read": ("denied", "programs of this system are not read"),
+    # Only of the reader of Java classes (ADR-0031; proposed 2026-12-26).
+    "not_java": ("denied", "the file is neither a Java class nor a jar, so it was not read"),
+    "java_damaged": ("unavailable", "the file is damaged or did not arrive whole, so nothing of it is shown"),
+    "java_too_large": ("unavailable", "the file is too large or takes too long to be read"),
+    "java_not_read": ("denied", "Java classes of this system are not read"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),
     "no_target": ("no_target", "no exact target was named"),
@@ -369,10 +375,11 @@ def _call_bridge(
     settings: Settings, zowe_mcp: ZoweMCP, read: SourceRead, audit_tag: str | None, timeout_s: float | None,
 ) -> dict[str, Any]:
     """The one place that calls the bridge. While the bridge has no list of names of its own it is
-    told who asks, for every tool, and refuses a call that does not say so. The read's system says which
+    told who asks, for every tool, and refuses a call that does not say so; of a z/OS UNIX file no bridge has
+    a list. The read's system says which
     connector gets the call at a site with several, and that connector checks it again."""
     options: dict[str, Any] = {} if timeout_s is None else {"timeout_s": timeout_s}
-    if settings.zos_names_unlisted():
+    if settings.zos_names_unlisted() or read.tool == JAVA_TOOL:
         options["caller"] = audit_tag
     if read.system:
         options["system"] = read.system
@@ -939,6 +946,16 @@ def program_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     return SourceRead(PROGRAM_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"library": library, "member": member, **given}, name)
 
 
+def java_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
+    """The text of one Java class, named by the z/OS UNIX path of its file and, of a jar, by its own name
+    (`program_reader.java.asked`)."""
+    wanted = java_asked(args)
+    if wanted is None:
+        return None
+    given = wanted.arguments()
+    return SourceRead(JAVA_TOOL, f"{wanted.path} {json.dumps(given, separators=(',', ':'))}", {"path": wanted.path, **given}, wanted.path)
+
+
 def read_named[Z: ZosObservation](
     settings: Settings, zowe_mcp: ZoweMCP | None, request_id: str, kind: type[Z], read: SourceRead, audit_tag: str | None, *,
     step: int | None, route: str = "live", timeout_s: float | None = None, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND,
@@ -1197,6 +1214,29 @@ class ZosProgram(ZosObservation):
         wanted = asked({key: value for key, value in read.sent.items() if isinstance(value, str)})
         assert wanted is not None
         return replace(super(ZosProgram, cls).of(read, result), words=wanted.words)
+
+    @property
+    def _read_words(self) -> str:
+        return f"{self.words} read from z/OS"
+
+
+@dataclass(frozen=True, slots=True)
+class ZosJava(ZosObservation):
+    """One zos_java_text call of tool research (ADR-0031): what the reader says of one Java class or jar.
+    `target` is the path of the file alone; which text of it was asked for stands in `words`."""
+
+    tool: ClassVar[str] = JAVA_TOOL
+    _ASKED_WORDS: ClassVar[str] = "Java file "
+
+    words: str = ""
+
+    @classmethod
+    def of(
+        cls, read: SourceRead, result: LiveResult, *, max_bytes: int = NO_BOUND, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND
+    ) -> Self:
+        wanted = java_asked(read.sent)
+        assert wanted is not None
+        return replace(super(ZosJava, cls).of(read, result), words=wanted.words)
 
     @property
     def _read_words(self) -> str:

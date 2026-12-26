@@ -29,6 +29,7 @@ from rosetta.agent.source_result import SourceRead, age_text
 from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation, ToolRecord, tools_for
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
+from rosetta.tool_names import JAVA_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, names_apart, on_system, split_system
@@ -130,6 +131,17 @@ PROGRAM_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "read here."
     ),
     "programs_not_read": "programs of this system are not read; asking again does not change that.",
+})
+# Of the reader of Java classes (ADR-0031), PROPOSED 2026-12-26, PENDING THE MAINTAINER. Its other codes have the texts of READ_TEXTS.
+JAVA_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
+    "not_java": (
+        "it is neither a Java class nor a jar. The jars and directories of a Java program stand in the job's CLASSPATH or in the "
+        "script that starts it."
+    ),
+    "java_damaged": "it is damaged or did not arrive whole, so nothing of it is shown. The answer can say so.",
+    "java_too_large": "it is too large, or it takes too long to be read, so it cannot be read here. The answer can say so.",
+    "java_not_read": "Java classes of this system are not read; asking again does not change that.",
+    "names_held": "not tried: too many names were refused a short time ago. Ask for no other new path in this turn.",
 })
 READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "denied": "not on the site's list of readable names; asking again does not change that.",
@@ -846,7 +858,7 @@ class Guidance:
 
     def corrections_section(self, observations: Sequence[Observation], offered: Collection[str] = ()) -> str:
         """The planning prompt's section of what brought nothing and what to do next: the refused
-        requests, then each z/OS data set read that failed, the latest last. No close name is given
+        requests, then each read of a z/OS data set or Java class that failed, the latest last. No close name is given
         while the bridge holds new names. `offered` are the tools this prompt offers: a read refused
         at its ceiling is possible again when the reads beside it turned out to cost none."""
         tried = {obs.target for obs in observations}
@@ -859,7 +871,7 @@ class Guidance:
             text = self._read_text(obs)
             if not text:
                 continue
-            if obs.code in (NOT_IN_CODE_PAGE, IS_LIBRARY, *PROGRAM_TEXTS):  # the name was not at fault
+            if obs.tool == JAVA_TOOL or obs.code in (NOT_IN_CODE_PAGE, IS_LIBRARY, *PROGRAM_TEXTS):  # no other name helps
                 if obs.code == IS_LIBRARY and self._listing:
                     text += REFUSAL_TEXTS["wildcard_list"]
                 lines.append(f"- {obs.target}: {text}")
@@ -877,6 +889,8 @@ class Guidance:
         return "\n".join([CORRECTIONS_HEADING, *lines[-CORRECTION_LINES_MAX:]]) if lines else ""
 
     def _read_text(self, obs: Observation) -> str:
+        if obs.tool == JAVA_TOOL and not obs.has_content:
+            return JAVA_TEXTS.get(obs.code or "", READ_TEXTS.get(obs.code or "", ""))
         if obs.tool not in DATASET_TOOLS or obs.has_content or obs.code is None:
             return ""
         library = any(entry.library and entry.name == obs.target for entry in self.names)

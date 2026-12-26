@@ -62,6 +62,8 @@ JOBS_MAX: Final = 1000  # the most a job list can hold; nothing in it says that 
 REPORT_MAX_BYTES: Final = 64 * 1024
 ROW_MAX_BYTES: Final = 2 * 1024
 _CHUNK: Final = 8192
+# What z/OS UNIX answers for a file that is not there and for one that the user may not open: EACCES, ENOENT.
+_NO_FILE: Final = (111, 129)
 _SAID_MAX: Final = 5  # lines of one call about answers that were not understood
 _LOGON_PATH: Final = "/zosmf/services/authenticate"
 _CSRF: Final = {"X-CSRF-ZOSMF-HEADER": "1"}  # without this header z/OSMF refuses every request
@@ -104,6 +106,8 @@ _EXPECTED: Final = {
     "info": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "zosmf_version" in document else None),
     **dict.fromkeys(("data set", "job log"), _Expected(_PLAIN)),
     "program": _Expected(re.compile("application/octet-stream")),
+    # IBM's book does not state the kind of a z/OS UNIX file's bytes. A report and a web page are none; its reader checks the rest.
+    "file": _Expected(re.compile(r"(?!application/json|text/html).*")),
 }
 
 
@@ -350,6 +354,9 @@ class ZosmfSession:
                 return SourceNotFound("no such job or file, or not permitted")
         elif what != "info" and (denied or key == (6, 8, 0x20C) or (reply.status == 404 and category == 6)):
             return SourceNotFound("no such name, or not permitted")
+        if what == "file" and (key == (1, 4, 8) or (key[:2] == (6, 8) and reason is not None and reason >> 16 & 0xFFFF in _NO_FILE)
+                               or any(said in self.refusal.details for said in ("EDC5111I", "EDC5129I"))):
+            return SourceNotFound("no such file, or not permitted")
         fault = self._unusable(what, status=reply.status, category=category, rc=rc, reason=self.fault.get("reason_code"),
                                txid=reply.getheader("X-IBM-Txid"))
         if key == (2, 4, 1):
@@ -462,7 +469,7 @@ class ZosmfSession:
         """Send a text into `accept` as UTF-8, a program as its bytes. "complete" only when the answer itself proves its end, by its
         length or its last chunk; None for one that ended and has neither, or that is only a part.
         `http.client` raises on an answer cut before its end. A character that the code page lacks arrives as SUB: it is marked as unreadable."""
-        received, binary = False, what == "program"
+        received, binary = False, what in ("program", "file")
         kind = {} if binary else {"Content-Type": "text/plain; charset=UTF-8"}
         with self._ask(what, path, limit_s=limit_s, headers={**kind, **headers}) as (reply, conn, part):
             if part:
@@ -517,6 +524,16 @@ class ZosmfSession:
             headers["X-IBM-Data-Type"] = "binary"
         ended = self._text_of("program" if binary else "data set", path, on_chunk, deadline - clock(), headers, part_shown=False)
         if ended is None:  # its reader would take it for the end of the data set
+            raise UpstreamError("the answer does not say where it ends")
+        return ended
+
+    def stream_file(
+        self, path: str, on_chunk: Callable[[bytes], bool], *, deadline: float, timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        ended = self._text_of("file", f"/zosmf/restfiles/fs{urllib.parse.quote(path)}", on_chunk, deadline - clock(),
+                              {"X-IBM-Data-Type": "binary"}, part_shown=False)
+        if ended is None:
             raise UpstreamError("the answer does not say where it ends")
         return ended
 

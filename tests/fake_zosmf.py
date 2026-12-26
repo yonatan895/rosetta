@@ -23,12 +23,14 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from tests.java_classes import failing_class
 from tests.load_modules import failing_program
 
 USER, PASSWORD = "READER", "s3cret-Pw"
 CSRF = "X-CSRF-ZOSMF-HEADER"
 LOGON = "/zosmf/services/authenticate"
 NEVER = 10**9
+CLASS_FILE, SECRET_FILE = "/u/pay/Pay$Run.class", "/u/pay/Secret.class"  # of z/OS UNIX, the second one is not for the reader
 HEBREW = "\N{HEBREW LETTER SHIN}\N{HEBREW LETTER LAMED}\N{HEBREW LETTER VAV}\N{HEBREW LETTER FINAL MEM} 123"
 
 # IBM-1047 from Python's cp037: the six characters that differ, and the two line controls as z/OS UNIX has them.
@@ -366,11 +368,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if "tso_timeout" in z.faults:
                 return self._fault(500, 2, 4, 1, "Timeout")
             return self._datasets(parts[3:], asked)
+        if parts[:3] == ["zosmf", "restfiles", "fs"]:
+            return self._unix_file("/" + "/".join(parts[3:]))
         if parts[:3] == ["zosmf", "restjobs", "jobs"]:
             return self._jobs(parts[3:], asked)
         if parts == ["zosmf", "info"]:
             return self._json(200, {"zos_version": "00.00.00", "zosmf_version": "0", "zosmf_hostname": "localhost", "plugins": []})
         return self._send(404, b"SRVE0190E: File not found", "text/html")
+
+    def _unix_file(self, path: str) -> None:
+        if path == CLASS_FILE and self.headers.get("X-IBM-Data-Type") == "binary":
+            return self._send(200, failing_class(), "application/octet-stream")  # BOOK; the kind of the content is a GUESS
+        if path == SECRET_FILE:
+            return self._fault(500, 6, 8, 111 << 16 | 0x5B4, "fopen() error", "EDC5111I Permission denied.")  # BOOK: errno and errno2; the status is a GUESS
+        if self.z.style == "book":
+            return self._fault(404, 1, 4, 8, "File not found.")
+        return self._fault(500, 6, 8, 129 << 16 | 0x5C, "fopen() error")  # GUESS: the same form as for a refused one
 
     # ---- data sets
     def _attributes(self, ds: DataSet) -> dict[str, object]:

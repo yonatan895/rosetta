@@ -374,6 +374,9 @@ zosRead:
   # true: zos_program_text reads one load module and gives it as text, with the constants in it.
   # Off renders nothing.
   programReader: false
+  # true: zos_java_text reads one Java class of a z/OS UNIX file and gives it as text, with the
+  # constants in it. Off renders nothing.
+  javaReader: false
   ftp:
     # host: name or IPv4 the bridge connects to; hostIp: the one IPv4 behind it, for
     # the egress rule (a policy cannot match a name).
