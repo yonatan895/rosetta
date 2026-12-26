@@ -1065,13 +1065,14 @@ class Settings(BaseSettings):
         return tuple(dict.fromkeys(names))
 
     def tool_research_tool_names(self) -> tuple[str, ...]:
-        """The tools of the mode: the operator's list and, where a key of its own switched it on, the reader of
-        programs (ADR-0030) and that of Java classes (ADR-0031)."""
+        """The tools of the mode: the operator's list and, beside a tool of that list and where a key of its own switched
+        it on, the reader of programs (ADR-0030) and that of Java classes (ADR-0031)."""
         several = self.several_systems()
         reads_programs = self.zowe_mcp_program_reader if several is None else bool(several.programs_read)
         reads_java = self.zowe_mcp_java_reader if several is None else bool(several.java_read)
         added = (*([PROGRAM_TOOL] if reads_programs else []), *([JAVA_TOOL] if reads_java else []))
-        return (*self._listed_tools(), *(added if self.zowe_mcp_enabled and self.tool_research_enabled else ()))
+        listed = self._listed_tools()
+        return (*listed, *(added if listed and self.zowe_mcp_enabled and self.tool_research_enabled else ()))
 
     def tool_groups(self, source: str) -> frozenset[str]:
         """The Open WebUI groups that may use a live source (zos, splunk, gitlab)."""

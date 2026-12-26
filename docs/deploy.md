@@ -1901,14 +1901,14 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 <a id="program-reader"></a>
 **Load modules as text** (proposed, [ADR-0030](adr/0030-program-reader.md)). `ZOS_READ_PROGRAM_READER=true`, or `program_reader: true` in the
 [systems file](#systems-file), lets the model read what a program calls, says and does at an offset. **Everybody in the groups can then read the programs
-that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research).
+that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
 Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. Program objects (PDSE) cannot be read.
 
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
 [systems file](#systems-file), lets the model read a `.class` file, or a class in a `.jar`, in z/OS UNIX. **Everybody in the groups can then read
 the classes that the z/OS user may read, with their constants;** a password that nothing marks as one is shown. No list limits the paths, also where data
-sets have lists. Needs [tool research](#owui-tool-research). Files over 16 MiB are refused. Try one class first.
+sets have lists. Needs [tool research](#owui-tool-research) with at least one tool listed. Files over 16 MiB are refused. Try one class first.
 
 <a id="dataset-list"></a>
 **Finding a library by a pattern** (`dataset_list`). The model may ask for the names that fit a pattern such as

@@ -288,6 +288,11 @@ def test_two_accounts_that_write_under_one_path_of_a_system_are_refused(tmp_path
     _selected(tmp_path, _pay_with(*changes, ("    # enabled: false", "    enabled: false")))
 
 
+def test_the_path_of_a_later_entry_may_not_hold_that_of_an_earlier_one(tmp_path):
+    with pytest.raises(ValueError, match="connectors.pay.jobs.prefix and connectors.test.jobs.prefix are the same path, or one lies inside"):
+        _selected(tmp_path, _pay_with().replace("DEMO.WORK", "PAY.WORK.T"))
+
+
 def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_log(tmp_path):
     text = PROGRAMS.replace("results: data_sets ", "results: spool ")
     _selected(tmp_path, text)

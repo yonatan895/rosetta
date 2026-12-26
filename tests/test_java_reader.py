@@ -301,7 +301,8 @@ async def test_a_planner_goes_from_a_stack_trace_to_the_line_that_failed_and_eac
 
 @pytest.mark.parametrize(("given", "offered"), [
     ({}, False), ({"zowe_mcp_java_reader": True}, True), ({"zowe_mcp_program_reader": True}, False),
-    ({"zowe_mcp_java_reader": True, "tool_research_enabled": False, "tool_research_tools": ""}, False)])
+    ({"zowe_mcp_java_reader": True, "tool_research_enabled": False, "tool_research_tools": ""}, False),
+    ({"zowe_mcp_java_reader": True, "tool_research_tools": ""}, False)])
 def test_the_tool_is_there_only_with_its_own_key_and_only_beside_the_other_tools(given: dict[str, Any], offered: bool) -> None:
     assert (TOOL in _settings(**given).tool_research_tool_names()) is offered
 
