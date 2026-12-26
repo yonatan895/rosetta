@@ -1674,6 +1674,18 @@ def test_spool_read_through_the_receive_never_leaks_a_secret(data: st.DataObject
     assume(props.assert_no_secret_survives(text, _whole_screened(payload, encoding), secret))
 
 
+@pytest.mark.parametrize("ahead", [300, 2], ids=["in the part that is left out", "in the line that the tail cuts"])
+def test_a_key_without_an_end_is_not_shown_where_it_begins_ahead_of_the_tail(ahead: int) -> None:
+    # The property above meets these two places by luck only.
+    cap, total = 18432, 40_000
+    probe = bridge.FTPSession(_chunked(_spool_fake(b"x" * total), 997), _jes_config(max_bytes=cap)).read_spool("RETR JOB00123.2")
+    before = props.filler(total - sum(map(len, probe.tail)) - ahead, eol=b"\r\n")
+    log = before + b"KEY -----BEGIN RSA PRIVATE KEY-----\r\n" + b"QXJZQXJZ\r\n" * 260 + b"r\r\n" * total
+    out = _spool_out(_chunked(_spool_fake(log[:total]), 997), max_bytes=cap, encoding="latin-1")
+    text = _assert_framed_within(out, cap)
+    assert out["structuredContent"]["window"] == "head_tail" and "[REDACTED]" in text and "QXJZ" not in text
+
+
 def test_whole_text_screen_covers_these_secret_shapes() -> None:
     # Pins which families the z/OS screen redacts, so a property cannot go silently vacuous:
     # the spool and dataset properties discard a family not covered here.
