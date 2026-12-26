@@ -189,6 +189,11 @@ def _roles(key: str, raw: str) -> str:
     return raw
 
 
+def items(raw: str) -> list[str]:
+    """The parts between commas or line ends, without the blanks around them."""
+    return [item.strip() for item in re.split(r"[,\n]", raw) if item.strip()]
+
+
 def _lines(_key: str, raw: str) -> list[str]:
     return [item for item in (part.strip(" \t") for part in re.split(r"[,\n]", raw)) if item]
 
@@ -231,6 +236,9 @@ def certificates(key: str, text: str) -> str:
 
 def _certificate_file(key: str, path: str) -> str:
     return certificates(key, _file(key, path)) if path else ""
+
+
+FILES = ("file", "certificates")  # the forms whose value is what the file holds
 
 
 # --- the model's own arguments ---

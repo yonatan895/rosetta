@@ -39,8 +39,6 @@ except ModuleNotFoundError:
     )
 
 DEFAULT_OUT = "dist/rosetta-release-values.yaml"
-# The parts of the chart that write nothing while they are off.
-SWITCHES = {"feedback.": "FEEDBACK_ENABLED", "openwebui.": "OPENWEBUI_ENABLED"}
 
 
 def die(*texts: str) -> typing.NoReturn:
@@ -274,8 +272,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     checks = [
         _release_is_named, *_passed("DENSE_DIM"), *model_config.MODEL_CHECKS, *OBSERVABILITY_CHECKS,
-        *model_config.ACCESS_CHECKS, owner("idpCa", _idp_ca),
-        owner("teamTools", model_config.team_tools_config), owner("zosRead", model_config.zos_read_config),
+        *model_config.ACCESS_CHECKS, owner("idpCa", _idp_ca), *model_config.TEAM_CHECKS,
+        owner("zosRead", model_config.zos_read_config),
         owner("toolResearch", model_config.tool_research_config), owner("groupStatement", model_config.group_statement),
         owner("siteEval", model_config.site_eval_config), owner("tunables", tunables.overrides), _site_map_is_used,
         model_config.require_zos_bridge_agent_bounds, model_config.require_research_mode_starts,
@@ -300,9 +298,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if said:
         die(*said)
 
-    off = tuple(place for place, switch in SWITCHES.items() if not keys[switch])
     values = block(os.environ, "", without=(
-        "gateway.caConfigMapName", "openwebui.oidc.caBundle", "teamTools.", "zosRead.", "toolResearch.", "siteEval.", "ingest.", *off))
+        "gateway.caConfigMapName", "openwebui.oidc.caBundle", "zosRead.", "toolResearch.", "siteEval.", "ingest."))
     tracing, endpoint, monitored = observability()
     policy_enabled, policy_namespaces = keys["AGENT_NETWORK_POLICY"], keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]
 
@@ -366,8 +363,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         ("QDRANT_PEER_URLS", "QDRANT_INGEST_TIMEOUT_S", *names_at("ingest.collectionPolicy.")) if generations_args else ())}
     job = block(os.environ if ingest else {key: value for key, value in os.environ.items() if key in counted}, "ingest.")["ingest"]
     values.update({
-        **{name: held[name] for name in ("teamTools", "zosRead", "toolResearch", "groupStatement", "siteEval", "tunables",
-                                         "limits") if held.get(name)},
+        **{name: held[name] for name in ("zosRead", "toolResearch", "groupStatement", "siteEval", "tunables", "limits")
+           if held.get(name)},
         "networkPolicy": {"enabled": policy_enabled, "allowedNamespaces": policy_namespaces},
         "gateway": {
             **values["gateway"],

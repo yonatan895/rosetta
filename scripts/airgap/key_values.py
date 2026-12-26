@@ -35,6 +35,11 @@ Check = Callable[[Mapping[str, str]], Any]
 ONLY_WHEN_SET = ("models.reasoning.", "models.embedding.maxInputChars", "request", "openobserve.", "siteEval.",
                  "ingest.embed", "ingest.qdrantIngest")
 
+# The parts of the chart with a switch. While all its switches are off, a part writes nothing and its files are not read.
+SWITCHES = {"feedback.": ("FEEDBACK_ENABLED",), "openwebui.": ("OPENWEBUI_ENABLED",),
+            "teamTools.model.": ("SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED"),
+            "teamTools.splunk.": ("SPLUNK_GATEWAY_ENABLED",), "teamTools.gitlab.": ("GITLAB_GATEWAY_ENABLED",)}
+
 
 class Keys:
     """The operator's keys by name; `raw` holds them as they were written."""
@@ -61,6 +66,10 @@ class Keys:
     def missing(self, *names: str) -> list[str]:
         """The keys among `names` that hold nothing. One that is refused itself is not missing."""
         return [name for name in self.readable(*names) if not self[name]]
+
+    def off(self) -> tuple[str, ...]:
+        """The parts of the chart that are switched off; a refused switch is none that is on."""
+        return tuple(place for place, switches in SWITCHES.items() if not any(self[name] for name in self.readable(*switches)))
 
 
 def refusals(values: Mapping[str, str], *checks: Check) -> list[str]:
@@ -120,9 +129,22 @@ def names_at(*places: str) -> tuple[str, ...]:
     return tuple(row.name for row in rows_at(*places))
 
 
+def own_at(*places: str) -> Check:
+    """`own` for the keys at these places. A file is read only while its part of the chart is on."""
+
+    @rule
+    def check(keys: Keys) -> Iterable[str]:
+        off = keys.off()
+        return refusals(keys.raw, own(*(row.name for row in rows_at(*places) if not (
+            row.form in key_forms.FILES and (row.helm_path or "").startswith(off)))))
+
+    return check
+
+
 def block(values: Mapping[str, str], *places: str, without: tuple[str, ...] = ()) -> dict[str, Any]:
-    """The chart's values at these places, as the rows say. A value of None is none."""
+    """The chart's values at these places, as the rows say, but nothing of a part that is off. A value of None is none."""
     keys = Keys(values)
+    without += keys.off()
     result: dict[str, Any] = {}
     for row in rows_at(*places):
         path = row.helm_path or ""

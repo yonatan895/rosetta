@@ -12,14 +12,24 @@ import math
 import os
 import re
 import sys
-from collections.abc import Iterator, Mapping
-from typing import Any
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 try:
     from scripts.airgap import key_forms, key_values, limits_file, presets, systems_file, tunables
     from scripts.airgap.key_table import OPERATOR_KEYS, OPERATOR_KEYS_BY_NAME
-    from scripts.airgap.key_values import Check, Keys, block, names_at, own, refusals, require, rule
+    from scripts.airgap.key_values import (
+        Check,
+        Keys,
+        block,
+        names_at,
+        own,
+        own_at,
+        refusals,
+        require,
+        rule,
+    )
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +46,7 @@ except ModuleNotFoundError:
         block,
         names_at,
         own,
+        own_at,
         refusals,
         require,
         rule,
@@ -233,6 +244,48 @@ def require_no_retired_keys(values: Mapping[str, str]) -> None:
         )
 
 
+# --- sizes: quota-bound sites fit the release with these keys (free-form overlays stay CI-only) ---
+
+# The Qdrant chart's own values, which `--qdrant-sizing` prints in this order.
+QDRANT_PATHS = {
+    "QDRANT_DATA_SIZE": "persistence.size", "QDRANT_SNAPSHOT_SIZE": "snapshotPersistence.size",
+    "QDRANT_CPU_REQUEST": "resources.requests.cpu", "QDRANT_MEMORY_REQUEST": "resources.requests.memory",
+    "QDRANT_CPU_LIMIT": "resources.limits.cpu", "QDRANT_MEMORY_LIMIT": "resources.limits.memory",
+}
+
+
+def sized(prefix: str) -> Check:
+    """The check of one workload's sizes: each is a quantity, and no limit is below its request, given or default."""
+    pairs = [(f"{prefix}_{resource}_LIMIT", f"{prefix}_{resource}_REQUEST") for resource in ("CPU", "MEMORY")]
+
+    @rule
+    def check(keys: Keys) -> Iterator[str]:
+        yield from refusals(keys.raw, own(*(name for pair in pairs for name in pair)))
+        for limit, request in pairs:
+            if len([*keys.readable(limit, request)]) == 2 and (
+                    key_forms.quantity(keys[limit]) < key_forms.quantity(keys[request])):
+                yield f"{limit} must not be below {request}"
+
+    return check
+
+
+def _chart_resources(values: Mapping[str, str], prefix: str) -> dict[str, dict[str, str]]:
+    require(values, sized(prefix))
+    keys = Keys(values)
+    return {section: {field: keys[f"{prefix}_{field.upper()}_{kind}"] for field in ("cpu", "memory")}
+            for section, kind in (("requests", "REQUEST"), ("limits", "LIMIT"))}
+
+
+SIZING_DEFAULTS = {prefix: _chart_resources({}, prefix) for prefix in (
+    "QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY", "GITLAB_GATEWAY", "ZOS_BRIDGE")}
+
+
+def qdrant_sizing(values: Mapping[str, str]) -> list[str]:
+    """`helm key=value` assignments for the Qdrant release, in a fixed order."""
+    require(values, own("QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE"), sized("QDRANT"))
+    return [f"{path}={values[name]}" for name, path in QDRANT_PATHS.items() if values.get(name)]
+
+
 # --- the agent's callers, the feedback store (ADR-0005) and Open WebUI (ADR-0007) ---
 
 
@@ -278,17 +331,15 @@ def _openwebui_is_whole(keys: Keys) -> Iterator[str]:
                "Set them, or opt out with OPENWEBUI_ENABLED=false")
 
 
-# The IdP's certificates are a file that only a render reads (map_values.py).
-OPENWEBUI_CHECKS = (own(*(name for name in names_at("openwebui.") if name != "OPENWEBUI_IDP_CA_FILE")), _openwebui_is_whole)
-ACCESS_CHECKS = (own(*names_at("networkPolicy.", "feedback.")), _allow_list_has_a_policy, _store_has_its_secret,
+OPENWEBUI_CHECKS = (own_at("openwebui."), _openwebui_is_whole)
+ACCESS_CHECKS = (own_at("networkPolicy.", "feedback."), _allow_list_has_a_policy, _store_has_its_secret,
                  _store_is_closed, _store_is_on, *OPENWEBUI_CHECKS)
 
 
 def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `openwebui` values, or None while Open WebUI is off."""
+    """The chart's `openwebui` values, or None while Open WebUI is off. The IdP's certificates are the mapper's."""
     require(values, _store_is_on, *OPENWEBUI_CHECKS)
-    on = Keys(values)["OPENWEBUI_ENABLED"]
-    return block(values, "openwebui.", without=("openwebui.oidc.caBundle",))["openwebui"] if on else None
+    return block(values, "openwebui.", without=("openwebui.oidc.caBundle",)).get("openwebui")
 
 
 @rule
@@ -309,25 +360,38 @@ def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
     return block(values, "siteEval.").get("siteEval")
 
 
-# Team tools (ADR-0015): the Splunk gateway behind Open WebUI, default OFF. The chart mounts the
-# site config and CA at a fixed path the config must name; the gateway's start-up checks are
-# repeated so a refusal stops before any cluster change, not as a crash-looping pod. Diagnostics
-# name keys, never values.
+# --- team tools: the Splunk and GitLab gateways behind Open WebUI (ADR-0015, ADR-0014) ---
+# The chart mounts a gateway's configuration and CA at fixed paths, which the configuration must name. The checks
+# that a gateway makes when it starts are repeated here, so that a refusal stops before any cluster change, not
+# as a crash-looping pod. No text shows a value.
 SPLUNK_GATEWAY_CA_PATH = "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt"
-SPLUNK_TOKEN_EXCHANGE_SECRET_ENV = "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"
-SPLUNK_AUTH_MODES = ("oidc", "bearer")
-# Gateway defaults (rosetta.gateways.splunk: SplunkBackend.timeout_s and
-# LIMIT_DEFAULTS["tool_timeout_s"]); the bastion cannot import them.
-SPLUNK_BACKEND_TIMEOUT_DEFAULT = 50
-SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
-# The GitLab gateway (ADR-0014), likewise default OFF, beside Splunk with its own Team model.
 GITLAB_GATEWAY_CA_PATH = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
-GITLAB_TOKEN_EXCHANGE_SECRET_ENV = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
-GITLAB_AUTH_MODES = ("oidc", "bearer")
-# Gateway defaults (rosetta.gateways.gitlab: GitLabBackend.max_job_log_read_s and
-# rosetta.gateways.common: Limits.tool_timeout_s); the bastion cannot import them.
-GITLAB_JOB_LOG_READ_DEFAULT = 20
-GITLAB_TOOL_TIMEOUT_DEFAULT = 30
+# The gateways' own defaults, which the bastion cannot import: SplunkBackend.timeout_s, GitLabBackend.max_job_log_read_s
+# and the tool_timeout_s of each one's limits (rosetta.gateways).
+SPLUNK_BACKEND_TIMEOUT_DEFAULT, SPLUNK_TOOL_TIMEOUT_DEFAULT = 50, 60
+GITLAB_JOB_LOG_READ_DEFAULT, GITLAB_TOOL_TIMEOUT_DEFAULT = 20, 30
+
+
+class _Gateway(NamedTuple):
+    """What differs between the gateways beside their names: the key of the addresses that one reads from, its tools, its
+    CA, and the seconds of its backend that must end before a tool call does, with the bound they have besides."""
+
+    egress: str
+    tools: tuple[str, ...]
+    ca_path: str
+    field: str
+    seconds: int
+    bound: str
+    within: Callable[[float], bool]
+    tool_timeout_s: int
+
+
+GATEWAYS = {
+    "SPLUNK": _Gateway("SPLUNK_EGRESS_CIDRS", ("splunk_search",), SPLUNK_GATEWAY_CA_PATH, "timeout_s",
+                       SPLUNK_BACKEND_TIMEOUT_DEFAULT, "below 60", lambda s: s < 60, SPLUNK_TOOL_TIMEOUT_DEFAULT),
+    "GITLAB": _Gateway("GITLAB_GATEWAY_EGRESS_CIDRS", tuple(tool_names.of("gitlab")), GITLAB_GATEWAY_CA_PATH, "max_job_log_read_s",
+                       GITLAB_JOB_LOG_READ_DEFAULT, "at most 120", lambda s: s <= 120, GITLAB_TOOL_TIMEOUT_DEFAULT),
+}
 
 
 def _positive_number(value: object) -> bool:
@@ -335,40 +399,37 @@ def _positive_number(value: object) -> bool:
             and math.isfinite(value) and value > 0)
 
 
-def _splunk_gateway_config(text: str, mode: str) -> None:
-    """The deploy-relevant rules of the site's gateway configuration."""
-    key = "SPLUNK_GATEWAY_CONFIG_FILE"
+def _gateway_file(name: str, text: str, mode: str) -> Iterator[str]:
+    """What the site's configuration must say for the chart to run this gateway."""
+    key, gateway = f"{name}_GATEWAY_CONFIG_FILE", GATEWAYS[name]
     try:
         doc = json.loads(text, object_pairs_hook=key_forms.unique_json_object, parse_constant=key_forms.reject_json_constant)
     except (ValueError, RecursionError):
-        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys") from None
+        doc = None
     if not isinstance(doc, dict):
-        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys")
-    if doc.get("gateway") != "splunk":
-        raise ValueError(f'{key} must set "gateway" to "splunk"')
-    backend = doc.get("backend")
-    if not isinstance(backend, dict) or backend.get("ca_file") != SPLUNK_GATEWAY_CA_PATH:
-        raise ValueError(f"{key} backend.ca_file must be {SPLUNK_GATEWAY_CA_PATH} "
-                         "(where the chart mounts SPLUNK_GATEWAY_CA_FILE)")
-    limits = doc.get("limits")
-    limits = {} if limits is None else limits
+        yield f"{key} must hold one JSON object with unique, nonempty keys"
+        return
+    if doc.get("gateway") != name.lower():
+        yield f'{key} must set "gateway" to "{name.lower()}"'
+    backend = doc["backend"] if isinstance(doc.get("backend"), dict) else {}
+    if backend.get("ca_file") != gateway.ca_path:
+        yield f"{key} backend.ca_file must be {gateway.ca_path} (where the chart mounts {name}_GATEWAY_CA_FILE)"
+    limits = {} if doc.get("limits") is None else doc["limits"]
     if not isinstance(limits, dict):
-        raise ValueError(f"{key} limits must be an object")
-    tool_timeout = limits.get("tool_timeout_s", SPLUNK_TOOL_TIMEOUT_DEFAULT)
+        yield f"{key} limits must be an object"
+        limits = {}
+    tool_timeout, seconds = limits.get("tool_timeout_s", gateway.tool_timeout_s), backend.get(gateway.field, gateway.seconds)
     if not _positive_number(tool_timeout):
-        raise ValueError(f"{key} limits.tool_timeout_s must be a positive number")
-    timeout = backend.get("timeout_s", SPLUNK_BACKEND_TIMEOUT_DEFAULT)
-    if not _positive_number(timeout) or not timeout < 60 or not timeout < tool_timeout:
-        raise ValueError(f"{key} backend.timeout_s must be above 0, below 60 and below "
-                         f"limits.tool_timeout_s (defaults {SPLUNK_BACKEND_TIMEOUT_DEFAULT} "
-                         f"and {SPLUNK_TOOL_TIMEOUT_DEFAULT})")
+        yield f"{key} limits.tool_timeout_s must be a positive number"
+    elif not _positive_number(seconds) or not gateway.within(seconds) or not seconds < tool_timeout:
+        yield (f"{key} backend.{gateway.field} must be above 0, {gateway.bound} and below limits.tool_timeout_s "
+               f"(defaults {gateway.seconds} and {gateway.tool_timeout_s})")
     if mode == "oidc" and not isinstance(doc.get("auth"), dict):
-        raise ValueError(f'{key} must have an "auth" object in oidc mode (SPLUNK_GATEWAY_AUTH_MODE)')
-    exchange = doc.get("token_exchange")
-    if exchange is not None and (not isinstance(exchange, dict)
-                                 or exchange.get("client_secret_env") != SPLUNK_TOKEN_EXCHANGE_SECRET_ENV):
-        raise ValueError(f"{key} token_exchange.client_secret_env must be {SPLUNK_TOKEN_EXCHANGE_SECRET_ENV} "
-                         "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
+        yield f'{key} must have an "auth" object in oidc mode ({name}_GATEWAY_AUTH_MODE)'
+    exchange, variable = doc.get("token_exchange"), f"{name}_GATEWAY_TOKEN_EXCHANGE_SECRET"
+    if exchange is not None and (not isinstance(exchange, dict) or exchange.get("client_secret_env") != variable):
+        yield (f"{key} token_exchange.client_secret_env must be {variable} (the only variable the chart sets, from Secret "
+               "key token-exchange-client-secret)")
 
 
 def _splunk_file():  # type: ignore[no-untyped-def]
@@ -388,19 +449,20 @@ def _splunk_file():  # type: ignore[no-untyped-def]
     return splunk_file
 
 
-def _splunk_backend(values: Mapping[str, str], text: str):  # type: ignore[no-untyped-def]
+def _splunk_backend(keys: Keys):  # type: ignore[no-untyped-def]
     """The site's file as the gateway loads it when it starts, or the gateway's refusal with the name
     of the template it is about. Not checked here: what only the running gateway sees, the Splunk
     server and the definitions of the macros."""
     key, rules = "SPLUNK_GATEWAY_CONFIG_FILE", _splunk_file()
+    text, mode = keys[key], keys["SPLUNK_GATEWAY_AUTH_MODE"]
     if len(text.encode("utf-8")) > SPLUNK_CONFIG_MAX_BYTES:
         raise ValueError(f"{key} is larger than {SPLUNK_CONFIG_MAX_BYTES} bytes, more than the "
                          "cluster keeps in one ConfigMap: use fewer templates, or shorter searches and value lists")
-    mode = values.get("SPLUNK_GATEWAY_AUTH_MODE", "") or "oidc"
-    _splunk_gateway_config(text, mode)
+    if faults := list(_gateway_file("SPLUNK", text, mode)):
+        raise tunables.Refusals(faults)
     doc = json.loads(text)
     try:
-        return rules.backend_from_document(doc, mode, rules.agent_templates_max(values))
+        return rules.backend_from_document(doc, mode, rules.agent_templates_max(keys.raw))
     except rules.GatewayConfigError as exc:
         said = str(exc)
     if said.startswith(rules.AGENT_TEMPLATES_ENV):
@@ -424,48 +486,6 @@ def _splunk_backend(values: Mapping[str, str], text: str):  # type: ignore[no-un
     raise ValueError(f"{key}: the gateway refuses to start with this file: {said}")
 
 
-def _gitlab_gateway_config(text: str, mode: str) -> None:
-    """The deploy-relevant rules of the site's GitLab gateway configuration."""
-    key = "GITLAB_GATEWAY_CONFIG_FILE"
-    try:
-        doc = json.loads(text, object_pairs_hook=key_forms.unique_json_object, parse_constant=key_forms.reject_json_constant)
-    except (ValueError, RecursionError):
-        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys") from None
-    if not isinstance(doc, dict):
-        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys")
-    if doc.get("gateway") != "gitlab":
-        raise ValueError(f'{key} must set "gateway" to "gitlab"')
-    backend = doc.get("backend")
-    if not isinstance(backend, dict) or backend.get("ca_file") != GITLAB_GATEWAY_CA_PATH:
-        raise ValueError(f"{key} backend.ca_file must be {GITLAB_GATEWAY_CA_PATH} "
-                         "(where the chart mounts GITLAB_GATEWAY_CA_FILE)")
-    limits = doc.get("limits")
-    limits = {} if limits is None else limits
-    if not isinstance(limits, dict):
-        raise ValueError(f"{key} limits must be an object")
-    tool_timeout = limits.get("tool_timeout_s", GITLAB_TOOL_TIMEOUT_DEFAULT)
-    if not _positive_number(tool_timeout):
-        raise ValueError(f"{key} limits.tool_timeout_s must be a positive number")
-    read_s = backend.get("max_job_log_read_s", GITLAB_JOB_LOG_READ_DEFAULT)
-    if not _positive_number(read_s) or not read_s <= 120 or not read_s < tool_timeout:
-        raise ValueError(f"{key} backend.max_job_log_read_s must be above 0, at most 120 and below "
-                         f"limits.tool_timeout_s (defaults {GITLAB_JOB_LOG_READ_DEFAULT} "
-                         f"and {GITLAB_TOOL_TIMEOUT_DEFAULT})")
-    if mode == "oidc" and not isinstance(doc.get("auth"), dict):
-        raise ValueError(f'{key} must have an "auth" object in oidc mode (GITLAB_GATEWAY_AUTH_MODE)')
-    exchange = doc.get("token_exchange")
-    if exchange is not None and (not isinstance(exchange, dict)
-                                 or exchange.get("client_secret_env") != GITLAB_TOKEN_EXCHANGE_SECRET_ENV):
-        raise ValueError(f"{key} token_exchange.client_secret_env must be {GITLAB_TOKEN_EXCHANGE_SECRET_ENV} "
-                         "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
-
-
-# Who may use a live source (docs/agent.md#tool-groups), repeated by the chart (rosetta.toolGroups).
-# The three *_TOOL_GROUPS keys are the only statement of it: the agent asks for the user's group on
-# every request, and a Team model's tool server is granted to the same groups. Sign-in may be wider.
-# An Open WebUI admin can install code in that pod, so an admin role outside the groups is refused.
-# Diagnostics name keys, never groups or roles.
-TOOL_GROUP_KEYS = {"zos": "ZOS_TOOL_GROUPS", "splunk": "SPLUNK_TOOL_GROUPS", "gitlab": "GITLAB_TOOL_GROUPS"}
 # The Secret both pods read the group statement's key from (docs/agent.md#user-groups): one fixed
 # name, so it is no operator key.
 GROUP_STATEMENT_SECRET = "rag-group-statement"
@@ -474,38 +494,11 @@ GROUP_STATEMENT_SECRET = "rag-group-statement"
 GROUP_STATEMENT_USERS = ("ZOS_READ_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED", "DEPARTMENT_KEY_GROUPS")
 
 
-def require_tool_groups(values: Mapping[str, str], source: str, switch: str) -> list[str]:
-    """The groups that may use `source`, which `switch` turns on; refused when none is named, so a
-    source never runs with nobody or everybody by accident."""
-    key = TOOL_GROUP_KEYS[source]
-    raw = values.get(key, "")
-    if not raw:
-        raise ValueError(f"{switch}=true refused without {key}: a live source is permitted only to the Open WebUI "
-                         f"groups the operator names, and to nobody by default. Set {key} to those groups, or keep "
-                         f"{switch}=false (docs/deploy.md#tool-groups)")
-    groups = str(tunables.BY_NAME[key].parse(raw)).split(",")
-    admins = [role.strip() for role in values.get("OPENWEBUI_OIDC_ADMIN_ROLES", "").split(",") if role.strip()]
-    if any(role not in groups for role in admins):
-        raise ValueError(f"{switch}=true refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed in {key}, "
-                         "because an Open WebUI admin can install code in that pod and reach the source whatever is "
-                         f"granted; names are not shown. List the admin role, or keep {switch}=false "
-                         "(docs/deploy.md#tool-groups)")
-    return groups
-
-
-def _require_gateway_groups(config: str, key: str, groups: list[str]) -> None:
-    """In oidc mode the gateway admits by the token's groups: they may not be wider than the key."""
-    admitted = json.loads(config)["auth"].get("allowed_groups")
-    if not isinstance(admitted, list) or any(name not in groups for name in admitted):
-        raise ValueError(f"{key}_GATEWAY_CONFIG_FILE auth.allowed_groups must name only groups of {key}_TOOL_GROUPS: "
-                         "the gateway would admit others by their own token; names are not shown")
-
-
 def group_statement(values: Mapping[str, str]) -> dict[str, object] | None:
     """The chart's `groupStatement` values while a key of GROUP_STATEMENT_USERS is set: without the
     signed statement of a user's groups the agent permits nobody."""
     needed = any(values.get(key, "") not in ("", "false") for key in GROUP_STATEMENT_USERS)
-    if not needed or not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+    if not needed or not Keys(values)["OPENWEBUI_ENABLED"]:
         return None
     if any(value == GROUP_STATEMENT_SECRET for key, value in values.items() if key.endswith("_SECRET")):
         raise ValueError(f"no *_SECRET key may name {GROUP_STATEMENT_SECRET}: the group statement's key has its own "
@@ -513,127 +506,77 @@ def group_statement(values: Mapping[str, str]) -> dict[str, object] | None:
     return {"secretName": GROUP_STATEMENT_SECRET}
 
 
-def _agent_calls(values: Mapping[str, str], *tools: str) -> bool:
+def _groups_are_named(keys: Keys, switch: str, key: str) -> Iterator[str]:
+    """Who may use the live source that `switch` turns on (docs/agent.md#tool-groups): `key` alone states it for the
+    agent, which asks for the user's groups on every request, and for the Team model's tool server. Sign-in may be wider,
+    but an Open WebUI admin can install code in that pod. The chart repeats both rules (rosetta.toolGroups)."""
+    if not keys.given(key):
+        yield (f"{switch}=true refused without {key}: a live source is permitted only to the Open WebUI groups the operator "
+               f"names, and to nobody by default. Set {key} to those groups, or keep {switch}=false (docs/deploy.md#tool-groups)")
+    elif not {role for role in keys["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",") if role} <= set(keys[key].split(",")):
+        yield (f"{switch}=true refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed in {key}, because an Open WebUI "
+               "admin can install code in that pod and reach the source whatever is granted; names are not shown. List the "
+               f"admin role, or keep {switch}=false (docs/deploy.md#tool-groups)")
+
+
+def _gateway_has_groups(keys: Keys, name: str) -> Iterator[str]:
+    return _groups_are_named(keys, f"{name}_GATEWAY_ENABLED", f"{name}_TOOL_GROUPS")
+
+
+def _gateway_has_openwebui(keys: Keys, name: str) -> Iterator[str]:
+    if not keys["OPENWEBUI_ENABLED"]:
+        yield (f"{name}_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are reached only through "
+               "Open WebUI")
+
+
+def _agent_calls(keys: Keys, *tools: str) -> bool:
     """Whether tool research lists one of `tools`: the agent is then a caller of their gateway."""
-    return any(tool in _zos_items(values.get("TOOL_RESEARCH_TOOLS", "")) for tool in tools)
+    return any(tool in key_forms.items(keys.raw.get("TOOL_RESEARCH_TOOLS", "")) for tool in tools)
 
 
-def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[str, object] | None:
-    """The chart's `teamTools.gitlab` values, or None while the GitLab gateway is off. The same rules as
-    the Splunk gateway's below, the bearer-mode guard (b) refusal included; the Team model inputs are shared."""
-    enabled = parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False)
-    mode = values.get("GITLAB_GATEWAY_AUTH_MODE", "") or "oidc"
-    if mode not in GITLAB_AUTH_MODES:
-        raise ValueError("GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer")
-    secret = Keys(values)["GITLAB_GATEWAY_SECRET"]
-    gitlab_cidrs = Keys(values)["GITLAB_GATEWAY_EGRESS_CIDRS"]
-    gitlab_port = Keys(values)["GITLAB_GATEWAY_EGRESS_PORT"]
-    idp_cidrs = Keys(values)["GITLAB_GATEWAY_IDP_EGRESS_CIDRS"]
-    idp_port = Keys(values)["GITLAB_GATEWAY_IDP_EGRESS_PORT"]
-    resources = _chart_resources(values, "GITLAB_GATEWAY")
-    if not enabled:
-        return None
-    if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
-        raise ValueError("GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
-                         "reached only through Open WebUI")
-    groups = require_tool_groups(values, "gitlab", "GITLAB_GATEWAY_ENABLED")
-    config_file = values.get("GITLAB_GATEWAY_CONFIG_FILE", "")
-    ca_file = values.get("GITLAB_GATEWAY_CA_FILE", "")
-    required: dict[str, object] = {
-        "GITLAB_GATEWAY_SECRET": secret, "GITLAB_GATEWAY_CONFIG_FILE": config_file,
-        "GITLAB_GATEWAY_CA_FILE": ca_file, "GITLAB_GATEWAY_EGRESS_CIDRS": gitlab_cidrs,
+def _gateway_is_whole(keys: Keys, name: str) -> Iterator[str]:
+    gateway, mode = GATEWAYS[name], keys[f"{name}_GATEWAY_AUTH_MODE"]
+    missing = keys.missing(
+        f"{name}_GATEWAY_SECRET", f"{name}_GATEWAY_CONFIG_FILE", f"{name}_GATEWAY_CA_FILE", gateway.egress,
         # The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none.
-        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, *tool_names.of("gitlab")),
-        "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
-        "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
-        "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
-    }
-    if mode == "oidc":
-        required["GITLAB_GATEWAY_IDP_EGRESS_CIDRS"] = idp_cidrs
-    missing = [key for key, value in required.items() if not value]
+        *(() if _agent_calls(keys, *gateway.tools) else ("TEAM_MODEL_EGRESS_CIDRS",)), "LLM_MODEL_REASONING",
+        *(() if keys.given("GATEWAY_BASE_URL") else ("LLM_BASE_URL",)), "GATEWAY_API_KEY_SECRET",
+        *((f"{name}_GATEWAY_IDP_EGRESS_CIDRS",) if mode == "oidc" else ()))
     if missing:
-        raise ValueError(f"GITLAB_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
-                         f"{', '.join(missing)}. Set them, or keep GITLAB_GATEWAY_ENABLED=false")
-    config = Keys(values)["GITLAB_GATEWAY_CONFIG_FILE"]
-    _gitlab_gateway_config(config, mode)
-    if mode == "oidc":
-        _require_gateway_groups(config, "GITLAB", groups)
-    ca_bundle = Keys(values)["GITLAB_GATEWAY_CA_FILE"]
-    return {
-        "enabled": True,
-        "authMode": mode,
-        "secretName": secret,
-        "config": config,
-        "caBundle": ca_bundle,
-        "gitlabEgress": {"cidrs": gitlab_cidrs, "port": gitlab_port},
-        "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
-        "resources": resources,
-    }
+        said = ", ".join(missing).replace("LLM_BASE_URL", "LLM_BASE_URL (or GATEWAY_BASE_URL)")
+        yield (f"{name}_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: {said}. "
+               f"Set them, or keep {name}_GATEWAY_ENABLED=false")
+
+
+def _gateway_starts(keys: Keys, name: str) -> Iterator[str]:
+    """With the site's configuration. In oidc mode it admits by the token's groups, no wider than the key that names them."""
+    text, mode = keys[f"{name}_GATEWAY_CONFIG_FILE"], keys[f"{name}_GATEWAY_AUTH_MODE"]
+    if not text:
+        return
+    if name == "SPLUNK":
+        _splunk_backend(keys)
+    elif faults := list(_gateway_file(name, text, mode)):
+        raise tunables.Refusals(faults)
+    if mode == "oidc" and keys.given(f"{name}_TOOL_GROUPS"):
+        admitted, groups = json.loads(text)["auth"].get("allowed_groups"), keys[f"{name}_TOOL_GROUPS"].split(",")
+        if not isinstance(admitted, list) or any(group not in groups for group in admitted):
+            yield (f"{name}_GATEWAY_CONFIG_FILE auth.allowed_groups must name only groups of {name}_TOOL_GROUPS: "
+                   "the gateway would admit others by their own token; names are not shown")
+
+
+def _while_on(name: str, texts: Callable[[Keys, str], Iterator[str]]) -> Check:
+    return rule(lambda keys: texts(keys, name) if keys[f"{name}_GATEWAY_ENABLED"] else ())
+
+
+TEAM_CHECKS = (own_at("teamTools."), *(sized(f"{name}_GATEWAY") for name in GATEWAYS), *(
+    _while_on(name, texts) for name in GATEWAYS for texts in (
+        _gateway_has_openwebui, _gateway_has_groups, _gateway_is_whole, _gateway_starts)))
 
 
 def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `teamTools` values, or None while every team gateway (Splunk, GitLab) is off.
-    Shapes are checked whenever a key is set; required keys and site files only when enabled. Off
-    writes nothing, so an existing deployment renders what it did; Splunk alone writes what it did
-    before the GitLab gateway existed."""
-    enabled = parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False)
-    mode = values.get("SPLUNK_GATEWAY_AUTH_MODE", "") or "oidc"
-    if mode not in SPLUNK_AUTH_MODES:
-        raise ValueError("SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer")
-    secret = Keys(values)["SPLUNK_GATEWAY_SECRET"]
-    model_cidrs = Keys(values)["TEAM_MODEL_EGRESS_CIDRS"]
-    model_port = Keys(values)["TEAM_MODEL_EGRESS_PORT"]
-    splunk_cidrs = Keys(values)["SPLUNK_EGRESS_CIDRS"]
-    splunk_port = Keys(values)["SPLUNK_EGRESS_PORT"]
-    idp_cidrs = Keys(values)["SPLUNK_GATEWAY_IDP_EGRESS_CIDRS"]
-    idp_port = Keys(values)["SPLUNK_GATEWAY_IDP_EGRESS_PORT"]
-    resources = _chart_resources(values, "SPLUNK_GATEWAY")
-    if not enabled:
-        gitlab = _gitlab_gateway(values, model_cidrs)
-        if gitlab is None:
-            return None
-        return {"model": {"egress": {"cidrs": model_cidrs, "port": model_port}}, "gitlab": gitlab}
-    if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
-        raise ValueError("SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
-                         "reached only through Open WebUI")
-    groups = require_tool_groups(values, "splunk", "SPLUNK_GATEWAY_ENABLED")
-    config_file = values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")
-    ca_file = values.get("SPLUNK_GATEWAY_CA_FILE", "")
-    required: dict[str, object] = {
-        "SPLUNK_GATEWAY_SECRET": secret, "SPLUNK_GATEWAY_CONFIG_FILE": config_file,
-        "SPLUNK_GATEWAY_CA_FILE": ca_file, "SPLUNK_EGRESS_CIDRS": splunk_cidrs,
-        # The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none.
-        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, "splunk_search",),
-        "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
-        "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
-        "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
-    }
-    if mode == "oidc":
-        required["SPLUNK_GATEWAY_IDP_EGRESS_CIDRS"] = idp_cidrs
-    missing = [key for key, value in required.items() if not value]
-    if missing:
-        raise ValueError(f"SPLUNK_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
-                         f"{', '.join(missing)}. Set them, or keep SPLUNK_GATEWAY_ENABLED=false")
-    config = Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"]
-    _splunk_backend(values, config)
-    if mode == "oidc":
-        _require_gateway_groups(config, "SPLUNK", groups)
-    ca_bundle = Keys(values)["SPLUNK_GATEWAY_CA_FILE"]
-    gitlab = _gitlab_gateway(values, model_cidrs)
-    return {
-        "model": {"egress": {"cidrs": model_cidrs, "port": model_port}},
-        "splunk": {
-            "enabled": True,
-            "authMode": mode,
-            "secretName": secret,
-            "config": config,
-            "caBundle": ca_bundle,
-            "splunkEgress": {"cidrs": splunk_cidrs, "port": splunk_port},
-            "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
-            "resources": resources,
-        },
-        **({"gitlab": gitlab} if gitlab is not None else {}),
-    }
+    """The chart's `teamTools` values, or None while every gateway is off."""
+    require(values, *TEAM_CHECKS)
+    return block(values, "teamTools.").get("teamTools")
 
 
 # Read-only z/OS dataset reads (pilot; ADR-0012 D3 (b)(c), D5, D7 refusals, repeated by the chart),
@@ -978,7 +921,7 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
         if audit_secret == secret:
             raise ValueError("ZOS_READ_AUDIT_SECRET must not be ZOS_READ_SECRET: the Open WebUI pod must not "
                              "reference the Secret that holds the z/OS ID")
-        require_tool_groups(values, "zos", "ZOS_READ_ENABLED")
+        require(values, rule(lambda keys: _groups_are_named(keys, "ZOS_READ_ENABLED", "ZOS_TOOL_GROUPS")))
     elif not dry_run:
         raise ValueError("ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with "
                          "ZOS_READ_DRY_RUN=true: live reads need the docs Pipe's sign-in role list and audit tag "
@@ -1292,7 +1235,7 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
     if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False) or (
             not values.get("SPLUNK_GATEWAY_CONFIG_FILE")):
         return 0, 0, (0, 0, 0), 0
-    backend = _splunk_backend(values, Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"])
+    backend = _splunk_backend(Keys(values))
     marked = [template for template in backend.templates if template.offer_to_agent]
     lines = [(_template_lines(template, min(backend.max_rows, int(limits_file.value("splunk.max_rows", values)))),
               sum(len(", ".join(param.values)) for param in template.params)) for template in marked]
@@ -1388,8 +1331,7 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
     planning = [own for own in (values, *(own for _, own in other_model_values(values))) if plans(own)]
     if not planning or not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
         return None
-    text = Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"]
-    catalogue = _splunk_backend(values, text).catalogue
+    catalogue = _splunk_backend(Keys(values)).catalogue
     if catalogue is None:
         return None
     import splunk_catalogue  # loaded with the gateway's rules just now (_splunk_file)
@@ -1984,48 +1926,6 @@ def require_callers_keys_encrypted(keys: Keys) -> Iterator[str]:
                "address, with GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false")
 
 
-# --- sizes: quota-bound sites fit the release with these keys (free-form overlays stay CI-only) ---
-
-# The Qdrant chart's own values, which `--qdrant-sizing` prints in this order.
-QDRANT_PATHS = {
-    "QDRANT_DATA_SIZE": "persistence.size", "QDRANT_SNAPSHOT_SIZE": "snapshotPersistence.size",
-    "QDRANT_CPU_REQUEST": "resources.requests.cpu", "QDRANT_MEMORY_REQUEST": "resources.requests.memory",
-    "QDRANT_CPU_LIMIT": "resources.limits.cpu", "QDRANT_MEMORY_LIMIT": "resources.limits.memory",
-}
-
-
-def sized(prefix: str) -> Check:
-    """The check of one workload's sizes: each is a quantity, and no limit is below its request, given or default."""
-    pairs = [(f"{prefix}_{resource}_LIMIT", f"{prefix}_{resource}_REQUEST") for resource in ("CPU", "MEMORY")]
-
-    @rule
-    def check(keys: Keys) -> Iterator[str]:
-        yield from refusals(keys.raw, own(*(name for pair in pairs for name in pair)))
-        for limit, request in pairs:
-            if len([*keys.readable(limit, request)]) == 2 and (
-                    key_forms.quantity(keys[limit]) < key_forms.quantity(keys[request])):
-                yield f"{limit} must not be below {request}"
-
-    return check
-
-
-def _chart_resources(values: Mapping[str, str], prefix: str) -> dict[str, dict[str, str]]:
-    require(values, sized(prefix))
-    keys = Keys(values)
-    return {section: {field: keys[f"{prefix}_{field.upper()}_{kind}"] for field in ("cpu", "memory")}
-            for section, kind in (("requests", "REQUEST"), ("limits", "LIMIT"))}
-
-
-SIZING_DEFAULTS = {prefix: _chart_resources({}, prefix) for prefix in (
-    "QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY", "GITLAB_GATEWAY", "ZOS_BRIDGE")}
-
-
-def qdrant_sizing(values: Mapping[str, str]) -> list[str]:
-    """`helm key=value` assignments for the Qdrant release, in a fixed order."""
-    require(values, own("QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE"), sized("QDRANT"))
-    return [f"{path}={values[name]}" for name, path in QDRANT_PATHS.items() if values.get(name)]
-
-
 # --- the served models ---
 
 
@@ -2147,7 +2047,7 @@ def main(argv: list[str] | None = None) -> int:
             require(values, require_no_retired_keys, qdrant_sizing)
             print("\n".join(qdrant_sizing(values)))
             return 0
-        require(values, validate_operator_booleans, *ACCESS_CHECKS, team_tools_config, zos_read_config,
+        require(values, validate_operator_booleans, *ACCESS_CHECKS, *TEAM_CHECKS, zos_read_config,
                 group_statement, tool_research_config, site_eval_config, tunables.overrides,
                 require_zos_bridge_agent_bounds, validate_model_config, require_research_mode_starts,
                 require_one_text_around_hits, require_plan_effort_sent, require_callers_keys_encrypted,
