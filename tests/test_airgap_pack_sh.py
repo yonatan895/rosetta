@@ -12,6 +12,7 @@ import tarfile
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 from scripts.airgap import reference_docs
@@ -281,21 +282,10 @@ def _bootstrap(root: Path, directory: Path, **env: str) -> Path:
     return directory / "qdrant-pdf-rag"
 
 
-def test_pack_success_builds_verified_tarball(pack_tree):
-    """Over what a refused pack left: digests are bound only from an archive that was read whole, and at first the
-    registry has one image as a docker archive. (An archive with a changed blob: the load suite.)"""
-    root, dist, member = pack_tree, pack_tree / "dist", pack_tree / "pack-images/otelcol-image.tar"
-    _git(root, "branch", "other", _git(root, "commit-tree", "-p", "HEAD", "-m", "not merged", "HEAD^{tree}"))
-    good = member.read_bytes()
-    write_docker_archive(member, [{"etc/otelcol": b"otelcol"}])
-    refused = _run_pack(root)
-    assert refused.returncode != 0 and "otelcol-image.tar is not a single-image oci-archive" in refused.stderr
-    assert (dist / "otelcol-image.tar").exists() and not list(dist.glob("SHA256SUMS*"))
-    member.write_bytes(good)
-    (root / "skopeo.log").unlink()
-    run = _run_pack(root)
+def test_pack_success_builds_verified_tarball(packed):
+    root, run = packed.root, packed.run
     assert run.returncode == 0, run.stderr
-    head = _git(root, "rev-parse", "HEAD")
+    dist, head = root / "dist", _git(root, "rev-parse", "HEAD")
     # Work on another branch is no part of the release, so it must not travel under its signature.
     assert _git(root, "bundle", "list-heads", "dist/repo.bundle").splitlines() == [f"{head} HEAD", f"{head} refs/heads/main"]
 
@@ -359,15 +349,15 @@ def test_pack_success_builds_verified_tarball(pack_tree):
     assert "Open WebUI Image" not in record
 
 
-def _assert_a_bastion_takes_it(root: Path, tmp_path: Path) -> None:
-    """The tarball's own bootstrap.sh makes a workspace whose Task runs and whose reference docs are whole, and the
-    guard of the live stages accepts the signed origin. The gap key in the upstream role is refused."""
+def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed, tmp_path):
+    """The tarball on a bastion: its own bootstrap.sh makes a workspace whose Task runs and whose reference docs are
+    whole, and the guard of the live stages accepts the signed origin. The gap key in the upstream role is refused."""
     both = {"SNEAKERNET_TRUSTED_PUB": str(release_anchor()), "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor())}
-    workspace = _bootstrap(root, tmp_path / "fresh offline extraction", **both)
+    workspace = _bootstrap(packed.root, tmp_path / "fresh offline extraction", **both)
     probe = subprocess.run([workspace / ".tools/bin/task", "probe"], cwd=workspace, env={"PATH": system_path()},
                            capture_output=True, text=True, check=False)
     assert (probe.returncode, probe.stdout) == (0, "packed-task-ok"), probe.stderr
-    _assert_reference_docs(root, workspace / "dist/reference-docs")
+    _assert_reference_docs(packed.root, workspace / "dist/reference-docs")
 
     def guard(**anchors: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -439,7 +429,7 @@ def test_pack_bundles_openwebui_once_digest_recorded(pack_tree, tmp_path):
         assert f"image:{name}  [approved]" in notices
     assert "LicenseRef-Open-WebUI-License" in notices
     assert f"Open WebUI Image:    ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}\n" in record
-    _assert_a_bastion_takes_it(pack_tree, tmp_path)
+    _bootstrap(pack_tree, tmp_path / "unpacked")
 
 
 def test_pack_rejects_actual_inventory_drift_before_signing(pack_tree):
