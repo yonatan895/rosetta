@@ -4679,7 +4679,6 @@ REFUSED = {
         ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true",
          {"zosRead.enabled": False}),
         ("toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false", {"toolResearch.auditKey.secretName": ""}),
-        ("toolResearch.auditKey.key must not be empty", {"toolResearch.auditKey.key": ""}),
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-pipe"}),
         # Each gateway needs a caller of its own: the other one's tool is not one.
         (SPLUNK_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "read_job_log"], "teamTools.model.egress.cidrs": []}),
@@ -4690,6 +4689,9 @@ REFUSED = {
         (("ingest.generations.args renders the generations Job and is exclusive with ingest.enabled",
           "ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose"),
          {"ingest.enabled": True, "ingest.corpusPVC": "pvc", "ingest.generations": {"args": ["--execute", "dispose"]}}),
+    ],
+    "z/OS reads off, and the audit Secret without its key": [
+        ("toolResearch.auditKey.key must not be empty", {"zosRead.enabled": False, "toolResearch.auditKey.key": ""}),
     ],
     "the mode off beside its tools": [
         (("toolResearch.tools is set while toolResearch.enabled=false", "toolResearch.tools must be a subset of dataset_read, manuals_search,"),

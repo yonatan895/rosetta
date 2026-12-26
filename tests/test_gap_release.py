@@ -406,6 +406,10 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(
     _merge_change(remote, "gap-unledgered", "GL#46", {"docs/deploy.md": b"# Deploy\nchanged\n"}, ledger=False)
     assert "gap/patches.md" in refused("gap-unledgered")
     _git(remote, "reset", "-q", "--hard", moved)
+    # So is one of src/ whose image layer cannot be planned: the base's image would run the old code.
+    _merge_change(remote, "gap-long-name", "GL#48", {f"src/{'n' * 120}.py": b"X = 2\n"})
+    assert "over 100 bytes" in refused("gap-long-name")
+    _git(remote, "reset", "-q", "--hard", moved)
     # A ledgered change the allow-list refuses, too; and of a bundle that a weaker allow-list let
     # through, verify refuses it on its own.
     sha = _merge_change(remote, "gap-subchart", "GL#50", {"charts/rosetta/charts/thirdparty-1.0.0.tgz": b"not a chart"})
