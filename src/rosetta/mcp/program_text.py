@@ -109,7 +109,7 @@ def program_text(
                 data.extend(chunk)
                 return len(data) <= MEMBER_MAX_BYTES
 
-            ended = backend.stream_dataset(dsn, member, take, deadline=clock() + config.spool_stream_max_s,
+            ended = backend.stream_dataset(dsn, member, take, deadline=clock() + min(config.spool_stream_max_s, left()),
                                            timeout_s=config.timeout_s, clock=clock, binary=True)
             if ended == "stopped":
                 return refused("program_too_large")

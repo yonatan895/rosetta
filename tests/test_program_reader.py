@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -317,6 +318,20 @@ def test_the_pods_memory_says_how_many_programs_are_read_at_once(limit: str | No
     if limit is not None:
         (tmp_path / "memory.max").write_text(limit + "\n")
     assert program_text.at_once(tmp_path / "memory.max") == programs
+
+
+def test_a_slow_transfer_ends_with_the_time_of_its_call(monkeypatch) -> None:
+    ends: list[float] = []
+    stream = MockZosBackend.stream_dataset
+
+    def seen(self: MockZosBackend, *args: Any, deadline: float, **more: Any) -> Any:
+        ends.append(deadline - time.monotonic())
+        return stream(self, *args, deadline=deadline, **more)
+
+    monkeypatch.setattr(MockZosBackend, "stream_dataset", seen)
+    monkeypatch.setattr(program_text, "READ_MAX_S", 3.0)
+    _call(failing_program())
+    assert len(ends) == 1 and ends[0] <= 3.0
 
 
 @pytest.mark.parametrize("programs", [1, 2])

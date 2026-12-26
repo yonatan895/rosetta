@@ -47,7 +47,7 @@ def java_text(
                 data.extend(chunk)
                 return len(data) <= FILE_MAX_BYTES
 
-            ended = backend.stream_file(wanted.path, take, deadline=clock() + config.spool_stream_max_s, timeout_s=config.timeout_s, clock=clock)
+            ended = backend.stream_file(wanted.path, take, deadline=clock() + min(config.spool_stream_max_s, left()), timeout_s=config.timeout_s, clock=clock)
             if ended == "stopped":
                 return bridge._tool_error("java_too_large", MESSAGES["java_too_large"])
             if ended != "complete":
