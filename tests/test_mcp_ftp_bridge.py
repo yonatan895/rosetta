@@ -1051,6 +1051,11 @@ def test_a_listed_job_that_has_lost_the_log_is_no_refused_name() -> None:
     assert texts == ["not_found: no such dataset, member, path, job, or spool file"] * 8 and not _sent(fake)
 
 
+def test_a_row_without_an_owner_is_no_job_and_only_batch_jobs_have_a_number_to_share() -> None:
+    assert ftp_backend._parse_job_line(_ONE_JOB.format(owner="")) is None
+    assert not zos_names.same_batch_job("STC00012", "TSU00034")
+
+
 @pytest.mark.parametrize(("args", "replies", "first"), [
     (_BY_ID, [_NO_OWNER], _STARTED),  # the job itself is the proof when it is asked for by its number
     # The list names the filters it was made with: the ones asked for, whatever the SITE replies said.
@@ -2687,7 +2692,7 @@ def test_http_bearer_caller_auth_and_healthz() -> None:
     listed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     health = client.get("/healthz")  # reachable for kubelet probes without a token
     assert health.status_code == 200 and health.json()["status"] == "ok"
-    for bad in (None, "Bearer wrong-token", "Bearer ", "top-secret-token", "Basic dG9wLXNlY3JldC10b2tlbg=="):
+    for bad in (None, "Bearer wrong-token", "Bearer top-secret", "Bearer ", "top-secret-token", "Basic dG9wLXNlY3JldC10b2tlbg=="):
         refused = client.post("/mcp", json=listed, headers={} if bad is None else {"Authorization": bad})
         assert refused.status_code == 401
         assert refused.json() == {"code": "unauthorized", "message": "a valid bridge token is required"}
@@ -3148,11 +3153,12 @@ def _cli_receipt(capsys, tmp_path: Path) -> tuple[int, dict[str, dict]]:
 def test_site_probe_cli_receipt_is_text_free_and_0600(monkeypatch, capsys, tmp_path: Path) -> None:
     fake = ProbeFTP(stat="211-SBDATACONN (IBM-1047,UTF-8) MRKSTATQ\n211 end")
     fake.files[f"{PROBE_JOB}.2"] = fake.files[f"{PROBE_JOB}.1"]
+    cfgs: list[FTPConfig] = []
     _probe_env(monkeypatch)
     monkeypatch.setattr(mcp_main, "run_zos_probe",
-                        lambda cfg, targets, **_kw: site_probe.run_zos_probe(cfg, targets, factory=lambda: fake))
+                        lambda cfg, targets, **_kw: cfgs.append(cfg) or site_probe.run_zos_probe(cfg, targets, factory=lambda: fake))
     rc, checks = _cli_receipt(capsys, tmp_path)
-    assert rc == 1 and fake.logins == 1
+    assert rc == 1 and fake.logins == 1 and cfgs[0].jes_owner_prefixes == ("MRKOWN",)
     assert {name for name, check in checks.items() if check["status"] == "fail"} == {
         "zos.stat_sbdataconn", "zos.jes_spool_mapping", "zos.summary"}
 
@@ -3174,6 +3180,8 @@ def test_site_probe_cli_refuses_bad_targets_before_any_connection(monkeypatch, c
     err = capsys.readouterr().err
     assert calls == [] and not any(marker in err for marker in ("MRKDSQ", "PAY*", "MRKLIBQ", "MRK*"))
     assert "mcp bridge: --library and --prefix need --site-probe" in err
+    _probe_env(monkeypatch, PLAIN_ACCEPTED="false")
+    assert mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET]) == 2 and calls == []
 
 
 NODE_ADDRESS_TAIL = ("the source address the z/OS side normally sees when the bridge has no dedicated "
@@ -3921,6 +3929,10 @@ def test_without_a_list_every_cataloged_name_is_shown_and_a_list_without_an_answ
     assert [host.read(f"PAY.SECRET.D{n}") for n in range(3)] == [REFUSED] * 3
     assert ask("GUESS.**") == REFUSED
     assert ask("GUESS.*.LIB") == HELD == host.read("PAY.SECRET.DATA")
+    # What is opened to the security product is one kind of data, not the other.
+    assert not bridge._matches_jes_prefixes(host.cfg, "PAYROLL", "READER")
+    with pytest.raises(bridge._DeniedError):
+        bridge._check_dataset_policy(_config(**_OPEN_JOBS), "PAY.SECRET.DATA")
 
 
 @given(st.lists(st.one_of(st.text(max_size=90), st.sampled_from([

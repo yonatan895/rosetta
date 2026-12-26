@@ -53,6 +53,7 @@ GROUP = "team-mainframe"
 
 _RSA_A = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _RSA_B = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_SHORT = rsa.generate_private_key(public_exponent=65537, key_size=1024)
 _EC = ec.generate_private_key(ec.SECP256R1())
 
 
@@ -189,6 +190,8 @@ _REFUSED = {
     "jwk-alg-vs-header-alg": lambda: (_token(), None, _Idp({**_rsa_jwk(_RSA_A, "a"), "alg": "RS512"})),
     "encryption-key-is-not-a-signature-key": lambda: (
         _token(), None, _Idp({**_rsa_jwk(_RSA_A, "a"), "use": "enc"})),
+    "key-that-may-not-verify": lambda: (_token(), None, _Idp({**_rsa_jwk(_RSA_A, "a"), "key_ops": ["encrypt"]})),
+    "key-of-1024-bits": lambda: (_token(_SHORT), None, _Idp(_rsa_jwk(_SHORT, "a"))),
     # A kid listed twice is ambiguous: neither signer may authenticate.
     "kid-listed-twice-refuses-the-first-signer": lambda: (
         _token(_RSA_A, kid="a"), None, _Idp(_rsa_jwk(_RSA_A, "a"), _rsa_jwk(_RSA_B, "a"))),
@@ -942,6 +945,8 @@ def test_control_bidi_and_zero_width_characters_are_stripped():
         ("fetch https://svc:pa55@git.example.test/x", "fetch https://[REDACTED]@git.example.test/x"),
         ("key AKIAABCDEFGHIJKLMNOP here", "key [REDACTED] here"),
         ("-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\nafter", "[REDACTED]\nafter"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIB\n", "[REDACTED]"),
+        *((f"{kind}-AbCdEfGhIjKlMnOpQrSt12", "[REDACTED]") for kind in ("gldt", "glrt", "glptt")),
         # Negative controls: ordinary operations text is untouched.
         ("job ABC123 ended RC=0004 at 12:00:01", "job ABC123 ended RC=0004 at 12:00:01"),
         ("tokens per second: 41", "tokens per second: 41"),

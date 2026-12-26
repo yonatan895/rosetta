@@ -2036,7 +2036,8 @@ def test_rehearsal_namespace_gets_the_platforms_objects_and_no_workload():
     # No boundary to copy means no rehearsal, not a rehearsal without one.
     for broken, message in (
         ({**_INSTALLED_POLICY, "kind": "ConfigMap"}, "is not a NetworkPolicy"),
-        ({**_INSTALLED_POLICY, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}, "does not restrict egress"),
+        ({**_INSTALLED_POLICY, "spec": {"podSelector": {}, "policyTypes": ["Egress"]}}, "does not restrict egress"),
+        ({**_INSTALLED_POLICY, "spec": {**_INSTALLED_POLICY["spec"], "policyTypes": ["Ingress"]}}, "does not restrict egress"),
         ({**_INSTALLED_POLICY, "spec": {"policyTypes": ["Egress"], "egress": [{"ports": [{"port": 443}]}]}},
          "allows every destination"),
         ({**_INSTALLED_POLICY, "spec": {"policyTypes": ["Egress"], "egress": [{"to": []}]}},
