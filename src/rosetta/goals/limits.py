@@ -13,7 +13,7 @@ class Limits:
     # Every check takes one for each agreed test (8 to 16 of them, seen so far), and as many are kept for the last check. A model made 25 to 35
     # tries before the first check, and once 94 with one check in between.
     jobs: int = 200
-    hand_ins: int = 6  # each time the model says that it is done, after a yes
+    hand_ins: int = 6  # of files that changed, between two words of its user
     tokens: int = 20_000_000  # sent and answered, over all model calls of the goal
     window: int = 262_144  # tokens: the model's window, or this much of a larger one
     run_minutes: float = 60.0  # for z/OS to end a run, and to delete what it left; then the task goes on without it, or rests

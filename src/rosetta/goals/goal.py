@@ -33,7 +33,7 @@ from rosetta.goals.agreement import (
 )
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, newest, of, since
-from rosetta.goals.loop import Refused, Stop, Tool, fit
+from rosetta.goals.loop import Refused, Stop, Tool, args_of, calls_of, fit
 from rosetta.goals.place import (
     NOT_KNOWN,
     CannotRun,
@@ -138,6 +138,11 @@ def agreed(rows: Sequence[Row]) -> Proposal | None:
     return found.without(yes["without"])
 
 
+def may_run(rows: Sequence[Row]) -> Proposal | None:
+    """What was agreed to, until all of it passed and its user then wishes for something: that is another agreement, with a yes of its own."""
+    return None if of(since(list(rows), "yes"), "wish") else agreed(rows)
+
+
 def files(rows: Sequence[Row], proposal: Proposal) -> dict[str, str]:
     """The newest text of each file of the proposal, in the language that it has there."""
     known = {(body["name"], body["language"]): body["text"] for body in of(rows, "file")}
@@ -153,6 +158,25 @@ def verdict(rows: Sequence[Row], proposal: Proposal) -> Mapping[str, Any] | None
     """The newest check of all agreed tests on exactly the files as they are now."""
     now = tree(proposal, files(rows, proposal))
     return next((body for body in reversed(of(rows, "verdict")) if body["tree"] == now and body["agreed"] == proposal.code), None)
+
+
+def _proposed_before(rows: Sequence[Row], args: Mapping[str, Any]) -> str:
+    """The answer to a call that proposes the newest proposal once more. "" for another one, and once its user has said something that the second
+    writer of the tests has not heard."""
+    body = newest(rows, "proposal")
+    if body is None or any(one.get("text") for one in of(since(list(rows), "proposal"), "order")):
+        return ""
+    if args_of(next(one for one in calls_of(of(rows, "message")) if one["id"] == body["call"])) != args:
+        return ""
+    return (texts.SAME_AGREED if agreed(rows) else texts.SAME_PROPOSAL).format(code=body["code"])
+
+
+def _came_before(rows: Sequence[Row], run: Mapping[str, Any], call: str) -> Evidence | None:
+    """What came of exactly this run since the last word of its user, when the model may see that run and it was not for this very call."""
+    sent = {body["id"]: body for body in of(rows, "sent")}
+    seen = {body["id"] for body in of(rows, "job") if body["shown"] and body["work"] != call}
+    found = [evidence_of(body["evidence"]) for body in of(since(list(rows), *TURN), "ran") if body["id"] in seen and run.items() <= sent[body["id"]].items()]
+    return found[-1] if found and not not_tested(found[-1]) else None
 
 
 def passed(found: Mapping[str, Any] | None) -> bool:
@@ -293,10 +317,14 @@ class Goal:
     async def _propose(self, args: dict[str, Any], call: str) -> str:
         rows = self.rows()
         if not any(body["call"] == call for body in of(rows, "proposal")):
+            if same := _proposed_before(rows, args):
+                return same
             users, said = tuple(map(test_of, rows[0].body["tests"])), users_words(rows)
             shown = [test for test in users if test.shown]
             try:
-                draft = replace(drafted(args, self.place.system, self.spoken.languages, self.limits.agreed(), shown), task=self.task)
+                # A wish makes the code another one, so that an old yes is not taken for the new proposal, however alike they are.
+                draft = replace(drafted(args, self.place.system, self.spoken.languages, self.limits.agreed(), shown),
+                                task=f"{self.task}.{len(of(rows, 'wish'))}")
             except NotUsable as fault:
                 raise Refused(f"Not proposed: {fault}.") from None
             found = [(name, [(piece, line_with(rows, said, piece)) for piece in pieces]) for name, pieces in draft.rests]
@@ -336,6 +364,8 @@ class Goal:
     async def _write(self, args: dict[str, Any], call: str) -> str:
         rows = self.rows()
         proposal = proposal_of(rows)
+        if agreed(rows) and not may_run(rows):
+            raise Refused(texts.NOT_STORED)
         languages = {one.name: one.language for one in proposal.files} if proposal else {}
         name, text = str(args.get("name", "")).strip().upper(), args.get("text")
         if name not in languages:
@@ -356,7 +386,7 @@ class Goal:
 
     async def _run_test(self, args: dict[str, Any], call: str) -> str:
         rows = self.rows()
-        proposal = agreed(rows)
+        proposal = may_run(rows)
         if proposal is None:
             raise Refused(texts.BEFORE_YES)
         stored = files(rows, proposal)
@@ -375,10 +405,13 @@ class Goal:
                 check_test(case.test, 1)
             except (NotUsable, TypeError) as fault:
                 raise Refused(f"Not run: {str(fault).removeprefix('test 1: ')}.") from None
-        found = await self._run(call, case, proposal, stored, keep=len(proposal.cases))
+        came = _came_before(rows, self._start(case, proposal, stored), call)
+        found = came or await self._run(call, case, proposal, stored, keep=len(proposal.cases))
         wrote = self._wrote(proposal, case)
         ok, text = judged(case, found, wrote, self.place.system) if name else (False, tried(found, wrote, self.place.system))
         text = without_held(text, self.rows())
+        if came:
+            return f"{texts.SAME_RUN}\n{text}"
         return text if ok else text + await self._explained(found, _with_languages(proposal, stored), case.start)
 
     async def _explained(self, found: Evidence, files_: Mapping[str, tuple[str, str]], start: str) -> str:
@@ -407,14 +440,24 @@ class Goal:
 
     # The runs
 
+    def _start(self, case: Case, proposal: Proposal, stored: Mapping[str, str]) -> dict[str, Any]:
+        """What a run of a case is sent, but for its id."""
+        alone = {name for name, one in self.spoken.languages.items() if one.only_started}
+        sent = [{"name": one.name, "language": one.language, "text": stored[one.name]} for one in proposal.files
+                if one.language not in alone or one.name == case.start]
+        return {"system": self.place.system, "files": sent, "start": case.start, "argument": case.test.argument, "input": list(case.test.input)}
+
+    def _hangs(self, stored: Mapping[str, str]) -> bool:
+        """Whether a run of files that are still the same had to be ended by somebody since the user's last words, so that it would only hang again."""
+        rows = self.rows()
+        ended = {body["id"] for body in of(since(rows, "question"), "ran") if body.get("late") and body["evidence"]["ran"] != Ran.ENDED}
+        return any(body["id"] in ended and all(stored.get(one["name"]) == one["text"] for one in body["files"]) for body in of(rows, "sent"))
+
     async def _run(self, work: str, case: Case, proposal: Proposal, stored: Mapping[str, str], keep: int = 0) -> Evidence:
         """What one start of exactly these files gives, in data sets of its own. `work` names what it is for: after a restart, or when an
         answer was lost, the same work is the same run. Runs come one after another, and `keep` of them are left for later. When the place
         was at fault the work is done once more, under a new id, which counts too."""
-        alone = {name for name, one in self.spoken.languages.items() if one.only_started}
-        sent = [{"name": one.name, "language": one.language, "text": stored[one.name]} for one in proposal.files
-                if one.language not in alone or one.name == case.start]
-        run = {"system": self.place.system, "files": sent, "start": case.start, "argument": case.test.argument, "input": list(case.test.input)}
+        run = self._start(case, proposal, stored)
         while True:
             rows = self.rows()
             jobs, ended = of(rows, "job"), {body["id"]: evidence_of(body["evidence"]) for body in of(rows, "ran")}
@@ -457,7 +500,8 @@ class Goal:
             evidence, taken = {"ran": Ran.REFUSED, "said": [fault.text], "file": fault.file or None}, False
         except OtherRun:
             pass
-        self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "sent": taken, "job": where}))
+        late = any(body["reason"] == "run" for body in of(since(self.rows(), "job"), "stopped"))  # it went on for longer than a run may
+        self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "sent": taken, "job": where, "late": late}))
         await self._clear(self.rows())
         if evidence["ran"] == Ran.NOT_STARTED and evidence.get("said"):  # no other run changes that
             raise Stop("system", texts.LACKS.format(system=self.place.system, said=" ".join(evidence["said"])))
@@ -473,20 +517,24 @@ class Goal:
         return await asked(self.place, ask, ended, self.limits, self.log.clock, self._sleep, self._may)
 
     async def gate(self, may: bool) -> str | None:
-        """The model says that it is done: what is missing, or None when its turn ends. When every shown test passed and a held-back one did
-        not, the model hears of it once; after that the user says who is wrong."""
+        """The model says that it is done: what is missing, or None when its turn ends. Its files are handed in when all are written and no check
+        has seen them like this since its user's last words. When every shown test passed and a held-back one did not, the model hears of it
+        once; after that the user says who is wrong."""
         rows = self.rows()
-        if any(row.kind in ("asked", "cannot") for row in since(rows, "question")) or (proposal := agreed(rows)) is None:
+        now = since(rows, "question")
+        if any(row.kind in ("asked", "cannot") for row in now) or (proposal := may_run(rows)) is None:
             return None
-        count = len(of(since(rows, "yes"), "hand_in"))
+        stored = files(rows, proposal)
         if not of(since(rows, "message"), "hand_in"):  # else it was at this hand-in when the worker ended
-            if count >= self.limits.hand_ins:
+            checked = next((body for body in reversed(of(now, "verdict")) if (body["tree"], body["agreed"]) == (tree(proposal, stored), proposal.code)), None)
+            if checked and not faults_of(checked):  # the rest is for its user to say
+                return None
+            if fault := _not_written(proposal, stored) or (texts.NOT_CHANGED if checked else texts.HUNG if self._hangs(stored) else ""):
+                return texts.NOT_HANDED_IN.format(fault=fault) if may else None
+            if len(of(now, "hand_in")) >= self.limits.hand_ins:
                 return None
             self.log.add(self.task, ("hand_in", None))
-            count += 1
-        more, stored = may and count < self.limits.hand_ins, files(rows, proposal)
-        if missing := _not_written(proposal, stored):
-            return texts.NOT_FINISHED.format(fault=missing) if more else None
+        more = may and len(of(since(self.rows(), "question"), "hand_in")) < self.limits.hand_ins
         found = newest(since(rows, "message"), "verdict")
         if found is None:
             found = await self._check(proposal, stored)
@@ -501,7 +549,7 @@ class Goal:
 
     async def _check(self, proposal: Proposal, stored: Mapping[str, str]) -> Mapping[str, Any]:
         """Every agreed test in a new run on exactly the files as they are, the held-back ones only once every shown one passed, and none after
-        one that could not run at all. No earlier run counts."""
+        one that could not run at all or had to be ended. No earlier run counts."""
         number, stopped = len(of(self.rows(), "hand_in")), False
         results: list[dict[str, Any]] = []
         for case in (*proposal.shown, *proposal.held):
@@ -511,7 +559,7 @@ class Goal:
                     seen = await self._run(f"{number}:{case.start}:{name}", case, proposal, stored)
                     ok, why = judged(case, seen, self._wrote(proposal, case), self.place.system)
                     more = await self._explained(seen, _with_languages(proposal, stored), case.start) if shown and ok is False else ""
-                    stopped = never_ran(seen)
+                    stopped = never_ran(seen) or self._hangs(stored)
             results.append({"test": name, "shown": shown, "passed": ok, "why": why, "more": more})
         return {"tree": tree(proposal, stored), "agreed": proposal.code, "results": results}
 
@@ -521,8 +569,8 @@ class Goal:
         rows = self.rows()
         parts = ["What the user said, in this order:", *(f"- {body['content']}" for body in of(rows, "question"))]
         if proposal := agreed(rows) or proposal_of(rows):
-            yes = agreed(rows) is not None
-            parts.append(texts.AGREEMENT.format(code=proposal.code, yes="the user agreed to it" if yes else "it waits for the user's yes"))
+            stands = "agreed" if may_run(rows) else "passed" if agreed(rows) else "waits"
+            parts.append(texts.AGREEMENT.format(code=proposal.code, stands=texts.STANDS[stands]))
             parts += [f"Goal: {proposal.goal}", "Decided and assumed:", *proposal.points, f"The user will start: {proposal.start}",
                       f"It may change: {proposal.may_touch}", "Not tested:", proposal.not_tested, "The tests that you may see:",
                       *(tests_text([case.test], case.start) for case in proposal.shown), f"Held back from you: {len(proposal.held)}."]
@@ -540,7 +588,7 @@ class Goal:
 async def asked[T](place: Place, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool], limits: Limits, clock: Callable[[], float],
                    sleep: Callable[[float], Awaitable[None]], may: Callable[[], None]) -> T:
     """The connector's answer, asked again until it has `ended` or the time is over: the last one then. The time begins anew after a call that
-    got no answer, since nothing is known then. So it is asked for as long as the worker `may` act for its user, who gives that a `Stop`."""
+    got no answer, since nothing is known then; `Stop` when none came for that long, or when the worker `may` not act for its user any more."""
     until, wait = clock() + limits.run_minutes * 60, limits.look_s
     while True:
         may()
@@ -550,6 +598,8 @@ async def asked[T](place: Place, ask: Callable[[], Awaitable[T]], ended: Callabl
             if fault.final:
                 raise Stop("connector", texts.CONNECTOR.format(system=place.system, text=fault.text.rstrip("."))) from None
             place.silent_since = place.silent_since or clock()
+            if clock() - place.silent_since > limits.run_minutes * 60:  # it would keep its place at work from goals on other systems
+                raise Stop("silent", texts.GONE_SILENT.format(system=place.system, minutes=f"{limits.run_minutes:g}")) from None
             until, wait = clock() + limits.run_minutes * 60, min(2 * wait, SILENT_S)
         else:
             place.silent_since, wait = None, limits.look_s

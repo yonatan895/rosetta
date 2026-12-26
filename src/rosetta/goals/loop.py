@@ -10,17 +10,21 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from rosetta.goals import texts
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, of, since
+from rosetta.goals.log import TURN, Log, Row, of, since
 from rosetta.logs import json_log
 
 log_ = logging.getLogger("goals")
 CHARS_A_TOKEN = 2.5  # of listings and programs, which take more tokens than prose
+# Until a turn is ended: replies in a row that brought nothing, answers that the very same was asked for again, and proposals.
+IDLE_MOST, AGAIN_MOST, PROPOSALS_MOST = 3, 3, 3
+_IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN))
 Message = dict[str, Any]
 
 
@@ -82,19 +86,23 @@ def messages(rows: Sequence[Row]) -> list[Message]:
     return sent
 
 
-def _args(call: Message) -> dict[str, Any] | None:
-    """The arguments of a call, None when they are not one JSON object."""
+def args_of(call: Message) -> dict[str, Any] | str:
+    """The arguments of a call, or why they are not one JSON object. A line end that stands in a text as it is, as models write it, is taken."""
     try:
-        args = json.loads(call["function"]["arguments"] or "{}")
-    except ValueError:
-        return None
-    return args if isinstance(args, dict) else None
+        args = json.loads(call["function"]["arguments"] or "{}", strict=False)
+    except ValueError as fault:
+        return str(fault)
+    return args if isinstance(args, dict) else "they are something else"
 
 
 def _readable(message: Message) -> Message:
     """As every server takes it: many read the arguments of all earlier calls, and one that is no JSON object would end the conversation."""
-    calls = [call if call["function"]["arguments"] and _args(call) is not None else {**call, "function": {**call["function"], "arguments": "{}"}}
-             for call in message.get("tool_calls") or ()]
+    def strict(call: Message) -> Message:
+        text, args = call["function"]["arguments"], args_of(call)
+        if text and min(text) >= " " and isinstance(args, dict):
+            return call
+        return {**call, "function": {**call["function"], "arguments": json.dumps(args if isinstance(args, dict) else {}, ensure_ascii=False)}}
+    calls = [strict(call) for call in message.get("tool_calls") or ()]
     return {**message, "tool_calls": calls} if calls else message
 
 
@@ -149,9 +157,22 @@ def fit(text: str, most: int) -> str:
     return f"{head}\n[... lines {first} to {last - 1} are not shown; ask for them by number or by a text they hold ...]\n{tail}"
 
 
+def _idle(turn: Sequence[Message]) -> int:
+    """How many replies in a row, since the last call, held neither a call nor finished files."""
+    calls = [at for at, one in enumerate(turn) if one["role"] == "tool"]
+    return sum(str(one.get("content")).startswith(_IDLE) for one in turn[calls[-1] + 1 if calls else 0:])
+
+
+def _circles(rows: Sequence[Row]) -> bool:
+    """Whether the model asks for the very same again and again while nothing changes, or proposes again and again before its user can read it."""
+    told = [str(one.get("content")) for one in of(since(list(rows), *TURN, "file", "proposal"), "message")]
+    again = Counter(text for text in told if text.startswith(texts.SAME))
+    return max(again.values(), default=0) >= AGAIN_MOST or len(of(since(list(rows), "question"), "proposal")) >= PROPOSALS_MOST
+
+
 async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limits: Limits, gate: Gate, state: Callable[[], str]) -> None:
-    """Work until the model writes to the user and `gate(may it still call)` finds nothing missing; then the turn ends with
-    the row `end`. `state()` is what a new conversation begins with. A call that `Stop` breaks off stays open, and is made again when the
+    """Work until the model writes to the user and `gate(may it still call)` finds nothing missing, or it does nothing more; then the turn ends
+    with the row `end`. `state()` is what a new conversation begins with. A call that `Stop` breaks off stays open, and is made again when the
     task goes on."""
     specs = [tool.spec for tool in tools.values()]
 
@@ -160,13 +181,13 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
 
     async def made(call: Message, before: int) -> str:
         """What a call brought. `before` it the goal made so many."""
-        name, args = call["function"]["name"], _args(call)
+        name, args = call["function"]["name"], args_of(call)
         if before >= limits.calls:
             raise Refused("Not made: the calls of this goal are used up.")
         if name not in tools:
             raise Refused(f'There is no tool "{name}". The tools are: {", ".join(tools)}.')
-        if args is None:
-            raise Refused(f"The arguments were not one JSON object. {name} takes {json.dumps(tools[name].parameters.get('properties', {}))}")
+        if isinstance(args, str):
+            raise Refused(f"The arguments were not one JSON object: {args}. {name} takes {json.dumps(tools[name].parameters.get('properties', {}))}")
         return await tools[name].run(args, call["id"])
 
     while True:
@@ -188,18 +209,17 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             continue
         why = ("its calls are used up" if len(every) >= limits.calls
                else "its tokens are used up" if tokens_of(rows) >= limits.tokens
+               else "you ask for the same again and again" if _circles(rows)
                else "")
-        last, told = sent[-1] if sent else {"role": "none"}, [one.get("content") for one in of(since(rows, "question"), "message")]
+        last, turn = sent[-1] if sent else {"role": "none"}, of(since(rows, "question"), "message")
         if last["role"] == "assistant":
-            if last.get("content"):
-                missing = await gate(not why)
-            else:
-                missing = texts.EMPTY if told.count(texts.EMPTY) < 2 else None
-            log.add(task, ("message", {"role": "user", "content": missing}) if missing is not None else ("end", None))
-            if missing is None:
+            missing = await gate(not why) if last.get("content") else texts.EMPTY
+            if missing is None or missing.startswith(_IDLE) and _idle(turn) + 1 >= IDLE_MOST:
+                log.add(task, ("end", {"why": "idle" if missing else "circles" if _circles(rows) else ""}))
                 return
+            log.add(task, ("message", {"role": "user", "content": missing}))
             continue
-        if why and texts.LAST.format(why=why) not in told:
+        if why and texts.LAST.format(why=why) not in [one.get("content") for one in turn]:
             log.add(task, ("message", {"role": "user", "content": texts.LAST.format(why=why)}))
             continue
         if not why and size(rows) > limits.conversation and any(one["role"] == "assistant" for one in sent):

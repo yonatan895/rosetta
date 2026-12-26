@@ -36,6 +36,15 @@ from rosetta.tool_names import SOURCES as SOURCE_TOOLS
 log = logging.getLogger("goals")
 
 
+def _told(ended: asyncio.Task[None]) -> None:
+    """Why the worker ended, for the log of the process: its probe says only that it did."""
+    if ended.cancelled() or (fault := ended.exception()) is None:
+        return
+    while isinstance(fault, BaseExceptionGroup):
+        fault = fault.exceptions[0]
+    log.error(json_log("goals", "worker_ended", error=error_type(fault), sqlite=getattr(fault, "sqlite_errorname", None)))
+
+
 def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token: str) -> FastAPI:
     """`working` gives the worker for as long as the process runs."""
     if not token.strip():
@@ -47,6 +56,8 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
         async with working() as worker:
             app.state.worker = worker
             app.state.tasks = [asyncio.create_task(worker.run()), asyncio.create_task(worker.tidy())]
+            for task in app.state.tasks:
+                task.add_done_callback(_told)
             try:
                 yield
             finally:

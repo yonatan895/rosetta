@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -132,7 +133,9 @@ def test_strangers_and_faults_get_fixed_words(caplog: pytest.LogCaptureFixture) 
             await asyncio.Event().wait()
 
         async def tidy(self) -> None:
-            raise RuntimeError(SECRET)
+            fault = sqlite3.OperationalError(SECRET)
+            fault.sqlite_errorname = "SQLITE_FULL"
+            raise fault
 
         async def end(self, tasks: list[asyncio.Task[None]]) -> None:
             tasks[0].cancel()
@@ -150,7 +153,7 @@ def test_strangers_and_faults_get_fixed_words(caplog: pytest.LogCaptureFixture) 
         replies = [ask("x"), ask(owner=SECRET), ask(), service.get("/healthz")]
     assert [(one.status_code, one.json()["code"]) for one in replies] == [
         (401, "unauthorized"), (422, "invalid_request"), (500, "internal_error"), (503, "not_working")]
-    assert SECRET not in caplog.text + "".join(one.text for one in replies)
+    assert SECRET not in caplog.text + "".join(one.text for one in replies) and '"sqlite": "SQLITE_FULL"' in caplog.text
 
 
 def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools, rig: Rig) -> None:  # noqa: F811

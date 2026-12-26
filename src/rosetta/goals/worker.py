@@ -107,9 +107,9 @@ class Worker:
         rows = self.log.rows(task)
         found = page(task, rows, self._sees(rows, order), rows[0].body["owner"] == order.owner, limits_of(rows, self.limits), self._waits(task, rows))
         if not said and found.task["state"] == "works":
-            asks = [("The model server", self.model.silent_since), *((f"The connector of {place.system}", place.silent_since) for place in (
-                self._places.get(task),) if place)]
-            said = self._no_tools or next((texts.SILENT.format(who=who, at=when(at)) for who, at in asks if at), "")
+            place, at = self._places.get(task), self.model.silent_since
+            said = self._no_tools or (texts.MODEL_SILENT.format(at=when(at)) if at else texts.CONNECTOR_SILENT.format(
+                system=place.system, at=when(place.silent_since), minutes=f"{self.limits.run_minutes:g}") if place and place.silent_since else "")
         if said:
             found.parts.insert(0, ("say", [said]))
         return found
@@ -175,6 +175,8 @@ class Worker:
         if unknown:
             return texts.NO_SUCH_TEST.format(name=unknown, names=", ".join(names))
         other = before != proposal.without(out)
+        if before is not None and not other:  # sent once more: only "go on" goes on
+            return ""
         if state not in ("proposes", "stopped") and not (state == "paused" and other) and not (state == "not_finished" and out):
             if before is None:
                 return texts.NO_PROPOSAL.format(code=order.code)
@@ -199,7 +201,8 @@ class Worker:
         state, proposal, typed = state_of(rows), proposal_of(rows), order.text.strip()
         words = proposal.quoted(typed) if proposal and state != "asks" else typed  # a question has numbers of its own
         last = next(row for row in reversed(rows) if row.kind == "order")
-        if order.action == "answer" and typed and typed == last.body.get("typed"):  # its user has seen nothing of the task since
+        again = typed.casefold() == texts.GOES_ON and state in ("paused", "stopped", "not_finished")  # it can be wanted twice, and harms nobody
+        if order.action == "answer" and typed and typed == last.body.get("typed") and not again:  # its user has seen nothing of the task since
             if state != "works":
                 self.log.add(task, order.row())
             return self._page(task, order, texts.TAKEN.format(at=when(last.at)))
@@ -213,7 +216,8 @@ class Worker:
             return _said(texts.DELETED.format(code=task))
         if order.action == "answer":  # a pause broke nothing off, so without other words the model need not hear of it
             goes_on = state == "paused" and typed.casefold() == texts.GOES_ON
-            self.log.add(task, order.row(words), ("goes_on", None) if goes_on else question(words))
+            wish = [("wish", None), ("message", {"role": "user", "content": texts.WISH})] if state == "passed" else []
+            self.log.add(task, order.row(words), ("goes_on", None) if goes_on else question(words), *wish)
         elif order.action == "stop" and state not in ENDED:
             text = texts.STOPPED if owns else texts.STOPPED_BY_OTHER.format(system=rows[0].body["system"])
             self.log.add(task, *([order.row()] if owns else []), *given_up(rows), *broken_off(rows), ("stopped", {"reason": "user", "text": text}))
@@ -264,6 +268,13 @@ class Worker:
             if len(self._at_work) < self.limits.tasks_at_once and owner not in busy:
                 busy.add(owner)
                 self._at_work[task] = group.create_task(self._work(task))
+                self._at_work[task].add_done_callback(partial(self._rests, task))
+
+    def _rests(self, task: str, _: asyncio.Task[None]) -> None:
+        """It is at work no more. Not at the end of `_work`, which never begins when a stop comes before its first step."""
+        del self._at_work[task]
+        self._places.pop(task, None)
+        self._changed.set()
 
     async def _work(self, task: str) -> None:
         """Until its turn ends. What lets it wait for its user is a row too, but for a stop, which has one already, and an end of the worker,
@@ -277,10 +288,6 @@ class Worker:
         except Exception as fault:
             log.error(json_log("goals", "task_failed", task=task), exc_info=fault)
             self.log.add(task, ("stopped", {"reason": "fault", "text": texts.FAULT}))
-        finally:
-            self._at_work.pop(task, None)
-            self._places.pop(task, None)
-            self._changed.set()
 
     async def _turn(self, task: str) -> None:
         await self.sources.complete()

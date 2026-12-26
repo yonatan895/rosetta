@@ -20,6 +20,7 @@ from rosetta.goals.goal import (
     files,
     held_failures,
     left_of,
+    may_run,
     no_access,
     passed,
     proposal_of,
@@ -111,7 +112,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
     if not sees:
         read = ", ".join(map(texts.source_name, sources(rows))) or "nothing so far"
         out.say(texts.NOT_FOR_YOU.format(system=system, sources=read) if owns or of(rows, "yes") else texts.NOT_YET)
-        _ways(out, code, state, rows, False, False)
+        _ways(out, code, state, rows, False, ())
         return out
     now = since(list(rows), "question")
     proposal, told = agreed(rows) or proposal_of(rows), _told(now)
@@ -119,7 +120,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
     out.task |= {"live": bool(runs_of(rows)) or any(source.startswith("zos") for source in sources(rows)), "told": told, "proposal": proposal.code if proposal else "", "question": (newest(now, "asked") or {}).get("question", ""),
                  "start": proposal.start if proposal else "",
                  "files": [{"name": name, "language": proposal.language_of(name), "text": text} for name, text in stored.items()] if proposal else []}
-    if agreed(rows) and state != "passed":
+    if may_run(rows) and state != "passed":
         yes = next(row for row in reversed(rows) if row.kind == "yes")
         left = f"without these tests: {', '.join(yes.body['without'])}" if yes.body["without"] else "with all tests of the proposal"
         more = texts.ANOTHER_YES.format(code=yes.body["code"]) if owns and state == "works" else ""
@@ -136,10 +137,12 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         _proposal(out, rows, proposal, told)
     elif state == "passed" and proposal:
         _result(out, rows, proposal, told)
+    if state == "not_finished" and (why := _why_ended(now, limits)):
+        out.say(why)
     if state in ("not_finished", "paused", "stopped"):
         _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told)
     used = _used(rows)
-    used_up = state in ENDED and any(took >= getattr(limits, name) for name, took in used.items())
+    used_up = [name for name, took in used.items() if took >= getattr(limits, name)] if state in ENDED else []
     if used_up or agreed(rows) and state in (*ENDED, "paused"):
         out.say(texts.USED.format(calls=f"{used['calls']:,} of {limits.calls:,}", jobs=f"{used['jobs']:,} of {limits.jobs:,}"))
     refused, names = no_access(of(rows, "ran"))
@@ -163,12 +166,17 @@ def _told(now: Sequence[Row]) -> str:
 
 
 def _used(rows: Sequence[Row]) -> dict[str, int]:
-    """What the goal took of each of its limits."""
-    return {"calls": len(calls_of(of(rows, "message"))), "jobs": len(runs_of(rows)), "hand_ins": len(of(since(list(rows), "yes"), "hand_in")),
-            "tokens": tokens_of(rows)}
+    """What the goal took of each limit that counts for all of it."""
+    return {"calls": len(calls_of(of(rows, "message"))), "jobs": len(runs_of(rows)), "tokens": tokens_of(rows)}
 
 
-def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, used_up: bool) -> None:
+def _why_ended(now: Sequence[Row], limits: Limits) -> str:
+    """Why a turn ended, where the model did not end it in its own words."""
+    why = (newest(now, "end") or {}).get("why") or ("hand_ins" if len(of(now, "hand_in")) >= limits.hand_ins else "")
+    return texts.WHY_ENDED[why] if why else ""
+
+
+def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, used_up: Collection[str]) -> None:
     """The orders that fit next, each as a whole line."""
     lines = _own_ways(out, code, state, rows, used_up) if owns else []
     if state in LIVE:
@@ -177,7 +185,7 @@ def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, use
         out.say("\n".join(f"- {one}" for one in lines))
 
 
-def _own_ways(out: Page, code: str, state: str, rows: Sequence[Row], used_up: bool) -> list[str]:
+def _own_ways(out: Page, code: str, state: str, rows: Sequence[Row], used_up: Collection[str]) -> list[str]:
     lines, shown = [], proposal_of(rows)
     if shown and state == "proposes":
         pairs = shown.against()
@@ -185,11 +193,14 @@ def _own_ways(out: Page, code: str, state: str, rows: Sequence[Row], used_up: bo
             out.orders.append(f"agree {shown.code}")
             lines.append(texts.TO_AGREE.format(code=shown.code))
         lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=pairs[0][1] if pairs else "NAME, NAME"))
-    if state == "not_finished" and (proposal := agreed(rows)) and (failed := held_failures(verdict(rows, proposal))):
-        yes = newest(rows, "yes") or {}
-        lines.append(texts.TEST_IS_WRONG.format(code=yes["code"], names=", ".join([*yes["without"], *failed])))
+    if state == "not_finished" and "jobs" not in used_up and (proposal := agreed(rows)):
+        yes, found = newest(rows, "yes") or {}, verdict(rows, proposal) or {"results": ()}
+        failed = [one["test"] for one in found["results"] if one["passed"] is False]
+        lines.append(texts.TEST_IS_WRONG.format(code=yes["code"], names=", ".join([*yes["without"], *(
+            failed if 0 < len(failed) < len(proposal.cases) else ["NAME"])])))
     if state in texts.TO_ANSWER:
-        lines.append(texts.USED_UP if used_up and state in ENDED else texts.TO_ANSWER[state].format(code=code))
+        lines.append(texts.USED_UP.format(names=", ".join(texts.LIMIT_NAMES[one] for one in used_up)) if used_up
+                     else texts.TO_ANSWER[state].format(code=code))
     if state == "works":  # else the chat would put an end into the field where an answer is asked for
         out.orders += [f"result of task {code}", f"stop task {code}"]
         lines.append(texts.TO_SEE.format(code=code))
