@@ -117,8 +117,8 @@ class Proposal:
         whole = replace(self, cases=(*self.cases, *(Case(self.start, test) for test in (*theirs, *more))))
         if one_new and not replace(whole, cases=whole.shown).against():
             if added and all(test.shown for test in more):
-                raise NotUsable('", held back" must stand behind the name of a test whose case the writer of the programs does not know from another '
-                                "test or from the request")
+                raise NotUsable("no test here is held back that is new to the writer of the programs. Hold back one with an input or argument that no "
+                                "other test has and the request does not give. Only this input must be new: the rule behind it may well be known")
             new = whole.new_to_the_model(words)
             check_tests(words, [*more, *(test for test in theirs if test.shown or test.name in new), *own], ALL_TESTS_MAX)
         return whole
