@@ -547,36 +547,35 @@ def test_file_content_is_framed_redacted_and_escaped(tmp_path: Path):
     assert result["content"][0]["text"].count("</tool-output>") == 1  # type: ignore[index]
 
 
-_LOGON_SCRIPT = "ftp -n h <<EOF\nuser BOB QXJZ1\nput a b\nEOF\ncurl -u BOB:QXJZ2 h"
-_STAMP = "2026-11-01T10:00:00.123456Z 01O "
+_SCRIPT = "ftp -n h <<EOF\nuser BOB QXJZ1\nput a b\nEOF\ncurl -u BOB:QXJZ2 h\nTOKEN=QXJZ1\\\nQXJZ2"
+_SCREENED = re.sub(r"QXJZ\d\\?", "[REDACTED]", _SCRIPT)
+
+
+def _stamped(text: str) -> str:
+    return re.sub("(?m)^", "2026-11-01T10:00:00.123456Z 01O ", text) + "\n"
 
 
 @pytest.mark.parametrize(
     ("tool", "args", "route", "reply", "field", "expected"),
     [
-        ("read_file", {"file_path": "src/main.py"}, "projects/7/repository/files/src%2Fmain.py/raw", _LOGON_SCRIPT, "text",
-         "ftp -n h <<EOF\nuser BOB [REDACTED]\nput a b\nEOF\ncurl -u BOB:[REDACTED] h"),
+        ("read_file", {"file_path": "src/main.py"}, "projects/7/repository/files/src%2Fmain.py/raw", _SCRIPT, "text", _SCREENED),
         # A match is a window of its file: the lines that show a logon may stand above it or below.
         ("search_code", {"query": "x"}, "projects/7/search", [{"startline": 41, "data":
           "BOB QXJZ1\nput a b\nquit\n//S EXEC FTPPROC\n//INPUT DD *\nBOB\nQXJZ1\n"}], "data",
          "[REDACTED]\nput a b\nquit\n//S EXEC FTPPROC\n//INPUT DD *\nBOB\n[REDACTED]\n"),
         ("get_merge_request_diffs", {"iid": 3}, "projects/7/merge_requests/3/diffs",
-         [{"diff": "@@ -3 +3 @@\n-a line of plain words\n+a new line of plain words\n@@ -9,3 +9,3 @@ f\n BOB\n-QXJZ1\n+QXJZ2\n put a b\n"}],
-         "diff",
-         ("@@ -3 +3 @@\n-a line of plain words\n+a new line of plain words\n"
+         [{"diff": "@@ -3 +3 @@\n-token: -----BEGIN PRIVATE KEY-----\n-QXJZ\n------END PRIVATE KEY-----\n+TOKEN=QXJZ1\\\n+QXJZ2\n"
+                   "@@ -9,3 +9,3 @@ f\n BOB\n-QXJZ1\n+QXJZ2\n put a b\n"}], "diff",
+         ("@@ -3 +3 @@\n-token: [REDACTED]\n+TOKEN=[REDACTED]\n+[REDACTED]\n"
           "@@ -9,3 +9,3 @@ f\n [REDACTED]\n-[REDACTED]\n+[REDACTED]\n put a b\n")),
         ("get_issue", {"iid": 5}, "projects/7/issues/5",
-         {"iid": 5, "title": "sshpass -p QXJZ1 ssh h fails", "description": _LOGON_SCRIPT}, "description",
-         "ftp -n h <<EOF\nuser BOB [REDACTED]\nput a b\nEOF\ncurl -u BOB:[REDACTED] h"),
+         {"iid": 5, "title": "sshpass -p QXJZ1 ssh h fails", "description": _SCRIPT}, "description", _SCREENED),
         ("list_issue_notes", {"iid": 5}, "projects/7/issues/5/notes", [{"id": 1, "body": "it runs sshpass -p QXJZ1 ssh h"}], "body",
          "it runs sshpass -p [REDACTED] ssh h"),
-        ("read_job_log", {"job_id": 41}, "projects/7/jobs/41/trace",
-         "".join(_STAMP + line + "\n" for line in _LOGON_SCRIPT.split("\n")), "text",
-         "".join(_STAMP + line + "\n" for line in
-                 ("ftp -n h <<EOF", "user BOB [REDACTED]", "put a b", "EOF", "curl -u BOB:[REDACTED] h"))),
+        ("read_job_log", {"job_id": 41}, "projects/7/jobs/41/trace", _stamped(_SCRIPT), "text", _stamped(_SCREENED)),
     ],
 )
-def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
+def test_secrets_are_redacted_on_every_text_route(
     tmp_path: Path, tool: str, args: dict[str, object], route: str, reply: object, field: str, expected: str
 ):
     fake = FakeGitLab()
@@ -1407,6 +1406,7 @@ def test_whole_text_screen_covers_these_secret_shapes() -> None:
             for pad in (b"\r", b"\x1b[0K", b"\xe2\x80\x8b")  # CR, ANSI, zero-width space
         ),
         (b"HDR Bearer", b"\n"),  # blank lines: only an auth scheme's \s+ spans them
+        (b"HDR Bearer", b" \\\n"),
     ],
 )
 def test_job_log_lookbehind_starting_on_a_key(tmp_path: Path, key: bytes, pad: bytes) -> None:

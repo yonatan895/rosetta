@@ -653,7 +653,7 @@ def test_a_launch_without_reasoning_checks_two_keys_on_a_network_of_its_own(lab)
 
 
 def test_a_gateway_that_accepts_a_wrong_key_is_stopped_and_never_handed_over(lab):
-    """And the reason is told, although the runtime refuses the first removal."""
+    """The first removal fails: the reason is still told."""
     refused = lab.run("serve", FAKE_WRONG_KEY="200", FAKE_SCENARIO="rm-fails-once")
     assert refused.returncode == 1 and "wrong key was accepted" in refused.stderr, refused.stderr
     assert not (lab.root / "gateway.env").exists() and (lab.networks, lab.containers) == (BRIDGE, {})

@@ -4935,7 +4935,6 @@ _ADDED_TEXT = {
     ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_FILTERS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
-    **{("rosetta.mcp.bridge", name): "a pattern: never in a read's text" for name in ("CARD_END", "MARK")},
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_END_MARKER"): "the bridge's, pinned equal",

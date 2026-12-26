@@ -37,6 +37,8 @@ from rosetta.gateways.config_file import (
     config_from_document,
 )
 from rosetta.logs import error_type
+from rosetta.mcp import logon_screen
+from rosetta.mcp.logon_screen import JOIN, TO_TOKEN, TO_VALUE, TOKEN, mask
 from rosetta.mcp.server import (
     INVALID_PARAMS,
     INVALID_REQUEST,
@@ -258,20 +260,24 @@ _SECRET_NAME: Final = (
     r"(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)"
 )
 _SECRET_KEY_RE: Final = re.compile(rf"(?i)^[\w.-]{{0,40}}{_SECRET_NAME}[\w.-]{{0,40}}$")
-# Each pattern is bounded, so the whole pass stays linear in the text.
-_REDACTIONS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+# Between a key and its value, and what stands in quotes: both go on over a line that ends in a mark,
+# as the value itself does (JOIN).
+_GAP: Final = rf"(?:\s|{TO_VALUE})"
+_IN_QUOTES: Final = rf"(?:{logon_screen.MARK}|[^'\"\n]){{0,4096}}"
+_PRIVATE_KEY_RE: Final = re.compile(
+    r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|\Z)", re.DOTALL
+)
+# Each pattern is bounded, so the whole pass stays linear in the text, and keeps the number of lines. A key
+# comes before the tokens known by their own shape: such a token can go on over a line end too.
+_REDACTIONS: Final[tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...]] = (
+    (re.compile(rf"(?i)\b((?:bearer|basic|splunk){TO_TOKEN}){TOKEN}{{12,}}"), mask),
     (
         re.compile(
-            r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|\Z)",
-            re.DOTALL,
+            rf"(?i)\b(authorization\s{{0,8}}[:=](?:\s|{logon_screen.MARK}[ \t]*+){{0,8}})"
+            rf"(?:[\w-]{{1,40}}(?:[ \t]|{TO_VALUE})+)?(?:{JOIN}|[^\n]){{1,4096}}"
         ),
-        REDACTED,
+        mask,
     ),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"), REDACTED),
-    (re.compile(r"(?<![A-Za-z0-9])gl[a-z]{2,5}-[A-Za-z0-9_-]{20,}"), REDACTED),
-    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
-    (re.compile(r"(?i)\b(bearer|basic|splunk)(\s+)[A-Za-z0-9._~+/=-]{12,}"), rf"\1\2{REDACTED}"),
-    (re.compile(r"(?i)\b(authorization\s{0,8}[:=]\s{0,8})[^\r\n]{1,4096}"), rf"\1{REDACTED}"),
     (
         re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,20}://)[^\s/@:]{1,256}:[^\s/@]{1,256}@"),
         rf"\1{REDACTED}@",
@@ -280,11 +286,14 @@ _REDACTIONS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
         # key = value, key: value, "key": "value", 'key'='value' (a quoted
         # value is redacted up to its closing quote, spaces included).
         re.compile(
-            rf"(?i)\b([\w.-]{{0,40}}?{_SECRET_NAME}[\w.-]{{0,40}}['\"]?\s{{0,8}}[:=]\s{{0,8}})"
-            r"(?:(['\"])[^'\"\r\n]{0,4096}\2|[^\s'\",;&}}]{1,4096})"
+            rf"(?i)\b([\w.-]{{0,40}}?{_SECRET_NAME}[\w.-]{{0,40}}['\"]?{_GAP}{{0,8}}[:=]{_GAP}{{0,8}})"
+            rf"(?:'{_IN_QUOTES}'|\"{_IN_QUOTES}\"|(?:{JOIN}|[^\s'\",;&}}]){{1,4096}})"
         ),
-        rf"\1{REDACTED}",
+        mask,
     ),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"), REDACTED),
+    (re.compile(r"(?<![A-Za-z0-9])gl[a-z]{2,5}-[A-Za-z0-9_-]{20,}"), REDACTED),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
 )
 _MAX_DEPTH: Final = 4
 
@@ -292,31 +301,41 @@ _MAX_DEPTH: Final = 4
 type Screen = Callable[[str], str]
 
 
-def clean_text(text: str, screens: tuple[Screen, Screen] | None = None) -> str:
-    """Drop control, format (bidi, zero-width), surrogate and private-use
-    characters, keeping newline and tab; then redact secret-shaped strings. A gateway's
-    own `screens` hide the secrets its texts write in other shapes: one runs after the private
-    keys, before the patterns that would take a part of such a secret for the whole, one last."""
+def without_private_keys(text: str) -> str:
+    """Drop control, format (bidi, zero-width), surrogate and private-use characters, keeping
+    newline and tab; then redact private keys, the only secrets that take their lines with them."""
     kept = "".join(
         c
         for c in text
         if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn")
     )
-    first, last = screens or (None, None)
-    for number, (pattern, replacement) in enumerate(_REDACTIONS):
-        if number == 1 and first is not None:
-            kept = first(kept)
-        kept = pattern.sub(replacement, kept)
-    return kept if last is None else last(kept)
+    return _PRIVATE_KEY_RE.sub(REDACTED, kept)
+
+
+def redact_secrets(text: str, screens: tuple[Screen, Screen] | None = None) -> str:
+    """Redact the other secret-shaped strings, every line kept. A gateway's own `screens` hide
+    the secrets its texts write in other shapes: one runs before the patterns, which would take
+    a part of such a secret for the whole, one last."""
+    if screens:
+        text = screens[0](text)
+    for pattern, replacement in _REDACTIONS:
+        text = pattern.sub(replacement, text)
+    return screens[1](text) if screens else text
+
+
+def clean_text(text: str, screens: tuple[Screen, Screen] | None = None) -> str:
+    return redact_secrets(without_private_keys(text), screens)
 
 
 # Where a clean_text match can run on across a line end: through the
 # whitespace after a secret name and its separator, an authorization header
-# name and its separator, or an auth scheme word; or from a secret name or
-# authorization header name whose separator opens the next line. Every other
+# name and its separator, or an auth scheme word; from a secret name or
+# authorization header name whose separator opens the next line; or, from a key
+# that may stand far above, over a line that ends in a mark. Every other
 # pattern stops at a line end (private keys are tracked by PrivateKeySpans).
 _KEY_SEP_END_RE: Final = re.compile(
-    rf"(?i)(?:{_SECRET_NAME}[\w.-]{{0,40}}['\"]?\s*[:=]|\bauthorization\s*[:=]|\b(?:bearer|basic|splunk))\s*\Z"
+    rf"(?i)(?:(?:{_SECRET_NAME}[\w.-]{{0,40}}['\"]?\s*[:=]|\bauthorization\s*[:=]|\b(?:bearer|basic|splunk))\s*"
+    rf"|{logon_screen.MARK})\Z"
 )
 _KEY_NAME_END_RE: Final = re.compile(rf"(?i)(?:{_SECRET_NAME}[\w.-]{{0,40}}['\"]?|\bauthorization)\s*\Z")
 KEY_CARRY_CHARS: Final = 256
@@ -327,7 +346,7 @@ def key_runs_on(before: str, line: str) -> bool:
     `line`, the next line (the cases above). Only the last KEY_CARRY_CHARS
     characters of `before` are read."""
     tail = before[-KEY_CARRY_CHARS:]
-    if _KEY_SEP_END_RE.search(tail):
+    if _KEY_SEP_END_RE.search(tail + "\n"):
         return True
     opening = line.lstrip()
     return (not opening or opening[0] in ":=") and _KEY_NAME_END_RE.search(tail) is not None

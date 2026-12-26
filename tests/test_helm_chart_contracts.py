@@ -4530,7 +4530,7 @@ NEEDED_KEYS = """
     models.embedding.dimension models.rerank.enabled models.rerank.model models.rerank.endpointOrder models.reasoning.baseUrl
     networkPolicy requestDeadlineSeconds requestMaxConcurrent openobserve.retentionDays feedback.retentionDays resources.feedback
     resources.openwebui teamTools.splunk.resources teamTools.gitlab.resources zosRead.resources ingest.resources
-""", "networkPolicy.enabled resources.agent.limits zosRead.resources.limits.memory"  # the second, what stands below a key of the first
+""", "networkPolicy.enabled resources.agent.limits zosRead.resources.limits.memory"  # below them
 
 
 def _everything() -> dict:

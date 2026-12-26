@@ -1184,7 +1184,6 @@ def test_default_encoding_is_latin1_and_decodes_not_sign() -> None:
     ("RDEFINE PTKTDATA APPL1 SSIGNON(KEYMASKED(0123456789ABCDEF))", ["0123456789ABCDEF"], ["RDEFINE PTKTDATA APPL1"]),
     ("LOGON IBMUSER/TSOPW1/TSONEW2 SIZE(4096)", ["TSOPW1", "TSONEW2"], ["LOGON IBMUSER", "SIZE(4096)"]),
     ("ALU IBMUSER NOPASSWORD NOPHRASE", [], ["ALU IBMUSER NOPASSWORD NOPHRASE"]),
-    ("HDR Bearer\\\n  abcdefgh\\\n  ijkl1234 X", [], ["HDR Bearer\\\n  [REDACTED]\n  [REDACTED] X"]),
     # The end of a record, or the byte cap, cut the closing quote or parenthesis off.
     ("//J JOB PASSWORD='correct horse", ["horse"], []), ("PASSWD=(OLD123,NEW4", ["NEW4"], []), ('password "two words', ["words"], []),
     ("password 'cut here\nCREDENTIAL=CREDVAL1", ["here", "CREDVAL1"], []),
@@ -1265,29 +1264,23 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    *props.VALUES_OVER_CARDS, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD [REDACTED]\n ([REDACTED])"),
-    # Every other rule, over a line that goes on: the value, its parts and the words before it.
-    ("SET PW = +\n QXJZ1\nX", "SET PW = +\n [REDACTED]\nX"), ("TOKEN=QXJZ1+\n  QXJZ2 X", "TOKEN=[REDACTED]\n  [REDACTED] X"),
-    ("PW='QXJZ1 -          00000100\n QXJZ2' X", "PW=[REDACTED]\n [REDACTED] X"), ('PW="QXJZ1 \\\n QXJZ2" X', "PW=[REDACTED]\n [REDACTED] X"),
-    ("TOKEN=(QXJZ1 -\n QXJZ2) X", "TOKEN=[REDACTED]\n [REDACTED] X"), ("PW= +\n (QXJZ1 -\n QXJZ2) X", "PW= [REDACTED]\n ([REDACTED]\n [REDACTED]) X"),
-    ("my.password=\\\n  QXJZ1\\\n  QXJZ2", "my.password=\\\n  [REDACTED]\n  [REDACTED]"),
-    ("PASSWORD -          00000100\n  QXJZ1", "PASSWORD -          00000100\n  [REDACTED]"), ("PASSWORD-\n QXJZ1", "PASSWORD-\n [REDACTED]"),
-    ("LOGON +\n BOB/QXJZ1/+\nQXJZ2", "LOGON +\n BOB/[REDACTED]\n[REDACTED]"),
-    (".LOGON -\n BOB, -\n QXJZ1", ".LOGON -\n BOB, -\n [REDACTED]"),
-    ("SIGNON USERID=( +\n BOB +\n , +\n QXJZ1)", "SIGNON USERID=( +\n BOB +\n ,[REDACTED]\n [REDACTED])"),
-    ("CONNECT TO D USER BOB -\n USING -\n 'QXJZ1 -\n QXJZ2'", "CONNECT TO D USER BOB -\n USING -\n [REDACTED]\n [REDACTED]"),
-    ("QUOTE +\n PASS +\n QXJZ1", "QUOTE +\n PASS +\n [REDACTED]"), ('curl -u \\\n "BOB:QXJZ1 \\\n QXJZ2" h', 'curl -u \\\n "BOB:[REDACTED]\n [REDACTED]" h'),
-    ("curl -u 'BOB:QXJZ1 \\\n QXJZ2' h", "curl -u 'BOB:[REDACTED]\n [REDACTED]' h"),
-    ("sshpass -p \\\n QXJZ1 ssh h", "sshpass -p \\\n [REDACTED] ssh h"), ("ldapadd -w \\\n QXJZ1 -v", "ldapadd -w \\\n [REDACTED] -v"),
-    # No value: another operand, a symbol, an option, a JCL line, a message, a sentence, a label, a literal, a comment.
-    *((f"PASSWORD {mark}\n{line}", f"PASSWORD [REDACTED]\n{line}") for mark, line in (
+    *props.VALUES_OVER_CARDS, *props.VALUES_OVER_LINES, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD ~\n (~)"),
+    # The bridge's own rules.
+    ("TOKEN=(QXJZ1 -\n QXJZ2) X", "TOKEN=~\n ~ X"), ("PW= +\n (QXJZ1 -\n QXJZ2) X", "PW= ~\n (~\n ~) X"),
+    ("PASSWORD - 00000100\n  QXJZ1\nPASSWORD-\n QXJZ1", "PASSWORD - 00000100\n  ~\nPASSWORD-\n ~"), ("password-\nprotected",) * 2,
+    ("LOGON +\n BOB/QXJZ1/+\nQXJZ2", "LOGON +\n BOB/~\n~"), (".LOGON -\n BOB, -\n QXJZ1", ".LOGON -\n BOB, -\n ~"),
+    ("SIGNON USERID=( +\n BOB +\n , +\n QXJZ1)", "SIGNON USERID=( +\n BOB +\n ,~\n ~)"),
+    ("CONNECT TO D USER BOB -\n USING -\n 'QXJZ1 -\n QXJZ2'", "CONNECT TO D USER BOB -\n USING -\n ~\n ~"),
+    ("QUOTE +\n PASS +\n QXJZ1\nsshpass -p \\\n QXJZ1 ssh h\nldapadd -w \\\n QXJZ1 -v", "QUOTE +\n PASS +\n ~\nsshpass -p \\\n ~ ssh h\nldapadd -w \\\n ~ -v"),
+    ("curl -u \\\n \"BOB:QXJZ1 \\\n QXJZ2\" -U 'BOB:QXJZ1 \\\n QXJZ2' h", "curl -u \\\n \"BOB:~\n ~\" -U 'BOB:~\n ~' h"),
+    # Next lines that hold no value.
+    *((f"PASSWORD {mark}\n{line}", f"PASSWORD ~\n{line}") for mark, line in (
         ("-", " USER(BOB)"), ("+", " &VALUE"), ("\\", "  --user bob"), ("-", "//X DD *"), ("+", "IKJ56455I BOB LOGON"),
-        ("-", "ask the help desk for it"), ("-", "HOST NAME: X"), ("-", " =C'X'"), ("+", " R1,AREA"), ("+", " NAME=BOB"), ("-", "\n NAME(X)"))),
-    ("PW=QXJZ1-\n RESUME", "PW=[REDACTED]\n RESUME"), ("PW=QXJZ1+\n USER(BOB)", "PW=[REDACTED]\n USER(BOB)"), ("PW: ----\nX Y", "PW: [REDACTED]\nX Y"),
-    ("ALU BOB PASSWORD\n PASSWORD(QXJZ1 -\n QXJZ2)", "ALU BOB PASSWORD\n [REDACTED]\n [REDACTED])")])
+        ("-", "ask the help desk for it"), ("-", "'HOST A-B.C':'X'"), ("-", " =C'X'"), ("+", " R1,AREA"), ("+", " 'A-B.C'  =  X"), ("-", "\n NAME(X)"))),
+    ("ALU BOB PASSWORD\n PASSWORD(QXJZ1 -\n QXJZ2)", "ALU BOB PASSWORD\n ~\n ~)")])
 def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
     shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
-    assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
+    assert shown == [line.rstrip("0123456789 ") for line in expected.replace("~", "[REDACTED]").split("\n")]
     for end in range(len(text)):  # the byte cap may cut anywhere
         assert not re.search("QX|JZ", bridge.screen_zos_text(text[:end], cut=True)[:-1]), end
     assert "QX" not in bridge._screen_part(b"//SYSIN DD *\nUSR\nQXJZ\n", "ascii", final=False)
@@ -1494,7 +1487,6 @@ _B1_PAIRS: dict[str, bytes] = {
     "node_id_next_line": b"SIGNON USERID=(BOB, -\n  HUNTER2XYZ)",
     "sql_using": b"CONNECT TO DB1 USER BOB\n  USING HUNTER2XYZ",
     "command_line": b"curl -s \\\n  -u BOB:HUNTER2XYZ x",
-    "marked_lines": b"SET PASSWORD = +\n  -\n  HUNTER2XYZ",
 }
 
 

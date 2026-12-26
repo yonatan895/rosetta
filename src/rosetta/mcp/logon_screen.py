@@ -89,10 +89,20 @@ _CARD_GAP = rf"(?:[ \t]{{1,80}}\d{{8}}(?=\s))?{_GAP}++"
 # a message or a sentence.
 A_VALUE = (
     rf"(?!\s*+(?:[-+](?!{CARD_END})|[%)&]|/[/*]|(?:{KEY_WORDS})(?![^\s()=:,])"
-    r"|=\w+['(]|[\w$#@]*\(|[\w$#@]+[ \t]*=[ \t]?[^\s=]|[\w ]+:\s|[a-z]{3,5}\d{3,5}[a-z] \w|[a-z]+(?: [a-z]+){3}))"
+    r"|=\w+['(]|[\w$#@]*\(|['\"]?[\w$#@.-]+['\"]?[ \t]*=[ \t]*[^\s=]|['\"]?[\w .-]+['\"]?:[\s'\"]"
+    r"|[a-z]{3,5}\d{3,5}[a-z] \w|[a-z]+(?: [a-z]+){3}))"
 )
+# Between a key and its value: a mark that takes the statement on to the card with the value.
+TO_VALUE = rf"(?:{MARK}{A_VALUE}[ \t]*+)"
 # Behind the characters of a value: a mark that takes it on, for - only to column 1, as TSO does.
-JOIN = rf"(?<![-+=:\s])(?:[+\\]{CARD_END}[ \t]*|-{CARD_END}(?![ \t])){A_VALUE}"
+JOIN = rf"(?<![-+=:\s])(?<!{re.escape(REDACTED)})(?:[+\\]{CARD_END}[ \t]*+|-{CARD_END}(?![ \t])){A_VALUE}"
+# Between a word and its value: a mark with a blank before it or behind it.
+NEXT_WORD = rf"(?:(?<=\s){MARK}|{MARK}(?=[ \t])){A_VALUE}"
+# What stands between Bearer or Basic and its token, and what makes up the token. On the next card a word
+# with a colon is a key or a URL.
+_NO_KEY = r"(?!\s*+\S*:)"
+TO_TOKEN = rf"(?:\s++|{NEXT_WORD}{_NO_KEY})++"
+TOKEN = rf"(?:{JOIN}{_NO_KEY}|[A-Za-z0-9._~+/=-])"
 
 # A quoted value; the byte cap or the end of a record can cut its closing quote off.
 QUOTED = rf"\"(?:{MARK}|[^\"\n])*+\"?|'(?:{MARK}|[^'\n])*+'?"

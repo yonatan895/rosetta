@@ -42,6 +42,7 @@ from rosetta.mcp.tool_auth import (
     principal_from_scope,
     verify_token,
 )
+from tests import helpers_redaction_props as props
 from tests.helpers_virtual_loop import run_virtual
 
 ISSUER = "https://idp.example.test/adfs"
@@ -935,6 +936,9 @@ def test_control_bidi_and_zero_width_characters_are_stripped():
         ("Authorization: token abcdef0123\nnext", "Authorization: [REDACTED]\nnext"),
         ("sent Bearer abcdefghijklmnop123 to it", "sent Bearer [REDACTED] to it"),
         ("header Splunk 0123456789abcdef0123456789", "header Splunk [REDACTED]"),
+        ("Authorization: \\\n  token \\\n  abc+\ndef gh\nnext", "Authorization: \\\n  [REDACTED]\n  [REDACTED]\n[REDACTED]\nnext"),
+        ("Bearer eyJhbGciOi.eyJzdWIi.c2ln\\\nbmF0 to", "Bearer [REDACTED]\n[REDACTED] to"),
+        *props.VALUES_OVER_LINES,
         ("password=hunter2 next", "password=[REDACTED] next"),
         ('{"api_key": "k-123", "x": 1}', '{"api_key": [REDACTED], "x": 1}'),
         ("{'password': 'hunter2'}", "{'password': [REDACTED]}"),
@@ -954,7 +958,13 @@ def test_control_bidi_and_zero_width_characters_are_stripped():
     ],
 )
 def test_secret_shaped_strings_are_redacted(raw, expected):
-    assert gw.clean_text(raw) == expected
+    assert gw.clean_text(raw) == gw.clean_text(expected) == expected
+
+
+def test_blanks_around_a_mark_take_no_time():
+    started = time.process_time()
+    assert "n=[REDACTED]\n " in gw.clean_text("bearer" + " -\n " * 23 + "token=a+\n" + " " * 200_000 + "user(b)")
+    assert time.process_time() - started < 3
 
 
 def test_secret_named_fields_are_redacted_and_values_cleaned():

@@ -33,6 +33,7 @@ from rosetta.agent.prompt_frames import (
     observation_begin,
     observation_end,
 )
+from rosetta.mcp import logon_screen
 from rosetta.mcp.backend import (
     DEFAULT_ZOS_BACKEND,
     LOGON_MAY_COUNT,
@@ -64,14 +65,15 @@ from rosetta.mcp.backend import (
 )
 from rosetta.mcp.directory import LISTING_MAX_LINES
 from rosetta.mcp.logon_screen import (
-    A_VALUE,
-    CARD_END,
     JOIN,
     KEY_WORDS,
-    MARK,
+    NEXT_WORD,
     OVER_LINES,
     PASSWORD_WORDS,
     QUOTED,
+    TO_TOKEN,
+    TO_VALUE,
+    TOKEN,
     VALUE_CARDS,
     hidden_to,
     mask,
@@ -259,18 +261,16 @@ _KV_KEY_WORDS = (
     rf"{PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
     r"auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
 )
-# Between a key and its value, over the line ends that a mark continues.
-_GAP = rf"(?:\s++|{MARK}{A_VALUE})"
+_GAP = rf"(?:\s++|{TO_VALUE})"
 _VALUE = rf"(?:{QUOTED}|(?:{JOIN}|[^\s,;])++)"
-_KV_SECRET_RE = re.compile(rf"(?i)\b({_KV_KEY_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{MARK}|[^)\n])*+\)?|{_VALUE})")
+_KV_SECRET_RE = re.compile(rf"(?i)\b({_KV_KEY_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})")
 _SPACE_PASSWORD_RE = re.compile(
-    rf"(?i)\b(password|passwd|passphrase)((?:\s++{MARK}|{MARK}(?=[ \t])){A_VALUE}(?!\s*[^\s,;]+,)\s*+|\s++)"
+    rf"(?i)\b(password|passwd|passphrase)(\s*+{NEXT_WORD}(?!\s*[^\s,;]+,)\s*+|\s++)"
     r"(?!(?:is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|"
     r"changed|required|invalid|failed|error|length|rules?|policy)\b)"
     rf"{_VALUE}"
 )
-_TOKEN_CHAR = "[A-Za-z0-9._~+/=-]"
-_AUTH_SCHEME_RE = re.compile(rf"(?i)\b(Bearer|Basic)((?:\s|{MARK}(?=[ \t])){_GAP}*)(?={_TOKEN_CHAR}{{8}})(?:{JOIN}|{_TOKEN_CHAR})++")
+_AUTH_SCHEME_RE = re.compile(rf"(?i)\b(Bearer|Basic)({TO_TOKEN})(?=[A-Za-z0-9._~+/=-]{{8}}){TOKEN}++")
 # Spool text imitating the bridge's own window markers.
 _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
 # A key up to where its value may start, and the rules that can run on from it over a line end.
@@ -281,8 +281,8 @@ _OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES)
 # that a continuation mark or a comma leaves open or that a JCL card continues in column 16, as it
 # does a quoted value.
 _CUT_START_RE = re.compile(
-    rf"(?:[ \t]*+(?:\S++[ \t]*+){{0,2}}\n)?(?:[^\n]*\\{CARD_END})*+"
-    rf"(?:[^\n]*[-+,]{CARD_END}|[^\n]*\n(?=// {{13}}\S)){{0,{VALUE_CARDS}}}{_TO_VALUE}"
+    rf"(?:[ \t]*+(?:\S++[ \t]*+){{0,2}}\n)?(?:[^\n]*\\{logon_screen.CARD_END})*+"
+    rf"(?:[^\n]*[-+,]{logon_screen.CARD_END}|[^\n]*\n(?=// {{13}}\S)){{0,{VALUE_CARDS}}}{_TO_VALUE}"
 )
 
 
