@@ -227,7 +227,7 @@ class Text:
         return ROUTINES.get(chain[0], f"system routine {chain[0]}") if chain[1:] == [772, 16] else "a program call"
 
     def called(self, value: flow.Value, home: Section, f: flow.Flow | None = None) -> str:
-        if value is None or value[0] == "was":
+        if value is None or value[0] == "was" or cobol.is_record(value):
             return "an address not known here"
         if value[0] == "ext":
             return str(value[1])

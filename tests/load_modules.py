@@ -103,7 +103,7 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
     file QTSTIN, whose control block and record the two cells behind the last one for WORKING-STORAGE lead to: 134 and 138 where 4 K are enough."""
     body = bytearray(0x400)
     for at, piece in {
-        0x00: bytes.fromhex("47F0F02800C3C5C5 00000200"), 0x14: b"\x98\xce", 0x28: bytes.fromhex("90ECD00C 4110F038 98EFF04C"),
+        0x00: bytes.fromhex("47F0F02800C3C5C5 00000200"), 0x14: b"\x98\xce", 0x28: bytes.fromhex("90ECD00C 4110F038 98EFF04C 07FF"),
         0x68: ebcdic("20201231235959040100"), 0x84: bytes([0x20, 2 * optimize, 0x40, 0x40]), 0x94: b"\x08", 0x9C: bytes.fromhex("00000005 00000007"), 0xAC: b"\0\x08" + ebcdic("QTSTCOBL"),
         0x10C: b"\0\0\0\x01", 0x120: ebcdic("REPORT01DONE  "),
         # LR; L 12, 10, 11, 8, 7: tables, constants, code, WORKING-STORAGE, the caller's item; ICM, TM, OI: called before?
@@ -128,6 +128,8 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
         body[0x86], body[0x290:], body[0x348:0x34C] = 0, bytes(0x340 + still), ebcdic("3TGT")
         body[item:item + 8] = ebcdic("NOT RUN ")
         body[0x158:0x178] = ebcdic("FIB") + b"\0\x01\0" + ebcdic("QTSTIN  ") + b"\0\x84\x80" + bytes(14) + b"\x50"
+        body[0x1DA:0x1E0], body[block:block + 3] = ebcdic("INPUT1"), ebcdic("FCB")
+        body[0x384:0x388] = (cell + 8 - 0x300).to_bytes(4, "big")
         body[0x1F8:0x1FC] = b"\0\x09" + (cell + 4 - 0x300).to_bytes(2, "big")
         places = {**_COBOL_4_NORENT, 0x130: item, 0x134: 0x80000000 + item, **{0x42C + at // 1024: 0x480 + at for at in range(0, still, 4096)},
                   cell: block, cell + 4: block + 0x100, block + 0xA4: 0x158}
@@ -136,5 +138,5 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
         for at, to in places.items():
             body[at:at + 4] = ((statements if at == 0x4C else to) + n * len(body)).to_bytes(4, "big")
         whole += body
-    return load_module({"QTSTCOBL": whole}, {n * len(body) + 0x108: called for n in range(programs)},
+    return load_module({"QTSTCOBL": whole}, {n * len(body) + at: name for n in range(programs) for at, name in ((0x50, "QTSTINIT"), (0x108, called))},
                        tuple(n * len(body) + at for n in range(programs) for at in places))

@@ -247,7 +247,7 @@ class _Follower:
         if i.name == "ST":
             value = regs[i.operands[0][1]]
             new[at] = {value}
-            if value and value[0] == "from" and isinstance(value[1], tuple) and value[1][1] == "record" and cobol.is_table(name):
+            if value and cobol.is_record(value) and cobol.is_table(name):
                 # behind READ and WRITE the program keeps the address of the next record
                 self.record[value[1][0]] = ("ext", f"({name}+{at:X})", 0)
         elif i.name == "STM":

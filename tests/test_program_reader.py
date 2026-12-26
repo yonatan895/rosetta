@@ -20,6 +20,7 @@ from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_
 from rosetta.mcp import bridge, program_text, server
 from rosetta.mcp.backend import DatasetAttributes
 from rosetta.program_reader import child
+from rosetta.program_reader import enterprise_cobol as enterprise_cobol_reader
 from rosetta.program_reader.enterprise_cobol import limit, views
 from rosetta.program_reader.load_module import read as read_module
 from rosetta.program_reader.statements import SAYS, SIZES, TERM, flow, instructions
@@ -180,6 +181,17 @@ def test_a_damaged_cobol_program_gets_an_answer_whichever_byte_is_wrong() -> Non
         for show in ("overview", "part", "place"):
             told = child.answer(wrong, "QTSTCOBL", show, "", 0x230, "", 8.0, 9000)
             assert told.get("text") or told.get("code"), (at, told)
+
+
+def test_a_damaged_cobol_program_may_call_and_go_to_the_address_of_a_record(monkeypatch) -> None:
+    """A routine of a file leaves that address in register 1. No compiler does more with it than to keep it."""
+    monkeypatch.setattr(enterprise_cobol_reader, "is_yours", lambda *_: False)
+    data = enterprise_cobol(still=0x80, code="58409134 58F0403C 0D5F 0DE1 58F0403C 0D5F 07F1")  # READ, BASR 14,1; READ, BR 1
+    overview, part, place = (child.answer(data, "QTSTCOBL", show, "QTSTCOBL", at, "", 8.0, 9000)["text"]
+                             for show, at in (("overview", 0), ("part", 0x222), ("place", 0x234)))
+    assert "READ INPUT1 ×2 at 022A, 0232" in overview and " an address not known here: QTSTCOBL+22C" in overview, overview
+    for text in (part, place):
+        assert "BASR  R14,R1  ; calls an address not known here" in text and "BR    R1  ; to an address not known here" in text, text
 
 
 def test_an_empty_section_in_front_of_a_cobol_program_is_not_taken_for_it() -> None:
