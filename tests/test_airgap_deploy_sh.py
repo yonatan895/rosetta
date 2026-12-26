@@ -4762,10 +4762,9 @@ def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
 def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_ready(tree):
     from tests.test_systems_file import GOALS
 
-    file = yaml.safe_load(GOALS)
+    file = yaml.safe_load(GOALS.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem"))
     file["connectors"] = {"test": file["connectors"]["test"]}  # the cluster stand-in has one value for every token
     file.pop("default_system", None)
-    (tree[0] / "zos-ca.pem").write_text((REPO / "scripts/ci/chart-options/ca.pem").read_text(encoding="utf-8"), encoding="utf-8")
     (tree[0] / "systems.yaml").write_text(json.dumps(file, default=str), encoding="utf-8")
     env = {"ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe",
            "LLM_BASE_URL": "https://gateway.example.invalid/v1", "LLM_MODEL_REASONING": "m", "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN),
