@@ -59,9 +59,9 @@ _NO_OUTCOME: dict[Reason | None, str] = {
 _PARTS: dict[Part, str] = {"LIST": "listing", "MSGS": "output of messages", "DSM": "disassembled source", "LOG": "log"}
 # What stands at the end of a job that JES shows, but not its output.
 _NOT_SHOWN: dict[Reason | None, str] = {
-    Reason.NO_OUTPUT: "The job {id} ended on {system}, but none of its output is visible to this service. Its output class can be a "
-                      "held one, or one whose output is printed or deleted at once. The class is MSGCLASS in the JOB statement "
-                      "that the site wrote.",
+    Reason.NO_OUTPUT: "The job {id} ended on {system}, but none of its output is visible to this service. Ask again: result of {id}. "
+                      "If it stays so, its output class can be a held one, or one whose output is printed or deleted at once. The "
+                      "class is MSGCLASS in the JOB statement that the site wrote.",
     Reason.NOT_OURS: "What stands on the spool of {system} under the job's number does not name {id}, so it is not shown.",
     Reason.NO_NUMBER: "The job {id} ended on {system}, but its number is not known, so its output cannot be read. Look on {system} "
                       "for the job whose JOB statement names {id}.",

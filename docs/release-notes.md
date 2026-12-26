@@ -4190,8 +4190,8 @@ For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and
   still answers with the code for success. Rosetta then searched only that user's own jobs and could answer "No matching jobs."
   about a job that exists. Jobs that z/OS lists and that fit the question are now shown, under the line "This list may be
   incomplete, because z/OS did not confirm the filter: JESOWNER.". With no such job the question ends as `jes_unavailable`; in the
-  chat, "the z/OS JES interface is unavailable". A job asked for by its number is still found where the user may see it. The
-  bridge's log has the line `mcp bridge: job filters not confirmed: JESOWNER`, with the names of the filters.
+  chat, "the z/OS JES interface is unavailable". A job asked for by its number is still found where the user may see it;
+  after a refused `JESOWNER` only if it is the user's own and its name begins with the user's id. The bridge's log has the line `mcp bridge: job filters not confirmed: JESOWNER`, with the names of the filters.
 - **No job matches.** When z/OS says so, the answer is "No matching jobs.". It was a failure or a timeout before.
 - **Member lists.** When lines of a library's directory could not be read and no member can be shown, the list says "No matching
   member is shown." and how many lines were left out. It said "No member matches." before.
