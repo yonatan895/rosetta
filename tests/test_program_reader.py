@@ -15,7 +15,9 @@ from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, program_text, server
 from rosetta.mcp.backend import DatasetAttributes
-from tests.load_modules import MAIN, ebcdic, failing_program, load_module
+from rosetta.program_reader.load_module import read as read_module
+from rosetta.program_reader.text import Text
+from tests.load_modules import MAIN, STATEMENTS, cobol_program, ebcdic, failing_program, load_module
 from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
 
@@ -42,10 +44,12 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place",)),
     ({"show": "place", "section": "QTSTTAB", "offset": "4"}, ("Offset 3E of the program is QTSTTAB+4.", "TABLE OF NAMES")),
     ({"show": "place", "offset": "6A"}, ("Offset 6A is not inside a section of this program, which ends before offset 6A.",)),
-    ({"show": "part", "section": "QTSTMAIN", "offset": "A"}, ("Section QTSTMAIN", "program.\n  000A BALR", "D0018 V(QTSTSUB)")),
+    ({"show": "part", "section": "QTSTMAIN", "offset": "A"}, ("Section QTSTMAIN", "\n  000A call QTSTSUB\n  000C packed(D001C, 4) = packed(D001C, 4) + packed(D0020, 3)\n",
+                                                                  "\n D0020 3: C'ABC'\n", "AMOUNT IS NOT A NUMBER")),
+    ({"show": "part", "section": "QTSTTAB"}, ("\n D0000 C'TABLE OF NAMES",)),
     ({"show": "part", "section": "QTSTTAB", "offset": "30"}, ("Offset 30 is not inside section QTSTTAB, which ends before offset 30.",)),
     ({"show": "part", "section": "NOPE"}, ("has no section NOPE. Its sections: QTSTMAIN, QTSTTAB.",)),
-], ids=["overview", "place", "other-bytes", "place-in-section", "place-outside", "part", "part-outside", "no-such-section"])
+], ids=["overview", "place", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
 def test_a_program_is_told_as_text(asked: dict[str, str], said: tuple[str, ...]) -> None:
     text, result, backend = _call(failing_program(), **asked)
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}
@@ -56,6 +60,60 @@ def test_a_program_is_told_as_text(asked: dict[str, str], said: tuple[str, ...])
 def test_a_long_part_says_where_it_goes_on() -> None:
     text, result, _ = _call(load_module({"QTSTLONG": bytes.fromhex("1A12") * 400 + bytes.fromhex("07FE")}), show="part")
     assert result["structuredContent"] == {"truncated": True} and "Lines from 0 to before 18E of 322; ask for the part from offset 18E for" in text
+
+
+def test_a_part_of_an_assembler_program_is_told_in_statements() -> None:
+    text, _, _ = _call(load_module({"QTSTMAIN": STATEMENTS}), show="part", section="QTSTMAIN")
+    assert text[text.index("QTSTMAIN: (an entry)"):text.index("\n--- END")] == """\
+QTSTMAIN: (an entry)
+  0000 save the caller's R14 to R12
+  0004 R12 = &L0006
+  0006 R3 = 0
+  0008 R4 = 3
+  000C loop:
+  000C   R3 = R3 + 5
+  0010   R4 = R4 - 1
+  0010   if R4 != 0: again
+  0018 if byte(R5) = C'Y':
+  001C   R1 = &D0040
+  0020   WTO 'REPORT DONE'
+  0022 call L002C
+  0026 restore the caller's R14 to R12
+  002A return
+routine L002C, return address in R14, called at 0022; it comes back behind the call; it keeps all registers:
+ L002C word(D0038) = R3
+  0030 return by R14
+Fields: name, length, what stands there at first:
+ D0038 4: 0; set at 002C
+ D0040 16: X'000F0000' C'REPORT DONE'"""
+
+
+@pytest.mark.parametrize(("asked", "mask", "said"), [
+    ("91805000", "1", "bit X'80' of byte(R5) is off"),  # TM, branch if ones: what stands behind it runs if not
+    ("91035000", "7", "bits X'03' of byte(R5) are all off"),
+    ("1233", "4", "R3 >= 0"),
+    ("95F15000", "2", "byte(R5) <= C'1'"),
+    ("D50350006000", "8", "bytes(R5, 4) != bytes(R6, 4)"),
+], ids=["one-bit", "two-bits", "sign", "low-or-equal", "strings"])
+def test_a_condition_is_told_for_what_stands_behind_the_branch(asked: str, mask: str, said: str) -> None:
+    test = bytes.fromhex(asked)
+    body = bytes.fromhex("90ECD00C") + test + bytes.fromhex(f"47{mask}0F0{4 + len(test) + 6:02X} 1A34 98ECD00C 07FE")
+    program = Text(read_module(load_module({"QTSTMAIN": body})))
+    assert f"if {said}:\n" in program.part("QTSTMAIN", 0, 9000)[0]
+
+
+@pytest.mark.parametrize("lengths", [(), (0xFFFFFFF0, 0xFFFFFFF0)], ids=["whole", "damaged-lengths"])
+def test_the_fields_of_a_cobol_program_are_told_with_what_sets_them(lengths: tuple[int, ...], monkeypatch) -> None:
+    """A length that the program states of itself costs no time beyond what the program holds."""
+    monkeypatch.setattr(program_text, "READ_MAX_S", 10.0)
+    text, _, _ = _call(cobol_program(*lengths), show="place", offset="15E")
+    assert ">>  0158 AP    WS+10(4),WS+20(3)" in text and "\nWS+10: set by 0158.\nWS+20: set by 0152.\nNot among those that set" in text
+
+
+def test_every_process_tells_a_program_in_the_same_words() -> None:
+    """Python orders its sets by a number that each process draws; the paragraph has three ways back."""
+    first, second = (_call(cobol_program(), show="part", section="QTSTCOB")[0] for _ in range(2))
+    assert first == second and "goes on at L0134, L0142, L0150" in first
 
 
 @pytest.mark.parametrize(("data", "code"), [

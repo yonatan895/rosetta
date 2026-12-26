@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from rosetta.program_reader.flow import Flow, Registers, Value
 
 START, DATA_AREA, CONSTANTS = 0x4C, 0x40, 0xFC  # from the entry: address of the PROCEDURE DIVISION's code; of the TGT or of the DAB; the PGT itself
+WORKING_MAX, FILES_MAX = 128 << 20, 1000  # a length that stands in the program is not believed beyond this
 VECTOR, BASES, BLW, WORKING, TGT_EYE = 0x5C, 0x124, 0x12C, 0x114, "3TGT".encode("cp037")  # in the TGT: the address of COBVEC, the first cell that is a base, the cells for WORKING-STORAGE; its address; the mark at +48
 
 # byte of the information: the names of its bits from the left; "on/off" where the absence says something too, "" where the bit is not used
@@ -167,10 +168,10 @@ def frame(m: Module, at: int, others: Sequence[Frame]) -> Frame | None:
     if same:
         return Frame(area, start, regs, same.known, None, of)
     TGT = "TGT" + of
-    known: dict[tuple[str, int], Value] = {(TGT, k): ("at", word(tgt + k)) for k in range(BASES, word(tgt + 0x84), 4) if tgt + k in cells}
+    known: dict[tuple[str, int], Value] = {(TGT, k): ("at", word(tgt + k)) for k in range(BASES, min(word(tgt + 0x84), len(t) - tgt), 4) if tgt + k in cells}
     known |= {("DSA" + of, 4): ("ext", "CALLER", 0), ("DSA" + of, 0x5C): outside("TGT"), ("DSA" + of, 0x60): outside("CAA"), (TGT, VECTOR): ("ext", "COBVEC", 0), (TGT, 0x80): outside("CAA"),
              (TGT, 0xE8): ("at", word(tgt + 0xE8) if tgt + 0xE8 in cells else at + CONSTANTS), (TGT, WORKING): outside("WS")}
-    for k in range(max(1, -(-word(tgt + 0x68) // 4096))):
+    for k in range(max(1, -(-min(word(tgt + 0x68), WORKING_MAX) // 4096))):
         known.setdefault((TGT, BLW + 4 * k), outside("WS", 4096 * k))
     if tgt != area and area + 4 in cells:
         inside: Registers = [None] * 16
@@ -229,7 +230,7 @@ class Names:
         self.text = m.text
         self.cells = {r.at for r in m.constants if r.length == 4}
         self.known = {k: v for x in f.frames for k, v in x.known.items()}
-        fibs = files(m.text, f.section.at, max(x.area for x in f.frames))
+        fibs = files(m.text, f.section.at, max(x.area for x in f.frames))[:FILES_MAX]
         self.files = [file(m.text, a) for a in fibs]
         self.blocks: dict[Any, str] = {
             place: name for (place, at), values in f.kept.items()
@@ -240,13 +241,15 @@ class Names:
         order = [one.partition(":")[0] for one in self.files]
         self.records = {cell[1]: self.blocks[b] for b, cell in f.record.items() if b in self.blocks and cell}
         # the cells of all files stand in the order of the files, one for each 4096 bytes of a record: one of them that is known gives the others
-        room = [int.from_bytes(m.text[a + 0x20:a + 0x22], "big") for a in fibs]
-        firsts = {int(c[5:-1], 16) - 4 * sum(room[:order.index(n)]) for c, n in self.records.items() if c[:5] == "(TGT+"}
+        cells: list[str] = []
+        before: dict[str, int] = {}
+        for a, n in zip(fibs, order, strict=True):
+            before.setdefault(n, len(cells))
+            cells += [n + (f"+{4096 * j:X}" if j else "") for j in range(min(int.from_bytes(m.text[a + 0x20:a + 0x22], "big"), 64))]
+        firsts = {int(c[5:-1], 16) - 4 * before[n] for c, n in self.records.items() if c[:5] == "(TGT+" and n in before}
         if len(firsts) == 1:
             first = firsts.pop()
-            for k, n in enumerate(order):
-                for j in range(room[k]):
-                    self.records["(TGT+%X)" % (first + 4 * (sum(room[:k]) + j))] = n + ("+%X" % (4096 * j) if j else "")
+            self.records |= {f"(TGT+{first + 4 * k:X})": n for k, n in enumerate(cells)}
 
     def _word(self, at: int) -> int:
         return int.from_bytes(self.text[at:at + 4], "big")
