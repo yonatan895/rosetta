@@ -8,6 +8,7 @@ model would not hold. Which programs and data sets a step may name is the securi
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
@@ -46,7 +47,7 @@ _OF_THE_RUN_RE = re.compile(r"\bDSN(?:AME)?=@WORK@\.@ID@\.([^,\s()]*)")
 _TEMPORARY_RE = re.compile(r"\bDSN(?:AME)?=&&([^,\s()]*)")
 _PART_RE = re.compile(rf"\[[^\]]+\]|{LINE}|.")
 _WHOLE_RE = re.compile(r"(?:[^\[\]{}]|\[[^\[\]{}]+\]|\{(?:[^\[\]{}]|\[[^\[\]{}]+\])+\})+")
-_MEANS = {"?": ".", "*": ".*?", " ": " +", "{": "(?:", "}": ")", LINE: "([0-9]+)"}
+_MEANS = {"?": ".", " ": " +?", "{": "(?:", "}": ")", LINE: "(?P<line>[0-9]+)"}
 _IN_FRONT = r"(?:[0-9].{5})?\s*"  # of the first word of a line: a sequence number and blanks
 
 
@@ -118,6 +119,12 @@ def codes(held: Mapping[str, Any], program: Sequence[str]) -> list[str]:
     return [comment.sub(lambda found: " " * len(found[0]), line).rstrip() for line in program]
 
 
+def counted(held: Mapping[str, Any], program: Sequence[str]) -> list[int]:
+    """The numbers of the lines that the compiler counts, in their order."""
+    words = [f"{word} " for word in _many(held.get("uncounted", []))]
+    return [number for number, line in enumerate(program, 1) if not (words and begins(words, f"{line} "))]
+
+
 def findings(held: Mapping[str, Any], program: Sequence[str]) -> list[tuple[int, str]]:
     """What `wrong` has against a program: the number of each line, and the sentence."""
     found: list[tuple[int, str]] = []
@@ -137,41 +144,60 @@ def findings(held: Mapping[str, Any], program: Sequence[str]) -> list[tuple[int,
 
 def _joined(code: Iterable[str]) -> Iterator[tuple[int, str]]:
     """Each statement in one piece, with the number of its first line. A + or - at the end of a line joins it with the next one."""
-    first, text = 0, ""
+    first, parts = 0, list[str]()
     for number, line in enumerate(code, 1):
-        first, text = first or number, text + line.rstrip("+-")
+        first = first or number
+        parts.append(line.rstrip("+-"))
         if not line.endswith(("+", "-")):
-            yield first, text
-            first, text = 0, ""
+            yield first, "".join(parts)
+            first, parts = 0, []
 
 
 # Forms of text. `?` is one character, `*` any text or none, `[ESU]` or `[0-8]` one of these characters, `{A,B}` one of these texts, and a blank
 # one or more of them. Small letters are as capitals. A form that ends with a letter or digit does not match in a longer word; `*` lets it.
+#
+# The parts between the `*` are looked for one behind the other. One expression for all would begin again at each place where the first part
+# stands. A statement can be as long as the program, and nothing else runs in the connector meanwhile.
 
-def has(forms: Any, line: str) -> bool:
-    """Whether one of the forms stands anywhere in a line, but not behind the first letters of a word."""
-    apart = [("" if re.match(r"[^\w@#$?\[{]", form) else r"(?<![\w@#$.])") + _regex(form) for form in _many(forms)]
-    return re.search("|".join(apart), line, re.IGNORECASE) is not None
+def has(forms: Any, text: str) -> bool:
+    """Whether one of the forms stands anywhere in a text, but not behind the first letters of a word."""
+    text = re.sub("  +", " ", text)
+    return any(find(form, text, "" if re.match(r"[^\w@#$?\[{]", form) else r"(?<![\w@#$.])") for form in _many(forms))
 
 
 def begins(forms: Any, line: str) -> bool:
-    return re.match(_IN_FRONT + regex(forms), line, re.IGNORECASE) is not None
+    return find(forms, line, _IN_FRONT, first=True) is not None
 
 
-def regex(forms: Any) -> str:
-    """The forms as one regular expression. The number for @LINE@ is a group in it."""
-    return f"(?:{'|'.join(map(_regex, _many(forms)))})"
+def find(forms: Any, text: str, front: str = "", *, first: bool = False) -> tuple[int, str] | None:
+    """Where the first of the forms that a text holds begins, and the number for @LINE@ in it. `front` is a regular expression for what stands
+    before a form. With `first` both stand at the beginning of the text."""
+    for form in _many(forms):
+        begun, *others = _parts(form, front)
+        found = begun.match(text) if first else begun.search(text)
+        at, number = found.start(1) if found else 0, ""
+        while found:
+            number = found.groupdict().get("line") or number
+            if not others:
+                return at, number
+            found = others.pop(0).search(text, found.end())
+    return None
 
 
-def _regex(form: str) -> str:
-    out, inside = "", False
+@functools.cache
+def _parts(form: str, front: str) -> tuple[re.Pattern[str], ...]:
+    """A regular expression for each part of a form. The first group of the first one is where the form begins."""
+    parts, inside = ["(" if form.startswith("*") else f"{front}("], False
     for part in _PART_RE.findall(form):
         inside = part == "{" or inside and part != "}"
-        if len(part) > 1 and part != LINE:
-            out += re.sub(r"[\\^]", r"\\\g<0>", part)
+        if part == "*":
+            parts.append("(")
+        elif len(part) > 1 and part != LINE:
+            parts[-1] += re.sub(r"[\\^]", r"\\\g<0>", part)
         else:
-            out += "|" if part == "," and inside else _MEANS.get(part) or re.escape(part)
-    return out + (r"(?![\w@#$])" if re.search(r"[\w@#$?\]}]$", form) else "")
+            parts[-1] += "|" if part == "," and inside else _MEANS.get(part) or re.escape(part)
+    parts[-1] += r"(?![\w@#$])" if re.search(r"[\w@#$?\]}]$", form) else ""
+    return tuple(re.compile(f"{one})", re.IGNORECASE) for one in parts)
 
 
 def _many(value: Any) -> list[Any]:
@@ -219,14 +245,15 @@ def _fields(place: tuple[str | int, ...], held: Any, known: Mapping[str, str], n
         if isinstance(value, bool) or not isinstance(value, _TYPES[kind]) or value in ("", [], {}):
             raise Mistake((*place, name), f"must be {kind}")
         if kind in (_FORM, _FORMS) and not all(map(_is_form, _many(value))):
-            raise Mistake((*place, name), "is no form of text: each [ needs its ], each { its }, and a range such as 0-8 its lower end first")
+            raise Mistake((*place, name), "is no form of text: each [ needs its ], each { its } with no * between them, and a range such as 0-8 its "
+                                          "lower end first")
 
 
 def _is_form(form: Any) -> bool:
     if not isinstance(form, str) or not form.isprintable() or _WHOLE_RE.fullmatch(form) is None:
         return False
     try:
-        return re.compile(_regex(form)) is not None
+        return bool(_parts(form, ""))
     except re.error:
         return False
 

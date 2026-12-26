@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from textwrap import indent
 from typing import Any
 
@@ -24,6 +24,8 @@ type Found = tuple[str, str]  # the line of the program that a message speaks of
 
 WRONG_MAX, TOLD_MAX = 5, 10  # findings before a job, and messages
 _FURTHER = 4  # columns by which the later lines of a message are indented more than its first one
+_LINE_MAX = 255  # columns that are read of a line
+_CONTROL = r"[ 01+-]?\s*"  # before a message: the sign for the printer, and blanks
 # The last letter of a code says how bad it is. An I tells nothing that went wrong.
 _RUN_TIME_RE = re.compile(r".?\s*((?:CEE|IGZ|IBM|EDC|FOR)[0-9]{4}[WESC]\s+\S.*)")
 # Where an error was at run time: the name of a program, the number of the line if the program has it, and addresses. Those and a relative
@@ -79,10 +81,12 @@ def _refused(held: Held, left: Left) -> list[str]:
     """What the steps that make a program ready said against it: the messages that the file names, and those of the binder."""
     found = [*_named(held, left, making=True)]
     if "binder" in held:
-        code = form.codes(held, left.program)
+        uses: dict[str, int] = {}
+        for number, line in enumerate(form.codes(held, left.program), 1):
+            for word in _WORD_RE.findall(line):
+                uses.setdefault(_short(word), number)
         for error in binder_errors(left.data_set(held["binder"])):
-            uses = (number for number, line in enumerate(code, 1) if any(_short(word) == error.unresolved for word in _WORD_RE.findall(line)))
-            found.append((_shown(left.program, next(uses, None)), f"{error.code} {error.text}"))
+            found.append((_shown(left.program, uses.get(error.unresolved or "")), f"{error.code} {error.text}"))
     return _told(found)
 
 
@@ -91,40 +95,38 @@ def _refused_part(held: Held, left: Left) -> list[str]:
 
 
 def _named(held: Held, left: Left, *, making: bool) -> Iterator[Found]:
+    counted = form.counted(held, left.program)
     for one in held.get("refused", ()):
         if form.before(held, one["in"]) is not making:
             continue
         line = one.get("line", "")
-        number = "(?:[0-9]+\\s+)?" if line.startswith(form.LINE) else ""
-        first = re.compile(rf"[ 01+-]?\s*{number}({form.regex(one['messages'])}.*)", re.IGNORECASE)
+        front = _CONTROL + (r"(?:[0-9]+\s+)?" if line.startswith(form.LINE) else "")
+        starts = functools.partial(form.find, one["messages"], front=front, first=True)
         # The program can write to the same file, and what it writes next is no part of a message.
-        for above, begun, text in _messages(left.data_set(one["in"]), first, goes_on=one["in"] != form.SAID):
-            at = re.search(form.regex(f"{line}*"), begun, re.IGNORECASE) if line else None
-            shown = _shown(left.program, _counted(held, left.program, int(at[1]))) if at else ""
+        for above, begun, text in _messages(left.data_set(one["in"]), starts, goes_on=one["in"] != form.SAID):
+            at = form.find(f"{line}*", begun) if line else None
+            shown = _shown(left.program, _numbered(counted, at[1])) if at else ""
             yield shown or (above if "above" in one and form.begins(one["above"], text) else ""), text
 
 
-def _messages(lines: Iterable[str], first: re.Pattern[str], *, goes_on: bool) -> Iterator[tuple[str, str, str]]:
-    """Of each message the line above it, its first line as it stands, and its text from the identifier on, which is the group of `first`."""
-    begun, above, before, text = None, "", "", ""
-    for line in filter(None, map(str.rstrip, lines)):
-        found = first.match(line)
-        if begun and not found and goes_on and len(line) - len(line.lstrip()) >= begun.start(1) + _FURTHER:
-            text = f"{text} {' '.join(line.split())}"
-        else:
-            if begun:
-                yield above, begun.string, text
-            begun, above, text = found, before.strip(), " ".join(found[1].split()) if found else ""
+def _messages(lines: Iterable[str], starts: Callable[[str], tuple[int, str] | None], *, goes_on: bool) -> Iterator[tuple[str, str, str]]:
+    """Of each message the line above it, its first line as it stands, and its text from the identifier on, whose column `starts` tells."""
+    found: list[tuple[str, int, list[str]]] = []
+    before, more = "", False
+    for line in filter(None, (one[:_LINE_MAX].rstrip() for one in lines)):
+        if at := starts(line):
+            found.append((before.strip(), at[0], [line]))
+            more = goes_on
+        elif more := more and len(line) - len(line.lstrip()) >= found[-1][1] + _FURTHER:
+            found[-1][2].append(line)
         before = line
-    if begun:
-        yield above, begun.string, text
+    for above, column, (first, *others) in found:
+        yield above, first, " ".join(" ".join([first[column:], *others]).split())
 
 
-def _counted(held: Held, program: Sequence[str], number: int) -> int | None:
-    """The line with this number, where the compiler does not count every line."""
-    words = [f"{word} " for word in held.get("uncounted", ())]
-    counted = [at for at, line in enumerate(program, 1) if not (words and form.begins(words, f"{line} "))]
-    return counted[number - 1] if 0 < number <= len(counted) else None
+def _numbered(counted: Sequence[int], number: str) -> int | None:
+    """The line with a number of the compiler, which may not count every line."""
+    return counted[int(number) - 1] if number and 0 < int(number) <= len(counted) else None
 
 
 def _shown(program: Sequence[str], number: int | None) -> str:
@@ -140,17 +142,22 @@ def _ended(held: Held, left: Left, code: int | None) -> Sequence[str]:
     except UpstreamError:  # then the end is told without it
         return ()
     names = {_short(one or other) for one, other in _NAMED_RE.findall("\n".join(form.codes(held, left.program)))}
-    found: list[Found] = []
-    for _, _, whole in _messages(said, _RUN_TIME_RE, goes_on=True):
+    counted, found = form.counted(held, left.program), list[Found]()
+    for _, _, whole in _messages(said, _at_run_time, goes_on=True):
         text, shown = _LOCATION_RE.sub("", whole), ""
         if place := _PLACE_RE.search(text):
             text = text[:place.start()]
             if _short(place[1]) in names:
-                shown = _shown(left.program, _counted(held, left.program, int(place[2] or 0)))
+                shown = _shown(left.program, _numbered(counted, place[2] or ""))
             else:
                 text += f" That was in {place[1]}, which is not in this source."
         found.append((shown, text))
     return _told(found) or ([_SILENT] if code is None else ())
+
+
+def _at_run_time(line: str) -> tuple[int, str] | None:
+    found = _RUN_TIME_RE.match(line)
+    return (found.start(1), "") if found else None
 
 
 def _short(name: str) -> str:
