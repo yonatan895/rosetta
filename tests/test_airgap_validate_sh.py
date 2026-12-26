@@ -195,7 +195,7 @@ def _dry_then_live(tree, env, live_env):
         assert done.returncode == 0, (name, done.stderr)
         runs[name] = SimpleNamespace(out=done.stdout, err=done.stderr, calls=calls.read_text().splitlines(),
                                      helm=helm.read_text().splitlines(), left=[*scratch.iterdir(), *tree.glob("dist")])
-    return SimpleNamespace(tree=tree, **runs)
+    return runs["dry"], runs["live"]
 
 
 # Every optional part's Secrets, named while the part is off.
@@ -206,17 +206,41 @@ _NAMED_WHILE_OFF = {
 }
 
 
-@pytest.fixture(scope="module")
-def plain(tmp_path_factory):
-    """The default configuration; live, the Secrets of the parts that are off are named. Its tests only read."""
-    return _dry_then_live(_validate_tree(tmp_path_factory.mktemp("plain")), {}, _NAMED_WHILE_OFF)
+def test_validate_clean_exits_zero(tree):
+    """The default configuration. Dry, nothing reaches the cluster or the registry: deploy's release is rendered and linted here, in a
+    directory that is gone afterwards; dist/ is never created, live neither. Of each optional part both say that it is off, and none
+    of its Secrets is read, though live they are named."""
+    dry, live = _dry_then_live(tree, {}, _NAMED_WHILE_OFF)
+    assert "SUCCESS: Pre-flight validation passed (dry-run mode)." in dry.out
+    assert "Collection policy: S=1 RF=1 W=1" in dry.out
+    assert "Tracing:           ON (bundled OpenObserve)" in dry.out
+    assert "Trace backend:     OpenObserve (bundled)" in dry.out
+    assert "jaeger" not in dry.out.lower()
+    assert "EMBED_MODEL_REVISION: rev-1" in dry.out
+    assert "Qdrant key separation verified (agent read-only, ingest write)" in dry.out
+    assert "airgap:deploy preflight: render and static checks" in dry.out
+    assert dry.calls == []
+    verbs = {line for line in dry.helm if line in ("version", "lint", "template", "upgrade", "install", "uninstall", "rollback")}
+    assert verbs == {"version", "lint", "template"}
+    assert dry.left == live.left == []
+    assert "SUCCESS: Pre-flight validation passed cleanly." in live.out
+    assert "OpenShift cluster detected" in live.out
+    assert "fresh install" in live.out
+    assert "not release-verified" in live.err, "the opt-out of the plain checkout"
+    assert "No unused cookie Secret 'rag-agent-oauth-cookie'" in live.out
+    for run in (dry, live):
+        for line in ("Feedback service:  off (FEEDBACK_ENABLED=false)", "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)",
+                     "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)", "z/OS reads:        off (ZOS_READ_ENABLED=false)"):
+            assert line in run.out
+        assert "Tool research:" not in run.out and "Open WebUI pin" not in run.out
+    read = {call.split("get secret ")[1].split()[0] for call in live.calls if "get secret " in call}
+    assert read == {"openobserve-credentials", "rag-agent-oauth-cookie", "-l"}, "by name, and Helm's own by label"
 
 
-@pytest.fixture(scope="module")
-def everything(tmp_path_factory):
-    """Every optional part on; live, by a namespace admin, who may read nothing cluster-wide. Its tests only read."""
-    tree = _validate_tree(tmp_path_factory.mktemp("everything"))
-    return _dry_then_live(tree, {
+def test_validate_with_every_optional_part_on_reports_each_and_shows_no_secret(tree):
+    """Live, by a namespace admin as measured on a cluster: kube-system and cluster-scoped reads are Forbidden, API discovery succeeds.
+    What such a user cannot see is said, not refused, and not called absent."""
+    dry, live = _dry_then_live(tree, {
         **_splunk_on(tree, indexes=("idx_a",)), **_gitlab_on(tree), **_ZOS_ON, **_TOOLS_ON,
         "TOOL_RESEARCH_SPLUNK_SMF30": ("index=idx_a,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,program=F2,"
                                        "completion=F2,abend=F2,subtype=F2"),
@@ -228,37 +252,41 @@ def everything(tmp_path_factory):
         "CONTEXTUAL_EMBED_ENABLED": "YES", "LLM_STREAM": "no",
         "CONTEXT_LLM_BASE_URL": "http://llm:8000/v1", "CONTEXT_LLM_MODEL": "m",
     }, _fails("cluster-info", "get storageclass", "get scc", "get namespace", text=FORBIDDEN))
-
-
-def test_validate_clean_exits_zero(plain):
-    """Dry, nothing reaches the cluster or the registry: deploy's release is rendered and linted here, in a
-    directory that is gone afterwards; dist/ is never created, live neither."""
-    out = plain.dry.out
-    assert "SUCCESS: Pre-flight validation passed (dry-run mode)." in out
-    assert "Collection policy: S=1 RF=1 W=1" in out
-    assert "Tracing:           ON (bundled OpenObserve)" in out
-    assert "Trace backend:     OpenObserve (bundled)" in out
-    assert "jaeger" not in out.lower()
-    assert "EMBED_MODEL_REVISION: rev-1" in out
-    assert "Qdrant key separation verified (agent read-only, ingest write)" in out
-    assert "airgap:deploy preflight: render and static checks" in out
-    assert plain.dry.calls == []
-    verbs = {line for line in plain.dry.helm if line in ("version", "lint", "template", "upgrade", "install", "uninstall", "rollback")}
-    assert verbs == {"version", "lint", "template"}
-    assert plain.dry.left == plain.live.left == []
-    assert "SUCCESS: Pre-flight validation passed cleanly." in plain.live.out
-    assert "OpenShift cluster detected" in plain.live.out
-    assert "fresh install" in plain.live.out
-
-
-def test_validate_says_of_each_optional_part_that_it_is_off_and_reads_no_secret_of_it(plain):
-    for run in (plain.dry, plain.live):
-        for line in ("Feedback service:  off (FEEDBACK_ENABLED=false)", "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)",
-                     "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)", "z/OS reads:        off (ZOS_READ_ENABLED=false)"):
-            assert line in run.out
-        assert "Tool research:" not in run.out and "Open WebUI pin" not in run.out
-    read = {call.split("get secret ")[1].split()[0] for call in plain.live.calls if "get secret " in call}
-    assert read == {"openobserve-credentials", "rag-agent-oauth-cookie", "-l"}, "by name, and Helm's own by label"
+    for read in ("get storageclass", "get namespace"):
+        assert any(read in call for call in live.calls)
+    assert "cannot connect" not in live.err
+    assert "may not read StorageClass 'standard' (Forbidden); existence is NOT verified" in live.out
+    assert "cluster type is NOT determined" in live.out
+    assert "not found" not in live.out and FORBIDDEN not in live.out + live.err
+    # Deploy fetches the service CA of the Route on the live path, so it is no input that validate may demand.
+    assert "uses the stand-in CA charts/rosetta/ci/openwebui-route-ca.pem" in dry.out
+    assert "Open WebUI pin recorded; matches the chart\n" in dry.out
+    assert "stand-in CA" not in live.out and "Namespace service CA readable (PEM bundle)" in live.out
+    assert "ROUTE_DESTINATION_CA_FILE" not in dry.err + live.err
+    # The gateways. Bearer mode has no IdP egress, and the shared key that everything names does not stand in the way of Open WebUI's own.
+    assert ("Splunk gateway:    on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode, "
+            "Secret splunk-gw; permitted to the groups in SPLUNK_TOOL_GROUPS; Team model on (TEAM_MODEL_EGRESS_CIDRS "
+            "set): Open WebUI calls the gateway itself, granted to the same groups; egress only to") in dry.out
+    assert ("GitLab gateway:    on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode, "
+            "Secret gitlab-gw; permitted to the groups in GITLAB_TOOL_GROUPS; Team model on ") in dry.out
+    assert "IDP_EGRESS" not in dry.out
+    assert "Splunk gateway Secret 'splunk-gw' has the keys bearer mode reads" in live.out
+    assert "GitLab gateway Secret 'gitlab-gw' has the keys bearer mode reads" in live.out
+    assert "Group statement Secret 'rag-group-statement' is present, well formed and no other Secret's value" in live.out
+    assert "Feedback Secret 'fb-secret' has a nonempty service-token key" in live.out
+    # z/OS reads and tool research.
+    assert _ZOS_ON_LINE in dry.out
+    assert "ServiceMonitor:    not rendered" in dry.out
+    assert "Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on" in dry.out
+    assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in live.out
+    assert ("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search,read_file,read_job_log; "
+            in dry.out)
+    assert dry.calls == []
+    for run in (dry, live):
+        for name, value in _HELD.items():
+            for shown in (value, base64.b64encode(value.encode()).decode()):
+                assert shown not in run.out + run.err, name
+        assert "idx_a" not in run.out + run.err, "an index of the site"
 
 
 RECORDING_TOOL = "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$TOOL_LOG\"\nexit 0\n"
@@ -1652,12 +1680,11 @@ def test_checkout_guard_opt_out_reads_a_missing_origin_as_upstream(approved, thi
     assert refused.stderr == _OPT_OUT_REFUSED
 
 
-def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree, plain):
+def test_validate_live_refuses_a_plain_checkout(tree):
     refused = _run(tree, {"AIRGAP_DRYRUN": "0", "AIRGAP_UNVERIFIED_CHECKOUT": None, "CI_REHEARSAL": None})
     assert refused.returncode == 1
     assert _NO_MANIFEST in refused.stderr
     assert "SUCCESS" not in refused.stdout
-    assert "not release-verified" in plain.live.err
 
 
 def test_checkout_guard_wired_into_all_launch_paths():
@@ -1793,17 +1820,6 @@ def test_validate_live_refuses_a_storageclass_that_is_not_shown_to_exist(tree, t
     assert r.returncode == 1
     assert says in r.stderr
     assert text not in r.stdout + r.stderr
-
-
-def test_validate_live_namespace_admin_passes_cluster_probe(everything):
-    """A namespace admin as measured on a cluster: kube-system and cluster-scoped reads are Forbidden, API
-    discovery succeeds. What such a user cannot see is said, not refused, and not called absent."""
-    for read in ("get storageclass", "get namespace"):
-        assert any(read in call for call in everything.live.calls)
-    assert "cannot connect" not in everything.live.err
-    assert "may not read StorageClass 'standard' (Forbidden); existence is NOT verified" in everything.live.out
-    assert "cluster type is NOT determined" in everything.live.out
-    assert "not found" not in everything.live.out and FORBIDDEN not in everything.live.out + everything.live.err
 
 
 def test_validate_live_unauthenticated_or_unreachable_api_fails(tree):
@@ -2002,14 +2018,6 @@ def test_validate_openwebui_refuses_chart_or_bundle_mismatch(tree, edit, needle)
     assert needle in r.stderr
 
 
-def test_validate_shows_the_stand_in_ca_of_the_route_render_only_in_a_dry_run(everything):
-    """Deploy fetches the service CA on the live path, so it is no input that validate may demand."""
-    assert "uses the stand-in CA charts/rosetta/ci/openwebui-route-ca.pem" in everything.dry.out
-    assert "Open WebUI pin recorded; matches the chart\n" in everything.dry.out
-    assert "stand-in CA" not in everything.live.out and "Namespace service CA readable (PEM bundle)" in everything.live.out
-    assert "ROUTE_DESTINATION_CA_FILE" not in everything.dry.err + everything.live.err
-
-
 # --- The stored-layout preflight, with cluster access ------------------------
 
 
@@ -2119,12 +2127,11 @@ def test_validate_passes_while_the_previous_release_still_mounts_the_cookie_secr
     assert "is still mounted by the running release" in r.stdout
 
 
-def test_validate_refuses_a_leftover_cookie_secret(tree, plain):
+def test_validate_refuses_a_leftover_cookie_secret(tree):
     r = _live(tree, "cookie", COOKIE_PRESENT="1")
     assert r.returncode != 0
     assert "Secret rag-agent-oauth-cookie" in r.stderr
     assert "kubectl -n mainframe-rag delete secret rag-agent-oauth-cookie" in r.stderr
-    assert "No unused cookie Secret 'rag-agent-oauth-cookie'" in plain.live.out
 
 
 def test_validate_refuses_when_the_cookie_secret_cannot_be_read(tree):
@@ -2220,31 +2227,6 @@ def _splunk_on(tree, indexes=("main",), auth=None, **env):
 def _gitlab_on(tree, auth=None, **env):
     return _gateway(tree, "gitlab", {"backend": {"allowed_groups": ["team-example"]}, **(auth or {})},
                     **{"GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", **env})
-
-
-def test_validate_reports_the_gateways_and_reads_their_secrets_live(everything):
-    out = everything.dry.out
-    assert ("Splunk gateway:    on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode, "
-            "Secret splunk-gw; permitted to the groups in SPLUNK_TOOL_GROUPS; Team model on (TEAM_MODEL_EGRESS_CIDRS "
-            "set): Open WebUI calls the gateway itself, granted to the same groups; egress only to") in out
-    assert ("GitLab gateway:    on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode, "
-            "Secret gitlab-gw; permitted to the groups in GITLAB_TOOL_GROUPS; Team model on ") in out
-    assert "IDP_EGRESS" not in out  # bearer mode has no IdP egress
-    # The shared key that everything names does not stand in the way of Open WebUI's own.
-    assert "Splunk gateway Secret 'splunk-gw' has the keys bearer mode reads" in everything.live.out
-    assert "GitLab gateway Secret 'gitlab-gw' has the keys bearer mode reads" in everything.live.out
-    assert ("Group statement Secret 'rag-group-statement' is present, well formed and no other Secret's value"
-            in everything.live.out)
-    assert "Feedback Secret 'fb-secret' has a nonempty service-token key" in everything.live.out
-
-
-def test_validate_shows_no_secret_value_and_reads_none_in_a_dry_run(everything):
-    assert everything.dry.calls == []
-    for run in (everything.dry, everything.live):
-        for name, value in _HELD.items():
-            for shown in (value, base64.b64encode(value.encode()).decode()):
-                assert shown not in run.out + run.err, name
-        assert "idx_a" not in run.out + run.err, "an index of the site"
 
 
 # validate's wiring of each refusal with no other owner (the switch, auth-mode and missing-input
@@ -2393,13 +2375,6 @@ def _zos_validate(tree, **env):
 
 _ZOS_ON_LINE = ("z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
                 "dataset_read, Secret zos-read; permitted to the groups in ZOS_TOOL_GROUPS; reached only from agent pods")
-
-
-def test_validate_reports_zos_reads_and_reads_their_secrets_live(everything):
-    assert _ZOS_ON_LINE in everything.dry.out
-    assert "ServiceMonitor:    not rendered" in everything.dry.out
-    assert "Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on" in everything.dry.out
-    assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in everything.live.out
 
 
 @pytest.mark.parametrize(("env", "line"), [
@@ -2719,15 +2694,13 @@ def test_validate_names_the_tool_research_settings_kept_while_the_mode_is_off_an
     assert after.count(idle) == 1 and after.replace(idle, "") == before
 
 
-def test_validate_reports_tool_research_in_one_line_while_on(tree, everything):
+def test_validate_reports_tool_research_in_one_line_while_on(tree):
     """With the read listed and the entry's Secret in place, validate says what it said before: the
     mode's summary line and nothing more."""
     on = _reports(tree, **_ZOS_ON, **_TOOLS_ON)
     (line,) = [row for row in on.splitlines() if "Tool research:" in row]
     assert line.startswith("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; ")
     assert on.replace(line + "\n", "") == _reports(tree, **_ZOS_ON)
-    assert ("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search,read_file,read_job_log; "
-            in everything.dry.out)
     assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in _summary(tree, {"TOOL_RESEARCH_ENABLED": "true"}).stdout
 
 
