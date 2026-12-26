@@ -842,6 +842,18 @@ def _programs(
                          "own": [name for name in file["own"] if name in held["languages"]]}}
 
 
+def goals_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `goals` values, or None where no worker reaches goals (ADR-0029)."""
+    secret = systems_file.goals_secret(values)
+    if not secret:
+        return None
+    at = f"{systems_file.resolved(values)['file']}: goals.secret"
+    key_forms.READERS["secret-ref"](at, secret)
+    if other := next((key for key in values if key.endswith("_SECRET") and values[key] == secret), ""):
+        raise ValueError(f"{at} is the Secret of {other}: it must have its own")
+    return {"secretName": secret}
+
+
 def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
     raw = values.get(key, "")
     if raw == "":
@@ -1771,7 +1783,7 @@ def main(argv: list[str] | None = None) -> int:
             require(values, require_no_retired_keys, qdrant_sizing)
             print("\n".join(qdrant_sizing(values)))
             return 0
-        require(values, validate_operator_booleans, *ACCESS_CHECKS, *TEAM_CHECKS, zos_read_config,
+        require(values, validate_operator_booleans, *ACCESS_CHECKS, *TEAM_CHECKS, zos_read_config, goals_config,
                 group_statement, tool_research_config, site_eval_config, tunables.overrides,
                 require_zos_bridge_agent_bounds, validate_model_config, require_research_mode_starts,
                 require_one_text_around_hits, require_plan_effort_sent, require_callers_keys_encrypted,

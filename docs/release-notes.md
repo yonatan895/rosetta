@@ -4576,6 +4576,16 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-26 Rosetta can work on a goal until its programs are tested, off by default (proposed 2026-12-26)
+
+- With a `goals` block in the systems file a user writes "new task on SYST" and what they want to have. Rosetta reads, proposes programs and tests, and after the user's yes writes and runs them.
+- It needs [programs](deploy.md#zos-programs) on that system and a Secret of its own ([set-up](deploy.md#goals)). No real model and no real z/OS system has run this.
+- Without the block five things are new for single programs: more words for a yes get the line to write, a stop may have words behind its code, a question such as `delete program CODE?` orders nothing, tests may have
+  names in every alphabet, and a record of `OUT` over 133 characters fails its test instead of being cut ([details](agent.md#goals)).
+- Take the block out before you go back to an earlier release, which refuses a file with it.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-26 Reads of several z/OS names at once no longer hold each other up (proposed 2026-12-26)
 
 - Where the security product decides, a good name was told "too many names were refused" while others were still on their way. Now it waits for them. The limits are the same, and you do nothing.

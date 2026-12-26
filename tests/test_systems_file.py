@@ -14,11 +14,13 @@ from typing import Any
 import pytest
 import yaml
 from scripts.airgap import check_app_ownership, systems_file
+from starlette.testclient import TestClient
 
 from rosetta import zos_systems
 from rosetta.coding_loop.gateway import GatewayModel
 from rosetta.coding_loop.prompt import Prompt
 from rosetta.config import Settings
+from rosetta.goals import service
 from rosetta.mcp import __main__ as mcp_main
 from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
 from tests.helpers_helm import parsed
@@ -109,6 +111,8 @@ def _refused_at(folder, text, block, old, new, at, says):
 # The programs block in it switched on too.
 PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("      #   ", "        ").replace(
     "\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
+# And the worker that reaches goals with them.
+GOALS = PROGRAMS.replace("\n# goals:", "\ngoals:").replace("\n#   enabled: true", "\n  enabled: true").replace("\n#   secret: rosetta-goals", "\n  secret: rosetta-goals")
 
 
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
@@ -160,6 +164,7 @@ _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\
     ("{pgm: SITE4}", "[{pgm: SITE4}, {pgm: SITE5}]", "start", "languages.site4.start.1: every way to start needs has, but the last one"),
     ("{pgm: SITE4}", "{pgm: SITE4, parm: GO}", "start", "languages.site4.start.parm: must hold @ARGUMENT@, or the steps must: else the argument of a test is"),
     ("      @TIME@\n", "", "tell: |", "must hold each of these once, on a line of its own: @ONCE@, @DATA@, @SAID@, @TIME@, @PATH@."),
+    ("      @TIME@\n", "      @ALONE@\n      @TIME@\n", "@ALONE@", "behind @ALONE@ begins, with a hyphen, what holds only for a program without other files"),
     ("{beyond: 72", "{beyond: 72, has: X", "{beyond", "languages.site4.wrong.1: needs exactly one of: beyond, has, begins, first_line"),
     ("LINE @LINE@", "LINE", "{in: SAID", "languages.site4.refused.1.line: must hold @LINE@ once, where the number of the program's line stands"),
     ('"ST4???[ES]"', '"ST4???[ES"', "{in: SAID", "is no form of text: each [ needs its ], each { its }"),
@@ -190,6 +195,24 @@ def test_programs_are_refused_where_they_could_run_twice_or_keep_all_others_out(
     # Off, none of it matters yet but the names of the Secrets.
     if at:
         _selected(tmp_path, text.replace("        enabled: true", "        enabled: false"))
+
+
+@pytest.mark.parametrize(("text", "says"), [
+    (GOALS.replace("  secret: rosetta-goals", "  token: rosetta-goals"), "a field that goals does not take"),
+    (GOALS.partition("  secret: rosetta-goals")[0], "goals must set secret"),
+    (GOALS.replace("secret: rosetta-goals", "secret: zos-programs-key"), "goals.secret is the Secret of connectors.test.jobs.programs.key_secret"),
+    (GOALS.replace("        enabled: true", "        enabled: false"), "goals needs a connector whose jobs.programs is on"),
+], ids=["a-field", "no-secret", "a-secret-with-two-uses", "nothing-to-test-on"])
+def test_a_goals_block_that_could_not_work_is_refused(tmp_path, text, says):
+    with pytest.raises(ValueError, match=rf"^systems\.yaml line \d+: {re.escape(says)}"):
+        _selected(tmp_path, text)
+
+
+def test_systems_may_share_the_model_key_of_their_programs(tmp_path):
+    file = yaml.safe_load(PROGRAMS)
+    file["connectors"]["more"] = file["connectors"]["test"] | {"systems": ["SYSU"], "user_secret": "zos-user-more", "token_secret": "zos-token-more"}
+    held = json.loads(_selected(tmp_path, json.dumps(file))["AIRGAP_SYSTEMS"])["connectors"]
+    assert [one["jobs"]["programs"]["key_secret"] for one in held if "jobs" in one] == ["zos-programs-key"] * 2
 
 
 def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_log(tmp_path):
@@ -352,6 +375,43 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     # In a dry run no program goes on.
     dry = _objects(_values(tmp_path, PROGRAMS, **_GATEWAY, ZOS_READ_DRY_RUN="true"))
     assert "zos-programs-key" not in json.dumps(list(dry.values())) and ("PersistentVolumeClaim", name) not in dry
+
+
+def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_it_alone(tmp_path, monkeypatch):
+    over = {**_GATEWAY, "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,member_list", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
+            "ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"}
+    without, found = (_objects(_values(tmp_path, text, **over)) for text in (PROGRAMS, GOALS))
+    new = {("PersistentVolumeClaim", "rag-goals-data"), ("Deployment", "rag-goals"), ("Service", "rag-goals"), ("NetworkPolicy", "rag-goals")}
+    bridges = {("NetworkPolicy", "rag-mcp-ftp-prod"), ("NetworkPolicy", "rag-mcp-ftp-test")}
+    assert set(found) - set(without) == new and {key for key in without if found[key] != without[key]} == {("Deployment", "rag-agent"), *bridges}
+    # Who may reach it, and that it may reach the connectors beside the agent.
+    agent, worker = ({"podSelector": {"matchLabels": {"app": name}}} for name in ("rag-agent", "rag-goals"))
+    assert found["NetworkPolicy", "rag-goals"]["spec"]["ingress"] == [{"from": [agent], "ports": [{"protocol": "TCP", "port": 8080}]}]
+    assert [found[key]["spec"]["ingress"][0]["from"] for key in sorted(bridges)] == [[agent, worker]] * 2
+    # Of the secrets it has the bearers of the sources and its own; of the docs Pipe's, the agent's key and the z/OS users none.
+    pod, env = found["Deployment", "rag-goals"], _env(found["Deployment", "rag-goals"])
+    assert {name: one["secretKeyRef"]["name"] for name, one in env.items() if isinstance(one, dict)} == {
+        "ZOWE_MCP_AUTH_TOKEN_PROD": "zos-token-prod", "ZOWE_MCP_AUTH_TOKEN_TEST": "zos-token-test", "GOALS_TOKEN": "rosetta-goals", "LLM_API_KEY": "rosetta-goals"}
+    asked = _env(found["Deployment", "rag-agent"])
+    assert asked["GOALS_TOKEN"] == env["GOALS_TOKEN"] and asked["GOALS_URL"] == "http://rag-goals:8080" and "GOALS_URL" not in env
+    assert pod["spec"]["replicas"] == 1 and pod["spec"]["strategy"] == {"type": "Recreate"}
+    assert pod["spec"]["template"]["spec"]["volumes"][1]["persistentVolumeClaim"] == {"claimName": "rag-goals-data"}
+    assert found["PersistentVolumeClaim", "rag-goals-data"]["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    for key in new:
+        check_app_ownership.check(found[key], found[key]["metadata"]["namespace"])  # else the next deploy is refused
+    # The process starts with this environment, and offers what the agent's live tools offer.
+    given = {name.lower(): value.replace("$$", "$") for name, value in env.items() if isinstance(value, str) and name.lower() in Settings.model_fields}
+    settings = Settings(_env_file=None, **given, llm_api_key="k", goals_token="t" * 32, goals_store_path=str(tmp_path / "goals.db"))
+    for name in ("ZOWE_MCP_AUTH_TOKEN_PROD", "ZOWE_MCP_AUTH_TOKEN_TEST"):
+        monkeypatch.setenv(name, "t" * 32)
+    apps = service.create_app(lambda: service.working(settings), settings.goals_token)
+    with TestClient(apps) as client:
+        assert client.get("/healthz").json() == {"status": "ok"}
+        assert apps.state.worker.sources.settings.tool_research_tool_names() == ("dataset_read", "member_list")
+    assert ("  goals: ON: the worker rag-goals reads with the rights of the user who gave a goal, writes programs and tests them on every system above with "
+            "programs, for the same groups; token and model key from Secret rosetta-goals") in systems_file.describe(
+        _selected(tmp_path, GOALS) | {"ZOS_READ_ENABLED": "true"})
+    assert not new & set(_objects(_values(tmp_path, GOALS, **over, ZOS_READ_DRY_RUN="yes")))
 
 
 def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says_what_differs(tmp_path):
@@ -619,9 +679,15 @@ def test_a_site_that_never_had_the_file_is_told_and_goes_on(tmp_path):
 
 
 def test_a_deploy_stops_where_the_programs_have_no_key_for_the_model(tmp_path):
-    for text, stops in ((PROGRAMS, True), (JOBS, False)):
-        done = _preflight(tmp_path, "False", check="require_zos_connector_secrets", text=text, missing="llm-api-key")
-        assert ("required Secret key is missing or empty: llm-api-key" in done.stderr) is stops, done.stderr
+    for text, key, stops in ((PROGRAMS, "llm-api-key", True), (JOBS, "llm-api-key", False), (GOALS, "goals-token", True)):
+        done = _preflight(tmp_path, "False", check="export ZOS_READ_ENABLED\nrequire_zos_connector_secrets", text=text, missing=key)
+        assert (f"required Secret key is missing or empty: {key}" in done.stderr) is stops, done.stderr
+
+
+def test_a_deploy_knows_from_the_operator_file_whether_a_worker_for_goals_runs(tmp_path):
+    for more, secret in (("", "rosetta-goals"), ("ZOS_READ_DRY_RUN=true\n", "")):
+        done = _preflight(tmp_path, "", check='export ZOS_READ_ENABLED\necho "Secret: $(goals_secret)."', text=GOALS, env=_FILE + more)
+        assert f"Secret: {secret}." in done.stdout, done.stderr
 
 
 def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):

@@ -4745,6 +4745,7 @@ REFUSED = {
         ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true",
          {"zosRead.enabled": False}),
         ("toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false", {"toolResearch.auditKey.secretName": ""}),
+        ("goals.secretName needs zosRead.enabled and a connector with jobs.programs", {"goals.secretName": "rosetta-goals"}),
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-pipe"}),
         # Each gateway needs a caller of its own: the other one's tool is not one.
         (SPLUNK_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "read_job_log"], "teamTools.model.egress.cidrs": []}),
@@ -4948,6 +4949,7 @@ SHIPPED_EMPTY = {
                "defaultSystem nodeNames",
     "toolResearch": "tools pipeSecret.secretName auditKey.secretName splunk.secretName splunk.smf gitlab.secretName",
     "groupStatement": "secretName",
+    "goals": "secretName",
     "ingest": "corpusPVC peerUrls retireDocs generations.args contextLlmBaseUrl contextLlmModel",
     "pullSecret": "name",
 }

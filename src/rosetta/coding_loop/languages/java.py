@@ -87,6 +87,7 @@ LANGUAGE = Language(
 - It is one source file without a package statement. One class is public, and the line that declares it begins in column 1, as in
   "public class CountWords {{". Its name has at most 60 letters, digits and underscores. Only the classes of the SDK can be imported.
 - A line has at most {RECORD_CHARS} characters, without tabs.""",
+    beside="- It runs in z/OS UNIX, where it does not find the other files. So let it start none of them.",
     use="Store the source in a file with the name of its public class and the ending .java.",
     wrote="It wrote to System.err",
     copies=(

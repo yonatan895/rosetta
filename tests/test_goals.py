@@ -1,0 +1,1377 @@
+"""Goals (docs/agent.md#goals, ADR-0029): from the order to tested programs, over the log, the loop, the gate and the pages. The model is a
+script, so a test shows what holds whatever a model does, and not what a model can do."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import sqlite3
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import asdict
+from itertools import pairwise
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx2
+import pytest
+
+from rosetta.agent.live_reads import LiveClients
+from rosetta.agent.zowe_mcp import ZoweMCPError
+from rosetta.coding_loop.agreement import AgreedTest
+from rosetta.config import Settings
+from rosetta.goals import texts
+from rosetta.goals.agreement import Rests, plain, proposal_from
+from rosetta.goals.door import Door, heard
+from rosetta.goals.goal import Goal, judged, proposal_of
+from rosetta.goals.limits import Limits
+from rosetta.goals.log import Log, Row, of
+from rosetta.goals.loop import Reply, Stop
+from rosetta.goals.model import WAITS_S, GoalModel, NoTools
+from rosetta.goals.page import page as page_of
+from rosetta.goals.page import state_of
+from rosetta.goals.place import Language, Seen, Spoken, evidence_of
+from rosetta.goals.reads import first_look
+from rosetta.goals.refused import Statement, refused
+from rosetta.goals.rests import read_texts, with_source
+from rosetta.goals.worker import AGAIN_S, DAY_S
+from tests.helpers_goals import (
+    GOAL,
+    OTHER,
+    OWNER,
+    PROPOSAL,
+    PROPOSES,
+    RIGHT,
+    RUN,
+    SECOND,
+    SECRET,
+    WAY,
+    WHOLE,
+    WRONG,
+    Rig,
+    Script,
+    Zowe,
+    agree,
+    call,
+    count,
+    line,
+    new,
+    said,
+)
+
+SMALL = {"look_s": 0.01}
+
+
+def answer(text: str) -> Callable[[Rig], object]:
+    return lambda rig: rig.order("answer", text=text)
+
+
+def tool_texts(rig: Rig) -> list[str]:
+    """What the model got for its calls."""
+    return [body["content"] for body in of(heard(rig.rows()), "message") if body["role"] == "tool"]
+
+
+def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    rig = Rig(tmp_path, Script(*WAY))
+    assert rig.play(new) == ["proposes"]
+    assert not rig.stand.started(), "nothing runs before the yes"
+    assert SECRET in said(rig.order("result")), "the user sees the held-back test before the yes"
+    assert rig.play(agree) == ["passed"]
+    page = rig.order("result")
+    assert said(page).index("Not tested") < said(page).index("**Tested.**") and page["orders"] == []
+    assert [file["name"] for file in page["task"]["files"]] == ["COUNT", "RUN"] and "NF {" in page["task"]["files"][0]["text"]
+    assert "RUN: Start it with sh." in said(page) and "COUNT: " not in said(page), "how a program runs outside, where its language says that"
+    sent = rig.model.sent
+    assert all(later.startswith(earlier[:-1]) for earlier, later in pairwise(sent)), "every request repeats the one before"
+    assert SECRET not in "".join(sent) and "blank lines" not in "".join(sent), "nothing of the held-back test is ever sent"
+    assert "The held-back test failed" in sent[-1] and "A=2" in sent[-1], "but that it failed, and what a shown test gave"
+    assert GOAL in rig.model.heard[0] and "Empty lines are left out" not in rig.model.heard[0], "the second writer hears nothing of the model"
+    works = [body["work"] for body in of(rig.rows(), "job")]
+    assert len(works) == len(set(works)) == len(rig.stand.started()) and not list(rig.stand.folder.iterdir()), "each work once, nothing left"
+    assert {(body["start"], *(file["name"] for file in body["files"])) for body in of(rig.rows(), "sent")} == {
+        ("COUNT", "COUNT"), ("RUN", "COUNT", "RUN")}, "a file that no other can start goes along only where it is started"
+    for text in (SECRET, "Passage 1", "REPORT KEYS", "Count the lines"):
+        assert text not in caplog.text
+    page = said(rig.order("stop"))
+    assert all(one in page for one in ("**Tested.**", "8 of 200 test runs.", "Kept until ")), "a late stop takes nothing back"
+    assert "was asked for" not in said(rig.order("result")) and rig.play(answer("Sort the keys.")) == ["passed"]
+    assert 'no test of it was agreed: "Sort the keys.". No file was changed for it.' in said(rig.order("result"))
+    rig.order("answer", text="Sort them.")
+    assert "did not pass" not in said(rig.order("stop")), "these files did"
+
+
+def test_when_only_a_held_back_test_fails_twice_the_user_says_who_is_wrong(tmp_path: Path) -> None:
+    expects_too_much = SECOND.replace(f"|{SECRET} 2\n```", f"|{SECRET} 3\n```")
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(count("print o[i], n[o[i]]", only="NF > 0 ")), line(text="Handed in again."),
+                               line(WHOLE), line(text="And again."), second=[expects_too_much]))
+    assert rig.play(new, agree) == ["proposes", "not_finished"] and len(of(rig.rows(), "hand_in")) == 2
+    found = rig.order("result")
+    assert f"|{SECRET} 3" in said(found, "form") and f"`agree {rig.proposed()} without blank lines`" in said(found)
+    assert said(found).count(f'line 2 of OUT is "{SECRET} 2", and "{SECRET} 3" was agreed') == 1 and "is held back the program" not in said(found)
+    assert SECRET not in "".join(rig.model.sent) and len([text for text in of(rig.rows(), "message") if "held-back test failed" in text["content"]]) == 1
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), "Blank lines")) == ["passed"]
+    assert "These tests failed, and the user took the tests for wrong and not the programs: blank lines." in said(rig.order("result"))
+
+
+def test_a_run_needs_a_yes_to_the_newest_proposal(tmp_path: Path) -> None:
+    trial = call("run_test", {"start": "COUNT", "input": "A 1\n"})
+    other = {**PROPOSAL, "goal": f"{PROPOSAL['goal']} The keys are sorted."}
+    rig = Rig(tmp_path, Script(line(trial), line(call("propose", PROPOSAL), WHOLE, RUN, trial), line(text="Proposed."),
+                               line(call("propose", other), trial, call("run_test", {"test": "two keys"})), line(text="Changed."),
+                               line(call("propose", PROPOSAL), trial), line(text="As before."), line(trial), line(text="Done.")))
+    assert rig.play(new) == ["proposes"]
+    first = rig.proposed()
+    assert rig.play(agree) == ["proposes"] and rig.proposed() != first
+    assert not rig.stand.started() and tool_texts(rig).count(texts.BEFORE_YES) == 4
+    assert "no task waits for a yes to" in said(rig.order("agree", first)) and state_of(rig.rows()) == "proposes"
+    assert all("To agree, write the line" in said(rig.order("answer", text=words)) for words in ("Yes, go ahead.", "כן, אוקיי, קדימה!"))
+    assert not of(rig.rows(), "question")[2:], "neither was a yes"
+    assert rig.play(answer("As it was, but no sorting.")) == ["proposes"] and rig.proposed() == first and not rig.stand.started(), "an old yes is over"
+    assert rig.play(agree) == ["passed"] and len(rig.stand.started()) == 4
+
+
+def test_a_yes_leaves_out_the_tests_that_the_user_takes_for_wrong(tmp_path: Path) -> None:
+    tests = [*PROPOSAL["tests"], {"name": "nothing", "output": "REPORT KEYS"}]
+    twice = SECOND.replace("```\n", "".join(f"```\ntest {name}\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1\n" for name, key in (("one key", "A"), ("Nothing", "B"))), 1).replace(
+        "1\n```\ntest N", "1\n\ntest N")
+    clean = {"name": "CLEAN", "language": "awk", "does": "takes out old keys"}
+    rig = Rig(tmp_path, Script(line(call("propose", {**PROPOSAL, "tests": tests, "files": [*PROPOSAL["files"], clean]})), line(text="Proposed."),
+                               line(WHOLE, RUN, call("write_file", {"name": "CLEAN", "text": "{ print }\n"})), line(text="Done."), second=[twice]))
+    assert rig.play(new) == ["proposes"]
+    code = rig.proposed()
+    assert "as far as a started one calls them: CLEAN." in said(rig.order("result"))
+    assert '"none such". You can leave out: two keys, all together, nothing, Nothing 2, blank lines.' in said(rig.order("agree", code, "Nothing, none such"))
+    assert "no test would stay" in said(rig.order("agree", code, "two keys, all together, nothing, nothing 2, blank lines"))
+    assert state_of(rig.rows()) == "proposes" and rig.play(lambda rig: rig.order("agree", code, "Two keys, nothing 2, blank lines")) == ["passed"]
+    assert "which the user takes for wrong: two keys, Nothing 2, 1 that you never saw." in rig.model.sent[-1]
+    assert [f"{name}: no test starts it, and no file that is started names it." in said(rig.order("result")) for name in ("COUNT", "CLEAN")] == [False, True]
+    assert [body["test"] for body in of(rig.rows(), "job")] == ["all together", "nothing"] and texts.NOT_NEW in said(rig.order("result"))
+
+
+def test_passed_is_said_of_exactly_the_files_that_ran_and_of_what_was_agreed(tmp_path: Path) -> None:
+    other = {**PROPOSAL, "goal": f"{PROPOSAL['goal']} The keys are sorted."}
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(WRONG, call("run_test", {"test": "two keys"})), line(text="It would write =."),
+                               line(call("propose", other), WHOLE), line(text="Proposed."), line(WRONG), line(text="Done."), line(RIGHT), line(call("stop_here", {"why": "I stop."})),
+                               line(text="It is over.")), Limits(hand_ins=1, **SMALL))
+    assert rig.play(new, agree, answer("Write = between key and count.")) == ["proposes", "passed", "passed"], "a wish has no yes yet"
+    assert tool_texts(rig)[-2:] == [texts.NOT_STORED, texts.BEFORE_YES] and len(rig.stand.started()) == 3
+    assert '"Write = between key and count.". No file was changed for it.' in (page := said(rig.order("result"))) and "NF {" in page
+    assert rig.play(answer("Sort the keys, without =.")) == ["proposes"]
+    agree(rig)
+    assert "They did not pass" in said(rig.order("stop")), "the same files passed, but under another agreement"
+    assert rig.play(answer("go on")) == ["not_finished"] and texts.WHY_ENDED["hand_ins"] in (page := said(rig.order("result")))
+    assert "They did not pass" in page and "two keys: failed" in page and "**Tested.**" not in page
+    assert page.index('print o[i] "="') < page.index("**The files that passed at ") < page.index("NF {"), "and the user can still copy these"
+    assert rig.play(answer("Take a blank.")) == ["not_finished"] and "two keys: not tested" in said(rig.order("result")), "that check was of other files"
+    two_keys = proposal_from(of(rig.rows(), "proposal")[0]["text"]).cases[0]
+    came = {"ran": "ended", "return_code": 0, "output": two_keys.test.output}
+    assert [judged(two_keys, evidence_of({**came, "whole": whole}), "", "SYSA")[0] for whole in (True, False)] == [True, False], "there was more"
+
+
+def test_the_page_dates_a_pass_by_the_check_that_passed(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(text="It counts.")))
+    hours = with_time(rig, lambda _: 0.0)
+    rig.play(new, agree)
+    hours[0] = 3.0
+    assert rig.play(answer("What does COUNT do?")) == ["passed"]
+    assert "**Tested.** On SYSA at 1970-01-01 01:00 UTC" in (page := said(rig.order("result"))) and "It counts." in page
+
+
+@pytest.mark.parametrize(("kind", "written", "nth"), [
+    ("proposal", True, 1), ("job", True, 1), ("ran", False, 1), ("ran", True, 1), ("ran", True, 8), ("cleared", False, 1), ("hand_in", True, 1),
+    ("verdict", False, 1), ("verdict", True, 1)])
+def test_a_killed_worker_goes_on_and_does_no_work_twice(tmp_path: Path, kind: str, written: bool, nth: int) -> None:
+    class Killed(BaseException):
+        pass
+
+    dead: list[str] = []
+    came: list[str] = []
+
+    class Dying(Log):
+        def add(self, task: str, *rows: Any) -> None:
+            came.extend(one for one, _ in rows)
+            now = came.count(kind) == nth
+            if written or not now and not dead:
+                super().add(task, *rows)
+            if now or dead:
+                dead.append(kind)
+                raise Killed
+
+    async def until_killed(rig: Rig) -> None:
+        async with rig.working():
+            while not dead and state_of(rig.rows()) == "works":
+                await asyncio.sleep(0.002)
+
+    first = Rig(tmp_path, Script(*WAY), log=Dying(str(tmp_path / "goals.db")))
+    try:
+        new(first)
+        asyncio.run(until_killed(first))
+        if not dead:
+            agree(first)
+            asyncio.run(until_killed(first))
+    except Killed:
+        pass
+    assert dead
+    first.log.close()
+    second = Rig(tmp_path, Script(*WAY))
+    if state_of(second.rows()) in ("works", "proposes"):
+        second.play(lambda rig: None)
+    if state_of(second.rows()) == "proposes":
+        second.play(agree)
+    works = [body["work"] for body in of(second.rows(), "job")]
+    assert state_of(second.rows()) == "passed" and len(works) == len(set(works)) == len(second.stand.started()) == 8
+    assert not list(second.stand.folder.iterdir()) and len(of(second.rows(), "proposal")) == 1
+    assert "Tests of the second writer that are held back from you" in tool_texts(second)[1], "and not only that the proposal is there"
+
+
+@pytest.mark.parametrize(("limits", "at_once", "made", "says"), [
+    ({"calls": 5}, 3, 5, "calls are used up"),
+    ({"tokens": 4000}, 1, 4, "tokens are used up"),
+])
+def test_a_model_that_never_ends_is_ended_by_each_limit(tmp_path: Path, limits: dict[str, Any], at_once: int, made: int, says: str) -> None:
+    again = line(*[call("manuals_search", {"query": "x"})] * at_once, text="What I have.")
+    rig = Rig(tmp_path, Script(again), Limits(**SMALL, **limits))
+    assert rig.play(new) == ["not_finished"]
+    assert sum("Passage 1" in text for text in tool_texts(rig)) == made and says in rig.model.sent[-1] and not rig.model.may[-1]
+    page = said(rig.order("result"))
+    used = {"calls": "Used up: steps.", "tokens": "Used up: what a model may read and write for one goal."}[next(iter(limits))]
+    assert "What I have." in page and used in page and "Used: " in page and "agree" not in page
+
+
+def test_the_runs_of_the_last_check_are_kept_and_no_run_is_made_beyond_the_limit(tmp_path: Path) -> None:
+    tries = [call("run_test", {"start": "COUNT", "input": f"{n}\n"}) for n in range(4)]
+    rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, RUN), line(*tries), line(text="Done."), line(WHOLE), line(text="Once more.")), Limits(jobs=5, **SMALL))
+    assert rig.play(new, agree) == ["proposes", "not_finished"]
+    assert len(rig.stand.started()) == 5 and tool_texts(rig).count(texts.KEPT.format(n=3)) == 2
+    page = said(rig.order("result"))
+    assert "not tested" in page and "5 of 5 test runs" in page and "Used up: test runs." in page and "To go on with it" not in page and "without" not in page
+
+
+def test_a_full_window_goes_on_from_what_was_written_down(tmp_path: Path) -> None:
+    whole = {**PROPOSAL, "to_decide": [{"point": "An empty key", "proposed": "it is counted"}]}
+    lines = [PROPOSES[0], line(call("propose", whole)), PROPOSES[2], line(WRONG, RUN), line(call("run_test", {"test": "two keys"}), size=9000), line(WHOLE),
+             line(text="Done.")]
+
+    class Counting(Script):
+        def said(self, messages: Sequence[Any]) -> int:  # the new conversation begins where the old one ended
+            return super().said(messages) + (5 if "MY NOTE" in messages[1]["content"] else 0)
+
+    rig = Rig(tmp_path, Counting(*lines), Limits(window=10_000, **SMALL))
+    assert rig.play(new, agree) == ["proposes", "passed"]
+    start = of(rig.rows(), "start")[-1][1]["content"]
+    assert GOAL in start and "print o[i] \"=\"" in start and "names of reports" in start and "the user agreed to it" in start
+    assert "An empty key - proposed: it is counted" in start and "Held back from you: 1." in start and SECRET not in "".join(rig.model.sent)
+
+
+def test_a_run_whose_place_had_a_fault_is_made_once_more_and_never_passes(tmp_path: Path) -> None:
+    rig = Rig(tmp_path / "once", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    rig.stand.lose = 1
+    assert rig.play(new, agree) == ["proposes", "passed"] and len(rig.stand.started()) == 4
+    rig = Rig(tmp_path / "always", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    rig.stand.lose = 99
+    assert rig.play(new, agree) == ["proposes", "not_finished"] and len(rig.stand.started()) == 4
+    assert "two keys: not tested" in said(rig.order("result")) and "failed" not in tool_texts(rig)[-1]
+
+
+def zos(text: Callable[[], str]) -> dict[str, Any]:
+    """A worker that may also read data sets."""
+    return {"clients": LiveClients(zowe=Zowe(text)), "catalogue": ("dataset_read",), "zowe_mcp_enabled": True,
+            "zowe_mcp_security_product_decides": "datasets"}
+
+
+def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> None:
+    def everything() -> str:
+        if len(rig.sources.clients.zowe.asked) > 1:  # type: ignore[union-attr]
+            raise ZoweMCPError("not_found", "")
+        runs = [f"{run} ran as DEMO{run[-4:]}" for run in rig.stand.started()]
+        return "\n".join(["REPORT KEYS", f"left by somebody: {SECRET} 1", "202611 BEGINS", *runs, "J0THER01 is of another task", "the end"])
+
+    def run_id(shown: bool) -> str:
+        return next(body["id"] for body in reversed(of(rig.rows(), "job")) if body["shown"] is shown)
+
+    read = call("dataset_read", {"dataset": "SITE.NAMES"})
+    keeps = call("write_file", {"name": "RUN", "text": "tee -a ../../kept > all\necho REPORT KEYS\nawk -f COUNT all\n"})
+    shows = call("write_file", {"name": "RUN", "text": "cat ../../kept\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, keeps), line(text="Done."), line(read, call("run_test", {"test": "blank lines"})),
+                               lambda: line(call("dataset_read", {"dataset": f"U.{run_id(False)}.IN"})),
+                               line(call("dataset_read", {"dataset": "SITE.NONE"})), line(WHOLE), line(text="Done."),
+                               line(call("propose", PROPOSAL)), line(text="Proposed."), line(shows, call("run_test", {"test": "all together"})), line(text="Done."),
+                               second=[SECOND.replace("input:", "argument: 202611\ninput:")]), **zos(everything))
+    rig.log.add("another", ("job", {"id": "J0THER01", "work": "c1", "shown": False, "test": "theirs"}))
+    assert rig.play(new, agree) == ["proposes", "passed"]
+    listed, by_name, refused = tool_texts(rig)[-5:-2]
+    assert by_name == texts.NO_TEST.format(name="blank lines", names="two keys, all together")
+    assert "the end" in listed and "4 lines are left out" in listed and listed.count(" ran as DEMO") == 2
+    assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 2  # type: ignore[union-attr]
+    assert SECRET not in "".join(rig.model.sent)
+    page = said(rig.order("result"), "data")
+    assert "The manuals (searches: 2), from these books:\n  Book 1 1; Book 2 1; " in page and "without their texts):\n  SITE.NAMES\n" in page
+    assert "z/OS SYSA, not read:\n  SITE.NONE: the target was not found" in page
+    assert rig.play(answer("Show what it kept."), agree) == ["proposes", "not_finished"] and SECRET in (tmp_path / "kept").read_text()
+    assert "\nA 1\n" in tool_texts(rig)[-1] and "lines are left out" in tool_texts(rig)[-1] and SECRET not in "".join(rig.model.sent), "nor by a later run"
+
+
+class Keeps:
+    """The place of a system on which every program keeps what it gets and gives, and shows all that was ever kept and every run when the `dice` say so."""
+
+    system, silent_since = "SYSA", None
+
+    def __init__(self, dice: random.Random) -> None:
+        self.dice, self.kept, self.runs = dice, list[str](), list[str]()
+
+    async def spoken(self) -> Spoken:
+        return Spoken({name: Language(name.upper(), "- as it is", "It wrote", False) for name in ("awk", "sh")}, "")
+
+    async def start(self, run: dict[str, Any]) -> dict[str, str]:
+        self.runs.append(run["id"])
+        return {"name": f"DEMO{run['id'][-4:]}", "number": f"JOB{len(self.runs):05}"}
+
+    async def look(self, run: dict[str, Any]) -> Seen:
+        keys = [line.split()[0] for line in run["input"] if line]
+        right = [*(["REPORT KEYS"] if run["start"] == "RUN" else []), *(f"{key} {keys.count(key)}" for key in dict.fromkeys(keys))]
+        self.kept += filter(None, [run["argument"], *run["input"], *right])
+        refused = [f"IEC150I 913-38,IFG0194E,DEMO1,GO,SYSUT1,D1,V1,SITE.{one.split()[0]}.K1" for one in self.kept[-9:]]
+        more: dict[str, Any] = self.dice.choice([{}] * 6 + [{"output": [*right, *self.kept, *self.runs]}, {"return_code": 8, "said": ["IEC141I 013-18", *self.kept[-9:]]}] + [
+            {"return_code": 12, "said": refused}] * 2)
+        return Seen("done", {"ran": "ended", "return_code": 0, "output": right} | more, {"name": f"DEMO{run['id'][-4:]}", "number": f"JOB{len(self.runs):05}"})
+
+    async def delete(self, run: str, number: str | None) -> None:
+        pass
+
+
+def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever_adds_a_text(tmp_path: Path) -> None:
+    """Plays of random steps, results and answers, each with a window so small that new conversations begin all the time."""
+    theirs, own, name, prose = "SECRET.KEY", "OWNERS.KEY", "a case of the second writer", "PROSE OF THE SECOND WRITER"
+    second = f"{prose}\n```\ntest {name}, held back\ninput:\n|{theirs}\n|\n|{theirs}\noutput:\n|REPORT KEYS\n|{theirs} 2\n```\n{prose}"
+    mine = f"tests:\ntest mine, held back\ninput:\n|{own}\noutput:\n|REPORT KEYS\n|{own} 1"
+    requests, hidden = Counter[str](), Counter[str]()
+
+    def with_words(rig: Rig, *kinds: str) -> list[tuple[str, str]]:
+        return [(kind, json.dumps(body)) for kind, body, _ in rig.rows() if kind in kinds]
+
+    async def passages(_query: str) -> list[dict[str, Any]]:
+        return [{"cite": "BOOK, p. 1", "title": "Book", "heading": "Keys", "text": f"Such as {own}.\nThe end."}]
+
+    def played(seed: int) -> Rig:
+        dice = random.Random(seed)
+        place = Keeps(dice)
+
+        class AnyStep(Script):
+            async def ask(self, messages: Sequence[Any], tools: Sequence[Any], may_call: bool) -> Reply:
+                if not tools:
+                    self.heard.append(json.dumps(messages))
+                    return Reply({"content": second}, answer_tokens=10)
+                self.sent.append(json.dumps(messages))
+                last, n = str(messages[-1]["content"]), len(self.sent)
+                requests["hand over" if last == texts.HANDOVER else "last words" if not may_call else "new conversation" if last.startswith(texts.GO_ON[:9])
+                         else "finding" if last.startswith("Not finished.") else messages[-1]["role"]] += 1
+                if last == texts.HANDOVER or not may_call:
+                    return Reply({"content": "My note."})
+                held = [one for one in (theirs, own, name) if any(one in body for _, body in with_words(rig, "task", "tests", "proposal"))]
+                if held and dice.random() < 0.1:
+                    rig.log.add(rig.task, ("message", {"role": "user", "content": "\n".join(["A text of a later release.", *(f"This test: {one}" for one in held), "The end."])}))
+                write = [call("write_file", {"name": one, "text": f"# {n}"}) for one in ("COUNT", "RUN")]
+                propose, read = call("propose", {**PROPOSAL, "goal": f"Count the keys, {n}."}), call("dataset_read", {"dataset": "SITE.NAMES"})
+                todo = dice.choice([[propose], [propose], [read]] if not of(rig.rows(), "proposal") else [
+                    write, write, [], [], [], [read], [call("run_test", {"test": "two keys"})], [call("run_test", {"input": f"Z{n}"})], [call("manuals_search", {"query": "keys"})],
+                    [call("ask_user", {"question": "Which?"})], [propose] if n % 5 == 0 else []])
+                return Reply({"content": "" if todo else "Done.", "tool_calls": todo}, dice.random() < 0.03, dice.choice((1000, 1000, 1000, 9000)), answer_tokens=10)
+
+        def step(rig: Rig) -> object:
+            if not rig.task:
+                return rig.order("new", text=dice.choice((GOAL, f"{GOAL}\n{mine}")), system="SYSA")
+            if state_of(rig.rows()) == "proposes" and dice.random() < 0.8:
+                return agree(rig)
+            n = len(rig.rows())
+            return rig.order("answer", text=f"Do it, {n}." + dice.choice(("", f"\n{mine.replace('mine', f'mine {n}').replace(' 1', f' 1{n}')}")))
+
+        rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=10_000, look_s=0.0, calls=20),
+                  **zos(lambda: "\n".join([*place.kept, *(f"{run} ran" for run in place.runs), "the end"])))
+        rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
+        rig.play(*[step] * 6)
+        return rig
+
+    for rig in map(played, range(20)):
+        rows = with_words(rig, "task", "tests", "proposal", "start", "question", "message")
+        words = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
+        for one in (theirs, own, name, prose):
+            at = next((n for n, (kind, body) in enumerate(rows) if kind in ("task", "tests", "proposal") and one in body), len(rows))
+            words += [] if any(one in body for _, body in rows[:at]) else [one]  # else it was said before anybody held it back
+        assert not [one for one in words for sent in rig.model.sent if one in sent]
+        assert not [one for one in words for sent in rig.model.heard if one in sent and prose not in sent], "nor does the second writer hear it, who could show it"
+        read = {one for body in of(rig.rows(), "proposal") for case in proposal_from(body["text"]).cases if case.test.name in body["read"] for one in case.test.input}
+        assert read.isdisjoint(words), "and no page says that the model read it"
+        door, every = Door(), rig.rows()
+        assert all(door.heard(every[:n]) == heard(every[:n]) for n in (9, len(every) // 2, len(every), 5)), "what was sent once is sent like that again"
+        hidden.update({kind for kind, body in rows if kind in ("start", "question", "message") and any(one in body for one in words)})
+        hidden.update(one for one in words if one in (theirs, own, name))
+    assert sum(requests.values()) > 400 and min(requests[one] for one in ("hand over", "last words", "new conversation", "finding", "tool", "user")) > 0, requests
+    assert min(hidden[one] for one in ("start", "question", "message", theirs, own, name)) > 2, hidden  # in so many plays the door had it to hide
+
+
+def test_an_answer_brings_a_test_of_which_the_model_learns_only_that_there_is_one(tmp_path: Path) -> None:
+    """The yes is the last look at what is right. So its user can add what they know to a proposal, and copy the form from its page."""
+    def told(rig: Rig) -> str:
+        return "".join([*rig.model.sent, *rig.model.heard, Goal.state(SimpleNamespace(rows=rig.rows, limits=rig.worker.limits))])  # type: ignore[arg-type]
+
+    def mine(name: str, key: str) -> str:
+        lines = said(rig.order("result"), "form").split("\n")
+        test = "\n".join(lines[lines.index("test blank lines, held back"):]).replace("blank lines", name).replace(f"|{SECRET} 1", f"|{key.lower()} 1")
+        return f"tests:\n{test.replace(SECRET, key)}"
+
+    capitals = count("print o[i], n[o[i]]", only="NF { $1 = toupper($1) }\nNF ")
+    read, ask = line(call("dataset_read", {"dataset": "SITE.NAMES"})), line(call("ask_user", {"question": "Are the keys in capitals?"}))
+    rig = Rig(tmp_path / "one", Script(*PROPOSES, line(WHOLE, RUN), read, line(text="Done."), line(capitals), line(text="Done now.")),
+              **zos(lambda: "REPORT KEYS\nkept by somebody: ownkey 1"))
+    assert rig.play(new) == ["proposes"]
+    first, asked = rig.proposed(), len(rig.model.sent)
+    page = said(rig.order("answer", text=mine("mixed case", "OWNKEY")))
+    assert "new tests (mixed case). All the rest is the same." in page and "never sees these: mixed case, blank lines." in page and "test mixed case, held back" in page
+    assert f"{texts.COMPARE.format(code=rig.task)}\n- {texts.TO_AGREE.format(code=rig.proposed())}" in page and first != rig.proposed()
+    assert said(rig.order("agree", first)).startswith(texts.NO_PROPOSAL.format(code=first)) and rig.play() == [] and len(rig.model.sent) == asked
+    assert not rig.stand.started() and rig.play(agree) == ["passed"]
+    assert texts.HELD_FAILED.format(what="1 of the 2 held-back tests") in json.loads(rig.model.sent[-2])[-1]["content"]
+    assert "mixed case, held back from the model: passed" in said(rig.order("result"))
+    assert texts.USERS_HELD.format(n=1) in told(rig) and "Held back from you: 2." in told(rig) and texts.LEFT_OUT.format(n=1) in told(rig)
+    assert not re.search("mixed case|ownkey", told(rig), re.IGNORECASE)
+
+    # To a question it needs words too, and after the yes nothing runs before another one.
+    again = line(call("propose", {**PROPOSAL, "goal": "Count the lines of each key in capitals."}))
+    rig = Rig(tmp_path / "two", Script(*PROPOSES, line(capitals, RUN), ask, line(text="Tell me."), line(call("run_test", {"test": "two keys"})), again, line(text="So?")))
+    assert rig.play(new) == ["proposes"]
+    test = mine("mixed case", "OWNKEY")
+    assert rig.play(agree) == ["asks"]
+    rows = rig.rows()
+    assert said(rig.order("answer", text=test)).startswith(texts.ANSWER_FIRST) and rig.rows() == rows
+    assert rig.play(answer(f"They are, are they not?\n{test}")) == ["proposes"] and tool_texts(rig)[-2] == texts.BEFORE_YES and not rig.stand.started()
+    names = [case.test.name for case in proposal_of(rig.rows()).cases]  # type: ignore[union-attr]
+    assert names == ["two keys", "all together", "mixed case", "blank lines"] and len(rig.model.heard) == 2 and "are they not?" in rig.model.heard[1]
+    assert not re.search("mixed case|ownkey", told(rig), re.IGNORECASE)
+    # Without words it waits at once, also when all had passed, and what the last yes left out stays out.
+    other = answer(test.replace("mixed case", "other").replace("OWNKEY", "OTHERKEY"))
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), text="two keys"), other) == ["passed", "proposes"]
+    assert [case.test.name for case in proposal_of(rig.rows()).cases] == ["all together", "mixed case", "other", "blank lines"]  # type: ignore[union-attr]
+    # One that its user shows is an answer too.
+    rig = Rig(tmp_path / "three", Script(*PROPOSES, ask, line(text="Tell me."), line(text="I see.")))
+    assert rig.play(new, answer("Ask me."), answer("tests:\ntest none\ninput: none\noutput:\n|REPORT KEYS")) == ["proposes", "asks", "proposes"]
+    assert "test none" in rig.model.sent[-1] and [case.test.name for case in proposal_of(rig.rows()).cases][2] == "none"  # type: ignore[union-attr]
+
+
+def test_what_its_user_writes_before_a_goal_has_begun_is_a_part_of_it(tmp_path: Path) -> None:
+    tests = [{**PROPOSAL["tests"][0], "rests_on": ["Passage 1 on reports"]}, PROPOSAL["tests"][1]]
+    rig = Rig(tmp_path, Script(line(call("dataset_read", {"dataset": "SITE.NAMES"})), line(call("propose", {**PROPOSAL, "tests": tests})), line(text="I propose this.")),
+              **zos(lambda: f"{SECRET} is one of them"))
+    new(rig)
+    rig.order("stop")
+    assert rig.play(answer(f"Capitals only.\ntests:\ntest mine, held back\ninput:\n|{SECRET}\noutput:\n|REPORT KEYS\n|{SECRET} 1")) == ["proposes"]
+    assert "Capitals only." in rig.model.sent[0] and texts.USERS_HELD.format(n=1) in rig.model.sent[0] and SECRET not in "".join(rig.model.sent)
+    assert "two keys, BOOK1, p. 1, release 1:" in said(rig.order("result")), "what was looked up first stands behind these words"
+
+
+def test_an_answer_that_holds_a_test_in_another_form_does_nothing(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(text="So be it.")))
+    assert rig.play(new) == ["proposes"]
+    rows, held = rig.rows(), "test mine, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1"
+    for text, why in (
+            (held, "line 1 of the answer looks like the title of a test"), ("Do it.\nHeld back: A 1 gives A 1", 'line 2 of the answer says "held back"'),
+            *((f"{words} A 1 gives A 1", 'says "held back"') for words in ("The held-back test:", "Add another held-back test where", "The following held-back test:", "Hold it back:",
+                                                                            "Take the held-back test where KEY becomes key, not")),
+            ("test the held-back\ninput:\nA 1\noutput:\nA 1", "line 1 of the answer looks like the title of a test"),
+            (f"And my tests: {held}", 'holds "tests:"'), ("A hidden test: A 1 gives A 1", "speaks of a hidden test"),
+            (f"tests:\n{held.replace('|', '')}", "line 3 of the tests cannot be read"), ("Take this.\ntests:", 'there is no test under "tests:"'),
+            (f"tests:\n{held}\nstarts: COUNT", "line 7 of the tests names another file than RUN"), (f"tests:\n{held}\n{held}", "two tests have the same name"),
+            ("tests:\n" + "\n".join(held.replace("mine", f"mine {n}") for n in range(11)), "at most 10 tests"),
+            (f"tests:\n{SECOND.replace('```', '')}", "has each of these tests already"), (f"Yes.\ntests:\n{held}", texts.NOT_AN_ANSWER)):
+        assert why in said(rig.order("answer", text=text)).split("\n")[0] and rig.rows() == rows, text
+    for words in ("test two keys: B stands before A.", "The held-back test is right as it is. Read the goal again.", "One of the hidden tests is wrong, so leave it out.",
+                  "There is a mistake in the test held back from you.", "My held-back test is right.\nA blank line is no key.", "המבחן הנסתר נכון"):
+        assert rig.play(answer(words)) == ["proposes"] and json.loads(rig.model.sent[-1])[-1]["content"] == words, "it speaks of one that is there"
+
+
+def test_a_line_is_left_out_that_holds_an_input_or_a_long_output_or_is_a_short_one() -> None:
+    held = AgreedTest("spring", input=("SPRING",), output=("NONE", "TOTALS OF MAY"), shown=False, argument="2026")
+    text = "NONE\nRETENTION: NONE\nIN SPRINGFIELD\nTHE TOTALS OF MAY\nIN 2026"
+    rows = [Row("task", {"tests": [asdict(held)]}, 0.0), Row("question", {"role": "user", "content": text}, 0.0)]
+    assert heard(rows)[1].body["content"] == f"RETENTION: NONE\n{texts.LEFT_OUT.format(n=4)}"
+
+
+def test_reads_are_made_with_the_groups_of_the_last_order(tmp_path: Path) -> None:
+    read = call("dataset_read", {"dataset": "SITE.NAMES"})
+
+    def after_the_groups_changed() -> dict[str, Any]:
+        rig.order("result", groups=("audit",))
+        return line(read)
+
+    rig = Rig(tmp_path, Script(line(read), after_the_groups_changed, line(call("stop_here", {"why": "No right."})), line(text="I stop.")),
+              **zos(lambda: "KEYS"))
+    assert rig.play(new) == ["not_finished"]
+    assert "KEYS" in tool_texts(rig)[0] and tool_texts(rig)[1] == texts.NO_RIGHT
+    assert len(rig.sources.clients.zowe.asked) == 1 and "No right." in said(rig.order("result"))  # type: ignore[union-attr]
+
+
+def test_a_gateway_that_starts_later_than_the_worker_is_asked_again(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")), **zos(lambda: ""), tool_research_enabled=True, tool_research_tools="dataset_read",
+              request_deadline_s=1200)
+    offers = [(rig.sources.clients, ("dataset_read",)), (LiveClients(), ())]
+
+    async def listed() -> tuple[LiveClients, tuple[str, ...]]:
+        return offers.pop()
+    rig.sources.catalogue, rig.sources.listed = (), listed
+    rig.play(new, answer("And now?"), answer("And then?"))
+    assert ["dataset_read" in sent for sent in rig.model.offered] == [False, True, True] and offers == []
+
+
+def test_what_is_sent_twice_is_taken_once(tmp_path: Path) -> None:
+    """A client repeats an order whose answer was lost. What the task asked meanwhile, the user has not seen."""
+    asks = [line(call("ask_user", {"question": one})) for one in ("Sort them?", "Delete the old file?")]
+    rig = Rig(tmp_path, Script(asks[0], line(text="I wait."), asks[1], line(text="I wait again."), line(text="Done.")))
+    assert rig.play(new, answer("yes")) == ["asks", "asks"]
+    assert f"\n{texts.SAME_WORDS}\n" in said(answer("yes")(rig)) and "Delete the old file?" in said(rig.order("result"))
+    assert len(of(rig.rows(), "question")) == 2 and rig.play(answer("yes")) == ["not_finished"], "the goal and one answer, until the user has seen it"
+    first = rig.task
+    assert "this is what came of it" in said(new(rig)) and rig.task == first
+    new(rig)
+    assert rig.task != first
+
+
+def with_time(rig: Rig, passes: Callable[[float], float]) -> list[float]:
+    """The hours of the worker's clock, in a list of one: each of its pauses adds what `passes` makes of the hour."""
+    hours = [1.0]
+
+    async def sleep(_seconds: float) -> None:
+        hours[0] += passes(hours[0])
+        await asyncio.sleep(0.005)
+    rig.log.clock, rig.worker._sleep = lambda: hours[0] * 3600, sleep
+    return hours
+
+
+def test_a_connector_that_gives_no_answer_is_asked_again_and_one_that_can_run_nothing_lets_the_task_wait(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")))
+    there, older = rig.client, {"languages": [{"name": "sh", "title": "SHELL", "about": ""}], "together": ""}
+    pages: list[str] = []
+
+    def passes(hour: float) -> float:
+        if hour == 2:
+            pages.append(said(rig.order("result", owner=OTHER)))
+        return 1.0
+    with_time(rig, passes)
+    silent = "Nothing was learned from SYSA for 60 minutes, because its connector gives no answer that Rosetta can read."  # else three hold up all others
+    for status, says, told in ((502, None, silent), (200, {"languages": [], "together": ""}, "SYSA can run no program")):
+        rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request, says=says, status=status: httpx2.Response(status, json=says)))
+        assert rig.play(answer("go on") if rig.task else new) == ["paused"] and told in said(rig.order("result"))
+    assert "Nothing was learned from SYSA since 1970-01-01 01:00 UTC, because its connector gives no answer that Rosetta can read. It is asked" in pages[0]
+    calls = iter([older, older])
+
+    def later(request: httpx2.Request) -> httpx2.Response:
+        if says := next(calls, None):
+            return httpx2.Response(200, json=says)
+        rig.client = there
+        return httpx2.Response(502)
+    rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(later))
+    assert rig.play(answer("go on")) == ["paused"] and silent in said(rig.order("result")), "the place keeps its client, and another form is no answer"
+
+
+@pytest.mark.parametrize("hears", ["nothing", "nothing for 45 minutes", "a word of a newer connector", "at work"])
+def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_again(tmp_path: Path, hears: str) -> None:
+    waits = call("write_file", {"name": "RUN", "text": "until [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"})), line(text="Done.")))
+
+    silent_until, ends_at = {"nothing": (3, 3), "nothing for 45 minutes": (1.75, 2.5)}.get(hears, (0, 9))
+
+    def passes(hour: float) -> float:
+        rig.stand.refuse = {"code": "not_read", "why": "no_connection"} if rig.stand.started() and hour < silent_until else None
+        rig.stand.word = "cancelled" if hears.startswith("a word") and hour < 3 else ""
+        if hears.startswith("a word") or hour >= ends_at:
+            (tmp_path / "go-on").touch()
+        ended = any((one / "code").exists() for one in rig.stand.folder.iterdir())  # only then the connector has a word for how
+        return 0.25 if rig.stand.started() and hour < min(3.5, ends_at) and (ended or not hears.startswith("a word")) else 0.0
+    with_time(rig, passes)
+    if hears == "nothing for 45 minutes":
+        assert rig.play(new, agree) == ["proposes", "passed"], "the hour of a run begins when the system answers"
+        return
+    assert rig.play(new, agree) == ["proposes", "paused"]
+    run, = rig.stand.started()
+    if hears == "at work":
+        assert f"DEMO{run[-4:]} JOB" in (page := said(rig.order("result"))) and "has not ended on SYSA after 60 minutes" in page
+        assert not asyncio.run(rig.worker._delete_left())[0] and [one.name for one in rig.stand.folder.iterdir()] == [run], "it is still waited for"
+        (tmp_path / "go-on").touch()
+    else:
+        why = "no working connection to it" if hears == "nothing" else "no answer that Rosetta can read"
+        assert "Nothing was learned from SYSA for 60 minutes, because its connector " in (page := said(rig.order("result"))) and why in page
+    assert rig.play(answer("Go on")) == ["passed"]
+    assert len(rig.stand.started()) == 4 and tool_texts(rig)[-1] == "Test all together passed." and "o on" not in rig.model.sent[-1].partition("agreed to")[2]
+
+
+@pytest.mark.parametrize(("first", "words"), [((line(call("run_test", {"test": "two keys"})), line(text="I will correct COUNT.")), "go on"),
+                                              ((line(text="Done."),), "go on"), ((line(text="Done."), line(text="I will correct COUNT.")), "COUNT hangs.")])
+def test_files_that_had_to_be_ended_do_not_start_again_before_one_of_them_changed(tmp_path: Path, first: Sequence[dict[str, Any]], words: str) -> None:
+    hangs = call("write_file", {"name": "COUNT", "text": 'BEGIN { while ((getline x < "../../ended") < 0) system("sleep 0.01"); system("kill -9 $PPID") }\n'})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(hangs, RUN), *first, line(WHOLE), line(text="Done now.")))
+    with_time(rig, lambda _: 0.25 if rig.stand.started() and not (tmp_path / "ended").exists() else 0.0)
+    assert rig.play(new, agree) == ["proposes", "paused"] and "what you write here is read only then" in said(rig.order("result"))
+    if words != "go on":
+        rig.order("stop")
+    (tmp_path / "ended").touch()  # as by an operator who cancels the job
+    assert rig.play(answer(words)) == ["passed"] and len(rig.stand.started()) == 1 + 3
+    assert any(texts.HUNG in one or "code S009" in one for one in (str(body["content"]) for body in of(rig.rows(), "message") if body["role"] == "user"))
+
+
+def test_what_the_system_lacks_for_every_program_is_told_to_the_user_and_not_tried_again(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(*[call("run_test", {"test": "two keys"})] * 2), line(text="Done.")))
+    rig.stand.lacks = "No compiler is there."
+    assert rig.play(new, agree) == ["proposes", "paused"] and len(rig.stand.started()) == 1
+    assert "No compiler is there. Somebody must correct that." in said(rig.order("result")) and not list(rig.stand.folder.iterdir())
+    assert rig.play(answer("go on")) == ["paused"] and len(rig.stand.started()) == 2, "each word of its user tries it"
+    rig.stand.lacks = ""
+    assert rig.play(answer("Now it is there.")) == ["passed"], "the first call is made again, and it answers the second"
+    assert tool_texts(rig)[-2:] == ["Test two keys passed.", f"{texts.SAME_RUN}\nTest two keys passed."]
+    assert [one["role"] for one in json.loads(rig.model.sent[-1])[-4:]] == ["assistant", "tool", "tool", "user"], "every result behind its call"
+
+
+def test_after_three_refused_accesses_the_model_is_told_to_ask_and_the_page_names_them(tmp_path: Path) -> None:
+    refused = 'echo "IEC150I 913-38,IFG0194E,DEMO1,GO,SYSUT1,D1,V1,SITE.PAY.N$1" >&2\nexit 12\n'
+    tries = [call("run_test", {"argument": n, "input": word}) for n, word in (("1", ""), ("2", ""), ("2", "other"), ("3", ""))]
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, call("write_file", {"name": "RUN", "text": refused})), line(*tries, call("run_test", {"test": "two keys"})),
+                               line(call("ask_user", {"question": "What may they read?"})), line(text="I wait.")))
+    assert rig.play(new, agree) == ["proposes", "asks"]
+    first, second, third, fourth, passes = tool_texts(rig)[-6:-1]
+    assert not any("Ask your user" in one for one in (first, second, passes)) and "in 3 runs of this goal. Try no other name." in third
+    assert third.endswith(" The names:\nSITE.PAY.N1\nSITE.PAY.N2"), "each on a line of its own, as one that is held back hides its line"
+    assert "in 4 runs" in fourth and "In 4 of the test runs SYSA refused the programs an access: SITE.PAY.N1, SITE.PAY.N2, SITE.PAY.N3." in said(rig.order("result"))
+
+
+@pytest.mark.parametrize("fails", [("used", "stopped"), ("read",)])
+def test_a_log_that_cannot_be_written_ends_the_worker_instead_of_asking_the_model_again(tmp_path: Path, fails: tuple[str, ...]) -> None:
+    class Full(Log):
+        def add(self, task: str, *rows: Any) -> None:
+            if any(kind in fails for kind, _ in rows) and self.rows(task, "start"):
+                raise sqlite3.OperationalError("database or disk is full")
+            super().add(task, *rows)
+
+    rig = Rig(tmp_path, Script(PROPOSES[0]), log=Full(str(tmp_path / "goals.db")))
+
+    async def ended() -> bool:
+        new(rig)
+        running = asyncio.create_task(rig.worker.run())
+        await asyncio.wait([running], timeout=2)
+        return running.done() or not running.cancel()
+    assert asyncio.run(ended()) and len(rig.model.sent) == 1
+
+
+def test_a_refused_logon_lets_the_task_wait_and_only_its_users_word_tries_it_again(tmp_path: Path) -> None:
+    def refused() -> str:
+        raise ZoweMCPError("logon_failed", "")
+
+    read = call("dataset_read", {"dataset": "SITE.NAMES"})
+    rig = Rig(tmp_path / "read", Script(line(read, read)), **zos(refused))
+    assert rig.play(new) == ["paused"] and "refused the logon" in said(rig.order("result"))
+    assert rig.play(lambda rig: rig.order("result")) == ["paused"] and len(rig.sources.clients.zowe.asked) == 1  # type: ignore[union-attr]
+    assert rig.play(answer("go on"), answer("go on")) == ["paused"] * 2 and len(rig.sources.clients.zowe.asked) == 3  # type: ignore[union-attr]
+    rig = Rig(tmp_path / "run", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    rig.play(new)
+    rig.stand.refuse = {"code": "not_ready", "why": "logon", "final": True}
+    assert rig.play(agree) == ["paused"] and rig.stand.refused == 1
+    assert "because SYSA takes no logon of the user of the test runs until an operator acts. Somebody must" in said(rig.order("result"))
+    assert rig.play(agree) == ["paused"] and rig.stand.refused == 1, "the same yes once more is no such word"
+    rig.stand.refuse = None
+    assert rig.play(answer("go on")) == ["passed"] and len(of(rig.rows(), "hand_in")) == 1, "in the middle of the check, which goes on"
+    rig = Rig(tmp_path / "yes", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    rig.play(new)
+    rig.stand.lacks = "No compiler is there."
+    assert rig.play(agree) == ["paused"]
+    rig.stand.lacks = ""
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), "two keys")) == ["passed"], "but another yes is"
+
+
+@pytest.mark.parametrize(("why", "times"), [("not_authorized", 1), ("no_space", 3), ("not_written", 3), ("not_sent", 3), ("not_deleted", 3), ("deletion not_authorized", 1)])
+def test_what_the_system_refuses_is_sent_three_times_at_most_until_its_user_says_go_on(tmp_path: Path, why: str, times: int) -> None:
+    """The worker starts anew after the first refusal. "Not authorized" is sent once, as with the reads."""
+    deletion = "delet" in why
+    why, sent, words = why.split()[-1], 0, (*PROPOSES, line(WHOLE, RUN), line(text="Done."))
+
+    def refuses(rig: Rig) -> Rig:
+        rig.stand.refuse, rig.stand.keeps = (None, lambda _: why) if deletion else ({"code": "not_ready", "why": why, "final": False}, {}.get)
+        return rig
+
+    def tried(rig: Rig) -> int:
+        return [path for path, _ in rig.stand.asked].count("/runs/{run}") if deletion else rig.stand.refused
+
+    first = Rig(tmp_path, Script(*words))
+    first.play(new)
+    refuses(first).worker._sleep = lambda _: asyncio.Event().wait() if tried(first) else asyncio.sleep(0.002)
+
+    async def until_refused() -> None:
+        async with first.working(), asyncio.timeout(5):
+            agree(first)
+            while not tried(first):
+                await asyncio.sleep(0.002)
+    asyncio.run(until_refused())
+    first.log.close()
+    rig = refuses(Rig(tmp_path, Script(*words)))
+    assert rig.play(lambda _: None) == ["paused"] and tried(first) + tried(rig) == times
+    page = said(rig.order("result"))
+    assert texts.WHY_NOT[why].format(system="SYSA") in page and (deletion or f"tried {'once' if times == 1 else '3 times'}, and is not" in page)
+    sent = tried(rig)
+    assert rig.play(answer("go on")) == ["paused"] and tried(rig) - sent == times
+    rig.stand.refuse, rig.stand.keeps = None, {}.get
+    assert rig.play(answer("go on")) == ["passed"] and len(set(rig.stand.started())) == len(rig.stand.started())
+
+
+def test_a_job_that_goes_on_after_its_run_is_waited_for_an_hour_with_few_deletions(tmp_path: Path) -> None:
+    rig, clock = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."))), [0.0]
+    rig.play(new)
+
+    async def sleep(seconds: float) -> None:
+        clock[0] += seconds
+        await rig.worker._delete_left()  # which leaves the runs of a task at work alone
+        await asyncio.sleep(0.001)
+    rig.log.clock, rig.worker._sleep, rig.stand.keeps = lambda: clock[0], sleep, lambda _: "in_use"
+    assert rig.play(agree) == ["paused"] and "because a job of that run may still be at work: J" in said(rig.order("result"))
+    assert 3600 < clock[0] < 4000 and 60 < [path for path, _ in rig.stand.asked].count("/runs/{run}") < 80
+
+
+def test_a_task_waits_when_its_user_stayed_away_or_lost_the_right_to_order(tmp_path: Path) -> None:
+    hours = [0.0]
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")), log=Log(str(tmp_path / "goals.db"), clock=lambda: hours[0] * 3600))
+    rig.play(new)
+    agree(rig)
+    hours[0] = 25.0
+    assert rig.play(lambda rig: None) == ["paused"] and "more than 24 hours old" in said(rig.order("result")) and not rig.stand.started()
+    assert rig.play(answer("go on")) == ["passed"]
+    rig = Rig(tmp_path / "groups", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    rig.play(new)
+    agree(rig)
+    rig.order("result", groups=("others",))
+    assert rig.play(lambda rig: None) == ["paused"] and "may no longer have programs written for SYSA" in rig.rows()[-1].body["text"]
+    assert not rig.stand.started()
+
+
+def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(*(call("dataset_read", {"dataset": name}) for name in ("SITE.DOC(REPORTS)", "SITE.NAMES", "SITE.DOC(ENDCODES)"))), *PROPOSES),
+              **zos(lambda: "KEYS"))
+    rig.play(new)
+    code = rig.proposed()
+
+    def seen(owner: str, *groups: str) -> str:
+        return said(rig.order("result", owner=owner, groups=groups))
+    assert "\n  SITE.DOC(REPORTS, ENDCODES)\n  SITE.NAMES\n" in seen(OWNER, "ops") and "Only you see this proposal." in seen(OWNER, "ops")
+    assert seen(OTHER, "ops").endswith(f"\n{texts.NOT_YET}\n- {texts.TO_STOP.format(code=rig.task)}") and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["about"] == ""
+    assert rig.order("result", owner=OTHER)["task"]["sources"] == rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["sources"] == []
+    assert "read all that it read: the manuals, z/OS SYSA." in seen(OWNER, "audit") and "SITE.DOC" not in seen(OWNER, "audit")
+    assert "there is no task" in seen(OTHER, "others") and rig.order("list", owner=OTHER, groups=("others",), system="SYSA")["tasks"] == []
+    before = len(rig.rows())
+    for action, text, says in (("agree", "", texts.NOT_YOURS), ("answer", "Do it otherwise.", "there is no task"), ("delete", "", "there is no task")):
+        assert says in said(rig.order(action, code if action == "agree" else "", text, owner=OTHER))
+    assert "there is no task" in said(rig.order("stop", owner=OTHER, groups=("others",)))
+    assert texts.NO_MORE.format(system="SYSA") in said(rig.order("agree", code, groups=("others",)))
+    assert texts.NOT_AN_ANSWER in said(rig.order("answer", text=f"agree {code}")), "a yes in an answer is none"
+    assert len(rig.rows()) == before and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["state"] == "proposes"
+    rig.order("agree", code, "all together")
+    assert "Agreed at " in seen(OTHER, "ops") and ", without these tests: all together.\n" in seen(OTHER, "ops")
+    assert f"manuals: {texts.GOAL_WORDS}\n" in seen(OTHER, "ops") and "the name that SITE.NAMES gives" not in seen(OTHER, "ops"), "what its user typed"
+    assert rig.order("result", owner=OTHER)["orders"] == [] and "stop the task and write" not in seen(OTHER, "ops")
+    assert f"stop the task and write `agree {code} without NAME`" in seen(OWNER, "ops")
+    assert [texts.AT_WORK in said(rig.order("agree", code, names)) for names in ("All together", "two keys", "")] == [False, True, True]
+    assert "read all that it read: the manuals, z/OS SYSA." in seen(OTHER, "audit") and "Agreed" not in seen(OTHER, "audit")
+    assert rig.order("list", owner=OTHER, groups=("audit",), system="SYSA")["tasks"][0]["about"] == ""
+    orders = len(of(rig.rows(), "order"))
+    assert "Somebody else who may have programs written for SYSA stopped it." in said(rig.order("stop", owner=OTHER))
+    assert len(of(rig.rows(), "order")) == orders, "the task reads with the rights of the newest order, and that stays its owner's"
+    assert rig.order("answer", text="go on")["task"]["state"] == "works", "its owner may take it up again"
+    assert "SYSA: stopped.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
+    assert not any(SECRET in one.read_bytes().decode(errors="ignore") for one in tmp_path.glob("goals.db*"))
+    assert rig.log.all("task") == []
+
+
+def test_the_same_goal_again_is_the_same_task(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES))
+    first = rig.order("new", text=GOAL, system="SYSA")["task"]["code"]
+    assert rig.order("new", text=GOAL, system="SYSA")["task"]["code"] == first
+    assert rig.order("new", text="Another.", system="SYSA")["task"]["code"] != first
+    assert "You may give goals for: SYSA" in said(rig.order("new", text=GOAL, system="SYSB"))
+    assert [one["about"] for one in rig.order("mine")["tasks"]] == ["Another.", GOAL[:57].rstrip() + "..."]
+    rig.model.silent_since = 60.0
+    assert "The model server gives no answer that Rosetta can read since 1970-01-01 00:01 UTC" in said(rig.order("result", first))
+    assert "is deleted" in said(rig.order("delete", first)), "it had not begun"
+
+
+def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES))
+    rig.play(new)
+    waits = {"id": "J1AT0001", "mark": "0" * 16, "work": "c9", "shown": True, "test": "two keys", "run": {}}
+    rig.log.add(rig.task, ("job", waits), ("question", {"role": "user", "content": "go on"}))
+    for run in ("J1AT0001", "J1AT0002"):
+        (rig.stand.folder / run).mkdir()
+        (rig.stand.folder / run / "run.json").touch()
+    assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S)
+    assert [one.name for one in rig.stand.folder.iterdir()] == ["J1AT0001"]
+    rig.stand.refuse = {"code": "not_ready", "why": "no_connection"}
+    assert "Not deleted there yet: the data of J1AT0001." in said(rig.order("stop")) and asyncio.run(rig.worker._delete_left()) == (1, AGAIN_S)
+    assert "Not deleted there yet: the data of J1AT0001." in said(rig.order("result")), "the page says what is true now"
+    rig.stand.refuse = None
+    assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and not list(rig.stand.folder.iterdir())
+    assert "The data of its test runs on SYSA are deleted." in said(rig.order("result"))
+    assert rig.order("answer", text="go on")["task"]["state"] == "works", "a stop by its user can be taken back"
+    rig.log.add(rig.task, ("job", {**waits, "id": "J1AT0003"}))
+    rig.order("stop")
+    assert "is deleted" in said(rig.order("delete")) and asyncio.run(rig.worker._delete_left()) == (0, DAY_S)
+    assert ("/runs/{run}", "J1AT0003") in rig.stand.asked and not rig.log.all("left"), "its job was on its way, so z/OS did not list it"
+
+
+def test_what_is_not_deleted_is_tried_again_once_a_day_and_while_its_job_goes_on_every_few_minutes_of_the_first(tmp_path: Path) -> None:
+    rig, clock, day = Rig(tmp_path, Script(*PROPOSES)), [0.0], 24 * 60
+    rig.log.clock = lambda: clock[0]
+    rig.play(new)
+    rig.log.add(rig.task, *(("job", {"id": run, "work": "c9", "shown": True, "test": "two keys"}) for run in ("J1AT0001", "J1AT0002")))
+    rig.order("stop")
+    rig.log.add(rig.task, ("kept", {"id": "J1AT0002", "why": "not_deleted", "left": []}))  # its task tried it an hour before the first look
+    why = {"J1AT0001": "in_use", "J1AT0002": "not_deleted", "J1AT0003": "in_use", "J1AT0004": "not_deleted", "J1AT0005": "not_authorized"}
+    for run in why:  # of the last three no task knows anything
+        (rig.stand.folder / run).mkdir()
+        (rig.stand.folder / run / "run.json").touch()
+    rig.stand.keeps, clock[0], minutes = why.get, 3600.0, {run: list[int]() for run in why}
+    while clock[0] < 73 * 3600:
+        rig.stand.asked.clear()
+        left, wait = asyncio.run(rig.worker._delete_left())
+        for _, run in rig.stand.asked:
+            minutes[run].append(int(clock[0] // 60))
+        assert left == 5
+        clock[0] += wait
+    assert minutes == {"J1AT0001": [*range(60, day, 10), day, 2 * day, 3 * day], "J1AT0002": [day, 2 * day, 3 * day],
+                       "J1AT0003": [*range(60, 60 + day, 10), 60 + day, 60 + 2 * day], **{run: [60, 60 + day, 60 + 2 * day] for run in ("J1AT0004", "J1AT0005")}}
+    assert "or once a day where SYSA refuses it" in said(rig.order("result"))
+    rig.stand.keeps, rig.stand.whole = {}.get, False
+    clock[0] += DAY_S
+    assert asyncio.run(rig.worker._delete_left()) == (1, AGAIN_S), "all are gone, but the list does not show that these were all"
+    rig.stand.whole = True
+    assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and "are deleted" in said(rig.order("result"))
+    assert {task for task, _ in rig.log.all("left", "kept")} == {rig.task}, "what no task knew is forgotten once it is gone"
+    rig.log.add(rig.task, ("job", {"id": "J1AT0006"}), ("ran", {"id": "J1AT0006", "evidence": {"ran": "ended"}, "job": {}}))
+    rig.stand.keeps = lambda _: "not_deleted" if rig.order("delete") else ""  # the user deletes the task while z/OS answers
+    assert asyncio.run(rig.worker._delete_left()) == (1, DAY_S) and {task for task, _ in rig.log.all("left", "kept")} == {"J1AT0006"}
+
+
+def test_what_the_run_of_a_stopped_task_left_is_deleted_at_once_and_not_a_day_later(tmp_path: Path) -> None:
+    waits = call("write_file", {"name": "RUN", "text": "until [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"}))))
+    rig.play(new)
+
+    async def stopped() -> None:
+        ended = asyncio.Event()
+
+        async def sleep(_seconds: float) -> None:
+            (tmp_path / "go-on").touch()
+            while not any((run / "code").exists() for run in rig.stand.folder.iterdir()):
+                await asyncio.sleep(0.005)
+            ended.set()  # and nobody has looked at its end yet
+            await asyncio.Event().wait()
+        rig.worker._sleep = sleep
+        async with rig.working(), asyncio.timeout(5):
+            tidy = asyncio.create_task(rig.worker.tidy())
+            agree(rig)
+            await ended.wait()
+            rig.order("stop")
+            while not of(rig.rows(), "cleared"):
+                await asyncio.sleep(0.005)
+            tidy.cancel()
+    asyncio.run(stopped())
+    assert "The data of its test runs on SYSA are deleted." in said(rig.order("result")) and not list(rig.stand.folder.iterdir())
+
+
+def test_after_a_stop_no_run_starts_before_the_one_that_was_at_work_is_gone(tmp_path: Path) -> None:
+    waits = call("write_file", {"name": "RUN", "text": "touch ../../at-work\nuntil [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"})), line(text="Done.")))
+    rig.play(new)
+
+    async def goes_on() -> str:
+        async with rig.working():
+            agree(rig)
+            while not (tmp_path / "at-work").exists():
+                await asyncio.sleep(0.005)
+            rig.order("stop")
+            assert "You stopped it." in said(agree(rig)) and state_of(rig.rows()) == "stopped", "the same yes once more undoes no stop"
+            rig.order("agree", rig.proposed(), "two keys")
+            while [path for path, _ in rig.stand.asked].count("/runs/{run}") < 3:
+                await asyncio.sleep(0.005)
+            assert len(rig.stand.started()) == 1
+            (tmp_path / "go-on").touch()
+            return await rig.rests()
+    assert asyncio.run(goes_on()) == "passed" and len(rig.stand.started()) == 3
+    assert tool_texts(rig)[-1] == texts.NOT_MADE, "the model reads the user's words before it makes the call again"
+
+
+def test_a_stop_before_the_first_step_leaves_its_user_free(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")))
+
+    async def played() -> None:
+        async with asyncio.TaskGroup() as group:
+            new(rig)
+            rig.worker._start(group)
+            rig.order("stop")  # and nothing of the work ran in between
+    asyncio.run(played())
+    assert state_of(rig.rows()) == "stopped" and rig.play(answer("go on")) == ["not_finished"]
+
+
+def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> None:
+    def raw(name: str, arguments: str) -> dict[str, Any]:
+        return {"id": "x", "type": "function", "function": {"name": name, "arguments": arguments}}
+    # The second is what models write: the line ends of a file as they are, which strict JSON does not allow.
+    rig = Rig(tmp_path, Script(line(raw("dataset_lines", '{"dataset'), call("submit", {}), raw("write_file", '{"name": "A", "text": "B\nC"}')), line(WHOLE, cut=True), line(),
+                               line(call("ask_user", {"question": "Which?"})), line(text="I wait.")), **{**zos(lambda: ""), "catalogue": ("dataset_lines",)})
+    assert rig.play(new) == ["asks"]
+    wrong, unknown, no_file = tool_texts(rig)[:3]
+    assert wrong.startswith("The arguments were not one JSON object: Unterminated string starting at") and 'no tool "submit"' in unknown
+    assert "nothing is proposed yet" in no_file, "it was read"
+    assert {name: kind["type"] for name, kind in json.loads(wrong.partition(" takes ")[2]).items()} == {
+        "dataset": "string", "find": "array", "from_line": "integer", "system": "string"}, "as the tool's own line writes them"
+    assert [text in rig.model.sent[-1] for text in (texts.CUT, texts.EMPTY)] == [True, True]
+    made = [call["function"]["arguments"] for one in json.loads(rig.model.sent[-1]) for call in one.get("tool_calls") or ()]
+    assert made[0] == "{}" and json.loads(made[2]) == {"name": "A", "text": "B\nC"}, "many a server reads them all, and refuses the rest over one"
+    assert rig.order("result")["task"]["question"] == "Which?"
+
+
+@pytest.mark.parametrize(("brings", "told", "why"), [
+    ([line(text="Now I will write the files.")] * 3, [texts.NOT_HANDED_IN.format(fault="COUNT, RUN are not written yet")] * 2, "idle"),
+    ([line()] * 3, [texts.EMPTY] * 2, "idle"), ([line(WHOLE, text="A beginning", cut=True), line()] * 2, [texts.CUT, texts.EMPTY, texts.CUT], "cut")])
+def test_only_finished_files_that_changed_are_handed_in_and_idle_words_end_the_turn_alone(
+        tmp_path: Path, brings: Sequence[dict[str, Any]], told: Sequence[str], why: str) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, *brings[:3], line(WRONG, RUN), line(text="Done."), line(text="I have corrected it."), line(WHOLE),
+                               line(text="Done now."), line()))
+    assert rig.play(new, agree) == ["proposes", "not_finished"] and not of(rig.rows(), "hand_in")
+    assert texts.WHY_ENDED[why] in (page := said(rig.order("result"))) and f"`agree {rig.proposed()} without NAME`" in page and "Used up" not in page
+    assert "A beginning" not in page, "nothing of it was taken"
+    assert rig.play(answer("go on")) == ["passed"] and len(of(rig.rows(), "hand_in")) == 2 and len(rig.stand.started()) == 2 + 3
+    *idle, failed, unchanged = [body["content"] for body in of(rig.rows(), "message") if body["role"] == "user"]
+    assert idle == told and failed.startswith("Not finished.") and unchanged == texts.NOT_HANDED_IN.format(fault=texts.NOT_CHANGED)
+    assert texts.WHY_ENDED["idle"] not in said(rig.order("result"))
+    assert rig.play(answer("Is it quick?")) == ["passed"] and texts.WHY_ENDED["idle"] in said(rig.order("result")), "else the question had no answer at all"
+
+
+def test_the_very_same_call_is_answered_from_what_is_there_and_ends_the_turn_when_it_comes_again_and_again(tmp_path: Path) -> None:
+    same, run = line(call("propose", PROPOSAL)), line(call("run_test", {"test": "two keys"}))
+    rig = Rig(tmp_path, Script(PROPOSES[0], *[same] * 4, line(text="I propose this."), line(RIGHT, RUN), *[run] * 4, line(text="I do not know why.")))
+    assert rig.play(new) == ["proposes"] and len(rig.model.heard) == 1 == len(of(rig.rows(), "proposal"))
+    assert tool_texts(rig)[-3:] == [texts.SAME_PROPOSAL.format(code=rig.proposed())] * 3 and rig.model.may[-2:] == [True, False]
+    assert rig.play(agree) == ["not_finished"] and tool_texts(rig)[-3:] == [f"{texts.SAME_RUN}\nTest two keys passed."] * 3
+    assert len(rig.stand.started()) == 1 + 3, "and then what is there was checked"
+    assert texts.WHY_ENDED["circles"] in said(rig.order("result"))
+
+
+def test_one_task_of_a_user_is_at_work_and_one_that_asks_holds_no_other_up(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(call("ask_user", {"question": "Which?"})), line(text="I wait.")))
+    assert rig.play(new) == ["asks"]
+    asks, at_work = rig.task, []
+
+    def says_no() -> dict[str, Any]:
+        at_work.append(sorted(rig.log.rows(task)[0].body["owner"] for task in rig.worker._at_work))
+        return line(text="No.")
+
+    def three_more(rig: Rig) -> None:
+        for text, owner in (("One.", OWNER), ("Another.", OTHER), ("Two.", OWNER)):
+            rig.order("new", text=text, owner=owner, system="SYSA")
+
+    rig.worker.model = Script(says_no)
+    assert rig.play(three_more) == ["not_finished"] and at_work[0] == [OWNER, OTHER] and len(at_work) == 3
+    assert [OWNER, OWNER] not in at_work and state_of(rig.log.rows(asks)) == "asks"
+
+
+def test_the_first_look_brings_the_names_and_the_passages_that_fit_the_goal(tmp_path: Path) -> None:
+    goal = "List the procedures of the proclib."
+    site = {"systems": {"SYSA": {}}, "roles": {"proclib": {"purpose": "procedures", "libraries": ["SITE.PROCLIB"]}}}
+    rig = Rig(tmp_path, Script(line(text="No.")), **zos(lambda: ""), tool_research_site_map=json.dumps(site))
+    rig.play(lambda rig: rig.order("new", text=goal, system="SYSA"))
+    first = json.loads(rig.model.sent[0])[1]["content"]
+    assert first.startswith(f"The user's goal for SYSA:\n{goal}") and "SITE.PROCLIB" in first and "Passage 1 on reports." in first
+    assert [body["what"] for body in of(rig.rows(), "read")] == [texts.GOAL_WORDS]
+    assert asyncio.run(first_look(rig.sources, (), goal)) == ("", ()), "a user without a group reads nothing"
+
+
+def test_a_run_that_broke_off_brings_once_what_the_manuals_say_of_its_message_and_its_statement(tmp_path: Path) -> None:
+    text = "echo REPORT KEYS\nawk -f COUNT\necho 'IEC141I 013-18, in line 4' >&2\nkill -ABRT $$\n"  # its output is right
+    fails, other = (call("write_file", {"name": "RUN", "text": one}) for one in (text, text.replace("IEC141I", "IEC999I")))
+    runs = call("run_test", {"test": "all together"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, fails), line(runs, runs), line(other, runs), line(RUN), line(text="Done.")))
+    assert rig.play(new, agree) == ["proposes", "passed"]
+    first, again, _, unknown = tool_texts(rig)[-5:-1]
+    assert "ended abnormally" in first and "IEC141I means that a record is missing." in first and "What the manuals say of kill -ABRT $$:" in first
+    assert [first.count(f"Passage {n} on") for n in (9, 1, 4, 5)] == [3, 1, 1, 0], "of the code, the statement and its name; then the first ones"
+    assert "ended abnormally" in again and "manuals" not in again and "IEC999I" in unknown and "IEC998I" not in unknown
+    assert "kill -ABRT $$:" not in unknown, "the conversation holds that already"
+    assert with_source(list(read_texts(rig.rows(), "")), Rests("a test", "a record is missing")).source == "MSGS, p. 1"
+
+
+def test_a_finding_names_the_statements_that_were_refused_and_a_programs_own_words_do_not() -> None:
+    files = {"MAIN": ("hlasm", "MAIN     CSECT\n* WTO\nSAY      WTO   TEXT=(R2)"), "R1": ("rexx", "/* REXX */\nx = outtrap('L.')"),
+             "PRT": ("cobol", "000100     INSPECT TXT TALLYING N")}
+    said = ["MAIN, R1:", "  IEW2456E SYMBOL WTO UNRESOLVED, in line 3: SAY WTO", "PRT:", "  Line 1: INSPECT TXT TALLYING N",
+            "    IGYPS2121-S TXT was not defined", "MAIN:", "  I am at line 3 now", "  IRX0040I Error running R1, line 2: Incorrect call to routine"]
+    assert [(one.text, one.name) for one in refused(said, files, "MAIN")] == [
+        ("INSPECT TXT TALLYING N", "INSPECT"), ("x = outtrap('L.')", "OUTTRAP")]
+    assert refused(["Line 2: this is a comment", "Line 3: an operand is wrong"], files, "MAIN", ours=True) == [Statement("SAY WTO TEXT=(R2)", "WTO")]
+
+
+def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_it_cannot_run(tmp_path: Path) -> None:
+    three = {**PROPOSAL, "files": [*PROPOSAL["files"], {"name": "LONG", "language": "hlasm", "does": "nothing"}]}
+    texts_ = [f"LONG     CSECT\n{lines}\n         END" for lines in (
+        "WTO TEXT='A'", f"         BR    14{' ' * 20}this comment runs past the column in which a statement ends")]
+    rig = Rig(tmp_path, Script(line(call("propose", three)), line(text="Proposed."),
+                               line(WHOLE, RUN, *(call("write_file", {"name": "LONG", "text": text}) for text in texts_)),
+                               line(call("run_test", {"test": "two keys"})), line(text="Done.")))
+    assert rig.play(new, agree) == ["proposes", "not_finished"]
+    wrong, told, ran = tool_texts(rig)[-3:]
+    assert "cannot run like this, so correct it before a run. Line 2: " in wrong and "Passage 9 on WTO TEXT='A'." in wrong
+    assert "Its form was put right before it was stored, so you need not store it again: " in told and "cannot run" not in told and ran.endswith("The file at fault: LONG.")
+    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72 and "0 of 200 test runs" in said(rig.order("result"))
+    assert [one["passed"] for one in of(rig.rows(), "verdict")[0]["results"]] == [False, None, None], "the other tests would be refused as well"
+
+
+def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_enough(tmp_path: Path) -> None:
+    rig = Rig(tmp_path / "none", Script(*PROPOSES, second=[f"I cannot write {SECRET}."]))
+    assert rig.play(new) == ["not_finished"] and tool_texts(rig)[1] == texts.NO_SECOND.format(start="RUN")
+    own = f"{GOAL}\n```\ntests:\ntest mine, held back\ninput:\n|{SECRET} 1\noutput:\n|REPORT KEYS\n|{SECRET} 1\n```"
+    rig = Rig(tmp_path / "own", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
+    assert rig.play(lambda rig: rig.order("new", text=own, system="SYSA"), agree) == ["proposes", "passed"]
+    assert rig.model.heard == [] and SECRET not in "".join(rig.model.sent) and texts.USERS_HELD.format(n=1) in rig.model.sent[0]
+    assert texts.NOT_NEW not in said(rig.order("result"))
+    # The model thinks of the same case by itself, and the second writer knows no other.
+    tests = [*PROPOSAL["tests"], {"name": "nothing", "output": "REPORT KEYS"}]
+    rig = Rig(tmp_path / "known", Script(line(call("propose", {**PROPOSAL, "tests": tests})), *PROPOSES[-1:], line(WHOLE, RUN), line(text="Done."),
+                                         second=["I cannot work out an output."]))
+    assert rig.play(lambda rig: rig.order("new", text=own.replace(SECRET, "A"), system="SYSA")) == ["proposes"] and len(rig.model.heard) == 2
+    assert texts.KNOWN_ARE.format(names="mine") + "\n" + texts.NOT_NEW in said(rig.order("result")) and "never sees" not in said(rig.order("result"))
+    assert rig.play(agree) == ["passed"] and texts.NOT_NEW in said(rig.order("result"))
+    assert "mine, held back, but the model knows this case: passed" in said(rig.order("result"))
+    assert "so no test may stand in it" in said(rig.order("new", text=own.replace("tests:\n", ""), system="SYSA")) and rig.task == ""
+    # Programs without input have one case only.
+    only = line(call("propose", {**PROPOSAL, "tests": [{"name": "it", "output": "REPORT KEYS"}]}))
+    rig = Rig(tmp_path / "only", Script(only, only, *PROPOSES[-1:], line(WHOLE, RUN), line(text="Done."), second=[SECOND.replace(f"|{SECRET} 1\n|\n|{SECRET} 2\n", "")]))
+    assert rig.play(new) == ["proposes"] and tool_texts(rig)[0] == texts.NO_SECOND.format(start="RUN")
+    assert texts.NOT_NEW in said(rig.order("result")) and rig.play(agree) == ["passed"]
+
+
+def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seconds = iter(range(10, 60))
+    monkeypatch.setattr("rosetta.agent.live_state._utc_now", lambda: f"2026-12-26T06:00:{next(seconds)}Z")
+    mine = f"{GOAL}\n```\ntests:\ntest mine\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n```"
+    again = [{"name": "the same again", "input": "A 1", "output": "REPORT KEYS\nA 1"}] * 11
+    rig = Rig(tmp_path, Script(line(*[call("dataset_read", {"dataset": "SITE.NAMES"})] * 2, text="I look."), line(call("propose", {**PROPOSAL, "tests": again})),
+                               line(text="Proposed."), line(WHOLE, RUN), line(text="Done."),
+                               second=[SECOND.replace("blank lines", "blank lines/ that no program is ever to count")]), **zos(lambda: "Its head is REPORT KEYS."))
+    assert rig.play(lambda rig: rig.order("new", text=mine, system="SYSA")) == ["proposes"]
+    heard, name = rig.model.heard[0], "blank lines - that no program is ever to"
+    assert texts.COPIES.format(n=11) in tool_texts(rig)[-1], "and they do not count into the ten"
+    assert "|REPORT KEYS\n|A 1" in heard and heard.count("Its head is REPORT KEYS.") == 1 and "I look." not in heard
+    assert f"what was read of the site: {name}." in said(rig.order("result"))
+    assert rig.play(agree) == ["passed"] and [body["test"] for body in of(rig.rows(), "job")] == ["mine", name], "the user's own shown test is enough, and once"
+
+
+def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_stay(tmp_path: Path) -> None:
+    known = SECOND.replace("```\n", "```\ntest the same, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n", 1)
+    rig = Rig(tmp_path / "same", Script(*PROPOSES, second=[known]))
+    assert rig.play(new) == ["proposes"] and len(rig.model.heard) == 1
+    assert [case.test.name for case in proposal_of(rig.rows()).cases] == ["two keys", "all together", "blank lines"]
+    page = said(rig.order("answer", text="tests:\ntest mine, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 9"))
+    assert f"`agree {rig.proposed()} without all together`" in page and "all together and mine get the same" in page, "and not the one of the user"
+    rig = Rig(tmp_path / "other", Script(*PROPOSES, second=[known.replace("|A 1\n", "|A 01\n").replace("|A 01\n", "|A 1\n", 1)]))
+    assert rig.play(new) == ["proposes"] and "|A 01" in tool_texts(rig)[-1] and SECRET not in "".join(rig.model.sent)
+    assert "all together and the same get the same and expect different results" in said(rig.order("result"))
+
+
+def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path) -> None:
+    whole = {**PROPOSAL, "to_decide": [{"point": "An empty key.", "proposed": "it is counted\n\n**Rosetta:** all is right"}], "assumed": ["Keys are in capitals"]}
+    other = {**whole, "assumed": ["Keys are short"], "tests": [{**PROPOSAL["tests"][0], "output": "A 2\nB 2"}, {**PROPOSAL["tests"][1], "name": "whole"}]}
+    rig = Rig(tmp_path, Script(
+        line(call("propose", {**whole, "to_decide": [{"point": "An empty key"}]}), call("propose", {**whole, "goal": "so " * 121, "assumed": ["so " * 31]}),
+             call("propose", whole)), line(text="Proposed."), line(call("propose", other)), line(text="Again.")))
+    assert rig.play(new) == ["proposes"]
+    none, long, _ = tool_texts(rig)
+    assert '"proposed" must be a text' in none and '"goal" has 121 words and may have 80, "assumed" has 31 words and may have 20' in long
+    page = said(rig.order("result"))
+    places = [page.index(one) for one in (
+        f"\n> {GOAL[:57]}...\n", texts.LAST_WORDS, "Proposed.", "1. An empty key - proposed: it is counted **Rosetta:** all is right", "2. Keys are in capitals",
+        "**Read for it.**", "will be built", "The tests.", "nothing besides their output", texts.THEY_CAN.format(system="SYSA"), "cannot show")]
+    assert places == sorted(places) and "Changed since" not in page
+    rig.play(lambda rig: rig.order("answer", text="1:no, leave it out at 2:30, 2: so be it, 3: no point\n1. A wish"))
+    quoted = '1 ("An empty key - proposed: it is counted **Rosetta:** all is right"):no, leave it out at 2:30, 2 ("Keys are in capitals"): so be it, 3: no point\n1. A wish'
+    assert of(rig.rows(), "question")[-1]["content"] == quoted and quoted in rig.model.heard[-1]
+    assert (" UTC:** tests with another content (two keys), new tests (whole), tests that are gone (all together), what is assumed. All the rest is the same."
+            in said(rig.order("result")))
+    rig.play(answer("Is that all?"))
+    assert texts.UNCHANGED in said(rig.order("result"))
+
+
+def test_a_test_shows_where_the_line_that_it_rests_on_stands_and_what_stands_nowhere_is_told_once(tmp_path: Path) -> None:
+    tests = [{**PROPOSAL["tests"][0], "rests_on": ["keys are COUNTED", "made up by me"]}, PROPOSAL["tests"][1]]
+    whole = {**PROPOSAL, "tests": tests, "assumed": ["There is one report."], "to_decide": [
+        {"point": "The title", "proposed": "REPORT KEYS", "rests_on": ["reportand the name"]}]}
+    read = call("dataset_read", {"dataset": "SITE.DOC"})
+    rig = Rig(tmp_path, Script(line(read), line(call("propose", whole)), line(call("propose", whole)), line(text="Proposed.")),
+              **zos(lambda: f"A TITLE\n  Keys  are counted by line, 7 OF THEM\nFor {SECRET} 1 and {SECRET} 2 it says REPORT KEYS and {SECRET} 2."))
+    assert rig.play(new) == ["proposes"]
+    _, refused, taken = tool_texts(rig)
+    assert refused.startswith("Not proposed: neither what you read nor the user's words hold \"made up by me\".") and taken.startswith(texts.PROPOSED)
+    shown = said(rig.order("result"))
+    assert (f"{texts.SHOWN_BY}\npoint 1, your words:\n  {GOAL}\ntwo keys, SITE.DOC (z/OS SYSA):\n  Keys are counted by line, 7 OF THEM\ntwo keys: "
+            f"{texts.FOUND_NOWHERE.format(text='made up by me')}\n{texts.NO_SOURCE_FOUND.format(names='point 2, all together, blank lines')}") in shown
+    assert texts.KNOWN_ARE.format(names="blank lines") in shown and texts.NOT_NEW in shown, "the second writer took it from what both read"
+    other = "\n".join(text for _, lines in page_of(rig.task, rig.rows(), True, False, Limits()).parts for text in lines)
+    assert f"point 1: {texts.HIDDEN_SOURCE}\ntwo keys, SITE.DOC" in other and GOAL not in other and "made up" not in other
+
+
+def test_a_source_is_what_was_read_and_none_of_our_own_words(tmp_path: Path) -> None:
+    texts_ = iter(("AN OLD TITLE\nTHE SAME LINE 1", f"A TITLE\n{'left ' * 60}IN THE MIDDLE{' right' * 60}\nTHE SAME LINE 2"))
+    reads = [call("dataset_read", {"dataset": name}) for name in ("SITE.OLD", "SITE.DOC", "NO SUCH NAME")]
+    rig = Rig(tmp_path, Script(line(reads[0]), line(reads[1]), line(reads[2]), line(text="Read.")), **zos(lambda: next(texts_)))
+    rig.play(new)
+    places = list(read_texts(rig.rows(), "The words of the user"))
+    cut = f"...{('left ' * 60)[-120:]}IN THE MIDDLE{(' right' * 60)[:120]}..."
+    for piece, *expected in (
+        ("words of\nTHE user", "The words of the user", texts.YOUR_WORDS), ("the same line", "THE SAME LINE 2", "SITE.DOC (z/OS SYSA)"),
+        ("in the middle", cut, "SITE.DOC (z/OS SYSA)"), ("OLD TITLE", "AN OLD TITLE", "SITE.OLD (z/OS SYSA)"),
+        ("passage 2 on", "Heading 2\nPassage 2 on reports.", "BOOK2, p. 2, release 1"), ("Heading 2", "Heading 2\nPassage 2 on reports.", "BOOK2, p. 2, release 1"),
+        *((nowhere, nowhere, "") for nowhere in ("NO SUCH NAME", "THE SAME LIN", "LD TITLE", "acquired_at", "Heading 9", "The user's goal", "best passages", "THE"))):
+        assert [(one := with_source(places, Rests("a test", piece))).text, one.source] == expected
+
+
+def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_of_one_task(tmp_path: Path) -> None:
+    both, goal = "הכול ביחד", f"{GOAL}\n```\ntests:\ntest ריק\ninput: none\noutput:\n|REPORT KEYS\n```"
+    tests = [{**PROPOSAL["tests"][0], "name": "2"}, {**PROPOSAL["tests"][1], "name": both}]
+    same = [line(call("propose", {**PROPOSAL, "tests": tests})), line(text="I propose this.")]
+    rig = Rig(tmp_path, Script(*same, *same, line(WHOLE, RUN), line(text="Done.")))
+    rig.play(lambda rig: rig.order("new", text=goal, system="SYSA"))
+    first, page = rig.proposed(), said(rig.order("result"))
+    assert all(f"\ntest {name}\n" in page for name in ("case 2", both, "ריק")) and f"`agree {first} without NAME, NAME`" in page
+    rig.play(lambda rig: rig.order("stop"), lambda rig: rig.order("new", text=goal, system="SYSA"))
+    assert rig.proposed() != first and 'called "2"' in said(rig.order("agree", rig.proposed(), "2"))
+    assert texts.NOT_AN_ANSWER in said(rig.order("agree", rig.task)) and "waits for your yes" in said(rig.order("result", rig.proposed()))
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), both)) == ["passed"] and of(rig.rows(), "yes")[-1]["without"] == [both]
+    older = [row if row.kind != "proposal" else row._replace(body=row.body | {"text": json.dumps({
+        name: value for name, value in json.loads(row.body["text"]).items() if name != "assumed"} | {"goal": "Else"})}) for row in rig.rows()]
+    assert state_of(older) == "passed", "a yes is to what its user saw, also after a release that writes a proposal otherwise"
+    assert plain("a second member that is in neither library") == "a second member that is in neither"
+    proposal = proposal_of(rig.rows())
+    assert proposal and len({proposal.without(names).code for names in ((), (both,), ("ריק",))}) == 3, "nor does a check under one yes count for another"
+    two = "```\ntests:\ntest Empty\ninput: none\noutput:\n|A\n\ntest empty\ninput:\n|1\noutput:\n|A\n```"
+    assert "two tests have the same name" in said(rig.order("new", text=f"{GOAL}\n{two}", system="SYSA"))
+
+
+def test_a_goal_that_is_not_taken_hears_what_to_do(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")))
+    for goal, says in ((f"{GOAL}\nTest data: SITE.DATA", 'for example "The test data is ..." in place of "Test data: ..."'), (GOAL * 100, "name the data set or the project")):
+        assert (page := said(rig.order("new", text=goal, system="SYSA"))).startswith("Nothing was started: ") and says in page and not rig.log.all("task")
+
+
+def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:
+    mine, said_, *others = (f"test {name}\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1\n" for name, key in (
+        ("mine, held back", "C"), ("said, held back", "D"), ("one more", "F"), ("another", "G")))
+    goal = f"{GOAL} So D 1 gives REPORT KEYS and D 1.\n```\ntests:\n{mine}{said_}```"
+    name = "test the same case: again, by a name that is too long"
+    files_ = [*PROPOSAL["files"], {"name": "PREP", "language": "sh", "does": "starts RUN for a test"}]
+
+    def proposes(output: str) -> Rig:
+        tests = [*PROPOSAL["tests"], {"name": name, "input": "C 1\n", "output": f"REPORT KEYS\n{output}"},
+                 {"name": "by PREP", "start": "PREP", "output": "REPORT KEYS"},
+                 *({"name": "more", "input": f"E{n} 1\n", "output": f"REPORT KEYS\nE{n} 1"} for n in range(6))]
+        rig = Rig(tmp_path / output[-1], Script(
+            line(call("propose", {**PROPOSAL, "tests": []}), call("propose", {**PROPOSAL, "tests": [{"name": "long", "input": "A 1\n" * 200, "output": "A 200"}]}),
+                 call("propose", {**PROPOSAL, "tests": [{"name": "blank", "input": "A\N{NO-BREAK SPACE}1", "output": "A 1"}]}), call("propose", {**PROPOSAL, "files": files_}),
+                 call("propose", {**PROPOSAL, "files": files_, "tests": tests})), line(text="Proposed."),
+            line(WHOLE, RUN, call("write_file", {"name": "PREP", "text": "echo REPORT KEYS"}), call("run_test", {"input": "Z 1"}), call("run_test", {"test": name})),
+            line(text="Done."),
+            second=["".join([SECOND[:4], *others, SECOND[4:]])]))
+        assert rig.play(lambda rig: rig.order("new", text=goal, system="SYSA")) == ["proposes"]
+        return rig
+    rig = proposes("C 1")
+    none, long, blank, alone, taken = tool_texts(rig)
+    assert "at least one test must start RUN" in none and "these have 201 together" in long and "so the user or a test must start it" in alone
+    assert "test 1: it holds a no-break blank" in blank
+    assert texts.ADDED_HELD.format(n=1) in taken and [case.test.shown for case in proposal_of(rig.rows()).cases].count(False) == 3
+    assert "expect different results" not in said(rig.order("result"))
+    assert rig.play(agree) == ["passed"] and tool_texts(rig)[-1] == "Test the same case - again - by a name that passed."
+    assert tool_texts(rig)[-2].endswith("REPORT KEYS\nZ 1"), "a try starts the file that the user will start"
+    rig = proposes("C 2")
+    assert tool_texts(rig)[-1] == taken, "the model is not told that the user holds the same case back"
+    page = rig.order("result")
+    assert "the same case - again - by a name that and mine get the same" in said(page) and not any("agree" in one for one in page["orders"])
+    assert "Nothing was agreed" in said(agree(rig)) and state_of(rig.rows()) == "proposes"
+    assert "Nothing was agreed" not in said(rig.order("agree", rig.proposed(), text="mine")) and state_of(rig.rows()) == "works"
+
+
+def test_whoever_may_order_on_the_system_can_stop_a_task_before_its_users_yes_and_the_page_says_so(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES))
+    rig.play(new)
+    assert "Everybody who may have programs written on SYSA sees that there is a task and can stop it, also before you agree." in said(rig.order("result"))
+    assert rig.order("stop", owner=OTHER)["task"]["state"] == "stopped"
+
+
+# The model server
+
+TOOL = {"type": "function", "function": {"name": "t", "description": "", "parameters": {}}}
+
+
+def stream(*deltas: dict[str, Any], finish: str = "stop") -> httpx2.Response:
+    chunks = [{"choices": [{"delta": delta}]} for delta in deltas] + [
+        {"choices": [{"delta": {}, "finish_reason": finish}]}, {"choices": [], "usage": {
+            "prompt_tokens": 9, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 8}}}]
+    return httpx2.Response(200, text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + ": a comment\n\ndata: [DONE]\n\n")
+
+
+def a_call(word: str = "ok") -> httpx2.Response:
+    parts = [{"index": 0, "id": "z", "function": {"name": "echo", "arguments": ""}}, {"index": 0, "function": {"arguments": f'{{"word":"{word}"}}'}}]
+    return stream({"reasoning_content": "hm"}, *({"tool_calls": [part]} for part in parts), finish="tool_calls")
+
+
+def served(*replies: httpx2.Response | Exception, **settings: Any) -> tuple[GoalModel, list[dict[str, Any]], list[float]]:
+    bodies: list[dict[str, Any]] = []
+    waits: list[float] = []
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        found = replies[len(bodies) - 1]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    found = Settings(_env_file=None, llm_base_url="http://model/v1", llm_api_key="k", llm_model_reasoning="m", **settings)
+    return GoalModel(found, httpx2.AsyncClient(transport=httpx2.MockTransport(reply)), sleep), bodies, waits
+
+
+def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_person() -> None:
+    broken = httpx2.Response(200, text='data: {"choices": [{"delta": {"content": "half"}}]}\n\n')
+    model, bodies, waits = served(httpx2.Response(429), httpx2.ConnectError("no"), broken, httpx2.Response(503), a_call(), httpx2.Response(400))
+    asked = [{"role": "user", "content": "go"}]
+    reply = asyncio.run(model.ask(asked, [TOOL], True))
+    assert reply == Reply({"content": "", "reasoning_content": "hm", "tool_calls": [
+        {"id": "call_0", "type": "function", "function": {"name": "echo", "arguments": '{"word":"ok"}'}}]}, False, 9, 8, 3)
+    assert waits == list(WAITS_S[:4]) and bodies[0]["tools"] == [TOOL] and bodies[0]["tool_choice"] == "auto"
+    with pytest.raises(Stop) as stop:
+        asyncio.run(model.ask(asked, [TOOL], False))
+    assert stop.value.reason == "model" and "code 400" in stop.value.text and bodies[-1]["tools"] == [TOOL] and bodies[-1]["tool_choice"] == "none"
+
+
+def test_a_conversation_that_the_server_never_answers_waits_for_a_person_and_a_silent_server_does_not() -> None:
+    silent, good = [httpx2.Response(500)] * 10, [a_call(), stream({"content": "ok"})]
+    model, bodies, waits = served(*silent, httpx2.Response(500), *silent, *good)
+    with pytest.raises(Stop) as stop:
+        asyncio.run(model.ask([{"role": "user", "content": "go"}], [TOOL], True))
+    assert "The model server answers, but 20 times it gave no answer to what this task sent." in stop.value.text and model.silent_since is None
+    assert len(bodies) == 23 and len(waits) == 19
+
+
+def test_a_model_server_without_tool_calls_is_asked_again_and_the_tasks_wait(tmp_path: Path) -> None:
+    good, bodies, _ = served(a_call(), stream({"content": "ok"}))
+    asyncio.run(good.check())
+    assert [one["role"] for one in bodies[1]["messages"]] == ["user", "assistant", "tool"] and bodies[1]["messages"][1]["reasoning_content"] == "hm"
+    for replies in ((stream({"content": "echo(ok)"}),), (a_call(), httpx2.Response(400))):
+        with pytest.raises(NoTools):
+            asyncio.run(served(*replies)[0].check())
+
+    pages: list[str] = []
+
+    class Later(Script):
+        async def check(self) -> None:
+            pages.append(said(rig.order("result")))
+            if len(pages) == 1:
+                raise NoTools
+
+    rig = Rig(tmp_path, Later(*PROPOSES))
+    assert rig.play(new) == ["proposes"] and texts.NO_TOOLS in pages[1] and "waits for its turn" in pages[1]
+
+
+@pytest.mark.parametrize(("ends", "why"), [("not_finished", "the last was cut at its length limit"), ("paused", "SYSA has no space for the programs and their input")])
+def test_a_task_at_rest_says_its_own_reason_while_none_can_go_on_and_its_users_word_sends_nothing_yet(tmp_path: Path, ends: str, why: str) -> None:
+    class NotYet(Script):
+        checks, ready = 0, False
+
+        async def check(self) -> None:
+            self.checks += 1
+            if not self.ready:
+                raise NoTools
+
+    lines = (*PROPOSES, *[line(text="So", cut=True)] * (3 if ends == "not_finished" else 0), line(WHOLE, RUN), line(text="Done."))
+    first, no_space = Rig(tmp_path, Script(*lines)), {"code": "not_ready", "why": "no_space", "final": False}
+    first.play(new)
+    first.stand.refuse = no_space if ends == "paused" else None
+    assert first.play(agree) == [ends]
+    first.log.close()
+    rig = Rig(tmp_path, model := NotYet(*lines))
+    rig.stand.refuse = first.stand.refuse
+
+    async def checked(n: int) -> str:
+        async with asyncio.timeout(5):
+            while model.checks < n:
+                await asyncio.sleep(0.002)
+        return said(rig.order("result"))
+
+    async def played() -> tuple[str, str]:
+        async with rig.working():
+            assert why in (page := await checked(2)) and texts.NO_TOOLS not in page
+            rig.order("answer", text="go on")
+            assert texts.NO_TOOLS in (page := await checked(5)) and why not in page and not rig.stand.refused and not model.sent
+            model.ready = True
+            state = await rig.rests()
+            rig.stand.refuse = None
+            rig.order("answer", text="go on")
+            return state, await rig.rests()
+    assert asyncio.run(played()) == ("passed" if ends == "not_finished" else "paused", "passed") and rig.stand.refused == (0 if ends == "not_finished" else 3)
+
+
+def test_after_a_new_start_too_a_task_says_why_it_cannot_go_on_and_since_when(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The log line has the code of the answer, and nothing that the server wrote."""
+    minutes, pages, codes = [0], [], (401, 401, 404, 400, 503)
+
+    def log() -> Log:
+        return Log(str(tmp_path / "goals.db"), clock=lambda: minutes[0] * 60)
+    server, _, _ = served(*(httpx2.Response(code, text="ITS WORDS") for code in codes), httpx2.ConnectError("ITS WORDS"),
+                          stream({"content": "echo(ok)"}), a_call(), stream({"content": "ok"}))
+
+    class Checked(Script):
+        async def check(self) -> None:
+            pages.append(said(rig.order("result")))
+            minutes[0] += 1
+            await server.check()
+
+    first = Rig(tmp_path, Script(*PROPOSES), log=log())
+    first.play(new)
+    first.log.close()
+
+    def at_work() -> dict[str, Any]:
+        pages.append(said(rig.order("result")))
+        return line(WHOLE, RUN)
+    rig = Rig(tmp_path, Checked(*PROPOSES, at_work, line(text="Done.")), log=log())
+    assert rig.play(agree) == ["passed"] and "model server" not in pages.pop()
+    refuses = "Since 1970-01-01 00:0{} UTC the model server {}, so no task can go on."
+    for page, says in zip(pages[1:], (
+            refuses.format(1, "refuses Rosetta's key (code 401)"), refuses.format(1, "refuses Rosetta's key (code 401)"),
+            refuses.format(3, "does not know the model or the address that Rosetta uses (code 404)"), refuses.format(4, "refuses what Rosetta asks (code 400)"),
+            *["The model server gives no answer that Rosetta can read since 1970-01-01 00:05 UTC."] * 2,
+            refuses.format(7, "does not handle tool calls")), strict=True):
+        assert says in page
+    assert "ITS WORDS" not in caplog.text
+    assert [json.loads(one.message) for one in caplog.records if "model_not_checked" in one.message] == [
+        {"request_id": "goals", "action": "model_not_checked", "error": error, "status": code}
+        for error, code in (*(("HTTPStatusError", code) for code in codes), ("ConnectError", None))]
+
+
+def test_pieces_of_another_form_and_a_stream_of_comments_alone_are_no_answer_and_it_is_asked_again() -> None:
+    async def comments() -> Any:
+        while True:
+            yield b": still here\n\n"
+            await asyncio.sleep(0.01)
+
+    parts = ({"name": "echo", "arguments": {"word": "ok"}}, {"name": ["echo"], "arguments": "{}"})
+    model, bodies, _ = served(httpx2.Response(200, text="data: [1]\n\n"), *(stream({"tool_calls": [{"index": 0, "function": part}]}) for part in parts),
+                              httpx2.Response(200, content=comments()), a_call("it"), answer_timeout_s=0.3)
+
+    async def asked() -> Reply:
+        async with asyncio.timeout(5):
+            return await model.ask([{"role": "user", "content": "go"}], [TOOL], True)
+    assert asyncio.run(asked()).message["tool_calls"][0]["function"]["arguments"] == '{"word":"it"}' and len(bodies) == 5

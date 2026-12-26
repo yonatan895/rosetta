@@ -60,7 +60,7 @@ def left(*steps, program=SOURCE, **sets):
         if isinstance(found := sets.get(kind, ()), Exception):
             raise found
         return found
-    return types.SimpleNamespace(path=PATH, program=program, steps=steps, data_set=data_set)
+    return types.SimpleNamespace(name="PROGRAM", source=f"{PATH}.SRC", program=program, steps=steps, data_set=data_set)
 
 
 def test_what_the_assembler_said_is_told_with_the_programs_own_lines():

@@ -196,6 +196,16 @@
   value: {{ join "," . | quote }}
 {{- end }}
 {{- end }}
+{{- if include "rosetta.goals" . }}
+# The worker that reaches goals (docs/deploy.md#goals), and the bearer that the two share.
+- name: GOALS_URL
+  value: http://rag-goals:8080
+- name: GOALS_TOKEN
+  valueFrom:
+    secretKeyRef:
+      key: goals-token
+      name: {{ .Values.goals.secretName }}
+{{- end }}
 {{- if include "rosetta.departmentKeys" . }}
 - name: DEPARTMENT_KEYS_PATH
   value: /etc/rosetta/department-keys
