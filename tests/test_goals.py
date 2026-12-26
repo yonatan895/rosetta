@@ -391,7 +391,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
             return rig.order("answer", text=f"Do it, {n}." + dice.choice(("", f"\n{mine.replace('mine', f'mine {n}').replace(' 1', f' 1{n}')}")))
 
         rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=10_000, look_s=0.0, calls=20),
-                  **zos(lambda: "\n".join([*place.kept, *(f"{run} ran" for run in place.runs), "the end"])))
+                  **zos(lambda: "\n".join([*place.kept, *(line for n, run in enumerate(place.runs, 1) for line in (f"{run} ran", f"DEMO{run[-4:]} ran", f"JOB{n:05} ran")), "the end"])))
         rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
         rig.play(*[step] * 6)
         return rig
@@ -399,6 +399,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
     for rig in map(played, range(20)):
         rows = with_words(rig, "task", "tests", "proposal", "start", "question", "message")
         words = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
+        words += [name for body in of(rig.rows(), "ran") if body["id"] in words for name in body["job"].values()]  # and the name and the number of its job
         for one in (theirs, own, name, prose):
             at = next((n for n, (kind, body) in enumerate(rows) if kind in ("task", "tests", "proposal") and one in body), len(rows))
             words += [] if any(one in body for _, body in rows[:at]) else [one]  # else it was said before anybody held it back

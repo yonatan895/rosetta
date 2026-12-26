@@ -177,7 +177,7 @@ class ZosmfJobSession(ZosmfSession):
 
     def _not_done(self, what: str, answer: _Answer) -> None:
         category, rc, reason = answer.numbers
-        self.refusal = Refusal.of(answer.status, answer.document)
+        self.refusal = Refusal.of(answer.status, answer.document) if not 200 <= answer.status < 300 else None
         self._unclear(what, "z/OSMF did not confirm", status=answer.status, category=category, rc=rc, reason=reason, txid=answer.txid)
 
     # ---- data sets
@@ -377,10 +377,8 @@ class ZosmfJobSession(ZosmfSession):
 
     def said(self, exc: BaseException | None = None) -> Said | None:
         found = self.refusal
-        if silent(exc) or found and (found.status in _NOT_NOW or found.numbers == _WAIT_OVER):
+        if found is None or silent(exc) or found.status in _NOT_NOW or found.numbers == _WAIT_OVER:
             return None
-        if found is None:
-            return Said.REFUSED if exc is not None and not isinstance(exc, ReplyLost) else None
         if found.numbers in _NOT_AUTHORIZED or re.search(r"\bAUTHORIZATION FAILED\b|\bNOT AUTHORIZED\b", found.details):
             return Said.NOT_AUTHORIZED
         if found.numbers in _NOTHING or found.status == 404 and found.numbers[0] == 6:

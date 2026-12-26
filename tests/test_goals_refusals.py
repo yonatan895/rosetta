@@ -108,19 +108,19 @@ class Refusing(Replies):
 
 
 class Goal:
-    """A goal before the real /runs of a site. Its worker starts anew at every pause, and once more when it is to write down why the task waits: what
-    it learned of z/OS, and how often, stands in the log or nowhere."""
+    """A goal before the real /runs of a site. Its worker starts anew at every pause, after which its user looks at the page, and once more when it is
+    to write down why the task waits: what it learned of z/OS, and how often, stands in the log or nowhere."""
 
-    def __init__(self, site, folder):  # noqa: F811
+    def __init__(self, site, folder, **limits):  # noqa: F811
         folder.mkdir()
-        self.folder, self.over, self.dies, app = folder, asyncio.Event(), False, FastAPI()
+        self.folder, self.limits, self.over, self.dies, self.pages, app = folder, Limits(**limits), asyncio.Event(), False, [], FastAPI()
         run_service.mount(app, site.service())
         self.client = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app))
         write = call("write_file", {"name": "REPORT", "text": "\n".join(WRITTEN["rexx"]("SUM"))})
         self.lines = line(call("propose", SUMS)), line(text="I propose this."), line(write), line(text="Done.")
 
     def worker(self):
-        rig = Rig(self.folder, Script(*self.lines, second=(HELD_SUM,)), Limits())
+        rig = Rig(self.folder, Script(*self.lines, second=(HELD_SUM,)), self.limits)
         add = rig.log.add
 
         def adds(task, *rows):
@@ -143,14 +143,15 @@ class Goal:
         step(rig)
         self.dies = True
         for _ in range(200):
+            self.pages.append(said(rig.order("result")))
             if (state := state_of(rig.rows())) != "works":
                 break
             asyncio.run(self.lives(rig))
             rig.log.close()
             rig = self.worker()
-        self.dies, page = False, said(rig.order("result"))
+        self.dies = False
         rig.log.close()
-        return state, page
+        return state, self.pages[-1]
 
     async def lives(self, rig):
         self.over = asyncio.Event()
@@ -198,3 +199,22 @@ def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, t
         assert max(sent.values(), default=0) <= 1 and logons <= 2
         assert not site.names or "Not deleted there yet" in page and not refusing.ended
     assert what == "logon" or state == "passed" or "The data of its test runs on SYSA are deleted." in page
+
+
+def test_a_system_that_gives_no_answer_for_an_hour_lets_the_task_wait_however_often_the_worker_starts_anew(site, tmp_path):  # noqa: F811
+    goal = Goal(site, tmp_path / "goal", look_s=300.0)
+    goal.says(lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"))
+    for step in (agree, lambda rig: rig.order("answer", text="go on")):
+        if site.z:
+            site.z.logon = (503, 8, 99)
+        else:
+            site.zos.replies["PASS"] = "421 not now"
+        began, goal.pages = run_service.time.passed, []
+        state, page = goal.says(step)
+        assert state == "paused" and "Nothing was learned from SYSA for 60 minutes, because its connector has no working connection to it." in page
+        assert 3600 < run_service.time.passed - began < 4500
+        assert len({found for one in goal.pages if (found := one.partition("Nothing was learned from SYSA since ")[2][:20])}) == 1, "the same hour for each"
+    site.zos.replies.clear()
+    if site.z:
+        site.z.logon = None
+    assert goal.says(step)[0] == "passed"

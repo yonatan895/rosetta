@@ -21,6 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,7 +32,7 @@ from rosetta.mcp.ftp_backend import FTPSession, connect_backend
 from rosetta.mcp.server import create_app
 from rosetta.zos_jobs import operate, results
 from rosetta.zos_jobs import service as jobs
-from rosetta.zos_jobs.connection import Said
+from rosetta.zos_jobs.connection import NotDone, Said
 from rosetta.zos_jobs.endpoint import _clean_by_age
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.messages import scan
@@ -333,6 +334,24 @@ def test_over_ftps_the_source_and_the_job_arrive_whole(user, certs):  # noqa: F8
         changes = {"transport": "ftps", "plain_ftp_accepted": False, "ca_file": str(certs["ca_crt"])}
         assert service(zos, user, **changes).assemble(SOURCE, within_s=5).state is State.READ
         assert "PROT P" in zos.commands and zos.jobs[0][-1] == "/*"
+        zos.replies = {"PROT P": "534 Server is not willing to accept security mechanism on this connection"}
+        with pytest.raises(NotDone) as refused:  # each time after a logon, so it is no silence
+            JobSession.open(service(zos, user, **changes)._system)
+        assert (refused.value.what, refused.value.said) == ("open", Said.REFUSED)
+
+
+@pytest.mark.parametrize("reply, said", [
+    ("550 Command RETR fails: access to X is denied by server.", Said.NOT_AUTHORIZED), ("451 System completion code and reason: 913-38", Said.NOT_AUTHORIZED),
+    ("552 Command LIST fails: X does not exist.", Said.NOTHING), ("550 No data sets found.", Said.NOTHING),
+    ("550 Index 5 is greater than number of spool files for JOB00067", Said.NOTHING), ("451 Data set is out of space.", Said.NO_SPACE),
+    ("550 X used exclusively by someone else.", Said.IN_USE), ("450 Data set X is allocated to another job and is unavailable for RETR command.", Said.IN_USE),
+    ("550 SVC99 RETURN CODE=4 S99INFO=0 S99ERROR=528 HEX=0210 S99ERSN code 0.", Said.IN_USE), ("550 Unable to obtain data set list", Said.REFUSED),
+    ("426 Connection closed; transfer aborted.", None), ("550 LIST command terminated due to server shutdown in progress", None), ("250 List completed successfully.", None)])
+def test_a_reply_says_why_a_request_was_not_done(reply, said):
+    """As IP and SNA Codes has the replies of the server. What is not known is a refusal, and only what a line or a server that goes says is none."""
+    session = JobSession.__new__(JobSession)
+    session._ftp = SimpleNamespace(said=reply)
+    assert session.said() is said
 
 
 def test_a_module_of_any_library_is_disassembled_and_read_in_parts(zos, user):

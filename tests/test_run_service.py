@@ -142,7 +142,7 @@ class Worker:
                 if call == "look":  # a worker that does not know where it stood begins with the order
                     self.service.start(self.asked, now())
                 continue
-            assert code in (None, "not_ready", "not_read") and not answer.get("final"), answer
+            assert code in (None, "not_ready", "not_read") and not answer.get("final") and (code is None or answer["why"] == "no_connection"), answer
             self.answers.append(answer)
             if code is None:
                 return answer

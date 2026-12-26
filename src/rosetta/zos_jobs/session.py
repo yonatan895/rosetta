@@ -74,11 +74,12 @@ _NO_CATALOG_RE = re.compile(r"\bcatalog", re.IGNORECASE)
 # The words of the server's replies (IP and SNA Codes, "FTP reply codes"), the first that fits: the numbers before them do not tell these apart.
 _SAID = (
     (Said.NOT_AUTHORIZED, re.compile(r"\bnot (?:authorized|allowed to)\b|\baccess to\b.{1,80}\bis denied\b|\b913-", re.IGNORECASE | re.DOTALL)),
+    (Said.NOTHING, re.compile(r"\bno such\b|\b(?:no(?! space)|not|nothing|cannot)\b.{0,40}\b(?:found|find|exist|available)\b|\bgreater than number of\b", re.IGNORECASE)),
     (Said.NO_SPACE, _NO_SPACE_RE),
-    (Said.NOTHING, re.compile(r"\bno such\b|\b(?:no|not|nothing|cannot)\b.{0,40}\b(?:found|find|exist|available)\b|\bgreater than number of\b", re.IGNORECASE)),
     # HEX=0210 is what dynamic allocation says of a data set that another job has.
     (Said.IN_USE, re.compile(r"\bin use\b|\bbusy\b|\bused exclusively\b|\ballocated to another\b|\bHEX=0*210\b", re.IGNORECASE)))
-_GOES_AWAY = ("421", "425", "426")  # the connection, of the session or of the data
+# The connection goes, of the session or of the data, or the server does.
+_GOES_AWAY_RE = re.compile(r"42[156]|.*\bserver shutdown in progress", re.IGNORECASE | re.DOTALL)
 
 
 # A reply that is not text ends a session as a broken connection does.
@@ -145,7 +146,7 @@ class JobSession:
             if isinstance(exc, ZosBackendError) or not isinstance(exc, _LINK_ERRORS):
                 raise
             fault = translate_ftp_error(exc)
-            if isinstance(exc, ftplib.Error) and not isinstance(fault, LogonFailed) and not str(exc).startswith(_GOES_AWAY):
+            if isinstance(exc, ftplib.Error) and not isinstance(fault, LogonFailed) and not _GOES_AWAY_RE.match(str(exc)):
                 fault = NotDone("open", Said.REFUSED)
             raise fault from exc
         session._slot = slot
@@ -272,7 +273,7 @@ class JobSession:
 
     def said(self, exc: BaseException | None = None) -> Said | None:
         reply = str(self._ftp.said)
-        if silent(exc) or reply.startswith(_GOES_AWAY):
+        if silent(exc) or _GOES_AWAY_RE.match(reply):
             return None
         failed = reply.startswith(("4", "5")) or exc is not None and not isinstance(exc, ReplyLost)
         return next((said for said, words in _SAID if words.search(reply)), Said.REFUSED) if failed else None
