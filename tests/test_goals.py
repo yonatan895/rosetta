@@ -170,18 +170,20 @@ def test_the_page_dates_a_pass_by_the_check_that_passed(tmp_path: Path) -> None:
     assert "**Tested.** On SYSA at 1970-01-01 01:00 UTC" in said(rig.order("result"))
 
 
-@pytest.mark.parametrize(("kind", "written"), [
-    ("proposal", True), ("job", True), ("ran", False), ("ran", True), ("cleared", False), ("hand_in", True), ("verdict", False),
-    ("verdict", True)])
-def test_a_killed_worker_goes_on_and_does_no_work_twice(tmp_path: Path, kind: str, written: bool) -> None:
+@pytest.mark.parametrize(("kind", "written", "nth"), [
+    ("proposal", True, 1), ("job", True, 1), ("ran", False, 1), ("ran", True, 1), ("ran", True, 8), ("cleared", False, 1), ("hand_in", True, 1),
+    ("verdict", False, 1), ("verdict", True, 1)])
+def test_a_killed_worker_goes_on_and_does_no_work_twice(tmp_path: Path, kind: str, written: bool, nth: int) -> None:
     class Killed(BaseException):
         pass
 
-    dead = []
+    dead: list[str] = []
+    came: list[str] = []
 
     class Dying(Log):
         def add(self, task: str, *rows: Any) -> None:
-            now = any(one == kind for one, _ in rows)
+            came.extend(one for one, _ in rows)
+            now = came.count(kind) == nth
             if written or not now and not dead:
                 super().add(task, *rows)
             if now or dead:

@@ -420,10 +420,10 @@ class Goal:
             jobs, ended = of(rows, "job"), {body["id"]: evidence_of(body["evidence"]) for body in of(rows, "ran")}
             job = next((one for one in jobs if one["id"] not in ended), None)
             if job is None:
+                await self._clear(rows)  # also what the last run of all left, when the worker died before it was deleted
                 done = [ended[one["id"]] for one in jobs if one["work"] == work]
                 if done and (not not_tested(done[-1]) or sum(one["work"] == work for one in of(since(rows, *TURN), "job")) > 1):
                     return done[-1]
-                await self._clear(rows)
                 if len(runs_of(rows)) >= self.limits.jobs - keep:
                     raise Refused(texts.KEPT.format(n=keep) if keep else texts.NO_RUN)
                 used = {body["id"] for _, (_, body, _) in self.log.all("job")}
