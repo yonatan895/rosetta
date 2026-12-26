@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from rosetta.config import QDRANT_UNCOMPRESSED_HEADERS, Settings, qdrant_pool_limits
 
 if TYPE_CHECKING:
+    import httpx
     import httpx2
     from qdrant_client import AsyncQdrantClient, QdrantClient
 
@@ -37,7 +38,18 @@ def new_qdrant_client(
     timeout (the ingest's). Uncompressed: it asks for answers without gzip."""
     import qdrant_client
 
-    return qdrant_client.QdrantClient(**_arguments(settings, url, timeout, None, uncompressed))
+    return qdrant_client.QdrantClient(
+        **_arguments(settings, url, timeout, None, uncompressed), event_hooks={"response": [_let_go]})
+
+
+def _let_go(response: httpx.Response) -> None:
+    """Read the answer and cut it from its stream. The library lets the two point at each other, so a dropped
+    answer, and the request it holds, stayed in memory until Python looked for cycles. A process that only
+    moves pages makes few objects and lets that wait: it held 1.5 GB of pages it was done with."""
+    from httpx import ByteStream
+
+    response.read()
+    response.stream = ByteStream(b"")
 
 
 def new_async_qdrant_client(

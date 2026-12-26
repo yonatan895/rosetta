@@ -784,7 +784,7 @@ def test_the_text_phrase_index_on_the_pinned_server(
 
 @pytest.mark.parametrize(("dim", "streams"), [(32, 1), (1024, 1), (4096, 1), (32, 3)])
 def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim, streams):
-    """Premise of the carry seal guard: Qdrant normalises COSINE vectors on insert, yet a
+    """Premise of the proof of what was carried: Qdrant normalises COSINE vectors on insert, yet a
     points-API clone, chained twice, must read back bit-identical on the pinned image, also
     when copy streams copy its pages in worker processes (at the 1 MiB request floor, so each
     page is written in several requests)."""
@@ -841,7 +841,7 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim, stre
         assert len(first) == count
         differing = sum(1 for pid, vec in first.items() if second[pid] != vec or third[pid] != vec)
         assert differing == 0, f"{differing} of {count} points changed bits across the clone"
-        # The carry guard's own computation: each copy under the source's binding.
+        # As the proof computes it: each copy under the source's binding.
         digests = {data_seal(client, n, build_id="b" * 32, alias="alias", physical=names[0],
                              gen_fp="g" * 16, corpus_fp="c" * 12)["sha256"] for n in names}
         assert len(digests) == 1
@@ -969,6 +969,31 @@ def _seed_page_worker_pair(client, name, points, controls):
             vector={"dense": [((i * 7 + k) % 11 + 1) / 11 for k in range(8)],
                     "bm25": models.SparseVector(indices=[i + 1], values=[0.5 + i % 3])},
             payload={"doc_id": f"d{i % 5}", "text": f"chunk {i}"}) for i in range(count)])
+
+
+def test_the_question_before_the_peers_copy_changes_nothing_on_the_pinned_server(qdrant_url):
+    """The server copies its shard from its own address, refuses it for the checksum in the words
+    the ingest looks for, and keeps its points; a source it does not reach is answered otherwise."""
+    from qdrant_client import QdrantClient
+
+    from rosetta.ingest.server_copy import NO_CHECKSUM, Peer, _recover
+
+    name = f"sim-question-{uuid.uuid4().hex[:8]}"
+    client = QdrantClient(url=qdrant_url, timeout=60)
+    # Its address as the server itself sees it: a running one may stand behind a mapped port.
+    own = [url for url in (os.environ.get("QDRANT_SIM_URL"), "http://localhost:6333") if url]
+
+    def reached(source):
+        return _recover([Peer(source, client, client)], name, name, {(source, 0)}, None, NO_CHECKSUM) == {(source, 0)}
+
+    try:
+        _seed_page_worker_pair(client, name, 40, 2)
+        before = client.scroll(name, limit=100, with_payload=True, with_vectors=True)
+        assert any(reached(source) for source in own) and not reached("http://localhost:9")
+        assert client.scroll(name, limit=100, with_payload=True, with_vectors=True) == before and len(before[0]) == 40
+    finally:
+        for collection in (name, f"{name}__completions"):
+            client.delete_collection(collection)
 
 
 def test_seal_readers_give_the_serial_seal_on_real_server(qdrant_url):
