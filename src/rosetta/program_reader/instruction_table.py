@@ -170,21 +170,3 @@ TABLE: Final = """\
 6 v39.1+32.4,@D=20.12;B=16.4,u8.8 | vlrl:E635:wl vpkz:E634:wl vstrl:E63D:s vupkz:E63C:s
 6 v39.1+32.4,r12.4,@D=20.12;B=16.4 | vlrlr:E637:wl vstrlr:E63F:s
 """
-
-# What the book says and LLVM does not, or says otherwise because a compiler needs no more: z/Architecture Principles of Operation, the definitions
-# and the characteristics in Appendix B. instructions.py lays it over the table.
-KEEP: Final = """bal balr bas basr bassm bras brasl brct brctg brxh brxhg brxle brxlg
-crj cgrj cij cgij clrj clgrj clij clgij"""  # the condition code stays
-SET: Final = "iac mvcos ptf tre vfce vfch vfche"  # they set the condition code
-STORAGE: Final = "efpc: lfpc:l pfd: pfdrl: sfpc: tabort: ptff:s"  # what they do with storage
-LENGTHS: Final = """\
-1 | cli cliy mvi mviy ni niy oi oiy stnsm stosm tm tmy xi xiy
-2 | cghrl chhsi chrl clghrl clhhsi clhrl lghrl lhrl llghrl llhrl mvhhi sthrl
-4 | alsi asi cal calgf cgfrl chsi clfhsi clgfrl clrl crl cs csy laa laal lan lao lax lgfrl llgfrl lpd lrl mvhi stcrw strl
-8 | agsi algsi calg cds cdsy cghsi cgrl clghsi clgrl csg cvby cvdy laag laalg lang laog laxg lgrl lpdg mvghi stgrl strag tpi
-16 | cdsg cvbg cvdg vlbr vler vlrl vlrlr vpkz vstbr vster vstl vstrl vstrlr vupkz
-24 | lgsc stgsc
-52 | msch stsch
-96 | tsch
-256 | tbegin tbeginc
-4096 | stsi"""  # bytes of the storage operand

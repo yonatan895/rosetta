@@ -4,7 +4,7 @@ Everything is read from the bytes of the program and nothing of it ever runs. Th
 are read in a process of its own (`child`), and only text leaves it. The package uses nothing but the standard library.
 
 load_module     the records of a load module, and what they say of its sections, names and address constants
-instructions    one machine instruction from its bytes, by the table in instruction_table
+instructions    one machine instruction from its bytes, by the table in instruction_table, corrected by instruction_facts
 flow            which bytes are instructions, and what the registers hold there
 cobol           what a program of IBM's COBOL compilers before version 5 says of itself
 text            the overview, a part and a place, in words

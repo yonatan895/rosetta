@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from typing import Any, Final, NamedTuple
 
-from rosetta.program_reader.instruction_table import KEEP, LENGTHS, SET, STORAGE, TABLE
+from rosetta.program_reader.instruction_facts import KEEP, LENGTHS, SET, STORAGE
+from rosetta.program_reader.instruction_table import TABLE
 
 type Places = tuple[tuple[int, int], ...]  # (first bit from the left, bits), from the highest on
 
