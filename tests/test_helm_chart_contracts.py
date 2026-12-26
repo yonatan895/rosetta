@@ -177,12 +177,12 @@ def test_operator_names_and_addresses_reach_the_agent():
 def test_operator_numbers_stay_whole_and_only_ingest_learns_the_peers():
     """A tag of digits stays text. Reranking without an address renders it empty: HttpReranker then falls back to
     the embedding URL (retrieve/rerank.py), so the chart must not refuse it. Without admission the queue wait may
-    be taken away with a null."""
+    be taken away with a null, and so may a container's CPU limit."""
     sha, peers, retired = "0" * 40, " http://peer-0:6333,\n\thttp://peer-1:6333 ", "SA22-0000-00@ibm|zos|2.5|abc"
     new = run_new_template({
         "images": {"agent": {"tag": sha}, "ingest": {"tag": sha}},
         "models": {"embedding": {"dimension": 8192}, "rerank": {"enabled": True, "baseUrl": ""}},
-        "requestMaxConcurrent": 0, "requestQueueWaitSeconds": None,
+        "requestMaxConcurrent": 0, "requestQueueWaitSeconds": None, "resources": {"agent": {"limits": {"cpu": None}}},
         "ingest": {"enabled": True, "corpusPVC": "corpus", "workers": 64, "peerUrls": peers,
                    "retireDocs": [retired], "authorizeFromCatalog": True},
     })
@@ -192,6 +192,7 @@ def test_operator_numbers_stay_whole_and_only_ingest_learns_the_peers():
     assert (agent["DENSE_DIM"]["value"], ingest["INGEST_WORKERS"]["value"]) == ("8192", "64")
     assert (agent["RERANK_ENABLED"]["value"], agent["RERANK_BASE_URL"]["value"]) == ("true", "")
     assert agent["REQUEST_MAX_CONCURRENT"]["value"] == "0" and "REQUEST_QUEUE_WAIT_S" not in agent
+    assert container_map(new["Deployment", "rag-agent"])["agent"]["resources"]["limits"] == {"memory": "2Gi"}
     assert ingest["QDRANT_PEER_URLS"]["value"] == peers and "QDRANT_PEER_URLS" not in agent
     assert container_map(job)["ingest"]["args"][-3:] == ["--retire-doc", retired, "--authorize-from-catalog"]
 
@@ -4527,7 +4528,9 @@ NEEDED_KEYS = """
     ingest.collectionPolicy.writeConsistencyFactor ingest.enabled ingest.workers images.ingest.repository replicaCount metrics.enabled
     tracing.enabled route.timeoutSeconds pullSecret.name resources.agent models.embedding.baseUrl models.embedding.model
     models.embedding.dimension models.rerank.enabled models.rerank.model models.rerank.endpointOrder models.reasoning.baseUrl
-"""
+    networkPolicy requestDeadlineSeconds requestMaxConcurrent openobserve.retentionDays feedback.retentionDays resources.feedback
+    resources.openwebui teamTools.splunk.resources teamTools.gitlab.resources zosRead.resources ingest.resources
+""", "networkPolicy.enabled resources.agent.limits zosRead.resources.limits.memory"  # the second, what stands below a key of the first
 
 
 def _everything() -> dict:
@@ -4572,7 +4575,8 @@ def test_the_schema_refuses_every_wrong_unknown_or_missing_value_by_name():
     rows["storage"] = [{"className": wrong} for wrong in rows.pop("storage.className")]  # the rule stands one place higher
     rounds = [({path: wrong[turn] for path, wrong in rows.items() if turn < len(wrong)}, "") for turn in range(max(map(len, rows.values())))]
     unknown = [*UNKNOWN_KEYS, *(f"{block}.extra" for block in MISSPELT_IN.split())]
-    for turn, (wrong, kind) in enumerate([*rounds, (dict.fromkeys(unknown, 1), "+"), (dict.fromkeys(NEEDED_KEYS.split()), "-")]):
+    for turn, (wrong, kind) in enumerate([*rounds, (dict.fromkeys(unknown, 1), "+"),
+                                          *((dict.fromkeys(keys.split()), "-") for keys in NEEDED_KEYS)]):
         values = _every_entry()
         right = {} if kind else {path: right[turn % len(right)] for path, right in RIGHT_VALUES.items()}
         for path, value in {**right, **wrong}.items():
