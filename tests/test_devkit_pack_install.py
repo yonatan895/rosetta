@@ -16,10 +16,12 @@ import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from scripts import devkit_key
 from scripts import license_inventory as li
+from scripts.devkit import issue_snapshot
 
 from tests import helpers_devkit_commands as kitcmd
 from tests.helpers_airgap import (
@@ -762,6 +764,12 @@ def test_snapshot_refuses_credential_shaped_text_naming_only_where(pack_tree, mo
     done = run_pack(pack_tree)
     refused(pack_tree, done, "issue #1118 comment 1 matches a credential pattern")
     assert planted not in done.stderr + done.stdout
+
+
+def test_a_cluster_token_in_an_issue_stops_the_snapshot():
+    issue = {"number": 7, "title": "Log in with sha256~" + "a" * 43}
+    with pytest.raises(issue_snapshot.SnapshotError, match="issue #7 body matches a credential pattern"):
+        issue_snapshot.snapshot(SimpleNamespace(get=lambda path: issue, pages=lambda path: []), "o/r", [7], "now")
 
 
 def test_install_accepts_a_kit_copied_as_plain_bytes_without_modes(signed):

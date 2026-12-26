@@ -1877,6 +1877,19 @@ zos_secret_shape_ok() {
         python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"[A-Za-z0-9_-]{32,}", sys.stdin.buffer.read()) is None)'
 }
 
+# No line end in the user or the password of Secret $1. The values go to the check on a pipe only.
+require_zos_user_form() {
+    [ -n "$1" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _zf_key=$($KC -n "$NAMESPACE" get secret "$1" -o "jsonpath={.data['ftp-user']} {.data['ftp-password']}" 2>/dev/null | python3 -I -c '
+import base64, sys
+for key, value in zip(("ftp-user", "ftp-password"), sys.stdin.read().split()):
+    if set(base64.b64decode(value)) & set(b"\r\n"):
+        sys.exit(print(key))
+' 2>/dev/null) || _zf_key=""
+    [ -z "$_zf_key" ] ||
+        die "E_ZOS_LINE_END: Secret $1 key $_zf_key holds a line end, CR or LF, and the bridge does not start with it: write it again without one (docs/deploy.md#zos-logon-stop); the value is not shown"
+}
+
 # "WORKLOAD USER_SECRET TOKEN_SECRET" for each connector of the systems file; nothing without one.
 zos_connectors() {
     [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --connectors
@@ -1894,6 +1907,7 @@ require_zos_connector_secrets() {
     _zc_all=$(zos_connectors) || exit 1
     while read -r _zc_name _zc_user _zc_token; do
         require_secret_keys "$_zc_user" ftp-user ftp-password
+        require_zos_user_form "$_zc_user"
         require_secret_keys "$_zc_token" bridge-token
         [ "${AIRGAP_DRYRUN:-0}" = "1" ] || zos_secret_shape_ok "$_zc_token" bridge-token ||
             die "E_ZOS_BRIDGE_TOKEN: Secret $_zc_token key bridge-token must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
@@ -1941,6 +1955,7 @@ require_zos_read_secrets() {
     [ "${ZOS_READ_ENABLED:-false}" = "true" ] || return 0
     [ -z "${AIRGAP_SYSTEMS:-}" ] || require_zos_connector_secrets
     require_secret_keys "${ZOS_READ_SECRET:-}" ftp-user ftp-password
+    require_zos_user_form "${ZOS_READ_SECRET:-}"
     require_secret_keys "${ZOS_BRIDGE_TOKEN_SECRET:-}" bridge-token
     # The docs Pipe's secret, whenever reads are on: the agent plans a read
     # only for a request that carries it.

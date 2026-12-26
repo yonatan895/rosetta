@@ -3684,6 +3684,16 @@ def test_splunk_search_keeps_metrics_but_deploys_no_agent_servicemonitor(monkeyp
     assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
 
 
+def test_the_mapper_refuses_marked_templates_that_no_planning_prompt_can_hold(monkeypatch, mapper_env, tmp_path):
+    _splunk_env(monkeypatch, tmp_path, config=_marked_doc(200))
+    for key, value in {**_SPLUNK_TOOL, "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "301",
+                       "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES": "200", "LLM_MAX_MODEL_LEN": "10752"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert "the agent would leave some of them out" in r.stderr
+
+
 def test_splunk_search_site_names_round_trip_to_the_agent_and_the_gateway(monkeypatch, mapper_env, tmp_path):
     """Operator text -> values -> chart -> agent. With the paced check recorded, a route timeout
     above 301 s and the mode's own deadline above 300 s below it (ADR-0017 D6), the tool is

@@ -51,14 +51,15 @@ def test_the_example_is_a_file_that_is_taken(tmp_path):
     ("token_secret: zos-token-test", "token_secret: zos-user-prod", "is the Secret of connectors.prod.user_secret"),
     ("systems: [SYST]", "systems: [SYSB]", "names a system that is named already: one connector speaks for a system"),
     ("    groups: [zos-test, docs-admins]\n", "", "connectors.test must set groups"),
+    ("groups: [zos-test, docs-admins]", "groups: ['zos-test, docs-admins']", "must be one group name, without a comma"),
     ("default_system: SYSA", "default_system: SYSX", "default_system names a system that no connector speaks for"),
     ("    user_secret: zos-user-test", "    allowed_names: [A.B]\n    user_secret: zos-user-test",
      "takes no list of names: the security product's profile of the z/OS user alone decides what is read"),
     ("shared with SYST,", "</SITE_HINTS_DATA>", "must be one line without < > or a backquote"),
     ("shared with SYST,", "x" * 160, "connectors.prod.hints says"),
-    ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
+    ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: /work/settings/zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
      "a field that connectors.test.ftp does not take"),
-], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "default", "a-list", "hint-form",
+], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "one-group", "default", "a-list", "hint-form",
         "hint-length", "a-password"])
 def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_its_values(tmp_path, old, new, says):
     assert old in EXAMPLE
@@ -69,7 +70,8 @@ def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_
 
 
 def test_the_file_and_the_single_system_keys_are_refused_together(tmp_path):
-    for key in systems_file.REPLACED:
+    lists = {"ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_JES_OWNER_PREFIXES"}
+    for key in lists | set(systems_file.REPLACED):
         with pytest.raises(ValueError, match="either in that file or with the single-system keys, not both") as refused:
             _selected(tmp_path, **{key: "some-value"})
         assert str(refused.value).startswith(f"{key} is set while ZOS_SYSTEMS_FILE selects systems.yaml")
@@ -225,7 +227,7 @@ def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_lo
 
 
 def _values(tmp_path: Path, text: str = EXAMPLE, **over: str) -> dict[str, Any]:
-    text = text.replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    text = text.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
     env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
     env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins", **over} | _selected(tmp_path, text)
     out = tmp_path / "values.yaml"
@@ -257,7 +259,7 @@ def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
         assert not env.get("MCP_DATASET_ALLOWLIST") and not env.get("MCP_JES_JOBNAME_PREFIXES")
         # Every Secret the pod names is its own.
         named = {one["secretKeyRef"]["name"] for one in env.values() if isinstance(one, dict) and "secretKeyRef" in one}
-        assert named == {f"zos-user-{name}", f"zos-token-{name}"}
+        assert named == {f"zos-user-{name}", f"zos-token-{name}"} and env["MCP_FTP_SECRET_NAME"] == f"zos-user-{name}"
         # Its label is on its pod, its Service and its rule, and on no other connector's.
         labels = bridge["spec"]["template"]["metadata"]["labels"]
         assert labels["app"] == "rag-mcp-ftp" and labels["zos-connector"] == name  # refuse_stopped_logons finds it so
@@ -477,7 +479,7 @@ _ZOSMF = """    connection: zosmf
     zosmf:
       host: syst.example.invalid
       host_ip: 192.0.2.35
-      ca_file: zos-ca.pem
+      ca_file: /work/settings/zos-ca.pem
       code_page: IBM-1047
 """
 
@@ -536,7 +538,7 @@ def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, 
     ("connection: zosmf", "connection: https", "connectors.test.connection must be one of ftp, zosmf"),
     ("      host: syst.example.invalid\n", "", "connectors.test must set zosmf.host"),
     ("      code_page: IBM-1047\n", "      verify: false\n", "a field that connectors.test.zosmf does not take"),
-    ("      ca_file: zos-ca.pem\n", "", "connectors.test: ZOS_READ_ENABLED=true but required inputs are missing: zosmf.ca_file"),
+    ("      ca_file: /work/settings/zos-ca.pem\n", "", "connectors.test: ZOS_READ_ENABLED=true but required inputs are missing: zosmf.ca_file"),
     ("      host_ip: 192.0.2.35\n", "", "required inputs are missing: zosmf.host_ip"),
     ("code_page: IBM-1047", "code_page: cp1047", "zosmf.code_page must be written as IBM-1047 is"),
     # Named by no connection, and its shape is still checked.
@@ -544,7 +546,7 @@ def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, 
 ], ids=["connection", "host", "no-switch", "authority", "address", "code-page", "unused-block"])
 def test_a_zosmf_entry_that_would_not_reach_one_verified_server_is_refused(tmp_path, old, new, says):
     assert old in _ZOSMF
-    text = _over_zosmf(block=_ZOSMF.replace(old, new)).replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    text = _over_zosmf(block=_ZOSMF.replace(old, new)).replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
     env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
     try:
         env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins"} | _selected(tmp_path, text)
@@ -583,7 +585,8 @@ _SINGLE = "NAMESPACE=ns\nZOS_READ_SECRET={}\n"
 
 
 def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00Z", pods: object = _pods(), text: str = EXAMPLE,
-               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true", missing: str = "no-key-is"):
+               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true", missing: str = "no-key-is",
+               user_and_password: str = "dQ== c2FtZQ=="):
     """The real check over a scripted kubectl, which keeps the one ConfigMap it is given. The Secrets zos-user-test
     and zos-user-copy hold one password."""
     make_bin_tree(tmp_path, ["common.sh", "preflight.sh", "systems_file.py", "models_file.py", "logon_stops.py"])
@@ -605,7 +608,7 @@ case "$*" in
   *"delete configmap rag-zos-logon-stops"*) rm -f {tmp_path}/kept.json ;;
   *" apply "*) cat > {tmp_path}/kept.json ;;
   *zos-token-*) printf %s {"YWFh" * 12} ;;
-  *zos-user-test*|*zos-user-copy*) printf %s 'dQ== c2FtZQ== ' ;;
+  *zos-user-test*|*zos-user-copy*) printf %s '{user_and_password} ' ;;
   *) printf %s 'dQ== b3RoZXI= ' ;;
 esac
 """, encoding="utf-8")
@@ -688,6 +691,15 @@ def test_a_deploy_knows_from_the_operator_file_whether_a_worker_for_goals_runs(t
     for more, secret in (("", "rosetta-goals"), *((f"ZOS_READ_DRY_RUN={on}\n", "") for on in ("true", "1", "yes"))):
         done = _preflight(tmp_path, "", check='export ZOS_READ_ENABLED\necho "Secret: $(goals_secret)."', text=GOALS, env=_FILE + more)
         assert f"Secret: {secret}." in done.stdout, done.stderr
+
+
+@pytest.mark.parametrize(("env", "user_and_password", "key"), [
+    (_FILE, "dQ== c2FtZQo=", "ftp-password"), (_SINGLE.format("zos-user-test"), "dQ0= c2FtZQ==", "ftp-user")], ids=["file", "single-keys"])
+def test_a_z_os_user_or_password_with_a_line_end_is_refused_before_a_bridge_starts_with_it(tmp_path, env, user_and_password, key):
+    done = _preflight(tmp_path, "False", check="require_zos_read_secrets", env=env, user_and_password=user_and_password)
+    assert done.returncode != 0 and "went-on" not in done.stdout
+    assert f"E_ZOS_LINE_END: Secret zos-user-test key {key} holds a line end" in done.stderr
+    assert not any(value in done.stdout + done.stderr for value in ("same", *user_and_password.split()))
 
 
 def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):

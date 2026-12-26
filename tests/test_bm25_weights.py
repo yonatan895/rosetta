@@ -105,6 +105,9 @@ def test_preparation_verifies_bytes_and_refreshes_identity_without_download(prep
     assert calls == ["Qdrant/bm25"]
     assert json.loads(marker.read_text())["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
     bm25.verify_manifest(cache, manifest)
+    (_snapshot(cache) / "added-upstream.txt").write_text("nobody approved this\n")
+    with pytest.raises(SystemExit):
+        bm25.verify_manifest(cache, manifest)
 
 
 def _set_writable(cache: Path, writable: bool) -> None:

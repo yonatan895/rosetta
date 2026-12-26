@@ -163,7 +163,8 @@ case "$*" in
     [ "$OUTCOME" = fails ] || lasts failed
     until_there follower-lasts; until_there complete-lasts; ends Failed ;;
   *"wait --for=condition=complete job/ingest --timeout=${INGEST_TIMEOUT}s")
-    [ "$DIST" != read-only ] || chmod 555 dist
+    # A stop that cannot be recorded reaches only an observer that already stands.
+    [ "$DIST" != read-only ] || { until_there failed-lasts; until_there follower-lasts; until_there pause-5-lasts; chmod 555 dist; }
     case "$OUTCOME" in
       completes) ends Complete ;;
       completes-after-the-check) until_there paused-5; ends Complete ;;
@@ -172,7 +173,7 @@ case "$*" in
       gone) rm job; exit 1 ;;
       open) until_there paused-2; exit 1 ;;
       *) [ "$DIST" != read-only-at-the-stop ] || {
-             trap 'chmod 555 dist; kill "$!"; exit 143' TERM
+             trap 'chmod 555 dist; kill "$!"; wait; exit 143' TERM
              /bin/sleep 60 & : > complete-lasts; wait
          }
          lasts complete ;;
@@ -432,6 +433,7 @@ def test_production_preset_is_the_owner_decision():
 # -------------------------------------------------------------------- refusals
 
 @pytest.mark.parametrize(("extra_env", "message"), [
+    pytest.param({"EMBED_MODE": "hash"}, "EMBED_MODE=hash is CI/dev only", id="ingest_hash_embeddings_fail_closed"),
     pytest.param({"EMBED_MODEL_REVISION": "  "}, "EMBED_MODEL_REVISION must be a non-blank",
                  id="ingest_whitespace_embed_revision_fails_closed"),
     pytest.param({"INGEST_RETIRE_DOCS": "SA22-0000-00@"}, "empty side of '@'",

@@ -131,8 +131,31 @@ case "$*" in
     # The agent rollout runs out of its time once for each line of AGENT_STALLS.
     case "$*" in *' deploy/rag-agent '*)
       if [ -s "${{AGENT_STALLS:-/dev/null}}" ]; then sed -i 1d "$AGENT_STALLS"; exit 1; fi ;; esac
+    # Nor does a workload become ready with a pod in back-off, or while the verdict below stands.
+    for word; do case "$word" in deploy/*|statefulset/*)
+      [ ! -s "${{VERDICTS:-}}/${{word#*/}}" ] || {{ echo 'error: exceeded its progress deadline' >&2; exit 1; }}
+      ! grep -qs '"holds up": "'"${{word#*/}}"'"' "$PODS_FILE" || exit 1 ;; esac; done
     [ "${{ROLLOUT_FAIL:-}}" != 1 ] || exit 1
     case "$*" in *"${{ROLLOUT_FAIL_TARGET:-@none@}}"*) exit 1 ;; esac ;;
+  *'"Progressing"'*)
+    # Kubernetes' verdict on the deploy before this one. It stands for one read for each line of VERDICTS/<workload>.
+    for word; do case "$word" in deploy/*) f="${{VERDICTS:-}}/${{word#*/}}"
+      if [ -s "$f" ]; then sed -n 1p "$f"; sed -i 1d "$f"; fi ;; esac; done ;;
+  *'delete --raw '*'/namespaces/ns/pods/'*)
+    # As the API server: the pod goes only as the caller read it. "then" is what it turned into meanwhile.
+    exec python3 -I -c '
+import json, sys
+path, uri, options = sys.argv[1:]
+pods = json.load(open(path))
+pod = next(one for one in pods["items"] if one["kind"] == "Pod" and one["metadata"]["name"] == uri.rpartition("/")[2])
+if "then" in pod:
+    pod["status"] = pod.pop("then")
+    pod["metadata"]["resourceVersion"] = "8"
+refused = json.load(open(options))["preconditions"]["resourceVersion"] != pod["metadata"]["resourceVersion"]
+if not refused:
+    pods["items"].remove(pod)
+json.dump(pods, open(path, "w"))
+sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
   'api-resources -o name')
     [ "${{DISCOVERY_FAIL:-}}" != 1 ] || exit 1
     printf '%s\\n' routes.route.openshift.io servicemonitors.monitoring.coreos.com ;;
@@ -195,6 +218,8 @@ case "$*" in
   *'get secret '*"jsonpath={{.data['ftp-user']}} {{.data['ftp-password']}} "*) printf 'dQ== cA== ' ;;
   *'get secret '*"jsonpath={{.data['goals-token']}}"*)
     printf '%s' "${{FAKE_GOALS_TOKEN_B64:-}}" ;;
+
+  *'get secret '*"jsonpath={{.data['ftp-user']}}"*) printf 'dQ== cGFzcw== ' ;;
   *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
     printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;
   *'get secret tools-pipe '*"jsonpath={{.data['pipe-secret']}}"*)
@@ -237,8 +262,8 @@ case "$*" in
     if [ -n "${{OWNERSHIP_FILE:-}}" ]; then cat "$OWNERSHIP_FILE";
     else :; fi ;;
 
-  *'get deployments,statefulsets,replicasets,pods -o json'*)
-    [ -z "${{PODS_FILE:-}}" ] || cat "$PODS_FILE" ;;
+  *'get deployments,statefulsets,replicasets,pods '*'-o json'*)
+    [ ! -e "${{PODS_FILE:-}}" ] || cat "$PODS_FILE" ;;
   # A z/OS bridge that stopped its logons, and the time its Secret was written.
   *'get pods -l app=rag-mcp-ftp '*) [ -z "${{ZOS_PODS_FILE:-}}" ] || cat "$ZOS_PODS_FILE" ;;
   *' exec pod/rag-mcp-ftp-'*) echo True ;;
@@ -733,6 +758,11 @@ def test_agent_qdrant_write_key_fails_closed(tree):
     r = _run(tree)
     assert r.returncode != 0
     assert "read-only-api-key" in r.stderr
+    # The variable twice, first with the right key: the pod would take the second.
+    (tree[0] / "twice.yaml").write_text("".join(
+        f"- name: QDRANT_API_KEY\n  valueFrom:\n    secretKeyRef:\n      key: {key}\n" for key in ("read-only-api-key", "api-key")))
+    twice = _part(tree, "check_agent_qdrant_key twice.yaml agent")
+    assert twice.returncode == 1 and "wires QDRANT_API_KEY to the full-access key" in twice.stderr
 
 
 ROLE_REFS = {
@@ -895,6 +925,7 @@ def test_missing_production_values_fails_before_mutation(tree):
                  id='tracing_bad_endpoint_fails_closed'),
     pytest.param({'GATEWAY_API_KEY_SECRET': 'Bad_Name!'}, None, ('GATEWAY_API_KEY_SECRET must be a DNS-subdomain name',),
                  id='gateway_secret_bad_name_fails_closed'),
+    pytest.param({'STORAGE_CLASS': 'nfs-client'}, None, ('looks like NFS',), id='nfs_storage_fails_closed'),
 ])
 def test_invalid_configuration_fails_closed(tree, extra_env, exit_code, messages):
     result = _run(tree, *extra_env.items())
@@ -1433,6 +1464,8 @@ def test_disabled_legacy_resources_are_checked_then_cleaned_after_rollout(tree):
     assert cleanup["items"] == [legacy]
     log = _helm_log(tree)
     assert log.index("delete") > log.index("rollout") > log.index("upgrade")
+    # The old way to the agent, without a sign-in, is among what the cluster was asked for.
+    assert "\nroute.route.openshift.io/rag-agent\n--ignore-not-found\n" in log
 
 
 @pytest.mark.parametrize("failure", ["DISCOVERY_FAIL", "DISABLED_READ_FAIL", "ACTIVE_READ_FAIL"])
@@ -1524,6 +1557,84 @@ def test_agent_rollout_that_waits_for_old_pods_is_waited_for_again(tree, replica
     assert (result.returncode != 0) is bool(ends), result.stderr
     assert ("rollout of deploy/rag-agent did not succeed within 300s" in result.stderr) is bool(ends)
     assert ("The agent rollout goes on: old pods finish" in result.stdout) is bool(leaving)
+
+
+def _listed(kind, name, owner=None, **meta):
+    """An object as the API server lists it, with KIND/NAME for a uid."""
+    owners = {"ownerReferences": [{"uid": owner, "controller": True}]} if owner else {}
+    return {"kind": kind, "metadata": {"name": name, "uid": f"{kind}/{name}", **owners, **meta}}
+
+
+def _pod(name, owner, now, last=None, *, app="", init=None, phase="Running", holds_up="", then=None, **meta):
+    """`now` is True while its container runs, or why it waits, or the exit code with which it ended; `last` is the exit code of
+    the start before. `then` is what became of the pod since it was listed."""
+    def container(now, last=None, ready=False):
+        ended, before = ({"terminated": {"exitCode": code, "reason": "Error"}} for code in (now, last))
+        state = {"running": {}} if now is True else ended if type(now) is int else {"waiting": {"reason": now}}
+        return {"state": state, "ready": ready, **({} if last is None else {"lastState": before})}
+    return {**_listed("Pod", name, owner, **{"resourceVersion": "7", "labels": {"app": app}, **meta}), "holds up": holds_up,
+            "status": {"phase": phase, "containerStatuses": [container(now, last)],
+                       **({} if init is None else {"initContainerStatuses": [container(init, ready=init == 0)]})},
+            **({} if then is None else {"then": {"containerStatuses": [container(then, ready=True)]}})}
+
+
+def _verdicts(tree, *workloads, reads):
+    """After one read that fails."""
+    folder = tree[0] / "verdicts"
+    folder.mkdir()
+    for name in workloads:
+        (folder / name).write_text("\n" + "ProgressDeadlineExceeded\n" * reads)
+    return ("VERDICTS", str(folder))
+
+
+def test_a_deploy_after_a_failed_one_starts_each_pod_in_back_off_again(tree):
+    """Kubernetes tries it again after up to five minutes, longer than the deploy waits, and until then holds the failed try
+    against the new one. Left alone: a pod that runs or starts, Qdrant's, a Job's, another release's, and a z/OS connector that
+    may have sent its password."""
+    _own_clock(tree)
+    failed = {"rag-agent": (1, 1), "openobserve": ("ImagePullBackOff",), "rag-openwebui": ("CrashLoopBackOff", 137),
+              "rag-splunk-gateway": ("ErrImagePull",), "rag-gitlab-gateway": ("RegistryUnavailable",), "rag-mcp-ftp": (2, 2)}
+    agent, bridge, ours = "ReplicaSet/rag-agent-1", "ReplicaSet/rag-mcp-ftp-1", {"annotations": {"meta.helm.sh/release-name": "mainframe-rag"}}
+    left = [
+        _pod("runs-and-its-init-container-is-done", agent, True, init=0),
+        _pod("starts", agent, "ContainerCreating"),
+        _pod("starts-after-its-init-container", agent, "PodInitializing", init=True),
+        _pod("is-being-deleted", agent, "ImagePullBackOff", deletionTimestamp="2026-12-26T10:00:00Z"),
+        _pod("was-evicted", agent, 137, phase="Failed"),
+        _pod("answers-by-now", agent, "CrashLoopBackOff", 1, then=True),
+        _pod("connector-that-crashed", bridge, 137, 2, app="rag-mcp-ftp"),
+        _pod("connector-that-crashed-before", bridge, "CrashLoopBackOff", 1, app="rag-mcp-ftp"),
+        _pod("qdrant-0", "StatefulSet/qdrant", "CrashLoopBackOff", 1),
+        _pod("ingest-x", "Job/ingest", "ImagePullBackOff"),
+        _pod("by-hand", None, "ImagePullBackOff"),
+        _pod("of-another-release", "ReplicaSet/their-agent-1", "ImagePullBackOff", app="rag-agent"),
+    ]
+    (tree[0] / "pods.json").write_text(json.dumps({"items": [
+        *(_listed("Deployment", name, **ours) for name in failed), _listed("StatefulSet", "rag-feedback", **ours),
+        _listed("StatefulSet", "qdrant", annotations={"meta.helm.sh/release-name": "qdrant"}), _listed("Deployment", "their-agent"),
+        *(_listed("ReplicaSet", f"{name}-1", f"Deployment/{name}") for name in (*failed, "their-agent")), *left,
+        *(_pod(f"{name}-x", f"ReplicaSet/{name}-1", *how, app=name, holds_up=name) for name, how in failed.items()),
+        _pod("rag-feedback-0", "StatefulSet/rag-feedback", "PodInitializing", init="ImagePullBackOff", holds_up="rag-feedback")]}))
+    result = _zos_deploy(tree, *FEEDBACK_ENV, *_gitlab_env(tree, splunk=True), _verdicts(tree, *failed, reads=2))
+    assert result.returncode == 0, result.stderr
+    now = json.loads((tree[0] / "pods.json").read_text())["items"]
+    assert [pod["metadata"]["name"] for pod in now if pod["kind"] == "Pod"] == [pod["metadata"]["name"] for pod in left]
+
+
+def test_a_verdict_on_the_deploy_before_ends_no_wait_early_and_none_late(tree):
+    """Here the wait for the connectors of a systems file."""
+    _own_clock(tree)
+    for script in ("systems_file.py", "models_file.py"):
+        shutil.copy(REPO / "scripts/airgap" / script, tree[0] / "scripts/airgap")
+    (tree[0] / "systems.yaml").write_text("""connectors:
+  test: {systems: [SYST], groups: [zos-readers, docs-admins], user_secret: zos-read, token_secret: zos-bridge,
+         ftp: {host: 192.0.2.44, passive_ports: 50000-50100, transport: plain, plain_accepted: true}}
+""")
+    replaced = dict.fromkeys(("ZOS_READ_SECRET", "ZOS_TOOL_GROUPS", "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_DATASET_ALLOWLIST", "ZOS_FTP_HOST",
+                              "ZOS_FTP_PASSIVE_PORTS", "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED"), "")
+    result = _zos_deploy(tree, _verdicts(tree, "rag-mcp-ftp-test", reads=999), ZOS_SYSTEMS_FILE="systems.yaml", **replaced)
+    assert result.returncode != 0 and "z/OS connectors not Ready within 180s: rag-mcp-ftp-test;" in result.stderr
+    assert 180 <= int((tree[0] / "clock").read_text()) - 1800000000 <= 185
 
 
 def test_a_refused_logon_is_kept_before_the_release_removes_its_pod(tree):
@@ -4568,6 +4679,8 @@ def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
 
 
 def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
+    with (tree[0] / "scripts/airgap/image_identity.sh").open("a") as script:
+        script.write('verify_running_images() { echo "compared: $*"; }\n')
     r = _zos_deploy(tree)
     assert r.returncode == 0, r.stderr
     assert ("==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
@@ -4612,6 +4725,7 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
     assert GROUP_STATEMENT not in r.stdout + r.stderr + log + rendered
     # The bridge is waited for after the release, at most 180 s.
     assert log.index("deploy/rag-mcp-ftp\n--timeout=180s") > log.index("upgrade")
+    assert re.findall("(?m)^compared: (.*)$", r.stdout)[1:] == ["zos_bridge"]  # its image, after those of the release
     _assert_token_never_shown(tree, r)
 
 
@@ -4869,6 +4983,12 @@ _PARITY_CASES = {
                         "required Secret key is missing or empty: .dockerconfigjson"),
     "gateway-leg-key": (lambda t: (("GATEWAY_API_KEY_SECRET", "gateway-keys"), ("MISSING_KEY", "embed-api-key")),
                         "required Secret key is missing or empty: embed-api-key"),
+    # No agent pod starts without either of these two.
+    "gateway-ca": (lambda t: (("GATEWAY_CA_CONFIGMAP", "gateway-ca"),), "gateway CA ConfigMap must contain nonempty ca-bundle.crt"),
+    "department-key": (lambda t: _owui(t, ("DEPARTMENT_KEY_GROUPS", "storage-team=storage"), ("CALLER_MODEL_KEYS_ENABLED", "true"),
+                                       ("LLM_MODEL_REASONING", "m"), ("LLM_BASE_URL", "https://llm.example.test/v1"),
+                                       ("FAKE_STATEMENT_B64", b64(GROUP_STATEMENT)), ("MISSING_KEY", '"storage"')),
+                       "required Secret key is missing or empty: storage"),
     "openwebui-secret-key": (lambda t: _owui(t, ("MISSING_KEY", "oidc-client-secret")),
                              "required Secret key is missing or empty: oidc-client-secret"),
     "openwebui-service-ca": (lambda t: _owui(t, ("SERVICE_CA", "not a certificate")),

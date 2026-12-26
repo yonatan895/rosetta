@@ -228,6 +228,7 @@ def test_the_shipped_example_configuration_loads_and_names_only_synthetic_target
     ('host="h" ) OR (sourcetype=CANARYIDX', "has unbalanced parentheses"),
     ('(host="h" OR sourcetype=CANARYIDX', "has unbalanced parentheses"),
     ('host="h" | summaryindex CANARYIDX', "uses a refused command"),
+    ('host="h" | loadjob CANARYIDX', "uses a refused command"),
     ('host="h" | fit CANARYIDX into model', "uses a refused command"),
     ('host="h" level="éCANARYIDX"', "must be printable ASCII"),
     ('host="h"\nlevel="CANARYIDX"', "must be printable ASCII"),
@@ -1312,7 +1313,7 @@ def test_verified_macros_let_the_gateway_start(tmp_path: Path):
     ((_macro_row("app_errors(2)", 'earliest=-30d level="$lvl$"', "lvl,h"),),
      "macro_time_modifier", "app_errors"),
     ((_macro_row("app_errors(2)", 'level="$lvl$" `app_base`', "lvl,h"),
-      _macro_row("app_base", f"| delete {DEF_CANARY}")),
+      _macro_row("app_base", f"| Delete {DEF_CANARY}")),
      "macro_refused_command", "app_base"),
     ((_macro_row("app_errors(2)", 'level="$lvl$" `other_macro`', "lvl,h"),
       _macro_row("other_macro", "x=1")),
@@ -1358,7 +1359,8 @@ def test_a_macro_after_the_template_pipe_is_checked_in_place(tmp_path: Path, def
                   "params": {"n": {"type": "identifier"}}}]
     fake = _macro_fake(_macro_row("app_base", "stats count"), _macro_row("app_tail(1)", definition, "n"))
     with pytest.raises(splunk.BackendCheckError) as caught:
-        _check(_macro_gateway(tmp_path, fake, templates=templates, macros=["app_base", "app_tail"]))
+        # The key excuses a definition that cannot be read, never one that was read and breaks a rule.
+        _check(_macro_gateway(tmp_path, fake, templates=templates, macros=["app_base", "app_tail"], allow_unverified_macros=True))
     assert (caught.value.reason, caught.value.macro) == (reason, "app_tail")
     fake.macro_rows = [_macro_row("app_base", "stats count"), _macro_row("app_tail(1)", 'eval y="$n$"', "n")]
     assert _check(_macro_gateway(tmp_path, fake, templates=templates, macros=["app_base", "app_tail"])).macros == "verified"

@@ -98,7 +98,8 @@ and `qdrant_keys.sh` are not held back. The login needs get, create, patch and d
 ### Has somebody changed something: `sh scripts/airgap/drift.sh`
 
 It compares the cluster with the last deploy, that deploy with your settings, and the index with this release. It
-repairs nothing.
+repairs nothing. Like `apply.sh` it refuses a key that the shell exports: after `export NAMESPACE=...` run
+`env -u NAMESPACE sh scripts/airgap/drift.sh`.
 
 | Exit code | Last line | Meaning |
 |---|---|---|
@@ -357,6 +358,13 @@ such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env`
 | z/OS bridge | 180 for each connector |
 
 `deploy.rollout_wait_s` in [limits.yaml](#limits-file) makes every shorter wait longer.
+
+<a id="deploy-again"></a>
+**A deploy after a failed one (proposed 2026-12-26).** After a failed image pull or start Kubernetes tries a pod again
+only after up to 5 minutes, longer than most of these waits. Once Qdrant is ready, the deploy deletes and names each
+such pod of this release; a new one starts at once. It never deletes a pod that answers, of Qdrant or of another
+release, nor a z/OS connector that may have sent its password: a new pod would send it again. Correct the cause and
+restart it yourself.
 
 ### Objects in the namespace
 
@@ -1144,11 +1152,11 @@ agent pods.
 <a id="openobserve-going-back"></a>
 **Going back from v1.2.0** to a release with v1.1.2. v1.2.0 changed the volume so that v1.1.2 does not start on it, and that release's deploy would then stop after the agent, before Open WebUI. Before it, give OpenObserve a volume that v1.1.2 can read:
 - *Without the traces and metrics of before:* `oc scale deploy/openobserve --replicas=0`, wait until its pod is gone, `oc delete pvc openobserve-data`, then `airgap:deploy` from the earlier release, which creates an empty volume.
-- *With them:* restore a [copy](#openobserve-copy) from before the upgrade, then deploy.
+- *With them:* [restore](#openobserve-restore) a [copy](#openobserve-copy) from before the upgrade, then deploy.
 
 <a id="openobserve-copy"></a>
-**Copy the volume before the upgrade to v1.2.0,** only to keep this way back. Run it on the bastion in the running release's workspace, right before the new `airgap:deploy`. OpenObserve is down meanwhile: the agent answers, but traces and metrics of that time are lost. The copy is as large as the used part of
-the volume. **There is one only if the last line is `COPY OK`.**
+**Copy the volume before the upgrade to v1.2.0,** only to keep this way back. Run it on the bastion in a new, empty folder for each copy, right before the new `airgap:deploy`. OpenObserve is down meanwhile: the agent answers, but traces and metrics of that time are lost. The copy is as large as the used
+part of the volume and up to 2 GB more, because journal files go in at full length. **There is one only if the last line is `COPY OK`.**
 
 ```sh
 ( set -eu; umask 077
@@ -1240,7 +1248,8 @@ echo "COPY OK: $(tail -n 1 openobserve-data.list), $(wc -c < openobserve-data.ta
 After `STOP`: `oc -n "$NAMESPACE" delete pod openobserve-copy --ignore-not-found`, and run the block again or start OpenObserve with `oc -n "$NAMESPACE" scale deploy/openobserve --replicas=1`. The new deploy starts it as well. The copy holds OpenObserve's accounts: delete it and `openobserve-data.list` when no way
 back is planned.
 
-**Restore,** in the same folder, before the earlier release's `airgap:deploy`. Deploy only after `RESTORE OK`; after `STOP` delete the pod as above and repeat *(both blocks tried in containers, not in a cluster)*:
+<a id="openobserve-restore"></a>
+**Restore,** in the same folder, before the earlier release's `airgap:deploy`. Deploy only after `RESTORE OK`; after `STOP` delete the pod as above and repeat *(both blocks ran on a cluster on 2026-12-26)*:
 
 ```sh
 ( set -eu; umask 077
@@ -2296,8 +2305,9 @@ may be wider: the others are answered from the manuals.
 
 **Take access away at once.** For one person see "Cut access at once" under [group names](#user-group-names).
 For everybody run `oc scale deploy/rag-mcp-ftp --replicas=0` (or `rag-splunk-gateway`, `rag-gitlab-gateway`;
-with a systems file `rag-mcp-ftp-<entry>` for each), then set the source's `*_ENABLED=false` and deploy, because
-the next deploy would start it again.
+with a systems file `rag-mcp-ftp-<entry>` for each). Then take the source's tools out of `TOOL_RESEARCH_TOOLS`, set
+its `*_ENABLED=false` and deploy: with a tool still in the list the deploy is refused, and without this deploy the
+next one would start the source again.
 
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)
@@ -2372,7 +2382,7 @@ The gateway accepts connections from the agent and, with a Team model, from Open
    - the other account sees neither, and no Docs model has `toolIds`.
 
    Another result means a wrong grant or group name. As an admin, look in `/api/models` that the Team model has `info.meta.capabilities.builtin_tools` `false`. A member can also tick the tool in a chat with a Docs model; nobody has tried what that chat then does, so try it before members do. A change of the connection or the tool server in the admin UI lasts only until the pod restarts.
-10. **Go back.** `SPLUNK_GATEWAY_ENABLED=false` and `airgap:deploy`: the gateway goes, and Open WebUI loses its model connection and tool. The Team model stays in the database but cannot answer; an admin may delete it. The documents are unaffected. With the GitLab gateway still on, the
+10. **Go back.** Take `splunk_search` and `splunk_explore` out of `TOOL_RESEARCH_TOOLS`, set `SPLUNK_GATEWAY_ENABLED=false` and run `airgap:deploy`: the gateway goes, and Open WebUI loses its model connection and tool. The Team model stays in the database but cannot answer; an admin may delete it. The documents are unaffected. With the GitLab gateway still on, the
     model's id [changes](#team-models-both-gateways).
 11. **Before members use it:** the probe passes and its receipt is kept; the confirmations and the quota of step 1 are on record; `https://<OPENWEBUI_HOST>/api/v1/tasks/config` answers 403; and the data owner agrees that Splunk answers stay in the chats of those who asked.
 
@@ -2450,7 +2460,7 @@ a GitLab tool.
    - `gitlab.job_trace_stream`: raise `max_job_log_read_bytes` or `max_job_log_read_s`, or check the egress.
    - `gitlab.issue_notes_filter` `filter_refused`: `list_issue_notes` works here only with `include_system`. Report it.
 9. **Team model (admin UI).** As Splunk's step 9, with the name "Team – GitLab" and the tool `server:mcp:gitlab` only.
-10. **Go back.** `GITLAB_GATEWAY_ENABLED=false` and `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
+10. **Go back.** Take `read_file`, `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs` out of `TOOL_RESEARCH_TOOLS`, set `GITLAB_GATEWAY_ENABLED=false` and run `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
 11. **Before members use it:** Splunk's step 11, with the confirmation of step 1 here.
 
 <a id="team-models-both-gateways"></a>
@@ -2569,11 +2579,16 @@ documentation answer. The pod's log has one of these lines:
 
 *What to do.* Do not restart the pod to try again: every new pod sends the password once more. Ask the security team whether a
 logon was refused, why, and whether the user is suspended. Then:
-1. correct the Secret if the password was wrong or expired;
-2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which reads the Secret again;
+1. correct the Secret if the password was wrong or expired:
+   `read -rs P; printf %s "$P" | oc -n "$NAMESPACE" set data secret/<ZOS_READ_SECRET> --from-file=ftp-password=/dev/stdin; unset P`;
+2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which reads the Secret again, then wait for the new pod:
+   `oc -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=120s`;
 3. run the site probe once: its one logon tests the password.
 
 Do the same after every password change. Change the password in the Secret and on z/OS at the same time, before it expires.
+
+*A line end behind the user or the password* (proposed 2026-12-26) is found before any logon. Validate and deploy refuse it
+(`E_ZOS_LINE_END`), and a bridge that reads one does not start: its log names the Secret and the key. Correct it as in step 1.
 
 *How many refused passwords one mistake can send.* Ask the security team how many refused passwords suspend this user, and stay below. Each bridge
 pod sends at most one, or two when a logon ended without an answer. Every restart, every deploy that changes the pod and every move to
@@ -2584,7 +2599,7 @@ its token, counts as a new pod; 503 `not_reset` means that nothing changed, for 
 not changed since, and a new pod would send that password again. If the password was right and the security team has let the user on again, restart that
 deployment as in step 2; for a connector that is gone, the message gives the command that deletes its record. A bridge that was set up without a [systems file](#systems-file) gives a notice only, and the deploy goes on.
 
-A pod that the cluster moves is not checked. So while one more refusal could suspend the user, set `ZOS_READ_ENABLED=false` until the password is right. A second release that uses the same z/OS user counts for itself: the refusals add up.
+A pod that the cluster moves is not checked. So while one more refusal could suspend the user, [switch z/OS reads off](#zos-read-off) until the password is right. A second release that uses the same z/OS user counts for itself: the refusals add up.
 
 <a id="zos-no-lists"></a>
 ### Which names may be read
@@ -2670,7 +2685,7 @@ or stopped stops no other.
 | `systems` | 1 to 16 names of 1 to 8 capitals, digits, `#`, `$` or `@`, as users write them |
 | `groups` | 1 to 8 Open WebUI groups that may use the connector, every admin role among them; at most 8 different groups in the file |
 | `user_secret`, `token_secret` | The names of its two Secrets |
-| `ftp` | `host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form` and `max_sessions`, as the `ZOS_FTP_*` keys |
+| `ftp` | `host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form` and `max_sessions`, as the `ZOS_FTP_*` keys. `ca_file` is a full path: a relative one starts at the workspace |
 | `connection`, `zosmf` | `ftp`, the default, or [`zosmf`](#zosmf) |
 | `hints` | Up to 12 names (44 characters) with what the site says of them (160 characters). The model prefers them, and everybody in the groups can read them. They refuse nothing |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
@@ -2834,7 +2849,7 @@ documents and tested only with a stand-in, never with a real z/OSMF, so start wi
     zosmf:
       host: syst.example.invalid
       host_ip: 192.0.2.35
-      ca_file: zos-ca.pem
+      ca_file: /work/settings/zos-ca.pem   # the full path; a relative one starts at the workspace
     ftp: {...}                 # may stay for the way back; it renders nothing
 ```
 
@@ -3054,7 +3069,8 @@ To go back, remove the limit and deploy; to end all, remove `LIMITS_FILE` too an
 
 Python on the bastion needs PyYAML. An editor can check the file with `scripts/airgap/limits.schema.json`. A wrong
 name or value is refused before any change. Where the table says "not measured", raise the limit in steps. What
-protects the z/OS account cannot be raised.
+protects the z/OS account cannot be raised. Only `zos.max_refused_names` and `zos.max_refused_names_per_person` can be
+switched off, with 0 ([when](#zos-no-lists)).
 
 <!-- limits.yaml: generated by operator_keys.py --write, do not edit -->
 

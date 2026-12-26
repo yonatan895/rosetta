@@ -688,6 +688,7 @@ def test_healthz_degraded_paths_leak_no_upstream_text(client, monkeypatch, caplo
     assert body["qdrant"] is False and body["embed"] is False
     assert "secret bits" not in resp.text and "token=abc" not in resp.text
     assert '"embed_error": "RuntimeError"' in caplog.text and "token=abc" not in caplog.text
+    assert '"qdrant_status": 503' in caplog.text and "secret bits" not in caplog.text
     assert set(body) == {"status", "qdrant", "embed", "representation", "rerank"}
     assert body["rerank"] is None
 
