@@ -231,7 +231,7 @@ class Goal:
             users, said = tuple(map(test_of, rows[0].body["tests"])), users_words(rows)
             shown = [test for test in users if test.shown]
             try:
-                draft = drafted(args, self.place.system, self.spoken.languages, self.limits.agreed(), shown)
+                draft = replace(drafted(args, self.place.system, self.spoken.languages, self.limits.agreed(), shown), task=self.task)
             except NotUsable as fault:
                 raise Refused(f"Not proposed: {fault}.") from None
 

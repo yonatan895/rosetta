@@ -29,9 +29,9 @@ from rosetta.goals.texts import FIELDS, LISTS
 
 CODE_CHARS = 8
 ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
-_ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *(?:[:)](?!\d)|\.(?: |$)))")  # "2: no, 3: as you say"
+_ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *:(?!\d))")  # "2: no, 3: as you say", and no numbered list of wishes
 _NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,7}")
-_NOT_IN_A_NAME_RE = re.compile(r" *[^A-Za-z0-9 _-]+ *")
+_NOT_IN_A_NAME_RE = re.compile(r" *[^\w -]+ *")
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +61,7 @@ class Proposal:
     limits: tuple[tuple[str, int], ...]
     to_decide: tuple[str, ...] = ()  # each with what is proposed for it
     assumed: tuple[str, ...] = ()
+    task: str = ""  # so that a code names one proposal of one task, also when another task proposes the same
 
     @property
     def points(self) -> list[str]:
@@ -137,8 +138,9 @@ test_of = TypeAdapter(AgreedTest).validate_python
 
 def plain(name: str) -> str:
     """The name of a test in the signs that every page and order takes: another sign becomes a hyphen. Tests are shown as "test NAME", so that
-    word before a name is no part of it."""
-    return re.sub("^[Tt]est ", "", _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_"))[:40].strip(" -_")
+    word before a name is no part of it. A number alone names a point of the proposal, and never a test."""
+    name = re.sub("^[Tt]est ", "", _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_"))[:40].strip(" -_")
+    return f"case {name}" if name.isdigit() else name
 
 
 def _named_apart(test: AgreedTest, names: set[str]) -> AgreedTest:
@@ -204,7 +206,7 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
 def _test(one: Mapping[str, Any], number: int) -> AgreedTest:
     try:
         return AgreedTest(
-            plain(str(one["name"])) or str(number), lines_of(one.get("input", "")), lines_of(one["output"]), int(one.get("return_code", 0)), True,
+            plain(str(one["name"])) or f"case {number}", lines_of(one.get("input", "")), lines_of(one["output"]), int(one.get("return_code", 0)), True,
             str(one.get("argument", "")),
             tuple(NotCompared(int(part["first"]), int(part["last"]), None if part.get("line") is None else int(part["line"]))
                   for part in one.get("not_compared") or ()))

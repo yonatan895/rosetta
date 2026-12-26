@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_request, check_test
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
-from rosetta.goals.agreement import Proposal
+from rosetta.goals.agreement import Proposal, plain
 from rosetta.goals.goal import Goal, agreed, asked, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, newest, of
@@ -115,17 +115,18 @@ class Worker:
         if self.closed:
             return _said(self.closed)
         try:
-            goal, brought = read_request(order.text)
+            goal, tests = read_request(order.text)
             check_request(goal)
-            if len(brought or ()) > TESTS_MAX:
+            brought = [replace(test, name=plain(test.name)) for test in tests or ()]
+            if len(brought) > TESTS_MAX:
                 raise NotUsable(f"there may be at most {TESTS_MAX} tests")
-            for number, test in enumerate(brought or (), 1):
+            for number, test in enumerate(brought, 1):
                 check_test(test, number)
-            if len({test.name for test in brought or ()}) != len(brought or ()):
+            if len({test.name for test in brought}) != len(brought):
                 raise NotUsable("two tests have the same name")
         except NotUsable as fault:
             return _said(texts.NOT_TAKEN.format(fault=fault))
-        header = {"owner": order.owner, "system": order.system, "goal": goal, "tests": [asdict(test) for test in brought or ()]}
+        header = {"owner": order.owner, "system": order.system, "goal": goal, "tests": [asdict(test) for test in brought]}
         for task in self._own(order.owner):
             rows = self.log.rows(task, *SMALL)
             if state_of(rows) not in ENDED and rows[0].body == json.loads(json.dumps(header)):

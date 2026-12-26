@@ -552,9 +552,22 @@ def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path)
     page = said(rig.order("result"))
     places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted", "2. Keys are in capitals", "will be built", "The tests.", "cannot show")]
     assert places == sorted(places)
-    rig.play(lambda rig: rig.order("answer", text="1:no, leave it out at 2:30, 2. so be it, 3: no point"))
-    answer = '1 ("An empty key - proposed: it is counted"):no, leave it out at 2:30, 2 ("Keys are in capitals"). so be it, 3: no point'
+    rig.play(lambda rig: rig.order("answer", text="1:no, leave it out at 2:30, 2: so be it, 3: no point\n1. A wish"))
+    answer = '1 ("An empty key - proposed: it is counted"):no, leave it out at 2:30, 2 ("Keys are in capitals"): so be it, 3: no point\n1. A wish'
     assert of(rig.rows(), "question")[-1]["content"] == answer and answer in rig.model.heard[-1]
+
+
+def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_of_one_task(tmp_path: Path) -> None:
+    both, goal = "הכול ביחד", f"{GOAL}\n```\ntests:\ntest ריק\ninput: none\noutput:\n|REPORT KEYS\n```"
+    tests = [{**PROPOSAL["tests"][0], "name": "2"}, {**PROPOSAL["tests"][1], "name": both}]
+    same = [line(call("propose", {**PROPOSAL, "tests": tests})), line(text="I propose this.")]
+    rig = Rig(tmp_path, Script(*same, *same, line(WHOLE, RUN), line(text="Done.")))
+    rig.play(lambda rig: rig.order("new", text=goal, system="SYSA"))
+    first, page = rig.proposed(), said(rig.order("result"))
+    assert all(f"\ntest {name}\n" in page for name in ("case 2", both, "ריק")) and f"`agree {first} without NAME, NAME`" in page
+    rig.play(lambda rig: rig.order("stop"), lambda rig: rig.order("new", text=goal, system="SYSA"))
+    assert rig.proposed() != first and 'called "2"' in said(rig.order("agree", rig.proposed(), "2"))
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), both)) == ["passed"] and of(rig.rows(), "yes")[-1]["without"] == [both]
 
 
 def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:

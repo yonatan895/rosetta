@@ -25,7 +25,7 @@ CODE_CHARS = 12
 # The return codes that the marks of a job can tell apart (templates/data-sets.jcl).
 RETURN_CODES = (0, 4, 8, 12, 16, 20)
 _AGREED_LIMITS = ("rounds", "jobs", "model_calls", "minutes")
-_NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,38}[A-Za-z0-9_-])?")
+_NAME_RE = re.compile(r"[^\W_](?:[\w -]{0,38}[\w-])?")  # letters of every alphabet
 # "held back" in any writing: "held-back", "hold it back".
 HELD_BACK = r"h[eo]ld(?:[\W_]+(?!and\b)[^\W_]+){0,2}?[\W_]*back"
 # A line that begins the tests of a proposal: "tests:", "The tests:", "## Tests", "**Tests:**".

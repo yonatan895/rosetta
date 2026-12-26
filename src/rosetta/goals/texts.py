@@ -80,11 +80,12 @@ LISTS: Final = {
     "files": (9, "the programs"),
     "tests": (10, ("at least one ordinary case and one edge case that start the file the user will start, and one for each part that can be tested "
                    "alone. A list or table of the site that the programs read changes one day: let them read it through a DD, and give one test a "
-                   "list of its own, with every form that its page allows, which a job that only tests start builds from the input. Each output "
-                   "is the whole output, line by line, worked out from the input by hand")),
+                   "list of its own, with every form that its page allows. That list stands in the input of the test, where the user reads it, "
+                   "and a job that only tests start builds it from there. Each output is the whole output, line by line, worked out from the "
+                   "input by hand")),
     "not_tested": (8, "what these tests cannot show, one thing in each: the size of real data, rights, other programs, special cases")}
 
-PROPOSED: Final = "The proposal is shown to the user, with all tests."
+PROPOSED: Final = "The proposal is shown to the user, with all tests. Its points are numbered through, first to_decide, then assumed."
 ADDED_SHOWN: Final = ("A second writer, who knows the user's words and what you read of the site, but nothing that you wrote, added these tests, "
                       "which are now a part of it:\n{tests}")
 ADDED_HELD: Final = "Tests of the second writer that are held back from you, and that the user sees: {n}."
@@ -190,7 +191,7 @@ NOT_FOR_YOU: Final = ("Only its state is shown to you. To see more you must be a
 SO_FAR: Final = "So far {calls} calls and {runs} test runs."
 LAST_STEPS: Final = " The last steps:"
 TO_AGREE: Final = "To agree to exactly this: `agree {code}`"
-TO_LEAVE_OUT: Final = "To agree without a test that is wrong, or several with commas between them: `agree {code} without {name}`"
+TO_LEAVE_OUT: Final = "To agree without tests that are wrong: `agree {code} without {name}`"
 TO_ANSWER: Final = {
     "asks": ("To answer: `answer task {code}: <your answer>`. Write whole sentences: who writes the held-back tests reads your answer and not "
              "the question."),
