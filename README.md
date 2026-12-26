@@ -20,7 +20,7 @@ GitLab, and lets a small job run on a z/OS test system after a person has agreed
 | Reads from z/OS (data sets, jobs, output) over FTP or z/OSMF | off | [source observations](docs/agent.md#source-observations-live-zos-state) |
 | Searches in Splunk by fixed templates, reads from GitLab | off | [team tools](docs/team-tools.md) |
 | Research in several steps over all sources | off | [tool research](docs/agent.md#tool-directed-research-adr-0017) |
-| Assemble and disassemble jobs on a z/OS test system | off | [jobs](docs/deploy.md#zos-jobs) |
+| Jobs on a z/OS test system: assemble, disassemble, read a dump | off | [jobs](docs/deploy.md#zos-jobs) |
 | Ratings of answers | off | [feedback](docs/evidence-contract.md) |
 
 The models (reasoning, embedding, reranking) are not part of it. In production the platform team runs them behind its gateway, and

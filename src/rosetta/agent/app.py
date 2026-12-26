@@ -4664,8 +4664,10 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
             order = program_orders.order(newest.content, before, programs, tag or "")
     if order is None:
         allowed, refusal = permitted, job_orders.NOT_OPEN
-        found = job_orders.read(newest.content, permitted)
-        order = job_orders.prepare(found, before, permitted) if isinstance(found, job_orders.Order) else found
+        read_there = systems.dumps
+        dumps = tuple(name for name, place in owner.job_systems.items() if place in read_there)
+        found = job_orders.read(newest.content, permitted, dumps if read_there else None)
+        order = job_orders.prepare(found, before, permitted, dumps) if isinstance(found, job_orders.Order) else found
     if order is None and settings.goals_url and tag:
         return goal_orders.meant(newest.content, before, tag, groups)
     if order is None or allowed or isinstance(order, goal_orders.Order):
@@ -4770,7 +4772,7 @@ async def _ask_connector(owner: _RequestSpan, call: job_orders.Call, most_s: flo
     left = owner.remaining()
     within_s = most_s if left is None else min(most_s, left - JOB_REPLY_S - 2.0)
     action, place = call.request["action"], owner.job_systems.get(call.system, call.system)
-    sends = action in ("assemble", "disassemble")
+    sends = action in ("assemble", "disassemble", "dump")
     outcome, reply, text = "not_sent", {}, ""
     if settings.zowe_mcp_dry_run:
         text = job_orders.DRY_RUN

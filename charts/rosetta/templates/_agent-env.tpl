@@ -162,6 +162,9 @@
 {{- with .programs }}
 {{- $_ := set $jobs "programs" .languages }}
 {{- end }}
+{{- if .dumps }}
+{{- $_ := set $jobs "dumps" true }}
+{{- end }}
 {{- $_ := set $entry "jobs" $jobs }}
 {{- end }}
 {{- with .spoolDds }}

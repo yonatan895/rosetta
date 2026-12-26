@@ -34,6 +34,18 @@ class ServiceUser:
 
 
 @dataclass(frozen=True, slots=True)
+class DumpSettings:
+    """Where IPCS finds its programs and its parameters, if not where this system has its own (ADR-0032): copies of SYS1.MIGLIB and
+    SYS1.PARMLIB of the system that wrote the dumps, the one to search first in front."""
+
+    miglib: tuple[str, ...] = ()
+    parmlib: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        form.check_dumps(miglib=self.miglib, parmlib=self.parmlib)
+
+
+@dataclass(frozen=True, slots=True)
 class JobSystem:
     """One test system: how to reach it, where the jobs' data sets go, and what fills the fixed templates.
 
@@ -65,6 +77,7 @@ class JobSystem:
     volume_hints: Mapping[str, str] = field(default_factory=dict)
     max_kept: int = form.KEPT_DEFAULT["data_sets"]
     sessions: SessionCap | None = None  # the process's limit of sessions, where it has one
+    dumps: DumpSettings | None = None  # None: no job reads a dump here
 
     def __post_init__(self) -> None:
         form.check(prefix=self.prefix, volume=self.volume, job_prefix=self.job_prefix, code_page=self.code_page, results=self.results,

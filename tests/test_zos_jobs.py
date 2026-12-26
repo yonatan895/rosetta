@@ -1066,6 +1066,8 @@ class Machine:
     def __init__(self, zos, work, job_id):
         self.zos, self.work, self.job_id = zos, work, job_id
         self.files, self.log = [], []
+        self.written = {"ASM": {"SYSPRINT": listing(f"{work}.{job_id}.SRC"), "SYSTERM": [" ASMA044E Undefined symbol"]},
+                        "DASM": {"SYSPUNCH": ["L1       CSECT", "         END"], "SYSPRINT": ["1 a listing"]}}
 
     def run(self, jcl, stops_in=None):
         text = re.sub(r",\n// +", ",", "\n".join(jcl))
@@ -1075,9 +1077,7 @@ class Machine:
             if any("DISP=(NEW," in rest and named[dd] in self.zos.data for dd, rest in dds):
                 self.log += [f"IEF272I DEMOJOBA {name} - STEP WAS NOT EXECUTED", "IEF453I DEMOJOBA - JOB FAILED - JCL ERROR"]
                 return
-            written = {"ASM": {"SYSPRINT": listing(f"{self.work}.{self.job_id}.SRC"), "SYSTERM": [" ASMA044E Undefined symbol"]},
-                       "DASM": {"SYSPUNCH": ["L1       CSECT", "         END"], "SYSPRINT": ["1 a listing"]}}.get(
-                           name, {"SYSUT2": re.findall(r"^ROSETTA .*", step, re.MULTILINE)})
+            written = self.written.get(name, {"SYSUT2": re.findall(r"^ROSETTA .*", step, re.MULTILINE)})
             for dd, rest in dds:
                 lines = written.get(dd, [])[: 1 if name == stops_in else None]
                 if "DISP=(NEW," in rest:

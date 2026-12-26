@@ -13,7 +13,9 @@ from dataclasses import replace
 from typing import Protocol
 
 from rosetta.mcp.backend import SourceNotFound
+from rosetta.mcp.bridge import screen_zos_text
 from rosetta.zos_jobs.connection import End, JobConnection, SpoolJob
+from rosetta.zos_jobs.ipcs import DumpScan
 from rosetta.zos_jobs.joblog import CANCELLED, JobLog, read_log
 from rosetta.zos_jobs.messages import ListingScan, scan
 from rosetta.zos_jobs.reports import JobReport, Kind, Part, Reason, Refused, State
@@ -24,8 +26,8 @@ RESULT_MAX_BYTES = RESULT_MAX_MB * 1024 * 1024
 # One page is one answer in a chat, whose later questions carry it along.
 PART_LINES = 200
 # What each kind of job makes for its caller, the part that tells its outcome first; and the step of its template that does.
-MADE: dict[Kind, tuple[Part, ...]] = {"assemble": ("LIST", "MSGS"), "disassemble": ("DSM", "LIST")}
-STEP: dict[Kind, str] = {"assemble": "ASM", "disassemble": "DASM"}
+MADE: dict[Kind, tuple[Part, ...]] = {"assemble": ("LIST", "MSGS"), "disassemble": ("DSM", "LIST"), "dump": ("LIST", "MSGS")}
+STEP: dict[Kind, str] = {"assemble": "ASM", "disassemble": "DASM", "dump": "IPCS"}
 
 
 class PartGone(Refused):
@@ -80,7 +82,7 @@ class DataSetOutput:
 
 
 _FILES: dict[Part, tuple[str, ...]] = {
-    "LIST": ("SYSPRINT",), "MSGS": ("SYSTERM",), "DSM": ("SYSPUNCH",), "LOG": ("JESMSGLG", "JESYSMSG")}
+    "LIST": ("SYSPRINT", "IPCSPRNT"), "MSGS": ("SYSTERM", "SYSTSPRT"), "DSM": ("SYSPUNCH",), "LOG": ("JESMSGLG", "JESYSMSG")}
 
 
 class SpoolOutput:
@@ -142,8 +144,8 @@ def whole(read: Callable[[Callable[[str], bool]], End], on_line: Callable[[str],
         raise Refused(Reason.TOO_LONG if end is End.CUT else Reason.NOT_READ)
 
 
-def page(output: Output, part: Part, number: int) -> tuple[tuple[str, ...], bool]:
-    """One page, whole, and whether another follows."""
+def page(output: Output, part: Part, number: int, shown: Callable[[str], bool] = lambda line: True) -> tuple[tuple[str, ...], bool]:
+    """One page, whole, and whether another follows. Lines that are not `shown` count for no page."""
     first = (number - 1) * PART_LINES
     lines: list[str] = []
     at = 0
@@ -151,6 +153,8 @@ def page(output: Output, part: Part, number: int) -> tuple[tuple[str, ...], bool
 
     def on_line(line: str) -> bool:
         nonlocal at, more
+        if not shown(line):
+            return True
         at += 1
         if at <= first:
             return True
@@ -164,6 +168,42 @@ def page(output: Output, part: Part, number: int) -> tuple[tuple[str, ...], bool
     if end is not End.WHOLE and not more:
         raise Refused(Reason.TOO_LONG if end is End.CUT else Reason.NOT_READ)
     return tuple(lines), more
+
+
+_LEFT_OUT = "Lines that hold storage of the program are left out."  # proposed 2026-12-26
+
+
+def dump_page(output: Output, part: Part, number: int, job_id: str) -> tuple[tuple[str, ...], bool, None, tuple[str, ...]]:
+    """The same of a job that read a dump (ADR-0032): without the storage that nobody asked for, and without passwords."""
+    scan = DumpScan(job_id)
+    lines, more = page(output, part, number, scan.add) if part == "LIST" else page(output, part, number)
+    return _screened(lines, cut=more), more, None, (_LEFT_OUT,) if scan.left_out else ()
+
+
+def _screened(lines: Sequence[str], *, cut: bool = False) -> tuple[str, ...]:
+    return tuple(screen_zos_text("\n".join(lines), cut=cut).split("\n")) if lines else ()
+
+
+def _dump_outcome(output: Output, report: JobReport) -> JobReport:
+    assert report.job_id is not None
+    scan, first = DumpScan(report.job_id), _FirstPage()
+
+    def of_listing(line: str) -> None:
+        if scan.add(line):
+            first.add(line)
+
+    if "LIST" not in report.missing:
+        whole(lambda on_line: output.each("LIST", on_line), of_listing)
+    if "MSGS" not in report.missing:
+        whole(lambda on_line: output.each("MSGS", on_line), scan.message)
+    if "LIST" in report.missing:
+        return replace(report, reason=Reason.MISSING, text=_screened(scan.said))
+    dump = scan.dump()
+    if dump.nothing:
+        return replace(report, reason=Reason.NO_REPORT, dump=dump, text=_screened(scan.said))
+    if dump.section is None:
+        return replace(report, dump=dump, text=_screened(scan.lines()))
+    return replace(report, dump=dump, text=_screened(first.lines, cut=first.more), more=first.more)
 
 
 def outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
@@ -182,6 +222,8 @@ def _outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
         return _with_text(output, "LOG", report, Reason.CANCELLED)
     if log and log.jcl_error and not any(step.abend for step in log.steps):
         return _with_text(output, "LOG", report, Reason.JCL_ERROR)
+    if kind == "dump":
+        return _dump_outcome(output, report)
     if kind == "disassemble":
         if "DSM" in missing:
             return _with_text(output, "LIST", report, Reason.MISSING)

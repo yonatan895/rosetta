@@ -160,7 +160,7 @@ The packages below `src/rosetta/`. Each module begins with a sentence about its 
 | `mcp/` | z/OS bridge (FTP, z/OSMF, test stand-in) | [agent](agent.md#source-observations) |
 | `program_reader/` | a load module as text, in a process of its own of the bridge, off by default | [ADR-0030](adr/0030-program-reader.md) |
 | `gateways/` | Splunk and GitLab gateways | [team tools](team-tools.md) |
-| `zos_jobs/` | assemble and disassemble on a test system, off by default | [ADR-0027](adr/0027-jobs-on-a-test-system.md) |
+| `zos_jobs/` | assemble, disassemble and read dumps on a test system, off by default | [ADR-0027](adr/0027-jobs-on-a-test-system.md), [ADR-0032](adr/0032-dumps-read-by-ipcs.md) |
 | `coding_loop/` | a model writes a program and corrects it against agreed tests, in the jobs' connector, off by default | [ADR-0028](adr/0028-coding-loop.md) |
 | `goals/` | a model reaches a goal with reads, programs and agreed tests, in a pod of its own, off by default | [ADR-0029](adr/0029-goals.md) |
 | `eval/` | measurement | [eval](eval.md) |

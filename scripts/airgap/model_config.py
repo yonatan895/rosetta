@@ -805,7 +805,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         one = _zos_values(own_values)
         if one is None:
             return None
-        jobs = {**{key: value for key, value in entry["jobs"].items() if key not in ("enabled", "programs")},
+        jobs = {**{key: value for key, value in entry["jobs"].items() if key not in ("enabled", "programs", "dumps")},
+                **({"dumps": dumps} if (dumps := systems_file.dumps_of(entry)) else {}),
                 **_programs(values, systems_file.programs_of(entry), others, held)} if entry.get("jobs", {}).get("enabled") else None
         connectors.append({"id": entry["id"], "systems": entry["systems"],
                            "groups": own_values[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],

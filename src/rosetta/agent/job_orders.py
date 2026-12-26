@@ -21,7 +21,7 @@ from rosetta.agent.prompt_frames import neutralize_observation_lines
 from rosetta.ports import ChatMessage
 from rosetta.zos_names import AS, MVS_MEMBER, MVS_QUALIFIER, ZOS_SYSTEM, bare
 
-Action = Literal["assemble", "disassemble", "result", "part", "jobs", "delete"]
+Action = Literal["assemble", "disassemble", "dump", "result", "part", "jobs", "delete"]
 
 # Longer than an order with every macro library that a job may have.
 ORDER_CHARS: Final = 1000
@@ -39,6 +39,10 @@ _FORMS: Final[Mapping[Action, tuple[str, ...]]] = {
         rf"DISASSEMBLE (?:THE )?(?:LOAD )?(?:MODULE |MEMBER |PROGRAM )?(?P<module>{MVS_MEMBER}){_SECTION.format('section')} (?:OF|FROM|IN) "
         rf"(?:THE )?(?:LOAD )?(?:LIBRARY )?(?P<library>{_LIBRARY}){_SECTION.format('section_after')}{_ON}"),
         rf"DISASSEMBLE (?P<library>{_LIBRARY})\((?P<module>{MVS_MEMBER})\){_SECTION.format('section')}{_ON}"),
+    # Only for those who may have dumps read. The connector knows the sections.
+    "dump": ((
+        rf"(?:READ |LOOK AT |ANALY[SZ]E )?(?:THE )?DUMP (?P<dump>{_LIBRARY}){_ON}(?:,? SECTION (?P<report>[A-Z]{{1,12}})"
+        rf"(?: (?P<address>[0-9A-F_]{{1,17}}) ASID (?P<asid>[0-9A-F]{{1,4}})(?: LENGTH (?P<length>[1-9][0-9]{{0,2}}))?)?)?{_ON_AFTER}"),),
     "part": ((
         rf"(?P<part>LISTING|MESSAGES|SOURCE|LOG) (?:OF|FOR) (?:JOB )?(?:(?P<id>{ID})|{_THAT}){_ON}"
         rf"(?:,? PAGE (?P<page>[1-9][0-9]{{0,4}}))?{_ON_AFTER}"),),
@@ -53,6 +57,7 @@ _AFTER: Final = re.compile(r"(?:,? PLEASE)?[ .!?]*\Z")
 _NEARLY: Final = re.compile(  # also behind a greeting
     r"(?:(?:HI|HELLO|HEY|DEAR|GOOD (?:MORNING|AFTERNOON|EVENING)|THANKS|OK|NOW|שלום|היי)\b(?: (?!(?:I|WE)\b)\w+){0,2}[,.!:]? )?"
     rf"{_BEFORE.pattern}(?:RE-?)?(?:DIS)?ASSEMBLE\b")
+_NEARLY_DUMP: Final = re.compile(_NEARLY.pattern.replace(r"(?:RE-?)?(?:DIS)?ASSEMBLE\b", rf"(?:READ |LOOK AT |ANALY[SZ]E )(?:THE )?DUMP {_LIBRARY}"))
 # What stands before a fence on its line: blanks, and the marks of the list items that hold it.
 _ITEM: Final = re.compile(r" *(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})*")
 _RUN: Final = re.compile(r"`{3,}|~{3,}")
@@ -95,6 +100,17 @@ UNSURE_CODE: Final = (
 ANSWER, MESSAGE = "the last answer", "your message"
 # proposed 2026-12-26
 ACCOUNT: Final = "{system} is open to you with more than one z/OS account, so nothing was done. Write it again with one of: {systems}."
+# proposed 2026-12-26, with the two below
+NOT_A_DUMP_ORDER: Final = (
+    "This looks like an order to read a dump, but not all of it could be read, so nothing was sent. The message must be the order alone, for "
+    "example:\n\n"
+    "- read dump PAY.DUMP.D361 on {system}\n"
+    "- read dump PAY.DUMP.D361 on {system}, section trace\n"
+    "- read dump PAY.DUMP.D361 on {system}, section where 1B2042DC asid 0044\n"
+    "- read dump PAY.DUMP.D361 on {system}, section storage 1B2042DC asid 0044 length 64"
+)
+WHICH_DUMP: Final = "On which system? Nothing was sent. Write the order again and name one of: {systems}."
+NO_DUMPS: Final = "No dump is read for you on {system}. Nothing was sent. Dumps are read for you on: {systems}."
 
 
 @dataclass(frozen=True)
@@ -176,11 +192,13 @@ def _accounts(text: str, code: str, names: Sequence[str]) -> list[str]:
     return []
 
 
-def _read_line(line: str, systems: Collection[str]) -> tuple[Action, dict[str, str]] | None:
+def _read_line(line: str, systems: Collection[str], dumps: bool = False) -> tuple[Action, dict[str, str]] | None:
     if len(line) > ORDER_CHARS:
         return None
     text = plain(line)
     for action, form in _ORDERS:
+        if action == "dump" and not dumps:
+            continue
         if found := taking(form, systems).fullmatch(text):
             named = [(name.removesuffix("_after"), value) for name, value in found.groupdict().items() if value]
             # A system or a section that is named twice is not guessed.
@@ -232,16 +250,19 @@ def code_blocks(text: str) -> tuple[list[str], list[str]] | None:
     return None if opened else (blocks, outside)
 
 
-def read(message: str, systems: Collection[str]) -> Order | str | None:
-    """The order of the newest message; how to write one where it almost is one; None for every other message."""
+def read(message: str, systems: Collection[str], dumps: Collection[str] | None = None) -> Order | str | None:
+    """The order of the newest message; how to write one where it almost is one; None for every other message. `dumps` are those of
+    `systems` on which dumps are read, and None where the site has none read: then a message about one is a question like any other."""
     found = code_blocks(message)
     blocks, outside = found or ([], message.split("\n"))
     lines = said(outside)
     if not lines:
         return None
-    first, last = _read_line(lines[0], systems), _read_line(lines[-1], systems)
+    first, last = (_read_line(line, systems, dumps is not None) for line in (lines[0], lines[-1]))
     if found and len(lines) == 1 and first:
         return Order(*first, tuple(blocks))
+    if dumps and (any(one and one[0] == "dump" for one in (first, last)) or _NEARLY_DUMP.match(plain(lines[0]))):
+        return NOT_A_DUMP_ORDER.format(system=bare(next(iter(dumps))))
     named_here = [name for name in systems
                   if any(re.search(rf"\bON (?:THE )?(?:SYSTEM )?{re.escape(bare(name))}(?![\w#$@])", line.upper()) for line in lines)]
     orders = any(one and (one[0] in ("assemble", "disassemble") or (systems and "id" in one[1])) for one in (first, last))
@@ -281,7 +302,7 @@ def _source(order: Order, answers: Sequence[str], on: str) -> tuple[str, str] | 
     return blocks[block - 1 if block else 0], where
 
 
-def prepare(order: Order, before: Sequence[ChatMessage], systems: Sequence[str]) -> Call | str | None:
+def prepare(order: Order, before: Sequence[ChatMessage], systems: Sequence[str], dumps: Collection[str] = ()) -> Call | str | None:
     """The call that an order means for a user who may run jobs on `systems`, or what to answer in its place. None when it is no
     order in this chat or for this user, and the message is a question like any other."""
     answers = [one.content for one in before if one.role == "assistant"]
@@ -296,7 +317,9 @@ def prepare(order: Order, before: Sequence[ChatMessage], systems: Sequence[str])
             return None
         job = known[1]
     if not systems:
-        return NOT_OPEN if order.action in ("assemble", "disassemble") else None
+        return NOT_OPEN if order.action in ("assemble", "disassemble", "dump") else None
+    if order.action == "dump":
+        return _dump(named, on, before, systems, dumps)
     if job and not on:
         on = next((system for system, one in [known] if one == job), "") if known else ""
         on = on or (systems[0] if len(systems) == 1 else "")
@@ -329,6 +352,21 @@ def prepare(order: Order, before: Sequence[ChatMessage], systems: Sequence[str])
             return Call(on, {"action": "part", "id": job, "part": named["part"].lower(), "page": int(named.get("page", 1))})
         case _:
             return Call(on, {"action": order.action, "id": job})
+
+
+def _dump(named: Mapping[str, str], on: str, before: Sequence[ChatMessage], systems: Sequence[str], dumps: Collection[str]) -> Call | str:
+    if not on:
+        return WHICH_DUMP.format(systems=", ".join(dumps)) if dumps else NOT_OPEN
+    on, which = place(on, systems, named["dump"], before)
+    if which:
+        return which
+    if on not in dumps:
+        return NO_DUMPS.format(system=on, systems=", ".join(dumps)) if dumps else NOT_OPEN
+    request: dict[str, Any] = {"action": "dump", "dump": named["dump"]}
+    if section := named.get("report", "").lower():
+        request |= {"section": section, **{key: named[key] for key in ("address", "asid") if key in named}}
+        request |= {"length": int(named["length"])} if "length" in named else {}
+    return Call(on, request, f"a look at the dump {named['dump']}" + (f", section {section}" if section else ""))
 
 
 # --- The answer ------------------------------------------------------------------------------------
