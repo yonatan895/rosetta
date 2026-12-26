@@ -239,6 +239,10 @@ class JobSession:
         """Not known: over FTP a job is asked for by its number only."""
         return None
 
+    @property
+    def jobs_refused(self) -> bool:
+        return any(verb != "SITE" and mode == "FILETYPE=JES" for verb, mode in self._ftp.refused)
+
     def back_to_data_sets(self) -> None:
         """After a submit. Not confirmed, the session reads nothing more, and `usable` says so."""
         with contextlib.suppress(ZosBackendError):

@@ -1662,6 +1662,7 @@ A refusal fails the ingest Job with one last log line; search keeps the index it
 | `has no approved history` | The id is wrong or already retired, or the key was left in. Look with Check S and remove the key |
 | `still present in the walked corpus` | The file is still in the folder, perhaps under another name. Move it out |
 | `exists from an unrecorded unfinished build` | [Remove the build](#remove-an-unpublished-build) and run again |
+| `stored build content does not match its seal` | Something changed in the stored index after it was finished. A build that is not published yet: [remove it](#remove-an-unpublished-build) and ingest again. The serving index: search goes on, and the next ingest with a changed document repairs it |
 
 After a run that was killed, run the same ingest again: it goes on where it stopped.
 

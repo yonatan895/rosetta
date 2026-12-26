@@ -30,6 +30,7 @@ from rosetta.mcp.ftp_backend import FTPSession, connect_backend
 from rosetta.mcp.server import create_app
 from rosetta.zos_jobs import operate, results
 from rosetta.zos_jobs import service as jobs
+from rosetta.zos_jobs.endpoint import _clean_by_age
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.messages import scan
 from rosetta.zos_jobs.reports import Reason, Stage, State
@@ -469,6 +470,16 @@ def test_a_job_that_never_ends_is_late_then_lost_also_after_a_restart(zos, user)
     assert restarted.result(report.job_id.lower(), within_s=5).return_code == 8
     assert restarted.result("J7KZZZZZ", within_s=5).reason is Reason.UNKNOWN_ID
     assert len(zos.jobs) == 1
+
+
+@pytest.mark.parametrize("reply, once", [("550 {} User not authorized.", True), ("+550 {} User not authorized.", True), ("550 {} not found", False)],
+                         ids=["refused", "refused after the list began", "missing"])
+def test_an_order_that_waits_asks_once_for_a_job_that_z_os_refuses(zos, user, reply, once):
+    zos.run = spooled((), status="ACTIVE", done=False)
+    zos.replies = {f"LIST {JOB}": reply.format(f"RETR fails: NODE1.DEMOJOB.DEMOJOBA.{JOB}.")}
+    report = service(zos, user, results="spool").assemble(SOURCE, within_s=5)
+    looks = sum(line.startswith("RETR") and "DONE" in line for line in zos.commands)  # that record is only missing
+    assert (report.state, looks > 2, zos.commands.count(f"LIST {JOB}")) == (State.LATE, True, 1 if once else looks)
 
 
 @pytest.mark.parametrize("replies, state, reason", [
@@ -1359,14 +1370,73 @@ def test_old_output_is_deleted_only_when_it_is_this_services(zos, user, shown, d
     clock = Clock()
     zos.run = spooled(LISTED, **shown)
     system = service(zos, user, clock, results="spool")
-    system.assemble(SOURCE, within_s=5)
+    job_id = system.assemble(SOURCE, within_s=5).job_id
     clock.at += timedelta(days=1, minutes=5)
+    with system._alone(job_id):
+        assert system.clean(within_s=5) == 0
     assert system.clean(within_s=5) == 3  # the source, the number and the finished record
     assert (zos.data, JOB in zos.spool) == ({}, not deleted)
     session = JobSession.open(system._system)
     assert not session.delete_output(SpoolJob(JOB, "INPUT", None, {}))  # there the command would cancel the job
     session.close()
     assert zos.commands[-1] == "QUIT" and f"DELE {JOB}" not in zos.commands[-4:]
+
+
+def test_one_old_job_that_may_not_be_deleted_does_not_keep_the_others(zos, user):
+    """A session sends no deletion after a refused one."""
+    zos.data = {f"{PREFIX}.D26356.J2AA000{n}.SRC": ("WORK01", ["x"]) for n in range(3)}
+    first, refused, system = next(iter(zos.data)), "550 DELE fails: User not authorized.", service(zos, user)
+    zos.replies = {"DELE": refused}
+    assert system.clean(within_s=5) == 0 and sum(line.startswith("DELE") for line in zos.commands) == 1
+    zos.replies = {f"DELE '{first}'": refused}
+    for _ in range(60):  # one cleaning reaches each of the others at an even chance
+        if len(zos.data) > 1:
+            system.clean(within_s=5)
+    assert list(zos.data) == [first]
+
+
+@pytest.mark.parametrize("command, always, gone, left", [
+    ("LIST {}", False, [9, 3], 1), ("RETR {}.2", False, [9, 3], 1), ("DELE {}", False, [9, 3], 1), ("DELE {}", True, [9, 3], 4),
+    ("SITE JESJOBNAME=DEMO*", True, [12, 0], 4)], ids=["list", "read", "deletion", "every deletion for good", "the filter for good"])
+def test_a_job_that_z_os_refuses_does_not_cost_the_output_of_the_others(zos, user, command, always, gone, left):
+    """The cleaning's session asks for no job after it, so the numbers of the others wait for a later one, but two days at most."""
+    clock = Clock()
+    zos.run, system = spooled(LISTED), service(zos, user, clock, results="spool")
+    for _ in range(4):
+        system.assemble(SOURCE, within_s=5)
+    clock.at += timedelta(days=1, minutes=5)
+    zos.replies = {command.format(number): "550 fails: User not authorized." for number in zos.spool}
+    deleted = [system.clean(within_s=5)]  # of each job its source, its finished record and its number
+    if always:
+        clock.at += timedelta(days=2)
+    else:
+        zos.replies = {}
+    deleted.append(system.clean(within_s=5))
+    assert (deleted, zos.data, len(zos.spool)) == (gone, {}, left)
+
+
+def test_the_first_cleaning_comes_soon_after_the_start_of_the_connector(zos, user):
+    zos.data, seen = {f"{PREFIX}.D26356.J2AA0000.SRC": ("WORK01", ["x"])}, []
+
+    def wait(seconds):
+        seen.append((seconds < 1000, len(zos.data)))
+        if len(seen) == 3:
+            raise TimeoutError
+    with pytest.raises(TimeoutError):
+        _clean_by_age(service(zos, user), wait)
+    assert seen == [(True, 1), (False, 0), (False, 0)]
+
+
+def test_an_order_does_not_ask_for_an_old_number_before_its_own_job(zos, user):
+    """The number can be another user's job by now. After that refusal the session would not ask for its own."""
+    old = f"{PREFIX}.D26356.J2AA0000"
+    zos.data = {f"{old}.SRC": ("WORK01", ["x"]), f"{old}.JOB00007": ("WORK01", ["x"])}
+    zos.replies = {"LIST JOB00007": "550 RETR fails: NODE1.OTHER.PAY.JOB00007. User not authorized."}
+    zos.run = spooled(LISTED)
+    system = service(zos, user, results="spool")
+    assert system.assemble(SOURCE, within_s=5).return_code == 8
+    assert (f"{old}.SRC" in zos.data, f"{old}.JOB00007" in zos.data) == (False, True)
+    assert system.clean(within_s=5) == 1 and f"{old}.JOB00007" not in zos.data
 
 
 def test_the_jcl_can_be_seen_without_sending_anything(zos, user):

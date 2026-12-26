@@ -754,6 +754,8 @@ def _hazard(store, tmp_path, name):
     record = tombstone(store)
     if name == "live":
         store.aliases[ALIAS] = P1
+    elif name == "live-unknown":
+        del store.aliases[ALIAS]
     elif name == "foreign-alias":
         store.aliases["someone-else"] = P1
     elif name == "control-alias-repointed":
@@ -770,7 +772,7 @@ def _hazard(store, tmp_path, name):
         store.collections[C1][tombstone_point_id(C1)] = {**record, "build_id": G2}
 
 
-HAZARDS = {"live": "E_LIVE", "foreign-alias": "E_CHANGED", "control-alias-repointed": "E_CHANGED",
+HAZARDS = {"live": "E_LIVE", "live-unknown": "E_LIVE", "foreign-alias": "E_CHANGED", "control-alias-repointed": "E_CHANGED",
            "sidecar": "E_SIDECAR", "tombstone-already-retired": "E_TOMBSTONE",
            "tombstone-of-another-build": "E_TOMBSTONE"}
 
@@ -1053,10 +1055,13 @@ def test_a_tombstone_of_another_build_or_a_damaged_one_is_never_resume_evidence(
     digest = _stopped_after(monkeypatch, store, tmp_path, "step_tombstone")
     record = tombstone(store)
     assert decode_tombstone(record, C1) == record
-    for change in ({"build_id": G2}, {"state": "gone"}, {"extra": 1}):
+    other_build = {"build_id": G2}, {"gen_fp": "x"}, {"corpus_fp": "x"}
+    ended = {"readers_stopped_at": STOPPED, "operator": "x", "recovery_ref": None, "resumed": False, "kept_unverified": []}
+    for change in (*other_build, {"state": "gone"}, {"extra": 1}, {"data_collection": P2},
+                   {"state": "retired", "completion": ended}):  # when it ended is missing
         damaged = world()
         damaged.collections[C1][tombstone_point_id(C1)] = {**record, **change}
-        if "build_id" not in change:
+        if change not in other_build:
             with pytest.raises(InvalidTombstone):
                 decode_tombstone({**record, **change}, C1)
         assert listing(damaged, tmp_path)[G1]["phase"] == "tombstone-invalid"
@@ -1164,13 +1169,15 @@ def test_a_build_that_may_be_published_or_was_not_shown_is_never_removed(tmp_pat
     assert sorted(p.name for p in tmp_path.iterdir()) == files
 
 
-def test_a_build_an_alias_names_after_the_plan_keeps_its_collections(tmp_path, capsys):
+@pytest.mark.parametrize("deletes", [1, 3], ids=["with copies left", "after the last copy"])
+def test_a_build_an_alias_names_after_the_plan_keeps_its_collections(tmp_path, capsys, deletes):
     store = left_over(3)
     digest = digest_of(give_up(store, tmp_path)[1])
-    store.on_delete = lambda *_: store.aliases.update({ALIAS: NEVER})  # by hand, while the command runs
+    # By hand, while the command runs.
+    store.on_delete = lambda *_: len(store.calls) == deletes and store.aliases.update({ALIAS: NEVER})
     rc, _ = give_up(store, tmp_path, "--execute", "--plan-digest", digest)
     assert rc == gen.EXIT_REFUSED and "E_PUBLISHED" in capsys.readouterr().err
-    assert set(PAIR) <= set(store.collections) and len(store.calls) == 1
+    assert set(PAIR) <= set(store.collections) and len(store.calls) == deletes
 
 
 # --- the real entry point ---------------------------------------------------------

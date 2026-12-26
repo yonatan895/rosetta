@@ -40,6 +40,7 @@ def test_no_correct_script_of_the_collection_has_a_finding(language, count):
 JOB = "//J JOB (A),'N',CLASS=A\n"
 STEP = JOB + "//S EXEC PGM=P\n"
 MODULE = "M        CSECT\n         USING M,15\n"
+LONG = f"T        DC    C'{'A' * 58}'"
 
 
 @pytest.mark.parametrize("tag,code,found", [
@@ -82,6 +83,9 @@ MODULE = "M        CSECT\n         USING M,15\n"
     # HLASM
     ("hlasm", "         GET   IN,".ljust(71) + "X\n             REC", [(1, "column 16")]),
     ("hlasm", "         MVC   A,B " + "R" * 60 + "\n         BR    14", [(1, "column 72")]),
+    # Behind it an empty line, or nothing. Of a string an empty line can be a part, and of a remark nothing is lost.
+    ("hlasm", f"{LONG}\n\n{LONG}", [(1, "column 72"), (3, "column 72")]),
+    ("hlasm", "T        DC    C'".ljust(71, "A") + "X\n" + "X".rjust(72) + "\n               B'\n         BR    14 " + "R" * 60, []),
     ("asm", "*" * 72 + "\n         BR    14", [(1, "comment")]),
     ("hlasm", "D        DCB   DDNAME=A,\n               DSORG=PS", [(2, "no mark in column 72")]),
     ("hlasm", "D        DCB   DDNAME=A,".ljust(71) + "X\n                 DSORG=PS", [(2, "column 16")]),
@@ -192,6 +196,7 @@ STATEMENTS = ["M        CSECT", "M        AMODE 31", "         USING M,15", "   
     ("hlasm", f"T        DC    C'{'A' * 54}'\n         BR    14", f"T        DC    C'{'A' * 54}X\n               '\n         BR    14"),
     ("hlasm", "D        DCB   DDNAME=INPUT,DSORG=PS,MACRF=(GM,PM),EODAD=ENDOFIN,RECFM=FB,LRECL=80",
      at(72, ("D        DCB   DDNAME=INPUT,DSORG=PS,MACRF=(GM,PM),EODAD=ENDOFIN,", "X"), "               RECFM=FB,LRECL=80")),
+    ("hlasm", f"{LONG}\n\n         BR    14", f"T        DC    C'{'A' * 54}X\n               AAAA'\n\n         BR    14"),
     ("hlasm", "T        DC    C'" + "A" * 60 + "',C'B'", "T        DC    C'" + "A" * 54 + "X\n               " + "A" * 6 + "',C'B'"),
     ("hlasm", "T        DC    A(X),\n               A(Y)", "T        DC    A(X),A(Y)"),
     ("hlasm", "T        DC    " + ",".join(["A(THELABEL)"] * 6), "T        DC    " + ",".join(["A(THELABEL)"] * 4) + ",A(THELABX\n               EL),A(THELABEL)"),
@@ -293,9 +298,8 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
     ("rexx", f"\ndo 3 /* ... {LINE} */\nsay 1"),
     # What stands where the next operand belongs is none, or can be a statement.
     *[("hlasm", at(72, ("         WTO   'A',", "X"), f"                 {more}")) for more in ("BR    14", "RETURN")],
-    ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "              /* THE INPUT */")),
-    ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "              1. OPEN IT")),
-    ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "              NOTE: IT IS THE INPUT")),
+    *[("hlasm", at(72, ("T        DC    A(X),", "X"), " " * blanks + more)) for blanks in (14, 17)
+      for more in ("/* THE INPUT */", "1. OPEN IT", "NOTE: IT IS THE INPUT", "* THE INPUT", "*------ THE INPUT")],
     # The operand is whole, or the comma is one too many.
     ("hlasm", "D        DCB   DDNAME=A\n               DSORG=PS," + WORDS),
     ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "         BR    14")),

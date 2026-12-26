@@ -25,7 +25,7 @@ from rosetta.zos_jobs.reports import Reason, State
 from rosetta.zos_jobs.service import JobService
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.texts import told, told_delete, told_jobs
-from rosetta.zos_jobs.zosmf_session import ZosmfJobSession
+from rosetta.zos_jobs.zosmf_session import ZosmfJobSession, _ListedJob
 from tests.fake_zosmf import (
     LOGON,
     NEVER,
@@ -336,6 +336,7 @@ def test_a_status_that_z_osmf_cannot_tell_is_no_job_that_still_runs(start):
     assert told(report) == f"The job was sent to SYSA, job JOB04711. This request could not see whether it ended. Ask: result of {report.job_id}."
     assert told_delete(system.delete(report.job_id, within_s=5)) == "SYSA did not do a step that is needed. This request sent no job."
     assert asked(z, "DELETE", "restjobs") == asked(z, "DELETE", "restfiles") == 0
+    assert not ZosmfJobSession.delete_output(None, _ListedJob("JOB04711", "ACTIVE", None, {}))  # the request would cancel it
 
 
 def test_a_job_that_is_waited_for_leaves_the_places_to_others(start):

@@ -401,6 +401,8 @@ def test_the_parts_a_service_states_are_recorded_only_as_known_numbers(meta: obj
     with turn_record.bound("r", 0.0), turn_record.tool_call("dataset_read") as call:
         turn_record.note_parts({"content": [], **({} if meta is None else {"_meta": meta})})
         assert call.fields == fields
+        call.set(outcome=MARK, legs={f"{MARK} x": 1})
+        assert (call.fields["outcome"], call.fields["legs"]) == ("error", {})
 
 
 def test_the_summary_names_the_largest_part_of_each_source(monkeypatch, capsys):

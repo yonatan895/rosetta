@@ -222,14 +222,15 @@ def _env(workload: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
-    found = _objects(_values(tmp_path))
+    found = _objects(_values(tmp_path, EXAMPLE.replace("host_ip: 192.0.2.35\n", "host_ip: 192.0.2.35\n      port: 2121\n")))
     bridges = {name: one for (kind, name), one in found.items() if kind == "Deployment" and name.startswith("rag-mcp-ftp")}
     assert set(bridges) == {"rag-mcp-ftp-prod", "rag-mcp-ftp-test"}
-    for name, systems, host in (("prod", "SYSA,SYSB", "192.0.2.34/32"), ("test", "SYST", "192.0.2.35/32")):
+    for name, systems, host, port in (("prod", "SYSA,SYSB", "192.0.2.34/32", "21"), ("test", "SYST", "192.0.2.35/32", "2121")):
         bridge = bridges[f"rag-mcp-ftp-{name}"]
         assert bridge["spec"]["replicas"] == 1 and bridge["spec"]["strategy"] == {"type": "Recreate"}
         env = _env(bridge)
         assert env["MCP_SYSTEMS"] == systems and env["MCP_SECURITY_PRODUCT_DECIDES"] == "datasets,jobs"
+        assert env["MCP_FTP_PORT"] == port, "what an entry says goes before the default"
         assert not env.get("MCP_DATASET_ALLOWLIST") and not env.get("MCP_JES_JOBNAME_PREFIXES")
         # Every Secret the pod names is its own.
         named = {one["secretKeyRef"]["name"] for one in env.values() if isinstance(one, dict) and "secretKeyRef" in one}
@@ -387,13 +388,15 @@ def test_an_operator_whose_programs_could_come_to_any_system_is_told(tmp_path):
 
 
 @pytest.mark.parametrize(("text", "over", "says"), [
-    (PROGRAMS.replace("        gateway_ip: ", "        # "), {}, "jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL"),
-    (PROGRAMS, {"LLM_BASE_URL": "http://192.0.2.41:4000/v1"}, "jobs.programs.gateway_ip lacks the address in LLM_BASE_URL"),
-    (PROGRAMS, {"GATEWAY_API_KEY_SECRET": "zos-programs-key"}, "jobs.programs.key_secret is the Secret of GATEWAY_API_KEY_SECRET: it must have its own"),
-    (PROGRAMS, {"LLM_BASE_URL": "", "LLM_MODEL_REASONING": ""}, "jobs.programs needs LLM_BASE_URL"),
-], ids=["no-address", "another-address", "the-agents-key", "no-model"])
-def test_programs_that_would_not_reach_their_model_with_their_own_key_are_refused(tmp_path, text, over, says):
-    with pytest.raises(AssertionError, match=re.escape(f"systems.yaml: connectors.test: {says}")):
+    (PROGRAMS.replace("        gateway_ip: ", "        # "), {}, "test: jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL"),
+    (PROGRAMS, {"LLM_BASE_URL": "http://192.0.2.41:4000/v1"}, "test: jobs.programs.gateway_ip lacks the address in LLM_BASE_URL"),
+    (PROGRAMS, {"GATEWAY_API_KEY_SECRET": "zos-programs-key"}, "test: jobs.programs.key_secret is the Secret of GATEWAY_API_KEY_SECRET: it must have its own"),
+    (PROGRAMS, {"LLM_BASE_URL": "", "LLM_MODEL_REASONING": ""}, "test: jobs.programs needs LLM_BASE_URL"),
+    (EXAMPLE, {"GATEWAY_API_KEY_SECRET": "zos-user-prod"}, "prod: user_secret is the Secret of GATEWAY_API_KEY_SECRET: it must have its own"),
+    (EXAMPLE, {"GATEWAY_API_KEY_SECRET": "zos-token-test"}, "test: token_secret is the Secret of GATEWAY_API_KEY_SECRET: it must have its own"),
+], ids=["no-address", "another-address", "the-agents-key", "no-model", "a-users-secret", "a-tokens-secret"])
+def test_an_entry_that_would_not_reach_its_model_or_shares_a_secret_with_another_service_is_refused(tmp_path, text, over, says):
+    with pytest.raises(AssertionError, match=re.escape(f"systems.yaml: connectors.{says}")):
         _values(tmp_path, text, **_GATEWAY | over)
 
 

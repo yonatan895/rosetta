@@ -77,11 +77,36 @@ rule](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted
 |---|---|
 | A model, or a text in a manual, proposes a name | It must stand in the question or in a text read in this turn. For a data set the list of earlier reads that the planner was shown counts too, but only on the system that the earlier read names |
 | Repeated refusals suspend the shared user | A refused name is not sent again for 10 minutes. After 4 refused names of one person, or 12 of all, in 15 minutes no new name is sent. Names read lately keep working |
-| The reply tells whether a data set exists | "Absent" and "not permitted" are one answer, `not_readable` |
+| The reply tells whether a data set exists | "Absent" and "not permitted" are one answer, `not_readable`. Where `dataset_list` may be used, `not_cataloged` says that the catalog shows the user no such data set; a hidden name gets it too (proposed 2026-12-26) |
 | A load library or an archived data set is read | The bridge always looks at the data set's entry first, whatever `ZOS_READ_DATASET_ATTRIBUTES` says |
 
 A restart clears the counts, and the numbers were chosen without knowing a site's own limit. Where that is lower, the
 site lowers them in the [limits file](../deploy.md#limits-file) or keeps the lists.
+
+Both may be 0, which is no limit (proposed 2026-12-26). Top Secret and ACF2 count refused accesses for each session or
+job. Where each FTP logon is such a session, a count over many reads protects from nothing that they do; the vendor does
+not say that it is, so the site's security team confirms it first. z/OSMF can serve many reads in one session, so there
+the limits are kept. A refused name is not sent again for 10 minutes in any case.
+
+An FTP session sends no other command of a kind that z/OS has refused in it (proposed 2026-12-26). z/OS says "not
+authorized" when it refuses an access, in its first reply or its last, and has other words for a name that is not there.
+The next command of that kind gets the same reply from the bridge. The job filters are one kind; `RETR`, `LIST`, `STOR`
+and `DELE` are one each for data sets and for jobs.
+
+*That reply says nothing of the next name.* So the coding loop cleans each run in a session of its own
+([ADR-0028](0028-coding-loop.md)), and the cleaning of jobs keeps the numbers of those that it did not ask for
+([ADR-0027](0027-jobs-on-a-test-system.md)).
+
+*Known and left,* where z/OS refuses only one: after one refused file of a job its other files read as missing; after one refused job filter a job that is asked for by its number can read as "not known"; where only the first
+look at an own job is refused, an order ends without its result, which the next question gets, and a run of the coding
+loop on the spool is "not known" when its time is over. The self-test of the jobs fails there too.
+
+*Not bounded by that:* a `dataset_list` (one command, many catalogs), a catalog that may not be searched ("no data sets
+found"), an open that fails after the check of the FTP server (abend 913, other words), the program that a job runs, and
+z/OSMF, where one logon serves all calls.
+
+*Refused for it:* a new logon after each refusal, which sends the password again; to leave out `SITE JESSTATUS=ALL`, one
+command for three permissions: where z/OS then says only "not found", a job that waits would be called absent.
 
 *Refused:* an empty list that means "no list" (a lost line would widen); one limit for the whole bridge (one person's
 typing errors would stop everybody); a separate switch (one more key that can contradict the list).
@@ -362,6 +387,8 @@ What a site does before anybody reads (last changed 2026-12-25). The steps are i
   counts towards a suspension of the user. Run it again only after the cause is fixed. It writes nothing on z/OS, and
   its receipt holds no text, name or address. Exit code 0: no check failed; 1: one failed; 2: refused to start; 3:
   stopped by an unexpected error, with the finished checks kept.
+  With a data set, a library and a job in one run z/OS can refuse four commands in the one session, so the steps ask for
+  the job in a run of its own (proposed 2026-12-26).
 
 | Check | What it shows |
 |---|---|

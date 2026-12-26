@@ -962,6 +962,8 @@ def test_safe_attachment_preserves_parent_and_lifetime(enabled, end_on_exit, awa
         if not end_on_exit:
             app_mod._span_error(root, RuntimeError(CANARY_EXC))
             root.end()
+        with pytest.raises(RuntimeError), tracing_mod.start_span(span_tracer, "child"):  # Never attached.
+            raise RuntimeError(CANARY_EXC)
         spans = exporter.get_finished_spans()
         assert CANARY_EXC not in _span_text(spans)
         if enabled:

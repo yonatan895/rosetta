@@ -13,7 +13,7 @@ _FOUND = (
     "workload inventory is invalid", "rendered Qdrant release refused: ", "the existing Qdrant StatefulSet has different volume sizes",
     "Route exposure preflight refused: ", "application ownership preflight refused ", "(docs Pipe|shared prompt) provisioning refused: ",
     "served code differs from the signed commit ", "/app cannot be listed ", "the agent rollout is not complete ", r"\d+ (of \d+ )?agent pod\(s\) ",
-    "E_(RULES_CHANGED: the live|REPOINT_NOT_PUBLISHED|UNKNOWN_KEY|UNATTENDED_QDRANT)[: ]", r"\S+ must be (true/false$|http\(s\) )")
+    "E_(RULES_CHANGED: the live|REPOINT_NOT_PUBLISHED|UNKNOWN_KEY|UNATTENDED_QDRANT)[: ]", "Qdrant (GET|POST) /", r"\S+ must be (true/false$|http\(s\) )")
 FOUND = re.compile(f"FAIL: ({'|'.join(_FOUND)})")
 
 

@@ -1,7 +1,7 @@
 # Code-row packing diagnostic on a current-rules corpus (record)
 
 Status: dated record for issue #826, run 2026-10-19 and recorded 2026-10-22. Tool:
-[`scripts/packing_diagnostic.py`](../../scripts/packing_diagnostic.py), unchanged and read-only, default classes (CMP, TBL, SYS). It
+`scripts/packing_diagnostic.py` (in the history only), unchanged and read-only, default classes (CMP, TBL, SYS). It
 follows up the [2026-10-17 packing diagnostic](2026-10-17-packing-diagnostic.md), which could not attribute the code rows because
 its corpus had no code-entry chunks. It holds counts, ranks and identifiers only, with no manual or chunk text.
 

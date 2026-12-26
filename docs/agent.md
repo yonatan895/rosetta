@@ -43,10 +43,6 @@ inside the cluster ([NetworkPolicy](deploy.md#agent-networkpolicy)), and no Rout
 
 `page_start` and `page_end` count the pages of the PDF from 0, `physical_page_…` and `physical_pages` from 1.
 
-`python -m rosetta.mcp.knowledge` offers search, evidence and sources as [MCP tools](evidence-contract.md) (`knowledge_search`,
-`evidence_read`, `sources_list`) over these routes. It holds at most `KNOWLEDGE_MCP_MAX_SESSIONS` (128) sessions and ends an idle one after
-`KNOWLEDGE_MCP_SESSION_TTL_S` (1800). It passes on `traceparent` and `tracestate`, never a caller's credentials.
-
 **The index check.** Before any embedding or model call, every route that searches checks that the served index was built for the agent's
 settings. The turn then stays with that index. A check is reused for 5 seconds, so a switch of the index shows after that. An index
 that does not fit, or an empty one, gives `representation_unavailable` ([serving contract](#serving-contract)).
@@ -875,9 +871,8 @@ This section says what the logs may hold and which lines other programs read. Sp
 [metric contract](metric-contract.md).
 
 A log line is one JSON object (`logs.py`), and one about a request has `request_id` and `action`; the warning of an optional stage that
-failed has only a `message`. The first lines of a start are plain text. The feedback service logs the same way. The MCP servers over
-HTTP (`python -m rosetta.mcp`, `python -m rosetta.mcp.knowledge`) do so for warnings and errors; their own lines, such as
-`mcp tools/call name=…`, are plain text.
+failed has only a `message`. The first lines of a start are plain text. The feedback service logs the same way. The z/OS bridge over
+HTTP (`python -m rosetta.mcp`) does so for warnings and errors; its own lines, such as `mcp tools/call name=…`, are plain text.
 
 **Never in a log or a span:** the text of a question, prompt, excerpt or answer, headers, secrets, messages of exceptions, and on spans
 names of documents. An error is logged by its class name, an unhandled one also with file, function and line of each frame, because the
@@ -2165,8 +2160,8 @@ one. A saved chat keeps them with the answer.
 <a id="my-tasks"></a>
 **`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
 programs of each system, each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
-day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named, and so is
-one of which nothing is in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
+day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer in 20 seconds
+is named, and so is one of which nothing is in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
 
 **Another kind of task** names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits.
 
@@ -2237,7 +2232,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 
 | Tool | On z/OS |
 |---|---|
-| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works |
+| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works or z/OS answers "not authorized" |
 | `member_list` (proposed) | one `LIST` of the library's entry and, when it is on disk, one of its members |
 | `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
 | `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |
@@ -2294,7 +2289,7 @@ The response has one entry for each call, in `observations` (only on a turn of t
 |---|---|---|
 | `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
 | `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`; null when only the share of the prompt cut it | a part; there may be more |
-| `not_found` | `not_found`, `not_readable`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
+| `not_found` | `not_found`, `not_readable`, `not_cataloged`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
 | `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes |
 | `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
 | `no_target` | `is_library` | a library was named without a member |

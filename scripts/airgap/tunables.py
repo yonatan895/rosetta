@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Site tunables: where a Setting an operator may set is declared.
 
-scripts/airgap/operator_keys.py stays the one registry of operator keys; this module is
+scripts/airgap/key_table.py stays the one registry of operator keys; this module is
 where a new tunable is declared, and each declaration becomes an entry of that one registry.
 
 Strictly stdlib-only (`python3 -I`-safe on the bastion). One entry in TUNABLES is the whole
@@ -49,7 +49,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Union
@@ -65,6 +65,23 @@ sys.path.remove(str(_NAMES.parent))
 # Evaluated at import, where the operator host's python3 may be 3.9: no `int | float` here
 # (annotations are never evaluated in this module, so they keep the short form).
 Value = Union[int, float, bool, str]  # noqa: UP007
+
+
+class Refusals(ValueError):
+    """Every refusal of a check at once, none twice: `texts`, each a fixed message. The first is the error's own message."""
+
+    def __init__(self, texts: Iterable[str]) -> None:
+        self.texts = tuple(dict.fromkeys(texts))
+        super().__init__(self.texts[0])
+
+
+def texts_of(exc: ValueError) -> tuple[str, ...]:
+    return getattr(exc, "texts", None) or (str(exc),)
+
+
+def print_refusals(exc: ValueError) -> None:
+    for text in texts_of(exc):
+        print(f"FAIL: {text}", file=sys.stderr)
 
 
 def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
@@ -996,8 +1013,8 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="switch"),
     # Worker processes of the full passes of publication (docs/ingest.md#page-workers).
     Tunable("INGEST_SEAL_READERS", "int", 1, ("ingest",), "operational",
-            "Processes that read the pages of each content seal pass of a publish run (the carry "
-            "guard, the publication seal and its checks); 1 reads them in the ingest process. "
+            "Processes that read the pages of each content seal pass of a publish run (the "
+            "publication seal and its checks); 1 reads them in the ingest process. "
             "The seal, its checks and every receipt are unchanged; the Qdrant server sees up to "
             "this many reads at once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16,
@@ -1007,7 +1024,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "The schema a publish run writes a NEW content seal in: 1 hashes each stored vector "
             "as JSON text, as before; 2 hashes the same content with each vector as its 32-bit "
             "values, which costs the ingest process less. Every check of a stored seal (the "
-            "carry guard, a rerun, disposal) computes in that seal's own schema, so generations "
+            "proof of what was carried, a rerun, disposal) computes in that seal's own schema, so generations "
             "sealed under either value keep working at either value, and the first publish "
             "after a change still reads the serving generation in its own schema. A release "
             "from before this key refuses a generation sealed with 2: publish once with 1 "
@@ -1040,7 +1057,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "points as the bytes the Qdrant server sent, through the same client, without "
             "building a client object per point; a page or response it was not proven on is "
             "copied the decoded way, with one log line naming the reason. The copy, its id-set "
-            "check and the carry seal are unchanged; false copies through the client's point "
+            "check and the publication seal are unchanged; false copies through the client's point "
             "objects, as before (docs/ingest.md#copy-passthrough).",
             lifecycle="rollout",
             exit_evidence="one site publish with it on and the maintainer's default approval",
@@ -1072,12 +1089,14 @@ TUNABLES: tuple[Tunable, ...] = (
     # The staging data copy made by the Qdrant peers themselves (docs/ingest.md#server-side-copy).
     Tunable("INGEST_COPY_SERVER_SIDE", "bool", False, ("ingest",), "operational",
             "The staging data copy of a publish run against a live generation is made by the Qdrant "
-            "peers: each peer recovers each staging shard from its own stream of the live shard "
+            "peers: each peer recovers each staging shard from one peer's stream of the live shard "
             "(the ingest writer key travels in the body of each recover request), and the copy is "
             "proven on every peer before staging is used. Only with two or more peers in "
-            "QDRANT_PEER_URLS over plain HTTP that each hold every shard, and a staging configured "
-            "as the live generation; anything else is copied through the points API, as before, "
-            "with one log line naming the reason. A run stopped during the copy leaves a mark in "
+            "QDRANT_PEER_URLS over plain HTTP that each hold every shard and show beforehand, in a "
+            "request that changes nothing, that they can fetch a shard from each other, and a "
+            "staging configured as the live generation; anything else, and a run that retires "
+            "documents, is copied through the points API, as before, with one log line naming the "
+            "reason. A run stopped during the copy leaves a mark in "
             "the publish state file: the next run, whatever this key says then, repeats the copy "
             "and proves it before it goes on, and after three failed attempts stops, deleting "
             "nothing; false copies through the points API, as before "
@@ -1085,7 +1104,7 @@ TUNABLES: tuple[Tunable, ...] = (
             acts_with="QDRANT_PEER_URLS", lifecycle="rollout",
             exit_evidence="One site update publication with the key on whose copy stage line shows "
                           "server_copy_fallbacks 0 and server_copy_calls equal to peers times shards, "
-                          "with the carry seal and the publication seal passing.",
+                          "with the publication seal and its proof of what was carried passing.",
             review_by="2027-02-01"),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
@@ -1347,16 +1366,26 @@ BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 
 def _set(values: Mapping[str, str]) -> dict[str, Value]:
     """The tunables the operator set, by key, as accepted values (empty is unset). Raises
-    ValueError with the fixed message of the first refused key."""
-    chosen = {entry.name: entry.parse(values[entry.name], values) for entry in TUNABLES
-              if values.get(entry.name, "") != ""}
+    Refusals with the fixed message of every refused key."""
+    chosen: dict[str, Value] = {}
+    said = {}
     for entry in TUNABLES:
-        if entry.models_only and entry.name in chosen and not values.get(MODELS_ENV):
-            raise ValueError(f"{entry.name} is set in the models file only, as {entry.model_field} of a model "
-                             "(LLM_MODELS_FILE, docs/deploy.md#models-file)")
+        if values.get(entry.name, "") == "":
+            continue
+        try:
+            chosen[entry.name] = entry.parse(values[entry.name], values)
+        except ValueError as exc:
+            said[entry.name] = str(exc)
+            continue
+        if entry.models_only and not values.get(MODELS_ENV):
+            said[entry.name] = (f"{entry.name} is set in the models file only, as {entry.model_field} of a model "
+                                "(LLM_MODELS_FILE, docs/deploy.md#models-file)")
     for entry in TUNABLES:
-        if entry.needs and chosen.get(entry.name) is True and chosen.get(entry.needs, BY_NAME[entry.needs].default) is not True:
-            raise ValueError(entry.needs_message())
+        if entry.needs and chosen.get(entry.name) is True and entry.needs not in said and (
+                chosen.get(entry.needs, BY_NAME[entry.needs].default) is not True):
+            said[entry.name] = entry.needs_message()
+    if said:
+        raise Refusals(said.values())
     return chosen
 
 
@@ -1469,7 +1498,7 @@ def main(argv: list[str] | None = None) -> int:
             print("usage: tunables.py --describe PREFIX", file=sys.stderr)
             return 2
     except ValueError as exc:
-        print(f"FAIL: {exc}", file=sys.stderr)
+        print_refusals(exc)
         return 1
     return 0
 

@@ -7,7 +7,7 @@ Run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
           markers then name the ancestor, ``anc``); live's inputs are the steady rerun (no step)
   plan    ``_plan``: ``load_inventory``, ``lineage_by_path``, ``should_skip``, then the bound skip
           (``find_completion`` + ``verify_doc``/``verify_doc_points``) or the carry (``carry_marker``
-          + ``verify_marker``, only while ``_carry_ancestor``'s seal guard holds)
+          + ``verify_marker``, only while ``_carry_ancestor`` allows it)
   carry   ``_write_carries``: ``write_completion(carried_from=...)``, ``delete_superseded_completions``
           (with ``ingest_carry_batch`` over 1, per chunk: ``write_carried_completions``)
   work    worker phase; other documents written (only the carry-guard effect is kept); beside a
@@ -30,7 +30,7 @@ Not modelled:
 - rules version, label triple, forced builds and content: verification fails only on missing
   points or marker, so u1 never meets the own marker and invalidation_failure_ignored acts
   through the ancestor marker;
-- no property checks the safety of the seal guard, the own/ancestor split or the no-lineage
+- no property checks the safety of the carry guard, the own/ancestor split or the no-lineage
   residue sweep;
 - u1/u2 deletes, clone and cutover are one step each (no swap/sidecar crash windows, no
   live-moved refusal); the gate is one residue guard where the code has two;
@@ -103,7 +103,7 @@ class State(NamedTuple):
     older_inputs: Inputs | None
     staging: Build | None  # the recorded build (sidecar), if any
     staging_inputs: Inputs | None
-    changed: bool  # staging data differs from live's sealed content (carry guard)
+    changed: bool  # staging holds another number of points than live sealed (carry guard)
     ledger: Rec | None  # the latest record of the path (load_inventory)
     recorded: frozenset[int]  # revisions any complete record of the path stamped (older lines)
     run: Run | None

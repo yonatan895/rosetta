@@ -83,14 +83,13 @@ class Loop:
 
     def _look_after(self, *, all_of_them: bool, within_s: float) -> bool:
         """Clean up what runs of ended tasks left. No task at work is touched, and whatever fails here ends none. Whether each of these
-        runs could be looked at."""
+        runs could be looked at. Each has a session of its own: after a refusal a session sends nothing of that kind any more (ADR-0012),
+        and the next run can be another user's."""
         runs = self._work.to_look_after(all_of_them=all_of_them)
-        if not runs:
-            return True
-        failed = 0
+        until, failed = time.monotonic() + within_s, 0
         try:
-            with self._runs.session(within_s) as at:
-                for run in runs:
+            for run in runs:
+                with self._runs.session(until - time.monotonic()) as at:
                     self._work.looked(run.id)
                     try:
                         self._clean(at, run)

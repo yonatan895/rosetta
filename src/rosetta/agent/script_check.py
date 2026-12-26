@@ -706,7 +706,7 @@ class _HlasmReader:
     def read(self, lines: list[str]) -> None:
         marked = comment = False
         marked_at = 0
-        for number, line in enumerate(lines, 1):
+        for number, line in enumerate([*lines, ""], 1):  # behind the last line stands as little as in an empty one
             if "\t" in line:
                 self.check.skipped["columns and continuation"] = "it holds tab characters"
                 self.current, marked, self.comma = None, False, False
@@ -727,7 +727,7 @@ class _HlasmReader:
                     self.check.add(number, f"line {number - 1} ends with a comma and has no mark in column 72, "
                                            "so this line does not continue it: either the mark is missing, or the "
                                            "comma is one too many.")
-                elif text and start < 15 or not text and self.comma:
+                elif text and start < 15 or not text and goes_on and not (mark and self.quoted):
                     self.check.add(marked_at, _COMMA_AND_MARK if self.comma else _MARK)
                     marked = goes_on = False
                 elif self.comma and start > 15:

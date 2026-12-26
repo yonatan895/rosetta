@@ -8,7 +8,8 @@ it as an environment variable; a limit left out keeps its default and renders no
 An entry of LIMITS is the whole declaration: the file check, the editor's schema, the chart values
 and their schema, the example file and the reference table follow from it. A limit that protects an
 account from suspension, a security boundary or stored content has its default as its maximum, so
-the file can only lower it, or has no entry.
+the file cannot raise it, or has no entry. The two on refused names take 0 for no limit, for a
+security product that counts for each session itself (docs/deploy.md#zos-no-lists).
 
 It imports nothing of the package and runs under Python 3.9: the bastion loads this file alone
 (scripts/airgap/limits_file.py)."""
@@ -86,14 +87,14 @@ class Limit:
     measured: bool = False  # whether the highest value was run, and not only reasoned
 
     @property
-    def only_lowered(self) -> bool:
+    def not_raised(self) -> bool:
         return self.maximum == self.default
 
     def range(self) -> str:
-        return f"{shown(self.minimum)} to {shown(self.maximum)}" + (", can only be lowered" if self.only_lowered else "")
+        return f"{shown(self.minimum)} to {shown(self.maximum)}" + (", cannot be raised" if self.not_raised else "")
 
     def why_not_more(self) -> str:
-        return self.highest + ("" if self.measured or self.only_lowered else " The highest value is not measured.")
+        return self.highest + ("" if self.measured or self.not_raised else " The highest value is not measured.")
 
     def form(self) -> str:
         """What a value must be, as a refusal says it."""
@@ -463,24 +464,24 @@ LIMITS: tuple[Limit, ...] = (
         measured=True,
     ),
     Limit(
-        "zos.max_refused_names", 12, 1, 12,
+        "zos.max_refused_names", 12, 0, 12,
         _own("zos.max_refused_names", "zosBridge"),
         ("src/rosetta/mcp/refused_names.py:BRIDGE_MAX",),
         ("Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what "
-         "may be read."),
+         "may be read. 0 is no limit; docs/deploy.md#zos-no-lists says when to set it."),
         "\"too many names were refused\": z/OS reads stop for up to 15 minutes, for everybody.",
-        ("It protects the shared z/OS user from being suspended, so it can only be lowered. Keep it below the "
-         "number of violations at which your security product acts."),
-        "zos.max_refused_names_per_person must not be higher.",
+        ("It protects the shared z/OS user from being suspended. Keep it below the number of violations at which "
+         "your security product acts."),
+        "zos.max_refused_names_per_person must not be higher, so for no limit both are 0.",
         needs=_ZOS,
     ),
     Limit(
-        "zos.max_refused_names_per_person", 4, 1, 4,
+        "zos.max_refused_names_per_person", 4, 0, 4,
         _own("zos.max_refused_names_per_person", "zosBridge"),
         ("src/rosetta/mcp/refused_names.py:CALLER_MAX",),
-        "The same for one user.",
+        "The same for one user. 0 is no limit.",
         "\"too many names were refused\", for that user only.",
-        "It protects the shared z/OS user from being suspended, so it can only be lowered.",
+        "It protects the shared z/OS user from being suspended.",
         "zos.max_refused_names.",
         needs=_ZOS,
     ),
@@ -557,9 +558,10 @@ def _below(name: str, key: str, why: str, *, unset: bool = False) -> Callable[[M
 
 
 def _refusals_fit(values: Mapping[str, Number]) -> str:
-    if values["zos.max_refused_names_per_person"] <= values["zos.max_refused_names"]:
+    person, everybody = (values[name] or float("inf") for name in ("zos.max_refused_names_per_person", "zos.max_refused_names"))
+    if person <= everybody:
         return ""
-    return "zos.max_refused_names_per_person must not be higher than zos.max_refused_names"
+    return "zos.max_refused_names_per_person must not be higher than zos.max_refused_names, where 0 is no limit"
 
 
 def _launcher_waits(values: Mapping[str, Number]) -> str:

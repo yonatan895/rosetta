@@ -247,7 +247,7 @@ def test_ingest_job_contract_normal():
 
 
 def test_ingest_job_contract_maintenance_with_tricky_revision():
-    tricky = "SA22-7777-01@vendor|product with spaces|v1|abc123 & more"
+    tricky = "SA22-7777-01@vendor|product with spaces #2|v1|abc123 & more"
     job = run_new_job_only({
         "ingest": {"corpusPVC": "corpus-pvc", "reingest": True, "retireDocs": ["SA22-0000-00", tricky]},
         "gateway": {"apiKeySecretName": "gw-keys", "caConfigMapName": "gw-ca"},
@@ -1162,7 +1162,8 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
         # generation stay off (ADR-0007 V1).
         "ENABLE_FOLDERS": "true", "USER_PERMISSIONS_FEATURES_FOLDERS": "true",
         "USER_PERMISSIONS_FOLDERS_ALLOW_SHARING": "false", "ENABLE_NOTES": "false",
-        "USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS": "false",
+        "USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS": "false", "USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS": "false",
+        "WEBUI_AUTH": "true", "OAUTH_MERGE_ACCOUNTS_BY_EMAIL": "false",
         "ENABLE_RETRIEVAL_QUERY_GENERATION": "false",
         "OAUTH_SCOPES": "openid email profile groups offline_access",
         "CORS_ALLOW_ORIGIN": "https://docs.apps.example.internal",
@@ -3320,11 +3321,9 @@ def test_agent_ingress_rule_sources_are_the_four_known_ones():
     ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}, None),
     ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": False}}}, None),
     ({"metrics": {"enabled": True}, "feedback": {"enabled": True, "secretName": "fb"}}, None),
-    # No Route reaches the agent (ADR-0018): the schema refuses the retired value.
-    ({"route": {"enabled": True}}, "at '/route': additional properties 'enabled' not allowed"),
     ({"networkPolicy": {"allowedNamespaces": ["zq-tools"]}}, "refused with networkPolicy.allowedNamespaces set"),
     ({"networkPolicy": {"enabled": False}}, "refused with networkPolicy.enabled=false"),
-], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback", "route",
+], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback",
         "namespaces", "policy-off"])
 def test_no_knob_readds_a_cross_namespace_ingress_to_the_agent_with_reads_on(zos_chart, top, refusal):
     values = merge_values(base_values(), _zos_values(**top))
@@ -4417,59 +4416,92 @@ def test_site_eval_objects_are_in_the_deploy_ownership_inventory():
 # ---- what the values schema refuses
 
 # Wrong values by part and key. The schema speaks before any template and names every refused place of one render, so
-# all of these share a handful of renders.
+# all of these share a handful of renders. Written by hand: read from the schema, a dropped rule would take its row along.
+# "false" as a text would switch a part on.
 WRONG_VALUES = {
     "models.reasoning": {
-        "maxModelLen": [511, 1048577, "16384"], "reservedOutputTokens": [127], "thinkingReserveTokensComplex": [65537],
-        "reasoningEffortSimple": ["unsupported"], "reasoningEfforts": ["low,maximal", "low, medium", ""], "stream": ["true"],
-        "chatMaxPriorTurnChars": [199, 200001, "4000"], "chatMaxTurns": [0, 201], "answerHitLimit": [0, 101, "16"],
-        "retrieveMaxChunksPerDoc": [0, 101], "imageTokenReserve": [255, 65537, "6144"], "answerSelectEnabled": ["false"],
-        "answerExpandEnabled": ["true"], "chatImageMaxBytes": [1023, 20971521], "chatImageMaxCount": [0, 9],
+        "maxModelLen": [511, 1048577, "16384"], "reservedOutputTokens": [127, "x"], "thinkingReserveTokensComplex": [65537, "x"],
+        "thinkingReserveTokensSimple": ["x"], "model": [" "], "modelId": ["a b"], "otherModels.keys": [["a, b"]],
+        "otherModels.models.0.id": ["a b"], "otherModels.models.0.label": ["", "a" * 61],
+        "levels.low.model": ["a b"], "levels.low.effort": ["hard"], "levels.low.plan_steps": [0, 31, "x"],
+        **dict.fromkeys(("chatImagesEnabled", "codingModeEnabled", "researchModeEnabled", "splModeEnabled"), ("false",)),
+        "reasoningEffortSimple": ["unsupported"], "reasoningEffortComplex": ["unsupported"],
+        "reasoningEfforts": ["low,maximal", "low, medium", ""], "stream": ["true"],
+        "chatMaxPriorTurnChars": [199, 200001, "4000"], "chatMaxTurns": [0, 201, "x"], "answerHitLimit": [0, 101, "16"],
+        "retrieveMaxChunksPerDoc": [0, 101, "x"], "imageTokenReserve": [255, 65537, "6144"], "answerSelectEnabled": ["false"],
+        "answerExpandEnabled": ["true"], "chatImageMaxBytes": [1023, 20971521, "x"], "chatImageMaxCount": [0, 9, "x"],
         "chatImageMaxPixels": [4095, "4194304"], "followupAnchorEnabled": ["true"],
-        "tokenCountSource": ["usage", "", "Tokenize"], "effortTransport": ["template"], "extraBody": ["{}"]},
-    "models.embedding": {"dimension": [0], "revision": ["   "], "maxInputChars": [-1, 999, 1000001, 1000.5, "1000"]},
-    "models.rerank": {"endpointOrder": ["nope"]},
-    "": {"requestDeadlineSeconds": [-1, 3601, "300", 1.5], "requestMaxConcurrent": [-1, 1001, "2"], "requestQueueMax": [1.5],
-         "requestQueueWaitSeconds": [301, -1], "requestMaxBodyBytes": [1048575, 268435457, "25165824", 25165824.5],
+        "tokenCountSource": ["usage", "", "Tokenize"], "effortTransport": ["template", "top-level"], "extraBody": ["{}"]},
+    "models.embedding": {"baseUrl": ["vllm:8000"], "dimension": [0, "x"], "revision": ["   "], "maxInputChars": [-1, 999, 1000001, 1000.5, "1000"]},
+    "models.rerank": {"enabled": ["false"], "endpointOrder": ["nope"]},
+    "": {"requestDeadlineSeconds": [-1, 3601, "300", 1.5], "requestMaxConcurrent": [-1, 1001, "2"], "requestQueueMax": [1.5, "x"],
+         "requestQueueWaitSeconds": [301, -1, "x"], "requestMaxBodyBytes": [1048575, 268435457, "25165824", 25165824.5],
          "requestBodyBudgetBytes": [1048575, 4294967297, "134217728"], "gateway.apiKeySecretName": ["Bad_Name!"],
-         "storage.className": ["nfs-client"], "route.timeoutSeconds": [0], "tracing.endpoint": ["oo:4318"],
+         "gateway.apiKeySecretKey": ["a b"], "gateway.caConfigMapName": ["Bad_Name"], "groupStatement.secretName": ["Bad_Name"],
+         "pullSecret.name": ["Bad_Name"], "openobserve.credentialsSecretName": ["Bad_Name"], "openobserve.retentionDays": ["x"],
+         "openobserve.storage.size": ["10"], "replicaCount": [0, 9, "x"], "tracing.serviceName": ["a b"],
+         "storage.className": ["nfs-client", "managed-NFS"], "route.timeoutSeconds": [0], "tracing.endpoint": ["oo:4318"],
          "metrics.enabled": ["false"], "metrics.collector.enabled": ["false"], "qdrantRelease": [""]},
     "images": {"agent.repository": [""], "agent.tag": ["HEAD"], "agent.digest": ["sha256:abc"], "ingest.tag": ["latest"], "openobserve.digest": ["v1.1.2"],
                "openobserve.tag": [""], "otelcol.tag": [""]},
-    "ingest": {"workers": [0], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote']], "collectionPolicy.shardNumber": [0],
-               "embedTimeoutSeconds": [9, 601, "60"], "qdrantIngestTimeoutSeconds": [29, 601, 30.5],
+    "ingest": {"workers": [0, "x"], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote'], ["SA22*"], ["a__DOC__"]],
+               "collectionPolicy.shardNumber": [0, "x"], "collectionPolicy.replicationFactor": ["x"], "collectionPolicy.writeConsistencyFactor": ["x"], "workSize": ["10"],
+               **dict.fromkeys(("enabled", "reingest", "contextualEnabled", "authorizeFromCatalog"), ("false",)),
+               "embedTimeoutSeconds": [9, 601, "60"], "qdrantIngestTimeoutSeconds": [29, 601, 30.5, "x"],
                "generations.args": [["list", "a b"], ["list", "$(id)"], "list"]},
     "networkPolicy": {"enabled": ["false"], "allowedNamespaces": [["Bad_Name"], ["mcp", "mcp"], ["a" * 64], [""], "mcp"]},
     "feedback": {"enabled": ["true"], "secretName": ["Bad_Name"], "storageSize": ["ten", "0Gi"], "retentionDays": [0, 3651, "180"]},
     "siteEval": {
-        "enabled": ["true"], "start": ["25:00", "1:30", "24:00", "12:60", "", "01:30:00"], "windowMinutes": [5, 29, 721, 240.5],
-        "maxCalls": [20001, -1, 0, 101], "rows": [47, 401], "pauseSeconds": [61, -1, "2"], "concurrency": [0, 5, 1.5],
-        "stopAfterFailures": [0, 11], "arms": ["x", "ANSWER_HIT_LIMIT:32,", "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true"]},
+        "enabled": ["true"], "start": ["25:00", "1:30", "24:00", "12:60", "", "01:30:00"], "windowMinutes": [5, 29, 721, 240.5, "x"],
+        "maxCalls": [20001, -1, 0, 101, "x"], "rows": [47, 401, "x"], "pauseSeconds": [61, -1, "2"], "concurrency": [0, 5, 1.5, "x"],
+        "stopAfterFailures": [0, 11, "x"], "arms": ["x", "ANSWER_HIT_LIMIT:32,", "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true"]},
     "openwebui": {
         "enabled": ["true"], "secretName": ["Bad_Name"], "host": ["https://docs.example"], "retentionDays": [0, 3651, "30"],
-        "storageSize": ["lots"], "chats.share": ["yes"], "chats.temporaryEnforced": [1],
+        "storageSize": ["lots"], "chats.share": ["yes"], "chats.temporaryEnforced": [1, "false"],
+        "chats.shareWithAllUsers": ["false"], "ratings.enabled": ["false"], "oidc.clientId": ["a,b", "a b"],
         "oidc.providerUrl": ["http://idp.example/.well-known/openid-configuration", "https://idp.example/realms/x"],
         "oidc.groupClaim": ["", " "], "oidc.rolesClaim": ["", " "],
-        "oidc.emailClaim": ["", " "], "oidc.usernameClaim": [""],
+        "oidc.emailClaim": ["", " "], "oidc.usernameClaim": [""], "oidc.allowedRoles": ["docs staff"], "oidc.adminRoles": ["staff,"],
         "oidc.scopes": ["", " ", "email profile", "openid,email", "openid  email", "openidx email"],
         "idpEgress.cidrs": [["0.0.0.0/33"], ["idp.example"]], "idpEgress.port": [0, "443", "", " "]},
     "teamTools": {
-        "splunk.authMode": ["basic"], "splunk.splunkEgress.port": [0], "splunk.splunkEgress.cidrs": [["splunk.example.test"]],
-        "splunk.secretName": ["Bad_Name"], "gitlab.authMode": ["basic"], "gitlab.gitlabEgress.port": [0],
-        "gitlab.gitlabEgress.cidrs": [["gitlab.example.test"]], "gitlab.secretName": ["Bad_Name"]},
+        "splunk.authMode": ["basic", "none"], "splunk.splunkEgress.port": [0], "splunk.splunkEgress.cidrs": [["splunk.example.test"]],
+        "splunk.secretName": ["Bad_Name"], "gitlab.authMode": ["basic", "none"], "gitlab.gitlabEgress.port": [0],
+        "gitlab.gitlabEgress.cidrs": [["gitlab.example.test"]], "gitlab.secretName": ["Bad_Name"],
+        "model.apiKeySecretKey": ["a b"], "splunk.enabled": ["false"], "gitlab.enabled": ["false"],
+        **dict.fromkeys(("model.egress.cidrs", "splunk.idpEgress.cidrs", "gitlab.idpEgress.cidrs"), (["idp.example"],))},
     "tunables.agent": {"SPLUNK_TOOL_GROUPS": [["docs-admins", "docs-owners"], "docs-admins,docs-owners ", "docs-admins,,docs-owners"]},
     "zosRead": {
         "datasetAllowlist": [["sys1.parmlib"], ["SYS1.*"], ["SYS1.GDG(-1)"], ["'SYS1.PARMLIB'"], ["SYS1.PARMLIB,SYS1.PROCLIB"]],
-        "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB"], "enabledTools": [["write_dataset"], ["dataset_read", "uss_read"]], "datasetAttributes": ["true"],
-        "jesJobnamePrefixes": [["PAY*"]], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
-        "ftp.port": [0], "ftp.host": ["ftp://192.0.2.44"], "ftp.maxSessions": [33], "ftp.memberForm": ["'{dsn}{member}'"], "ftp.datasetForm": ["AUTO"], "secretName": ["Bad_Name"], "securityProductDecides": [["libraries"]],
+        "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB", ["SYS1.*"]], "enabledTools": [["write_dataset"], ["dataset_read", "uss_read"]], "datasetAttributes": ["true"],
+        "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
+        "enabled": ["false"], "ftp.plainAccepted": ["false"], "ftp.encoding": ["a b"], "defaultSystem": ["sysa"],
+        "ftp.passivePorts.first": [-1, "x"], "ftp.passivePorts.last": [65536],
+        "ftp.port": [0, "x"], "ftp.host": ["ftp://192.0.2.44"], "ftp.maxSessions": [33, "x"], "ftp.memberForm": ["'{dsn}{member}'"], "ftp.datasetForm": ["AUTO"], "secretName": ["Bad_Name"], "securityProductDecides": [["libraries"], ["all"]],
         "auditKey.secretName": ["Bad_Name"], "bridgeToken.secretName": ["Bad_Name"], "pipeSecret.secretName": ["Bad_Name"],
         "auditKey.key": ["bad key"], "nodeNames": [["worker_a!"], ["a" * 64], "worker-a"]},
+    "zosRead.connectors.0": {
+        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], []], "connection": ["https"], "zosmf.codePage": ["037"],
+        "hints.0.name": ["<", "a" * 45], "hints.0.says": ["<", "a" * 161], "jobs.system": ["sysa"], "jobs.groups": [["a,b"], []],
+        "jobs.prefix": ["ONE"], "jobs.volume": ["VOLUME1"], "jobs.job_prefix": ["LONGER"], "jobs.job_card": ["", "a" * 4097],
+        "jobs.code_page": ["IBM-1140"], "jobs.results": ["tape"], "jobs.macro_libraries": [["A" * 45]], "jobs.step_libraries": [["A" * 45]]},
     "toolResearch": {
         "enabled": ["true", 1], "tools": ["dataset_read", [1], ["dataset_read", "dataset_read"], ["Dataset Read"], [""]],
-        "pipeSecret.secretName": ["Bad_Name"], "auditKey.key": ["bad key"]},
+        "pipeSecret.secretName": ["Bad_Name"], "auditKey.key": ["bad key"],
+        "auditKey.secretName": ["Bad_Name"], "splunk.secretName": ["Bad_Name"], "splunk.pacedCheck": ["false"], "siteMap": ["a" * 65537]},
 }
-# Keys the schema does not know: retired ones, and places where a password or a pattern must never stand.
+# Right values that the schema must go on taking: at the site only a new release could give one back.
+RIGHT_VALUES = {
+    "images.agent.pullPolicy": ["Always", "Never"], "models.rerank.endpointOrder": ["rerank_first"],
+    "models.reasoning.reasoningEffortSimple": ["low", "high", "xhigh"], "models.reasoning.reasoningEffortComplex": ["low", "high"],
+    "models.reasoning.levels.low.effort": ["quick", "standard", "thorough"],
+    "models.reasoning.extraBody": [{"top_k": 1}, {"chat_template_kwargs": {}}], "ingest.retireDocs": [["SA22"]],
+    "zosRead.ftp.transportMode": ["ftps"], "zosRead.securityProductDecides": [["datasets", "jobs"]],
+    "zosRead.connectors.0.connection": ["ftp", "zosmf"], "zosRead.connectors.0.jobs.results": ["data_sets", "spool"],
+    "zosRead.connectors.0.jobs.code_page": ["IBM-037", "IBM-1047", "IBM-500"],
+}
+# Keys the schema does not know: retired ones, and places where a password or a pattern must never stand. A misspelt key in
+# any other block would be a setting that nobody applies.
 UNKNOWN_KEYS = (
     "ui", "route.enabled", "models.reasoning.condenseEnabled", "ingest.aliasPublish", "ingest.generations.extra", "tracing.backend",
     "tracing.jaeger", "images.jaeger", "images.oauthProxy", "networkPolicy.extra", "feedback.extra", "siteEval.storageSize",
@@ -4477,12 +4509,23 @@ UNKNOWN_KEYS = (
     "teamTools.splunk.approvedRoles", "teamTools.gitlab.approvedRoles", "teamTools.gitlab.tokenScopes", "zosRead.approvedRoles", "zosRead.mock", "toolResearch.tiers",
     "toolResearch.deadlineSeconds", "toolResearch.pipeSecret.value", "toolResearch.pipeSecret.key", "toolResearch.auditKey.value",
 )
+MISSPELT_IN = """
+    gateway groupStatement images.agent ingest.collectionPolicy metrics metrics.collector metrics.serviceMonitor models models.embedding
+    models.reasoning.levels models.reasoning.levels.low models.reasoning.otherModels models.reasoning.otherModels.models.0 models.rerank
+    openobserve openobserve.storage openwebui.idpEgress openwebui.oidc openwebui.ratings pullSecret resources storage teamTools.model
+    teamTools.model.egress teamTools.splunk.splunkEgress teamTools.splunk.idpEgress teamTools.gitlab.gitlabEgress teamTools.gitlab.idpEgress
+    toolResearch.gitlab toolResearch.splunk toolResearch.splunk.smf zosRead.auditKey zosRead.bridgeToken zosRead.pipeSecret zosRead.ftp
+    zosRead.ftp.passivePorts zosRead.connectors.0 zosRead.connectors.0.hints.0 zosRead.connectors.0.jobs zosRead.connectors.0.zosmf
+"""
 # Keys that a null may not take away: the pod would run with a default that no check has seen.
-NEEDED_KEYS = (
-    "requestQueueWaitSeconds", "requestMaxBodyBytes", "requestBodyBudgetBytes", "openwebui.oidc.groupClaim", "openwebui.oidc.rolesClaim",
-    "openwebui.idpEgress.port", *(f"siteEval.{key}" for key in (
-        "start", "windowMinutes", "maxCalls", "pauseSeconds", "rows", "concurrency", "stopAfterFailures")),
-)
+NEEDED_KEYS = """
+    requestQueueWaitSeconds requestMaxBodyBytes requestBodyBudgetBytes openwebui.oidc.groupClaim openwebui.oidc.rolesClaim
+    openwebui.idpEgress.port siteEval.start siteEval.windowMinutes siteEval.maxCalls siteEval.pauseSeconds siteEval.rows siteEval.concurrency
+    siteEval.stopAfterFailures storage ingest.collectionPolicy.replicationFactor ingest.collectionPolicy.shardNumber
+    ingest.collectionPolicy.writeConsistencyFactor ingest.enabled ingest.workers images.ingest.repository replicaCount metrics.enabled
+    tracing.enabled route.timeoutSeconds pullSecret.name resources.agent models.embedding.baseUrl models.embedding.model
+    models.embedding.dimension models.rerank.enabled models.rerank.model models.rerank.endpointOrder models.reasoning.baseUrl
+"""
 
 
 def _everything() -> dict:
@@ -4511,35 +4554,58 @@ def _refused_places(values: dict) -> set[str]:
     return places
 
 
+def _every_entry() -> dict:
+    """The same with what stands in lists: one system with jobs, one other model."""
+    return merge_values(_everything(), {
+        "models": {"reasoning": {"otherModels": {"keys": ["B_KEY"], "models": [{"id": "b", "label": "B", "settings": {}}]}}},
+        "zosRead": {"connectors": [{
+            "id": "prod", "systems": ["SYSA"], "groups": ["staff"], "secretName": "zos", "bridgeToken": {"secretName": "zos"},
+            "hints": [{"name": "A", "says": "a"}], "jobs": {
+                "system": "SYSA", "groups": ["staff"], "prefix": "A.B", "volume": "V", "job_prefix": "J", "job_card": "a", "code_page": "IBM-037",
+                "results": "spool", "macro_libraries": [], "step_libraries": [], "volume_hints": {}, "max_kept": 1}}]}})
+
+
 def test_the_schema_refuses_every_wrong_unknown_or_missing_value_by_name():
     rows = {f"{part}.{key}".strip("."): wrong for part, keys in WRONG_VALUES.items() for key, wrong in keys.items()}
     rows["storage"] = [{"className": wrong} for wrong in rows.pop("storage.className")]  # the rule stands one place higher
     rounds = [({path: wrong[turn] for path, wrong in rows.items() if turn < len(wrong)}, "") for turn in range(max(map(len, rows.values())))]
-    for wrong, kind in [*rounds, (dict.fromkeys(UNKNOWN_KEYS, 1), "+"), (dict.fromkeys(NEEDED_KEYS), "-")]:
-        values = _everything()
-        for path, value in wrong.items():
+    unknown = [*UNKNOWN_KEYS, *(f"{block}.extra" for block in MISSPELT_IN.split())]
+    for turn, (wrong, kind) in enumerate([*rounds, (dict.fromkeys(unknown, 1), "+"), (dict.fromkeys(NEEDED_KEYS.split()), "-")]):
+        values = _every_entry()
+        right = {} if kind else {path: right[turn % len(right)] for path, right in RIGHT_VALUES.items()}
+        for path, value in {**right, **wrong}.items():
             set_path(values, path, value)
         assert _refused_places(values) == {kind + path for path in wrong}
 
 
 def test_the_schema_refuses_a_value_whose_partner_is_missing_and_request_fields_with_an_owner():
     values = merge_values(_everything(), {
-        "models": {"reasoning": {"model": "foo", "baseUrl": "", "effortTransport": "chat_template",
+        "models": {"reasoning": {"model": "foo", "baseUrl": "", "effortTransport": "chat_template", "otherModels": {"models": [{}]},
                                  "extraBody": {"chat_template_kwargs": {"reasoning_effort": "low"}}}},
+        "gateway": {"apiKeySecretName": "", "apiKeySecretKey": ""},  # no key at all is fine
+        "storage": {"className": ""}, "tracing": {"enabled": "false"},
         "ingest": {"enabled": True, "corpusPVC": "", "authorizeFromCatalog": True},
         "networkPolicy": {"enabled": False, "allowedNamespaces": ["mcp"]},
         "feedback": {"secretName": ""}, "requestQueueWaitSeconds": 0})
     assert _refused_places(values) == {
         "models.reasoning.baseUrl", "models.reasoning.effortTransport", "ingest.corpusPVC", "ingest.retireDocs",
-        "networkPolicy.allowedNamespaces", "feedback.secretName", "requestQueueWaitSeconds"}
+        "networkPolicy.allowedNamespaces", "feedback.secretName", "requestQueueWaitSeconds", "storage.className", "tracing.enabled",
+        "-models.reasoning.otherModels.keys", *(f"-models.reasoning.otherModels.models.0.{name}" for name in ("id", "label", "settings"))}
     owned = ("model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature", "reasoning_effort")
     values = _everything()
-    values["models"]["reasoning"] = {"baseUrl": "http://vllm:8000/v1", "model": "", "extraBody": {
+    values["models"]["reasoning"] = {"baseUrl": "http://vllm:8000/v1", "model": None, "otherModels": {"keys": []}, "extraBody": {
         **dict.fromkeys(owned, 1), "chat_template_kwargs": "text"}}
+    values["gateway"] = {"apiKeySecretName": "", "apiKeySecretKey": "k"}
+    values.update(requestMaxConcurrent=0, requestQueueWaitSeconds=0)  # no limit needs no time to wait
     values["toolResearch"]["pipeSecret"] = "rag-tools"
+    values["ingest"].update(authorizeFromCatalog=True, retireDocs=None)
+    values["zosRead"]["connectors"] = [{"hints": [{}], "jobs": {}}]
+    entry = ("id", "systems", "groups", "secretName", "bridgeToken", "hints.0.name", "hints.0.says", *(f"jobs.{name}" for name in (
+        "system", "groups", "prefix", "volume", "job_prefix", "job_card", "code_page", "results", "macro_libraries", "step_libraries", "volume_hints", "max_kept")))
     assert _refused_places(values) == {
-        "toolResearch.pipeSecret", "models.reasoning.model", "models.reasoning.extraBody.chat_template_kwargs", "-models.reasoning.effortTransport",
-        *(f"+{name}" for name in owned)}
+        "toolResearch.pipeSecret", "-models.reasoning.model", "models.reasoning.extraBody.chat_template_kwargs", "-models.reasoning.effortTransport",
+        "-models.reasoning.otherModels.models", "gateway.apiKeySecretName",
+        "-ingest.retireDocs", *(f"-zosRead.connectors.0.{name}" for name in entry), *(f"+{name}" for name in owned)}
 
 
 # ---- what the templates refuse
@@ -4679,7 +4745,6 @@ REFUSED = {
         ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true",
          {"zosRead.enabled": False}),
         ("toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false", {"toolResearch.auditKey.secretName": ""}),
-        ("toolResearch.auditKey.key must not be empty", {"toolResearch.auditKey.key": ""}),
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-pipe"}),
         # Each gateway needs a caller of its own: the other one's tool is not one.
         (SPLUNK_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "read_job_log"], "teamTools.model.egress.cidrs": []}),
@@ -4690,6 +4755,9 @@ REFUSED = {
         (("ingest.generations.args renders the generations Job and is exclusive with ingest.enabled",
           "ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose"),
          {"ingest.enabled": True, "ingest.corpusPVC": "pvc", "ingest.generations": {"args": ["--execute", "dispose"]}}),
+    ],
+    "z/OS reads off, and the audit Secret without its key": [
+        ("toolResearch.auditKey.key must not be empty", {"zosRead.enabled": False, "toolResearch.auditKey.key": ""}),
     ],
     "the mode off beside its tools": [
         (("toolResearch.tools is set while toolResearch.enabled=false", "toolResearch.tools must be a subset of dataset_read, manuals_search,"),
@@ -4750,8 +4818,9 @@ REFUSED = {
 TAKEN_AWAY = [
     (lambda: _owui_values(), ("openwebui.oidc.emailClaim", "openwebui.oidc.usernameClaim", "openwebui.oidc.scopes"), "Open WebUI settings must not be empty or null: "),
     (lambda: _owui_values(), ("openwebui.retentionDays",), "openwebui.retentionDays is required when openwebui.enabled=true"),
-    *[(build, (*own, "teamTools.model.egress.port", "teamTools.model.apiKeySecretKey"), "Team-tool settings must not be empty or null: ")
-      for build, own in ((_splunk_values, ("teamTools.splunk.splunkEgress.port",)), (_gitlab_values, ("teamTools.gitlab.gitlabEgress.port",)))],
+    *[(lambda build=build: build("oidc"), (f"teamTools.{own}.{own}Egress.port", f"teamTools.{own}.idpEgress.port", "teamTools.model.egress.port",
+                                           "teamTools.model.apiKeySecretKey"), "Team-tool settings must not be empty or null: ")
+      for build, own in ((_splunk_values, "splunk"), (_gitlab_values, "gitlab"))],
     *[(_zos_values, (path,), "zosRead.ftp.port and zosRead.ftp.encoding must not be empty or null") for path in ("zosRead.ftp.port", "zosRead.ftp.encoding")],
 ]
 # Guards that no values reach, because the schema refuses first (above). tests/test_systems_file.py holds the connectors
@@ -4858,6 +4927,40 @@ def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):
     guards = {json.loads(text) for text in re.findall(r'\b(?:fail|required) (?:\(printf )?("(?:[^"\\]|\\.)*")', templates)}
     patterns = {guard: re.escape(guard).replace("%s", ".*") for guard in guards if not guard.startswith(GUARDS_ELSEWHERE)}
     assert len(patterns) > 80 and [guard for guard, pattern in patterns.items() if not any(re.fullmatch(pattern, message) for message in seen)] == []
+
+
+# What the chart ships empty, because only a site can know it: a refusal of a missing value holds only while the default stays so.
+SHIPPED_EMPTY = {
+    "models": "reasoning.baseUrl reasoning.model rerank.baseUrl",
+    "gateway": "apiKeySecretName apiKeySecretKey caConfigMapName",
+    "tracing": "endpoint deploymentEnvironment serviceName",
+    "openobserve": "runAsId",
+    "metrics": "collector.enabled serviceMonitor.enabled",
+    "route": "destinationCA",
+    "networkPolicy": "allowedNamespaces",
+    "feedback": "secretName",
+    "siteEval": "arms",
+    "openwebui": "secretName host ratings oidc.providerUrl oidc.clientId oidc.allowedRoles oidc.adminRoles oidc.caBundle idpEgress.cidrs",
+    "teamTools": "model.egress.cidrs splunk.secretName splunk.config splunk.caBundle splunk.splunkEgress.cidrs splunk.idpEgress.cidrs "
+                 "gitlab.secretName gitlab.config gitlab.caBundle gitlab.gitlabEgress.cidrs gitlab.idpEgress.cidrs",
+    "zosRead": "secretName bridgeToken.secretName pipeSecret.secretName auditKey.secretName securityProductDecides datasetAllowlist libraryAllowlist "
+               "jesJobnamePrefixes jesOwnerPrefixes ftp.host ftp.hostIp ftp.transportMode ftp.caBundle ftp.datasetForm ftp.memberForm connectors "
+               "defaultSystem nodeNames",
+    "toolResearch": "tools pipeSecret.secretName auditKey.secretName splunk.secretName splunk.smf gitlab.secretName",
+    "groupStatement": "secretName",
+    "ingest": "corpusPVC peerUrls retireDocs generations.args contextLlmBaseUrl contextLlmModel",
+    "pullSecret": "name",
+}
+
+
+def test_the_chart_ships_empty_what_only_a_site_can_know():
+    def empty(node, *path):
+        if isinstance(node, dict) and node:
+            return {name for key, held in node.items() for name in empty(held, *path, key)}
+        return {".".join(path)} if node in ("", [], {}, None) else set()
+
+    shipped = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
+    assert empty(shipped) == {f"{part}.{name}" for part, names in SHIPPED_EMPTY.items() for name in names.split()}
 
 
 @pytest.mark.parametrize(("build", "gone", "start"), TAKEN_AWAY, ids=[gone[0] for _, gone, _ in TAKEN_AWAY])

@@ -72,7 +72,7 @@ from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import GitLabRows
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
-from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.live_state import NAME_REFUSED, ZosObservation
 from rosetta.agent.member_references import Reference
 from rosetta.agent.prompt_frames import (
     EXCERPTS_DATA,
@@ -508,7 +508,7 @@ class _Round:
         source, library, code = observation.source, planned.asked.shown.partition("(")[0], observation.code
         if observation.has_content:
             self.libraries.add(library)
-        self.refused += code == "not_readable" and library not in self.libraries
+        self.refused += code in NAME_REFUSED and library not in self.libraries
         self.calls[source] -= code == NOT_IN_CODE_PAGE  # refused before z/OS was asked
         lane = self._lane(planned.asked)
         self.busy[lane] = self.busy[lane] + 1 if code in _BUSY else 0

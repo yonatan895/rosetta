@@ -137,7 +137,7 @@ _ORDINARY: Final = _MACHINE | _PLAIN | _WITH_SYMBOLS
 _LINES_MAX: Final = 10  # of an ordinary statement
 _HEAD_RE = re.compile(r"\S*\s+(\S+)\s*")
 _OPERATION_RE = re.compile(r"[A-Z@#$_&][\w@#$&.]*", re.IGNORECASE)
-_OPERAND_RE = re.compile(r"(?!\d+\.$)[\w@#$&(=',*](?!\*)[^:;\"?!]*$|" + _KEYWORD_RE.pattern + "|.?'", re.IGNORECASE)
+_OPERAND_RE = re.compile(r"(?!\d+\.$)[\w@#$&(=',](?!\*)[^:;\"?!]*$|" + _KEYWORD_RE.pattern + "|.?'", re.IGNORECASE)  # a * can begin a comment
 _LONE_MARK_RE = re.compile(r"(.*?)(?:(?:^|\s{2,})[Xx*+-])+")  # a mark, wherever it stands behind the operand
 _JOINED_MARK_RE = re.compile(r".*=.*,[*+-]")  # right behind the comma of a keyword operand
 # With one of these the assembler has other columns, or it does not read each line as a statement.
@@ -196,9 +196,10 @@ def _is_own(lines: Sequence[str], at: int, names: AbstractSet[str]) -> bool:
 
 
 def _is_behind(line: str) -> bool:
-    """Whether a line that begins behind column 16 can be a statement, and not the next operand."""
+    """Whether a line that begins behind column 16 can be a statement or a comment, and not the next operand."""
     words = line.split(None, 2)
-    return line[15:16] == " " and _OPERATION_RE.fullmatch(words[0]) is not None and (len(words) > 1 or words[0].upper() in _OWN)
+    return line[15:16] == " " and (_OPERAND_RE.match(words[0]) is None or _OPERATION_RE.fullmatch(words[0]) is not None
+                                   and (len(words) > 1 or words[0].upper() in _OWN))
 
 
 def _hlasm_statement(lines: Sequence[str], first: int, names: AbstractSet[str]) -> tuple[int, list[str]] | None:

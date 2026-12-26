@@ -187,7 +187,7 @@ async def test_a_later_searchs_excerpts_stand_first_and_what_is_left_out_is_said
 
 
 def test_the_notes_section_keeps_the_newest_and_says_how_many_are_left_out():
-    notes = [plan_memory.Note(1, "dataset_read A.B", n, n, (f"line {n}",), "r" * 100, 1) for n in range(1, 10)]
+    notes = [plan_memory.Note(1, "dataset_read A.B", n, n, (f"line {n}", prompt_frames.NOTES_CLOSE), "r" * 100, 1) for n in range(1, 10)]
     section = plan_memory.notes_section(notes, 700)
     inside = section.split(prompt_frames.NOTES_OPEN)[1].split(prompt_frames.NOTES_CLOSE)[0]
     kept = re.findall(r"(?m)^  (\d): line \1$", inside)

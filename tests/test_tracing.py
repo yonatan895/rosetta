@@ -778,7 +778,7 @@ def test_settings_knobs_reach_batch_processor(monkeypatch):
     ("op", "expect_shutdowns", "provider_cleared"),
     [("shutdown_tracing", 1, True), ("flush_tracing", 0, False)],
 )
-def test_lifecycle_flush_and_swallows_errors(monkeypatch, op, expect_shutdowns, provider_cleared):
+def test_lifecycle_flush_and_swallows_errors(monkeypatch, caplog, op, expect_shutdowns, provider_cleared):
     provider = FakeProvider()
     monkeypatch.setattr(tracing_mod, "_provider", provider)
     getattr(tracing_mod, op)()
@@ -792,6 +792,7 @@ def test_lifecycle_flush_and_swallows_errors(monkeypatch, op, expect_shutdowns, 
 
     monkeypatch.setattr(tracing_mod, "_provider", ExplodingProvider())
     getattr(tracing_mod, op)()  # must not raise
+    assert "RuntimeError" in caplog.text and "collector gone" not in caplog.text
     if provider_cleared:
         assert tracing_mod._provider is None
 

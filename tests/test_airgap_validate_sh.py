@@ -1079,6 +1079,8 @@ def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
     (ws / "dist").rmdir()
     ok = _guard_run(ws, "../MANIFEST.txt")
     assert ok.returncode == 0, ok.stderr
+    own = _guard_run(ws, "../MANIFEST.txt", {_UP: str(bundle / "sneakernet-signing.pub")})
+    assert (own.returncode, own.stderr) == (1, _inside(_UP))
     (bundle / "MANIFEST.txt").write_text((bundle / "MANIFEST.txt").read_text() + "x: y\n")
     bad = _guard_run(ws, "../MANIFEST.txt")
     assert bad.returncode != 0
@@ -1660,9 +1662,9 @@ def test_validate_invalid_boolean_from_env_file_then_corrected(tree):
 
 
 def test_validate_nfs_snapshot_storage_refused_then_corrected(tree):
-    r = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "nfs-client"})
+    r = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "managed-nfs"})
     assert r.returncode != 0
-    assert "SNAPSHOT_STORAGE_CLASS='nfs-client' looks like NFS" in r.stderr
+    assert "SNAPSHOT_STORAGE_CLASS='managed-nfs' looks like NFS" in r.stderr
     ok = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "gp3-block"})
     assert ok.returncode == 0, ok.stderr
 

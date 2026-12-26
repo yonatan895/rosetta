@@ -876,7 +876,7 @@ class Settings(BaseSettings):
     # (docs/ingest.md#swap-index-wait); 0 switches without reading its status.
     ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=172800)
     # The staging data copy is made by the Qdrant peers themselves: each recovers each staging
-    # shard from its own stream of the live shard (docs/ingest.md#server-side-copy); false, or
+    # shard from one peer's stream of the live shard (docs/ingest.md#server-side-copy); false, or
     # a layout that copy was not proven on, copies through the points API.
     ingest_copy_server_side: bool = False
     # A staging generation's optimizers are off while a run writes points into it, and restored

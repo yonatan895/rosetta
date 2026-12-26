@@ -227,22 +227,22 @@ def test_parse_workers_that_keep_dying_abort_the_run_unpublished(
 def test_worker_found_dead_at_submit_requeues_and_the_next_run_converges(tmp_path, monkeypatch):
     """A worker that dies before the parent's next submit makes that submit raise
     BrokenProcessPool. The file being submitted never reached a worker, so it waits and is not a
-    suspect. Submit 2 finds the first file's parse in flight: that file is re-parsed alone (submit
-    3). Submit 4 finds the isolation pool's idle worker dead with nothing in flight: the pool is
-    rebuilt at once. Every file publishes and the next ordinary run re-parses nothing."""
+    suspect. Submit 3 finds two parses in flight: those files are re-parsed one by one (submits 4
+    and 6). Submits 5 (the second of them) and 7 (the file of submit 3) find an idle worker dead with
+    nothing in flight: the pool is rebuilt at once. Every file publishes and the next ordinary run re-parses nothing."""
     from rosetta.ingest import run_ingest
     from tests.helpers_ingest_crash_worker import worker_killed_before_submit
 
     corpus, paths = _crash_corpus(tmp_path, monkeypatch, [])
     failures: list[int] = []
-    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", worker_killed_before_submit({2, 4}, failures))
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", worker_killed_before_submit({3, 5, 7}, failures))
     fake = _FakeQdrant()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
     progress = tmp_path / "inventory.jsonl"
-    assert main(_migration_args(corpus, progress)) == 0
-    assert failures == [2, 4]
+    assert main(_migration_args(corpus, progress, "--workers", "2")) == 0
+    assert failures == [3, 5, 7]
     records = [json.loads(l) for l in progress.read_text().splitlines() if l.strip()]
     assert sorted((r["path"], r["status"]) for r in records) == sorted(
         (path, "upserted") for path in paths.values())
@@ -549,7 +549,8 @@ def test_sigterm_inside_a_spawn_stops_workers_only_after_it_returns(monkeypatch)
     assert stops == [1, 1]
 
 
-def test_no_file_starts_while_a_suspect_parses_alone(tmp_path, monkeypatch):
+@pytest.mark.parametrize("workers", ["1", "2"], ids=["new-file", "next-suspect"])
+def test_no_file_starts_while_a_suspect_parses_alone(tmp_path, monkeypatch, workers):
     """A suspect must parse alone: if a file started beside it crashed, the innocent suspect
     would be recorded as the culprit. The pool is a thread whose worker dies at one file: every
     pending parse fails and the pool refuses more. An upsert ends once the suspect has started,
@@ -625,7 +626,7 @@ def test_no_file_starts_while_a_suspect_parses_alone(tmp_path, monkeypatch):
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
     progress = tmp_path / "inventory.jsonl"
-    assert main(_migration_args(corpus, progress)) == 1
+    assert main(_migration_args(corpus, progress, "--workers", workers)) == 1
 
     assert (crasher, True) in {(path, again) for path, again, _ in submissions}
     beside_a_suspect = [(path, in_flight) for path, again, in_flight in submissions
