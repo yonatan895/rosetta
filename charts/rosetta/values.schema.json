@@ -187,6 +187,7 @@
       "INGEST_DEFER_OPTIMIZERS": {"type": "boolean"},
       "INGEST_DENSE_REUSE": {"type": "string", "enum": ["fresh", "report", "reuse"]},
       "INGEST_DIRECT_WRITES": {"type": "boolean"},
+      "INGEST_DROP_OLD_SNAPSHOTS": {"type": "boolean"},
       "INGEST_FINISH_INTERRUPTED_COPY": {"type": "boolean"},
       "INGEST_HOLD_BEFORE_SWITCH": {"type": "boolean"},
       "INGEST_MAX_TEXT_BYTES": {"type": "integer", "minimum": 1024, "maximum": 67108864},

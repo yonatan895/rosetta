@@ -125,6 +125,7 @@ from rosetta.ingest.dense_reuse import Report as DenseReuseReport
 from rosetta.ingest.dense_reuse import Reuse as DenseReuse
 from rosetta.ingest.embed import build_embedder, embed_batch, waiting_when_busy, with_heading_words
 from rosetta.ingest.embed_text import chunk_embed_text
+from rosetta.ingest.generations import drop_old_snapshots
 from rosetta.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
     ParsedDoc,
@@ -3511,6 +3512,9 @@ def _recertify_live(
             }
         )
     )
+    if settings.ingest_drop_old_snapshots:
+        assert live is not None
+        drop_old_snapshots(settings, progress=progress, serving=live)
     return 0
 
 
@@ -3941,8 +3945,7 @@ def _build_and_cut_over(
     if settings.ingest_hold_before_switch:
         # Two-step publication: the sidecar and any approved removals stay recorded, so the
         # identical rerun without the hold resumes this sealed build (no parse, no embed),
-        # verifies it again, snapshots the live generation and switches. Nothing that serves
-        # was changed.
+        # verifies it again and switches. Nothing that serves was changed.
         log.info(json.dumps({"action": "publish_held", "alias": alias, "staging": staging, "live": live}))
         return 0
     if settings.ingest_swap_index_wait_s:
@@ -3986,6 +3989,8 @@ def _build_and_cut_over(
         "selected": settings.dense_quantization,
     }))
     log.info(json.dumps({"action": "publish", **{k: str(v) for k, v in summary.items()}}))
+    if settings.ingest_drop_old_snapshots:
+        drop_old_snapshots(settings, progress=progress, serving=staging)
     return 0
 
 

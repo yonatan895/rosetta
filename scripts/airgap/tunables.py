@@ -1123,6 +1123,18 @@ TUNABLES: tuple[Tunable, ...] = (
             "waiting, as before (docs/ingest.md#swap-index-wait).",
             minimum=0, maximum=172800,
             lifecycle="capacity"),
+    # The snapshots of older published indexes, gone with the ingest (docs/ingest.md#drop-old-snapshots).
+    Tunable("INGEST_DROP_OLD_SNAPSHOTS", "bool", False, ("ingest",), "operational",
+            "The alias switch takes no safety snapshot, and the ingest ends by deleting the data "
+            "snapshots of every older published index, those made by hand too, once every Qdrant "
+            "pod names the new index. The older indexes stay: they are the way back, a snapshot is "
+            "not. What cannot be deleted costs a log line, never the run, and the next ingest tries "
+            "again; false takes a snapshot at each switch and deletes none, as before "
+            "(docs/ingest.md#drop-old-snapshots).",
+            lifecycle="rollout",
+            exit_evidence="one site ingest with it on whose old_snapshots line says done, and the "
+                          "maintainer's default approval",
+            review_by="2027-02-01"),
     # A staging's optimizers off while a run writes into it (docs/ingest.md#deferred-optimizers).
     Tunable("INGEST_DEFER_OPTIMIZERS", "bool", True, ("ingest",), "operational",
             "While a publish run writes points into the new generation it builds (the staging "

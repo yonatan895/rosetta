@@ -423,8 +423,8 @@ def resolve_live_collection(client: QdrantReader, settings: Settings) -> tuple[s
 
 
 def snapshot_collection(client: QdrantPoints, collection: str) -> str:
-    """Server-side snapshot; returns its name. Ingest runs never delete one; only the operator
-    disposal commands do."""
+    """Server-side snapshot; returns its name. Deleted by the operator's disposal commands and, with
+    INGEST_DROP_OLD_SNAPSHOTS, at the end of an ingest (`generations`)."""
     snap = client.create_snapshot(collection, wait=True)
     if snap is None or not snap.name:
         raise RuntimeError(f"snapshot of {collection!r} returned no name — refusing to proceed.")
@@ -891,10 +891,10 @@ def swap_alias_to(
     client: QdrantPoints, settings: Settings, new_physical: str, old_physical: str | None,
     *, build_id: str | None = None,
 ) -> dict[str, str | None]:
-    """Point the alias at new_physical in one atomic call; the old one is kept plus a safety
-    snapshot. Alias updates are not compare-and-swap, so the alias is re-read just before
-    the call and the swap refuses unless it still resolves to `old_physical`. The re-read only
-    narrows the race; the publish target lock is the primary control."""
+    """Point the alias at new_physical in one atomic call; the old one is kept, plus a safety
+    snapshot unless INGEST_DROP_OLD_SNAPSHOTS is on. Alias updates are not compare-and-swap, so the
+    alias is re-read just before the call and the swap refuses unless it still resolves to
+    `old_physical`. The re-read only narrows the race; the publish target lock is the primary control."""
     alias = settings.qdrant_collection
     from rosetta.ingest.build import build_aliases
 
@@ -903,7 +903,7 @@ def swap_alias_to(
     if any(name in observed for name in immutable):
         raise RuntimeError("immutable build alias already exists; refusing to rebind it")
     safety_snapshot: str | None = None
-    if old_physical is not None:
+    if old_physical is not None and not settings.ingest_drop_old_snapshots:
         with stage_timing.stage("snapshot", collection=old_physical):
             safety_snapshot = snapshot_collection(client, old_physical)
     # Re-read: a dangling alias still occupies the name and needs the delete half.
