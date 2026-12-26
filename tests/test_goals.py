@@ -1009,6 +1009,13 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
     assert "Nothing was agreed" not in said(rig.order("agree", rig.proposed(), text="mine")) and state_of(rig.rows()) == "works"
 
 
+def test_whoever_may_order_on_the_system_can_stop_a_task_before_its_users_yes_and_the_page_says_so(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES))
+    rig.play(new)
+    assert "Everybody who may have programs written on SYSA sees that there is a task and can stop it, also before you agree." in said(rig.order("result"))
+    assert rig.order("stop", owner=OTHER)["task"]["state"] == "stopped"
+
+
 # The model server
 
 TOOL = {"type": "function", "function": {"name": "t", "description": "", "parameters": {}}}
