@@ -324,6 +324,9 @@ class Keeps:
     def __init__(self, dice: random.Random) -> None:
         self.dice, self.kept, self.runs = dice, list[str](), list[str]()
 
+    def listed(self) -> list[str]:
+        return [line for n, run in enumerate(self.runs, 1) for line in (f"{run} ran", f"DEMO{run[-4:]} ran", f"JOB{n:05} ran")]
+
     async def spoken(self) -> Spoken:
         return Spoken({name: Language(name.upper(), "- as it is", "It wrote", False) for name in ("awk", "sh")}, "")
 
@@ -336,7 +339,7 @@ class Keeps:
         right = [*(["REPORT KEYS"] if run["start"] == "RUN" else []), *(f"{key} {keys.count(key)}" for key in dict.fromkeys(keys))]
         self.kept += filter(None, [run["argument"], *run["input"], *right])
         refused = [f"IEC150I 913-38,IFG0194E,DEMO1,GO,SYSUT1,D1,V1,SITE.{one.split()[0]}.K1" for one in self.kept[-9:]]
-        more: dict[str, Any] = self.dice.choice([{}] * 6 + [{"output": [*right, *self.kept, *self.runs]}, {"return_code": 8, "said": ["IEC141I 013-18", *self.kept[-9:]]}] + [
+        more: dict[str, Any] = self.dice.choice([{}] * 6 + [{"output": [*right, *self.kept, *self.listed()]}, {"return_code": 8, "said": ["IEC141I 013-18", *self.kept[-9:]]}] + [
             {"return_code": 12, "said": refused}] * 2)
         return Seen("done", {"ran": "ended", "return_code": 0, "output": right} | more, {"name": f"DEMO{run['id'][-4:]}", "number": f"JOB{len(self.runs):05}"})
 
@@ -391,7 +394,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
             return rig.order("answer", text=f"Do it, {n}." + dice.choice(("", f"\n{mine.replace('mine', f'mine {n}').replace(' 1', f' 1{n}')}")))
 
         rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=10_000, look_s=0.0, calls=20),
-                  **zos(lambda: "\n".join([*place.kept, *(line for n, run in enumerate(place.runs, 1) for line in (f"{run} ran", f"DEMO{run[-4:]} ran", f"JOB{n:05} ran")), "the end"])))
+                  **zos(lambda: "\n".join([*place.kept, *place.listed(), "the end"])))
         rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
         rig.play(*[step] * 6)
         return rig
@@ -590,7 +593,8 @@ def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_agai
         if hears.startswith("a word") or hour >= ends_at:
             (tmp_path / "go-on").touch()
         ended = any((one / "code").exists() for one in rig.stand.folder.iterdir())  # only then the connector has a word for how
-        return 0.25 if rig.stand.started() and hour < min(3.5, ends_at) and (ended or not hears.startswith("a word")) else 0.0
+        goes = ended if hears.startswith("a word") else not (tmp_path / "go-on").exists()  # a program that may end does so at its own pace
+        return 0.25 if rig.stand.started() and hour < 3.5 and goes else 0.0
     with_time(rig, passes)
     if hears == "nothing for 45 minutes":
         assert rig.play(new, agree) == ["proposes", "passed"], "the hour of a run begins when the system answers"

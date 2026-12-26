@@ -557,7 +557,8 @@ def test_what_the_server_does_not_do_is_said_and_nothing_runs(zos, user, replies
     assert (report.state, report.reason, report.submitted, zos.jobs) == (state, reason, "no", [])
 
 
-@pytest.mark.parametrize("reply", [UNKNOWN_SETTING, "200 r" + chr(0xDCE9)], ids=["not set", "a reply that is not text"])
+@pytest.mark.parametrize("reply", [UNKNOWN_SETTING, "200 User DEMOJOB is not allowed to use FILETYPE=SEQ", "200 r" + chr(0xDCE9)],
+                         ids=["not set", "not allowed", "a reply that is not text"])
 def test_a_session_left_in_jes_mode_reads_nothing(zos, user, reply):
     """There a RETR of a data set submits it, so the result is read on a new session."""
     def jes_stays():

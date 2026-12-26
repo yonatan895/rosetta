@@ -159,10 +159,10 @@ class Goal:
             await asyncio.wait([asyncio.ensure_future(one) for one in (rig.rests(), self.over.wait())], return_when=asyncio.FIRST_COMPLETED)
 
     def tidies_for_a_day(self):
-        """The page after it."""
+        """The page after it. Who tidies also wakes when a task is stopped or deleted, and when the worker starts anew: here every six hours."""
         rig, until = self.worker(), run_service.time.passed + DAY_S
         while run_service.time.passed < until:
-            run_service.time.passed += asyncio.run(rig.worker._delete_left())[1]
+            run_service.time.passed += min(DAY_S / 4, asyncio.run(rig.worker._delete_left())[1])
         page = said(rig.order("result"))
         rig.log.close()
         return page
@@ -179,13 +179,14 @@ HELD_SUM = "```\ntest held one, held back\ninput:\n|40\n|2\noutput:\n|42\n```"
 def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, tmp_path, monkeypatch, what, kind):  # noqa: F811
     goal = Goal(site, tmp_path / "goal")
     assert goal.says(lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"))[0] == "proposes"
-    refusing, times = Refusing(site, monkeypatch, what, kind), 1 if kind == "not authorized" or what == "logon" else 3
+    refusing, times, asked = Refusing(site, monkeypatch, what, kind), 1 if kind == "not authorized" or what == "logon" else 3, 0
     for step in (agree, lambda rig: rig.order("answer", text="go on")):
         state, page = goal.says(step)
         sent, logons = refusing.since()
         assert logons <= 6
         if site.way == "data_sets" and what in JOBS or site.z and what == "filter":
-            assert state == "passed" and max(sent.values(), default=0) <= times
+            asked += sent.total()  # of all runs together; there are two filters
+            assert state == "passed" and asked <= times * (2 if what == "filter" else 1)
             continue
         assert (state, max(sent.values(), default=0)) == ("paused", times) and (times > 1 or sent.total() < 2), sent
         assert f"because SYSA {ASKED['under' if site.z and what == 'open' else what]}" in page
@@ -196,12 +197,13 @@ def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, t
     for refusing.ended in (False, False, True):
         page = goal.tidies_for_a_day()
         sent, logons = refusing.since()
-        assert max(sent.values(), default=0) <= 1 and logons <= 2
+        assert max(sent.values(), default=0) <= 1 and logons <= 5
         assert not site.names or "Not deleted there yet" in page and not refusing.ended
     assert what == "logon" or state == "passed" or "The data of its test runs on SYSA are deleted." in page
 
 
-def test_a_system_that_gives_no_answer_for_an_hour_lets_the_task_wait_however_often_the_worker_starts_anew(site, tmp_path):  # noqa: F811
+def test_a_system_that_gives_no_answer_for_an_hour_lets_the_task_wait_however_often_the_worker_starts_anew(site, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("rosetta.goals.goal.SILENT_S", 300.0)
     goal = Goal(site, tmp_path / "goal", look_s=300.0)
     goal.says(lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"))
     for step in (agree, lambda rig: rig.order("answer", text="go on")):

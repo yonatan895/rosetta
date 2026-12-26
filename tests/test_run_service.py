@@ -21,6 +21,7 @@ from rosetta.coding_loop.run_service import RunService, _Answer
 from rosetta.coding_loop.runs import RunSession
 from rosetta.goals.texts import WHY_NOT
 from rosetta.mcp.backend import UpstreamError
+from rosetta.mcp.ftp_backend import FTPSession
 from rosetta.zos_jobs.form import LANGUAGES
 from rosetta.zos_jobs.session import JobSession
 from tests.test_coding_loop import (  # noqa: F401  (fixtures)
@@ -291,7 +292,7 @@ def test_a_look_can_stay_for_the_end_and_misses_none_that_comes_between_two_read
     assert service.look(asked, now())["state"] == "done"
 
 
-def test_a_call_ends_before_its_worker_gives_up(ftp):
+def test_a_call_ends_before_its_worker_gives_up(ftp, monkeypatch):
     asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
     ftp.zos.on[f"RETR '{ftp.path(asked)}.IN'"] = lambda: run_service.time.sleep(run_service.START_S)
     assert refused(service.start, asked) == (503, "not_ready") and ftp.zos.jobs == []  # later it would send nothing any more
@@ -299,6 +300,12 @@ def test_a_call_ends_before_its_worker_gives_up(ftp):
         service.look(asked, now() - run_service.LOOK_S)
     assert (said.value.status, said.value.body["code"], said.value.body["why"]) == (503, "not_read", "busy")
     assert service.start(asked, now())["job"]["number"] and len(ftp.zos.jobs) == 1
+    read = "stream_spool" if ftp.way == "spool" else "stream_dataset"
+    whole = getattr(FTPSession, read)
+    monkeypatch.setattr(FTPSession, read, lambda *args, **more: whole(*args, **more | {"deadline": time.monotonic()}))
+    with pytest.raises(_Answer) as said:
+        service.look(asked, now())
+    assert said.value.body["why"] == "no_connection", "an output that was not read in time is not refused"
 
 
 def test_a_run_that_is_deleted_while_it_waits_starts_nothing_any_more(ftp):
@@ -539,21 +546,43 @@ def test_a_refused_logon_ends_every_call_until_a_person_acts(ftp):
     ("DELE", "550 DELE fails: X. User not authorized.", "not_authorized"), ("DELE", "550 not now", "refused")])
 def test_what_the_system_refuses_is_said_with_its_reason_and_sent_once_in_a_call(ftp, verb, reply, why):
     """The worker counts these answers, so none of them may stand for several tries."""
-    asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
+    (asked, ran), service = (order(("REPORT", "rexx", "SUM")) for _ in range(2)), ftp.service()
     if verb == "DELE":
-        service.start(asked, now())
+        service.start(ran, now())
+        ftp.zos.data[f"{ftp.path(asked)}.IN"] = ("WORK01", [])  # what a transfer left that broke goes before the next one
     ftp.zos.replies[verb] = reply
     ftp.zos.commands.clear()
+    with pytest.raises(_Answer) as answer:
+        service.start(asked, now())
+    assert (answer.value.status, answer.value.body["code"], answer.value.body["why"], answer.value.body["final"]) == (503, "not_ready", why, False)
+    assert len([one for one in ftp.zos.commands if one.startswith(verb)]) == 1
     if verb == "DELE":
-        said = service.delete(asked["id"], None, now())
+        ftp.zos.commands.clear()
+        said, sent = service.delete(ran["id"], None, now()), [one for one in ftp.zos.commands if one.startswith(verb)]
         assert not said["gone"] and said["left"] and said["why"] == why
-    else:
-        with pytest.raises(_Answer) as answer:
-            service.start(asked, now())
-        assert (answer.value.status, answer.value.body["code"], answer.value.body["why"], answer.value.body["final"]) == (503, "not_ready", why, False)
-    sent = [one for one in ftp.zos.commands if one.startswith(verb)]
-    assert sent and len(set(sent)) == len(sent) and (why != "not_authorized" or len(sent) == (2 if verb == "DELE" and ftp.way == "spool" else 1)), sent
+        assert sent and len(set(sent)) == len(sent) and (why != "not_authorized" or len(sent) == (2 if ftp.way == "spool" else 1)), sent
     assert {why, "no_connection", "logon", "busy", "fault", "in_use"} <= WHY_NOT.keys(), "the worker has words for each"
+
+
+def test_a_job_that_was_refused_after_its_text_went_out_is_not_sent_again_at_once(ftp):
+    """JES may have it and not list it yet."""
+    queue, asked, service = Queue(ftp.zos), order(("REPORT", "rexx", "SUM")), ftp.service()
+    queue.late, ftp.zos.replies[STOR_JOB] = True, "+550 not now"
+    assert refused(service.start, asked) == (503, "not_ready")
+    assert service.start(asked, now())["job"]["number"] is None and len(ftp.zos.jobs) == 1
+
+
+@pytest.mark.parametrize("ftp", ["spool"], indirect=True)
+def test_what_a_program_printed_is_missing_in_the_finding_but_a_refusal_where_nobody_may_read_it(ftp):
+    """With a finding each run would ask once more for what is not authorized."""
+    asked, service = order(("REPORT", "rexx", "PRINTS, ENDS 12")), ftp.service()
+    file = f"RETR {service.start(asked, now())['job']['number']}.6"
+    ftp.zos.replies[file] = "550 not now"
+    assert service.look(asked, now())["evidence"]["said"][:2] == ("GO SYSPRINT:", "(this file could not be read)")
+    ftp.zos.replies[file] = "550 X fails: User not authorized."
+    with pytest.raises(_Answer) as answer:
+        service.look(asked, now())
+    assert (answer.value.body["why"], answer.value.body["what"]) == ("not_authorized", "each_spool_line")
 
 
 @pytest.mark.parametrize("hides", ["file", "row"])

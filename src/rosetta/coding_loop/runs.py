@@ -411,6 +411,13 @@ class RunSession:
         return True
 
 
+def _in_time(end: End) -> End:
+    """How a read ended. One whose time was over is a silence and no answer of the system."""
+    if end is End.NOT_READ:
+        raise Timeout("an output of the run was not read to its end")
+    return end
+
+
 def _all(read: Callable[[Callable[[str], bool]], End]) -> tuple[list[str], bool]:
     lines: list[str] = []
 
@@ -418,9 +425,7 @@ def _all(read: Callable[[Callable[[str], bool]], End]) -> tuple[list[str], bool]
         lines.append(line)
         return True
 
-    end = read(on_line)
-    if end is End.NOT_READ:
-        raise Timeout("an output of the run was not read to its end")
+    end = _in_time(read(on_line))
     return lines, end is End.WHOLE
 
 
@@ -431,9 +436,7 @@ def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> li
         lines.append(line if len(line) <= OUTPUT_CHARS else line[:OUTPUT_CHARS] + _LONGER)
         return keep is None or len(lines) < keep
 
-    end = read(on_line)
-    if end is End.NOT_READ:
-        raise Timeout("an output of the run was not read to its end")
+    end = _in_time(read(on_line))
     if end is End.CUT and (keep is None or len(lines) < keep):
         raise TooLong("an output of the run is too long")
     return lines
