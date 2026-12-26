@@ -2134,21 +2134,20 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 <a id="task-buttons"></a>
 ### Buttons and one list for every kind of task
 
-**Status:** built, proposed; there wherever [jobs](#zos-jobs) are on, without a setting of their own.
+**Status:** built, proposed; there wherever [jobs](#zos-jobs) are on, without a setting of their own. **Decision owners:**
+`agent/job_orders.py` (which orders fit), `agent/my_tasks.py` (the list, and the form in which each kind of task gives its lines).
 
-**Buttons.** The last chunk has `orders`: the orders that the service's own sentences name to agree, to see a result or to stop
-(`job_orders.offered`). What a user, a model or a system wrote is never one. The docs Pipe shows them in Open WebUI's row for
-follow-ups, five at most and a stop last, because Tab writes the first into the empty field. A press sends the order as the user's next
-message, and it is checked like a typed one. A saved chat keeps them with the answer.
+**Buttons.** The last chunk has `orders`: the orders that the service's own sentences name to agree, to see a result or to stop. What a
+user, a model or a system wrote is never one. The docs Pipe shows them in Open WebUI's row for follow-ups, five at most and a stop last,
+because Tab writes the first into the empty field. A press sends the order as the user's next message, and it is checked like a typed
+one. A saved chat keeps them with the answer.
 
 <a id="my-tasks"></a>
 **`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
-programs of each system, each with its state and the order that shows it (`agent/my_tasks.py`). Under a heading of their own stand the
-newest jobs of the last day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no
-answer is named.
+programs of each system, each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
+day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named.
 
-**Another kind of task** gives its lines as `my_tasks.Mine`, and with each answer the orders that fit. They are `agree`, `result of task` and
-`stop task` with a code of 8 digits.
+**Another kind of task** names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key
