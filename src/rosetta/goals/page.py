@@ -261,9 +261,9 @@ def _writers(rows: Sequence[Row], proposal: Proposal) -> str:
 
 
 def _why(rows: Sequence[Row], case: Case, proposal: Proposal) -> str:
-    """What the newest run of an agreed test showed. The user sees of a held-back test what the model sees of a shown one."""
-    ended = {body["id"]: body for body in of(rows, "ran")}
-    run = next((ended[job["id"]] for job in reversed(of(rows, "job")) if job["test"] == case.test.name and job["id"] in ended), None)
+    """What the newest check of an agreed test showed. The user sees of a held-back test what the model sees of a shown one."""
+    ended, work = {body["id"]: body for body in of(rows, "ran")}, f":{case.start}:{case.test.name}"
+    run = next((ended[job["id"]] for job in reversed(of(rows, "job")) if job["work"].endswith(work) and job["id"] in ended), None)
     seen = replace(case, test=replace(case.test, shown=True))
     return judged(seen, Found.from_row(run), "It wrote", proposal.system)[1] if run else ""
 
