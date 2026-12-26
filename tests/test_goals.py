@@ -501,13 +501,15 @@ def test_a_test_that_the_user_shows_is_enough_and_the_second_writer_hears_it(tmp
 
 
 def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:
-    mine = f"{GOAL}\n```\ntests:\ntest mine, held back\ninput:\n|C 1\noutput:\n|REPORT KEYS\n|C 1\n```"
+    held = "\n".join(f"test {name}, held back\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1" for name, key in (("mine", "C"), ("said", "D")))
+    mine = f"{GOAL} So D 1 gives REPORT KEYS and D 1.\n```\ntests:\n{held}\n```"
     name = "the same case: again, by a name that is too long"
     files_ = [*PROPOSAL["files"], {"name": "PREP", "language": "sh", "does": "starts RUN for a test"}]
 
     def proposes(output: str) -> Rig:
         tests = [*PROPOSAL["tests"], {"name": name, "input": "C 1\n", "output": f"REPORT KEYS\n{output}"},
-                 *({"name": f"by PREP {n}", "start": "PREP", "output": "REPORT KEYS"} for n in range(7))]
+                 {"name": "by PREP", "start": "PREP", "output": "REPORT KEYS"},
+                 *({"name": f"more {n}", "input": f"E{n} 1\n", "output": f"REPORT KEYS\nE{n} 1"} for n in range(6))]
         rig = Rig(tmp_path / output[-1], Script(
             line(call("propose", {**PROPOSAL, "tests": []}), call("propose", {**PROPOSAL, "files": files_}),
                  call("propose", {**PROPOSAL, "files": files_, "tests": tests})), line(text="Proposed."),
@@ -517,7 +519,7 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
     rig = proposes("C 1")
     none, alone, taken = tool_texts(rig)
     assert "at least one test must start RUN" in none and "so the user or a test must start it" in alone
-    assert "One test of the second writer is held back" in taken and [case.test.shown for case in proposal_of(rig.rows()).cases].count(False) == 2
+    assert "One test of the second writer is held back" in taken and [case.test.shown for case in proposal_of(rig.rows()).cases].count(False) == 3
     assert "expect different results" not in said(rig.order("result"))
     assert rig.play(agree) == ["passed"] and tool_texts(rig)[-1] == "Test the same case - again - by a name that i passed."
     rig = proposes("C 2")
