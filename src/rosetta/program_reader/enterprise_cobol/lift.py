@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import disasm
 from rosetta.program_reader.enterprise_cobol import values as v
+from rosetta.program_reader.enterprise_cobol.limit import TimeUp
 from rosetta.program_reader.enterprise_cobol.values import (
     binary,
     content,
@@ -239,6 +240,15 @@ class Lift:
         self.longer: dict[Any, Any]
         self.loose, self.longer = set(), {}  # packed fields read by UNPK alone; those that are the first bytes of a longer one -> its length
         self.broken: list[Any] = []  # places where a rule of this reader failed
+        self.late: int | None = None  # where the time was over: for reading,
+        self.flat: int | None = None  # for the structure,
+        self.rest: int | None = None  # for writing
+        self.untold = 0  # fields without a line for the same reason
+        self.block = 0  # the one that is read; 0: none
+        self.cell_of: dict[int, int] = {}  # place behind a PERFORM -> its cell
+        for c, places in flow.returns.items():
+            for o in places:
+                self.cell_of.setdefault(o, c)
         self.watched: frozenset[int] = frozenset()  # instructions that somebody asks for
         self.works: dict[int, list[tuple[bool, Expr | None]]] = {}  # for these: what they find in storage and what they write
         self.unseen: dict[Any, Any] = {}  # what the text says from public descriptions only -> places
@@ -260,6 +270,7 @@ class Lift:
     def performs(self) -> list[tuple[int, int, int, int, bool]]:
         """A PERFORM saves the way out of its range and restores it at the end: (start, end, cell, return address, made by the compiler for itself)"""
         f, began, out = self.f, {}, []
+        backs: dict[int, list[int]] = {}
         self.mid: dict[int, dict[str, Any]]
         self.sorted, self.mid = sorted(f.states), {}
         for o in f.order:
@@ -273,7 +284,9 @@ class Lift:
                 began[k.d2, k.d1] = o
             elif (k.d1, k.d2) in began:
                 s = began.pop((k.d1, k.d2))
-                back = [r for r in f.returns.get(k.d1, ()) if s < r <= o]
+                if k.d1 not in backs:
+                    backs[k.d1] = sorted(f.returns.get(k.d1, ()))
+                back = backs[k.d1][bisect.bisect_right(backs[k.d1], s) : bisect.bisect_right(backs[k.d1], o)]
                 to = [f.targets[q] for q in f.order[bisect.bisect_left(f.order, s) : bisect.bisect_right(f.order, o)] if isinstance(f.targets.get(q), int)]
                 if back:  # the compiler's own routines stand outside of the program's statements
                     out.append((s, o, k.d1, back[0], any(not self.begin <= t < self.end for t in to)))
@@ -285,14 +298,16 @@ class Lift:
 
     def loops(self) -> None:
         """PERFORM with VARYING, UNTIL or TIMES: the branches to the paragraph become the PERFORM and the way back to the test"""
-        by: dict[int, list[Item]] = {}
+        by: dict[int, list[Item]] = {}  # place -> branches there
+        more: dict[int, list[Item]] = {}  # number of an item -> what stands for it
         for i in self.items:
             if i.kind in ("jump", "perform"):
                 by.setdefault(i.at, []).append(i)
         places = sorted(by)
         for s, e, cell, back, own in self.ranges:
-            its = [i for o in places[bisect.bisect_left(places, s) : bisect.bisect_right(places, e)] for i in by[o]]
-            out = [i for i in its if isinstance(i.to, int) and not s <= i.to <= e]
+            out = [
+                i for o in places[bisect.bisect_left(places, s) : bisect.bisect_right(places, e)] for i in by[o] if isinstance(i.to, int) and not s <= i.to <= e
+            ]
             if own or not out:
                 continue
             last = max(out, key=lambda i: i.at)
@@ -307,17 +322,21 @@ class Lift:
                 Item("perform", at, {at}, to=last.to, cell=cell, block=last.block, pos=at + 1),
                 Item("jump", at, {at}, cond=None, to=back, block=last.block, pos=at + 1.5),
             ]
-            n = self.items.index(last)
-            if last.kind == "perform":
-                self.items[n : n + 1] = new
-            else:
+            if last.kind != "perform":
                 last.cond, last.to = negate(last.cond), at + self.f.ins[at].size
-                self.items[n + 1 : n + 1] = new
-            same = by[at]
-            same[same.index(last) : same.index(last) + 1] = new if last.kind == "perform" else [last, *new]
+                new = [last, *new]
+            more[id(last)] = new
+            n = next(n for n, i in enumerate(by[at]) if i is last)
+            by[at][n : n + 1] = new
             for i in out:
                 if i is not last:
                     i.to = at + 1
+
+        def spread(i: Item) -> list[Item]:
+            return [x for y in more[id(i)] for x in ([y] if y is i else spread(y))] if id(i) in more else [i]
+
+        if more:
+            self.items = [x for i in self.items for x in spread(i)]
 
     def inline(self, st: State, o: Any) -> bool:
         """Runs a routine that the compiler has made for itself, such as the one for the length of a table; False if it is not a simple one."""
@@ -669,6 +688,18 @@ class Lift:
         st.cc, st.cp = ("cmp", a, b), prov
 
     def run(self, entry: int) -> Lift:
+        try:
+            self.blocks()
+            self.block = 0
+            self.loops()
+        except TimeUp:
+            if not self.block:
+                self.f.cut_short = True  # half of the work on the branches: no statement is sure
+            else:
+                self.stop_at(self.block)
+        return self
+
+    def blocks(self) -> None:
         f = self.f
         for o, t in f.targets.items():
             r = self.range_of(o)
@@ -678,11 +709,11 @@ class Lift:
         self.work, self.more = list(self.sorted), set()
         at = 0
         while at < len(self.work):
-            b = self.work[at]
+            b = self.block = self.work[at]
+            self.p.limit.check()
             at += 1
             if b in self.skip:
                 continue
-            self.block = b
             if self.fill(b):
                 continue
             st = self.enter(b)
@@ -709,8 +740,15 @@ class Lift:
                 if o in f.states:
                     self.go(st, o)
                     break
-        self.loops()
-        return self
+
+    def stop_at(self, b: int) -> None:
+        """The time is over at block b: whatever stands from there on is not read. The blocks were taken in the order of their places; the
+        last statements in front of it may go on behind it."""
+        self.late = b
+        self.items = [i for i in self.items if i.at < b]
+        self.used = {o for o in self.used if o < b}
+        for i in self.items[-5:]:
+            i.q = True
 
     def swallow(self, a: int, b: int) -> None:
         """instructions from a to b belong to what has been read already"""
@@ -1634,7 +1672,7 @@ class Lift:
                 self.next, self.stop, self.jumped = r[3], False, r[3]
                 return
             if isinstance(to, int) and r and not r[0] <= to <= r[1] or not r and self.next in self.returned:
-                cell = r[2] if r else next(c for c, s in self.f.returns.items() if self.next in s)
+                cell = r[2] if r else self.cell_of[self.next]
                 self.items.append(Item("perform", o, {o}, to=to, cell=cell, block=self.block))
                 return
             self.items.append(Item("jump", o, {o}, cond=None, to=to, block=self.block))

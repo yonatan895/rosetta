@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import bisect
+import itertools
 import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
@@ -215,8 +216,17 @@ def sql(l: Lift, items: list[Item], t: Text) -> list[Any]:
 
 def broken(l: Lift) -> list[Any]:
     out = ["? THE FLOW was not followed to its end, the program is too large: addresses can be wrong, no statement is sure"] if l.f.cut_short else []
-    return (
-        out + ["? THE READER FAILED in a rule of its own at {}: shown as instructions".format(" ".join(f"{o - l.p.base:04X}" for o in sorted(set(l.broken))))]
+    over = f"? THE TIME of {round(l.p.limit.seconds, 2):g} seconds was over: "
+    if l.late is not None:
+        out.append(f"{over}from {l.late - l.p.base:04X} on nothing was read, the code stands as instructions; first values of the data may be missing")
+    if l.flat is not None:
+        out.append(f"{over}from {l.flat - l.p.base:04X} on every branch stands as GO TO")
+    if l.rest is not None:
+        out.append(f"{over}from {l.rest - l.p.base:04X} on the code stands as instructions")
+    if l.untold:
+        out.append(f"{over}{l.untold} fields are missing in the table of the data")
+    return out + (
+        ["? THE READER FAILED in a rule of its own at {}: shown as instructions".format(" ".join(f"{o - l.p.base:04X}" for o in sorted(set(l.broken))))]
         if l.broken
         else []
     )
@@ -299,6 +309,11 @@ def meets(o: int, size: int, idx: tuple[Any, ...], off: int, n: int) -> bool:
     return off + n > o and off < o + 0x8000 and ((off - o) % step < size or (o - off) % step < n)
 
 
+def understood(items: list[Item]) -> bool:
+    """False if something in the program is not understood: it may write anywhere"""
+    return not any(i.kind == "?" or i.kind == "call" and i.q for i in items)
+
+
 class Written:
     """What the program's statements write or give away. A field that nothing here touches keeps its first value."""
 
@@ -306,7 +321,7 @@ class Written:
         self.whole: dict[str, list[Any]]
         self.rows: dict[str, set[tuple[Any, ...]]]
         self.whole, self.rows = {}, {}  # area -> [(start, end)]; area -> {(offset, length, distance between entries)}
-        self.sure = not any(i.kind == "?" or i.kind == "call" and i.q for i in items)  # what is not understood may write anywhere
+        self.sure = understood(items)
         for _, area, off, n, idx in writes(l, items):
             self.add(area, off, n, idx)
         for area, q in self.whole.items():
@@ -386,7 +401,18 @@ def data(l: Lift, t: Text, items: list[Item]) -> dict[Expr, str]:
         return "WSLF".find(area[0]), area, off, -n
 
     holder = None
-    for r in sorted(rows, key=order):
+    rank = sorted(rows, key=order)
+
+    def parts(place: int) -> bool:
+        """do at least two of the fields stand in this one?"""
+        area, off, n = rank[place]
+        inside = itertools.takewhile(lambda q: q[0] == area and q[1] < off + n, itertools.islice(rank, place + 1, None))
+        return len(list(itertools.islice((q for q in inside if q[2] and q[1] + q[2] <= off + n), 2))) == 2
+
+    for place, r in enumerate(rank):
+        if l.p.limit.over():
+            l.untold = len(rank) - place
+            break
         area, off, n = r
         s = "{}+{:03X}({}{})".format(area, off, rows[r], n or "*")
         if holder and holder[0] == area and n and off + n <= holder[1] + holder[2]:
@@ -395,12 +421,8 @@ def data(l: Lift, t: Text, items: list[Item]) -> dict[Expr, str]:
             holder = r
         b = known.bytes(area, off, n) if 0 < n <= 1 << 16 and area[0] in "WS" else None
         if b is not None:
-            inner = (
-                [q for q in rows if q[0] == area and off <= q[1] and q[1] + q[2] <= off + n and q != r and q[2]]
-                if n > 24 and rows[r] == "X" and len(set(b)) > 1 and not printable(b)
-                else ()
-            )
-            s += " VALUE " + (value(t, b, rows[r]) if len(inner) < 2 else "in its parts below")
+            group = n > 24 and rows[r] == "X" and len(set(b)) > 1 and not printable(b) and parts(place)
+            s += " VALUE " + ("in its parts below" if group else value(t, b, rows[r]))
             if n and writes.constant(area, off, n):
                 s += " constant"
             if n == 1 and (area, off) in keys:

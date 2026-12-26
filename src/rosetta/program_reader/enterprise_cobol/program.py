@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import disasm
+from rosetta.program_reader.enterprise_cobol.limit import Limit
 from rosetta.program_reader.enterprise_cobol.module import ebc, u16, u32
 
 if TYPE_CHECKING:
@@ -137,6 +138,7 @@ class Program:
         self.other: list[str]
         self.options, self.uses, self.verbs, self.other, self.n_data, self.n_proc = [], [], [], [], 0, 0
         self.fault: Any = None  # why the program could not be opened
+        self.limit = Limit()
 
     def word(self, o: int) -> int:
         return u32(self.t, o)

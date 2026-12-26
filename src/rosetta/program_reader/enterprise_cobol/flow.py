@@ -13,6 +13,7 @@ import heapq
 from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import disasm
+from rosetta.program_reader.enterprise_cobol.limit import TimeUp
 
 if TYPE_CHECKING:
     from rosetta.program_reader.enterprise_cobol.disasm import Ins
@@ -256,7 +257,10 @@ class Flow:
     def run(self, entries: list[tuple[int, dict[Any, Any]]]) -> None:
         """entries: [(offset, registers)]"""
         work: list[Any] = []
-        self.alive = None
+        self.alive: set[int] | None = None  # places that a path leads to
+        self.tally: list[collections.Counter[Any]] | None = None
+        self.open: list[tuple[int, int]] = []  # (number of the cell, place behind a PERFORM) not known to be reached
+        self.nth: dict[int, int] = {}  # cells in their order
         for o, regs in entries:
             r: list[Any] = [None] * 16
             for i, v in regs.items():
@@ -265,14 +269,20 @@ class Flow:
         self.visited: set[int]
         self.dead: list[int]
         self.visited, self.dead = set(), []
-        self.tallied = 0
-        self.tally: list[collections.Counter[Any]] = []
         self.steps, self.most, self.cut_short = 0, 200 * len(self.ins) + 100000, False
+        try:
+            self.follow(work)
+        except TimeUp:
+            self.cut_short = True
+
+    def follow(self, work: list[int]) -> None:
         self.drain(work)
-        places = [o for o in reversed(self.order) if o >= self.p.main]
+        places = [o for o in reversed(self.order) if o >= self.p.main]  # from the last one to the first
         while True:  # code that nothing leads to is shown as well
-            behind: Any = next((o for s in self.returns.values() for o in sorted(s) if o not in self.states), None)
-            if behind is not None:  # behind a PERFORM that never comes back
+            while self.open and self.open[0][1] in self.states:
+                heapq.heappop(self.open)
+            if self.open:  # behind a PERFORM that never comes back
+                behind = self.open[0][1]
                 st = self.calls[behind]
                 r = [None if i in (0, 1, 14, 15) else w for i, w in enumerate(st["r"])]
                 self.join(behind, {"r": r, "mem": {}}, work)
@@ -290,10 +300,9 @@ class Flow:
     def common(self, at: int) -> list[Any]:
         """registers that hold the same everywhere; for the base of the code the one that reaches this place"""
         out: list[Any] = [None] * 16
-        if len(self.states) > 1.02 * self.tallied:  # counting it again for every place would take too long in a large program
-            self.tallied = len(self.states) if len(self.states) > 5000 else 0
+        if self.tally is None:  # counted once; join() keeps the numbers right
             seen = [st["r"] for o, st in self.states.items() if o > self.p.main]
-            self.tally = [collections.Counter(r[i] for r in seen if r[i] is not None) for i in range(14)]
+            self.tally = [collections.Counter(r[i] for r in seen if r[i] is not None) for i in range(16)]
         for i in range(2, 14):
             got = self.tally[i]
             if len(got) == 1 or got and i in (9, 10, 12, 13) and got.most_common(1)[0][1] * 2 > sum(got.values()):
@@ -310,8 +319,8 @@ class Flow:
             while work and work[0] == o:
                 heapq.heappop(work)
             if self.steps + n > self.most:
-                self.cut_short = True
-                break
+                raise TimeUp
+            self.p.limit.check()
             st = self.states[o]
             st = {"r": list(st["r"]), "mem": st["mem"]}
             last, kept = {}, False
@@ -325,7 +334,10 @@ class Flow:
                         got = self.returns.setdefault(e[1], set())
                         self.calls.setdefault(v[2], {"r": list(st["r"])})
                         save = {q: w for q, w in st["mem"].items() if q[0] == "DSA" and 0x90 <= q[1] < 0xC4} if kept else None
+                        nth = self.nth.setdefault(e[1], len(self.nth))
                         if v[2] not in got or self.saves.get(v[2]) != save:
+                            if v[2] not in got:
+                                heapq.heappush(self.open, (nth, v[2]))
                             got.add(v[2])
                             self.saves[v[2]] = save
                             for x in list(self.exits.get(e[1], {}).values()):
@@ -390,13 +402,21 @@ class Flow:
             self.states[o] = {"r": list(st["r"]), "mem": st["mem"]}
             st["own"] = False
             heapq.heappush(work, o)
+            if self.tally and o > self.p.main:
+                for got, w in zip(self.tally, st["r"], strict=False):
+                    if w is not None:
+                        got[w] += 1
             return
         changed = False
         for i in range(16):
             if old["r"][i] is not None and old["r"][i] != st["r"][i]:
+                if self.tally and o > self.p.main:
+                    self.tally[i][old["r"][i]] -= 1
+                    if not self.tally[i][old["r"][i]]:
+                        del self.tally[i][old["r"][i]]
                 old["r"][i] = None
                 changed = True
-        if old["mem"] is not st["mem"]:
+        if old["mem"] is not st["mem"] and old["mem"] != st["mem"]:
             mem = st["mem"]
             lost = [q for q, w in old["mem"].items() if mem.get(q) != w]
             if lost:

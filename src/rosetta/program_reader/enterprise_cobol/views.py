@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import bisect
 import re
+import time
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import flow, head, lift, render, shape
+from rosetta.program_reader.enterprise_cobol.limit import Limit
 from rosetta.program_reader.enterprise_cobol.program import begins, opened
 
 if TYPE_CHECKING:
@@ -52,13 +54,20 @@ def short(text: str, most: int = LINE_MAX) -> str:
     return text if len(text) <= most else text[: most - 4] + " ..."
 
 
+def share(over: float, programs: int) -> Limit:
+    """for the first of so many programs that are left: one that needs very long leaves half of the time to the others"""
+    return Limit(max(over - time.monotonic(), 1e-6) / (2 if programs > 1 else 1))
+
+
 class View:
     """One program, read once. at: a place in it that will be asked for."""
 
     def __init__(self, p: Program, at: int | None = None) -> None:
-        self.p = p
+        self.p, clock = p, p.limit
         f = flow.Flow(p)
+        clock.phase(0.35)
         f.run(entry(p))
+        clock.phase(0.55)
         self.f = f
         self.l = lift.Lift(f)
         self.asked: list[Ins] = []  # the instructions that end and that begin there
@@ -67,10 +76,12 @@ class View:
             self.asked = [k for k in (f.ins.get(q) for q in (o - 6, o - 4, o - 2, o)) if k is not None and o in (k.at, k.at + k.size)]
             self.l.watched = frozenset(k.at for k in self.asked)
         self.l.run(p.main)
+        clock.phase(0.7)
         self.s = shape.Shape(self.l)
         w = render.Writer(self.l, self.s)
         self.rows = w.write()
         self.t = w.t
+        clock.phase(1)
         self.files = head.files(self.l, self.t, self.s.items)
         self.data = head.data(self.l, self.t, self.s.items)
         self.keys: list[int] = []  # for each line the smallest offset from there on
@@ -192,16 +203,18 @@ class View:
         """Does a statement stand there or behind it?"""
         return any(r.at is not None and r.at >= start for r in self.rows)
 
-    def part(self, start: int, head: str, most: int, room: int, length: int, then: int | None = None) -> tuple[str, bool]:
+    def part(self, start: int, title: str, most: int, room: int, length: int, then: int | None = None) -> tuple[str, bool]:
         """At most so many lines and characters, then the fields that these lines name; True if they reach the end.
         length: of the section; then: where the next program in it begins."""
         rows = self.rows
+        title = "\n".join([title, *head.broken(self.l)])
         if not self.goes_on(start):
-            return f"{head}\nNo statement stands at {start:X} or behind it: there the compiler puts its constants and tables.", True
-        first = n = bisect.bisect_left(self.keys, start)
+            return f"{title}\nNo statement stands at {start:X} or behind it: there the compiler puts its constants and tables.", True
+        first = bisect.bisect_left(self.keys, start)
+        first = n = first - (first > 0 and self.keys[first] > start)  # the statement that holds the offset
         while n and rows[n - 1].at is None and rows[n - 1].depth < 0:
             n -= 1
-        room -= len(head) + len(LEGEND) + 200
+        room -= len(title) + len(LEGEND) + 200
         left, out, fields = room * 3 // 4, [], {}
         inside = self.inside(first) if n == first else ""
         if inside:
@@ -220,8 +233,8 @@ class View:
             out.pop()
         goes_on = then if whole else max(self.keys[cut], start + 1)
         if goes_on is not None:
-            head += f"\nLines from {start:X} to before {goes_on:X} of {length:X}; ask for the part from offset {goes_on:X} for the next ones."
-        return "\n".join([head, LEGEND, *out, *self.named(fields, room - sum(len(x) + 1 for x in out))]), goes_on is None
+            title += f"\nLines from {start:X} to before {goes_on:X} of {length:X}; ask for the part from offset {goes_on:X} for the next ones."
+        return "\n".join([title, LEGEND, *out, *self.named(fields, room - sum(len(x) + 1 for x in out))]), goes_on is None
 
     def named(self, fields: dict[Any, None], room: int) -> list[str]:
         """the lines of the data for the fields of a part"""
@@ -287,7 +300,7 @@ class View:
     def place(self, at: int, before: int = 14, after: int = 5) -> list[str]:
         """The statements to which the instructions before and at an offset belong. The PSW of a program check points behind the instruction that
         failed, that of a page or segment fault to it: both are told."""
-        out, marks = [self.title()], dict[int, str]()
+        out, marks = [self.title(), *head.broken(self.l)], dict[int, str]()
         for k in self.asked:
             behind = k.at + k.size - self.p.base == at
             n = self.row_of(k.at)
@@ -370,7 +383,8 @@ class View:
                 out.append(f"    and {len(found) - SETTERS} more, at " + listed([f"{r.at:04X}" for _, r in found[SETTERS:]], 30))
             if not found:
                 area = key[0]
-                who = "the program that calls this one sets it" if area[0] == "L" else "no statement of this program sets it"
+                sure = "no statement of this program sets it" if head.understood(self.s.items) else "no statement that is understood sets it"
+                who = "the program that calls this one sets it" if area[0] == "L" else sure
                 out.append(f"    {who}")
         for r in reversed(self.rows[: n + 1]):
             if r.at is None and r.text.startswith("P-"):
@@ -389,14 +403,16 @@ class View:
 class Compiled:
     """The programs of one section: mostly one; behind it those that it contains. Offsets are told from the start of the section."""
 
-    def __init__(self, m: Module, start: int, length: int, at: int | None = None) -> None:
+    def __init__(self, m: Module, start: int, length: int, at: int | None = None, seconds: float = 0) -> None:
         self.length, self.followed = length, 0  # followed: bytes of the instructions
         self.begin = [o - start for o in range(start, start + length, 8) if begins(m.text, o)]
         self.views: list[View] = []
+        over = time.monotonic() + seconds
         for n, o in enumerate(self.begin):
             p = opened(m, start + o, base=start)
             if p.fault:
                 raise ValueError(p.fault)
+            p.limit = share(over, len(self.begin) - n) if seconds else Limit()
             self.views.append(View(p, at if at is not None and self.holds(at) == n else None))
             self.followed += sum(k.size for k in self.views[n].f.ins.values())
 

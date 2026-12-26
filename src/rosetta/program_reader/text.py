@@ -61,8 +61,9 @@ def _places(found: Mapping[str, Sequence[str]]) -> list[str]:
 class Text:
     """The sections of one module, each followed when it is first asked for."""
 
-    def __init__(self, m: Module) -> None:
-        self.m = m
+    def __init__(self, m: Module, until: float | None = None) -> None:
+        """`until`: the time after which a COBOL program is told as far as it was read."""
+        self.m, self.until = m, until
         self.cells = {r.at: r for r in m.constants}
         self.entries = {at: name for name, at in m.labels.values()} | {s.at: s.name for s in m.sections.values() if s.name and s.length}
         self.dcbs = set(flow.file_blocks(m.text))
@@ -74,7 +75,7 @@ class Text:
     def _as_cobol(self, number: int) -> tuple[list[str], int]:
         """The overview of a section that is told as COBOL, and the bytes of its instructions; nothing for all others."""
         mine = [s.number for s in self.m.sections.values() if enterprise_cobol.is_yours(self.m, s)]
-        told = enterprise_cobol.told(self.m, self.m.sections[number]) if number in mine else None
+        told = enterprise_cobol.told(self.m, self.m.sections[number], None, self.until) if number in mine else None
         return (told.overview(min(COBOL_ROOM, COBOLS_ROOM // len(mine))), told.followed) if told else ([], 0)
 
     def _flow(self, number: int) -> flow.Flow:
@@ -558,7 +559,7 @@ class Text:
         s, start = meant
         head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
         if enterprise_cobol.is_yours(self.m, s):
-            if told := enterprise_cobol.told(self.m, s):
+            if told := enterprise_cobol.told(self.m, s, None, self.until):
                 return told.part(start, head, LINES_MAX, room)
             head += " " + NOT_UNDERSTOOD
         f = self.flow(s.number)
@@ -585,7 +586,7 @@ class Text:
         elif there:
             out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong.")
         if enterprise_cobol.is_yours(self.m, s):
-            if told := enterprise_cobol.told(self.m, s, at - s.at):
+            if told := enterprise_cobol.told(self.m, s, at - s.at, self.until):
                 return "\n".join([*out, *told.place(at - s.at)])
             out.append(NOT_UNDERSTOOD)
         f = self.flow(s.number)

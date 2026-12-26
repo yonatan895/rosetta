@@ -15,6 +15,7 @@ Half bytes are: a number 0 to 15; ('r', string, i) half byte i of a string; ('d'
 from __future__ import annotations
 
 import functools
+from collections.abc import Iterable
 from typing import Any
 
 from rosetta.program_reader.enterprise_cobol.module import ebc
@@ -25,6 +26,9 @@ Expr = tuple[Any, ...]  # an expression: its kind first, then its parts
 # ---- constructors that keep expressions simple
 def num(v: int) -> Expr:
     return ("n", v)
+
+
+BYTES = [(b >> 4, b & 15) for b in range(256)]  # the two halves of every byte, each kept once
 
 
 def heavy(e: Expr, most: int = 4000) -> bool:
@@ -329,14 +333,14 @@ def halves(e: Expr, n: int, i: int) -> tuple[Any, ...]:
 def string(e: Expr, n: int, i: int = 0) -> list[tuple[Any, ...]]:
     """n bytes of a string, from its byte i on"""
     if e[0] == "s":
-        return [(b >> 4, b & 15) for b in e[1][i : i + n]]
+        return [BYTES[b] for b in e[1][i : i + n]]
     return list(halves(e, n, i)) if n <= 256 else [(("r", e, 2 * k), ("r", e, 2 * k + 1)) for k in range(i, i + n)]
 
 
 def binary(e: Expr, n: int, size: int | None = None) -> list[tuple[Any, ...]]:
     """the last n bytes of a number or address that has the given size"""
     if e[0] == "n":
-        return [(b >> 4, b & 15) for b in (e[1] & (1 << 8 * n) - 1).to_bytes(n, "big")]
+        return [BYTES[b] for b in (e[1] & (1 << 8 * n) - 1).to_bytes(n, "big")]
     size = size or n
     return [(("w", e, 2 * k, size), ("w", e, 2 * k + 1, size)) for k in range(size - n, size)]
 
@@ -368,9 +372,9 @@ def length(s: Expr) -> int:
     return 0
 
 
-def runs(row: list[Any]) -> list[list[Any]]:
-    """[(first half byte, how many)] of half bytes that follow each other in one string"""
-    out: list[list[Any]] = []
+def runs(row: Iterable[Any], out: list[list[Any]] | None = None) -> list[list[Any]]:
+    """[(first half byte, how many)] of half bytes that follow each other in one string; out: those of the half bytes in front of them"""
+    out = [] if out is None else out
     for t in row:
         if (
             out
@@ -397,10 +401,11 @@ def field_as(s: Expr, kind: str) -> Expr:
 def number(row: list[Any], sgn: Expr | int) -> Any:
     """The number whose digits (from the highest) are given, or None."""
     row = list(row)
-    while row and row[0] == 0:
-        row.pop(0)
+    row = row[next((i for i, t in enumerate(row) if t != 0), len(row)) :]
     if not row:
         return num(0)
+    if len(row) > 64:  # no number of COBOL has more than 31 digits, no result in between as many as this
+        return None
     if any(t is None or isinstance(t, tuple) and t[0] != "d" for t in row):
         return None
     groups: list[list[Any]] = []  # from the lowest: [expression, first digit, count] or [None, value, count]
@@ -535,10 +540,14 @@ def read_binary(cells: Any) -> Any:
     return None
 
 
+def is_digit(h: Any) -> bool:
+    return isinstance(h, int) and h <= 9 or isinstance(h, tuple) and h[0] == "d"
+
+
 def is_zoned(cells: list[tuple[Any, ...]]) -> bool:
     """digits of a computed number, each with a zone"""
     return (
-        all(isinstance(c[1], int) and c[1] <= 9 or isinstance(c[1], tuple) and c[1][0] == "d" for c in cells)
+        all(is_digit(c[1]) for c in cells)
         and all(c[0] == 15 for c in cells[:-1])
         and (cells[-1][0] in (15, 12, 13) or isinstance(cells[-1][0], tuple) and cells[-1][0][0] == "g")
     )
@@ -551,6 +560,34 @@ def signed_new(cells: list[tuple[Any, ...]]) -> bool:
         and len(runs([h for c in cells for h in c])) <= 4
         and all(isinstance(c[1], tuple) and c[1][0] == "r" and c[1][2] % 2 for c in cells)
     )
+
+
+def piece(cells: list[Any], i: int, end: int) -> int:
+    """The end of the longest piece from i on that is one thing: constant bytes, a part of one string or number, digits with zones, a zoned
+    field with another sign. i if there is none. Looks at every place only as often as pieces start in front of it in the same few runs."""
+    a, j = cells[i][0], i
+    if isinstance(a, int):
+        while j < end and isinstance(cells[j][0], int) and isinstance(cells[j][1], int):
+            j += 1
+    elif a[0] in "rw" and a[2] % 2 == 0:
+        k = a[2]
+        while j < end and all(isinstance(h, tuple) and h[0] == a[0] and h[2] == k + m and h[1] == a[1] for m, h in enumerate(cells[j])):
+            j, k = j + 1, k + 2
+    k = i
+    while k < end and cells[k][0] == 15 and is_digit(cells[k][1]):
+        k += 1
+    if k < end and is_digit(cells[k][1]) and (cells[k][0] in (12, 13) or isinstance(cells[k][0], tuple) and cells[k][0][0] == "g"):
+        k += 1
+    j, k = max(j, k), i
+    row: list[list[Any]] = []
+    while k < end and isinstance(cells[k][1], tuple) and cells[k][1][0] == "r" and cells[k][1][2] % 2:
+        row = runs(cells[k], row)
+        if len(row) > 4:
+            break
+        k += 1
+        if cells[k - 1][0] in (15, 12):
+            j = max(j, k)
+    return j
 
 
 def content(cells: list[Any]) -> tuple[Any, ...]:
@@ -587,19 +624,10 @@ def content(cells: list[Any]) -> tuple[Any, ...]:
     parts: list[tuple[Expr, str, int]]
     parts, i = [], 0  # pieces one after the other
     while i < n:
-        for j in range(n, i, -1):
-            if j - i == n:
-                continue
-            q = cells[i:j]
-            hs = [h for c in q for h in c]
-            if all(isinstance(h, int) for h in hs) or len(runs(hs)) == 1 and isinstance(hs[0], tuple) and hs[0][0] in "rw" and hs[0][2] % 2 == 0:
-                e, k = content(q)
-                break
-            if (is_zoned(q) or signed_new(q)) and (j == n or not is_zoned(cells[i : j + 1])):
-                e, k = content(q)
-                break
-        else:
+        j = piece(cells, i, n if i else n - 1)
+        if j == i:
             return None, "X"
+        e, k = content(cells[i:j])
         if e is None:
             return None, "X"
         a = parts[-1][0] if parts else None

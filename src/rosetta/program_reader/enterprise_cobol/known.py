@@ -12,38 +12,65 @@ if TYPE_CHECKING:
     from rosetta.program_reader.enterprise_cobol.lift import Item, Lift
 
 
-def first(l: Lift) -> dict[Any, Any]:
-    """{(area, offset): half bytes} that the start-up code puts into the data"""
-    got = getattr(l, "first_values", None)
+PAGE = 4096
+UNSET = ("unset",)
+
+
+class Cells:
+    """Half bytes by area and offset, a page of places at a time: a large table is mostly full, and one entry for each byte takes too much room."""
+
+    def __init__(self) -> None:
+        self.pages: dict[tuple[str, int], list[Any]] = {}
+
+    def put(self, area: str, off: int, cells: list[Any]) -> None:
+        n = 0
+        while n < len(cells):
+            page = self.pages.setdefault((area, (off + n) // PAGE), [])
+            page += [UNSET] * (PAGE - len(page))
+            at = (off + n) % PAGE
+            some = cells[n : n + PAGE - at]
+            page[at : at + len(some)] = some
+            n += len(some)
+
+    def get(self, area: str, off: int) -> Any:
+        page = self.pages.get((area, off // PAGE))
+        return page[off % PAGE] if page else UNSET
+
+    def add(self, i: Item) -> None:
+        """what a store puts there; None where that is not known"""
+        if i.kind == "store" and not i.idx:
+            self.put(i.area, i.off, i.cells)
+        elif i.kind == "long" and not i.idx and i.n[0] == "n" and i.n[1] < 1 << 20:
+            n, m = i.n[1], i.m[1] if i.m[0] == "n" else None
+            src = i.src[1] if i.src and i.src[0] == "s" else b""
+            if m is None:
+                self.put(i.area, i.off, [None] * n)
+            else:
+                some = [v.BYTES[x] for x in src[: min(m, n)]]
+                self.put(i.area, i.off, some + [None] * (min(m, n) - len(some)) + [None if i.pad is None else v.BYTES[i.pad]] * (n - m))
+
+
+def first(l: Lift) -> Cells:
+    """what the start-up code puts into the data"""
+    got: Cells | None = getattr(l, "first_values", None)
     if got is None:
-        got = l.first_values = {}
+        got = l.first_values = Cells()
         for i in l.items:
             if not l.begin <= i.at < l.end:
-                put(got, i)
+                got.add(i)
     return got
-
-
-def put(cells: dict[Any, Any], i: Item) -> None:
-    if i.kind == "store" and not i.idx:
-        for j, c in enumerate(i.cells):
-            cells[i.area, i.off + j] = c
-    elif i.kind == "long" and not i.idx and i.n[0] == "n" and i.n[1] < 1 << 20:
-        n, m = i.n[1], i.m[1] if i.m[0] == "n" else None
-        src = i.src[1] if i.src and i.src[0] == "s" else b"" if m == 0 else None
-        for j in range(n):
-            b = None if m is None else (src[j] if src is not None and j < len(src) else None) if j < m else i.pad
-            cells[i.area, i.off + j] = None if b is None else (b >> 4, b & 15)
 
 
 class Known:
     def __init__(self, l: Lift, before: Any = ()) -> None:
-        self.new: dict[Any, Any]
-        self.l, self.cells, self.new = l, first(l), {}
+        self.l, self.first, self.new = l, first(l), Cells()
         for i in before:
-            put(self.new, i)
+            self.new.add(i)
 
     def cell(self, area: str, off: int) -> Any:
-        return self.new.get((area, off), self.cells.get((area, off)))
+        c = self.new.get(area, off)
+        c = self.first.get(area, off) if c is UNSET else c
+        return None if c is UNSET else c
 
     def bytes(self, area: str, off: int, n: int) -> bytes | None:
         out = [self.cell(area, off + j) for j in range(n)]

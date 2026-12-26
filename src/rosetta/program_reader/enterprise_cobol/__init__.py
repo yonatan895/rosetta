@@ -12,6 +12,7 @@ lift      from instructions to effects: stores, calls, conditions
 runtime   what the routines of the run-time library do that the code calls
 cics, sql the calls that stand for EXEC CICS and EXEC SQL
 known     first values, and what is stored right in front of a place
+limit     how long the reading may take, and what is said when the time is over
 shape     from effects to IF, PERFORM, READ AT END and paragraphs
 render    the statements as lines
 head      the lines about files, areas and fields
@@ -21,6 +22,7 @@ views     the overview, a part, and the place of an error
 from __future__ import annotations
 
 import gc
+import time
 
 from rosetta.program_reader.enterprise_cobol import module, program, views
 from rosetta.program_reader.load_module import Module, Section
@@ -30,8 +32,9 @@ def is_yours(m: Module, s: Section) -> bool:
     return program.begins(m.text, s.at)
 
 
-def told(m: Module, s: Section, at: int | None = None) -> views.Compiled | None:
-    """The programs of a section, read as COBOL. `at`: an offset in it whose operands will be asked for.
+def told(m: Module, s: Section, at: int | None = None, until: float | None = None) -> views.Compiled | None:
+    """The programs of a section, read as COBOL. `at`: an offset in it whose operands will be asked for. `until`: the time after
+    which it is told as far as it was read, with what is missing.
     None: this reader does not understand it, and the general text has to do."""
     own = module.Module("load module")
     own.text = bytearray(m.text)
@@ -40,8 +43,8 @@ def told(m: Module, s: Section, at: int | None = None) -> views.Compiled | None:
     own.relocs = {c.at: c.length for c in m.constants}
     own.names = {c.at: m.externals[c.to] for c in m.constants if c.to in m.externals}
     try:
-        return views.Compiled(own, s.at, s.length, at)
-    except (ArithmeticError, AssertionError, AttributeError, LookupError, MemoryError, RecursionError, TypeError, ValueError):
+        return views.Compiled(own, s.at, s.length, at, 0 if until is None else max(until - time.monotonic(), 1e-6))
+    except (ArithmeticError, AssertionError, AttributeError, LookupError, MemoryError, RecursionError, SystemError, TypeError, ValueError):
         pass
     gc.collect()  # what was made up to here takes the room that the general text needs
     return None

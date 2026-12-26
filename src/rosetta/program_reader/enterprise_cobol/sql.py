@@ -7,6 +7,8 @@ compiled one was seen, and the text says so. The words of a statement stand only
 
 from __future__ import annotations
 
+import bisect
+import itertools
 from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol.known import Known
@@ -233,9 +235,10 @@ def without_setup(l: Any, items: Any) -> Any:
     """The precompiler's own paragraph that fills in the addresses, the PERFORM of it in front of every call, the GO TO around it"""
     starts = sorted({i.to for i in items if i.kind == "perform" and isinstance(i.to, int)})
     gone = []
+    highest = list(itertools.accumulate((i.at for i in items), max))
     for t in starts:
         part = []
-        for i in items:
+        for i in itertools.islice(items, bisect.bisect_left(highest, t), None):
             if i.at >= t:
                 part.append(i)
                 if i.kind == "exit":

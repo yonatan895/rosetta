@@ -15,6 +15,7 @@ from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, program_text, server
 from rosetta.mcp.backend import DatasetAttributes
+from rosetta.program_reader import child
 from rosetta.program_reader.load_module import read as read_module
 from rosetta.program_reader.text import Text
 from tests.load_modules import (
@@ -128,7 +129,7 @@ Fields in these lines, with the value they have at first; constant = no statemen
     (1, {"show": "place", "offset": "236"}, (
         ">> 0230 AP ", "It reads W+010(P4), L1+001(P3); statement marked >>.", "-> 0236 MVC ", "\n>>  0230   ADD L1+001(P3) TO W+010(P4)\n", "\n->  0236 PERFORM P-0268\n",
         " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    the program that calls this one sets it\n")),
-    (1, {"show": "part", "offset": "230"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
+    (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
     (2, {"show": "place", "offset": "636"}, ("\n>>  0630   ADD L1+001(P3) TO W+010(P4)\n",)),
     (2, {"show": "part"}, ("Lines from 0 to before 400 of 800; ask for the part from offset 400 for the next ones.", "\n0268 MOVE 'DONE  '")),
@@ -144,6 +145,13 @@ def test_a_cobol_program_that_contradicts_itself_is_told_as_instructions(asked: 
     text, result, _ = _call(enterprise_cobol(statements=0x300), **asked)
     assert not result["isError"] and "the reader for COBOL does not understand this program: it is told as instructions." in text
     assert "P-0" not in text and ("QTSTSUB" if not asked else "0230") in text
+
+
+@pytest.mark.parametrize(("show", "line"), [("part", "\n0222 instructions 0222 MVC "), ("place", "\n>>->0222 instructions 0222 MVC ")], ids=["part", "place"])
+def test_a_cobol_program_whose_time_is_over_is_told_as_far_as_it_was_read(show: str, line: str) -> None:
+    told = child.answer(enterprise_cobol(), "QTSTCOBL", show, "QTSTCOBL", 0x230, "", 0.0, 9000)["text"]
+    assert "\n? THE TIME of 0 seconds was over: from 0222 on the code stands as instructions\n" in told, told
+    assert line in told and " constant\n" not in told, told
 
 
 @pytest.mark.parametrize(("asked", "mask", "said"), [

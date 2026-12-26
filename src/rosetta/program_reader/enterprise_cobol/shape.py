@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import bisect
 import collections
+import heapq
 import itertools
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,7 @@ from rosetta.program_reader.enterprise_cobol import cics, sql
 from rosetta.program_reader.enterprise_cobol import values as v
 from rosetta.program_reader.enterprise_cobol.known import Known
 from rosetta.program_reader.enterprise_cobol.lift import Item, negate, refs
+from rosetta.program_reader.enterprise_cobol.limit import TimeUp
 from rosetta.program_reader.enterprise_cobol.values import content
 
 if TYPE_CHECKING:
@@ -43,17 +45,19 @@ class Node:
 def merge(items: list[Item]) -> list[Item]:
     """stores that one MOVE has made"""
     out: list[Item] = []
+    own: Item | None = None  # the item whose list of cells was made here
+    have: set[Any] | None = None  # the different cells of the last item
     for it in items:
         a = out[-1] if out else None
         if a and a.kind == it.kind == "store" and a.how == it.how == "UNPK" and (a.area, a.idx) == (it.area, it.idx) and it.off == a.off + len(a.cells) - 1:
             x, y = getattr(a, "source", None), getattr(it, "source", None)
             if x and y and x[0] == y[0] and x[1] < y[1] == x[2] - 1:  # more than 15 digits
-                a.cells = a.cells[:-1] + it.cells
+                a.cells, own, have = a.cells[:-1] + it.cells, a, None
                 a.source, a.at, a.work = (x[0], x[1], y[2]), it.at, getattr(it, "work", ())
                 a.prov |= it.prov
                 continue
         if a and a.kind == it.kind == "store" and a.block == it.block and a.area == it.area and a.idx == it.idx and it.off == a.off + len(a.cells):
-            one = set(it.cells)
+            one, have = set(it.cells), set(a.cells) if have is None else have
             x, y = getattr(a, "source", None), getattr(it, "source", None)
             if (
                 x
@@ -62,24 +66,28 @@ def merge(items: list[Item]) -> list[Item]:
                 and x[1] < y[1] <= x[2]
                 or it.how == "fill"
                 or y
-                and set(a.cells) == {(15, 0)}
+                and have == {(15, 0)}
                 and any(o < a.at for o in getattr(it, "work", ()))
                 or one == {BLANK}
-                and set(a.cells) != {BLANK}
+                and have != {BLANK}
                 and a.how != "fill"
-                and not any(c and isinstance(c[0], int) and c[0] < 4 for c in a.cells)
+                and not any(c and isinstance(c[0], int) and c[0] < 4 for c in have)
                 or len(a.cells) % 256 == 0
                 and joined(a.cells, it.cells)
             ):
                 if y:
                     a.source, a.how, a.at, a.work = y, it.how, it.at, getattr(it, "work", ())
-                a.cells = a.cells + it.cells
+                if own is not a:
+                    a.cells, own = list(a.cells), a
+                a.cells += it.cells
+                have |= one
                 a.prov |= it.prov
                 a.q |= it.q
-                if it.how == "fill" and len(set(a.cells)) == 1:
+                if it.how == "fill" and len(have) == 1:
                     a.how = "fill"
                 continue
         out.append(it)
+        have = None
     return out
 
 
@@ -113,12 +121,12 @@ class Shape:
         items = [i for i in items if i.kind != "service" or used[i.at] <= (i.at in i.prov)]
         items = merge(items)
         for o in l.f.order:  # what belongs to nothing stands at its place
-            if self.begin <= o < self.end and o not in l.used and o not in used and not self.scratch(o):
+            if self.begin <= o < self.end and o not in l.used and o not in used and (l.late is not None and o >= l.late or not self.scratch(o)):
                 items.append(Item("?", o, {o}, q=True, block=None))
         items.sort(key=self.spot)
         out: list[Item] = []
         for i in items:
-            if i.kind == "?" and out and out[-1].kind == "?" and out[-1].block is None:
+            if i.kind == "?" and out and out[-1].kind == "?" and out[-1].block is None and (l.late is None or i.at < l.late or i.at not in l.f.states):
                 out[-1].prov |= i.prov
             else:
                 out.append(i)
@@ -183,14 +191,20 @@ class Shape:
             for f in told:
                 if f[0] == "f" and f[3] in "BP" and f[4]:
                     kinds.setdefault(f[1:3] + (f[4],), set()).add(f[3])
-        again = True
-        while again:
-            again = False
-            for a, b in pairs:
-                for x, y in ((a, b), (b, a)):
-                    if len(kinds.get(x, ())) == 1 and not kinds.get(y):
-                        kinds[y] = set(kinds[x])
-                        again = True
+        beside: dict[Any, list[int]] = {}  # field -> the pairs in which it stands
+        for n, q in enumerate(pairs):
+            for x in q:
+                beside.setdefault(x, []).append(n)
+        work = [(0, n) for n in range(len(pairs))]  # (round, pair): the order of going through all pairs again and again
+        while work:
+            turn, n = heapq.heappop(work)
+            a, b = pairs[n]
+            for x, y in ((a, b), (b, a)):
+                if len(kinds.get(x, ())) == 1 and not kinds.get(y):
+                    kinds[y] = set(kinds[x])
+                    for m in beside[y]:
+                        if m != n:
+                            heapq.heappush(work, (turn + (m < n), m))
 
     def scratch(self, o: int) -> bool:
         """puts something into work storage that no statement reads"""
@@ -227,10 +241,13 @@ class Shape:
                     known = Known(self.l, out[n:])
                     size = max([k for k in range(4, 41) if known.bytes(i.own[1], i.own[2], k) is not None], default=0)
                     i.code = known.bytes(i.own[1], i.own[2], size) if size else b""
+                    rest = []
                     for s in out[n:]:
                         if s.area == i.own[1] and i.own[2] <= s.off and s.off + len(s.cells) <= i.own[2] + size:
                             i.prov |= s.prov
-                            out.remove(s)
+                        else:
+                            rest.append(s)
+                    out[n:] = rest
             if i.kind == "cics" and self.l.own:
                 while out and out[-1].kind == "store" and out[-1].area == "W" and out[-1].off < self.l.own and not out[-1].idx:
                     s = out[-1]
@@ -334,31 +351,39 @@ class Shape:
 
     def without_messages(self, items: list[Item]) -> list[Item]:
         """a branch around a message of the runtime is no statement"""
-        again = True
-        while again:
-            again = False
-            for n, i in enumerate(items):
-                if i.kind == "jump" and i.cond is not None and isinstance(i.to, int) and i.to > i.at:
-                    m = self.checked(items, n)
-                    if m:  # an argument of a function that is not valid: a message
-                        self.l.used |= set().union(*[x.prov for x in items[n:m]])
-                        if m < len(items):
-                            items[m].prov |= {o for x in items[n:m] for o in x.prov if o < max(items[m].prov)}
-                        del items[n:m]
-                        again = True
-                        break
-                    m = n + 1
-                    while m < len(items) and self.spot(items[m]) < i.to and items[m].kind in ("message", "service"):
-                        m += 1
-                    if m > n + 1 and any(x.kind == "message" for x in items[n + 1 : m]) and (m == len(items) or self.spot(items[m]) >= i.to):
-                        near = items[m] if m < len(items) else None
-                        gone = set().union(*[x.prov for x in items[n:m]])
-                        if near is not None:
-                            near.prov |= {o for o in gone if o < max(near.prov)}
-                        self.l.used |= gone
-                        del items[n:m]
-                        again = True
-                        break
+
+        def before(n: int) -> int:
+            """the branch in front of place n for which what is gone was in the way; n if there is none"""
+            k = n - 1
+            while k >= 0 and (items[k].kind in ("message", "service") or items[k].kind == "jump" and items[k].cond is None):
+                k -= 1
+            return k if k >= 0 and items[k].kind == "jump" else n
+
+        n = 0
+        while n < len(items):
+            i = items[n]
+            if i.kind == "jump" and i.cond is not None and isinstance(i.to, int) and i.to > i.at:
+                m = self.checked(items, n)
+                if m:  # an argument of a function that is not valid: a message
+                    self.l.used |= set().union(*[x.prov for x in items[n:m]])
+                    if m < len(items):
+                        items[m].prov |= {o for x in items[n:m] for o in x.prov if o < max(items[m].prov)}
+                    del items[n:m]
+                    n = before(n)
+                    continue
+                m = n + 1
+                while m < len(items) and self.spot(items[m]) < i.to and items[m].kind in ("message", "service"):
+                    m += 1
+                if m > n + 1 and any(x.kind == "message" for x in items[n + 1 : m]) and (m == len(items) or self.spot(items[m]) >= i.to):
+                    near = items[m] if m < len(items) else None
+                    gone = set().union(*[x.prov for x in items[n:m]])
+                    if near is not None:
+                        near.prov |= {o for o in gone if o < max(near.prov)}
+                    self.l.used |= gone
+                    del items[n:m]
+                    n = before(n)
+                    continue
+            n += 1
         return [i for i in items if i.kind != "message"]
 
     def checked(self, items: list[Item], n: int) -> int | None:
@@ -377,7 +402,11 @@ class Shape:
             m += 1
         if end is None:
             return None
-        return m if said or all(o in self.l.used for o in self.f.order if items[n].to <= o < end) else None
+        return (
+            m
+            if said or all(o in self.l.used for o in self.f.order[bisect.bisect_left(self.f.order, items[n].to) : bisect.bisect_left(self.f.order, end)])
+            else None
+        )
 
     def index(self, o: int) -> int:
         """number of the statement in which an address lies"""
@@ -400,8 +429,12 @@ class Shape:
         cuts = self.para + [len(self.items)]
         for a, b in itertools.pairwise(cuts):
             try:
+                self.l.p.limit.check()
                 body = self.block(a, b, frozenset({b}))
             except RecursionError:  # nested too deeply for a tree
+                body = self.flat(a, b)
+            except TimeUp:
+                self.l.flat = min(self.items[a].first, self.l.flat or self.end)
                 body = self.flat(a, b)
             out.append((a, body))
         return out
@@ -447,51 +480,42 @@ class Shape:
         """Branches one after the other as one: (condition for leaving to t, t, next item)."""
         its = self.items
         js = []
-        k = i
-        while k < j and its[k].kind == "jump" and its[k].cond is not None and self.target(its[k]) is not None:
-            js.append([its[k].cond, self.target(its[k]), k])
+        k = need = i
+        while k < j and k in self.rows and k <= need:  # up to the last branch that can have to do with the first one
+            t = self.target(its[k])
+            end, last = self.rows[k]
+            need = max(need, last[t], t - 1 if k < t <= end + 1 else 0)
+            js.append([its[k].cond, t, k, k])  # condition, target, first and last branch
             k += 1
         if not js:
             return its[i].cond, None, i + 1
-        into: dict[int, int] = {}
-        for x in js:
-            into[x[1]] = into.get(x[1], 0) + 1
         # only the first of a chain may be entered from elsewhere
         for n in range(1, len(js)):
             if js[n][2] in self.para_set or any(not i <= m < js[n][2] for m in self.entered.get(js[n][2], ())):
                 js = js[:n]
                 break
+        into = collections.Counter(x[1] for x in js)
         while True:
             n = len(js)
             for a in range(len(js) - 2, -1, -1):
                 x, y = js[a], js[a + 1]
-                here = y[2]
-                if any(z[1] == here for m, z in enumerate(js) if m != a) or x[1] == here:
+                if into[y[2]]:
                     continue
-                after = js[a + 2][2] if a + 2 < len(js) else js[-1][2] + 1 if a + 2 >= len(js) else None
-                after = self.after(js, a + 1)
-                if x[1] == y[1]:
-                    js[a : a + 2] = [[either(x[0], y[0]), y[1], x[2], y]]
-                    break
-                if x[1] == after:
-                    js[a : a + 2] = [[both(negate(x[0]), y[0]), y[1], x[2], y]]
+                if x[1] in (y[1], y[3] + 1):
+                    into[x[1]] -= 1
+                    js[a : a + 2] = [[either(x[0], y[0]) if x[1] == y[1] else both(negate(x[0]), y[0]), y[1], x[2], y[3]]]
                     break
             if len(js) == n:
                 break
         first = js[0]
-        return first[0], first[1], self.after(js, 0)
-
-    def after(self, js: list[list[Any]], a: int) -> int:
-        x = js[a]
-        while len(x) > 3:
-            x = x[3]
-        return int(x[2] + 1)
+        return first[0], first[1], first[3] + 1
 
     def block(self, i: int, j: Any, ends: frozenset[int]) -> list[Node]:
         """Statements i to j; leaving to one of the places in ends is the same as reaching the end."""
         out: list[Node]
         its, out = self.items, []
         while i < j:
+            self.l.p.limit.check()
             it = its[i]
             loop = self.loop(i, j, ends)
             i0 = i
@@ -697,6 +721,15 @@ class Shape:
                 if bisect.bisect_right(cuts, t) != bisect.bisect_right(cuts, n):
                     self.far.add(t)  # reached from another paragraph
         self.doors = sorted(self.far | set(self.entered))
+        self.rows: dict[
+            int, tuple[int, dict[int, int]]
+        ] = {}  # branch with a condition -> (the last one of those that stand together, {target: the last of them that goes there})
+        for n in range(len(self.items) - 1, -1, -1):
+            it = self.items[n]
+            t = self.target(it) if it.kind == "jump" and it.cond is not None else None
+            if t is not None:
+                self.rows[n] = self.rows.get(n + 1) or (n, {})
+                self.rows[n][1].setdefault(t, n)
         return self
 
 

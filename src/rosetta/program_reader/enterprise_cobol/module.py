@@ -22,19 +22,22 @@ class Module:
         self.names: dict[int, str] = {}
         self.name: Any = None
         self.general = None  # what the general reader found, for a load module
+        self.known: dict[int, tuple[Section | None, str | None]] = {}  # place -> (section, label), kept: the same few places are asked for again and again
 
-    def section_at(self, o: int) -> Any:
-        best = None
-        for s in self.sections:
-            if s.length and s.start <= o < s.start + s.length:
-                best = s
-        return best
+    def section_at(self, o: int) -> Section | None:
+        return self.at(o)[0]
 
     def label_at(self, o: int) -> str | None:
-        for s in self.sections:
-            if s.start == o and s.name:
-                return s.name
-        return None
+        return self.at(o)[1]
+
+    def at(self, o: int) -> tuple[Section | None, str | None]:
+        if o not in self.known:
+            best = None
+            for s in self.sections:
+                if s.length and s.start <= o < s.start + s.length:
+                    best = s
+            self.known[o] = best, next((s.name for s in self.sections if s.start == o and s.name), None)
+        return self.known[o]
 
 
 def u16(b: bytearray | bytes, o: int) -> int:

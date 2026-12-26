@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from rosetta.program_reader.enterprise_cobol import sql
 from rosetta.program_reader.enterprise_cobol import values as v
 from rosetta.program_reader.enterprise_cobol.lift import Item
+from rosetta.program_reader.enterprise_cobol.limit import TimeUp
 from rosetta.program_reader.enterprise_cobol.module import ebc
 from rosetta.program_reader.enterprise_cobol.values import content, printable
 
@@ -532,11 +534,15 @@ class Writer:
         self.base = l.p.base
         self.t.name = lambda o: self.name(shape.index(o))
         self.out: list[Row] = []
+        self.shown: set[int] = set()  # numbers of the statements that have a line
 
     def line(self, at: Item | int | None, depth: int, text: str) -> None:
+        self.l.p.limit.check()
         item = at if isinstance(at, Item) else None
         first: Any = item.first if item is not None else at
-        mark = " ?" if self.t.doubt and not text.rstrip().endswith("?") else ""
+        if first is not None:
+            self.shown.add(self.shape.index(first))
+        mark = " ?" if (self.t.doubt or self.l.f.cut_short) and not text.rstrip().endswith("?") else ""
         self.t.doubt = False
         self.out.append(Row(None if first is None else first - self.base, depth, text + mark, item, tuple(dict.fromkeys(self.t.now))))
         self.t.now = []
@@ -628,7 +634,7 @@ class Writer:
         last = sh.exit_of.get(it.cell)
         s = "PERFORM " + self.name(i)
         if last is not None and last > i:
-            k = max(x for x in sh.para if x <= last)
+            k = sh.para[bisect.bisect_right(sh.para, last) - 1]
             if k > i:
                 s += " THRU " + self.name(k)
         elif last is None or last < i:
@@ -656,20 +662,35 @@ class Writer:
             }
         )
         self.ends: list[Item] = []
-        for a, nodes in parts:
-            self.word("")
-            self.word(f"{self.name(a)}:")
-            self.done = {a}
-            self.labelled(nodes, 0, used)
+        self.l.p.limit.phase(0.85)
+        try:
+            for a, nodes in parts:
+                self.word("")
+                self.word(f"{self.name(a)}:")
+                self.done = {a}
+                self.labelled(nodes, 0, used)
+        except TimeUp:
+            self.instructions()
+            return self.out
         last = sh.items[-1] if sh.items else None
         if (
             last is not None
+            and self.l.late is None
             and last.kind not in ("stop", "exit", "depending")
             and not (last.kind == "jump" and last.cond is None and isinstance(last.to, int) and sh.begin <= last.to < sh.end)
             and "GOBACK" in self.l.p.verbs
         ):
             self.line(self.l.end, 0, "GOBACK")
         return self.out
+
+    def instructions(self) -> None:
+        """the time is over: what has no line yet stands as instructions"""
+        order, its, top = self.l.f.order, self.shape.items, max(self.shown, default=-1)
+        left = [i for i in its if i.no not in self.shown and (i.no > top or i.kind not in ("jump", "exit"))]
+        for i in left:
+            for o, text in plain(self.l.f, order[bisect.bisect_left(order, i.first) : bisect.bisect_right(order, i.last)]):
+                self.out.append(Row(o - self.base, 0, f"{text} ?", i))
+        self.l.rest = left[0].first if left else self.shape.end
 
     def labelled(self, nodes: list[Node], depth: int, used: set[int]) -> None:
         body = self.body
@@ -683,7 +704,7 @@ class Writer:
                 body([n], d) if not getattr(n, "inner", False) else self.nested(n, d, place)
                 if self.ends:
                     for it in self.ends:
-                        k = max((x for x in self.shape.para if x <= it.no), default=0)
+                        k = self.shape.para[max(bisect.bisect_right(self.shape.para, it.no) - 1, 0)]
                         self.word(f"END {self.name(k)}")
                     self.ends = []
 
@@ -700,9 +721,13 @@ class Writer:
             n.inner = n.choice = False
             subs = [getattr(n, "then", []), getattr(n, "els", []), getattr(n, "body", [])] + [c[1] for c in getattr(n, "clauses", [])]
             one = n.kind == "if" and len(n.els) == 1 and n.els[0].kind == "if"
+            mine = self.where(n) in used
+            used.discard(self.where(n))
             for sub in subs:
-                if sub and self.mark(sub, used - {self.where(n)}, chain + 1 if one and sub is n.els else 0):
+                if sub and self.mark(sub, used, chain + 1 if one and sub is n.els else 0):
                     n.inner = True
+            if mine:
+                used.add(self.where(n))
             if one:
                 n.long = getattr(n.els[0], "long", 1) + 1
                 n.choice = n.long + chain > 3
