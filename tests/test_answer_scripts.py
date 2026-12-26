@@ -164,6 +164,9 @@ LINE = f"{WORDS} {WORDS}"
 TABLE = "TABLE    DC    A(ROUTINE1,ROUTINE2,ROUTINE3,ROUTINE4,ROUTINE5,RTN6,RT)"  # up to column 70
 
 
+STATEMENTS = ["M        CSECT", "M        AMODE 31", "         USING M,15", "         COPY  MAC1", "ON       DS    F", "         LTORG", "         B     ON", "         END"]
+
+
 @pytest.mark.parametrize("form,text,right", [
     ("hlasm", at(30, ("         LA    2,AREA", WORDS)), at(18, ("*", WORDS), "         LA    2,AREA")),
     ("hlasm", at(49, ("         LA    12,0(15)", "R12=" + WORDS[:26]), "         BR    14"),
@@ -178,8 +181,13 @@ TABLE = "TABLE    DC    A(ROUTINE1,ROUTINE2,ROUTINE3,ROUTINE4,ROUTINE5,RTN6,RT)"
      at(72, ("D        DCB   DDNAME=A,", "X"), at(72, ("               DSORG=PS,     ALL", "X"), "               MACRF=GM"))),
     ("hlasm", "D        DCB   DDNAME=A,MACRF=GM,-\n               DSORG=PS", at(72, ("D        DCB   DDNAME=A,MACRF=GM,", "X"), "               DSORG=PS")),
     ("hlasm", at(73, ("D        DCB   DDNAME=A,", "X"), "              DSORG=PS"), at(72, ("D        DCB   DDNAME=A,", "X"), "               DSORG=PS")),
-    ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "                 DSORG=PS"),
-     at(72, ("D        DCB   DDNAME=A,", "X"), "               DSORG=PS")),
+    ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "                 DSORG=PS   FOR IT"),
+     at(72, ("D        DCB   DDNAME=A,", "X"), "               DSORG=PS     FOR IT")),
+    ("hlasm", at(72, ("ON       GET   IN,", "X"), "                 REC", "         BR    14"), at(72, ("ON       GET   IN,", "X"), "               REC", "         BR    14")),
+    # Behind a sign in column 72: each of these is a statement for certain.
+    ("hlasm", "\n".join([*(f"{line:<71}X" for line in STATEMENTS[:-1]), STATEMENTS[-1]]), "\n".join(STATEMENTS)),
+    ("hlasm", at(72, ("         GET   IN,", "X"), at(50, ("               REC", WORDS[:30]), "         BR    14")),
+     at(72, ("         GET   IN,", "X"), at(42, ("               REC", WORDS[:30]), "         BR    14"))),
     ("hlasm", f"{TABLE},X\n              A(NEXT)", f"{TABLE},X\n               A(NEXT)"),
     ("hlasm", f"T        DC    C'{'A' * 54}'\n         BR    14", f"T        DC    C'{'A' * 54}X\n               '\n         BR    14"),
     ("hlasm", "D        DCB   DDNAME=INPUT,DSORG=PS,MACRF=(GM,PM),EODAD=ENDOFIN,RECFM=FB,LRECL=80",
@@ -201,7 +209,8 @@ TABLE = "TABLE    DC    A(ROUTINE1,ROUTINE2,ROUTINE3,ROUTINE4,ROUTINE5,RTN6,RT)"
     ("hlasm", MODULE + "ON:\n* WHY\n         LTR   R1,R2\nOUT:     BZ    A_LONG_LABEL\nA_LONG_LABEL\n         BM    OUT\n         B     ON\n  R1     EQU   1\n         END",
      MODULE + "ON       DS    0H\n* WHY\n         LTR   R1,R2\nOUT      BZ    A_LONG_LABEL\nA_LONG_LABEL DS    0H\n         BM    OUT\n         B     ON\n"
      "R1       EQU   1\nR2       EQU   2\n         END"),
-    *[("hlasm", f"{MODULE}{use}\n         END", f"{MODULE}{use}\nR3       EQU   3\n         END") for use in ("         USING 0,R3", "         L     2,0(2,R3)")],
+    *[("hlasm", f"{MODULE}{use}\n         END", f"{MODULE}{use}\nR3       EQU   3\n         END")
+      for use in ("         USING 0,R3", "         L     2,0(2,R3)", "         MVCL  R3,R3")],
     # A number in columns 73 to 80 stays there, and a new line has none.
     ("hlasm", at(40, ("         LA    2,AREA", WORDS), at(73, ("         BR    14", "00000200"))),
      at(18, ("*", WORDS), "         LA    2,AREA", at(73, ("         BR    14", "00000200")))),
@@ -260,7 +269,9 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
     ("jcl", STEP + at(60, ("//D1 DD DSN=A.B", f"DISP=SHR {WORDS}"))),
     ("jcl", STEP + f"//D1 DD DSN=A.B ,DISP=SHR   {WORDS}"),
     ("jcl", STEP + f"//D1 DD SPACE=(TRK,(1, 1)),UNIT=SYSDA   {WORDS}"),
+    ("jcl", STEP + f"//D1 DD SPACE=(TRK 1),UNIT=SYSDA   {WORDS}"),
     ("jcl", STEP + "//D1 DD DSN=A.B,\n//                 THE INPUT\n//D2 DD DUMMY"),
+    ("jcl", STEP + "//D1 DD DSN=A.B,\n//                 (SEE) THE INPUT\n//D2 DD DUMMY"),
     *[("hlasm", f"T        DC    A(X), {more}\n               A(Z)") for more in ("A(Y)", "Y,A", "'Y'", "2CL8'Y'", "Y=1")],
     ("hlasm", at(40, ("         MVC   A", f",B {WORDS}"), "         BR    14")),
     ("hlasm", at(40, ("         LA    2,AREA", f"+4 {WORDS}"), "         BR    14")),
@@ -271,14 +282,17 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
     ("hlasm", f"{TABLE},XPROG0010\n         BR    14"),
     ("jcl", STEP + "//D1 DD DSN=A.B,\n" + at(18, ("//", f"DISP=SHR,DSN={'A' * 40},X"), "//D2 DD DUMMY")),
     # The next line can go on with the remark, or with the comment.
-    ("hlasm", at(72, ("         MVC   A,B", "X"), "          IN THE NEXT LINE")),
+    *[("hlasm", at(72, ("REC      DS    F", "X"), f"         {more}")) for more in (
+        "THE   4 BYTES", "END   THE LOOP", "TIME", "COPY R1 TO R2", "GET REC FROM IT", "DS NAMES", "OR R1,R2 IS 0", "CHECK R1, THEN R2",
+        "CHECK (SEE THERE) R1", "CHECK IT'S OPEN", "AMODE 31 OR 24")],
     ("hlasm", at(72, ("* THE ADDRESS", "X"), "      AND THE LENGTH", "         BR    14")),
     ("hlasm", at(50, ("         MVC   A,B", WORDS[:30]), "               A REMARK")),
     # In a line of its own the remark would say that a part is left out, and the check would no longer look for the other fault.
     ("hlasm", MODULE + at(40, ("         LA    2,0(1)", f"... {WORDS}"), "         B     NOWHERE", "         END")),
     ("jcl", STEP + f"//D1 DD DUMMY   ... {LINE}\n//D1 DD DUMMY"),
     ("rexx", f"\ndo 3 /* ... {LINE} */\nsay 1"),
-    # What stands where the next operand belongs is none.
+    # What stands where the next operand belongs is none, or can be a statement.
+    *[("hlasm", at(72, ("         WTO   'A',", "X"), f"                 {more}")) for more in ("BR    14", "RETURN")],
     ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "              /* THE INPUT */")),
     ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "              1. OPEN IT")),
     ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "              NOTE: IT IS THE INPUT")),
@@ -306,7 +320,8 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
     ("hlasm", MODULE + "         LR    R1,R15\n         SITEREGS\n         END"),
     ("hlasm", MODULE + "         LR    R1,R15\nR1       EQU   2\n         END"),
     ("hlasm", (MODULE + "         LR    R1,15\n         END\n") * 2),
-    ("hlasm", MODULE + "         MVC   R1,R2\n         TR    R1,R2\n         END"),  # two fields that are not there
+    ("hlasm", MODULE + "         MVC   R1,0(2)\n         TR    R1,0(2)\n         END"),  # a field that is not there
+    *[("hlasm", MODULE + f"         LR    R2,R3\n         {wrong}\n         END") for wrong in ("B     R1", "TR    0(2),R1")],
     # A label before data, one of data, one that is there twice, one whose line goes on, one without room for an operation, and one in a part.
     ("hlasm", "ON\n         LTR   1,1\n         BZ    ON"),
     ("hlasm", MODULE + "AREA\n         DC    F'0'\n         B     AREA\n         END"),
@@ -321,10 +336,12 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
     ("hlasm", MODULE + "NOTE:    CHECK THE RETURN CODE\n         BR    14\n         END"),
     # A comment without its end, or with one that was meant to stand in it.
     ("rexx", "/* what follows\nsay 1\n/* and more */\nsay 2"),
-    ("rexx", "/* what follows\nsay 1\n/*.........*/\nsay 2"),
+    ("rexx", "/* what follows\nsay 1 /*... more */\nsay 2"),
+    ("rexx", "/* what follows\nsay 1\n//* and more */\nsay 2"),
     ("rexx", "/* Step 2: /* the list */ listcat"),
     ("rexx", "/* Step 2: /* the list */\nlistcat"),
     ("rexx", "/* not the //* */ listcat"),
+    ("rexx", "/* what ends it is */ here, //* and //* too */\nsay 1"),
     ("rexx", "/* from //* to //* or to the */\n  sign */\nsay 1"),
     ("rexx", f"say left(name_of_the_area, 20) 'it is {WORDS}"),
     # Its own lines are what it reads, and a remark in line 1 that nothing can go before.
