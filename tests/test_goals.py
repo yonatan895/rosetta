@@ -447,13 +447,14 @@ def test_the_first_look_brings_the_names_and_the_passages_that_fit_the_goal(tmp_
 
 def test_a_run_that_broke_off_brings_once_what_the_manuals_say_of_its_message_and_its_statement(tmp_path: Path) -> None:
     text = "echo REPORT KEYS\nawk -f COUNT\necho 'IEC141I 013-18, in line 4' >&2\nkill -ABRT $$\n"  # its output is right
-    fails, runs = call("write_file", {"name": "RUN", "text": text}), call("run_test", {"test": "all together"})
-    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, fails), line(runs, runs), line(RUN), line(text="Done.")))
+    fails, other = (call("write_file", {"name": "RUN", "text": one}) for one in (text, text.replace("IEC141I", "IEC999I")))
+    runs = call("run_test", {"test": "all together"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, fails), line(runs, runs), line(other, runs), line(RUN), line(text="Done.")))
     assert rig.play(new, agree) == ["proposes", "passed"]
-    first, again = tool_texts(rig)[-3:-1]
+    first, again, _, unknown = tool_texts(rig)[-5:-1]
     assert "ended abnormally" in first and "IEC141I means that a record is missing." in first and "What the manuals say of kill -ABRT $$:" in first
     assert [first.count(f"Passage {n} on") for n in (9, 1, 4, 5)] == [3, 1, 1, 0], "of the code, the statement and its name; then the first ones"
-    assert "ended abnormally" in again and "manuals" not in again
+    assert "ended abnormally" in again and "manuals" not in again and "IEC999I" in unknown and "IEC998I" not in unknown
 
 
 def test_a_finding_names_the_statements_that_were_refused_and_a_programs_own_words_do_not() -> None:
@@ -478,6 +479,7 @@ def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_i
     assert "cannot run like this, so correct it before a run. Line 2: " in wrong and "Passage 9 on WTO TEXT='A'." in wrong
     assert "Its form was put right before it was stored: " in told and "cannot run" not in told and ran.endswith("The file at fault: LONG.")
     assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72 and "0 of 60 test runs" in said(rig.order("result"))
+    assert [one["passed"] for one in of(rig.rows(), "verdict")[0]["results"]] == [False, None, None], "the other tests would be refused as well"
 
 
 def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_enough(tmp_path: Path) -> None:

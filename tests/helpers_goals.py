@@ -124,8 +124,9 @@ async def search(query: str) -> Sequence[Mapping[str, Any]]:
     await asyncio.sleep(0)  # as one that is far away: others go on meanwhile
     if query == "nothing":
         raise Refused(texts.NO_MANUALS)
-    if MSG_RE.fullmatch(query):
-        return [{"cite": "MSGS, p. 1", "title": "Messages", "heading": query, "text": f"{query} means that a record is missing."}]
+    if MSG_RE.fullmatch(query):  # the book has not each of them, but its search always finds something
+        known = query if query == "IEC141I" else "IEC998I"
+        return [{"cite": "MSGS, p. 1", "title": "Messages", "heading": known, "text": f"{known} means that a record is missing."}]
     return [{"cite": f"BOOK{n}, p. {n}", "title": f"Book {n}", "version": "1", "heading": f"Heading {n}",
              "text": f"Passage {n} on {query if n == 9 else 'reports'}."} for n in range(1, 12)]
 
