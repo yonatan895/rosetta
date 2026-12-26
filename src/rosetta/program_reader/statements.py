@@ -4,7 +4,6 @@
 What an instruction does comes from statement_table.py, where it goes and what the registers hold from flow.py. An instruction that the table does not know, or that this module cannot say for certain, stands as an instruction."""
 from __future__ import annotations
 
-import bisect
 import functools
 import itertools
 import re
@@ -18,7 +17,9 @@ if TYPE_CHECKING:
     from rosetta.program_reader.text import Text
 
 LEGEND = """One line: offset in the section, statement. ? in front: found by its look, not by following the program. L in front of an offset: something jumps there; D and L with an offset name places in the section, & is an address.
-Offsets are hexadecimal, other numbers decimal. word, half and byte are storage of 4, 2 and 1 bytes; bytes(place, n) is n bytes; R5+1C is 1C behind the address in R5. A constant that nothing here writes stands with its value. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
+Offsets are hexadecimal, other numbers decimal. word, half and byte are storage of 4, 2 and 1 bytes; bytes(place, n) is n bytes; R5+1C is 1C behind the address in R5. A value from the program stands alone only where nothing can change it: no instruction here writes on it, and no address in that run of data is loaded, handed on or stored.
+Everywhere else the place stands with its name and, unless an instruction here writes on it, with what it holds before the program runs: byte(D0040) (at first C'Y'); that may be another value by then. (at first) behind a service means its parameters.
+Addresses that the program loads from its own constants are followed as they are at first. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
 Tests with < and > behind an addition or subtraction leave out the case that it overflowed. After a call or service, registers 0, 1, 14 and 15 may be new. ! marks an instruction that the program changes."""
 GOES_ON_ROOM, REST_ROOM = 120, 40  # characters of the line that says where a part goes on, and characters of the line that says how many are left out
 SIZES = {"word": 4, "half": 2, "uhalf": 2, "byte": 1, "sbyte": 1, "dword": 8, "double": 8, "float": 4}
@@ -122,8 +123,7 @@ class Statements:
         self.executed = {to for at, i in f.code.items() if i.name in ("EX", "EXRL") for to in [self.target(i, f.regs[at])] if to is not None}
         self.setters = self.conditions()
         self.marks = {w[0][1] for at, i in f.code.items() if i.name in ("LA", "LAY") and (w := flow.address(f.regs[at], i.operands[1][1]))[0] and w[0][0] == "at"} | set(f.uses) | set(t.cells)
-        words = (t.word(r.at + r.length - 4) for r in self.m.constants if r.length >= 3)
-        self.lent = sorted({a for a in self.marks - set(f.uses) - set(t.cells) | {a for a in words if a is not None} if a not in f.code and a not in t.dcbs})  # addresses that something else may get and write behind
+        self.at_first = False  # whether what is just said of a service has a value that may change
         self.told: set[int] = set()  # places whose text stands where their address is loaded
 
     # --- places and values
@@ -133,8 +133,11 @@ class Statements:
         return where[1] if where and where[0] == "at" and not loose else None
 
     def fixed(self, a: int, n: int) -> bool:
-        """Whether nothing here writes on these bytes."""
-        return a >= 0 and a + n <= len(self.m.text) and 1 not in self.written[a:a + n]
+        """Whether no instruction here writes on these bytes: they are at least what stands there at first."""
+        if a < 0 or a + n > len(self.m.text) or 1 in self.written[a:a + n]:
+            return False
+        self.at_first = self.at_first or not self.f.lasts(a, n)
+        return True
 
     def place(self, regs: flow.Registers, v: instructions.Address | int, size: int) -> tuple[str, int | None]:
         """A storage operand in words, and where it is, if that is known and nothing hangs on a register."""
@@ -157,13 +160,6 @@ class Statements:
             return str(where[1]) + (f"+{where[2]:X}" if where[2] else "") + more, None
         parts = [f"R{r}" for r in (v.base, v.indexed) if r]
         return "+".join(parts + ([f"{v.displacement:X}"] if v.displacement > 0 else [])) + (f"-{-v.displacement:X}" if v.displacement < 0 else "") if parts else f"address {v.displacement:X}", None
-
-    def lasts(self, a: int, n: int) -> bool:
-        """Whether what stands at a place may be told as its value: nothing here writes it, and it is not a field of storage whose address is given away, such as an area for a record or a reply."""
-        if not self.fixed(a, n):
-            return False
-        k = bisect.bisect_right(self.lent, a)
-        return not k or self.lent[k - 1] != a and not (a - self.lent[k - 1] < 32760 and self.m.text[a] in (0, 0x40) and len(set(self.m.text[self.lent[k - 1]:a + n])) == 1)
 
     def value(self, a: int, n: int, kind: str) -> str | None:
         """The constant at a place, as an operand of this kind."""
@@ -189,9 +185,10 @@ class Statements:
 
     def storage(self, regs: flow.Registers, v: instructions.Address | int, kind: str, n: int, shown: str, read: bool) -> str:
         place, a = self.place(regs, v, n)
-        if read and a is not None and n and a not in self.f.code and self.lasts(a, n) and (value := self.value(a, n, kind)) is not None:
-            return value
-        return f"{kind}({place}{(", " + shown if kind not in SIZES else "")})"
+        name = f"{kind}({place}{(", " + shown if kind not in SIZES else "")})"
+        if read and a is not None and n and a not in self.f.code and self.fixed(a, n) and (value := self.value(a, n, kind)) is not None:
+            return value if self.f.lasts(a, n) else f"{name} (at first {value})"
+        return name
 
     def points(self, at: int) -> list[int]:
         """The addresses in a table of them."""
@@ -204,6 +201,8 @@ class Statements:
         """A value of a register in words."""
         if value is None or value[0] in ("from", "of"):
             return f"R{r}" if r is not None else "?"
+        if value[0] == "was":
+            return f"R{r}" if r is not None else self.pointer(("is", value[1])) + " (at first)"
         if value[0] == "is":
             return str(value[1]) if abs(value[1]) < 1 << 20 else f"X'{value[1] & 0xFFFFFFFF:08X}'"
         if value[0] == "at" and not 0 <= value[1] <= len(self.m.text):
@@ -314,7 +313,7 @@ class Statements:
         for k, v in i.operands[1:]:
             if k == "@" and (where := flow.address(regs, v))[0] and where[0][0] == "at" and not where[1] and self.fixed(where[0][1], 8) and where[0][1] not in self.f.code:
                 a = where[0][1]
-                return f"   (there: {literal(self.m.text[a:min([a + 24] + [x for x in self.marks if a < x < a + 24])])}...)"
+                return f"   (there at first: {literal(self.m.text[a:min([a + 24] + [x for x in self.marks if a < x < a + 24])])}...)"
         return ""
 
     def special(self, i: instructions.Instruction, regs: flow.Registers, terms: dict[str, Any], by: int | None) -> str | None:
@@ -350,7 +349,7 @@ class Statements:
             first, last, v = ops[0][1], ops[1][1], ops[2][1]
             n = (last - first) % 16 + 1
             many = f"{r(first)} to {r(last)}" if n > 1 else r(first)
-            if v.base == 13 and not v.indexed and v.displacement == (12 + 4 * ((first - 14) % 16)) and regs[13] is None or v.base == 13 and v.displacement == 12 and first == 14:
+            if v.base == 13 and not v.indexed and v.displacement == 12 + 4 * ((first - 14) % 16) and (13, 13) in self.f.callers.get(i.at, ()):
                 return f"restore the caller's {many}" if kind == "lm" else f"save the caller's {many}"
             place = f"bytes({self.place(regs, v, 4 * n)[0]}, {4 * n})"
             return f"{many} = {place}" if kind == "lm" else f"{place} = {many}"
@@ -423,7 +422,7 @@ class Statements:
             n = len(t) if (dot := re.search(r"\.(?! |$)", t)) is None else dot.start()
             n = min([n] + [k for k in range(1, n) if where[1] + k in self.marks])
             if n >= 3 and t[:n].strip() and self.fixed(where[1], n):
-                text += f" (there: C'{t[:n].rstrip()}'{("..." if n == 72 else "")})"
+                text += f" (there at first: C'{t[:n].rstrip()}'{("..." if n == 72 else "")})"
                 self.told.add(where[1])
         return text
 
@@ -433,9 +432,10 @@ class Statements:
             return ""
         table = self.m.text[a:a + 256]
         on = [n for n in range(256) if table[n]]
+        at_first = "" if self.f.lasts(a, 256) else "at first "
         if len(on) > 128:
-            return f" (stops at all but {self.characters([n for n in range(256) if not table[n]])})" if len(on) < 256 else " (stops at every byte)"
-        return f" (stops at {self.characters(on)})" if on else " (stops nowhere)"
+            return f" ({at_first}stops at all but {self.characters([n for n in range(256) if not table[n]])})" if len(on) < 256 else f" ({at_first}stops at every byte)"
+        return f" ({at_first}stops at {self.characters(on)})" if on else f" ({at_first}stops nowhere)"
 
     @staticmethod
     def characters(them: list[int]) -> str:
@@ -690,7 +690,13 @@ class Statements:
 
     def service(self, i: instructions.Instruction, regs: flow.Registers) -> str:
         """A supervisor call with its parameters, as far as they can be seen."""
-        n, at, r0, r1, r15 = i.operands[0][1], i.at, regs[0], regs[1], regs[15]
+        said = self.asked(i, regs)
+        return said + (" (at first)" if self.at_first else "")
+
+    def asked(self, i: instructions.Instruction, regs: flow.Registers) -> str:
+        n, at = i.operands[0][1], i.at
+        self.at_first = any(v and v[0] == "was" for v in (regs[0], regs[1], regs[15]))
+        r0, r1, r15 = (("is", v[1]) if v and v[0] == "was" else v for v in (regs[0], regs[1], regs[15]))
         name = SERVICES.get(n, f"SVC {n}")
         a = r1[1] if r1 and r1[0] == "at" else None
         number = r1[1] if r1 and r1[0] == "is" else None
@@ -832,7 +838,7 @@ class Statements:
         return None, None
 
     def member(self, value: flow.Value, r: int, more: int = 0) -> str:
-        return self.pointer(value, r) + (f" (there: {self.text(value[1] + more, 8)})" if value and value[0] == "at" and self.fixed(value[1] + more, 8) and self.m.text[value[1] + more] > 0x40 else "")
+        return self.pointer(value, r) + (f" (there at first: {self.text(value[1] + more, 8)})" if value and value[0] == "at" and self.fixed(value[1] + more, 8) and self.m.text[value[1] + more] > 0x40 else "")
 
     def complement(self, at: int, r: int) -> Said:
         """The register whose complement was put into r in front of the supervisor call: its value, or None if there is none."""
@@ -865,14 +871,14 @@ class Statements:
             end = self.t.word(d + 32)
             area = ", R0 = " + self.pointer(regs[0], 0) if verb in ("GET", "PUT", "GET or PUT") else ", DECB " + self.pointer(regs[1], 1)
             return f"{verb} {what}{area}{(", at the end of the file: goto " + self.t.label(end, self.s, f) if end and end > 1 and verb not in ("PUT", "WRITE", "NOTE or POINT") else "")}"
-        if value is None or value[0] in ("from", "is"):
+        if value is None or value[0] in ("from", "is", "was"):
             k, v = i.operands[-1]
             r = v if k == "r" else v.base
             before = next((j for j in (f.code.get(i.at - n) for n in (4, 6, 8)) if j and j.name in ("L", "LA", "ICM") and j.operands[0][1] == r), None)
             where = f" (it stands at {self.place(f.regs[before.at], before.operands[-1][1], 4)[0]})" if before and before.name == "L" else ""
             if before and before.name == "L" and (a := before.operands[-1][1]).base and not a.indexed and a.displacement in (48, 52) and i.operands[0][1] == 14:
                 where = where[:-1] + (": GET, PUT, READ or WRITE if R%d leads to a DCB)" if a.displacement == 48 else ": CHECK if R%d leads to a DCB)") % a.base
-            return f"call the address in {(f"R{r}" if k == "r" else self.place(regs, v, 0)[0])}{where}{self.arguments(regs, i.at) and " with " + self.arguments(regs, i.at) or (", R1 = " + self.pointer(regs[1]) if regs[1] and regs[1][0] in ("at", "is") else "")}"
+            return f"call the address in {(f"R{r}" if k == "r" else self.place(regs, v, 0)[0])}{where}{self.arguments(regs, i.at) and " with " + self.arguments(regs, i.at) or (", R1 = " + self.pointer(regs[1]) if regs[1] and regs[1][0] in ("at", "is", "was") else "")}"
         if value[0] == "of":
             return f"call one of the routines in the table at {self.name(value[1])}"
         name = self.t.label(value[1], self.s, f) if value[0] == "at" else value[1] + (f"+{value[2]:X}" if value[0] == "ext" and value[2] else "") if value[0] == "ext" else f"address {value[1]:X}"
@@ -1003,8 +1009,8 @@ class Statements:
                 x.act, x.to = f"call {self.t.label(to, self.s, f)}{self.arguments(regs, i.at)}" + f"; it comes back at {self.pointer(regs[14])[1:]}", None
         elif k == "r":
             where = regs[v]
-            if v == 14 and (where is None or where[0] == "ext"):
-                x.act = "return" + (f", R15 = {regs[15][1]}" if regs[15] and regs[15][0] == "is" else "")
+            if (v, 14) in f.callers.get(i.at, ()):
+                x.act = "return" + ("" if v == 14 else f" by R{v}") + (f", R15 = {regs[15][1]}" if regs[15] and regs[15][0] == "is" else "")
             elif where and where[0] == "of":
                 x.act = f"goto by the table at {self.name(where[1])}: {", ".join(f"+{4 * n:X} {self.t.label(a, self.s, f)}" for n, a in enumerate(self.points(where[1])[:40]))}"
             elif where and where[0] == "ext":
@@ -1158,6 +1164,8 @@ class Statements:
             if a in self.t.dcbs or a in self.f.code or a in self.told and not self.writers.get(a) or not re.search(f"\\b{re.escape(label)}\\b", shown) or not self.s.at <= a < self.s.at + self.s.length:
                 continue
             n = self.named[a] or max([n for _, n, _ in self.f.uses.get(a, ())] or [0]) or 16
+            if not self.writers.get(a) and re.search(rf"\({re.escape(label)}(, [^()]*)?\) \(at first ", shown):
+                continue  # it stands there with its value
             follows = next((b for b in range(a + 1, a + n) if b in self.f.code), a + n)
             value = self.value(a, 4, "word") if n == 4 else literal(self.m.text[a:min(a + n, follows)])
             by = [f"{w - self.s.at:04X}" for w in sorted(set(self.writers.get(a, ())))[:5]]
@@ -1174,7 +1182,8 @@ class Statements:
             if self.s.at <= r.at < self.s.at + self.s.length:
                 code[r.at - self.s.at:r.at - self.s.at + r.length] = b"\1" * r.length
         t = "".join("\0" if c else x for x, c in zip(ebcdic(self.m.text[self.s.at:self.s.at + self.s.length]), code, strict=False))
-        cuts = sorted(self.lent)
+        words = (self.t.word(r.at + r.length - 4) for r in self.m.constants if r.length >= 3)
+        cuts = sorted({a for a in self.marks - set(self.f.uses) - set(self.t.cells) | {a for a in words if a is not None} if a not in self.f.code and a not in self.t.dcbs})
         out = []
         for x in re.finditer(r"[A-Za-z0-9$#@&*()'/+=:;,<>%?!\"-][^\0]{3,}", t):
             run = [x.start()] + [a - self.s.at for a in cuts if x.start() < a - self.s.at < x.end()] + [x.end()]
