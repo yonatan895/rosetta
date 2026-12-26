@@ -4,6 +4,7 @@ says its lines in order, so what a test shows is the machine and never what a mo
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -132,6 +133,12 @@ async def search(query: str) -> Sequence[Mapping[str, Any]]:
              "text": f"Passage {n} on {query if n == 9 else 'reports'}."} for n in range(1, 12)]
 
 
+@functools.cache
+def _settings(**settings: Any) -> Settings:
+    """A test starts its worker anew up to dozens of times; reading all settings took a fifth of that."""
+    return Settings(_env_file=None, zos_systems=json.dumps(SYSTEMS), **settings)
+
+
 class Rig:
     """A worker on the log and the runs of `folder`; a second one goes on with both."""
 
@@ -139,9 +146,9 @@ class Rig:
                  catalogue: Sequence[str] = (), log: Log | None = None, **settings: Any) -> None:
         self.model, self.stand = model, Stand(folder)
         self.log = log or Log(str(folder / "goals.db"))
-        self.settings = Settings(_env_file=None, zos_systems=json.dumps(SYSTEMS), **{"zos_tool_groups": "ops", **settings})
+        self.settings = _settings(**{"zos_tool_groups": "ops", **settings}).model_copy()  # a test may change its own
         self.sources = Sources(self.settings, clients or LiveClients(), tuple(catalogue), search)
-        self.client = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.stand.app))
+        self.client = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.stand))
         self.worker = Worker(self.log, self.sources, limits or Limits(look_s=0.01), model,
                              lambda system: Place(self.client, "http://connector", "t", system), sleep=self._sleep)
         self.task = next((task for task, _ in self.log.all("task")), "")
