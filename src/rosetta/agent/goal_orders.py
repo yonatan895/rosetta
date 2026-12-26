@@ -161,8 +161,8 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
         others = [code for code in _NAMES_ONE.findall(message.lower()) if code != (named.get("code") or "").lower()] if action == "stop" else []
         return replace(given, left=f"stop {'task' if len(others[0]) == CODE_CHARS else 'program'} {others[0]}") if others and isinstance(given, Order) else given
     for line in said:
-        if (one := _read_line(line)) and (named := one[1].get("code")):
-            return NOT_ALONE.format(example=_ALONE[one[0]].format(code=named.lower()) if one[0] in _ALONE else line.partition("?")[0].strip(_AROUND))
+        if (one := _read_line(line)) and (code := one[1].get("code")):
+            return NOT_ALONE.format(example=_ALONE[one[0]].format(code=code.lower()) if one[0] in _ALONE else line.partition("?")[0].strip(_AROUND))
     if len(said) == 1 and proposal.YES.fullmatch(said[0]):  # else only the program in the answer right above would be told
         above, waits = _shown(before[-1:]), [one for one in _shown(before) if one.state in _WAITS]
         if len(waits) > 1 and not (above and above[0].task and above[0].state == STATES["asks"]):

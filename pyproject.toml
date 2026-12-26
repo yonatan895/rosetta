@@ -152,6 +152,8 @@ module = [
     "rosetta.goals.page",
     "rosetta.goals.place",
     "rosetta.goals.reads",
+    "rosetta.goals.refused",
+    "rosetta.goals.rests",
     "rosetta.goals.second",
     "rosetta.goals.service",
     "rosetta.goals.texts",
