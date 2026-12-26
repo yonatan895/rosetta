@@ -535,30 +535,3 @@ def read_dev_only_bytes(path: Path | str) -> bytes:
         raise DatasetError("release-set records are not a dev dataset")
     _refuse_candidate_rows(text)
     return raw
-
-
-def read_release_set_text(path: Path | str) -> tuple[str, str]:
-    """The only release-set reader: RC venue plus adjacent sha256 pin, as for the holdout.
-    Returns ``(text, sha256_hex)``.
-    """
-    path = Path(path)
-    if resolve_venue() != RC:
-        raise VenueError(
-            f"independent release set requires {VENUE_ENV}={RC}; it is never a tuning dataset"
-        )
-    try:
-        target = path.resolve()
-        pin = target.with_name(target.name + ".sha256")
-        record = pin.read_text(encoding="utf-8")
-        match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]([^\r\n]+)\n?", record)
-        if match is None or match[2] != target.name:
-            raise DatasetPinError("release set requires one valid sha256 record naming its dataset")
-        data = target.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != match[1].lower():
-            raise DatasetPinError("release set sha256 mismatch")
-        return data.decode("utf-8"), digest
-    except DatasetPinError:
-        raise
-    except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
-        raise DatasetPinError("release set or its sha256 pin is unavailable or invalid") from exc

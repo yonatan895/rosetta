@@ -3633,7 +3633,6 @@ PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.tools.book_check",
     "rosetta.tools.approved_scripts",
     "rosetta.serve.__main__",
-    "rosetta.eval.acceptance",
     "rosetta.eval.answers",
     "rosetta.eval.chat",
     "rosetta.eval.coverage",

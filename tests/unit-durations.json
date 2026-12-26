@@ -1,15 +1,6 @@
 {
 "default_ms": 5,
 "ms": {
-"tests/test_acceptance.py::test_majority_reduction_boundaries_and_wilson_on_case_counts": 336,
-"tests/test_acceptance.py::test_majority_removes_the_descriptive_only_downgrade": 510,
-"tests/test_acceptance.py::test_majority_two_of_three_pass_one_of_three_fails": 497,
-"tests/test_acceptance.py::test_real_acceptance_script_outside_repo_still_detects_known_query": 820,
-"tests/test_acceptance.py::test_real_acceptance_script_refuses_unavailable_required_comparison[golden.jsonl-missing]": 669,
-"tests/test_acceptance.py::test_real_acceptance_script_refuses_unavailable_required_comparison[holdout.jsonl-invalid]": 649,
-"tests/test_acceptance.py::test_real_acceptance_script_refuses_unavailable_required_comparison[paraphrase.jsonl-empty]": 792,
-"tests/test_acceptance.py::test_release_stage_uses_wilson_bound_not_point_estimate": 72,
-"tests/test_acceptance.py::test_sensitivity_bootstrap_is_deterministic_and_never_gates": 602,
 "tests/test_adfs_claims_check.py::test_access_token_flow_refusals[token_extra0-opaque]": 479,
 "tests/test_adfs_claims_check.py::test_access_token_flow_refusals[token_extra1-userinfo_audience]": 795,
 "tests/test_adfs_claims_check.py::test_access_token_flow_refusals[token_extra2-absent]": 901,

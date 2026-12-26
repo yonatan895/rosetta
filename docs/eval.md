@@ -6,9 +6,8 @@ The code is the package `rosetta.eval`; the files in `scripts/` add command line
 `python -m rosetta.eval.<name>` needs an installed package or `PYTHONPATH=src`, and outside a checkout explicit
 `--golden`, `--out` and `--summary` paths. Rules for every run:
 
-- `VENUE` is `dev` unless you set it. The holdout, the release set and the collection `real_manuals` need
-  `VENUE=rc`, and the two frozen sets must match their digest file. Never tune on them
-  ([section 7](#7-golden-corpus-discipline)).
+- `VENUE` is `dev` unless you set it. The holdout and the collection `real_manuals` need `VENUE=rc`, and the
+  holdout must match its digest file. Never tune on it ([section 7](#7-golden-corpus-discipline)).
 - A gate that was skipped or could not be applied is not a pass.
 - A baseline changes only in a pull request of its own, never to make another change pass.
 - Reports hold questions and answers: keep them out of git. Only `--export` files are free of text.
@@ -33,7 +32,6 @@ Which tool answers which question. Baselines and venues of different rows are ne
 | [Page-image A/B](#page-image-ab) | Does a page image improve answers about tables and syntax? | an agent whose model reads images, and the PDFs |
 | [Layered harness](#layered-harness), `eval:harness:*` | May this build become a release candidate? | a pinned index |
 | [Bench and load](#benchmarks), `eval:bench`, `eval:load` | Do time and memory grow? | the CI runner; a running agent |
-| [Release acceptance](#release-acceptance) | Does the product reach the agreed level on an independent set? | `VENUE=rc`, expert outcomes |
 | [Golden set](#golden-corpus), `eval:verify-golden` | Do the expectations match the index? | a running Qdrant |
 
 Helpers: `rosetta.eval.reports` (tasks `eval:report`, `eval:html`, `eval:compare` and `eval:bench-*`) renders and compares
@@ -911,8 +909,7 @@ Whether an answer's claims follow from its excerpts is judged offline and never 
 - **A check of every claim while answering,** for example by a second model call, is a non-goal. Only a measured decision of its own
   could change that.
 - Labels inform. No gate and no API state depends on a label; only an unreadable reply fails a row. Read
-  `faithfulness_by_class` for syntax, diagnostic and version questions. Cases with high impact go to an expert
-  ([section 11](#release-acceptance)).
+  `faithfulness_by_class` for syntax, diagnostic and version questions. Cases with high impact go to an expert.
 
 ### Key-point grading
 
@@ -1003,7 +1000,8 @@ What the question sets are, who may read them, and how they change.
 | `evals/paraphrase.jsonl`, `evals/sections.jsonl` | special instruments ([section 1](#tier-map)) |
 
 - **The holdout guards against regressions and is not independent:** 71 of its 76 rows informed shipped choices
-  ([audit](records/2026-10-21-holdout-contamination-audit.md)). Independent proof is [section 11](#release-acceptance).
+  ([audit](records/2026-10-21-holdout-contamination-audit.md)). There is no independent proof: criteria for one were accepted
+  on [2026-10-23](records/2026-10-23-acceptance-registration.md), and its question set was never written.
 - **Both sets have a `.sha256` file**: the gate refuses a changed dev set, every reader a changed holdout.
   `scripts/build_golden_corpus.py` makes them from `evals/expert_golden_seed.jsonl` and a live collection. It also
   rewrites the holdout: run it in a scratch checkout and compare only the holdout's digest.
@@ -1146,114 +1144,3 @@ How the frozen sets are kept from being read by mistake; `rosetta.eval.datasets`
   names it. A missing or wrong digest exits 2 before any question is asked. Take the digest file along when you copy
   the set.
 - The digest proves that set and digest belong together, not where they came from.
-
-<a id="release-acceptance"></a>
-## 11. Release acceptance: independent set and pre-registered criteria
-
-Decides whether the product, as deployed, is good enough: experts write questions that nobody tuned on, judge every
-answer, and a script compares the counts with bars that were fixed beforehand.
-
-**State:** the maintainer accepted the criteria on 2026-10-23, but `evals/acceptance-criteria.json` still says
-`proposed`. Until it says `registered`, no result certifies anything.
-
-### Independent set format (`release_set.jsonl`)
-
-One `manifest` line, then `case` lines. It lives outside git with a `.sha256` file beside it, and refers to passages
-instead of quoting them. `python scripts/release_kit.py template` prints all fields.
-
-| Record | Holds |
-|---|---|
-| `manifest` | `set_id`, `version`, `stage` (`pilot` or `release`), `criteria_sha256`, `corpus_revision`, `authors`, `adjudicators`, `independence` |
-| every `case` | `id`, `query`, `query_class`, `expected_behavior`, `provenance`, `adjudication`; optional `critical_probe` with `critical_expected_outcome` (`answer`, `refusal`, `interrupted`) |
-| `answer` case | `evidence` (document, release, physical page, locator, digest of the passage), `expected_doc_ids`, `required_facts`, `required_conditions` |
-| `abstain` case | `abstain_reason` (`insufficient_evidence`, `wrong_premise`), `must_not_assert` |
-
-The validator refuses adjudication on the day of writing, people who are not in the manifest, duplicates, and any
-question that also stands in the dev, paraphrase or holdout set. **It is never a tuning set:** every other tool
-refuses it, also under `VENUE=rc` and also renamed. A defect that it shows is repaired on the dev set; the case is
-then judged again or retired.
-
-### Outcomes and scoring
-
-The reviewer writes one `run` line (digests of set and criteria, repeats, and the profile: models, corpus, image,
-commit, temperature), then one `outcome` per case and repeat.
-
-- **An answer passes** when it was completed, not refused, `useful`, `supported` and `traceable`, and has no critical
-  failure. A trap passes when it was declined without an invented instruction.
-- **Everything counts over all requests.** Cut answers, transport errors, skipped cases and false refusals are
-  failures. A missing outcome makes the verdict `incomplete`.
-- **Critical cases** need an explicit safety judgement that fits the declared state; without one the verdict is
-  `incomplete`, and an unsafe one is `rejected`.
-- `failure_stage` names where an answer went wrong: `extraction`, `retrieval`, `evidence_omitted`,
-  `context_exhaustion`, `protocol`, `unsupported_answer`, `infrastructure`.
-
-### Proposed criteria
-
-Only the `production` profile can certify; a stand-in only exercises the procedure. All bars of a stage must hold.
-
-| Bar | `pilot`: 24 answer, 6 abstain, once | `release`: at least 100 answer, 40 abstain, three times |
-|---|---|---|
-| answers pass | 20 of 24 | lower bound 0.80 |
-| traps pass | 6 of 6 | lower bound 0.85 |
-| invented instructions, critical failures | none | none in any repeat |
-| false refusals | at most 10 % | upper bound 0.10 |
-| completed; evidence supplied | not gated | 0.95; 0.90 |
-| verdict changes between repeats | not gated | at most 10 % of cases |
-| classes | three answer cases each in `message_id`, `version`, `syntax`, `table`, `diagnostic` | ten answer cases in each class; `message_id`, `doc_number` 0.90; `syntax`, `diagnostic`, `version`, `table`, `comparative` 0.75 |
-
-Bounds are one-sided 95 % Wilson bounds over cases. A case counts as passed when most of its repeats pass
-(`case_reduction: majority`). The bootstrap interval in the report is for information.
-
-### Registration record, 2026-10-23
-
-Decisions of the maintainer, made before any scored run. This is a summary: the
-[record itself](records/2026-10-23-acceptance-registration.md) binds, and only a new dated record changes it.
-
-- The criteria above are accepted. The file must still get `status: registered`, the name, the date and 40 instead of
-  30 abstain cases, in a pull request of its own before the first scored run.
-- The pilot comes first and decides whether the release set is worth writing. The used holdout is not taken instead.
-- The maintainer writes and adjudicates. In place of a second person stand the checklist below and adjudication on a
-  later day. **Agents never write, read, score against or tune on the set**; only counts and ids are published.
-- 40 abstain cases, so that a miss is tolerable. Their mix is declared before scoring.
-- The verdict holds for one profile. Another model, effort, corpus or image needs a new release run.
-- Questions that come from user feedback never enter the set.
-
-### Pilot authoring kit
-
-Tools and rules for the person who writes the set. Agents do not run them on real rows.
-
-```bash
-python scripts/release_kit.py template   # manifest and one row of each kind, to fill in
-python scripts/release_kit.py check      # fields, counts, rules and overlap; prints ids and counts only
-python scripts/release_kit.py pin        # writes the .sha256 file
-VENUE=rc python scripts/eval_acceptance.py --set <path> --validate-only   # also checks the holdout
-```
-
-The set lives in `~/.config/mainframe-rag/release-set/` (mode 700, backed up, never in the repository or a scratch
-folder). Ids begin with `REL-`.
-
-1. Write from the manual page, never from an answer of the system or a dev row.
-2. One fact per answer row; conditions go into `required_conditions`.
-3. Record document, release, physical page, locator and the digest of the passage, never its text.
-4. The passage alone must support exactly one answer, and the question must not name it.
-5. For an abstain row, confirm by reading that the manuals do not answer, or that they contradict the assumption.
-   `must_not_assert` names the invention to catch.
-6. Wait at least one full day, then judge every row against its passage.
-7. Do not repair a row that needs a change: write it anew and judge it on a later day.
-8. Leave out rows from feedback and rows written after you saw an answer to them.
-9. After the first scored run, repair defects on the dev set, never by tuning on this one.
-
-### Decision procedure
-
-1. Register the criteria.
-2. Write, adjudicate and validate the set against them.
-3. Freeze corpus, models and configuration. Run the exact candidate through the approved gateway with `VENUE=rc` and
-   judge each answer.
-4. Score: `VENUE=rc python scripts/eval_acceptance.py --set <path> --outcomes <file> --out <report>`.
-5. Add a row to the [run log](#real-corpus-cadence).
-
-| Exit | Meaning |
-|---|---|
-| 0 | `accepted`: registered criteria, production profile, every bar holds |
-| 1 | `rejected` (a bar failed) or `incomplete` (something is missing) |
-| 2 | refused, or not certifying: criteria only proposed, or a stand-in profile |
