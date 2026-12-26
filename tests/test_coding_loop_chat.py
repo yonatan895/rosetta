@@ -120,6 +120,10 @@ def asked(message, *before, systems=("SYST",)):
     ("programs on SYSX", ["SYST"], None),  # what a library there holds, perhaps
     (f"remove program {CODE}", ["SYST"], {"action": "program-delete", "id": CODE}),
     ("result of that program", ["SYST"], {"action": "program-result"}),
+    (f"show me the listing of program {CODE} on SYST, page 2", ["SYST", "SYSU"], {"action": "program-listing", "id": CODE, "page": 2}),
+    ("listing of my program page 3 on SYSU", ["SYST", "SYSU"], {"action": "program-listing", "page": 3}),
+    (f"listing of program {CODE} page 3", ["SYST", "SYSU"], f"for example: `listing of program {CODE} page 3 on SYST`."),
+    (f"listing of program {CODE} on SYST page 2 on SYSU", ["SYST", "SYSU"], None),  # which of the two is not guessed
     (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"stop program {CODE} on SYST now, it loops!", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"stop program {CODE}, please, it loops", ["SYST"], {"action": "program-stop", "id": CODE}),
@@ -273,6 +277,7 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
         "A: return code 0, 1 line in OUT, as agreed (job)", "B, held back: return code 0, 1 line in OUT, as agreed (job)"]
     assert docs_pipe._status_text(chat.final) == "Answered by the job service of z/OS, without the manuals" and chat.prompts == []
     assert "yours  passes its tests    rexx  Add the numbers in IN." in chat.says("status of my programs")
+    assert chat.says("listing of my program") == f"No listing of program {CODE} is kept."
     # The gateway is asked with the key of the programs, and never told of the test that is held back.
     assert {(path, key, body["model"], body["stream"]) for path, key, body in gateway.calls} == {
         ("/v1/chat/completions", f"Bearer {KEY}", "writer", True)}
@@ -286,6 +291,22 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
 
 FORM = MINE.partition("tests:\n")[2]
 EXAMPLE = f"{REQUEST} For example, 40 and 2 give 42."
+
+
+@pytest.mark.parametrize("chat", [{"languages": ["rexx", "c"], "described": {name: DESCRIBED[name] for name in ("rexx", "c")}}], indirect=True)
+def test_what_the_compiler_listed_of_a_program_is_read_in_pages(chat, gateway):
+    gateway.programs = ["SUM\n" + "\n".join(f"/* {n} */" for n in range(3, 252))]
+    offered = program_orders._OFFERED.search(chat.says(f"new C program on SYSA\n{REQUEST}\ntests:\n{FORM}"))
+    chat.says(offered[1])
+    code = offered[1].split()[1]
+    assert f"`listing of program {code} on SYSA`" in chat.until("passes the 2 agreed tests")
+    pages = [chat.says(f"listing of program {code}{page}").split("\n\n") for page in ("", " page 2", " page 3")]
+    assert [page[-2 if len(page) > 1 else 0] for page in pages] == [
+        f"The listing of version 1 of program {code} on SYSA, page 1 of 2. For the next page write: `listing of program {code} page 2 on SYSA`.",
+        f"The listing of version 1 of program {code} on SYSA, page 2 of 2.", f"The listing of program {code} on SYSA has only 2 pages."]
+    assert [page[-1].split("\n")[1:-1] for page in pages[:2]] == [
+        ["  1 | /* REXX */", "  2 | SUM", *(f"  {n} | /* {n} */" for n in range(3, 201))], [f"  {n} | /* {n} */" for n in range(201, 252)]]
+    assert pages[0][0].startswith("[z/OS observation] SYSA:programs: read from z/OS, acquired_at ")
 
 
 @pytest.mark.parametrize("text, says", [

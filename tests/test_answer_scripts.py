@@ -117,6 +117,7 @@ LONG = f"T        DC    C'{'A' * 58}'"
     ("c", "int a; /* open\nint b;", [(1, "comment")]),
     ("c", "int f(void) {\n  if (1) {\n    g();\n}", [(1, "not closed")]),
     ("c", "int f(void) {\n  g(1];\n}", [(2, "does not close")]),
+    ("c", "// DD IN holds the numbers.\nint f(void) {\n  g(1];\n}", [(3, "does not close")]),  # a comment, and no JCL
     ("metalc", "int a;\n}", [(2, "closes nothing")]),
 ])
 def test_a_certain_fault_is_found_in_its_line(tag, code, found):

@@ -98,6 +98,7 @@ class Language:
     use_beside: str = ""  # goes behind `use` where a run can have several files
     alone: tuple[str, ...] = ()  # the parts of `how` that hold only for a program without other files
     beside: str = ""  # what the model is told besides, where a run can have several files: how a program starts the others
+    listing: str = ""  # the last part of the name of a data set of a step in `makes`. Its users may read afterwards what stands there
     region: str = "64M"  # of the step GO
     # Asked when a program did not start and nothing was said against it: what the system lacks for every program of this language, in a
     # sentence for a person, without its full stop. It ends the task and counts against no version. Empty when the job found no such thing.

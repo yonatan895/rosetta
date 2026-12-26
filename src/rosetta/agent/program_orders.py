@@ -27,7 +27,8 @@ from rosetta.ports import ChatMessage
 from rosetta.zos_jobs.form import LANGUAGES
 from rosetta.zos_names import ZOS_SYSTEM
 
-Action = Literal["program-propose", "program-agree", "program-mine", "program-list", "program-result", "program-stop", "program-delete"]
+Action = Literal["program-propose", "program-agree", "program-mine", "program-list", "program-result", "program-listing", "program-stop",
+                 "program-delete"]
 type Systems = Mapping[str, Sequence[str]]  # on which a user may have programs written, and in which languages there
 
 # How often a model may write the tests of one proposal, and what each time may cost besides its thinking.
@@ -43,6 +44,7 @@ _FORMS: Final[Mapping[Action, str]] = {
     "program-mine": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?MY PROGRAMS{_ON}",
     "program-list": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?(?:THE )?PROGRAMS ON (?P<system>{ZOS_SYSTEM})",
     "program-result": rf"(?:RESULTS?|STATUS) (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}",
+    "program-listing": rf"LISTING (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}(?:,? PAGE (?P<page>[1-9][0-9]{{0,4}}))?{_ON.replace('system', 'after')}",
     # Words behind the code change nothing: who stops something is in a hurry.
     "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}(?(code)(?:\W.*)?)",
     # The code is written out, as the id of a job is.
@@ -54,7 +56,8 @@ _CODES: Final = re.compile(rf"(?<!\w)(?:[0-9A-F]{{8}}|[0-9A-F]{{{CODE_CHARS}}})(
 # How each is written out in an answer.
 _WORDS: Final[Mapping[Action, str]] = {
     "program-agree": "agree", "program-mine": "status of my programs", "program-list": "programs",
-    "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
+    "program-result": "result of program", "program-listing": "listing of program", "program-stop": "stop program",
+    "program-delete": "delete program"}
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
 # What a user quotes or copies. The sign within a Hebrew abbreviation begins no quotation, and an apostrophe is none.
@@ -108,12 +111,13 @@ class Order:
     code: str = ""
     language: str = ""  # of a proposal, as is the text
     text: str = ""
+    page: int = 1  # of a listing
 
     def written(self, system: str) -> str:
         """The whole line, as its user has to write it."""
         if self.action == "program-propose":
             return proposal.order(self.language, system)
-        return " ".join(filter(None, (_WORDS[self.action], self.code, f"on {system}" if system else "")))
+        return " ".join(filter(None, (_WORDS[self.action], self.code, f"page {self.page}" if self.page > 1 else "", f"on {system}" if system else "")))
 
 
 @dataclass(frozen=True)
@@ -202,8 +206,10 @@ def _read_line(line: str, begins: bool = False) -> Order | None:
     """The order that a line is, or with `begins` also the one that it begins with."""
     for action, form in _ORDERS:
         if (found := form.match(line) if begins else form.fullmatch(line)) and not re.match(r"\w", line[found.end():]):
-            named = found.groupdict()
-            return Order(action, named["system"] or "", (named.get("code") or "").lower())
+            named = {name: value for name, value in found.groupdict().items() if value}
+            if named.keys() >= {"system", "after"}:
+                return None  # which of the two is not guessed
+            return Order(action, named.get("system") or named.get("after", ""), named.get("code", "").lower(), page=int(named.get("page", 1)))
     return None
 
 
@@ -220,7 +226,8 @@ def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Dra
     if system not in systems:
         return NOT_THERE.format(system=system, systems=", ".join(systems))
     if found.action != "program-propose":
-        return job_orders.Call(system, {"action": found.action, "owner": owner} | ({"id": found.code} if found.code else {}))
+        return job_orders.Call(system, {"action": found.action, "owner": owner} | ({"id": found.code} if found.code else {})
+                               | ({"page": found.page} if found.page > 1 else {}))
     if found.language not in (spoken := systems[system]):
         return WHICH_LANGUAGE.format(system=system, languages=", ".join(spoken), example=replace(found, language=spoken[0]).written(system))
     try:

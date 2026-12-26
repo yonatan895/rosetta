@@ -2737,7 +2737,7 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 | `system` | the entry's only system | With several systems, the one that `ftp.host` or `zosmf.host` reaches |
 | `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which the connection must be able to read. Choose it [over z/OSMF](#zosmf-jobs) |
 | `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets an assembly takes up to 56 tracks of the work volume for a day, a disassembly 97 |
-| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where assembler, disassembler and COBOL compiler are, if not in the link list |
+| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where assembler, disassembler and the compilers of COBOL and C are, if not in the link list |
 | `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
 - **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
@@ -2771,7 +2771,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl`, `java` and [your own](#site-languages). `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl`, `java`, `c` and [your own](#site-languages). `hlasm`, `cobol` and `c` use the libraries of the jobs, `jcl` needs `results: spool`. A release adds none by itself |
 | `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
@@ -2783,6 +2783,9 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 - **`cobol`** (proposed 2026-12-25) needs Enterprise COBOL and Language Environment. What is not in the link list must be in `step_libraries`, `SCEERUN` and `SCEERUN2` included, else the
   self-test says that its job ended without the copy, and the job's log has code S806. From release 5 on the compiler needs a region of 200 MB, so let the job class allow it.
   The binder looks in `CEE.SCEELKEX` and `CEE.SCEELKED`. If yours have other names, give `cobol` `steps` with them, as follows.
+- **`c`** (proposed 2026-12-26) needs IBM's XL C and Language Environment. `CBC.SCCNCMP`, `CEE.SCEERUN` and `CEE.SCEERUN2` must be in `step_libraries` as far as they are not in the link
+  list. The compiler's options, the headers (`CEE.SCEEH.+`) and the binder's libraries stand in the `steps` of [its file](../src/rosetta/coding_loop/languages/c.yaml).
+  If yours differ, give `c` `steps` of its own, as follows. With another `code_page` than `IBM-1047` they need the option `LOCALE` too, else the compiler refuses square brackets.
 - <a id="site-languages"></a>**A language of your own** (proposed 2026-12-26) stands in the systems file under `languages`, as
   `docs/systems.example.yaml` shows. [COBOL's file](../src/rosetta/coding_loop/languages/cobol.yaml) explains each field. Of one of ours write only what is to
   differ: it replaces our field in later releases too. Nobody gets a program in it before the self-test has passed with exactly these fields,
@@ -2796,8 +2799,8 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   with stand-ins; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
 - **Over [z/OSMF](#zosmf-jobs) too,** and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
-- **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
-  and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
+- **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program,
+  listing and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
 - **A new audit key** (`ZOS_READ_AUDIT_SECRET`) makes earlier programs nobody's own: their users, known by a tag made with it, then reach them by their code only.
 - **What a program leaves behind** under its own path is deleted. What cannot be deleted is named to its user and in the log; after 24 hours look at the job. What it makes elsewhere is not known here.
 - **Log lines** of the connector, `zos jobs: coding task=…` and `zos jobs: system=… programs: …`, hold ids, counts and states: no request, program, input or output.

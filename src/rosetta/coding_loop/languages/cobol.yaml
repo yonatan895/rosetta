@@ -104,12 +104,14 @@ refused:
     line: "@LINE@ IGY"
 # The first words of lines that the compiler does not count.
 uncounted: [CBL, PROCESS]
-# The data sets with the messages of the binder, and with those of Language Environment while the program runs.
+# The data sets with the messages of the binder, and with those of Language Environment while the program runs. `listing` would name the one of a
+# step before @GO@ that the program's users may read page by page afterwards, as in c.yaml.
 binder: BOUND
 run_time: CEEMSG
 
 # What the model is told of a program. The lines @ONCE@, @DATA@, @SAID@, @TIME@ and @PATH@ become sentences of ours, and @COPIES@ the program below.
 # What stands behind a line @ALONE@, up to the next hyphen, is left out where a run can have several files.
+# What its users are told of compiling it elsewhere stands in `use`, as in c.yaml.
 tell: |
   @ONCE@
   @DATA@
