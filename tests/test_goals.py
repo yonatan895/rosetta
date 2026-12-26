@@ -98,8 +98,7 @@ def test_when_only_a_held_back_test_fails_twice_the_user_says_who_is_wrong(tmp_p
     assert f"|{SECRET} 3" in said(found, "form") and "passed all" not in said(found)
     assert said(found).count(f'line 2 of OUT is "{SECRET} 2", and "{SECRET} 3" was agreed') == 1 and "is held back the program" not in said(found)
     assert SECRET not in "".join(rig.model.sent) and len([text for text in of(rig.rows(), "message") if "held-back test failed" in text["content"]]) == 1
-    assert "at least one held-back test must stay" not in said(rig.order("agree", rig.proposed(), "Blank lines")), "here the last one may go"
-    assert rig.play(lambda rig: None) == ["passed"]
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), "Blank lines")) == ["passed"]
     assert "You left these tests out when you agreed: blank lines." in said(rig.order("result"))
 
 
@@ -117,6 +116,20 @@ def test_a_run_needs_a_yes_to_the_newest_proposal(tmp_path: Path) -> None:
     assert all("To agree, write the line" in said(rig.order("answer", text=words)) for words in ("Yes, go ahead.", "כן, אוקיי, קדימה!"))
     assert not of(rig.rows(), "question")[2:], "neither was a yes"
     assert rig.play(agree) == ["passed"] and len(rig.stand.started()) == 4
+
+
+def test_a_yes_leaves_out_the_tests_that_the_user_takes_for_wrong(tmp_path: Path) -> None:
+    tests = [*PROPOSAL["tests"], {"name": "nothing", "output": "REPORT KEYS"}]
+    twice = SECOND.replace("```\n", "```\ntest one key\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n", 1)
+    rig = Rig(tmp_path, Script(line(call("propose", {**PROPOSAL, "tests": tests})), line(text="Proposed."), line(WHOLE, RUN), line(text="Done."),
+                               second=[twice]))
+    assert rig.play(new) == ["proposes"]
+    code = rig.proposed()
+    assert '"none such". You can leave out: two keys, all together, nothing, blank lines.' in said(rig.order("agree", code, "Nothing, none such"))
+    assert "would pass the tests that stay" in said(rig.order("agree", code, "nothing, blank lines")) and state_of(rig.rows()) == "proposes"
+    assert rig.play(lambda rig: rig.order("agree", code, "Two keys, blank lines")) == ["passed"]
+    assert "which the user takes for wrong: two keys, 1 that you never saw." in rig.model.sent[-1]
+    assert [body["test"] for body in of(rig.rows(), "job")] == ["all together", "nothing"] and texts.NOT_NEW in said(rig.order("result"))
 
 
 def test_passed_is_said_of_exactly_the_files_that_ran_and_of_what_was_agreed(tmp_path: Path) -> None:

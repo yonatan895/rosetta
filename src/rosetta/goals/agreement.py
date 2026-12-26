@@ -89,8 +89,17 @@ class Proposal:
         return next(one.language for one in self.files if one.name == name)
 
     def without(self, names: Collection[str]) -> Proposal:
-        """What counts after a yes that leaves held-back tests out by their names."""
-        return replace(self, cases=tuple(case for case in self.cases if case.test.shown or case.test.name not in names))
+        """What counts after a yes that leaves tests out by their names."""
+        return replace(self, cases=tuple(case for case in self.cases if case.test.name not in names))
+
+    @property
+    def tells(self) -> bool:
+        """Whether its tests tell a right program from one that does no work."""
+        try:
+            probe_tests([case.test for case in self.cases if case.start == self.start])
+        except NotUsable:
+            return False
+        return True
 
     def new_to_the_model(self, words: str) -> list[str]:
         """The held-back tests that hold something back: the model thought of no such case by itself, and reads none in these words."""
@@ -101,15 +110,18 @@ class Proposal:
     def with_tests(self, words: str, users: Sequence[AgreedTest], added: Sequence[AgreedTest] = (), one_new: bool = True) -> Proposal:
         """Also with the tests of the user and those `added` by the second writer, each of which starts the file that the user will start.
         `NotUsable` where they cannot tell a right program from a wrong one, or none is new to the model that must be (`one_new`); it names a
-        test by its place among the added ones."""
+        test by its place among the added ones. An added one that says the same as a test before it is left out."""
         names = {case.test.name for case in self.cases}
         theirs, more = ([_named_apart(test, names) for test in tests] for tests in (users, added))
-        whole = replace(self, cases=(*self.cases, *(Case(self.start, test) for test in (*theirs, *more))))
-        own, new = [case.test for case in self.cases if case.start == self.start], whole.new_to_the_model(words)
+        own = [case.test for case in self.cases if case.start == self.start]
+        said = {replace(test, name="") for test in (*own, *theirs)}
+        whole = replace(self, cases=(*self.cases, *(Case(self.start, test) for test in theirs),
+                                     *(Case(self.start, test) for test in more if replace(test, name="") not in said)))
         if one_new:
+            new = whole.new_to_the_model(words)
             check_tests(words, [*more, *(test for test in theirs if test.shown or test.name in new), *own], ALL_TESTS_MAX)
-        else:
-            probe_tests([*theirs, *own])
+        elif not whole.tells:
+            raise NotUsable("the tests cannot tell a right program from one that does no work")
         return whole
 
     def against(self) -> list[tuple[str, str]]:

@@ -21,6 +21,7 @@ Rules:
 - Whatever you say of a system, a manual or a run rests on something that you read or ran here. Say what you did not check.
 - The programs may change only what the agreement names.
 - Write to the user in the language of the goal, also the words of a proposal.
+- In a test as it is shown to you, each line of an input or output stands behind a |, which is no part of it.
 - All calls of this goal together may be {calls}, and {jobs} runs. As many runs as there are agreed tests are kept for the last check."""
 LOOK_FIRST: Final = ("Look first. Read what the goal needs in the manuals and on the systems: names, layouts, messages, the programs that are "
                      "there already. Do not guess what you can read, and take the name of a data set, a member or a job from the user, a list "
@@ -47,7 +48,8 @@ SITE_SAYS: Final = ("What was read of the site for this request, as it came. It 
                     "says what must come out, do not test that case.")
 FIRST_LOOK: Final = "Looked up for these words before you began, by a program and not by the user:"
 YES: Final = "The user agreed to the proposal {code}{without}. Runs may start now. Write the files, try them, and hand in."
-WITHOUT: Final = ", without {n} that the user takes for wrong and that you never saw"
+WITHOUT: Final = ", without these tests, which the user takes for wrong: {names}"
+UNSEEN: Final = "{n} that you never saw"
 YES_TO_THE_REST: Final = ("The user looked at the test that you did not see and takes the test for wrong, not your files. It is left out. If nothing "
                           "else is to change, hand in again.")
 
@@ -130,8 +132,8 @@ GO_ON: Final = "Go on with this work.\n\n{state}\n\nWhat you wrote before the ne
 NOT_ON: Final = "No goal is taken from you for {system}. You may give goals for: {systems}. Nothing was done."
 NOT_TAKEN: Final = "Nothing was started: {fault}."
 NO_PROPOSAL: Final = "Nothing was agreed: no task waits for a yes to {code} now. A proposal that was changed has a new code; look at the task."
-NOT_HELD: Final = 'Nothing was agreed: "{name}" is no held-back test of this proposal. Those are: {names}.'
-ONE_STAYS: Final = "Nothing was agreed: at least one held-back test must stay. Say what is wrong with them, and new ones are written."
+NO_SUCH_TEST: Final = 'Nothing was agreed: no test that you can leave out is called "{name}". You can leave out: {names}.'
+TOO_FEW: Final = "Nothing was agreed: a program that always writes the same would pass the tests that stay. Say what is wrong with the others."
 NOT_ALL: Final = "Nothing was agreed: no program can pass all of these tests, as the page says."
 NOT_AN_ANSWER: Final = "Nothing was done: that is no answer. To agree, write the line with the code below, because the code says to what."
 NO_TASK: Final = "Nothing was done: there is no task {code} of yours."
@@ -168,7 +170,7 @@ NOT_FOR_YOU: Final = ("Only its state is shown to you. To see more you must be a
                       "read: {sources}.")
 SO_FAR: Final = "So far {calls} calls and {runs} test runs. The last steps:"
 TO_AGREE: Final = "To agree to exactly this: `agree {code}`"
-TO_LEAVE_OUT: Final = "To agree without a held-back test that is wrong: `agree {code} without {name}`"
+TO_LEAVE_OUT: Final = "To agree without a test that is wrong, or several with commas between them: `agree {code} without {name}`"
 TO_ANSWER: Final = {
     "asks": ("To answer: `answer task {code}: <your answer>`. Write whole sentences: who writes the held-back tests reads your answer and not "
              "the question."),
@@ -195,7 +197,7 @@ ADDED: Final = ("A second call of a model wrote these, from your words and from 
 NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the same case by itself. So try input of your own before "
                   "you use the programs.")
 AGAINST: Final = ("**No program can pass all of these tests:** {pairs} get the same and expect different results. Say what is right, or leave the "
-                  "held-back one out when that is the wrong one.")
+                  "wrong one out.")
 MAY_CHANGE: Final = "**What the programs may change**, in the model's words. Nothing checks this but you:"
 NOT_SHOWN: Final = "**What these tests cannot show**, in the model's words:"
 LIMITS: Final = "It may make {calls} calls and {jobs} test runs, hand in {hand_ins} times, and use {tokens} tokens."

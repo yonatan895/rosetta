@@ -143,22 +143,25 @@ class Worker:
         return _said(texts.NO_PROPOSAL.format(code=order.code))
 
     def _agreed(self, task: str, rows: Sequence[Row], proposal: Proposal, order: Order) -> str:
-        """The yes to a proposal, or to the rest of it once a held-back test failed twice and is left out as wrong; else why it was not
-        taken."""
+        """The yes to a proposal without the tests that its user takes for wrong, or to the rest of it once a held-back test failed twice;
+        else why it was not taken."""
         state, held = state_of(rows), [case.test.name for case in proposal.held]
-        out, unknown = _named(order.text, held)
+        names = held if state == "doubts" else [case.test.name for case in proposal.cases]
+        out, unknown = _named(order.text, names)
         if unknown:
-            return texts.NOT_HELD.format(name=unknown, names=", ".join(held))
+            return texts.NO_SUCH_TEST.format(name=unknown, names=", ".join(names))
         if state != "proposes" and not (state == "doubts" and out):
             return "" if agreed(rows) else texts.NO_PROPOSAL.format(code=order.code)
-        if state == "proposes" and out and len(out) == len(held):
-            return texts.ONE_STAYS
         if proposal.without(out).against():
             return texts.NOT_ALL
+        if state == "proposes" and not proposal.without(out).tells:
+            return texts.TOO_FEW
         if state == "doubts":
             said, out = texts.YES_TO_THE_REST, list(dict.fromkeys([*(newest(rows, "yes") or {"without": ()})["without"], *out]))
         else:
-            said = texts.YES.format(code=order.code, without=texts.WITHOUT.format(n=len(out)) if out else "")
+            unseen = len(set(out) & set(held))
+            left = [*(name for name in out if name not in held), *([texts.UNSEEN.format(n=unseen)] if unseen else [])]
+            said = texts.YES.format(code=order.code, without=texts.WITHOUT.format(names=", ".join(left)) if out else "")
         self.log.add(task, order.row, ("yes", {"code": order.code, "without": out}), *question(rows, said))
         return ""
 

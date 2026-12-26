@@ -82,7 +82,7 @@ def proposal_of(rows: Sequence[Row]) -> Proposal | None:
 
 
 def agreed(rows: Sequence[Row]) -> Proposal | None:
-    """The newest proposal, if the newest yes names exactly this one; without the held-back tests that the yes leaves out."""
+    """The newest proposal, if the newest yes names exactly this one; without the tests that the yes leaves out."""
     found, yes = proposal_of(rows), newest(rows, "yes")
     return found.without(yes["without"]) if found and yes and yes["code"] == found.code else None
 
@@ -441,7 +441,7 @@ class Goal:
         and what was read."""
         rows = self.rows()
         parts = ["What the user said, in this order:", *(f"- {body['content']}" for body in of(rows, "question"))]
-        if proposal := proposal_of(rows):
+        if proposal := agreed(rows) or proposal_of(rows):
             yes = agreed(rows) is not None
             parts.append(texts.AGREEMENT.format(code=proposal.code, yes="the user agreed to it" if yes else "it waits for the user's yes"))
             parts += [f"Goal: {proposal.goal}", f"The user will start: {proposal.start}", f"It may change: {proposal.may_touch}",

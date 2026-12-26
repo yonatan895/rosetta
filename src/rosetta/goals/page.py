@@ -147,12 +147,11 @@ def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, use
         return
     lines, shown = [], proposal_of(rows)
     if shown and state == "proposes":
-        pairs, held = shown.against(), [case.test.name for case in shown.held]
+        pairs, last = shown.against(), shown.cases[-1].test.name
         if not pairs:
             out.orders.append(f"agree {shown.code}")
             lines.append(texts.TO_AGREE.format(code=shown.code))
-        if len(held) > 1:
-            lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=next((name for pair in pairs for name in pair if name in held), held[0])))
+        lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=pairs[0][1] if pairs else last))
     if shown and state == "doubts":
         lines.append(texts.TEST_IS_WRONG.format(code=shown.code, names=", ".join((newest(rows, "doubt") or {})["tests"])))
     if state in texts.TO_ANSWER:
