@@ -15,6 +15,8 @@ from typing import Any, Final
 
 from rosetta.agent import job_orders, program_orders
 from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
+from rosetta.coding_loop.texts import LISTED
+from rosetta.goals.texts import LISTED as GOALS_LISTED
 from rosetta.zos_names import ZOS_SYSTEM
 
 JOBS_MOST: Final = 5  # of each system
@@ -22,11 +24,12 @@ OFFERED_MOST: Final = 5
 _FORM: Final = re.compile(rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL (?:OF )?)?MY TASKS(?: ON (?P<system>{ZOS_SYSTEM}))?")
 
 # proposed 2026-12-26, as every text below
-YOURS: Final = "**Your tasks**, the newest first:"
+YOURS: Final = f"**Your tasks**, the newest first, at most {LISTED} programs of each system:"
 JOBS: Final = f"**The newest jobs of the last day**, of everybody who may order there, at most {JOBS_MOST} of each system:"
 _HEADS: Final = ("When (UTC)", "What", "What you asked for", "State", "To see it, write")
 NONE: Final = "You have no task that is still kept."
 NO_GOALS: Final = "Your goals could not be read. Ask again."
+MORE_GOALS: Final = f"Of your goals at most the newest {GOALS_LISTED} are listed."
 REST: Final = "`jobs on {system}` lists the rest."
 
 
@@ -60,7 +63,7 @@ def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], g
     when they could not be read. What is not in the list is said."""
     mine, jobs, marks = list(goals or ()), [], []
     unread = [NO_GOALS] if goals is None else []
-    notes = []
+    notes = [MORE_GOALS] if len(mine) >= GOALS_LISTED else []
     for call, reply in replies:
         if isinstance(reply, str):
             unread.append(reply if reply in (job_orders.DRY_RUN, job_orders.NO_TIME) else job_orders.NO_ANSWER_READ.format(system=call.system))

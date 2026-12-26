@@ -2149,20 +2149,20 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 <a id="task-buttons"></a>
 ### Buttons and one list for every kind of task
 
-**Status:** built, proposed; there wherever [jobs](#zos-jobs) are on, without a setting of their own.
+**Status:** built, proposed; there wherever [jobs](#zos-jobs) are on, without a setting of their own. **Decision owners:**
+`agent/job_orders.py` (which orders fit), `agent/my_tasks.py` (the list, and the form in which each kind of task gives its lines).
 
-**Buttons.** The last chunk has `orders`: the orders that the service's own sentences name to agree, to see a result or to stop
-(`job_orders.offered`). What a user, a model or a system wrote is never one. The docs Pipe shows them in Open WebUI's row for
-follow-ups, five at most and a stop last, because Tab writes the first into the empty field. A press sends the order as the user's next
-message, and it is checked like a typed one. A saved chat keeps them with the answer.
+**Buttons.** The last chunk has `orders`: the orders that the service's own sentences name to agree, to see a result or to stop. What a
+user, a model or a system wrote is never one. The docs Pipe shows them in Open WebUI's row for follow-ups, five at most and a stop last,
+because Tab writes the first into the empty field. A press sends the order as the user's next message, and it is checked like a typed
+one. A saved chat keeps them with the answer.
 
 <a id="my-tasks"></a>
-**`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first, each with its
-state and the order that shows it (`agent/my_tasks.py`). Under a heading of their own stand the newest jobs of the last day, of everybody
-and at most five of each system, because no service knows who sent a job. A system that gave no answer is named.
+**`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
+programs of each system and twenty [goals](#goals), each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
+day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named.
 
-**Another kind of task** gives its lines as `my_tasks.Mine`, and with each answer the orders that fit. They are `agree`, `result of task` and
-`stop task` with a code of 8 digits.
+**Another kind of task**, as a [goal](#goals) is one, names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits.
 
 <a id="goals"></a>
 ### A goal that ends in tested programs
@@ -2182,6 +2182,8 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
 - **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A bare "yes" is answered with the line to write.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order. 24 hours after it the task waits for the user. Data sets and jobs of test
   runs are refused, since a held-back test could be read there.
+- **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
+  assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
 - **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the user sees it and says whether it or the programs are wrong.
 - **Who sees a task:** who may have programs written on its system and may use every source that it read. Others see its state and the names of the sources. Only its owner agrees, answers, stops and deletes.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.

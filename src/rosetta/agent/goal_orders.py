@@ -18,6 +18,7 @@ from rosetta.agent import job_orders, my_tasks, program_orders
 from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.agent.prompt_frames import neutralize_observation_lines
 from rosetta.config import Settings
+from rosetta.goals.texts import LISTED
 from rosetta.ports import ChatMessage
 from rosetta.zos_names import ZOS_SYSTEM
 
@@ -56,7 +57,7 @@ EITHER: Final = (
     "the programs are."
 )
 NO_ANSWER: Final = "The service that works on tasks gave no answer. This may have been done or not. Send it again: nothing is done twice."
-TASKS_ON: Final = "**The tasks on {system}**, of everybody, the newest first:"
+TASKS_ON: Final = f"**The tasks on {{system}}**, of everybody, the newest first, at most {LISTED}:"
 NONE_ON: Final = "No task on {system} is kept that you may see."
 _HEADS: Final = ("When (UTC)", "What", "What was asked for", "State", "To see it, write")
 _FORM: Final = program_orders.FORM

@@ -151,6 +151,7 @@ RIGHTS_GONE: Final = "Your groups may no longer have programs written for {syste
 
 # For the user, about a task
 
+LISTED: Final = 20  # tasks in a list, the newest
 SOURCE_NAMES: Final = {"manuals": "the manuals", "zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
 
 

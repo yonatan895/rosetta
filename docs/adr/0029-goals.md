@@ -38,8 +38,8 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 6. **Work is counted, not time:** calls, runs, hand-ins and tokens, as agreed. Runs for the last check are kept from the start. The clock only ends what hangs. At a limit
    the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends and are told as such.
 7. **A read is the chat's read:** the same tools, checks and audit line, with the groups that the user had at the newest order. After 24 hours without an order the task waits, because it
-   acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal, the manual's passage for the message of a failed run,
-   and the form that a language needs.
+   acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal; after a failure the manuals' words on its
+   messages, its code and each refused statement; and the form that a language needs.
 8. **Who sees a task:** who may order programs on its system and may use every source that it read. All others see its state and the names of those sources. Only its owner
    agrees, answers, stops and deletes.
 9. **A pod of its own.** The connector holds the z/OS password, and a model that chooses its reads does not belong beside it; the agent restarts with every release and has replicas.

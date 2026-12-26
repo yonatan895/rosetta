@@ -33,7 +33,6 @@ from rosetta.goals.second import second_tests
 from rosetta.logs import error_type, json_log
 
 log = logging.getLogger("goals")
-LISTED_MOST = 20
 AGAIN_S, DAY_S = 600.0, 86_400.0
 CHECK_AGAIN_S = 60.0
 _YES = re.compile(r"\W*(?:(?:yes|i agree|agreed?|ok|okay|go ahead|start(?: it)?|do it|please)\b\W*)+", re.IGNORECASE)
@@ -107,7 +106,7 @@ class Worker:
         may = self._systems(order.groups)
         tasks = sorted(((header.at, task) for task, header in self.log.all("task") if (
             header.body["owner"] == order.owner if order.action == "mine" else order.system == header.body["system"] in may)), reverse=True)
-        small = [(task, self.log.rows(task, *SMALL)) for _, task in tasks[:LISTED_MOST]]
+        small = [(task, self.log.rows(task, *SMALL)) for _, task in tasks[:texts.LISTED]]
         return [line(task, rows, self._sees(rows, order.groups), self._waits(task, rows)) for task, rows in small]
 
     def _own(self, owner: str) -> list[str]:
