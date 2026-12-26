@@ -49,6 +49,7 @@ class Store:
         self.on_delete = None
         self.on_aliases = None
         self.on_list = None
+        self.behind: dict[int, dict[str, str]] = {}  # what a peer that has not applied the last change still names
         self.dense_quantization: dict[str, object] = {}
 
 
@@ -72,8 +73,9 @@ class Peer:
         self._up()
         if self.store.on_aliases:
             self.store.on_aliases()
+        named = {**self.store.aliases, **self.store.behind.get(self.index, {})}
         return models.CollectionsAliasesResponse(aliases=[
-            models.AliasDescription(alias_name=a, collection_name=c) for a, c in self.store.aliases.items()])
+            models.AliasDescription(alias_name=a, collection_name=c) for a, c in named.items()])
 
     def get_collections(self):
         self._up()
@@ -184,7 +186,8 @@ def three_generations(peers: int = 1) -> Store:
     return store
 
 
-def run(store: Store, tmp_path, *argv: str, peer_urls: bool | None = None, api_key: str | None = None):
+def _cluster(store: Store, *, peer_urls: bool | None = None, api_key: str | None = None):
+    """The settings that name `store`'s peers, and a client for each URL."""
     peers = len(store.snapshots)
     urls = [f"http://q{i}:6333" for i in range(peers)]
     use_peers = peers > 1 if peer_urls is None else peer_urls
@@ -193,6 +196,11 @@ def run(store: Store, tmp_path, *argv: str, peer_urls: bool | None = None, api_k
                         qdrant_api_key=api_key, _env_file=None)
     clients = {u: Peer(store, i) for i, u in enumerate(urls)}
     clients["http://qdrant:6333"] = Peer(store, 0)
+    return settings, clients
+
+
+def run(store: Store, tmp_path, *argv: str, **how):
+    settings, clients = _cluster(store, **how)
     lines: list[str] = []
     rc = gen.main(list(argv), settings=settings, connect=clients.__getitem__, out=lines.append)
     return rc, lines
@@ -670,3 +678,135 @@ def test_the_json_listing_shows_a_builds_dense_reuse_record_only_when_its_receip
     gens, _ = listing(store, tmp_path)
     assert gens[G3]["dense_reuse"] == record
     assert "dense_reuse" not in gens[G2] and "dense_reuse" not in gens[G1]
+
+
+# --- the cleaning that ends an ingest (INGEST_DROP_OLD_SNAPSHOTS) ------------
+
+
+@pytest.fixture
+def drop(tmp_path, monkeypatch, caplog):
+    """The cleaning at the end of a run that published `serving`: the lines it logs. Its waits take no time."""
+    def dropped(store, *, serving=P3, nap=lambda: None, **how):
+        settings, clients = _cluster(store, **how)
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            nap()
+
+        monkeypatch.setattr(gen, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+        monkeypatch.setattr(gen.os, "fsync", lambda _: None)
+        monkeypatch.setattr(gen, "_client", lambda url, *_: clients[url])
+        caplog.clear()
+        gen.drop_old_snapshots(settings, progress=progress(tmp_path), serving=serving)
+        assert now[0] <= 60, "the wait has an end"
+        lines = [json.loads(record.getMessage()) for record in caplog.records if record.name == "ingest"]
+        return [line for line in lines if line["action"].startswith("old_snapshot")]
+
+    caplog.set_level("INFO", logger="ingest")
+    return dropped
+
+
+def _files(store):
+    return {(peer, c, s.name) for peer, held in enumerate(store.snapshots) for c, listed in held.items() for s in listed}
+
+
+def test_an_ingest_deletes_the_snapshots_of_every_older_published_index_and_nothing_else(tmp_path, drop):
+    """The newest old index's too, and one that a single pod lists. The next run finds nothing and records nothing."""
+    store = three_generations(peers=3)
+    unpublished, named = (f"{ALIAS}__gen{c * 28}" for c in "01")
+    publish(store, "dddddddd-0000-4000-8000-000000000004", unpublished, 400.0, aliases=False)
+    publish(store, "eeeeeeee-0000-4000-8000-000000000005", named, 50.0)
+    store.aliases["made-by-hand"] = named
+    store.collections["other"] = {}
+    for collection in (P2 + "__completions", unpublished, named, "other"):
+        snap(store, 1, collection, "made-by-hand")
+    before, indexes = _files(store), (dict(store.aliases), set(store.collections))
+    old = {file for file in before if file[1] in (P1, P2)}
+    *files, end = drop(store)
+    assert _files(store) == before - old and (store.aliases, set(store.collections)) == indexes
+    assert {(f["peer"], f["collection"], f["snapshot"]) for f in files} == {(f"q{p}:6333", c, n) for p, c, n in old}
+    assert sum(f["size_bytes"] for f in files) == 8006
+    assert end == {"action": "old_snapshots", "result": "done", "deleted": 7, "deleted_bytes": 8006, "kept": [
+        {"collection": unpublished, "snapshots": 1, "reasons": ["NOT_RETAINED"]},
+        {"collection": named, "snapshots": 1, "reasons": ["FOREIGN_ALIAS"]}]}
+    record = gen.disposal_record_path(progress(tmp_path), ALIAS)
+    events = [json.loads(line) for line in record.read_text().splitlines()]
+    assert [e["event"] for e in events] == ["planned", *["deleting", "deleted"] * 7, "done"]
+    assert drop(store) == [{**end, "deleted": 0, "deleted_bytes": 0}]
+    assert len(record.read_text().splitlines()) == len(events)
+
+
+@pytest.mark.parametrize(("fault", "said"), [
+    ("silent", "peer 1 (q1:6333) does not answer"),
+    ("behind", "peer 1 (q1:6333) does not name the new index"),
+    ("unnamed member", "QDRANT_PEER_URLS"),
+    ("no peer URLs", "QDRANT_PEER_URLS"),
+    ("no listing", "peer 1 (q1:6333)"),
+    ("moved back meanwhile", "E_CHANGED"),
+])
+def test_an_ingest_deletes_nothing_until_every_pod_answers_and_names_the_new_index(drop, fault, said):
+    store = three_generations(peers=3)
+    looks = iter(range(3))
+
+    def unlisted(peer, _):
+        if peer == 1:
+            raise ConnectionError("upstream text")
+
+    def moved():
+        if next(looks, None) is None:  # each pod has named the new index
+            store.aliases[ALIAS] = P2
+
+    {"silent": lambda: store.unreachable.add(1), "behind": lambda: store.behind.update({1: {ALIAS: P2}}),
+     "unnamed member": lambda: store.peer_ids.append(9), "no peer URLs": lambda: None,
+     "no listing": lambda: setattr(store, "on_list", unlisted),
+     "moved back meanwhile": lambda: setattr(store, "on_aliases", moved)}[fault]()
+    [end] = drop(store, peer_urls=fault != "no peer URLs")
+    assert deletes(store) == [] and end["result"] == "stopped" and end["deleted"] == 0
+    assert said in end["reason"] and "upstream" not in end["reason"]
+
+
+def test_an_ingest_waits_for_a_pod_that_is_behind(drop):
+    store = three_generations(peers=2)
+    store.behind[1] = {ALIAS: P2}
+    assert drop(store, nap=store.behind.clear)[-1]["deleted"] == 5
+
+
+@pytest.mark.parametrize("survived", range(7))
+def test_an_ingest_killed_before_a_delete_is_finished_by_the_next(drop, survived):
+    store = three_generations(peers=3)
+
+    def killed(*_):
+        if len(deletes(store)) > survived:
+            raise KeyboardInterrupt
+
+    store.on_delete = killed
+    with pytest.raises(KeyboardInterrupt):
+        drop(store)
+    store.on_delete = None
+    assert drop(store)[-1]["deleted"] == 7 - survived
+    assert {collection for _, collection, _ in _files(store)} == {P3}
+
+
+@pytest.mark.parametrize(("refuses", "code", "deleted"), [(True, "E_SNAPSHOT_NOT_DELETED", 2), (False, "E_NOT_CONVERGED", 7)])
+def test_a_snapshot_that_a_pod_still_lists_ends_the_cleaning_with_a_line(drop, refuses, code, deleted):
+    """The pod refuses the delete, or somebody makes a snapshot on it meanwhile."""
+    store = three_generations(peers=3)
+
+    def on_delete(peer, collection, _):
+        if peer == 1 and refuses:
+            raise ConnectionError("upstream text")
+        if peer == 2:
+            snap(store, 1, collection, "made-meanwhile")
+
+    store.on_delete = on_delete
+    *files, end = drop(store)
+    assert (end["result"], end["deleted"], len(files)) == ("stopped", deleted, deleted)
+    assert code in end["reason"] and "(q1:6333)" in end["reason"] and "upstream" not in end["reason"]
+
+
+def test_the_cleaning_never_raises_and_never_shows_upstream_text(drop, monkeypatch):
+    store = three_generations()
+    monkeypatch.setattr(gen, "read_registry", lambda *_: 1 / 0)
+    [end] = drop(store)
+    assert end["result"] == "stopped" and "ZeroDivisionError" in end["reason"] and "by zero" not in end["reason"]
